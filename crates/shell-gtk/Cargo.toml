@@ -9,6 +9,11 @@ description = "Tuna Desktop shell drawn with GTK4/libadwaita (ADR 0006): GNOME 5
 name = "tuna-shell-gtk"
 path = "src/main.rs"
 
+# The Extensions window (docs/extensions.md).
+[[bin]]
+name = "tuna-extensions"
+path = "src/extensions_app.rs"
+
 [dependencies]
 async-channel = "2"
 xkbcommon.workspace = true
@@ -16,7 +21,10 @@ xkbcommon.workspace = true
 # screen reader's live announcements (Ubuntu 24.04 ships GTK 4.14.2; Arch
 # and the Tuna images ship newer).
 gtk4 = { workspace = true, features = ["v4_14"] }
-libadwaita.workspace = true
+# v1_4: AdwNavigationView, AdwToolbarView and the switch, spin and
+# entry rows of the Extensions window's settings pages (Ubuntu 24.04
+# ships libadwaita 1.5; Arch and the Tuna images ship newer).
+libadwaita = { workspace = true, features = ["v1_4"] }
 # The date menu's world clocks and weather (world_clocks.rs, weather.rs):
 # GWeather's locations database and forecasts, as gnome-shell uses them.
 libgweather.workspace = true
@@ -26,18 +34,28 @@ glib.workspace = true
 gio.workspace = true
 jiff.workspace = true
 libc = "0.2"
-unicode-segmentation = "=1.13.3"
+rustix.workspace = true
+unicode-segmentation = "=1.14.0"
 serde_json.workspace = true
+# The opt-in shell blur asks the compositor whether it offers
+# ext-background-effect-v1 blur (blur.rs); GDK keeps that to itself.
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "staging"] }
 pipewire = { version = "0.10", features = ["v0_3_33"] }
 roxmltree = "0.21"
 # The pad OSD's libwacom layout diagram (pad_osd.rs).
 resvg.workspace = true
 svgtypes = "0.16"
 tuna-shell-host = { path = "../shell-host", version = "0.1.0" }
-tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0" }
+tuna-ibus = { path = "../ibus", version = "0.1.0" }
+tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0", features = ["gio"] }
+tuna-auth-prompt = { path = "../auth-prompt", version = "0.1.0", features = ["gtk"] }
+tuna-osk = { path = "../osk", version = "0.1.0" }
 tuna-output = { path = "../output", version = "0.1.0" }
-tuna-magnifier = { path = "../magnifier", version = "0.1.0" }
+tuna-background = { path = "../background", version = "0.1.0" }
+tuna-magnifier = { path = "../magnifier", version = "0.1.0", features = ["gio"] }
 tuna-backlight = { path = "../backlight", version = "0.1.0" }
+tuna-extension = { path = "../extension", version = "0.1.0" }
 
 [build-dependencies]
 # GNOME Shell's own icons, compiled in as a GResource (build.rs).
@@ -45,3 +63,4 @@ glib-build-tools = "0.22"
 
 [dev-dependencies]
 tempfile = "3"
+zbus.workspace = true

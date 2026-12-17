@@ -16,14 +16,15 @@ import github_api  # noqa: E402
 
 REPO = "tuna-os/tuna-desktop"
 WORKFLOW = ".github/workflows/ci.yml"
-JOB = "grid-cancel-comparison"
+# The ci.yml job that runs the comparison (beside the app content and
+# scroll-mode strip proofs).
+JOB = "desktop-proofs"
 OLD_SHA = "da1b7c40c7cc69f5800970e61cffa3d4e95c3f65"
 OLD_PARENT = "416ce950cb4dabc7701f8c66ab1cdb680d493287"
 OLD_PATCH = "0050999ead67c1fcc56a81402c6d2377ed39a2e234900eb35a6525654d4761ef"
 ROLES = {
     "tuna-compositor": ("tuna-compositor", "bin", "crates/compositor/src/main.rs"),
     "tuna-shell-gtk": ("tuna-shell-gtk", "bin", "crates/shell-gtk/src/main.rs"),
-    "tuna-shell-host": ("tuna-shell-host", "bin", "crates/shell-host/src/main.rs"),
     "tuna-ibus-bridge": ("tuna-shell-host", "bin", "crates/shell-host/src/bin/tuna-ibus-bridge.rs"),
     "icon-probe": ("tuna-compositor", "example", "crates/compositor/examples/icon-probe.rs"),
     "shortcut-inhibit-client": ("tuna-compositor", "example", "crates/compositor/examples/shortcut-inhibit-client.rs"),
@@ -62,7 +63,7 @@ def validate_identity(run, jobs, commit, expected_sha, run_id, attempt, event, e
     if (run.get("id") != run_id or run.get("run_attempt") != attempt
             or run.get("repository", {}).get("full_name") != REPO
             or run.get("head_sha") != event_head_sha or run.get("path") != WORKFLOW
-            or run.get("event") != event or event not in ("workflow_dispatch", "pull_request", "push", "schedule")
+            or run.get("event") != event or event not in ("workflow_dispatch", "pull_request", "push", "schedule", "merge_group")
             or run.get("status") not in ("in_progress", "queued") or run.get("conclusion") is not None
             or commit.get("sha") != expected_sha):
         # Retain the actual public identity fields and allowed run statuses
@@ -122,7 +123,7 @@ def validate_old_source(root, commit):
             or [p.get("sha") for p in commit.get("parents", [])] != [OLD_PARENT]
             or git(root, "rev-parse", "HEAD^").decode().strip() != OLD_PARENT):
         raise ValueError("old observation source identity mismatch")
-    patch = git(root, "diff", OLD_PARENT, OLD_SHA, "--binary")
+    patch = git(root, "-c", "core.abbrev=8", "diff", OLD_PARENT, OLD_SHA, "--binary")
     if hashlib.sha256(patch).hexdigest() != OLD_PATCH:
         raise ValueError("old source observation-only patch differs from review")
     return source

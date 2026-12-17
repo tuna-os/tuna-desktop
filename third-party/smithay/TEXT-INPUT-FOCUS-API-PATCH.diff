@@ -60,3 +60,22 @@ index fe707df9..ecc739bf 100644
                  }
              }
              zwp_text_input_manager_v3::Request::Destroy => {
+diff --git a/src/wayland/input_method/mod.rs b/src/wayland/input_method/mod.rs
+index 987089fa..24ce7917 100644
+--- a/src/wayland/input_method/mod.rs
++++ b/src/wayland/input_method/mod.rs
+@@ -230,7 +230,14 @@ where
+                     },
+                 );
+                 if handle.add_instance(&instance) {
++                    // Roost #1288: text-input focus is announced on every
++                    // keyboard enter (#349), so the focused field already
++                    // holds `enter`, and its `enable` was discarded while no
++                    // input method ran. Leave and enter again so it enables
++                    // for this input method, never a second `enter`
++                    // without a `leave` (text-input-v3).
+                     text_input_handle.with_focused_text_input(|ti, surface| {
++                        ti.leave(surface);
+                         ti.enter(surface);
+                     });
+                 }

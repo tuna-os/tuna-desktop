@@ -20,8 +20,15 @@
 #   G-ORCA-SPEECH-PANEL    Ctrl+Alt+Tab focuses the top bar: Activities is
 #                         a toggle button, Date and Time a menu
 #                         (panelMenu.js's MENU role)
+#   G-ORCA-SPEECH-CTRL-ALT-TAB held Ctrl+Alt+Tab names each selected
+#                         group (Top Bar, Windows; in the overview Dash,
+#                         Apps), and releasing Alt reads where the keyboard
+#                         went (ctrlAltTab.js)
 #   G-ORCA-SPEECH-SEARCH   Super opens the overview on the search entry;
-#                         typing then Down reaches the app result
+#                         typing lists both apps; Tab reaches the result
+#                         after the default and Shift+Tab the default
+#                         (GNOME's navigateFocus, #1516); Escape clears
+#                         the search, a second closes the overview
 #   G-ORCA-SPEECH-PREVIEWS Tab from the entry walks the window previews by
 #                         title, Up returns to the entry, Enter on a
 #                         preview activates its window
@@ -39,8 +46,8 @@
 # Writes assertions.txt for the parity ledger.
 set -eu
 
-if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    TUNA_PROOF_PRIVATE_BUS=1 exec dbus-run-session -- "$0" "$@"
+if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ]; then
+    TUNA_PROOF_PRIVATE_BUS=1 exec "$(dirname -- "$0")/lib/tuna-proof-session" --bus -- "$0" "$@"
 fi
 unset CDPATH
 # Speech is logged as UTF-8 text: the password field's bullets included.
@@ -58,7 +65,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,40p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,43p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -336,20 +343,80 @@ step panel-leave Escape
 said G-ORCA-SPEECH-PANEL panel-leave "Beta button"
 pass G-ORCA-SPEECH-PANEL "Ctrl+Alt+Tab: 'Top Bar', 'Activities', 'toggle button not pressed.'; Right: 'Date and Time', 'menu.'; Escape back to 'Beta button'"
 
+# ---- G-ORCA-SPEECH-CTRL-ALT-TAB: GNOME's CtrlAltTabPopup (ctrlAltTab.js).
+# Held, it names each selected group; releasing Alt moves the keyboard
+# into the group, which Orca then reads.
+mark cat
+xdotool keydown ctrl keydown alt key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat "Top Bar"
+mark cat-next
+xdotool key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-next "Windows"
+mark cat-release
+xdotool keyup alt keyup ctrl
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-release "Beta button"
+cstate '.focused_app_id == "org.tuna.ProbeBeta"' "Beta kept" ||
+    fail G-ORCA-SPEECH-CTRL-ALT-TAB "choosing Windows moved the keyboard off Beta"
+step cat-overview super
+cstate '.overview_open == true' "overview open" ||
+    fail G-ORCA-SPEECH-CTRL-ALT-TAB "Super did not open the overview"
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-overview "Search" "entry" "Type to search."
+mark cat-dash
+xdotool keydown ctrl keydown alt key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-dash "Dash"
+mark cat-apps
+xdotool key Tab
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-apps "Apps"
+mark cat-grid
+xdotool keyup alt keyup ctrl
+cstate '.overview_open == true and .overview_app_grid == true' "app grid" ||
+    fail G-ORCA-SPEECH-CTRL-ALT-TAB "choosing Apps did not show the app grid"
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-grid "App Grid" "Speech Probe" "button."
+step cat-close Escape
+cstate '.overview_open == false' "overview closed" 5 || {
+    xdotool key --clearmodifiers Escape
+    cstate '.overview_open == false' "overview closed" ||
+        fail G-ORCA-SPEECH-CTRL-ALT-TAB "Escape did not close the overview"
+}
+said G-ORCA-SPEECH-CTRL-ALT-TAB cat-close "Beta button"
+pass G-ORCA-SPEECH-CTRL-ALT-TAB "held Ctrl+Alt+Tab: 'Top Bar'; Tab: 'Windows'; release: back to 'Beta button'; in the overview: 'Dash'; Tab: 'Apps'; release: 'App Grid', 'Speech Probe', 'button.'"
+
 # ---- G-ORCA-SPEECH-SEARCH
 step search super
 cstate '.overview_open == true' "overview open" ||
     fail G-ORCA-SPEECH-SEARCH "Super did not open the overview"
 said G-ORCA-SPEECH-SEARCH search "Search" "entry" "Type to search."
-type_echo G-ORCA-SPEECH-SEARCH search-type speech ""
-said G-ORCA-SPEECH-SEARCH search-type s p e e c h
-step search-result Down
-said G-ORCA-SPEECH-SEARCH search-result "Speech Probe" "button."
+type_echo G-ORCA-SPEECH-SEARCH search-type probe ""
+said G-ORCA-SPEECH-SEARCH search-type p r o b e
+# Both apps match; which is the default (the first) follows discovery
+# order. Tab moves from the default to the other, Shift+Tab back.
+search_named() {
+    for search_app in "Speech Probe" "Grid Probe"; do
+        if [ "$("$PY" "$LIB" count "$SPOKEN" "$1" "$search_app")" -gt 0 ]; then
+            echo "$search_app"
+        fi
+    done
+}
+step search-next Tab
+said G-ORCA-SPEECH-SEARCH search-next "button."
+search_next="$(search_named search-next)"
+[ -n "$search_next" ] && [ "$(echo "$search_next" | wc -l)" = 1 ] ||
+    fail G-ORCA-SPEECH-SEARCH "Tab from the entry announced [$search_next], not one of the two results"
+step search-default ISO_Left_Tab
+said G-ORCA-SPEECH-SEARCH search-default "button."
+search_default="$(search_named search-default)"
+[ -n "$search_default" ] && [ "$(echo "$search_default" | wc -l)" = 1 ] &&
+    [ "$search_default" != "$search_next" ] ||
+    fail G-ORCA-SPEECH-SEARCH "Shift+Tab announced [$search_default] after Tab's [$search_next]; want the other result"
+step search-clear Escape
+cstate '.overview_open == true and .overview_search == false' "search cleared" ||
+    fail G-ORCA-SPEECH-SEARCH "Escape did not clear the search and keep the overview open"
+said G-ORCA-SPEECH-SEARCH search-clear "Search" "entry"
 step search-close Escape
 cstate '.overview_open == false' "overview closed" ||
-    fail G-ORCA-SPEECH-SEARCH "Escape did not close the overview"
+    fail G-ORCA-SPEECH-SEARCH "a second Escape did not close the overview"
 said G-ORCA-SPEECH-SEARCH search-close "Beta button"
-pass G-ORCA-SPEECH-SEARCH "Super: 'Search', 'entry', 'Type to search.'; typing echoed 's p e e c h'; Down: 'Speech Probe', 'button.'"
+pass G-ORCA-SPEECH-SEARCH "Super: 'Search', 'entry', 'Type to search.'; typing echoed 'p r o b e'; Tab: '$search_next', 'button.'; Shift+Tab: '$search_default', 'button.'; Escape cleared the search ('Search', 'entry'), Escape closed the overview"
 
 # ---- G-ORCA-SPEECH-PREVIEWS
 step previews super

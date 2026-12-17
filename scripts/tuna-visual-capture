@@ -332,8 +332,8 @@ fi
 # A private session bus per process, as the GTK shell proof does. (--all
 # re-execs once here, then once more per stage subprocess, so stages
 # never share a bus.)
-if [ -z "${TUNA_VISUAL_PRIVATE_BUS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    TUNA_VISUAL_PRIVATE_BUS=1 exec dbus-run-session -- "$0" "$@"
+if [ -z "${TUNA_VISUAL_PRIVATE_BUS:-}" ]; then
+    TUNA_VISUAL_PRIVATE_BUS=1 exec "$(dirname -- "$0")/lib/tuna-proof-session" --bus -- "$0" "$@"
 fi
 
 PY=/usr/bin/python3
@@ -358,7 +358,8 @@ showing() {
     jq -e --arg n "$2" 'any(.[]; .name == $n and .showing)' "$ARTIFACTS/$1" >/dev/null 2>&1
 }
 now_ms() {
-    if date +%s%3N >/dev/null 2>&1; then date +%s%3N; else echo "$(($(date +%s) * 1000))"; fi
+    # Not %3N: uutils date (Ubuntu 26.04's) ignores its width.
+    if date +%s%N >/dev/null 2>&1; then echo $(($(date +%s%N) / 1000000)); else echo "$(($(date +%s) * 1000))"; fi
 }
 cstate_wait() {
     # cstate_wait <jq filter> [timeout seconds]; 0 when the compositor
@@ -463,8 +464,19 @@ XML
         GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
         export GSETTINGS_SCHEMA_DIR
     fi
-    mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/tuna-shell"
-    echo '["org.tuna.ProofNoFavorite.desktop"]' >"$XDG_DATA_HOME/tuna-shell/favorites.json"
+    # Tuna's own settings, for a source tree; the tray is off by default
+    # (GNOME 51 has none) and the panel stage captures it.
+    if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.tray; then
+        mkdir -p "$ARTIFACTS/schemas"
+        cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
+        glib-compile-schemas "$ARTIFACTS/schemas" >/dev/null 2>&1 || return 1
+        GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+        export GSETTINGS_SCHEMA_DIR
+    fi
+    gsettings set org.tuna.shell.tray enabled true
+    mkdir -p "$XDG_DATA_HOME/applications"
+    # The dash shows only the proof's own windows (see tuna-gtk-shell-proof).
+    gsettings set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
     for t in alpha beta gamma delta; do
         printf '[Desktop Entry]\nName=Tuna Desktop Test %s\nExec=true\nType=Application\nNoDisplay=true\n' "$t" \
             >"$XDG_DATA_HOME/applications/tuna-test-$t.desktop"
@@ -634,8 +646,8 @@ EVENTS
             echo "tuna-visual-capture: no binaries in $BIN_DIR" >&2
             return 1
         fi
-        log_cmd "cargo build -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host"
-        cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host || return 1
+        log_cmd "cargo build -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames"
+        cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames || return 1
         BIN_DIR="$ROOT/target/debug"
     fi
     export TUNA_PROOF_BIN_DIR="$BIN_DIR"

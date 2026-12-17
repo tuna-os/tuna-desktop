@@ -3,9 +3,14 @@
 # Derives from the marlin-tuna-preview image (packaging/marlin/Containerfile)
 # and gives it the published marlin:tuna login path: stock GDM with tunaOS's
 # tuna-flavor GDM steps (tunaos.toml [desktops.tuna] after_install, run in that
-# order), vendored byte-for-byte in tunaos/ from tuna-os/tunaOS d98ed1e09b61635a2a9b115ce559944e42f97d74:
+# order), vendored byte-for-byte in tunaos/ from tuna-os/tunaOS
+# d98ed1e09b61635a2a9b115ce559944e42f97d74, except tuna-greeter.sh, which
+# comes from the tunaOS change that replaces tuna-gdm-theme.sh (#1164):
 #
-#   - tuna-gdm-theme.sh: the greeter-only GNOME Shell stylesheet overlay;
+#   - tuna-greeter.sh: the Tuna login screen in place of GNOME Shell's
+#     greeter: the package's gnome-login.session.conf copied over GDM's
+#     drop-in of that name in /etc, so GDM's greeter session starts
+#     tuna-greeter.service (tuna-compositor --greeter) and no gnome-shell;
 #   - tuna-gdm-default-session.sh: [daemon] FallbackSession=tuna, with
 #     explicit empty [User] Session= in global AccountsService templates
 #     only for installed GDM 51+ with that fallback capability; legacy GDM
@@ -28,11 +33,23 @@
 #     session's stderr (tuna-compositor:, tuna-shell-gtk:) reaches the
 #     QEMU serial log the lane asserts on. The serial login prompt is
 #     masked in this test layer so it cannot overwrite journal evidence.
+#     The login screen traces its pages and user list (TUNA_GREETER_TRACE,
+#     tuna-greeter-trace.conf) to the same journal;
+#   - uupd (the base image's Universal Blue updater) masked: it cannot update
+#     a CI-installed image, fails, restarts about every minute and posts a
+#     notify-send banner each time, which spoils the strip lane's
+#     controlled-notification framebuffer proofs (round-1004: V-STRIP-INSTALLED
+#     capture timed out on stacked uupd banners once marlin:gnome rotated).
 #   - tuna-vm-fresh-accounts (tunaOS#4092): only when the lane passes the
 #     tuna.vm.fresh-accounts credential, record-free standard and admin
 #     accounts made with useradd at boot, plus a pre-seeded control;
 #   - gdb, so the lane's startup watchdog (tuna-vm-lifecycle shell-stack)
-#     can record every shell thread's stack when startup stalls.
+#     can record every shell thread's stack when startup stalls;
+#   - the image's updaters masked: uupd's daily 04:00 timer ran a failing
+#     update in the guest and its critical banner broke the gates
+#     (marlin-vm run 46218930518). The lane tests Tuna Desktop, not the
+#     updater, so no gate may depend on the time of day; V-NO-UPDATER
+#     (scripts/tuna-vm-lane) proves they stayed idle (docs/vm-lifecycle.md).
 #
 # Built and installed to a raw disk by the marlin-vm job in
 # .github/workflows/ci.yml; booted by scripts/tuna-vm-lane.
@@ -43,12 +60,14 @@ COPY packaging/marlin/vm-lane/tuna-vm-constraints.c /build/tuna-vm-constraints.c
 COPY packaging/marlin/vm-lane/tuna-vm-constraints-build /build/tuna-vm-constraints-build
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
+COPY scripts/lib/tuna-service-identity-probe.c /build/tuna-service-identity-probe.c
 RUN pacman -S --needed --noconfirm gcc pkgconf wayland wayland-protocols flatpak ostree \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
     && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build
 
 FROM ${BASE_IMAGE}
 COPY --from=constraint-builder /usr/libexec/tuna-vm-constraints /usr/libexec/tuna-vm-constraints
+COPY --from=constraint-builder /usr/libexec/tuna-vm-identity-probe.so /usr/libexec/tuna-vm-identity-probe.so
 COPY --from=constraint-builder /usr/share/tuna-vm-constraints /usr/share/tuna-vm-constraints
 # V-PICKER / V-INTROSPECT fixtures: GTK file-chooser callers, the Introspect
 # ScreenSize subscriber, the root probe, and the sandbox client with its
@@ -59,6 +78,7 @@ COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-v
 COPY packaging/marlin/vm-lane/tuna-vm-picker /usr/libexec/tuna-vm-picker
 COPY packaging/marlin/vm-lane/tuna-vm-introspect-watch /usr/libexec/tuna-vm-introspect-watch
 COPY packaging/marlin/vm-lane/tuna-vm-app-integration /usr/libexec/tuna-vm-app-integration
+COPY packaging/marlin/vm-lane/tuna-vm-service-boundary /usr/libexec/tuna-vm-service-boundary
 
 COPY packaging/marlin/vm-lane/tunaos /tmp/tunaos
 COPY packaging/marlin/vm-lane/tuna-vm-lifecycle /usr/libexec/tuna-vm-lifecycle
@@ -69,10 +89,16 @@ COPY scripts/lib/gnome-brightness-proof.py /usr/libexec/tuna-brightness-proof
 COPY scripts/lib/tuna-datetime-proof.py /usr/libexec/tuna-datetime-proof
 COPY packaging/marlin/vm-lane/tuna-vm-input /usr/libexec/tuna-vm-input
 COPY packaging/marlin/vm-lane/tuna-vm-shell-focus /usr/libexec/tuna-vm-shell-focus
+# Installed desktop and window-manager gates: GTK and Xlib fixtures and the
+# nested proof's tray stub.
+COPY packaging/marlin/vm-lane/tuna-vm-desktop-gates /usr/libexec/tuna-vm-desktop-gates
+COPY packaging/marlin/vm-lane/tuna-vm-wm-gates /usr/libexec/tuna-vm-wm-gates
+COPY scripts/lib/tuna-tray-item-stub.py /usr/libexec/tuna-tray-item-stub
 COPY packaging/marlin/vm-lane/tuna-vm-orca-token /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token
 COPY packaging/marlin/vm-lane/tuna-vm-gdm.tmpfiles /usr/lib/tmpfiles.d/tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/journald.conf /usr/lib/systemd/journald.conf.d/90-tuna-vm-lane.conf
 COPY packaging/marlin/vm-lane/kargs.toml /usr/lib/bootc/kargs.d/90-tuna-vm-lane.toml
+COPY packaging/marlin/vm-lane/tuna-greeter-trace.conf /usr/lib/systemd/user/tuna-greeter.service.d/90-tuna-vm-lane.conf
 
 COPY packaging/marlin/vm-lane/tuna-vm-health /usr/libexec/tuna-vm-health
 COPY packaging/marlin/vm-lane/tuna-vm-health.service /usr/lib/systemd/system/tuna-vm-health.service
@@ -98,34 +124,44 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 # The payload hashes cover the same login-path files Containerfile.published
 # pins, plus the fingerprint lock PAM service (/etc/pam.d/tuna-lock-fingerprint)
 # that published images predate, taken after the tunaOS steps; the booted
-# lane re-checks them before it types into GDM.
+# lane re-checks them before it types into GDM. The coherently upgraded
+# image must carry Arch's own Orca 51 with at-spi2-core 2.58.6 or newer and
+# its genuine Python overrides: the lifecycle's V-ORCA-* gates drive it.
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb libnotify \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
+    && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \
+    && test "$(vercmp "$(pacman -Q at-spi2-core | cut -d' ' -f2)" 2.58.6)" -ge 0 \
+    && python -c 'import gi; gi.require_version("Atspi", "2.0"); from gi.repository import Atspi; assert Atspi.Accessible.__hash__.__module__ == "gi.overrides.Atspi"' \
     && sed -i -E 's/^Name=Tuna Desktop \(preview\)$/Name=Tuna Desktop/' /usr/share/wayland-sessions/tuna.desktop \
     && grep -qx 'Name=Tuna Desktop' /usr/share/wayland-sessions/tuna.desktop \
-    && bash /tmp/tunaos/tuna-gdm-theme.sh \
+    && bash /tmp/tunaos/tuna-greeter.sh \
     && bash /tmp/tunaos/tuna-gdm-default-session.sh \
     && bash /tmp/tunaos/tuna-hide-other-sessions.sh \
     && rm -rf /tmp/tunaos \
     && sha256sum /usr/bin/tuna-session /usr/bin/tuna-compositor \
-         /usr/bin/tuna-shell-host /usr/bin/tuna-shell-gtk \
-         /usr/bin/tuna-ibus-bridge \
+         /usr/bin/tuna-shell-gtk \
+         /usr/bin/tuna-ibus-bridge /usr/bin/tuna-greeter \
          /usr/share/wayland-sessions/*.desktop /etc/pam.d/tuna-lock /etc/pam.d/tuna-lock-fingerprint \
          /usr/lib/pam.d/gdm-password /usr/lib/pam.d/gdm-launch-environment \
          /etc/gdm/custom.conf /usr/lib/systemd/system/gdm.service \
-         /etc/systemd/user/org.gnome.Shell@gdm.service.d/tunaos-gdm-theme.conf \
-         /usr/share/tunaos/gdm-theme/gnome-shell-*.css > /usr/share/tuna-vm/shipped-payload.sha256 \
+         /usr/lib/systemd/user/tuna-greeter.service \
+         /usr/lib/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf \
+         /etc/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf \
+         > /usr/share/tuna-vm/shipped-payload.sha256 \
+    && grep -qx 'Requires=tuna-greeter.service' /etc/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf \
+    && ! grep -q 'org.gnome.Shell' /etc/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf \
     && test "$(readlink -f /etc/systemd/system/display-manager.service)" = /usr/lib/systemd/system/gdm.service \
     && ! grep -Eiq '^[[:space:]]*(AutomaticLoginEnable|TimedLoginEnable)[[:space:]]*=[[:space:]]*(true|yes|y|1)[[:space:]]*$' /etc/gdm/custom.conf \
     && grep -qx 'FallbackSession=tuna' /etc/gdm/custom.conf \
     && useradd -M -d /home/tuna-test -s /bin/bash -U -G wheel tuna-test \
     && echo 'tuna-test:tuna' | chpasswd \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-fresh-accounts /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
-         /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration \
+         /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
+         /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
     && /usr/libexec/tuna-vm-lifecycle gdm-policy \
     && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\n' \
@@ -137,15 +173,44 @@ RUN mkdir -p /usr/share/tuna-vm \
          'TUNA_PERF_TRACE=1' \
          '# Fixed public-query/catalog diagnostics only in this controlled CI session.' \
          'TUNA_VM_PUBLIC_SEARCH_DIAGNOSTICS=1' >> /usr/share/tuna-vm/environment.conf \
-    && systemctl mask serial-getty@ttyS0.service \
+    && systemctl mask serial-getty@ttyS0.service uupd.timer uupd.service \
     && systemctl enable tuna-vm-health.service tuna-vm-fresh-accounts.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \
+    && systemctl mask uupd.timer uupd.service bootc-fetch-apply-updates.timer bootc-fetch-apply-updates.service podman-auto-update.timer podman-auto-update.service \
+    && systemctl --global mask podman-auto-update.timer podman-auto-update.service \
     && sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && pacman -Q > /usr/share/tuna-vm/fixture-packages.txt
 
 # The real helper proves ordered unique policy inclusion and extends, never
 # regenerates, the receipt before later Orca/GDM upgrades must preserve it.
 RUN python3 /tmp/tuna-vm-admin-policy && rm /tmp/tuna-vm-admin-policy
+
+# V-AUTOTZ reverse-geocode stub (core-apps/autotz.py STUB_*). GNOME 51.1's
+# gsd-datetime keeps only the country code of geocode-glib's reverse lookup at
+# https://nominatim.gnome.org, which answers from the requester's IP and
+# ignores lat/lon; neither library offers a base-URL override. During the
+# stage only, the guest points that host at an owned loopback stub that
+# answers for the fixture's point. This layer trusts a CA limited by name
+# constraints to that one host; its key is discarded after signing the leaf.
+RUN set -eu; work="$(mktemp -d)"; stub=/usr/share/tuna-vm/geocode-stub; mkdir -p "$stub" \
+    && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+         -subj '/CN=Tuna VM geocode stub CA' -keyout "$work/ca.key" -out "$work/ca.pem" \
+         -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+         -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+         -addext 'nameConstraints=critical,permitted;DNS:nominatim.gnome.org' \
+    && openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+         -subj '/CN=nominatim.gnome.org' -keyout "$stub/key.pem" -out "$work/leaf.csr" \
+    && printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
+         'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:nominatim.gnome.org' \
+         'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' > "$work/leaf.ext" \
+    && openssl x509 -req -in "$work/leaf.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
+         -days 3650 -extfile "$work/leaf.ext" -out "$stub/cert.pem" \
+    && openssl verify -CAfile "$work/ca.pem" "$stub/cert.pem" \
+    && chmod 0600 "$stub/key.pem" && chmod 0644 "$stub/cert.pem" \
+    && install -D -m 0644 "$work/ca.pem" /etc/ca-certificates/trust-source/anchors/tuna-vm-geocode-stub-ca.crt \
+    && update-ca-trust extract \
+    && trust list --filter=ca-anchors | grep -qx '    label: Tuna VM geocode stub CA' \
+    && rm -rf "$work"
 
 LABEL org.opencontainers.image.title="marlin-tuna-vm-lane" \
       org.opencontainers.image.description="CI-only Marlin Tuna Desktop test layer: stock GDM with tunaOS's tuna-flavor login path, real lifecycle probes, journal on serial"

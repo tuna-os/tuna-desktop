@@ -8,7 +8,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use tuna_backlight::owner_current;
-pub use tuna_backlight::{inventory, readback, BacklightKind, Device};
+pub use tuna_backlight::{inventory, readback, BacklightKind, Device, Floor};
 use tuna_output::NativeOutputInfo;
 
 /// Explicit controlled fixture ONLY. Caller must also have an overridden
@@ -91,10 +91,45 @@ struct Reading {
 #[derive(Default)]
 pub struct Model {
     pub policy: Policy,
+    /// The effective floor (`org.tuna.shell.brightness` `floor`, GNOME's
+    /// while locked). Change it with `set_floor`.
+    floor: Floor,
     readings: BTreeMap<String, Reading>,
     factors: BTreeMap<String, f64>,
 }
 impl Model {
+    /// Change the floor. A floor that rises lifts user intent below it to
+    /// it (the screen does not drop back to black when it lowers again);
+    /// `targets` then carries the physical change. True when any user
+    /// value moved.
+    pub fn set_floor(&mut self, floor: Floor) -> bool {
+        self.floor = floor;
+        let mut raised = false;
+        for r in self.readings.values_mut() {
+            let min = r.device.minimum_for(floor);
+            if r.user < min {
+                r.user = min;
+                raised = true;
+            }
+        }
+        if raised {
+            self.sync_factors();
+        }
+        raised
+    }
+    /// The physical value for user level `desired` on `device` under the
+    /// current policy. Policies (idle dimming, automatic brightness) never
+    /// take it below the `minimum` floor, nor below the user's own value
+    /// when that is lower: only the user's own choice reaches 0.
+    fn physical(&self, device: &Device, desired: f64, user: u32) -> Result<u32, String> {
+        let effective = self.policy.level(desired)?;
+        let value = device.absolute_for(effective, self.floor);
+        Ok(value.max(user.min(device.minimum_for(Floor::Minimum))))
+    }
+    /// The tracked devices as last read.
+    pub fn devices(&self) -> Vec<Device> {
+        self.readings.values().map(|r| r.device.clone()).collect()
+    }
     pub fn available(&self) -> bool {
         !self.readings.is_empty()
     }
@@ -157,8 +192,10 @@ impl Model {
         let max = self.user_level(None).unwrap_or(0.0);
         if max > 0.01 {
             for r in self.readings.values() {
-                self.factors
-                    .insert(r.device.name.clone(), r.device.relative(r.user) / max);
+                self.factors.insert(
+                    r.device.name.clone(),
+                    r.device.relative_for(r.user, self.floor) / max,
+                );
             }
         }
     }
@@ -166,9 +203,8 @@ impl Model {
         self.readings
             .values()
             .map(|r| {
-                self.policy
-                    .level(r.device.relative(r.user))
-                    .map(|level| (r.device.clone(), r.device.absolute(level)))
+                self.physical(&r.device, r.device.relative_for(r.user, self.floor), r.user)
+                    .map(|value| (r.device.clone(), value))
             })
             .collect()
     }
@@ -191,13 +227,9 @@ impl Model {
                     *self.factors.get(&r.device.name).unwrap_or(&1.0)
                 };
                 let desired = (level * ratio).clamp(0.0, 1.0);
-                self.policy.level(desired).map(|effective| {
-                    (
-                        r.device.clone(),
-                        r.device.absolute(effective),
-                        Some(r.device.absolute(desired)),
-                    )
-                })
+                let user = r.device.absolute_for(desired, self.floor);
+                self.physical(&r.device, desired, user)
+                    .map(|value| (r.device.clone(), value, Some(user)))
             })
             .collect()
     }
@@ -205,7 +237,7 @@ impl Model {
         self.readings
             .values()
             .filter(|r| output.is_none_or(|o| r.device.output == o))
-            .map(|r| r.device.max - r.device.minimum())
+            .map(|r| r.device.max - r.device.minimum_for(self.floor))
             .max()
             .map(|n| 1.0 / f64::from(n.min(20)))
     }
@@ -213,7 +245,7 @@ impl Model {
         self.readings
             .values()
             .filter(|r| output.is_none_or(|o| r.device.output == o))
-            .map(|r| r.device.relative(r.user))
+            .map(|r| r.device.relative_for(r.user, self.floor))
             .reduce(f64::max)
     }
     /// Failed transport still has a separate actual observation. Preserve user
@@ -259,7 +291,9 @@ impl Model {
             || r.device.dev != device.dev
             || r.device.inode != device.inode
             || observed > r.device.max
-            || user.is_some_and(|value| value < r.device.minimum() || value > r.device.max)
+            || user.is_some_and(|value| {
+                value < r.device.minimum_for(self.floor) || value > r.device.max
+            })
         {
             return Err("backlight readback or identity mismatch".into());
         }
@@ -271,7 +305,7 @@ impl Model {
         if let Some(user) = user {
             r.user = user;
         }
-        Ok(r.device.relative(observed))
+        Ok(r.device.relative_for(observed, self.floor))
     }
 }
 
@@ -426,6 +460,107 @@ mod tests {
         m.acknowledge(&d, n, n, user).unwrap();
         m.policy.auto = -1.0;
         assert_eq!(m.targets().unwrap()[0].1, 604);
+    }
+    /// himachal's Intel eDP: raw, 0..400.
+    fn raw400(current: u32) -> Device {
+        let mut d = device("intel_backlight", "eDP-1", current);
+        d.kind = BacklightKind::Raw;
+        d.max = 400;
+        d
+    }
+    #[test]
+    fn slider_zero_and_keys_reach_each_floor() {
+        for (floor, bottom) in [(Floor::Gnome, 4), (Floor::Minimum, 1), (Floor::Off, 0)] {
+            let mut m = Model::default();
+            m.set_floor(floor);
+            m.refresh(vec![raw400(200)]);
+            let (d, n, user) = m.user_targets(None, 0.0).unwrap()[0].clone();
+            assert_eq!((n, user), (bottom, Some(bottom)), "{floor:?}");
+            assert_eq!(m.acknowledge(&d, n, n, user).unwrap(), 0.0);
+            assert_eq!(m.user_level(None), Some(0.0));
+            // Twenty steps over the floor's range: the first step up from
+            // the bottom (even from 0) lights the panel again.
+            assert_eq!(m.step_size(None), Some(0.05));
+            let (_, n, _) = m.user_targets(None, 0.05).unwrap()[0].clone();
+            assert_eq!(n, bottom + ((400 - bottom) as f64 * 0.05).round() as u32);
+            assert_eq!(m.user_targets(None, 1.0).unwrap()[0].1, 400);
+        }
+    }
+    #[test]
+    fn user_zero_is_refused_unless_the_floor_allows_it() {
+        let mut m = Model::default();
+        m.refresh(vec![raw400(200)]);
+        let d = m.targets().unwrap()[0].0.clone();
+        assert!(m.acknowledge(&d, 0, 0, Some(0)).is_err());
+        assert!(m.acknowledge(&d, 1, 1, Some(1)).is_err());
+        m.set_floor(Floor::Minimum);
+        assert!(m.acknowledge(&d, 0, 0, Some(0)).is_err());
+        m.acknowledge(&d, 1, 1, Some(1)).unwrap();
+        m.set_floor(Floor::Off);
+        m.acknowledge(&d, 0, 0, Some(0)).unwrap();
+        assert_eq!(m.user_level(None), Some(0.0));
+    }
+    #[test]
+    fn dimming_and_auto_never_go_black_implicitly() {
+        for floor in [Floor::Gnome, Floor::Minimum, Floor::Off] {
+            let mut m = Model::default();
+            m.set_floor(floor);
+            m.refresh(vec![raw400(40)]);
+            // idle-brightness 0 and a dark ambient target: at most the
+            // `minimum` floor (GNOME's own floor when that is higher).
+            let lowest = floor_value_for(floor).max(1);
+            m.policy.dimming = true;
+            m.policy.idle = 0.0;
+            assert_eq!(m.targets().unwrap()[0].1, lowest, "{floor:?}");
+            m.policy.dimming = false;
+            m.policy.auto = 0.0;
+            assert_eq!(m.targets().unwrap()[0].1, lowest, "{floor:?}");
+            // Dimming never brightens a user level below the idle level.
+            m.policy.auto = -1.0;
+            m.policy.dimming = true;
+            m.policy.idle = 0.3;
+            let bottom = floor_value_for(floor);
+            let (d, n, user) = m.user_targets(None, 0.0).unwrap()[0].clone();
+            assert_eq!((n, user), (bottom, Some(bottom)));
+            m.acknowledge(&d, n, n, user).unwrap();
+            assert_eq!(m.targets().unwrap()[0].1, bottom);
+        }
+        // The user's own 0 stays 0 under dimming: not raised, not lowered.
+        let mut m = Model::default();
+        m.set_floor(Floor::Off);
+        m.refresh(vec![raw400(0)]);
+        m.policy.dimming = true;
+        assert_eq!(m.targets().unwrap()[0].1, 0);
+    }
+    fn floor_value_for(floor: Floor) -> u32 {
+        tuna_backlight::floor_value(BacklightKind::Raw, 400, floor)
+    }
+    #[test]
+    fn a_rising_floor_lifts_black_and_does_not_drop_back() {
+        let mut m = Model::default();
+        m.set_floor(Floor::Off);
+        m.refresh(vec![raw400(200)]);
+        let (d, n, user) = m.user_targets(None, 0.0).unwrap()[0].clone();
+        m.acknowledge(&d, n, n, user).unwrap();
+        m.refresh(vec![raw400(0)]);
+        assert_eq!(m.targets().unwrap()[0].1, 0);
+        // Locking (GNOME's floor) or turning the key back to gnome.
+        assert!(m.set_floor(Floor::Gnome));
+        let (d, n) = m.targets().unwrap()[0].clone();
+        assert_eq!(n, 4);
+        m.acknowledge(&d, n, n, None).unwrap();
+        m.refresh(vec![raw400(4)]);
+        // Unlocking: the floor lowers, the lifted level stays.
+        assert!(!m.set_floor(Floor::Off));
+        assert_eq!(m.targets().unwrap()[0].1, 4);
+        // A lowered floor keeps a user level above it where it was.
+        m.set_floor(Floor::Gnome);
+        let (d, n, user) = m.user_targets(None, 0.5).unwrap()[0].clone();
+        assert_eq!(n, 202);
+        m.acknowledge(&d, n, n, user).unwrap();
+        m.refresh(vec![raw400(202)]);
+        assert!(!m.set_floor(Floor::Minimum));
+        assert_eq!(m.targets().unwrap()[0].1, 202);
     }
     #[test]
     fn few_step_hardware_uses_real_range_not_twenty_inert_steps() {

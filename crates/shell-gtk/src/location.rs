@@ -122,8 +122,10 @@ pub enum AuthDecision {
 
 /// Why a permission-store lookup produced no table. Every variant
 /// fails closed (denies); only a present table with no row for the
-/// app prompts. Mirrors GNOME 51 `status/location.js`, which denies
-/// a missing proxy and distinguishes lookup errors.
+/// app prompts, and so does the store's own `NotFound` before any row
+/// exists (`lookup_failure`). GNOME 51 `status/location.js` reads that
+/// error the same way; its D-Bus-level failures grant, which this
+/// agent refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LookupError {
     /// No session bus to ask the store on.
@@ -144,6 +146,19 @@ pub enum LookupError {
 pub enum LookupOutcome {
     Available(HashMap<String, Vec<String>>),
     Unavailable(LookupError),
+}
+
+/// A failed `Lookup` as GNOME's `AppAuthorizer` reads it: the store's
+/// `org.freedesktop.portal.Error.NotFound` ("No entry for location") is
+/// a table no app has a row in yet, so the app prompts and the answer
+/// creates it. Every other failure denies (run 46196257385: a fresh
+/// account's Maps was denied silently, never asked).
+pub fn lookup_failure(message: &str) -> LookupOutcome {
+    if message.contains("org.freedesktop.portal.Error.NotFound") {
+        LookupOutcome::Available(HashMap::new())
+    } else {
+        LookupOutcome::Unavailable(classify_lookup_error(message))
+    }
 }
 
 /// Classify a failed `Lookup` reply for fail-closed handling: timeouts
@@ -565,9 +580,7 @@ impl LocationAgent {
                     Some(table) => done(LookupOutcome::Available(table)),
                     None => done(LookupOutcome::Unavailable(LookupError::Malformed)),
                 },
-                Err(e) => done(LookupOutcome::Unavailable(classify_lookup_error(
-                    &e.to_string(),
-                ))),
+                Err(e) => done(lookup_failure(&e.to_string())),
             },
         );
     }
@@ -692,6 +705,8 @@ impl LocationAgent {
 /// wins, fail closed).
 pub struct LocationPrompt {
     window: gtk::Window,
+    /// The modal fade in and out (`ModalDialog`, 100 ms).
+    fade: crate::transient::ModalFade,
     title: gtk::Label,
     detail: gtk::Label,
     pending: RefCell<Option<PendingPrompt>>,
@@ -741,6 +756,7 @@ impl LocationPrompt {
         card.append(&buttons);
         window.set_child(Some(&card));
         let ui = Rc::new(Self {
+            fade: crate::transient::ModalFade::new(&window),
             window,
             title,
             detail,
@@ -796,15 +812,15 @@ impl LocationPrompt {
             "This app is asking for {level} location. You can change this later in Settings."
         ));
         *self.pending.borrow_mut() = Some((desktop_id, req, respond));
-        self.window.present();
+        self.fade.present();
     }
 
     fn respond(&self, allow: bool) {
         if let Some((_, req, respond)) = self.pending.borrow_mut().take() {
-            self.window.set_visible(false);
+            self.fade.hide();
             respond(if allow { req } else { ACC_NONE });
         } else {
-            self.window.set_visible(false);
+            self.fade.hide();
         }
     }
 }
@@ -1061,12 +1077,6 @@ mod tests {
         );
         assert_eq!(
             classify_lookup_error(
-                "GDBus.Error:org.freedesktop.portal.Error.NotFound: Unknown table/id"
-            ),
-            LookupError::StoreMissing
-        );
-        assert_eq!(
-            classify_lookup_error(
                 "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: has no owner"
             ),
             LookupError::StoreMissing
@@ -1076,6 +1086,27 @@ mod tests {
         assert_eq!(
             authorize_lookup(ACC_EXACT, &empty, "proof-location-app", true),
             AuthDecision::Prompt
+        );
+    }
+
+    #[test]
+    fn a_store_without_a_location_entry_prompts() {
+        // xdg-permission-store before any row: no table is an empty one.
+        let outcome = lookup_failure(
+            "GDBus.Error:org.freedesktop.portal.Error.NotFound: No entry for location",
+        );
+        assert_eq!(outcome, LookupOutcome::Available(HashMap::new()));
+        assert_eq!(
+            authorize_lookup(ACC_EXACT, &outcome, "org.gnome.Maps", true),
+            AuthDecision::Prompt
+        );
+        assert_eq!(
+            lookup_failure("GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: has no owner"),
+            LookupOutcome::Unavailable(LookupError::StoreMissing)
+        );
+        assert_eq!(
+            lookup_failure("GDBus.Error:org.freedesktop.DBus.Error.Timeout: timed out"),
+            LookupOutcome::Unavailable(LookupError::Timeout)
         );
     }
 

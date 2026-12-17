@@ -1,6 +1,6 @@
 //! Layer-shell server state for the supervised panel (001 T4).
 //!
-//! Advertises `zwlr_layer_shell_v1` so the shell-host panel can attach its
+//! Advertises `zwlr_layer_shell_v1` so the supervised shell can attach its
 //! top-anchored Activities surface with an exclusive zone (001 spec R3).
 //! The server keeps a small [`PanelSurface`] record per mapped layer
 //! surface — namespace, layer, and whether the client has acknowledged a
@@ -150,6 +150,20 @@ fn place(bounds: Rectangle<i32, Logical>, req: &LayerRequest) -> Rectangle<i32, 
     Rectangle::new((x, y).into(), (w, h).into())
 }
 
+/// Shell surfaces that, asking for no output, open where the user is:
+/// the pointer's monitor, else the focused window's, else the primary
+/// (wlr-layer-shell leaves a null output to the compositor, "generally
+/// the one that the user most recently interacted with"). The keyboard
+/// shortcuts overlay (Super+?) is one; every other unbound surface keeps
+/// the primary monitor.
+pub const CURRENT_OUTPUT_NAMESPACES: [&str; 1] = ["tuna-shortcuts"];
+
+/// Whether an unbound layer surface of `namespace` opens on the current
+/// monitor rather than the primary one.
+pub fn opens_on_current_output(namespace: &str) -> bool {
+    CURRENT_OUTPUT_NAMESPACES.contains(&namespace)
+}
+
 /// Arrange the layer surfaces of one output (wlr layer-shell semantics):
 /// surfaces with a positive exclusive zone are placed first, in order,
 /// each reserving its zone plus margin along its edge; neutral surfaces
@@ -201,6 +215,55 @@ pub fn arrange(
     out
 }
 
+/// Whether `namespace` names a top bar: the shell panels and GNOME
+/// Initial Setup's panel. A top bar's exclusive zone is not a further
+/// work-area reservation: the work area already keeps the bar's strip
+/// for it ([`crate::windows::WORK_AREA_TOP`]), so counting the zone
+/// too would inset maximized windows twice below the bar.
+fn is_top_bar_namespace(namespace: &str) -> bool {
+    matches!(
+        namespace,
+        tuna_shell_control::GTK_PANEL_NAMESPACE
+            | tuna_shell_control::PANEL_NAMESPACE
+            | tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE
+    )
+}
+
+/// Whether `surface` is a mapped top bar ([`is_top_bar_namespace`]).
+fn is_top_bar_surface(state: &State, surface: &WlSurface) -> bool {
+    state
+        .panel_surfaces
+        .iter()
+        .any(|record| &record.surface == surface && is_top_bar_namespace(&record.namespace))
+}
+
+/// What layer surfaces with exclusive zones reserve along each edge of
+/// their output, as [`arrange`] cuts the usable area: `(top, right,
+/// bottom, left)` in logical pixels, each zone plus its margin.
+pub fn reserved(reqs: &[LayerRequest]) -> (i32, i32, i32, i32) {
+    let (mut top, mut right, mut bottom, mut left) = (0, 0, 0, 0);
+    for req in reqs {
+        let ExclusiveZone::Exclusive(zone) = req.zone else {
+            continue;
+        };
+        let Some(edge) = exclusive_edge(req.anchor) else {
+            continue;
+        };
+        let (mt, mr, mb, ml) = req.margin;
+        let zone = zone as i32;
+        if edge == Anchor::TOP {
+            top += zone + mt;
+        } else if edge == Anchor::BOTTOM {
+            bottom += zone + mb;
+        } else if edge == Anchor::LEFT {
+            left += zone + ml;
+        } else {
+            right += zone + mr;
+        }
+    }
+    (top, right, bottom, left)
+}
+
 /// Arranged size of one surface against an output of `output` size
 /// with no other layer surfaces (kept for callers that size a lone
 /// surface; the runtime arranges per output with [`arrange`]).
@@ -216,6 +279,10 @@ type OutputGroup = (Option<String>, Vec<(WlSurface, LayerRequest, Layer)>);
 
 fn output_requests(state: &State) -> Vec<OutputGroup> {
     let mut groups: Vec<OutputGroup> = Vec::new();
+    // An unbound surface arranges against the primary output, together
+    // with the surfaces bound to it (a dock bound to the primary keeps
+    // clear of the unbound top bar's zone).
+    let primary = state.primary_output_name();
     for record in &state.panel_surfaces {
         let live = state
             .layer_shell_state
@@ -229,9 +296,10 @@ fn output_requests(state: &State) -> Vec<OutputGroup> {
             LayerRequest::of(&record.surface),
             record.layer,
         );
-        match groups.iter_mut().find(|(k, _)| *k == record.output_name) {
+        let key = record.output_name.clone().or_else(|| primary.clone());
+        match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, list)) => list.push(entry),
-            None => groups.push((record.output_name.clone(), vec![entry])),
+            None => groups.push((key, vec![entry])),
         }
     }
     groups
@@ -306,7 +374,12 @@ impl WlrLayerShellHandler for State {
         let output_name = output
             .as_ref()
             .and_then(Output::from_resource)
-            .map(|bound| bound.name());
+            .map(|bound| bound.name())
+            .or_else(|| {
+                opens_on_current_output(&namespace)
+                    .then(|| self.new_window_output().map(|entry| entry.name.clone()))
+                    .flatten()
+            });
         self.panel_surfaces.push(PanelSurface {
             namespace,
             layer,
@@ -353,10 +426,26 @@ fn layer_order(layer: Layer) -> u8 {
     }
 }
 
+/// Where a layer surface of `namespace` on `layer` stacks, lowest
+/// first: by layer, and within its layer the top bar above the rest.
+/// GNOME Shell keeps the panel and its menus above the overview
+/// (layout.js puts the panel box in the chrome over the overview
+/// group), but on the Top layer the overview's surfaces (search, dash,
+/// app grid) are mapped after the bar, so in creation order they, and
+/// not the date menu or quick settings hanging off the bar, were drawn
+/// on top. Popups draw with their parent ([`layer_layout`]'s callers),
+/// so raising the bar raises its menus too.
+fn stack_rank(layer: Layer, namespace: &str) -> (u8, bool) {
+    (layer_order(layer), is_top_bar_namespace(namespace))
+}
+
 /// Render placement for mapped layer surfaces: position from the
 /// client anchor, size from the last configured server state.
 /// Surfaces with no configured size yet are skipped. Sorted
-/// background-to-overlay; callers draw windows first, then these.
+/// background-to-overlay, the top bar last in its layer
+/// ([`stack_rank`]), otherwise in creation order; callers draw windows
+/// first, then these, each with its popups. A top bar on an output a
+/// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]).
 pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     let mut placed = Vec::new();
     for (key, list) in output_requests(state) {
@@ -364,7 +453,13 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
         let (ox, oy) = state.loc_for_output(key.as_deref());
         let reqs: Vec<LayerRequest> = list.iter().map(|(_, r, _)| *r).collect();
         let rects = arrange(Rectangle::from_size(size), &reqs);
+        let fullscreen = key
+            .as_deref()
+            .is_some_and(|name| state.fullscreen_outputs.iter().any(|f| f == name));
         for ((wl, _, layer), rect) in list.iter().zip(rects) {
+            if fullscreen && is_top_bar_surface(state, wl) {
+                continue;
+            }
             // Skip surfaces never configured with a size yet.
             let configured = state
                 .layer_shell_state
@@ -378,7 +473,15 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
             placed.push((wl.clone(), (ox + rect.loc.x, oy + rect.loc.y), *layer));
         }
     }
-    placed.sort_by_key(|(_, _, layer)| layer_order(*layer));
+    // Stable: equal ranks keep creation order.
+    placed.sort_by_cached_key(|(surface, _, layer)| {
+        let namespace = state
+            .panel_surfaces
+            .iter()
+            .find(|record| &record.surface == surface)
+            .map_or("", |record| record.namespace.as_str());
+        stack_rank(*layer, namespace)
+    });
     placed
 }
 
@@ -421,21 +524,31 @@ pub fn exclusive_popup_keyboard_layer(state: &State) -> Option<WlSurface> {
 /// Shell overview surfaces that take the keyboard from the search
 /// surface while they ask for it exclusively: GNOME's keyboard
 /// navigation from the search entry into the app grid or the window
-/// picker's previews (overviewControls.js `vfunc_navigate_focus`).
-const OVERVIEW_KEYNAV_NAMESPACES: [&str; 2] = [
+/// picker's previews (overviewControls.js `vfunc_navigate_focus`), and
+/// on into the dash.
+const OVERVIEW_KEYNAV_NAMESPACES: [&str; 3] = [
     tuna_shell_control::APP_GRID_NAMESPACE,
     tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+    tuna_shell_control::DASH_NAMESPACE,
 ];
 
 /// Every shell overview surface that holds the keyboard while it asks for
 /// it exclusively, first match wins: the app folder dialog (a grid tile
 /// opened by keyboard keeps the keyboard in the folder, as GNOME's
 /// AppFolderDialog grabs key focus) over the keyboard-navigated grid or
-/// window picker. The folder dialog keeps its popup accelerator mode.
-const OVERVIEW_KEYBOARD_PRIORITY: [&str; 3] = [
+/// window picker or the dash. The folder dialog keeps its popup
+/// accelerator mode.
+/// Ctrl+Alt+Tab comes first: its popup holds the keyboard while open
+/// (SwitcherPopup's modal grab), and its Top Bar group moves the
+/// keyboard into the panel while the overview stays open
+/// (ctrlAltTab.js).
+const OVERVIEW_KEYBOARD_PRIORITY: [&str; 6] = [
+    tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
+    tuna_shell_control::GTK_PANEL_NAMESPACE,
     tuna_shell_control::FOLDER_DIALOG_NAMESPACE,
     tuna_shell_control::APP_GRID_NAMESPACE,
     tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+    tuna_shell_control::DASH_NAMESPACE,
 ];
 
 /// Whether a press on a layer surface with this keyboard interactivity
@@ -481,9 +594,6 @@ pub fn hit_layer_rect(rects: &[(i32, i32, i32, i32)], x: i32, y: i32) -> Option<
         .rposition(|(rx, ry, w, h)| x >= *rx && x < rx + w && y >= *ry && y < ry + h)
 }
 
-/// Topmost layer surface at output coordinates, with its placed origin.
-/// Returns `None` where no mapped layer surface covers the point, so the
-/// caller falls through to window routing.
 /// Whether `surface` accepts input at `local` (surface coordinates):
 /// inside its committed input region, or anywhere when it set none.
 pub fn accepts_input(surface: &WlSurface, local: (i32, i32)) -> bool {
@@ -499,16 +609,42 @@ pub fn accepts_input(surface: &WlSurface, local: (i32, i32)) -> bool {
     })
 }
 
+/// The size a placed layer surface covers on screen: its committed
+/// buffer, which is what is drawn at its [`layer_layout`] origin, as
+/// Mutter's actors are their buffer's size. The last acked configure
+/// lags a client's `set_size` by a round trip: gtk4-layer-shell maps a
+/// surface asking 200x200 before GTK has measured it
+/// (layer-surface.c `layer_surface_send_set_size`), so the workspace
+/// popup's 114x58 pill was once taken for 200x200 past the output's
+/// bottom edge. Before the first buffer, the configured size.
+pub fn placed_size(state: &State, surface: &WlSurface) -> Option<Size<i32, Logical>> {
+    crate::windows::buffer_size(surface).or_else(|| {
+        state
+            .layer_shell_state
+            .layer_surfaces()
+            .find(|handle| handle.wl_surface() == surface)
+            .and_then(|handle| handle.current_state().size)
+    })
+}
+
+/// Topmost layer surface at output coordinates, with its placed origin.
+/// Returns `None` where no mapped layer surface covers the point, so the
+/// caller falls through to window routing.
 pub fn topmost_layer_at(state: &State, x: i32, y: i32) -> Option<(WlSurface, (i32, i32))> {
+    topmost_layer_entry_at(state, x, y).map(|(surface, origin, _)| (surface, origin))
+}
+
+/// [`topmost_layer_at`] with the layer the surface is on.
+pub fn topmost_layer_entry_at(
+    state: &State,
+    x: i32,
+    y: i32,
+) -> Option<(WlSurface, (i32, i32), Layer)> {
     let placed = layer_layout(state);
     let rects: Vec<(i32, i32, i32, i32)> = placed
         .iter()
         .map(|(surface, (ox, oy), _)| {
-            let (w, h) = state
-                .layer_shell_state
-                .layer_surfaces()
-                .find(|handle| handle.wl_surface() == surface)
-                .and_then(|handle| handle.current_state().size)
+            let (w, h) = placed_size(state, surface)
                 .map(|size| (size.w, size.h))
                 .unwrap_or((0, 0));
             // A surface takes no input outside its wl_surface input
@@ -521,13 +657,25 @@ pub fn topmost_layer_at(state: &State, x: i32, y: i32) -> Option<(WlSurface, (i3
             }
         })
         .collect();
-    hit_layer_rect(&rects, x, y).map(|index| {
-        let (surface, origin, _) = &placed[index];
-        (surface.clone(), *origin)
-    })
+    hit_layer_rect(&rects, x, y).map(|index| placed[index].clone())
 }
 
 impl State {
+    /// Record which outputs a fullscreen window covers
+    /// ([`crate::windows::WindowManager::fullscreen_outputs`]): their top
+    /// bar leaves [`layer_layout`], so it is neither drawn nor hit over
+    /// the fullscreen window, as GNOME Shell hides the panel on a monitor
+    /// in fullscreen (layout.js `trackFullscreen`, #1894). Its exclusive
+    /// zone is unchanged, so nothing re-arranges. Returns whether the set
+    /// changed.
+    pub fn set_fullscreen_outputs(&mut self, outputs: Vec<String>) -> bool {
+        if self.fullscreen_outputs == outputs {
+            return false;
+        }
+        self.fullscreen_outputs = outputs;
+        true
+    }
+
     /// Layer surfaces the server currently tracks (the slice-1 panel).
     pub fn panel_surfaces(&self) -> Vec<PanelSurface> {
         self.panel_surfaces.clone()
@@ -559,10 +707,11 @@ impl State {
         })
     }
 
-    /// Where the open overview parks the keyboard: the app folder dialog,
-    /// or the app grid or window picker while the shell navigates them by
-    /// keyboard (each asks for exclusive keyboard meanwhile), otherwise
-    /// the search surface. `None` without a mapped search surface.
+    /// Where the open overview parks the keyboard: the Ctrl+Alt+Tab popup
+    /// or the top bar it focused, the app folder dialog, or the app grid,
+    /// window picker or dash while the shell navigates them by keyboard
+    /// (each asks for exclusive keyboard meanwhile), otherwise the search
+    /// surface. `None` without a mapped search surface.
     pub fn overview_keyboard_surface(&self) -> Option<WlSurface> {
         let search = self.overview_surface()?;
         let placed = layer_layout(self);
@@ -580,6 +729,80 @@ impl State {
         Some(keynav.unwrap_or(search))
     }
 
+    /// What the layer surfaces on the primary output (and the unbound
+    /// ones, which arrange against it) reserve along its edges:
+    /// [`reserved`]'s `(top, right, bottom, left)`. A fixed Dash to
+    /// Dock dock's zone is among them, which maximized and tiled
+    /// windows keep clear of.
+    ///
+    /// The top bar is left out: the work area keeps GNOME's strip under
+    /// it ([`crate::windows::WORK_AREA_TOP`]) whatever its zone, so the
+    /// window geometry every proof measures is unchanged until a dock
+    /// reserves space.
+    pub fn primary_reserved(&self) -> (i32, i32, i32, i32) {
+        let primary = self.primary_output_name();
+        let bar = |surface: &WlSurface| {
+            self.panel_surfaces
+                .iter()
+                .any(|record| &record.surface == surface && is_top_bar_namespace(&record.namespace))
+        };
+        let reqs: Vec<LayerRequest> = output_requests(self)
+            .into_iter()
+            .filter(|(key, _)| key.is_none() || *key == primary)
+            .flat_map(|(_, list)| list.into_iter())
+            .filter(|(surface, _, _)| !bar(surface))
+            .map(|(_, req, _)| req)
+            .collect();
+        reserved(&reqs)
+    }
+
+    /// Every mapped layer surface (only the supervised shell may create
+    /// them, [`is_shell_peer`]) and the popups it opened from them (quick
+    /// settings, menus).
+    pub fn shell_layer_surfaces(&self) -> Vec<WlSurface> {
+        let mut surfaces = Vec::new();
+        for record in &self.panel_surfaces {
+            surfaces.push(record.surface.clone());
+            for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(&record.surface) {
+                surfaces.push(popup.wl_surface().clone());
+            }
+        }
+        surfaces
+    }
+
+    /// The GTK dash surfaces with the output each is on (the primary's
+    /// name for an unbound one): the docks Dash to Dock's intellihide
+    /// watches.
+    pub fn dock_edges(&self) -> Vec<(WlSurface, Option<String>)> {
+        let primary = self.primary_output_name();
+        self.panel_surfaces
+            .iter()
+            .filter(|record| record.namespace == tuna_shell_control::DOCK_EDGE_NAMESPACE)
+            .map(|record| {
+                (
+                    record.surface.clone(),
+                    record.output_name.clone().or_else(|| primary.clone()),
+                )
+            })
+            .collect()
+    }
+
+    /// The GTK dash surfaces with the output each is on (the primary's
+    /// name for an unbound one).
+    pub fn gtk_dashes(&self) -> Vec<(WlSurface, Option<String>)> {
+        let primary = self.primary_output_name();
+        self.panel_surfaces
+            .iter()
+            .filter(|record| record.namespace == tuna_shell_control::DASH_NAMESPACE)
+            .map(|record| {
+                (
+                    record.surface.clone(),
+                    record.output_name.clone().or_else(|| primary.clone()),
+                )
+            })
+            .collect()
+    }
+
     /// Whether `surface` is the GTK shell's top bar, whose popovers are
     /// GNOME's BoxPointer menus (`crate::menu_close`). A namespace names a
     /// role, not an owner: this only chooses a visual effect.
@@ -589,13 +812,104 @@ impl State {
                 && record.namespace == tuna_shell_control::GTK_PANEL_NAMESPACE
         })
     }
+
+    /// Whether `surface` holds the GTK window switcher's app icons, drawn
+    /// over the switcher's window images rather than in its layer
+    /// (altTab.js `WindowIcon`). Like [`Self::is_gtk_panel`], this only
+    /// chooses where an already-visible shell surface is drawn.
+    pub fn is_switcher_icons(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface
+                && record.namespace == tuna_shell_control::SWITCHER_ICONS_NAMESPACE
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        front_to_back, hit_layer_rect, is_shell_peer, press_takes_keyboard, KeyboardInteractivity,
+        front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
+        stack_rank, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
+        OVERVIEW_KEYNAV_NAMESPACES,
     };
+
+    #[test]
+    fn the_top_bar_and_its_menus_stack_above_the_overview() {
+        // Creation order as the shell maps them: the bar at startup, the
+        // overview's surfaces later. Sorted (stably) by rank, the bar
+        // ends its layer, so its popups (the date menu, quick settings)
+        // are drawn over the app grid, as GNOME draws its panel menus.
+        let mapped = [
+            (Layer::Top, tuna_shell_control::GTK_PANEL_NAMESPACE),
+            (Layer::Bottom, "a-desktop-widget"),
+            (Layer::Top, tuna_shell_control::OVERVIEW_NAMESPACE),
+            (Layer::Top, tuna_shell_control::DASH_NAMESPACE),
+            (Layer::Top, tuna_shell_control::APP_GRID_NAMESPACE),
+            (Layer::Overlay, tuna_shell_control::FOLDER_DIALOG_NAMESPACE),
+            (Layer::Top, tuna_shell_control::DOCK_NAMESPACE),
+        ];
+        let mut stack = mapped.to_vec();
+        stack.sort_by_key(|(layer, namespace)| stack_rank(*layer, namespace));
+        let stack: Vec<&str> = stack.iter().map(|(_, namespace)| *namespace).collect();
+        assert_eq!(
+            stack,
+            [
+                "a-desktop-widget",
+                tuna_shell_control::OVERVIEW_NAMESPACE,
+                tuna_shell_control::DASH_NAMESPACE,
+                tuna_shell_control::APP_GRID_NAMESPACE,
+                tuna_shell_control::DOCK_NAMESPACE,
+                tuna_shell_control::GTK_PANEL_NAMESPACE,
+                // The Overlay layer still covers the bar (the folder
+                // dialog, banners, OSDs, modal dialogs).
+                tuna_shell_control::FOLDER_DIALOG_NAMESPACE,
+            ]
+        );
+        // Every session's bar ranks so; an Overlay surface stays above it.
+        for bar in [
+            tuna_shell_control::PANEL_NAMESPACE,
+            tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE,
+        ] {
+            assert!(stack_rank(Layer::Top, bar) > stack_rank(Layer::Top, "other"));
+            assert!(stack_rank(Layer::Top, bar) < stack_rank(Layer::Overlay, "other"));
+        }
+    }
+
+    #[test]
+    fn every_sessions_top_bar_is_a_top_bar() {
+        // The shell's two panels and GNOME Initial Setup's panel: each
+        // is its session's bar, whose zone the work area's strip
+        // already counts. The initial-setup panel was the one left
+        // out, which inset that session's maximized windows by the
+        // panel height a second time.
+        assert!(is_top_bar_namespace(
+            tuna_shell_control::GTK_PANEL_NAMESPACE
+        ));
+        assert!(is_top_bar_namespace(tuna_shell_control::PANEL_NAMESPACE));
+        assert!(is_top_bar_namespace(
+            tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE
+        ));
+        // A dock reserves real work-area space; it is not a bar.
+        assert!(!is_top_bar_namespace(tuna_shell_control::DOCK_NAMESPACE));
+        assert!(!is_top_bar_namespace(tuna_shell_control::DASH_NAMESPACE));
+        assert!(!is_top_bar_namespace(
+            tuna_shell_control::OVERVIEW_NAMESPACE
+        ));
+    }
+
+    #[test]
+    fn ctrl_alt_tab_and_the_bar_it_focuses_hold_the_overview_keyboard_first() {
+        assert_eq!(
+            OVERVIEW_KEYBOARD_PRIORITY[..2],
+            [
+                tuna_shell_control::CTRL_ALT_TAB_NAMESPACE,
+                tuna_shell_control::GTK_PANEL_NAMESPACE
+            ]
+        );
+        // The dash's Ctrl+Alt+Tab group navigates it like the grid.
+        assert!(OVERVIEW_KEYBOARD_PRIORITY.contains(&tuna_shell_control::DASH_NAMESPACE));
+        assert!(OVERVIEW_KEYNAV_NAMESPACES.contains(&tuna_shell_control::DASH_NAMESPACE));
+    }
 
     #[test]
     fn only_the_held_shell_child_is_a_shell_peer() {
@@ -648,6 +962,15 @@ mod tests {
 #[cfg(test)]
 mod arrange_tests {
     use super::*;
+
+    #[test]
+    fn only_the_shortcuts_overlay_follows_the_current_monitor() {
+        assert!(opens_on_current_output("tuna-shortcuts"));
+        // The bar, the run dialog and the OSD keep the primary monitor.
+        for namespace in ["tuna-shell", "tuna-run-dialog", "tuna-osd", ""] {
+            assert!(!opens_on_current_output(namespace), "{namespace}");
+        }
+    }
 
     fn req(anchor: Anchor, w: i32, h: i32, zone: ExclusiveZone) -> LayerRequest {
         LayerRequest {
@@ -713,6 +1036,37 @@ mod arrange_tests {
             rects[2],
             Rectangle::new((0, 32 + 64).into(), (1280, 800 - 32 - 60 - 64 - 112).into())
         );
+    }
+
+    #[test]
+    fn reserved_sums_each_edges_zones_and_margins() {
+        let req = |anchor, zone, margin| LayerRequest {
+            anchor,
+            size: Size::from((0, 0)),
+            margin,
+            zone,
+        };
+        let bar = req(
+            Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            ExclusiveZone::Exclusive(32),
+            (0, 0, 0, 0),
+        );
+        let dock = req(Anchor::BOTTOM, ExclusiveZone::Exclusive(64), (0, 0, 8, 0));
+        let left = req(
+            Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM,
+            ExclusiveZone::Exclusive(70),
+            (0, 0, 0, 4),
+        );
+        // A floating dock and a corner anchor reserve nothing.
+        let floating = req(Anchor::BOTTOM, ExclusiveZone::Neutral, (0, 0, 8, 0));
+        let corner = req(
+            Anchor::BOTTOM | Anchor::LEFT,
+            ExclusiveZone::Exclusive(50),
+            (0, 0, 0, 0),
+        );
+        assert_eq!(reserved(&[bar, dock, floating, corner]), (32, 0, 72, 0));
+        assert_eq!(reserved(&[bar, left]), (32, 0, 0, 74));
+        assert_eq!(reserved(&[]), (0, 0, 0, 0));
     }
 
     #[test]

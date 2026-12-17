@@ -7,6 +7,7 @@
 //! popup_done and is not delivered to the window beneath. Conventions
 //! follow `windows.rs`: bounded pump, no sleeps.
 
+use std::os::unix::io::AsFd;
 use std::os::unix::net::UnixStream;
 
 use smithay::utils::{Logical, Point};
@@ -14,13 +15,17 @@ use tuna_compositor::windows::WindowManager;
 use tuna_compositor::TestCompositor;
 use wayland_client::{
     protocol::{
+        wl_buffer::WlBuffer,
         wl_callback::WlCallback,
         wl_compositor::WlCompositor,
         wl_display::WlDisplay,
         wl_keyboard::{Event as KeyEvent, WlKeyboard},
         wl_pointer::{Event as PointerEvent, WlPointer},
+        wl_region::WlRegion,
         wl_registry::WlRegistry,
         wl_seat::WlSeat,
+        wl_shm::{Format, WlShm},
+        wl_shm_pool::WlShmPool,
         wl_subcompositor::WlSubcompositor,
         wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
@@ -31,7 +36,7 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup::{Event as PopupEvent, XdgPopup},
     xdg_positioner::{Anchor, Gravity, XdgPositioner},
     xdg_surface::XdgSurface,
-    xdg_toplevel::XdgToplevel,
+    xdg_toplevel::{Event as ToplevelEvent, State as ToplevelState, XdgToplevel},
     xdg_wm_base::XdgWmBase,
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -49,6 +54,7 @@ const BTN_LEFT: u32 = 0x110;
 struct Client {
     compositor: Option<WlCompositor>,
     subcompositor: Option<WlSubcompositor>,
+    shm: Option<WlShm>,
     seat: Option<WlSeat>,
     xdg_base: Option<XdgWmBase>,
     keyboard: Option<WlKeyboard>,
@@ -69,6 +75,8 @@ struct Client {
     /// Mapped Exclusive layer surface, committed on configure ack.
     layer_wl: Option<WlSurface>,
     layer_configured: bool,
+    /// Whether the toplevel's latest configure carried `activated`.
+    toplevel_activated: Option<bool>,
 }
 
 impl Client {
@@ -101,6 +109,9 @@ impl Dispatch<WlRegistry, ()> for Client {
                 }
                 "wl_subcompositor" => {
                     state.subcompositor = Some(registry.bind(name, 1, qh, ()));
+                }
+                "wl_shm" => {
+                    state.shm = Some(registry.bind(name, 1, qh, ()));
                 }
                 "wl_seat" => {
                     let seat: WlSeat = registry.bind(name, version, qh, ());
@@ -223,6 +234,28 @@ impl Dispatch<WlPointer, ()> for Client {
     }
 }
 
+impl Dispatch<XdgToplevel, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &XdgToplevel,
+        event: <XdgToplevel as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ToplevelEvent::Configure { states, .. } = event {
+            let activated = ToplevelState::Activated as u32;
+            state.toplevel_activated = Some(
+                states
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|s| u32::from_ne_bytes(*s) == activated),
+            );
+        }
+    }
+}
+
 impl Dispatch<WlKeyboard, ()> for Client {
     fn event(
         state: &mut Self,
@@ -277,8 +310,11 @@ empty_dispatch!(WlCompositor);
 empty_dispatch!(WlSurface);
 empty_dispatch!(WlSubcompositor);
 empty_dispatch!(WlSubsurface);
+empty_dispatch!(WlShm);
+empty_dispatch!(WlShmPool);
+empty_dispatch!(WlBuffer);
+empty_dispatch!(WlRegion);
 empty_dispatch!(WlSeat);
-empty_dispatch!(XdgToplevel);
 empty_dispatch!(XdgPositioner);
 empty_dispatch!(ZwlrLayerShellV1);
 
@@ -537,6 +573,48 @@ fn press_on_another_client_dismisses_the_grab_and_is_consumed() {
 }
 
 #[test]
+fn focus_moving_to_another_window_ends_the_grab() {
+    // Alt+Tab (or a strip key) away from an open popover: the popover's
+    // window loses focus and the grab ends with it, so the next click
+    // reaches the window it lands on (#1677). Reasserting focus on the
+    // popover's own window, or a window mapping under it, keeps it.
+    let mut f = fixture();
+    let host = f.manager.window_ids().next().expect("the menu host");
+    let (_popup_surface, _popup) = open_popup(&mut f, true);
+    let (mut other, probe) = other_client(&mut f);
+    assert!(
+        f.comp.state.popup_grab_active(),
+        "a window mapping under the menu leaves it open"
+    );
+    assert!(f.manager.focus(&mut f.comp.state, Some(host)));
+    sync(&mut f);
+    assert!(f.comp.state.popup_grab_active(), "refocusing the host");
+    assert!(!f.client.popup_done);
+    let other_id = f
+        .manager
+        .window_ids()
+        .find(|id| *id != host)
+        .expect("the other window");
+    assert!(f.manager.focus(&mut f.comp.state, Some(other_id)));
+    pump(&mut f, |c| c.popup_done);
+    assert!(!f.comp.state.popup_grab_active());
+    f.manager.pointer_motion(&mut f.comp.state, probe, 2);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 3);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+    for _ in 0..10 {
+        other.queue.flush().unwrap();
+        f.comp.pump();
+        if let Some(guard) = other.queue.prepare_read() {
+            guard.read().unwrap();
+        }
+        other.queue.dispatch_pending(&mut other.client).unwrap();
+    }
+    assert_eq!(other.client.presses, 1, "the first click lands");
+}
+
+#[test]
 fn press_on_the_grab_owners_own_surface_is_delivered() {
     let mut f = fixture();
     let (_popup_surface, _popup) = open_popup(&mut f, true);
@@ -555,6 +633,63 @@ fn press_on_the_grab_owners_own_surface_is_delivered() {
     );
     assert_eq!(f.client.presses, 1);
     assert_eq!(f.client.releases, 1);
+}
+
+#[test]
+fn a_window_whose_grabbed_popup_holds_the_keyboard_stays_focused() {
+    // A GtkPopover's entry (Weather's city search) grabs the keyboard in
+    // its xdg popup. Mutter steers the keyboard to the topmost grabbed
+    // popup (meta-wayland-popup.c popup_grab_get_focus_surface) while
+    // the window keeps focus (meta_window_has_focus) and stays
+    // activated; a press on that window leaves the keyboard on the
+    // popup until the client closes it.
+    let mut f = fixture();
+    let id = f.manager.window_ids().next().expect("the menu host");
+    let (popup_surface, _popup) = open_popup(&mut f, true);
+    let popup_id = popup_surface.id().protocol_id();
+    assert_eq!(f.client.keyboard_entered.last().copied(), Some(popup_id));
+    assert_eq!(f.manager.model().focused(), Some(id));
+    assert_eq!(f.client.toplevel_activated, Some(true));
+    let entered = f.client.keyboard_entered.len();
+    let own = (f.window_origin + Point::from((300, 200))).to_f64();
+    f.manager.pointer_motion(&mut f.comp.state, own, 2);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 3);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+    sync(&mut f);
+    sync(&mut f);
+    assert_eq!(f.client.presses, 1, "the owner hears its press");
+    assert_eq!(
+        f.client.keyboard_entered.len(),
+        entered,
+        "the press leaves the keyboard on the grabbed popup"
+    );
+    assert_eq!(f.manager.model().focused(), Some(id));
+    assert_eq!(f.client.toplevel_activated, Some(true));
+}
+
+#[test]
+fn a_popover_fields_cursor_belongs_to_its_window_for_the_keyboard_slide() {
+    // gnome-shell's keyboard slides `global.display.focus_window`, the
+    // popover's toplevel, by the caret mutter reports through the
+    // popover's own actor.
+    let mut f = fixture();
+    let id = f.manager.window_ids().next().expect("the menu host");
+    let _ = open_popup(&mut f, true);
+    let placed = f
+        .manager
+        .popup_at(
+            &f.comp.state,
+            (f.window_origin + Point::from((20, 20))).to_f64(),
+        )
+        .expect("the popover is mapped");
+    assert_eq!(placed.origin, f.window_origin + Point::from((10, 10)));
+    let cursor = f.manager.field_cursor(&placed.surface, (5, 6, 1, 15));
+    assert_eq!(
+        cursor.map(|c| (c.window, c.y, c.height)),
+        Some((id, placed.origin.y + 6, 15))
+    );
 }
 
 #[test]
@@ -593,8 +728,8 @@ fn locking_dismisses_the_grab_and_unlock_never_returns_to_the_menu() {
     // beta.3: Super+V then Super+L left the date menu's grab alive
     // behind the lock, and the shell's toolkit grab kept the lock
     // screen from hearing a key until Escape closed the hidden menu.
-    // GNOME's lock closes the menu and its grab.
-    let mut f = fixture();
+    // GNOME's lock closes its own shell menu and its grab.
+    let mut f = shell_fixture();
     let (popup_surface, popup) = open_popup(&mut f, true);
     assert!(f.comp.state.popup_grab_active());
     assert_eq!(
@@ -602,7 +737,7 @@ fn locking_dismisses_the_grab_and_unlock_never_returns_to_the_menu() {
         Some(popup_surface.id().protocol_id())
     );
     let entered = f.client.keyboard_entered.len();
-    assert!(f.comp.state.dismiss_popup_grab_for_lock());
+    assert!(f.comp.state.dismiss_shell_popup_grab_for_lock());
     // No lock surface up yet: the keyboard belongs to nobody.
     f.manager.hold_lock_focus(&mut f.comp.state, None);
     pump(&mut f, |c| c.popup_done);
@@ -624,6 +759,86 @@ fn locking_dismisses_the_grab_and_unlock_never_returns_to_the_menu() {
         f.client.keyboard_entered.last().copied(),
         Some(f.toplevel_surface.id().protocol_id()),
         "unlock hands the keyboard to the window, not the dismissed menu"
+    );
+}
+
+#[test]
+fn an_app_popup_grab_outlives_the_lock_and_gets_the_keyboard_back() {
+    // S-LOCK-GRAB: GNOME 51 locks with a modal stage grab that revokes
+    // an application's Wayland popup grab without dismissing it. The
+    // lock holds the keyboard meanwhile; the popup has it again after.
+    let mut f = fixture();
+    let (popup_surface, _popup) = open_popup(&mut f, true);
+    let entered = f.client.keyboard_entered.len();
+    assert!(
+        !f.comp.state.dismiss_shell_popup_grab_for_lock(),
+        "an application's grab is not the shell's to dismiss"
+    );
+    f.manager.hold_lock_focus(&mut f.comp.state, None);
+    sync(&mut f);
+    sync(&mut f);
+    assert!(!f.client.popup_done, "the app's menu survives the lock");
+    assert!(f.comp.state.popup_grab_active(), "its grab survives too");
+    assert_eq!(
+        f.client.keyboard_entered.len(),
+        entered,
+        "the kept grab did not take the keyboard while locked"
+    );
+    f.manager.unlock_input(&mut f.comp.state);
+    sync(&mut f);
+    assert_eq!(
+        f.client.keyboard_entered.last().copied(),
+        Some(popup_surface.id().protocol_id()),
+        "unlock hands the keyboard back to the grabbing popup"
+    );
+    assert!(!f.client.popup_done);
+}
+
+#[test]
+fn a_background_client_grab_never_takes_the_keyboard() {
+    // A client with neither input focus nor a press delivered to it
+    // cannot take the keyboard with a made-up serial, as in Mutter
+    // (`meta_wayland_seat_can_popup`): the popup is dismissed and the
+    // keyboard stays where it was.
+    let mut f = fixture();
+    let host = f.manager.window_ids().next().expect("the menu host");
+    let (_other, probe) = other_client(&mut f);
+    let other_id = f
+        .manager
+        .window_ids()
+        .find(|id| *id != host)
+        .expect("the other window");
+    assert!(f.manager.focus(&mut f.comp.state, Some(other_id)));
+    f.manager.pointer_motion(&mut f.comp.state, probe, 2);
+    sync(&mut f);
+    let entered = f.client.keyboard_entered.len();
+    let (_popup_surface, _popup) = open_popup(&mut f, true);
+    pump(&mut f, |c| c.popup_done);
+    assert!(!f.comp.state.popup_grab_active());
+    assert_eq!(
+        f.client.keyboard_entered.len(),
+        entered,
+        "the background grab took the keyboard"
+    );
+}
+
+#[test]
+fn a_grab_requested_while_locked_is_dismissed() {
+    // Behind the lock an application's popup grab is answered with
+    // popup_done and no keyboard enter, so nothing about the keys
+    // held on the lock screen reaches it.
+    let mut f = fixture();
+    f.comp.state.set_shortcut_inhibition_locked(true);
+    f.manager.hold_lock_focus(&mut f.comp.state, None);
+    sync(&mut f);
+    let entered = f.client.keyboard_entered.len();
+    let (_popup_surface, _popup) = open_popup(&mut f, true);
+    pump(&mut f, |c| c.popup_done);
+    assert!(!f.comp.state.popup_grab_active());
+    assert_eq!(
+        f.client.keyboard_entered.len(),
+        entered,
+        "a grab behind the lock took the keyboard"
     );
 }
 
@@ -985,4 +1200,82 @@ fn a_subsurface_cannot_be_placed_above_or_below_itself() {
         );
         another_client_is_served(&mut f);
     }
+}
+
+/// A `wl_shm` buffer of its own pool, kept alive while attached.
+struct ShmBuffer {
+    _file: std::fs::File,
+    _pool: WlShmPool,
+    buffer: WlBuffer,
+}
+
+fn shm_buffer(f: &Fixture, width: i32, height: i32) -> ShmBuffer {
+    let stride = width * 4;
+    let file = tempfile::tempfile().unwrap();
+    file.set_len((stride * height) as u64).unwrap();
+    let qh = f.queue.handle();
+    let pool = f
+        .client
+        .shm
+        .as_ref()
+        .unwrap()
+        .create_pool(file.as_fd(), stride * height, &qh, ());
+    let buffer = pool.create_buffer(0, width, height, stride, Format::Argb8888, &qh, ());
+    ShmBuffer {
+        _file: file,
+        _pool: pool,
+        buffer,
+    }
+}
+
+/// GTK 4 draws some popovers (Connections' address popover) in a
+/// subsurface of the toplevel. The pointer enters the topmost surface of
+/// the tree whose input region holds it, as Mutter picks it: the
+/// subsurface over its own area, the toplevel elsewhere. A subsurface
+/// with an empty input region (GTK's graphics offload) leaves the point
+/// to the toplevel beneath it.
+#[test]
+fn pointer_enters_the_subsurface_taking_input_under_it() {
+    let mut f = fixture();
+    let qh = f.queue.handle();
+    let compositor = f.client.compositor.clone().unwrap();
+    let subcompositor = f.client.subcompositor.clone().unwrap();
+    let parent = shm_buffer(&f, 320, 200);
+    let popover = compositor.create_surface(&qh, ());
+    let popover_sub = subcompositor.get_subsurface(&popover, &f.toplevel_surface, &qh, ());
+    popover_sub.set_position(20, 20);
+    let popover_buffer = shm_buffer(&f, 100, 50);
+    popover.attach(Some(&popover_buffer.buffer), 0, 0);
+    popover.commit();
+    let offload = compositor.create_surface(&qh, ());
+    let offload_sub = subcompositor.get_subsurface(&offload, &f.toplevel_surface, &qh, ());
+    offload_sub.set_position(150, 20);
+    let empty = compositor.create_region(&qh, ());
+    offload.set_input_region(Some(&empty));
+    let offload_buffer = shm_buffer(&f, 100, 50);
+    offload.attach(Some(&offload_buffer.buffer), 0, 0);
+    offload.commit();
+    // Synchronized subsurfaces apply with their parent's commit.
+    f.toplevel_surface.attach(Some(&parent.buffer), 0, 0);
+    f.toplevel_surface.commit();
+    sync(&mut f);
+    sync(&mut f);
+    let (_, geometry) = f.manager.visible_windows()[0].clone();
+    f.window_origin = geometry.loc;
+
+    let enter_at = |f: &mut Fixture, x: i32, y: i32| {
+        let at = f.window_origin + Point::from((x, y));
+        f.manager.pointer_motion(&mut f.comp.state, at.to_f64(), 1);
+        sync(f);
+        f.client.pointer_entered.last().copied()
+    };
+    let toplevel = Some(f.toplevel_surface.id().protocol_id());
+    assert_eq!(enter_at(&mut f, 40, 40), Some(popover.id().protocol_id()));
+    assert_eq!(
+        enter_at(&mut f, 180, 40),
+        toplevel,
+        "an empty input region took the pointer"
+    );
+    assert_eq!(enter_at(&mut f, 40, 40), Some(popover.id().protocol_id()));
+    assert_eq!(enter_at(&mut f, 40, 150), toplevel);
 }

@@ -28,8 +28,14 @@ _spec = importlib.util.spec_from_file_location('transition_policy', ROOT / 'scri
 M = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(M)
 # Expectations are maintained here, never imported from the policy under test.
-BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk', 'tuna-shell-host',
-        'tuna-ibus-bridge', 'tuna-wallpaper-svg')
+BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk',
+        'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter')
+GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
+GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
+INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
+INITIAL_SETUP_DROP_IN = 'usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf'
+SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
+SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
@@ -126,12 +132,18 @@ int main(int argc, char **argv) {
         for name, body in ((SESSION, DESKTOP), (OLD_SESSION, DESKTOP + 'NoDisplay=true\n'),
                            (PAM, PAM_TEXT), (FP_PAM, FP_PAM_TEXT), (OLD_PAM, PAM_TEXT),
                            ('usr/lib/systemd/user/tuna-session.target', '[Unit]\nDescription=Fixture session\n'),
+                           (GREETER_UNIT, (ROOT / 'share/systemd/user/tuna-greeter.service').read_text()),
+                           (GREETER_DROP_IN, (ROOT / 'share/greeter/gnome-login.session.conf').read_text()),
+                           (INITIAL_SETUP_UNIT, (ROOT / 'share/systemd/user/tuna-initial-setup.service').read_text()),
+                           (INITIAL_SETUP_DROP_IN, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text()),
+                           (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
+                           (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
 Architecture: amd64
 Maintainer: Tuna fixture <fixture@example.invalid>
 Description: disposable archive policy fixture
-Depends: libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.0), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, python3
+Depends: libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.0), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager
 Recommends: geoclue-2.0
 Replaces: roost
 Conflicts: roost
@@ -181,6 +193,15 @@ Provides: roost
             self.assertEqual(entries['usr/bin/' + name][1][:4], b'\x7fELF')
         self.assertEqual(next(body.decode() for item, body in self.control if item.name == './conffiles'), CONFFILES)
 
+    def test_native_colour_consumers_are_required_in_real_package_metadata(self):
+        control = next(body for item, body in self.control
+                       if item.name.removeprefix('./') == 'control')
+        for dependency in ('colord', 'gnome-color-manager'):
+            with self.subTest(dependency=dependency):
+                without_dependency = control.replace((', ' + dependency).encode(), b'')
+                changed = replace(self.control, 'control', member('control', without_dependency))
+                self.reject(control=changed, reason='missing runtime floor ' + dependency)
+
     def test_actual_release_builder_preserves_safe_archive_modes_under_umask_002(self):
         """Exercise production staging, with controlled build/tag/ABI delegates.
 
@@ -192,7 +213,8 @@ Provides: roost
         work = self.root / 'release-builder'
         target = work / 'target/release'
         target.mkdir(parents=True)
-        for name in BINS:
+        # tuna-extensions (the Extensions window) comes with tuna-shell-gtk.
+        for name in (*BINS, 'tuna-extensions'):
             shutil.copyfile(self.elf, target / name)
         # The actual builder reads checked-in assets and cursor validation;
         # only its output, build fixtures and staging roots are disposable.
@@ -201,13 +223,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host'
+            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-shell-host -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -243,6 +265,18 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         self.assertEqual({name for name in data if 'roost' in name.lower()}, {OLD_SESSION, OLD_PAM})
         for name in BINS:
             self.assertEqual(data['usr/bin/' + name][1][:4], b'\x7fELF')
+        # The login screen ships inactive (#1164): the unit and the drop-in
+        # as checked in, nothing under GDM's gnome-login drop-in directory.
+        for name, source in ((GREETER_UNIT, 'share/systemd/user/tuna-greeter.service'),
+                             (GREETER_DROP_IN, 'share/greeter/gnome-login.session.conf'),
+                             (INITIAL_SETUP_UNIT, 'share/systemd/user/tuna-initial-setup.service'),
+                             (INITIAL_SETUP_DROP_IN, 'share/initial-setup/gnome-initial-setup.conf'),
+                             (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
+                             (SHELL_KEYS, 'share/gnome-control-center/keybindings/50-tuna-shell.xml')):
+            item, body = data[name]
+            self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
+            self.assertEqual(body, (ROOT / source).read_bytes())
+        self.assertFalse([name for name in data if 'gnome-session@' in name])
         checked = subprocess.run([str(SCRIPT), str(package)],
             text=True, capture_output=True, timeout=30, umask=0o002)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
@@ -253,6 +287,28 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         self.reject(data=replace(self.data, path, member(path,
                     '#!/bin/sh\nprintf "tuna-shell-gtk 0.1.0-beta.1\\n"\n', mode=0o755)),
                     reason='tuna-shell-gtk ELF loader check failed')
+
+    def test_greeter_unit_must_start_the_greeter_compositor(self):
+        self.reject(data=replace(self.data, GREETER_UNIT, member(GREETER_UNIT,
+                    '[Service]\nExecStart=/usr/bin/gnome-shell --mode=gdm\n')),
+                    reason='tuna-greeter.service does not start the greeter compositor')
+
+    def test_initial_setup_unit_must_start_the_initial_setup_compositor(self):
+        # #1430: never GNOME Shell, and never the full Tuna shell, for the
+        # account-creating gnome-initial-setup user.
+        self.reject(data=replace(self.data, INITIAL_SETUP_UNIT, member(INITIAL_SETUP_UNIT,
+                    '[Service]\nExecStart=/usr/bin/tuna-compositor\n')),
+                    reason='tuna-initial-setup.service does not start the initial-setup compositor')
+
+    def test_package_never_enables_initial_setup_itself(self):
+        active = 'usr/lib/systemd/user/gnome-session@gnome-initial-setup.target.d/gnome-initial-setup.conf'
+        self.reject(data=self.data + [member(active, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text())],
+                    reason='the package must not install an active gnome-initial-setup drop-in')
+
+    def test_package_never_enables_the_login_screen_itself(self):
+        active = 'usr/lib/systemd/user/gnome-session@gnome-login.target.d/gnome-login.session.conf'
+        self.reject(data=self.data + [member(active, (ROOT / 'share/greeter/gnome-login.session.conf').read_text())],
+                    reason='the package must not install an active gnome-login drop-in')
 
     def test_current_asset_aliases_and_same_directory_link_chain_are_valid(self):
         aliases = [member('usr/share/tuna-desktop/alias-source', 'current asset\n'),
@@ -413,7 +469,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
     def test_actual_arch_package_stages_regular_bridge_and_declares_exact_backup(self):
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
-        for name in BINS:
+        for name in (*BINS, 'tuna-extensions', 'tuna-identityd'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()
@@ -426,7 +482,8 @@ package
                      pkgdir=str(stage), srcdir=str(self.root)), text=True, capture_output=True, timeout=30, umask=0o002)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(),
-                         ['etc/pam.d/tuna-lock', 'etc/pam.d/tuna-lock-fingerprint', 'etc/pam.d/roost-lock'])
+                         ['etc/pam.d/tuna-lock', 'etc/pam.d/tuna-lock-fingerprint',
+                          'etc/pam.d/tuna-lock-smartcard', 'etc/pam.d/roost-lock'])
         for name in ('usr', 'usr/share', 'usr/share/wayland-sessions', 'etc', 'etc/pam.d'):
             self.assertEqual((stage / name).stat().st_mode & 0o7777, 0o755, name)
         self.assertEqual({str(path.relative_to(stage)) for path in stage.rglob('*') if 'roost' in path.name.lower()},

@@ -26,6 +26,8 @@ use crate::mutter::{WindowSnapshot, Windows};
 
 use tuna_shell_control::introspect::{INTERFACE, NAME, PATH};
 pub const UNRESTRICTED_ENV: &str = "TUNA_INTROSPECT_UNRESTRICTED";
+/// How long a caller's app id lookup may take (the clipboard API's bound).
+const IDENTITY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[derive(Clone)]
 struct Service {
@@ -155,6 +157,51 @@ impl Service {
             .map(|_| ())
     }
 
+    /// The verified app id of `caller`, for a relay the shell makes on its
+    /// behalf (#1687). Only the supervised shell may ask, and never while
+    /// locked. Empty when the caller is another user's, has no Flatpak
+    /// metadata or `app-*.scope`, or the lookup outlives
+    /// [`IDENTITY_TIMEOUT`]: the shell then refuses the call.
+    async fn forwarded_app_id(
+        &self,
+        conn: &Connection,
+        header: &Header<'_>,
+        caller: &str,
+    ) -> fdo::Result<String> {
+        use crate::capture_security::{denied, CaptureCaller};
+        self.authority.unlocked()?;
+        if !self.unrestricted {
+            let (_, relay) = self.authority.authenticate_caller(conn, header).await?;
+            if relay != CaptureCaller::Shell {
+                return Err(denied("only the supervised shell forwards calls"));
+            }
+        }
+        let caller = zbus::names::UniqueName::try_from(caller)
+            .map_err(|_| denied("caller must be a unique bus name"))?;
+        let credentials = fdo::DBusProxy::new(conn)
+            .await?
+            .get_connection_credentials(caller.into())
+            .await?;
+        if credentials.unix_user_id() != Some(rustix::process::geteuid().as_raw()) {
+            return Ok(String::new());
+        }
+        // Reading the caller's /proc may block on a slow filesystem: the
+        // bounded worker pool does it, and a late answer counts as none.
+        let cell = crate::sandbox_identity::discover_app_id_async(Arc::new(credentials));
+        let deadline = std::time::Instant::now() + IDENTITY_TIMEOUT;
+        let id = loop {
+            if let Some(id) = cell.get() {
+                break id.clone();
+            }
+            if std::time::Instant::now() >= deadline {
+                break None;
+            }
+            async_io::Timer::after(std::time::Duration::from_millis(1)).await;
+        };
+        self.authority.unlocked()?;
+        Ok(id.unwrap_or_default())
+    }
+
     fn snapshot(&self) -> Vec<WindowSnapshot> {
         self.windows.lock().map(|w| w.clone()).unwrap_or_default()
     }
@@ -228,6 +275,17 @@ impl Forwarded {
     ) -> fdo::Result<HashMap<String, HashMap<String, OwnedVariant>>> {
         self.0.check_forwarded(conn, &header, &caller).await?;
         Ok(running_apps(&self.0.snapshot()))
+    }
+
+    /// `caller`'s verified app id, for the shell's
+    /// `org.tunaos.compass.Shell.Windows` grant check (#1687).
+    async fn caller_app_id_for(
+        &self,
+        caller: String,
+        #[zbus(connection)] conn: &Connection,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<String> {
+        self.0.forwarded_app_id(conn, &header, &caller).await
     }
 }
 

@@ -14,7 +14,7 @@ On Linux or macOS, evaluate Tuna Desktop without building it or installing Tuna 
 
 - QEMU (`qemu-system-x86_64` or `qemu-system-aarch64`, matching the host architecture, plus `qemu-img`). On Linux, `/dev/kvm` is strongly recommended; without it QEMU falls back to very slow TCG emulation.
 - Podman with working rootless user namespaces (on macOS, an initialized and running `podman machine`).
-- cosign, to verify the image signature.
+- cosign v3 or later, to verify the image signature. TunaOS signs with cosign v3's bundle format, which cosign 2.x reports as "no signatures found", so the script refuses a 2.x cosign and asks you to upgrade (`brew upgrade cosign`, or `go install github.com/sigstore/cosign/v3/cmd/cosign@latest`).
 - About 10 GiB free in `$HOME` and `/var/tmp`, and network access to GitHub, `ghcr.io` and the Sigstore verification services.
 
 The guest architecture follows the host (x86_64 or aarch64). Corral and its bootc plugin are the only components the script installs for you.
@@ -76,12 +76,13 @@ nested backend additionally dlopens the EGL/Mesa display libraries
 
 ```sh
 cargo build --release \
-  -p tuna-compositor -p tuna-shell-host -p tuna-shell-gtk
+  -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames
 ```
 
 Binaries land in `target/release/`: `tuna-compositor`, `tuna-shell-gtk`,
-`tuna-shell-host`, and `tuna-session` (the last is a second binary target of
-the compositor crate).
+`tuna-ibus-bridge` (built from `tuna-shell-host`), `tuna-x11-frames` (title bars for X11 windows; it needs
+GTK built with its X11 backend, `gtk4-x11.pc`), and `tuna-session` (a second
+binary target of the compositor crate).
 
 ## Installing
 
@@ -89,17 +90,17 @@ the compositor crate).
 PREFIX=/usr/local
 install -Dm0755 target/release/tuna-compositor "$DESTDIR$PREFIX/bin/tuna-compositor"
 install -Dm0755 target/release/tuna-shell-gtk  "$DESTDIR$PREFIX/bin/tuna-shell-gtk"
-install -Dm0755 target/release/tuna-shell-host "$DESTDIR$PREFIX/bin/tuna-shell-host"
+install -Dm0755 target/release/tuna-ibus-bridge "$DESTDIR$PREFIX/bin/tuna-ibus-bridge"
 install -Dm0755 target/release/tuna-session   "$DESTDIR$PREFIX/bin/tuna-session"
+install -Dm0755 target/release/tuna-x11-frames "$DESTDIR$PREFIX/bin/tuna-x11-frames"
 install -Dm0644 share/wayland-sessions/tuna.desktop \
   "$DESTDIR$PREFIX/share/wayland-sessions/tuna.desktop"
 ```
 
 Keep the binaries side by side: `tuna-session` finds its
 `tuna-compositor` sibling by directory. The compositor picks its shell
-from `TUNA_SHELL_BIN` when set, then `tuna-shell-gtk` and then
-`tuna-shell-host` beside it, then the same two on `PATH`. Set
-`TUNA_SHELL_BIN=tuna-shell-host` to run the legacy shell.
+from `TUNA_SHELL_BIN` when set, then `tuna-shell-gtk` beside it, then on
+`PATH`.
 
 ## Logging in through GDM
 
@@ -119,6 +120,19 @@ be unlocked; without `tuna-lock-fingerprint`, only fingerprint unlock fails:
 ```sh
 install -Dm0644 share/pam.d/tuna-lock /etc/pam.d/tuna-lock
 install -Dm0644 share/pam.d/tuna-lock-fingerprint /etc/pam.d/tuna-lock-fingerprint
+```
+
+Smart-card unlock runs the `tuna-lock-smartcard` service (`pam_sss` plus your
+`login` account stack, like GDM's `gdm-smartcard`). The Arch package installs
+it; it needs sssd's smart-card support (`pam_cert_auth = True` and
+`pam_p11_allowed_services = +tuna-lock-smartcard` in `sssd.conf`; without
+the second line sssd does not offer the card to this service, and because
+the service sets `require_cert_auth` it is refused rather than asking for a
+password). The compositor serves the service from protocol 0.66, but the lock
+prompt does not begin it yet (no auth-method menu). Install it by hand like the others:
+
+```sh
+install -Dm0644 share/pam.d/tuna-lock-smartcard /etc/pam.d/tuna-lock-smartcard
 ```
 
 Fingerprint unlock also needs `pam_fprintd.so`: the `libpam-fprintd`

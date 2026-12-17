@@ -510,6 +510,22 @@ fn edge_distance(poly: &[(f64, f64)], (px, py): (f64, f64)) -> f64 {
     best
 }
 
+/// Rasterize a scalable cursor the way GNOME Shell does, off the frame
+/// thread: the helper process can take tens of milliseconds.
+fn spawn_librsvg(metadata: PathBuf, raster: u32) -> Librsvg {
+    let (sender, result) = std::sync::mpsc::channel();
+    let path = metadata.clone();
+    let spawned = std::thread::Builder::new()
+        .name("cursor-librsvg".into())
+        .spawn(move || {
+            let _ = sender.send(crate::cursor_svg::load_frames_librsvg(&path, raster));
+        });
+    match spawned {
+        Ok(_) => Librsvg::Pending { metadata, result },
+        Err(_) => Librsvg::Settled,
+    }
+}
+
 /// A decoded frame and its reusable renderer buffer.
 struct LoadedFrame {
     image: CursorImage,
@@ -522,14 +538,23 @@ struct Loaded {
     delays: Vec<u32>,
     theme: Option<String>,
     name: String,
+    /// Where the pixels came from: `librsvg` (GNOME Shell's own SVG
+    /// path), `resvg` (the in-process SVG fallback while or when librsvg
+    /// is unavailable), `xcursor`, or `builtin`.
+    rasterizer: &'static str,
 }
 
 impl Loaded {
     fn new(image: CursorImage, theme: Option<String>, name: String) -> Self {
-        Self::from_frames(vec![(image, 0)], theme, name)
+        Self::from_frames(vec![(image, 0)], theme, name, "builtin")
     }
 
-    fn from_frames(frames: Vec<(CursorImage, u32)>, theme: Option<String>, name: String) -> Self {
+    fn from_frames(
+        frames: Vec<(CursorImage, u32)>,
+        theme: Option<String>,
+        name: String,
+        rasterizer: &'static str,
+    ) -> Self {
         let mut delays = Vec::with_capacity(frames.len());
         let frames = frames
             .into_iter()
@@ -551,8 +576,19 @@ impl Loaded {
             delays,
             theme,
             name,
+            rasterizer,
         }
     }
+}
+
+/// GNOME Shell's rasterization of one scalable cursor, in flight on a
+/// worker thread or settled.
+enum Librsvg {
+    Pending {
+        metadata: PathBuf,
+        result: std::sync::mpsc::Receiver<Option<Vec<(CursorImage, u32)>>>,
+    },
+    Settled,
 }
 
 /// What the pointer showed last on the output under it, for the state
@@ -564,16 +600,22 @@ struct Shown {
     /// Shape name for `named`.
     name: Option<&'static str>,
     /// Which shape requested it: `client` (cursor-shape protocol),
-    /// `grab` (the compositor's move/resize), or `default`.
+    /// `grab` (the compositor's move/resize), `busy` (a pending app
+    /// launch), or `default`.
     source: &'static str,
     /// Theme holding the image, `builtin` for the fallback arrow.
     theme: Option<String>,
     /// The theme file's name (`left_ptr` for a theme without `default`).
     file: Option<String>,
+    /// `librsvg`, `resvg`, `xcursor` or `builtin` (see [`Loaded`]).
+    rasterizer: Option<&'static str>,
     /// Image buffer size in pixels.
     image: Option<(u32, u32)>,
     /// Drawn size in logical pixels.
     logical: Option<(f64, f64)>,
+    /// Drawn size in physical pixels, shake to find's magnification
+    /// included (#1647).
+    drawn: Option<(u32, u32)>,
     scale: f64,
     animation_frame: usize,
     animation_frames: usize,
@@ -608,6 +650,39 @@ impl Pointer {
             CursorImageStatus::Surface(_) => Self::Named(CursorIcon::Default, "default"),
         }
     }
+
+    /// The pointer on the lock screen (#1879): the lock client's own
+    /// request once the pointer is on its surface, else the default
+    /// arrow. Nothing from the session behind the lock shows over it: not
+    /// a window's cursor or hidden request, not a move/resize grab's
+    /// cursor, and not a pending launch's busy cursor.
+    pub fn resolve_locked(status: &CursorImageStatus, on_lock_surface: bool) -> Self {
+        Self::resolve(status, None, on_lock_surface)
+    }
+
+    /// Mutter's global cursor while a startup sequence is pending
+    /// (`meta_compositor_update_global_cursor`, compositor.c:1132-1146):
+    /// every theme cursor becomes `CLUTTER_CURSOR_WAIT`
+    /// (`meta_backend_get_cursor`, meta-backend.c:2164-2177), the hidden
+    /// one (`CLUTTER_CURSOR_NONE`) included; a client's own cursor surface
+    /// does not come from the theme and stays.
+    pub fn busy(self, busy: bool) -> Self {
+        match self {
+            Self::Named(..) | Self::Hidden if busy => Self::Named(CursorIcon::Wait, "busy"),
+            other => other,
+        }
+    }
+
+    /// GNOME's hover-click gesture mode shows the crosshair while the
+    /// pointer's direction is read (dwellClick.js sets
+    /// `Meta.Cursor.CROSSHAIR`), over whatever the client asked for.
+    pub fn gesture(self, gesture: bool) -> Self {
+        if gesture {
+            Self::Named(CursorIcon::Crosshair, "gesture")
+        } else {
+            self
+        }
+    }
 }
 
 /// The cursor elements of one output's frame, drawn above everything.
@@ -630,9 +705,14 @@ pub struct Cursor {
     chain: Vec<String>,
     /// Images by load size and shape; `None` caches a miss.
     cache: HashMap<(u32, CursorIcon), Option<Loaded>>,
+    /// Scalable cache entries drawn with resvg until GNOME Shell's librsvg
+    /// rasterization of them arrives (#1523).
+    librsvg: HashMap<(u32, CursorIcon), Librsvg>,
     builtin: HashMap<u32, Loaded>,
     shown: Option<Shown>,
     pub locate: LocatePointer,
+    /// Shake to find the pointer (#1647): the drawn cursor's magnification.
+    pub shake: crate::shake::ShakeToFind,
     animation_icon: Option<CursorIcon>,
     animation_started: Duration,
 }
@@ -651,9 +731,11 @@ impl Cursor {
             dirs: Vec::new(),
             chain: Vec::new(),
             cache: HashMap::new(),
+            librsvg: HashMap::new(),
             builtin: HashMap::new(),
             shown: None,
             locate: LocatePointer::default(),
+            shake: crate::shake::ShakeToFind::default(),
             animation_icon: None,
             animation_started: Duration::ZERO,
         };
@@ -678,7 +760,7 @@ impl Cursor {
         self.size = size;
         self.dirs = search_path(|k| std::env::var(k).ok());
         self.chain = theme_chain(&self.dirs, &self.theme);
-        self.cache.clear();
+        self.clear_cache();
         self.builtin.clear();
         self.animation_icon = None;
         eprintln!(
@@ -692,9 +774,50 @@ impl Cursor {
         self.locate.set_enabled(enabled);
     }
 
+    fn clear_cache(&mut self) {
+        self.cache.clear();
+        // Dropping a pending receiver discards that worker's late answer.
+        self.librsvg.clear();
+    }
+
+    /// Swap in every librsvg rasterization that has arrived. A failed or
+    /// abandoned one leaves resvg's frames in place.
+    fn poll_librsvg(&mut self) {
+        for (key, job) in self.librsvg.iter_mut() {
+            let Librsvg::Pending { metadata, result } = job else {
+                continue;
+            };
+            let frames = match result.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                Ok(frames) => frames,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            };
+            let Some(Some(current)) = self.cache.get_mut(key) else {
+                *job = Librsvg::Settled;
+                continue;
+            };
+            match frames {
+                Some(frames) if frames.len() == current.frames.len() => {
+                    *current = Loaded::from_frames(
+                        frames,
+                        current.theme.take(),
+                        std::mem::take(&mut current.name),
+                        "librsvg",
+                    );
+                }
+                _ => eprintln!(
+                    "tuna-compositor: cursor {}: GNOME's librsvg rasterization unavailable; drawing resvg's",
+                    metadata.display()
+                ),
+            }
+            *job = Librsvg::Settled;
+        }
+    }
+
     /// The image for `icon` at an output `scale`: from the theme chain,
     /// else the theme's default arrow, else the built-in one.
     fn loaded(&mut self, icon: CursorIcon, scale: f64) -> &Loaded {
+        self.poll_librsvg();
         let wanted = load_size(self.size, scale);
         let raster_size = crate::cursor_svg::raster_size(self.size, scale);
         for icon in [icon, CursorIcon::Default] {
@@ -707,7 +830,19 @@ impl Cursor {
                     wanted,
                     raster_size,
                 )
-                .map(|(found, frames)| Loaded::from_frames(frames, Some(found.theme), found.name));
+                .map(|(found, frames)| {
+                    let scalable = found.path.file_name() == Some("metadata.json".as_ref());
+                    if scalable {
+                        // GNOME Shell draws these with librsvg; resvg's
+                        // anti-aliasing and blur differ visibly (#1523).
+                        // Ask the isolated helper and draw resvg's frames
+                        // until its answer lands (`poll_librsvg`).
+                        self.librsvg
+                            .insert(key, spawn_librsvg(found.path.clone(), raster_size));
+                    }
+                    let rasterizer = if scalable { "resvg" } else { "xcursor" };
+                    Loaded::from_frames(frames, Some(found.theme), found.name, rasterizer)
+                });
                 let bytes = |loaded: &Loaded| {
                     loaded
                         .frames
@@ -720,7 +855,9 @@ impl Cursor {
                 if self.cache.len() >= MAX_CACHE_ENTRIES
                     || used.saturating_add(incoming) > MAX_CACHE_BYTES
                 {
-                    self.cache.clear();
+                    let pending = self.librsvg.remove(&key);
+                    self.clear_cache();
+                    self.librsvg.extend(pending.map(|job| (key, job)));
                 }
                 self.cache.insert(key, loaded);
             }
@@ -825,8 +962,10 @@ impl Cursor {
             source: "client",
             theme: None,
             file: None,
+            rasterizer: None,
             image: None,
             logical: None,
+            drawn: None,
             scale,
             animation_frame: 0,
             animation_frames: 0,
@@ -834,6 +973,10 @@ impl Cursor {
         if !matches!(what, Pointer::Named(..)) {
             self.animation_icon = None;
         }
+        // Shake to find (#1647): the whole sprite grows about its hotspot.
+        // Theme images rasterize at the next whole magnification, so the
+        // enlarged cursor stays sharp and the cache sees few sizes.
+        let magnification = self.shake.magnification(now);
         match what {
             Pointer::Hidden => {}
             Pointer::Named(icon, source) => {
@@ -843,15 +986,21 @@ impl Cursor {
                     self.animation_started = now;
                 }
                 let elapsed = now.saturating_sub(self.animation_started);
-                let loaded = self.loaded(*icon, scale);
+                let raster_scale = if magnification > 1.0 {
+                    scale * magnification.ceil()
+                } else {
+                    scale
+                };
+                let loaded = self.loaded(*icon, raster_scale);
                 let index = animation_frame(&loaded.delays, elapsed);
                 let frame = &loaded.frames[index];
                 let ((w, h), (hx, hy)) = frame.image.logical(size);
+                let drawn = scale * magnification;
                 let at: Point<f64, Physical> =
-                    (hotspot.x - hx * scale, hotspot.y - hy * scale).into();
+                    (hotspot.x - hx * drawn, hotspot.y - hy * drawn).into();
                 let physical = (
-                    (w * scale).round().max(1.0) as i32,
-                    (h * scale).round().max(1.0) as i32,
+                    (w * drawn).round().max(1.0) as i32,
+                    (h * drawn).round().max(1.0) as i32,
                 );
                 let src = Rectangle::from_size(
                     (f64::from(frame.image.width), f64::from(frame.image.height)).into(),
@@ -873,8 +1022,10 @@ impl Cursor {
                     source,
                     theme: Some(loaded.theme.clone().unwrap_or_else(|| "builtin".into())),
                     file: Some(loaded.name.clone()),
+                    rasterizer: Some(loaded.rasterizer),
                     image: Some((frame.image.width, frame.image.height)),
                     logical: Some((w, h)),
+                    drawn: Some((physical.0 as u32, physical.1 as u32)),
                     scale,
                     animation_frame: index,
                     animation_frames: loaded.frames.len(),
@@ -888,16 +1039,17 @@ impl Cursor {
                         .and_then(|d| d.lock().ok().map(|a| a.hotspot))
                 })
                 .unwrap_or_default();
+                let drawn = scale * magnification;
                 let at: Point<f64, Physical> = (
-                    hotspot.x - f64::from(offset.x) * scale,
-                    hotspot.y - f64::from(offset.y) * scale,
+                    hotspot.x - f64::from(offset.x) * drawn,
+                    hotspot.y - f64::from(offset.y) * drawn,
                 )
                     .into();
                 out.surface = render_elements_from_surface_tree(
                     renderer,
                     surface,
                     at.to_i32_round(),
-                    scale,
+                    drawn,
                     1.0,
                     Kind::Cursor,
                 );
@@ -908,8 +1060,12 @@ impl Cursor {
                     source: "client",
                     theme: None,
                     file: None,
+                    rasterizer: None,
                     image: size.map(|(_, buffer)| buffer),
                     logical: size.map(|(logical, _)| logical),
+                    drawn: size.map(|((w, h), _)| {
+                        ((w * drawn).round() as u32, (h * drawn).round() as u32)
+                    }),
                     scale,
                     animation_frame: 0,
                     animation_frames: 0,
@@ -953,16 +1109,33 @@ impl Cursor {
     /// frame must be repainted even without input.
     pub fn animating(&self, now: Duration) -> bool {
         self.locate.active(now)
+            || self.shake.animating(now)
+            // Repaint until a pending librsvg rasterization is swapped in.
+            || self
+                .librsvg
+                .values()
+                .any(|job| matches!(job, Librsvg::Pending { .. }))
             || self
                 .shown
                 .as_ref()
                 .is_some_and(|shown| shown.animation_frames > 1)
     }
 
+    /// Whether the last frame drew a pointer image, with nothing about
+    /// which or where: the lock screen's pointer is checked by this
+    /// alone, as the cursor's diagnostics are redacted while locked
+    /// (#1879).
+    pub fn drawn(&self) -> bool {
+        self.shown
+            .as_ref()
+            .is_some_and(|shown| shown.kind != "hidden")
+    }
+
     /// A lock is a privacy boundary, including a D-Bus lock without input.
     /// Keep preference/theme caches, but discard activity and rendered history.
     pub fn on_lock(&mut self) {
         self.locate.on_lock();
+        self.shake.settle();
         self.shown = None;
         self.animation_icon = None;
     }
@@ -988,12 +1161,15 @@ impl Cursor {
             "source": shown.map(|s| s.source),
             "image_theme": shown.and_then(|s| s.theme.clone()),
             "file": shown.and_then(|s| s.file.clone()),
+            "rasterizer": shown.and_then(|s| s.rasterizer),
             "image": shown.and_then(|s| s.image).map(|(w, h)| [w, h]),
             "logical": shown.and_then(|s| s.logical).map(|(w, h)| [w, h]),
+            "drawn": shown.and_then(|s| s.drawn).map(|(w, h)| [w, h]),
             "scale": shown.map(|s| s.scale),
             "animation_frame": shown.map(|s| s.animation_frame),
             "animation_frames": shown.map(|s| s.animation_frames),
             "locate_pointer": self.locate.snapshot(now),
+            "shake": self.shake.snapshot(now),
         })
     }
 }
@@ -1312,7 +1488,8 @@ impl LocatePointer {
             }
             ManagerInput::Button { .. }
             | ManagerInput::Axis { .. }
-            | ManagerInput::SwipeBegin { .. } => {
+            | ManagerInput::SwipeBegin { .. }
+            | ManagerInput::TouchDown { .. } => {
                 self.armed = None;
                 false
             }
@@ -1717,6 +1894,73 @@ mod tests {
     }
 
     #[test]
+    fn scalable_cursors_switch_to_gnome_librsvg_frames_when_they_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let svg = dir.path().join("Fixture/cursors_scalable/default");
+        std::fs::create_dir_all(&svg).unwrap();
+        std::fs::write(svg.join("default.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="red"/></svg>"#).unwrap();
+        std::fs::write(
+            svg.join("metadata.json"),
+            r#"[{"filename":"default.svg","nominal_size":24}]"#,
+        )
+        .unwrap();
+        let mut cursor = Cursor::new();
+        cursor.dirs = vec![dir.path().into()];
+        cursor.chain = vec!["Fixture".into()];
+        cursor.clear_cache();
+        let key = (24, CursorIcon::Default);
+        // resvg draws at once; GNOME's librsvg rasterization is requested.
+        assert_eq!(cursor.loaded(CursorIcon::Default, 1.0).rasterizer, "resvg");
+        assert!(cursor.librsvg.contains_key(&key));
+        let answer = |cursor: &mut Cursor| {
+            let (sender, result) = std::sync::mpsc::channel();
+            cursor.librsvg.insert(
+                key,
+                Librsvg::Pending {
+                    metadata: svg.join("metadata.json"),
+                    result,
+                },
+            );
+            sender
+        };
+        let sender = answer(&mut cursor);
+        // Pending work keeps frames coming so the swap reaches the screen.
+        assert!(cursor.animating(Duration::ZERO));
+        let green = CursorImage {
+            nominal: 24,
+            width: 24,
+            height: 24,
+            hotspot: (0.0, 0.0),
+            pixels: [0, 255, 0, 255].repeat(24 * 24),
+        };
+        sender.send(Some(vec![(green.clone(), 0)])).unwrap();
+        let loaded = cursor.loaded(CursorIcon::Default, 1.0);
+        assert_eq!(loaded.rasterizer, "librsvg");
+        assert_eq!(loaded.theme.as_deref(), Some("Fixture"));
+        assert_eq!(loaded.frames[0].image, green);
+        assert!(!cursor.animating(Duration::ZERO));
+        // A failed or mismatched answer leaves resvg's frames.
+        for frames in [None, Some(vec![(green.clone(), 0), (green, 0)])] {
+            cursor.clear_cache();
+            cursor.loaded(CursorIcon::Default, 1.0);
+            let sender = answer(&mut cursor);
+            sender.send(frames).unwrap();
+            let loaded = cursor.loaded(CursorIcon::Default, 1.0);
+            assert_eq!(loaded.rasterizer, "resvg");
+            assert_eq!(&loaded.frames[0].image.pixels[..4], &[0, 0, 255, 255]);
+        }
+        // Legacy themes are not sent to librsvg.
+        theme(dir.path(), "Legacy", None, &["default"]);
+        cursor.chain = vec!["Legacy".into()];
+        cursor.clear_cache();
+        assert_eq!(
+            cursor.loaded(CursorIcon::Default, 1.0).rasterizer,
+            "xcursor"
+        );
+        assert!(cursor.librsvg.is_empty());
+    }
+
+    #[test]
     fn theme_work_is_bounded_and_fallback_names_survive_fanout() {
         let tmp = tempfile::tempdir().unwrap();
         let parents = (0..200)
@@ -1924,6 +2168,64 @@ mod tests {
             Pointer::resolve(&CursorImageStatus::Hidden, None, true),
             Pointer::Hidden
         );
+    }
+
+    /// #1879: the lock screen shows the arrow until the pointer is on a
+    /// lock surface, then only the lock client's request.
+    #[test]
+    fn the_lock_screen_shows_the_arrow_or_the_lock_client_s_cursor() {
+        let text = CursorImageStatus::Named(CursorIcon::Text);
+        let arrow = Pointer::Named(CursorIcon::Default, "default");
+        assert_eq!(Pointer::resolve_locked(&text, false), arrow);
+        assert_eq!(
+            Pointer::resolve_locked(&CursorImageStatus::Hidden, false),
+            arrow,
+            "a pre-lock client's hidden cursor never hides the lock's"
+        );
+        assert_eq!(
+            Pointer::resolve_locked(&text, true),
+            Pointer::Named(CursorIcon::Text, "client")
+        );
+        assert_eq!(
+            Pointer::resolve_locked(&CursorImageStatus::Hidden, true),
+            Pointer::Hidden,
+            "the lock client may hide its own cursor"
+        );
+    }
+
+    /// #1203: gesture mode shows the crosshair over any cursor, and
+    /// leaves the cursor alone otherwise.
+    #[test]
+    fn gesture_mode_shows_the_crosshair() {
+        let crosshair = Pointer::Named(CursorIcon::Crosshair, "gesture");
+        for shown in [
+            Pointer::Hidden,
+            Pointer::Named(CursorIcon::Text, "client"),
+            Pointer::Named(CursorIcon::Default, "default"),
+        ] {
+            assert_eq!(shown.clone().gesture(false), shown);
+            assert_eq!(shown.gesture(true), crosshair);
+        }
+    }
+
+    /// #1193, mutter 51 `meta_backend_get_cursor`: a pending startup
+    /// sequence overrides every theme cursor (grab, client shape, default,
+    /// hidden) with `CLUTTER_CURSOR_WAIT`, found under its CSS and X names.
+    #[test]
+    fn a_pending_launch_shows_the_wait_cursor_over_theme_cursors() {
+        let named = CursorImageStatus::Named(CursorIcon::Crosshair);
+        let busy = Pointer::Named(CursorIcon::Wait, "busy");
+        for (status, grab, focused) in [
+            (&named, None, true),
+            (&named, None, false),
+            (&named, Some(CursorIcon::Move), true),
+            (&CursorImageStatus::Hidden, None, true),
+        ] {
+            let shown = Pointer::resolve(status, grab, focused);
+            assert_eq!(shown.clone().busy(false), shown, "nothing pending");
+            assert_eq!(shown.busy(true), busy);
+        }
+        assert_eq!(icon_names(CursorIcon::Wait)[..2], ["wait", "watch"]);
     }
 
     #[test]

@@ -44,6 +44,12 @@ impl RuntimeAids {
         self.engine.active() || self.pointer.active()
     }
 
+    /// Whether hover click is reading a gesture's direction; the pointer
+    /// shows the crosshair meanwhile (#1203).
+    pub(super) fn gesture_active(&self) -> bool {
+        self.pointer.gesture_active()
+    }
+
     /// How long until an aid's timer is due (Slow Keys, the Shift-hold
     /// shortcut, Mouse Keys motion, hover and secondary clicks), for the
     /// loop's wake (#503); `None` while none is pending. Only the engines
@@ -345,6 +351,7 @@ pub(super) fn keymap_changed(
     old.xkb_layout != new.xkb_layout
         || old.xkb_variant != new.xkb_variant
         || old.xkb_options != new.xkb_options
+        || old.xkb_model != new.xkb_model
 }
 
 #[cfg(test)]
@@ -366,6 +373,10 @@ mod keymap_tests {
             },
             InputSettings {
                 xkb_options: "ctrl:swapcaps".into(),
+                ..old.clone()
+            },
+            InputSettings {
+                xkb_model: "pc104".into(),
                 ..old.clone()
             },
         ] {

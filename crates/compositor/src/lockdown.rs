@@ -22,7 +22,7 @@
 //! |---|---|---|
 //! | `disable-command-line` | shell | Run a Command dialog, Alt+F2 (`runDialog.js` `open()`) |
 //! | `disable-log-out` | shell | power menu Log Out…, Restart… and Power Off… (`systemActions.js`; gnome-session `gsm-manager.c` `CanShutdown`/`CanReboot`/`Logout`); Suspend stays; nested sessions lose their only row and show no menu |
-//! | `disable-user-switching` | shell | Switch User… row and the unlock dialog's other-user button (`systemActions.js`, `unlockDialog.js`); Tuna ships neither, so the restriction holds by absence and [`LockdownPolicy::user_switching_allowed`] gates them when they land |
+//! | `disable-user-switching` | shell | Switch User… row and the unlock dialog's other-user button (`systemActions.js`, `unlockDialog.js`); the shell hides both and re-checks on activation |
 //! | `disable-lock-screen` | compositor + shell | `Lock` control command, idle lock, shell lock button, screensaver/logind/sleep lock requests (`screenShield.js` `lock()`, `systemActions.js` `_updateLockScreen`); denied, never weakened (see below) |
 //! | `disable-show-password` | shell | password peek icons: unlock prompt, polkit, network secrets (`st-password-entry.c`) |
 //! | `disable-save-to-disk` | shell + compositor + apps | shell screenshots stay on the clipboard and screencasts refuse (`screenshot.js` `_storeScreenshot`, `screencastService.js`); the portal's `org.gnome.Shell.Screenshot` calls are refused (`_createScreenshot`); applications' Save As dialogs stay app-owned |

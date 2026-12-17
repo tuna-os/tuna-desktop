@@ -218,6 +218,19 @@ impl WorkspacePopup {
         self.arm_hold(SHOW_FOR);
     }
 
+    /// Hide the popup at once, cancelling any fade and hold.
+    pub fn dismiss(&self) {
+        self.fade.set(self.fade.get().wrapping_add(1));
+        if let Some(id) = self.hold.borrow_mut().take() {
+            id.remove();
+        }
+        if self.window.is_visible() {
+            self.set_opacity(0.0);
+            self.window.set_visible(false);
+            trace(format_args!("dismissed"));
+        }
+    }
+
     /// Wait (real time) `after`, then fade out once the hold has run on
     /// animation time. Real time reaches it on the first wake; a frozen
     /// proof clock keeps it waiting, re-checked at most every 50 ms.

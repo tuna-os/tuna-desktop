@@ -12,7 +12,7 @@ SCRIPT = (ROOT / 'scripts/tuna-auth-owner-ci-proof').read_text()
 BLOCKS = [part.split('\nPY\n', 1)[0] for part in SCRIPT.split("<<'PY'\n")[1:]]
 
 
-CONVERSATION_KEYS = ['fingerprint_unavailable_denied', 'second_password_conversation_denied', 'stale_sequence_dropped', 'distinct_answers_per_question', 'info_and_error_relayed', 'wrong_pin_denied_with_problem', 'cancel_denied_silently', 'fresh_answers_unlock']
+CONVERSATION_KEYS = ['fingerprint_unavailable_denied', 'second_password_conversation_denied', 'stale_sequence_dropped', 'distinct_answers_per_question', 'info_and_error_relayed', 'wrong_pin_denied_with_problem', 'cancel_denied_silently', 'fresh_answers_unlock', 'unlock_restores_session_intact']
 FINGERPRINT_KEYS = ['expired_account_match_denied', 'max_tries_unavailable', 'timed_out_unavailable', 'lock_budget_refuses_before_pam', 'password_unaffected', 'retry_then_match_unlocks']
 SETTING_KEYS = ['setting_off_refused_before_pam']
 
@@ -86,7 +86,7 @@ class Admission(unittest.TestCase):
         original = copy.deepcopy(self.rows)
         for target in [0, 1]:
             for field, wrong in [('kind', ['example']), ('profile', not original[target]['profile']['test']),
-                                 ('package', 'wrong-package'), ('source', str(ROOT/'crates/shell-host/src/main.rs'))]:
+                                 ('package', 'wrong-package'), ('source', str(ROOT/'crates/shell-host/src/lib.rs'))]:
                 self.rows = copy.deepcopy(original)
                 if field == 'kind': self.rows[target]['target']['kind'] = wrong
                 elif field == 'profile': self.rows[target]['profile']['test'] = wrong
@@ -105,7 +105,7 @@ class Admission(unittest.TestCase):
     def test_final_admission_reuses_exact_matcher(self):
         self.admit()
         rows = self.rows
-        rows[0]['target']['src_path'] = str(ROOT/'crates/shell-host/src/main.rs')
+        rows[0]['target']['src_path'] = str(ROOT/'crates/shell-host/src/lib.rs')
         (self.out/'build.json').write_text('\n'.join(map(json.dumps, rows))+'\n')
         with self.assertRaises(AssertionError): self.execute(BLOCKS[1])
 

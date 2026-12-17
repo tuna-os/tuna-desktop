@@ -1,0 +1,126 @@
+#!/bin/sh
+# Inside the blur reference container: Tuna's opt-in shell blur
+# (org.tuna.shell.blur) on the candidate compositor and its GTK 4.24
+# shell, nested on Xvfb at 1920x1200, scale 1, over a wallpaper of
+# one-pixel black and white columns. It runs its own session bus: the
+# shell and gsettings share one dconf, so every step changes the key live.
+# Writes, in OUT, shell-<step>.png (the Xvfb frame) and shell-<step>.json
+# (the compositor's layer surfaces with their committed blur regions):
+#   off           key unset (GNOME 51's default)
+#   off-overview  the overview open, key unset
+#   on            enabled while the shell runs
+#   overview      the overview open: GNOME's see-through bar, the dash
+#   near          a maximized window reaches the bar
+#   on-again      the window is gone
+#   off-again     disabled while the shell runs
+# plus shell-off.offset, the size the compositor log (the shell's
+# WAYLAND_DEBUG=client requests among it) had when the key was set.
+set -eu
+# A session bus of its own, inside this throwaway container.
+[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || exec dbus-run-session -- "$0" "$@"
+OUT="${OUT:-/out}"
+BREF="${BREF:-/bref}"
+CANDIDATE="${CANDIDATE:-/candidate}"
+COMPOSITOR="$CANDIDATE/usr/bin/tuna-compositor"
+export DISPLAY="${DISPLAY:-:98}" GSK_RENDERER=gl GDK_BACKEND=wayland
+export HOME="$OUT/shell-home" XDG_RUNTIME_DIR="$OUT/shell-runtime"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
+unset WAYLAND_DISPLAY GSETTINGS_BACKEND
+umask 077
+rm -rf "$HOME" "$XDG_RUNTIME_DIR"
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+pids=""
+cleanup() {
+    for pid in $pids; do kill "$pid" 2>/dev/null || true; done
+}
+trap cleanup EXIT INT TERM
+# The candidate's own schema beside the system's, as its package installs it.
+mkdir -p "$HOME/schemas"
+cp "$CANDIDATE/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$HOME/schemas/"
+glib-compile-schemas --strict "$HOME/schemas"
+export GSETTINGS_SCHEMA_DIR="$HOME/schemas"
+# dconf-service, activated by the first write, must keep the same
+# database the shell reads.
+dbus-update-activation-environment HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME \
+    XDG_RUNTIME_DIR GSETTINGS_SCHEMA_DIR
+# One-pixel black and white columns: unblurred, the bar shows them.
+python3 - "$OUT/shell-stripes.png" <<'EOF'
+import sys
+from PIL import Image
+row = bytes(255 * (x % 2) for x in range(1920))
+Image.frombytes("L", (1920, 1200), row * 1200).save(sys.argv[1])
+EOF
+gsettings set org.gnome.desktop.interface enable-animations false
+for key in picture-uri picture-uri-dark; do
+    gsettings set org.gnome.desktop.background "$key" "file://$OUT/shell-stripes.png"
+done
+gsettings set org.gnome.desktop.background picture-options zoom
+Xvfb "$DISPLAY" -screen 0 1920x1200x24 >"$OUT/shell-xvfb.log" 2>&1 &
+pids="$!"
+for _ in $(seq 1 50); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.2; done
+export TUNA_COMPOSITOR_STATE="$OUT/shell-state.json"
+rm -f "$TUNA_COMPOSITOR_STATE"
+# WAYLAND_DEBUG reaches the shell the compositor starts beside it; the
+# compositor itself is the Wayland server and an X11 client here.
+WAYLAND_DEBUG=client "$COMPOSITOR" --backend winit --width 1920 --height 1200 --scale 1 \
+    --socket tuna-shell-blur >"$OUT/shell-compositor.log" 2>&1 &
+pids="$pids $!"
+wid=""
+for _ in $(seq 1 60); do
+    wid="$(xdotool search --name Smithay 2>/dev/null | head -1 || true)"
+    [ -z "$wid" ] || break
+    sleep 0.2
+done
+[ -n "$wid" ]
+xdotool windowsize "$wid" 1920 1200
+# wait_for TEST: poll the state file until the jq TEST holds (30 s).
+wait_for() {
+    for _ in $(seq 1 150); do
+        jq -e "$1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 && return 0
+        sleep 0.2
+    done
+    echo "shell blur: never saw $1" >&2
+    return 1
+}
+PANEL='.layers[] | select(.namespace == "tuna-panel")'
+# capture STEP: the frame and the layer surfaces once the scene settled.
+capture() {
+    sleep 2
+    scrot -o "$OUT/shell-$1.png"
+    jq '{layers}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
+}
+# overview STEP: open the overview (Super), capture STEP, close it.
+overview() {
+    xdotool windowfocus --sync "$wid"
+    xdotool key --clearmodifiers super
+    wait_for '.overview_open and ([.layers[] | select(.namespace == "tuna-shell-dash")] | length == 1)'
+    wait_for "$2"
+    capture "$1"
+    xdotool key --clearmodifiers super
+    wait_for '.overview_open | not'
+}
+DASH='.layers[] | select(.namespace == "tuna-shell-dash")'
+wait_for "[$PANEL] | length == 1"
+capture off
+overview off-overview "$PANEL | .blur_region == null"
+stat -c %s "$OUT/shell-compositor.log" >"$OUT/shell-off.offset"
+gsettings set org.tuna.shell.blur enabled true
+wait_for "$PANEL | .blur_region != null"
+capture on
+overview overview "($DASH | .blur_region != null) and ($PANEL | .blur_region == null)"
+wait_for "$PANEL | .blur_region != null"
+WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" stripes >"$OUT/shell-window.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for ".windows | any(.app_id == \"org.tuna.BlurProbe.Stripes\")"
+wait_for "$PANEL | .blur_region == null"
+capture near
+kill "$client"
+wait_for ".windows | length == 0"
+wait_for "$PANEL | .blur_region != null"
+capture on-again
+gsettings set org.tuna.shell.blur enabled false
+wait_for "$PANEL | .blur_region == null"
+capture off-again
+grep -h 'tuna-shell-gtk: shell blur' "$OUT/shell-compositor.log" >"$OUT/shell-blur-states.txt" || true
+echo "shell blur done"

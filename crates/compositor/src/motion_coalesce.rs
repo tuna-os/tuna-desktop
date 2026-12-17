@@ -356,6 +356,8 @@ mod tests {
             ManagerInput::Axis {
                 horizontal: 0.0,
                 vertical: 120.0,
+                source: crate::windows::ScrollSource::Wheel,
+                inverted: false,
                 stop: AxisStop::default(),
                 time: 2,
             },

@@ -11,7 +11,16 @@ before decoding.
 
 ## Public API (`src/lib.rs`)
 
-- Framing: `encode_frame`, `decode_frame`, `DecodeError`, `MAX_FRAME_BYTES`.
+- Envelope (`src/framing.rs`, ADR 0004 seam 1): `framing::encode`,
+  `framing::decode`, `framing::complete_frame_len`, `framing::body_len`,
+  `framing::FrameError`, `framing::PREFIX_LEN` and `MAX_FRAME_BYTES` (also
+  at the crate root). Generic over any serde type, and imports nothing from
+  the message schema; `FrameError` covers only truncated, oversize and
+  malformed frames.
+- Messages on the wire: `encode_frame`, `decode_frame` and `DecodeError`
+  apply the envelope to `Message`, then add the schema checks (title and
+  collection bounds, `Hello` major). `DecodeError` keeps the envelope
+  variants (`From<FrameError>`) so existing callers match unchanged.
 - Versioning: `ProtocolVersion`, `CURRENT_VERSION`. The current number is
   `ProtocolVersion::CURRENT` in `src/lib.rs`, whose doc comment lists every
   minor; the wire-change rules are in the
@@ -56,6 +65,112 @@ before decoding.
   (screenShield.js `_lockScreenShown`); `false` once it unlocks. The shell
   reports `org.gnome.ScreenSaver` active only while it is shown, because
   gnome-settings-daemon blanks the screen on `ActiveChanged(true)`.
+- Shell bus identity (0.52): `CommandKind::DeclareBusName { unique_name }`
+  (peers >=52 only) names the shell's session-bus connection. The
+  compositor admits D-Bus capture and Introspect calls as the shell only
+  from names the supervised shell's pidfd-pinned control session declared,
+  and denies the command from any other session (ADR 0010).
+- Mutter preferences and launches (0.53): `InputSettings::auto_maximize`
+  and `overlay_key` (mutter's `auto-maximize` and `overlay-key`), and
+  `CommandKind::BeginStartupSequence { app_id, wm_class }` (peers >=53
+  only): an app launch's startup sequence, the busy cursor until a window
+  of the app maps or 15 s pass. Strings are bounded by `MAX_TITLE_LEN`.
+- Remote access (0.54): `Message::RemoteAccess { handles }` (peers >=54
+  only) carries every active grant whole whenever the set changes, as
+  `RemoteAccessHandle { kind, id, owner, owner_name, recording, targets }`
+  (mutter's `MetaRemoteAccessHandle`: `RemoteAccessKind::ScreenCast`,
+  `RemoteDesktop` or `InputCapture`; `RemoteAccessOwner::Shell`, `Portal`
+  or `RemoteDesktopDaemon`; `RemoteAccessTarget::Monitor`, `Window`,
+  `Area` or `Input`). The shell's Stop answers
+  `CommandKind::StopRemoteAccess { kind, id }`, which revokes that grant
+  permanently. Bounded by `MAX_REMOTE_ACCESS_HANDLES`,
+  `MAX_REMOTE_ACCESS_TARGETS` and `MAX_TITLE_LEN`.
+- Screen wake (0.55): `CommandKind::WakeUpScreen` lifts the idle fade off
+  the locked, blanked screen when a notification reaches the lock screen's
+  list (screenShield.js `_wakeUpScreen`); it is `Denied` while unlocked,
+  never unlocks and does not count as user activity.
+- Input-panel OFF (0.62): `Message::HideInputPanel` (peers >=62 only)
+  follows the `OnScreenKeyboard` update of a text-input-v3 version 2
+  client's `hide_input_panel`, so the shell's keyboard closes at once.
+- Window near the top bar (0.63): `Message::WindowNearPanel { near }`
+  (peers >=63 only) says whether a normal window or dialog on the active
+  workspace reaches within `PANEL_PROXIMITY_MARGIN` (5) logical pixels of
+  the GTK top bar's bottom edge, Blur my Shell's window proximity rule;
+  the shell's opt-in blur turns the bar opaque while it holds.
+- Window attention (0.64): `Message::WindowAttention { window,
+  demands_attention, urgent }` (peers >=64 only) carries mutter's
+  `demands-attention` (a refused xdg-activation, an X11
+  `_NET_WM_STATE_DEMANDS_ATTENTION`) and `urgent` (the X11 urgency hint)
+  for every flagged window the taskbar does not skip, on change and in each
+  handshake; the shell posts gnome-shell's "“%s” is ready" notification.
+- Keyboard model (0.65): `InputSettings.xkb_model` carries
+  `org.gnome.desktop.input-sources xkb-model`; empty keeps xkbcommon's
+  default, and a model the installed rules lack falls back to it in the
+  compositor.
+- Smart-card unlock (0.66): `AuthService::Smartcard` (appended) starts
+  the lock screen's PIN conversation on the `tuna-lock-smartcard` PAM
+  service (`pam_sss`). It uses the password conversation's relay and Slot,
+  so it excludes the password service while it runs; the compositor
+  enforces `org.gnome.login-screen enable-smartcard-authentication`.
+- Overview window drag (0.67): `Message::OverviewWindowDrag { dragging }`
+  (peers >=67 only) says whether a window preview is being dragged in the
+  overview; sent on change and in a handshake only while a drag runs. The
+  shell fades the dash to opacity 128 and back (gnome-shell `dash.js`
+  `_onWindowDragBegin`, 125 ms ease-out-quad).
+- OSK text features (0.68, #1201): `Message::OskAutoShift { shift }`
+  (peers >=68 only) carries the shift level of GNOME's
+  `_updateLevelFromHints` for the focused field. `Some(true)` is a
+  sentence start, `Some(false)` is not, and `None` is a field without the
+  hint. The text of the field stays in the compositor. The
+  shell-to-compositor `OskInput::Delete { enabled }` is
+  `KeyboardController.toggleDelete`. The compositor refuses it from a
+  shell with an older minor.
+- Window-manager keys (0.69): `WindowAction` gains
+  `ToggleFullscreen`, `Raise`, `Lower`, `RaiseOrLower`,
+  `MaximizeVertically`, `MaximizeHorizontally`, `MoveToMonitor`,
+  `MoveTo` and `ToggleShowDesktop` (window id ignored), GNOME 51's
+  remaining `org.gnome.desktop.wm.keybindings` actions.
+- Dock overlap (0.70): `Message::DockOverlap { output, any, focused_app,
+  maximized, fullscreen }` (peers >=70 only) says which windows on the
+  active workspace intersect the shell's dock surface on `output`, for
+  Dash to Dock's intellihide modes, on change and in each handshake.
+- Blur behind whole windows (0.71): `CommandKind::SetBlurWindows { apps,
+  all, except }` names the windows the compositor blurs behind though
+  their clients ask for no region (Blur my Shell's applications), matched
+  on the app id or its last dot-separated part.
+- Blur look (0.72): `CommandKind::SetBlurStyle { sigma, brightness_milli }`
+  carries Blur my Shell's sigma and brightness for the shell's surfaces
+  and the windows of `SetBlurWindows`.
+- Dock pressure (0.73): `CommandKind::SetDockPressure { threshold }` makes
+  a hidden dock's edge strip a pointer barrier; the compositor answers a
+  push past it with `Message::DockPressure { output }` (peers >=73).
+- Colour filter (0.74): `InputSettings.color_filter` carries Tuna's
+  colour-vision filter (`org.tuna.shell.color-filter`, #1643), drawn by
+  the compositor as a screen-wide colour transform.
+- Clipboard history (0.75, extended 0.80): `CommandKind::SetClipboardHistory { enabled,
+  max_items, max_age_secs, sensitive_max_age_secs }` and
+  `CommandKind::ClipboardHistory { action }` (activate, remove, clear,
+  clear the clipboard, reveal, prepare edit, edit); the compositor sends
+  `Message::ClipboardHistory { current, items }`, `ClipItem` previews of
+  at most 1 KiB (never a sensitive item's text) plus optional `ClipThumbnail`
+  RGBA8 thumbnails up to 96x96 for image entries (0.80), and answers a reveal
+  with `Message::ClipboardRevealed { id, text }` (a `Secret`, at most
+  64 KiB) (peers >=80).
+- Shake to find the pointer (0.76): `InputSettings.shake_to_find` carries
+  `org.tuna.shell.pointer shake-to-find` (#1647); the compositor detects
+  the shake and enlarges the cursor it draws.
+- Switch monitor (0.77): `Message::MonitorSwitch { can_switch,
+  has_builtin, current }` (peers >=77 only) is what GNOME's switch-monitor
+  popup reads from mutter (`can_switch_config`, `has_builtin_panel`,
+  `get_switch_config`), sent on connect and on change; the shell answers
+  `CommandKind::SwitchMonitor { config: MonitorSwitchConfig }` and the
+  compositor applies mutter's layout for it as a temporary configuration.
+- Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
+  width }` tells the compositor where the shell drew Activities, so its
+  overview press follows the button when an extension menu sits first.
+- Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
+  the built-in panel to its next transform as a temporary display
+  configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
@@ -65,21 +180,31 @@ before decoding.
   `touchpad`, `mouse`, `trackball` and `pointing_stick` groups
   (`TouchpadSettings`, `MouseSettings`, `TrackballSettings`,
   `PointingStickSettings`) carry GNOME 51's per-device-class peripherals
-  keys. Every acceleration key uses `PointerAccelProfile`: the compositor
-  supports default, flat, and adaptive; custom curves are unsupported and
-  fall back to the device default.
+  keys. Every acceleration key uses `PointerAccelProfile`: default, flat,
+  adaptive, and custom.
+- Custom acceleration and typing timeout (0.56): `InputSettings::custom_accel`
+  (`CustomAccelConfigs`, one `CustomAccelCurve { step, speeds }` per pointer
+  class, GNOME's `custom-accel-config`) and
+  `InputSettings::disable_while_typing_timeout_ms` are appended after
+  `overlay_key`. A class whose profile is `Custom` gets its curve
+  after `CustomAccelCurve::or_mutter_fallback`; a curve libinput rejects
+  leaves the device default. Positional: both peers ship together.
 - Tokens and secrets: `ActivationToken`, `TokenMeta`, `Secret`.
 - Switcher and keybindings: `SwitcherAction`, `SwitcherKey`,
   `SwitcherThumbnail`, `WindowAction`, `Accelerator`, and the `MOD_*` and
   `MODE_*` constants.
 
-Its only dependencies are `postcard` and `serde`. Tests are inline in
-`src/lib.rs`.
+Its dependencies are `postcard`, `serde` and `tuna-output`. Schema tests
+are inline in `src/lib.rs` and in
+`crates/shell-control-schema/tests/protocol_schema_tests.rs`; the
+envelope's tests, including the check that `src/framing.rs` stays
+message-agnostic, are in
+`crates/shell-control-schema/tests/framing_tests.rs`.
 
 ## Dependents
 
-`tuna-compositor` (server side), `tuna-shell-host` (client in `control`),
-and `tuna-shell-gtk`.
+`tuna-compositor` (server side), `tuna-shell-host` (client in `control`, shared
+with `tuna-shell-gtk` and `tuna-ibus-bridge`), and `tuna-shell-gtk`.
 
 ## Docs
 

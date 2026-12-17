@@ -1,7 +1,11 @@
 //! Alt-Tab switcher, GNOME 51's AppSwitcher (`switch-applications`): a
 //! centered list of app tiles in most-recently-used order, one per app,
 //! each a 96px icon (smaller when many) over the app's name, the
-//! selection highlighted, an arrow under apps with several windows. The compositor owns the keys and the selection
+//! selection highlighted, an arrow under apps with several windows.
+//! With `switch-windows` it is GNOME's WindowSwitcher: a square item per
+//! window around its 128px preview, the app's 48px icon over the
+//! preview's bottom-right corner, and one title under the list, the
+//! selected window's. The compositor owns the keys and the selection
 //! (control model `switcher_*`); this module only draws it.
 
 use std::cell::{Cell, RefCell};
@@ -49,6 +53,17 @@ const POPUP_SPACING: i32 = 24;
 const LIST_MARGIN: i32 = 16;
 /// `.switcher-list` padding on each side.
 const LIST_PAD: i32 = 12;
+/// `.switcher-list` border on each side (`%osd_panel`).
+const LIST_BORDER: i32 = 1;
+/// A window's preview box in the window switcher (altTab.js
+/// `WINDOW_PREVIEW_SIZE`); the compositor fits the window into it.
+const WINDOW_PREVIEW_SIZE: i32 = 128;
+/// The app icon over a preview's corner (`APP_ICON_SIZE_SMALL`).
+const APP_ICON_SIZE_SMALL: i32 = 48;
+/// GNOME's arrow under an app with several windows: a third of the
+/// list's bottom padding high, twice that wide (AppSwitcher
+/// `vfunc_allocate`).
+const ARROW_HEIGHT: i32 = LIST_PAD / 3;
 /// Between a frame and its title (`.thumbnail-box` spacing).
 const BOX_SPACING: i32 = 6;
 /// The popup's fade-out, the thumbnails' fade in and out, and the
@@ -76,7 +91,9 @@ struct StripLayout {
 /// the monitor allows. `content_width` is the list's natural width and
 /// `overhead` its height less one frame (paddings, spacing, title).
 /// GNOME shrinks the frames until the list fits the space under the app
-/// row and keeps the list's width to the monitor, scrolling the rest.
+/// row and keeps the list's width to the monitor, scrolling the rest; the
+/// `.switcher-popup` has no padding, so the list may meet the monitor's
+/// edges (its shadow beyond them).
 fn strip_layout(
     monitor: (i32, i32),
     list_bottom: i32,
@@ -85,12 +102,12 @@ fn strip_layout(
     overhead: i32,
 ) -> StripLayout {
     let (mon_w, mon_h) = monitor;
-    let width = content_width.clamp(0, (mon_w - 2 * LIST_MARGIN).max(0));
-    let x = (center - width / 2).clamp(LIST_MARGIN, (mon_w - LIST_MARGIN - width).max(LIST_MARGIN));
+    let width = content_width.clamp(0, mon_w.max(0));
+    let x = (center - width / 2).clamp(0, (mon_w - width).max(0));
     let y = list_bottom + POPUP_SPACING;
-    // addClones: GNOME's sums leave the list two pixels short of the
-    // monitor's bottom edge.
-    let frame_height = (mon_h - y - overhead - 2).clamp(1, THUMBNAIL_SIZE);
+    // addClones: with its border, GNOME's sums bring the list down to
+    // the monitor's bottom edge.
+    let frame_height = (mon_h - y - overhead).clamp(1, THUMBNAIL_SIZE);
     let height = overhead + frame_height;
     StripLayout {
         x,
@@ -244,9 +261,43 @@ fn stop(widget: &impl IsA<gtk::Widget>, generation: &Cell<u64>) {
     widget.as_ref().set_opacity(1.0);
 }
 
+/// A switcher list: its row of items over the window switcher's one
+/// title (hidden while it lists apps). `role` is the list's accessible
+/// role: `Presentation` keeps it and all it holds from screen readers.
+fn list_with_title(role: gtk::AccessibleRole) -> (gtk::Box, gtk::Box, gtk::Label) {
+    let list = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .accessible_role(role)
+        .build();
+    list.add_css_class("switcher-list");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_halign(gtk::Align::Center);
+    list.append(&row);
+    // WindowSwitcher's `_label`: centred, as wide as the list, the
+    // selected window's title cut short rather than widening it.
+    let title = gtk::Label::new(None);
+    title.add_css_class("window-switcher-title");
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_max_width_chars(1);
+    title.set_hexpand(true);
+    title.set_visible(false);
+    list.append(&title);
+    (list, row, title)
+}
+
 pub struct SwitcherUi {
     window: gtk::ApplicationWindow,
+    list: gtk::Box,
     row: gtk::Box,
+    /// The window switcher's one title, the selected window's.
+    title: gtk::Label,
+    /// The window switcher's app icons, on their own surface the
+    /// compositor draws over the window images: the same list unpainted,
+    /// the same size and so centred in the same place as the popup.
+    icons_window: gtk::ApplicationWindow,
+    icons_list: gtk::Box,
+    icons_row: gtk::Box,
+    icons_title: gtk::Label,
     apps: Rc<LiveApps>,
     shown: RefCell<Shown>,
     /// The thumbnails' own surface, placed under the selected icon.
@@ -296,12 +347,29 @@ impl SwitcherUi {
         window.set_exclusive_zone(-1);
         window.set_title(Some("Switch Windows"));
         // GNOME's AppSwitcher: one rounded list of app tiles.
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        list.add_css_class("switcher-list");
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_halign(gtk::Align::Center);
-        list.append(&row);
+        let (list, row, title) = list_with_title(gtk::AccessibleRole::Generic);
         window.set_child(Some(&list));
+        // GNOME's WindowIcon stacks the app icon on the window's clone;
+        // here the compositor draws the window images over every surface
+        // but this one, which holds the icons.
+        let icons_window = gtk::ApplicationWindow::new(app);
+        icons_window.add_css_class("tuna-switcher");
+        icons_window.init_layer_shell();
+        icons_window.set_layer(Layer::Overlay);
+        icons_window.set_namespace(Some(tuna_shell_control::SWITCHER_ICONS_NAMESPACE));
+        icons_window.set_keyboard_mode(KeyboardMode::None);
+        icons_window.set_exclusive_zone(-1);
+        // A picture of the popup's icons: the pointer and screen readers
+        // meet the popup itself.
+        icons_window.connect_realize(|w| {
+            if let Some(surface) = w.surface() {
+                surface.set_input_region(Some(&gtk::cairo::Region::create()));
+            }
+        });
+        let (icons_list, icons_row, icons_title) =
+            list_with_title(gtk::AccessibleRole::Presentation);
+        icons_list.add_css_class("switcher-icons");
+        icons_window.set_child(Some(&icons_list));
         // The thumbnails: a second list, anchored top-left and moved by
         // its margins to sit centred under the selected icon.
         let thumbs_window = gtk::ApplicationWindow::new(app);
@@ -329,7 +397,13 @@ impl SwitcherUi {
         thumbs_window.set_child(Some(&thumbs_list));
         Rc::new(Self {
             window,
+            list,
             row,
+            title,
+            icons_window,
+            icons_list,
+            icons_row,
+            icons_title,
             apps,
             shown: Default::default(),
             thumbs_window,
@@ -380,25 +454,43 @@ impl SwitcherUi {
         if *self.shown.borrow() != now {
             if now.items.is_empty() {
                 // switcherPopup.js fadeAndDestroy: 100 ms to transparent,
-                // the window images in it fading along.
+                // the window images and the app icons in it fading along.
                 if self.window.is_visible() {
-                    let window = self.window.clone();
+                    let (window, icons) = (self.window.clone(), self.icons_window.clone());
+                    let hook = self.frame_hook.borrow().clone();
+                    let step: Rc<dyn Fn()> = {
+                        let (window, icons) = (window.clone(), icons.clone());
+                        Rc::new(move || {
+                            icons.set_opacity(window.opacity());
+                            if let Some(hook) = &hook {
+                                hook();
+                            }
+                        })
+                    };
                     fade(
                         &self.window,
                         0.0,
                         &self.popup_fade,
                         "popup-out",
-                        self.frame_hook.borrow().clone(),
+                        Some(step),
                         move || {
                             window.set_visible(false);
                             window.set_opacity(1.0);
+                            icons.set_visible(false);
+                            icons.set_opacity(1.0);
                         },
                     );
                 }
             } else {
                 stop(&self.window, &self.popup_fade);
+                self.icons_window.set_opacity(1.0);
                 let selected_name = self.rebuild(&now);
                 self.window.present();
+                if now.all_windows {
+                    self.icons_window.present();
+                } else {
+                    self.icons_window.set_visible(false);
+                }
                 // Orca's gnome-shell script follows the selected switcher
                 // item as its focus; say each newly selected one.
                 if now.selected != self.shown.borrow().selected {
@@ -613,7 +705,8 @@ impl SwitcherUi {
         let list_bottom = (mon_h - list_h) / 2 + list_h - LIST_MARGIN;
         let row_w = self.thumbs_row.measure(gtk::Orientation::Horizontal, -1).1;
         let row_h = self.thumbs_row.measure(gtk::Orientation::Vertical, -1).1;
-        let overhead = row_h - self.frame_height.get() + 2 * LIST_PAD;
+        let chrome = 2 * (LIST_PAD + LIST_BORDER);
+        let overhead = row_h - self.frame_height.get() + chrome;
         let center = self
             .shown
             .borrow()
@@ -633,7 +726,7 @@ impl SwitcherUi {
             (mon_w, mon_h),
             list_bottom,
             center,
-            row_w + 2 * LIST_PAD,
+            row_w + chrome,
             overhead,
         );
         let mut resized = false;
@@ -644,7 +737,7 @@ impl SwitcherUi {
             }
             resized = true;
         }
-        let content = layout.width - 2 * LIST_PAD;
+        let content = layout.width - chrome;
         if self.thumbs_scroller.max_content_width() != content {
             // Both bounds: the surface is sized to its minimum, and a
             // scroller's own minimum is nothing. Keep min <= max on the way.
@@ -807,12 +900,27 @@ impl SwitcherUi {
     /// Rebuild the tiles; the selected tile's accessible name.
     fn rebuild(&self, now: &Shown) -> Option<String> {
         let mut selected_name = None;
-        while let Some(child) = self.row.first_child() {
-            self.row.remove(&child);
-        }
+        clear(&self.row);
+        clear(&self.icons_row);
         self.tiles.borrow_mut().clear();
         self.window_frames.borrow_mut().clear();
         self.window_mode.set(now.all_windows);
+        for list in [&self.list, &self.icons_list] {
+            if now.all_windows {
+                list.add_css_class("window-switcher");
+            } else {
+                list.remove_css_class("window-switcher");
+            }
+        }
+        // WindowSwitcher's items are square (`super._init(true)`).
+        self.row.set_homogeneous(now.all_windows);
+        self.icons_row.set_homogeneous(now.all_windows);
+        if now.items.len() != self.shown.borrow().items.len() {
+            // A layer surface keeps its last size unless asked again; the
+            // icons' surface must stay the popup's size.
+            self.window.set_default_size(1, 1);
+            self.icons_window.set_default_size(1, 1);
+        }
         let apps = self.apps.get();
         let width = gtk::gdk::Display::default()
             .and_then(|d| d.monitors().item(0))
@@ -820,6 +928,7 @@ impl SwitcherUi {
             .map(|m| m.geometry().width())
             .unwrap_or(1280);
         let icon_size = crate::logic::switcher_icon_size(now.items.len(), width);
+        let mut selected_title = String::new();
         for (id, title, app_id, windows, window_icon) in &now.items {
             let entry = app_id.as_deref().and_then(|a| {
                 apps.entry(a.trim_end_matches(".desktop"))
@@ -839,9 +948,8 @@ impl SwitcherUi {
                 Some(icon) => gtk::Image::from_icon_name(&icon),
                 None => gtk::Image::from_icon_name("application-x-executable"),
             };
-            icon.set_pixel_size(if now.all_windows { 32 } else { icon_size });
             // The app's name (window-backed apps: their app id), as
-            // GNOME labels the tile.
+            // GNOME labels the tile; a window's title in the window list.
             let name = if now.all_windows {
                 title.clone()
             } else {
@@ -850,25 +958,44 @@ impl SwitcherUi {
                     .or_else(|| app_id.clone())
                     .unwrap_or_else(|| title.clone())
             };
-            let label = gtk::Label::new(Some(&name));
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_max_width_chars(1);
-            label.set_hexpand(true);
+            let selected = now.selected == Some(*id);
             let tile = gtk::Box::new(gtk::Orientation::Vertical, 0);
             tile.add_css_class("item-box");
             if now.all_windows {
+                // WindowIcon (BOTH): the window fitted into a 128px box,
+                // which the compositor draws it into, and the app's 48px
+                // icon on the box's bottom-right corner, over the window.
                 let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                frame.add_css_class("thumbnail");
-                frame.set_size_request(160, 100);
+                frame.set_size_request(WINDOW_PREVIEW_SIZE, WINDOW_PREVIEW_SIZE);
                 tile.append(&frame);
                 self.window_frames.borrow_mut().push((*id, frame));
+                // The same item on the icons' surface: its 128px box with
+                // the icon in the corner.
+                let corner = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                corner.set_size_request(WINDOW_PREVIEW_SIZE, WINDOW_PREVIEW_SIZE);
+                icon.set_pixel_size(APP_ICON_SIZE_SMALL);
+                icon.set_halign(gtk::Align::End);
+                icon.set_valign(gtk::Align::End);
+                icon.set_vexpand(true);
+                corner.append(&icon);
+                let twin = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                twin.add_css_class("item-box");
+                twin.append(&corner);
+                self.icons_row.append(&twin);
+                if selected {
+                    selected_title = title.clone();
+                }
             } else {
+                icon.set_pixel_size(icon_size);
                 tile.set_size_request(icon_size + 31, icon_size + 31);
+                let label = gtk::Label::new(Some(&name));
+                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                label.set_max_width_chars(1);
+                label.set_hexpand(true);
+                tile.append(&icon);
+                tile.append(&label);
             }
-            tile.append(&icon);
-            tile.append(&label);
             self.tiles.borrow_mut().push((*id, tile.clone()));
-            let selected = now.selected == Some(*id);
             if selected {
                 tile.add_css_class("selected");
             }
@@ -881,18 +1008,49 @@ impl SwitcherUi {
             if selected {
                 selected_name = Some(accessible_name);
             }
-            // An app with several windows gets GNOME's arrow under its tile.
+            if now.all_windows {
+                self.row.append(&tile);
+                continue;
+            }
+            // An app with several windows gets GNOME's arrow under its
+            // tile, bright under the selected one.
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
             column.append(&tile);
-            let arrow = gtk::Image::from_icon_name("pan-down-symbolic");
-            arrow.add_css_class("switcher-arrow");
-            arrow.set_pixel_size(8);
-            arrow.set_opacity(if *windows > 1 { 1.0 } else { 0.0 });
-            column.append(&arrow);
+            column.append(&arrow(*windows > 1, selected));
             self.row.append(&column);
+        }
+        // WindowSwitcher `highlight`: the one title is the selected
+        // window's.
+        for title in [&self.title, &self.icons_title] {
+            title.set_text(&selected_title);
+            title.set_visible(now.all_windows);
         }
         selected_name
     }
+}
+
+/// GNOME's arrow under an app tile (`drawArrow`, `St.Side.BOTTOM`): an
+/// 8x4 triangle pointing down, 80% white, white under the selected app,
+/// its room kept when the app has one window.
+fn arrow(shown: bool, highlighted: bool) -> gtk::DrawingArea {
+    let arrow = gtk::DrawingArea::new();
+    arrow.add_css_class("switcher-arrow");
+    arrow.set_content_width(2 * ARROW_HEIGHT);
+    arrow.set_content_height(ARROW_HEIGHT);
+    arrow.set_halign(gtk::Align::Center);
+    arrow.set_opacity(if shown { 1.0 } else { 0.0 });
+    let alpha = if highlighted { 1.0 } else { 0.8 };
+    arrow.set_draw_func(move |_, cr, w, h| {
+        let (w, h) = (f64::from(w), f64::from(h));
+        cr.set_source_rgba(1.0, 1.0, 1.0, alpha);
+        cr.set_line_width(1.0);
+        cr.move_to(w, 0.0);
+        cr.line_to((w * 0.5).floor(), h);
+        cr.line_to(0.0, 0.0);
+        let _ = cr.stroke_preserve();
+        let _ = cr.fill();
+    });
+    arrow
 }
 
 #[cfg(test)]
@@ -932,8 +1090,9 @@ mod tests {
     /// `.item-box` and `.thumbnail-box` padding on each side.
     const ITEM_PAD: i32 = 6;
     const BOX_PAD: i32 = 2;
-    /// Paddings, spacing and a 20px title around one frame.
-    const OVERHEAD: i32 = 2 * LIST_PAD + 2 * ITEM_PAD + 2 * BOX_PAD + BOX_SPACING + 20;
+    /// Border, paddings, spacing and a 20px title around one frame.
+    const OVERHEAD: i32 =
+        2 * (LIST_PAD + LIST_BORDER) + 2 * ITEM_PAD + 2 * BOX_PAD + BOX_SPACING + 20;
 
     fn inside(layout: &StripLayout, (w, h): (i32, i32)) -> bool {
         layout.x >= 0
@@ -944,14 +1103,16 @@ mod tests {
 
     #[test]
     fn strip_shrinks_to_fit_under_the_app_list_at_1280x800() {
-        // The bug's frame: the app list ends at y=475 on 1280x800.
-        let layout = strip_layout((1280, 800), 475, 500, 2 * 284 + 12 + 24, OVERHEAD);
-        assert_eq!(layout.y, 499);
-        // GNOME's addClones leaves the list 2px short of the bottom.
-        assert_eq!(layout.y + layout.height, 798);
-        assert_eq!(layout.frame_height, 800 - 499 - OVERHEAD - 2);
+        // GNOME 51 at 1280x800: the app list ends at y=476, the strip
+        // starts 24px under it.
+        let layout = strip_layout((1280, 800), 476, 500, 2 * 284 + 12 + 26, OVERHEAD);
+        assert_eq!(layout.y, 500);
+        // GNOME's addClones brings the list, border and all, down to
+        // the bottom edge.
+        assert_eq!(layout.y + layout.height, 800);
+        assert_eq!(layout.frame_height, 800 - 500 - OVERHEAD);
         assert!(layout.frame_height < THUMBNAIL_SIZE);
-        assert_eq!(layout.shadow_bottom, 2);
+        assert_eq!(layout.shadow_bottom, 0);
         assert!(inside(&layout, (1280, 800)));
     }
 
@@ -976,20 +1137,23 @@ mod tests {
     #[test]
     fn many_windows_keep_the_strip_on_the_monitor() {
         // Twelve 284px items are far wider than the monitor: the list
-        // takes the monitor's width less its shadow and scrolls.
-        let content = 12 * 284 + 11 * 12 + 24;
-        let layout = strip_layout((1280, 800), 475, 1200, content, OVERHEAD);
-        assert_eq!(layout.width, 1280 - 2 * LIST_MARGIN);
-        assert_eq!(layout.x, LIST_MARGIN);
+        // takes the monitor's whole width (its shadow off the edges, as
+        // altTab.js clamps it) and scrolls.
+        let content = 12 * 284 + 11 * 12 + 26;
+        let layout = strip_layout((1280, 800), 476, 1200, content, OVERHEAD);
+        assert_eq!(layout.width, 1280);
+        assert_eq!(layout.x, 0);
         assert!(inside(&layout, (1280, 800)));
     }
 
     #[test]
     fn strip_centres_under_the_icon_but_clamps_to_the_edges() {
-        let left = strip_layout((1280, 800), 475, 10, 600, OVERHEAD);
-        assert_eq!(left.x, LIST_MARGIN);
-        let right = strip_layout((1280, 800), 475, 1270, 600, OVERHEAD);
-        assert_eq!(right.x + right.width, 1280 - LIST_MARGIN);
+        // altTab.js vfunc_allocate: `.switcher-popup` has no padding, so
+        // the list stops at the monitor's edges.
+        let left = strip_layout((1280, 800), 476, 10, 600, OVERHEAD);
+        assert_eq!(left.x, 0);
+        let right = strip_layout((1280, 800), 476, 1270, 600, OVERHEAD);
+        assert_eq!(right.x + right.width, 1280);
         let centred = strip_layout((1280, 800), 475, 640, 600, OVERHEAD);
         assert_eq!(centred.x, 340);
     }

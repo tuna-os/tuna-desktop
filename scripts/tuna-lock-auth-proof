@@ -60,7 +60,7 @@
 set -eu
 
 if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ]; then
-    TUNA_PROOF_PRIVATE_BUS=1 exec dbus-run-session -- "$0" "$@"
+    TUNA_PROOF_PRIVATE_BUS=1 exec "$(dirname -- "$0")/lib/tuna-proof-session" --bus -- "$0" "$@"
 fi
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -887,6 +887,9 @@ if grep -rlF -e "$PASSWORD" -e "$CODE" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt
     fail Z-HYGIENE "a secret reached the artifacts: $(tr '\n' ' ' <"$ARTIFACTS/secret-hits.txt")"
 fi
 grep -qi panicked "$LOG" && fail Z-HYGIENE "panic in the nested log"
+# The prompt's stall watchdog only catches a conversation that went
+# silent; every flow above progresses, so it never fires here.
+grep -qF "lock auth stalled" "$LOG" && fail Z-HYGIENE "the lock prompt's stall watchdog fired in a normal flow"
 # The compositor's conversation trace: one JSON object per line, known
 # events and services only, and grants for the four unlocks.
 trace_summary="$("$PY" - "$LOG" <<'TRACE'
@@ -907,4 +910,4 @@ print(' '.join(f'{k}={v}' for k, v in sorted(seen.items())))
 TRACE
 )" || fail Z-HYGIENE "the compositor's lock conversation trace broke its contract"
 echo "$trace_summary" >"$ARTIFACTS/compositor-trace-summary.txt"
-pass Z-HYGIENE "no password or code in any artifact; no panic; compositor trace events: $trace_summary"
+pass Z-HYGIENE "no password or code in any artifact; no panic; no prompt stall reset; compositor trace events: $trace_summary"

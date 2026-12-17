@@ -10,7 +10,7 @@ use smithay::output::Scale;
 
 use super::{clamp_scale, logical_size, Backend, Runtime};
 use crate::display_config::{
-    self, Confirmation, DisplayState, LogicalState, Method, ModeSpec, MonitorState,
+    self, Confirmation, DisplayState, LogicalState, Method, ModeSpec, MonitorState, SwitchConfig,
 };
 use crate::monitors::{MonitorSpec, MonitorsConfig};
 use crate::State;
@@ -52,6 +52,8 @@ impl Runtime {
                         }],
                         preferred: 0,
                         current: Some(0),
+                        color_mode: display_config::ColorMode::Default,
+                        supported_color_modes: vec![display_config::ColorMode::Default],
                         privacy_screen: None,
                     }],
                     logical: vec![LogicalState {
@@ -73,6 +75,10 @@ impl Runtime {
     /// (cheap otherwise); a new state bumps the serial and announces
     /// MonitorsChanged.
     pub(super) fn publish_display_state(&mut self) {
+        #[cfg(feature = "drm")]
+        let mut hardware_reverted = false;
+        #[cfg(feature = "drm")]
+        let mut hardware_committed = false;
         let key = match &mut self.backend {
             Backend::Winit(backend) => {
                 let size = self
@@ -87,21 +93,41 @@ impl Runtime {
             Backend::Drm(drm) => {
                 if drm.take_mode_reverted() {
                     self.display_published = None;
+                    hardware_reverted = true;
                 }
+                // Hotplug invalidates pending confirmations too: never save
+                // a pre-hotplug HDR request after a sink was replaced.
+                hardware_reverted |= drm.take_connectors_changed();
+                hardware_committed = !drm.configuration_pending();
                 (0, 0, drm.layout_generation())
             }
         };
         #[cfg(feature = "drm")]
-        if self.display_published.is_none() {
-            // A refused commit changed an output's size.
-            self.sync_drm_outputs();
+        if hardware_reverted {
+            self.display_configs
+                .hardware_reverted(self.display_state().live_config());
+        }
+        #[cfg(feature = "drm")]
+        if hardware_committed {
+            let confirmation = self.display_configs.hardware_committed();
+            self.handle_display_confirmation(confirmation);
         }
         if self.display_published == Some(key) {
             return;
         }
+        #[cfg(feature = "drm")]
+        {
+            self.sync_drm_outputs();
+            if let Backend::Drm(drm) = &self.backend {
+                for (name, params) in drm.output_colour_states() {
+                    self.state.set_output_color_state(&name, params);
+                }
+            }
+        }
         self.display_published = Some(key);
         self.wallpaper.monitors_changed();
         self.display_share.publish(self.display_state());
+        self.update_monitor_switch();
     }
 
     /// GNOME's privacy screen setting (#356): a new read of
@@ -135,12 +161,33 @@ impl Runtime {
         method: Method,
         reply: std::sync::mpsc::Sender<Result<(), String>>,
     ) {
+        let result = self.apply_monitors_config(config, method);
+        if result.is_ok() {
+            // Another configuration is in effect: none of GNOME's
+            // switch-monitor choices (`current_switch_config`).
+            self.switch_config = None;
+        }
+        self.update_monitor_switch();
+        let _ = reply.send(result);
+    }
+
+    /// The shared tail of `ApplyMonitorsConfig` and the switch-monitor
+    /// popup: confirmation bookkeeping around the backend applying it.
+    fn apply_monitors_config(
+        &mut self,
+        config: MonitorsConfig,
+        method: Method,
+    ) -> Result<(), String> {
         let live = self.display_state().live_config();
         self.display_configs.ensure_current(live);
         self.display_configs.cancel_confirmation();
         let result = self.apply_monitors(&config);
         match &result {
             Ok(()) => {
+                // Keyed as Mutter keys it with the lid closed: a closed
+                // panel is not among the disabled monitors.
+                #[cfg(feature = "drm")]
+                let config = display_config::without_closed_panels(config, &self.closed_panels());
                 if let Some(generation) = self.display_configs.applied(config, method) {
                     self.request_display_confirmation(generation);
                 }
@@ -148,7 +195,39 @@ impl Runtime {
             Err(error) => eprintln!("tuna-compositor: display configuration refused: {error}"),
         }
         self.publish_display_state();
-        let _ = reply.send(result);
+        result
+    }
+
+    /// GNOME's switch-monitor popup choice (`switch_config_idle_cb`,
+    /// mutter 51 `meta-monitor-manager.c`): the layout for it, built from
+    /// the monitors in effect, applied as a temporary configuration, so no
+    /// confirmation is asked. Nothing happens when the monitors cannot be
+    /// switched or no layout fits.
+    pub(super) fn switch_monitor(&mut self, kind: SwitchConfig) {
+        let state = self.display_state();
+        let Some(config) = display_config::switch_config(&state, kind) else {
+            eprintln!("tuna-compositor: no monitor layout for {kind:?}");
+            return;
+        };
+        match self.apply_monitors_config(config, Method::Temporary) {
+            Ok(()) => self.switch_config = Some(kind),
+            Err(error) => {
+                eprintln!("tuna-compositor: failed to use switch monitor configuration: {error}")
+            }
+        }
+        self.update_monitor_switch();
+    }
+
+    /// Tell the shell what the switch-monitor popup reads
+    /// (`can_switch_config`, `has_builtin_panel`, `get_switch_config`).
+    fn update_monitor_switch(&mut self) {
+        let state = self.display_share.snapshot();
+        self.control
+            .set_monitor_switch(crate::control::MonitorSwitchState {
+                can_switch: display_config::can_switch(&state),
+                has_builtin: display_config::has_builtin(&state),
+                current: self.switch_config,
+            });
     }
 
     /// Mutter's `request_persistent_confirmation`: revert after the
@@ -177,7 +256,20 @@ impl Runtime {
     /// "Keep Changes" saves the configuration, "Revert Settings"
     /// restores the previous one.
     pub(super) fn complete_display_change(&mut self, keep: bool) {
-        match self.display_configs.confirm(keep) {
+        // Consume failed native commits before a fast confirmation can save
+        // a configuration that the kernel never displayed.
+        self.publish_display_state();
+        #[cfg(feature = "drm")]
+        if keep && matches!(&self.backend, Backend::Drm(drm) if drm.configuration_pending()) {
+            self.display_configs.defer_keep_until_commit();
+            return;
+        }
+        let confirmation = self.display_configs.confirm(keep);
+        self.handle_display_confirmation(confirmation);
+    }
+
+    fn handle_display_confirmation(&mut self, confirmation: Confirmation) {
+        match confirmation {
             Confirmation::Ignored => {}
             Confirmation::Save(config) => match crate::monitors::save(&config) {
                 Ok(path) => eprintln!(
@@ -199,6 +291,7 @@ impl Runtime {
         match self.apply_monitors(&previous) {
             Ok(()) => {
                 self.display_configs.applied(previous, Method::Temporary);
+                self.switch_config = None;
             }
             Err(error) => {
                 eprintln!("tuna-compositor: the previous display configuration failed: {error}")
@@ -216,23 +309,85 @@ impl Runtime {
     #[cfg(feature = "drm")]
     pub(super) fn on_drm_hotplug(&mut self) {
         let live = self.display_state().live_config();
+        let leased = self
+            .state
+            .protocols
+            .drm_lease
+            .as_ref()
+            .map(|lease| lease.leased_crtcs())
+            .unwrap_or_default();
         let Backend::Drm(drm) = &mut self.backend else {
             return;
         };
-        let changes = drm.rescan_connectors();
+        let changes = drm.rescan_connectors(&leased);
         if changes.is_empty() {
             return;
+        }
+        if let Some(lease) = self.state.protocols.drm_lease.as_mut() {
+            let (crtcs, planes) = drm.desktop_resources();
+            lease.set_desktop(crtcs, planes);
         }
         eprintln!(
             "tuna-compositor: drm: hotplug: connected [{}], disconnected [{}]",
             changes.added.join(", "),
             changes.removed.join(", ")
         );
+        self.configure_connected(live);
+    }
+
+    /// Mutter's `lid-is-closed` changed (#1363's daily-driver cutline):
+    /// with another monitor connected, closing the lid switches the
+    /// laptop panel off and the remaining monitors are configured as a
+    /// hotplug configures them; opening it brings the panel back as it
+    /// was. Runs once per input dispatch, so a lid switch re-added in
+    /// the same dispatch as its initial closed state does not flicker.
+    /// While the session is away nothing changes; the devices libinput
+    /// re-adds on activation dispatch again and catch up.
+    #[cfg(feature = "drm")]
+    pub(super) fn on_lid_maybe_changed(&mut self) {
+        let Backend::Drm(drm) = &self.backend else {
+            return;
+        };
+        if !drm.active || drm.lid_closed() == self.lid_applied {
+            return;
+        }
+        eprintln!(
+            "tuna-compositor: drm: lid {}",
+            if drm.lid_closed() { "closed" } else { "opened" }
+        );
+        let live = self.display_state().live_config();
+        self.configure_connected(live);
+    }
+
+    /// The laptop panels a closed lid switches off now
+    /// ([`display_config::lid_split`]).
+    #[cfg(feature = "drm")]
+    pub(super) fn closed_panels(&self) -> Vec<String> {
+        match &self.backend {
+            Backend::Drm(drm) => {
+                display_config::lid_split(&drm.startup_connectors(), drm.lid_closed()).1
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Configure the connected monitors as
+    /// `meta_monitor_manager_ensure_configured` does (stored, then the
+    /// current or previous configuration that covers them, then linear),
+    /// leaving a closed laptop panel off beside another monitor; then
+    /// wl_outputs, windows and DisplayConfig follow.
+    #[cfg(feature = "drm")]
+    fn configure_connected(&mut self, live: MonitorsConfig) {
         self.display_configs.ensure_current(live);
+        let primary = self.state.primary_output_name();
+        let Backend::Drm(drm) = &mut self.backend else {
+            return;
+        };
+        let lid_closed = drm.lid_closed();
+        self.lid_applied = lid_closed;
         let connectors = drm.startup_connectors();
+        let (_, closed) = display_config::lid_split(&connectors, lid_closed);
         if !connectors.is_empty() {
-            let names: Vec<String> = connectors.iter().map(|c| c.name.clone()).collect();
-            let stored = crate::monitors::load_exact(&names);
             let existing: Vec<&MonitorsConfig> = [
                 self.display_configs.current(),
                 self.display_configs.previous(),
@@ -240,34 +395,24 @@ impl Runtime {
             .into_iter()
             .flatten()
             .collect();
-            let primary = self.state.primary_output_name();
             let fallback = crate::drm::fallback_scale();
-            let mut layouts = display_config::hotplug_layouts(
-                stored.as_ref(),
+            let layouts = display_config::lid_aware_layouts(
+                crate::monitors::load_exact,
                 &existing,
                 &connectors,
                 primary.as_deref(),
                 fallback,
+                lid_closed,
             );
-            // The sensor wins on unlocked built-in panels; the
-            // configured transform stays in manual_transforms.
-            for layout in &mut layouts {
-                if let Some(enabled) = &mut layout.enabled {
-                    self.manual_transforms
-                        .insert(layout.connector.clone(), enabled.transform);
-                    enabled.transform = self
-                        .orientation
-                        .effective(&layout.connector, enabled.transform);
-                }
-            }
             if let Err(error) = drm.apply_layout(&layouts) {
                 eprintln!("tuna-compositor: drm: hotplug configuration not applied: {error}");
-                let linear = display_config::hotplug_layouts(
-                    None,
+                let linear = display_config::lid_aware_layouts(
+                    |_| None,
                     &[],
                     &connectors,
                     primary.as_deref(),
                     fallback,
+                    lid_closed,
                 );
                 if let Err(error) = drm.apply_layout(&linear) {
                     eprintln!("tuna-compositor: drm: linear configuration not applied: {error}");
@@ -281,14 +426,18 @@ impl Runtime {
         if let Some(scale) = primary_scale {
             self.state.set_preferred_scale(scale);
         }
+        self.on_display_hotplug_orientation();
         let live = self.display_state().live_config();
-        self.display_configs.configured(live);
+        self.display_configs
+            .configured(display_config::without_closed_panels(live, &closed));
+        // ensure_configured's linear or stored layout is no switch choice.
+        self.switch_config = None;
         self.publish_display_state();
     }
 
     /// Apply a configuration live, with GNOME's ScreenTransition: the
     /// old layout is pictured first when the layout changes.
-    fn apply_monitors(&mut self, config: &MonitorsConfig) -> Result<(), String> {
+    pub(super) fn apply_monitors(&mut self, config: &MonitorsConfig) -> Result<(), String> {
         let before = (self.state.hot_corner_outputs(), self.scale.to_bits());
         let snapshots = if self.transitions.wants_screen_snapshot() {
             self.screen_snapshots()
@@ -343,23 +492,9 @@ impl Runtime {
             }
             #[cfg(feature = "drm")]
             Backend::Drm(drm) => {
-                let mut layouts = display_config::output_layouts(config);
-                // The sensor wins on unlocked built-in panels; the
-                // configured transform stays in manual_transforms.
-                for layout in &mut layouts {
-                    if let Some(enabled) = &mut layout.enabled {
-                        enabled.transform = self
-                            .orientation
-                            .effective(&layout.connector, enabled.transform);
-                    }
-                }
-                drm.apply_layout(&layouts)?;
-            }
-        }
-        for logical in &config.logical {
-            for monitor in &logical.monitors {
-                self.manual_transforms
-                    .insert(monitor.spec.connector.clone(), logical.transform);
+                // A configuration applies as given; the sensor rotates
+                // the built-in panel on its next change, as in Mutter.
+                drm.apply_layout(&display_config::output_layouts(config))?;
             }
         }
         #[cfg(feature = "drm")]
@@ -424,6 +559,7 @@ impl Runtime {
         // Anchored layer surfaces (the panel) follow a new mode now,
         // not on their next commit.
         crate::layer::arrange_after_commit(&self.state);
+        self.refresh_colord_monitors();
     }
 
     /// Destroy the withdrawn wl_output globals of removed outputs once
@@ -471,6 +607,8 @@ impl Runtime {
                         .find(|(name, _)| *name == m.spec.connector)
                         .and_then(|(_, mode)| mode.clone()),
                     "scale": logical.map(|l| l.scale),
+                    "transform": logical.map(|l| l.transform),
+                    "builtin": m.builtin,
                     "position": logical.map(|l| [l.x, l.y]),
                     "mirrors": logical
                         .filter(|l| l.monitors.first() != Some(&m.spec.connector))

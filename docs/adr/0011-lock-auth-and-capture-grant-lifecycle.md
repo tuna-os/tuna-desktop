@@ -80,9 +80,28 @@ overlay with an empty window list.
   VM gate `V-NORMAL-INPUT-FAIL-CLOSED`.
 
 **PAM conversation.** The shell relays the user's answers over the control
-socket. The compositor runs the conversation in the private PAM helper
-(ADR 0010) against the `tuna-lock` service (`share/pam.d/tuna-lock`,
-which includes `login`) for `getpwuid(getuid())`.
+socket. Where PAM runs follows GNOME 51, whose unlock dialog verifies
+through GDM (`js/gdm/userVerifier.js`):
+
+- When GDM's reauthentication channel opens for the session, the compositor
+  runs the conversation in GDM's root session worker on `gdm-password`:
+  `Manager.OpenReauthenticationChannel` for `getpwuid(getuid())`, then the
+  channel's `UserVerifier` (`BeginVerificationForUser`; `Info`, `Problem`,
+  `InfoQuery` and `SecretInfoQuery` relayed, answers sent with
+  `AnswerQuery`; `Cancel` when the dialog is dismissed). Only
+  `VerificationComplete` for that service, timely and uncancelled, grants
+  (`crates/compositor/src/gdm_reauth.rs`; the GDM client in `crates/gdm` is
+  shared with the greeter).
+- In a session GDM started (logind's `Service` is a `gdm-*` service) whose
+  channel does not open, the attempt is refused; it never falls back to the
+  private helper.
+- Without GDM (nested sessions, other display managers), the compositor runs
+  the conversation in the private PAM helper (ADR 0010) against the
+  `tuna-lock` service (`share/pam.d/tuna-lock`, which includes `login`) for
+  `getpwuid(getuid())`.
+
+Both backends sit behind the same stable owner (`pam_backend::Backend`),
+so the rules below hold for either:
 
 - Every attempt is bound to its origin (control connection and request),
   attempt serial and lock epoch (`crates/compositor/src/runtime/auth.rs`;
@@ -98,21 +117,36 @@ which includes `login`) for `getpwuid(getuid())`.
   and others); `crates/compositor/tests/auth_owner_runtime.rs`
   (`actual_runtime_epoch_invalidation_and_public_sync_unlock`, run with
   `TUNA_REQUIRE_PAM_WRAPPER=1` in the CI `check` job);
-  `scripts/tuna-lock-auth-proof` in the `gtk-shell` lane. Detail:
+  `scripts/tuna-lock-auth-proof` in the `gtk-shell` lane;
+  `crates/compositor/tests/gdm_reauth.rs` against a GDM 51 fixture
+  (`gdm_reauthentication_relays_the_conversation_and_unlocks_only_on_completion`,
+  `without_gdm_the_private_helper_runs_and_a_gdm_session_never_does`,
+  `dismissing_the_lock_dialog_cancels_gdm_verification`,
+  `password_and_fingerprint_share_one_reauthentication_channel`,
+  `gdm_reauthentication_applies_pam_faillock`); VM gate `V-LOCK-FAILLOCK`
+  against GDM itself. Detail:
   [lock conversations](../security/lock-conversations.md),
   [password result ownership](../security/password-owner-epoch.md),
   [PAM conversation relay](../security/pam-conversation-relay.md).
 
-**Fingerprint through PAM (pending fix, F5).** Today fingerprint unlock
-does not use PAM. The compositor talks to fprintd over D-Bus itself, and a
-`Matched` result goes straight to `Runtime::apply_verified_unlock`
-(`runtime/auth.rs`, `Runtime::begin_fingerprint`; `crates/compositor/src/fprintd.rs`).
-No account stack, `pam_faillock` or `pam_access` runs on this path, and the
-`enable-fingerprint-authentication` key is enforced only by the shell.
-GNOME 51 runs the `gdm-fingerprint` PAM service instead. The fix being
-built runs fingerprint through the private PAM helper on its own PAM
-service, with `pam_fprintd` and the account stack. Until it lands, an
-administrator's PAM account policy does not apply to a fingerprint unlock.
+**Fingerprint through PAM (F5; fixed in #1173).** Fingerprint unlock runs
+`pam_fprintd` on its own PAM service: `gdm-fingerprint` in GDM's worker
+over the same reauthentication channel when GDM runs the session, otherwise
+`tuna-lock-fingerprint` in the private PAM helper
+(`share/pam.d/tuna-lock-fingerprint`: `pam_fprintd` plus `login`'s account
+stack), as GNOME 51 runs `gdm-fingerprint`. Both run `pam_authenticate` then
+`pam_acct_mgmt`, so the account stack and `pam_access` decide a fingerprint
+unlock as they decide a password one. Modules that keep root-owned state,
+such as `pam_faillock`'s tally, apply where root runs the stack, that is in
+GDM's worker and not in the private helper (L4). The
+compositor asks fprintd only whether a reader and an
+enrolled print exist and which scan type the reader has
+(`crates/compositor/src/fprintd.rs`). It enforces
+`enable-fingerprint-authentication` itself and admits three failed
+fingerprint conversations per lock (`runtime/auth.rs`,
+`Runtime::begin_fingerprint`). Before #1173 a fprintd `Matched` result went
+straight to `Runtime::apply_verified_unlock` and no account stack ran.
+Detail: [lock conversations](../security/lock-conversations.md#fingerprint-conversation).
 
 **Unlock.** A verified credential reaches `Runtime::apply_verified_unlock`,
 which unlocks only if the session is still locked and `Slot::grant` wins a
@@ -146,14 +180,20 @@ clears the flag and hands the keyboard back through
   `Verification::Unretired`: the attempt is denied and the slot is
   quarantined (`Runtime::finish_unlock`). Evidence: `pam_helper.rs`
   (`private_pam_live_owned_process_is_quarantined_until_confirmed_retirement`).
+- *GDM's worker or channel.* A closed channel, `VerificationFailed`,
+  `ServiceUnavailable`, a reset or no result before the deadline denies the
+  attempt. A cancelled attempt sends GDM's `Cancel` and stops reading its
+  service before it retires, so nothing GDM sends later can grant it.
+  Evidence: `gdm_reauth.rs` (`dismissing_the_lock_dialog_cancels_gdm_verification`).
 - *Compositor.* `tuna-session` replaces itself with the compositor, so
   nothing restarts it. [INFERENCE] The session ends and its clients lose
   their display; no surface is shown unlocked. Untested.
 
 **VT switch.** Switching VTs is allowed while locked, as in GNOME 51. The
 flag is untouched by libseat's pause and activate events
-(`Runtime::on_session_event`). Evidence: VM gates `V-VT` and
-`V-VT-FAIL-CLOSED`.
+(`Runtime::on_session_event`). Evidence: VM gates `V-VT`,
+`V-VT-FAIL-CLOSED` and `V-VT-KEYS-LOCKED` (Ctrl+Alt+F<n> on the lock
+screen).
 
 **Sleep.** On `PrepareForSleep(true)` the logind signal thread advances the
 auth epoch at once, so a PAM success from before sleep cannot unlock
@@ -174,7 +214,7 @@ described in [VM lifecycle](../vm-lifecycle.md):
 | `V-NORMAL-INPUT-FAIL-CLOSED` | A real GTK client gets no QMP keys while locked |
 | `V-CAPTURE-INPUT-FAIL-CLOSED` | Reachable untrusted `grim` and `wtype` are refused capture and virtual keyboard while locked |
 | `V-VT-FAIL-CLOSED` | VT away and back while locked keeps the lock mask and the same app processes |
-| `V-AUTH-FAIL-CLOSED` | With `tuna-lock` swapped to `pam_deny`, the correct password is tried and refused; still locked |
+| `V-AUTH-FAIL-CLOSED` | With the unlock services swapped to `pam_unix` then `pam_deny`, the correct password answers the conversation's question, passes `pam_unix` and is refused by `pam_deny`; still locked |
 | `V-SHELL-FAIL-CLOSED` | Portal stopped and shell killed: the replacement shell stays locked and masked, apps survive, no input leaks |
 
 ### Capture and remote grant lifecycle
@@ -312,11 +352,17 @@ that closes a risk below; "in progress" means a fix is still being built.
   keeps the slot busy. Before #1171 a flood of foreign lock requests could
   also leave the lock without a prompt (F3; ADR 0010 R5). All fail closed;
   logind `Unlock` or ending the session is the way out.
-- **L4. No compositor rate limit.** The compositor allows one attempt at a
-  time and nothing more. Throttling is whatever `login` includes. The helper
-  runs as the user, not root, so modules that need root, such as
-  `pam_faillock` tallies, may not apply. [INFERENCE, untested.] GNOME runs
-  `gdm-password` in GDM's root worker.
+- **L4. Rate limiting.** The compositor allows one attempt at a time and
+  adds no limit of its own; limits come from the PAM stack, as in GNOME 51.
+  In a session GDM started, the stack runs in GDM's root worker, so
+  `pam_faillock`, `pam_faildelay` and other modules with root-owned state
+  apply to unlocking as they do to logging in: VM gate `V-LOCK-FAILLOCK`
+  (`deny=3`: three wrong lock-screen passwords, then the right one is
+  refused and `faillock --user` lists the three) and
+  `gdm_reauthentication_applies_pam_faillock` (a real `pam_faillock` stack
+  behind a GDM fixture). Without GDM the private helper runs the stack as
+  the user, where such modules cannot keep their state; throttling there is
+  the stack's fail delay.
 - **L5. Revocation latency.** One 100 ms scan plus a compositor tick, and up
   to 5 s for an owner on a wedged bus. Remote grants that hold no keys wait
   for the scan after lock; their input is refused meanwhile.
@@ -326,22 +372,31 @@ that closes a risk below; "in progress" means a fix is still being built.
   [INFERENCE.] Mutter's nodes are equally open to unsandboxed clients.
 - **L7. Untested EIS revocation (G9; fixed in #1169).** No test checks that a delivered EIS
   client sees a disconnect after lock or owner loss. The code closes the
-  compositor's end.
+  compositor's end. Fixed: `remote_eis.rs`
+  (`a_delivered_eis_client_is_disconnected_when_its_grant_is_revoked`) and
+  R-EIS-REVOKE in `tests/remote-desktop-reference/run.sh`, where a real
+  libei client the GNOME 51 portal delivered hears the disconnect once the
+  grant's backend owner is lost.
 - **L8. Portal reach beyond need (G6; fixed in #1169).** `org.tuna.Screenshot.ScreenshotWindows`
   uses `Authority::admit` (`screenshot.rs`, `WindowsService::screenshot_windows`),
   so the authenticated portal, not only the shell, can save every window to
   any absolute directory. `disable-save-to-disk` does not cover it.
-  Screenshots written to disk outlive their request by design.
+  Screenshots written to disk outlive their request by design. Fixed: only
+  the shell passes; G-SCREENSHOT-WINDOWS-DENY (`scripts/tuna-gtk-shell-proof`)
+  refuses code inside the genuine portal backend that owns its name.
 - **L9. Shared limits.** Session limits are global, so one trusted caller
   can use up the pool.
 - **L10. Evidence that is not per pull request.** `marlin-vm`,
   `portal-security` and `remote-security` are rotated lanes; a change to
   `crates/compositor` alone does not select them (`scripts/ci-select-lanes`),
   and `ci-gate` accepts a skipped lane. They always run on `main` and
-  nightly (G7; accepted). The P-LK-01 ledger row cites
-  `crates/compositor/tests/unlock.rs` (`correct_password_dismisses_lock_intact`),
-  which drives `unlock::unlock_session`, a path the runtime does not use;
+  nightly (G7; accepted). The P-LK-01 ledger row cited the compositor's
+  `unlock.rs` integration test (`correct_password_dismisses_lock_intact`),
+  which drove `unlock::unlock_session`, a path the runtime does not use;
   production unlock is `Runtime::apply_verified_unlock` (G8; fixed in #1169).
+  Fixed: that test and `unlock_session` are gone, and the row cites
+  `crates/compositor/tests/auth_owner_runtime.rs`, which unlocks the actual
+  nested runtime only through `apply_verified_unlock`.
 - **L11. A drag icon above the lock (F7; fixed in #1170).** `engage_lock` does
   not cancel a client drag, and the drag icon is drawn on top of the scene
   without a lock check (`runtime.rs`, `dnd_icon_elements`). An application
@@ -359,14 +414,14 @@ that closes a risk below; "in progress" means a fix is still being built.
   consented share, a restored share or a gnome-remote-desktop session runs
   with nothing on screen until it ends or the session locks. GNOME 51 shows
   a remote-access indicator with Stop.
-- **L14. Fingerprint bypasses PAM (F5; in progress).** See
+- **L14. Fingerprint bypasses PAM (F5; fixed in #1173).** See
   [Fingerprint through PAM](#lock-lifecycle) above.
 
 ## Evidence
 
 - Tests named above, run by the CI `check` job.
-- VM gates above and `V-SUSPEND`, `V-SLEEP-*`, `V-LOCKED-HINT` in
-  `marlin-vm` ([VM lifecycle](../vm-lifecycle.md)).
+- VM gates above and `V-SUSPEND`, `V-SLEEP-*`, `V-LOCKED-HINT`,
+  `V-LOCK-FAILLOCK` in `marlin-vm` ([VM lifecycle](../vm-lifecycle.md)).
 - `portal-security` and `remote-security` lanes
   ([capture security](../capture-security.md),
   [remote desktop](../remote-desktop.md),

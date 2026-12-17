@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Extensions
+Comment=Turn Tuna Desktop extensions on and off, and choose what they may do
+Exec=tuna-extensions
+Icon=application-x-addon-symbolic
+Terminal=false
+Categories=GTK;Settings;DesktopSettings;
+Keywords=extension;add-on;plugin;tray;
+OnlyShowIn=Tuna;
+StartupNotify=true

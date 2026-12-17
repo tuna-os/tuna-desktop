@@ -7,7 +7,7 @@ use std::fs::File;
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tuna_shell_host::ibus_properties::{self as wire, Kind, Properties, Property, Token};
+use tuna_ibus::ibus_properties::{self as wire, Kind, Properties, Property, Token};
 use unicode_segmentation::UnicodeSegmentation;
 
 const PANEL: &str = "org.freedesktop.IBus.Panel";
@@ -51,7 +51,8 @@ impl Peer {
             .ok()?
             .socket();
         let credentials = socket.credentials().ok()?;
-        if credentials.unix_user().ok()? != unsafe { libc::geteuid() } {
+        // GCredentials of this process carry geteuid() (gcredentials.c).
+        if credentials.unix_user().ok()? != gio::Credentials::new().unix_user().ok()? {
             return None;
         }
         let pid = credentials.unix_pid().ok()?;
@@ -559,7 +560,7 @@ impl PropertyMenu {
             }
             _ => return Ok(()),
         }
-        let diagnostic = (tuna_shell_host::ibus::debug() && !(self.locked)()).then(|| {
+        let diagnostic = (tuna_ibus::debug() && !(self.locked)()).then(|| {
             (
                 model.epoch(),
                 model
@@ -986,6 +987,13 @@ pub(crate) fn expose_toggle_action(button: &gtk::CheckButton) {
 mod tests {
     use super::*;
     #[test]
+    fn own_credentials_carry_the_effective_uid_peer_bind_compares() {
+        // SAFETY: geteuid(2) has no preconditions.
+        let euid = unsafe { libc::geteuid() };
+        assert_eq!(gio::Credentials::new().unix_user().ok(), Some(euid));
+    }
+
+    #[test]
     fn own_panel_signal_after_ibus_resent_graph_keeps_it_and_loss_clears_it() {
         let mut model = Properties::default();
         // Reacquire order on the IBus bus: reply, FocusIn, RegisterProperties,
@@ -1121,6 +1129,6 @@ mod tests {
         );
         assert!(engine_name(&value("")).is_none());
         assert!(engine_name(&value(&"x".repeat(wire::MAX_TEXT + 1))).is_none());
-        assert!(engine_name(&tuna_shell_host::ibus::text_variant("bad")).is_none());
+        assert!(engine_name(&tuna_ibus::text_variant("bad")).is_none());
     }
 }

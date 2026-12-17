@@ -14,10 +14,12 @@ A session is one long-lived compositor and a shell it supervises:
 |---|---|---|
 | `tuna-session` | Launcher. Finds `tuna-compositor` beside itself (else on `PATH`), chooses the shell, sets `XDG_SESSION_TYPE=wayland` and, if unset, `XDG_CURRENT_DESKTOP=Tuna:GNOME`, then replaces itself with `tuna-compositor --shell-bin <shell> --startup-overview`. It does not stay running. | GDM, from `share/wayland-sessions/tuna.desktop` |
 | `tuna-compositor` | The Smithay compositor. It owns outputs, input, focus, windows, workspaces, the lock state and the GNOME D-Bus services it serves. Its exit ends the session. | `tuna-session`, or you |
-| `tuna-shell-gtk` (or the legacy `tuna-shell-host`) | The panel, overview, app grid, quick settings, notifications and the lock screen's drawing and password entry. An ordinary Wayland client of the compositor. | the compositor, as a supervised child |
+| `tuna-shell-gtk` | The panel, overview, app grid, quick settings, notifications and the lock screen's drawing and password entry. An ordinary Wayland client of the compositor. | the compositor, as a supervised child |
 | `tuna-compositor --internal-pam-conversation` | A private, short-lived helper that runs one PAM conversation for the lock screen. | the compositor, at each unlock attempt |
-| `tuna-ibus-bridge`, `ibus-daemon`, `ibus-x11` | Input methods, when IBus is installed. | the compositor |
+| `tuna-ibus-bridge`, `ibus-x11` | Input methods, when IBus is installed. | the compositor |
+| `ibus-daemon` | The IBus daemon, with `--panel disable` (the shell is IBus's panel). Exactly one runs. | in a hardware session, GNOME's `IBus Daemon for GNOME` user unit (`org.freedesktop.IBus.session.GNOME.service`), which systemd stops with the session; only where that unit does not exist, and in nested sessions, the IBus bridge, as its own child, which the compositor retires at session end |
 | `Xwayland` | X11 applications, when it is installed. | the compositor |
+| `tuna-x11-frames` | Title bars for X11 windows: the part `mutter-x11-frames` plays in GNOME. An X11 client of Xwayland. | the compositor, with Xwayland |
 | `orca` | The screen reader, when it is turned on. | the compositor |
 
 Sources: `crates/compositor/src/bin/tuna-session.rs`,
@@ -60,9 +62,15 @@ the seat from logind.
 On the hardware backend the compositor then, in order
 (`crates/compositor/src/session_services.rs:281-443`):
 
-1. imports `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE` and an
-   empty `DISPLAY` into the systemd user manager and the D-Bus activation
-   environment, and logs `session services: display environment imported`;
+1. imports `WAYLAND_DISPLAY`, `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE`, an
+   empty `DISPLAY` and, in a user session, `XDG_SESSION_CLASS` and
+   `XDG_SESSION_DESKTOP` into the systemd user manager and the D-Bus
+   activation environment, and logs `session services: display environment
+   imported`. As gnome-session does, it unsets `XDG_SEAT`, `XDG_SESSION_ID`
+   and `XDG_VTNR` there, because the user manager is shared by all of the
+   user's sessions. Units gated on `ConditionEnvironment=XDG_SESSION_CLASS=user`
+   (`localsearch-3.service`, GNOME Initial Setup's first-login units) need the
+   class;
 2. starts `tuna-session.target` (`share/systemd/user/tuna-session.target`),
    which binds `graphical-session.target` and pulls in GNOME Settings Daemon's
    plugins through `gnome-session.target`, and logs `session services:
@@ -88,7 +96,10 @@ tuna-session > ~/tuna-session.log 2>&1
 ```
 
 The compositor takes over the display, so its output would otherwise be lost.
-Ctrl+Alt+F1 … F12 switch virtual terminals (`crates/compositor/src/drm.rs:1322-1337`).
+Ctrl+Alt+F1 … F12 switch virtual terminals (`VtChord` in `crates/compositor/src/drm.rs`).
+These keys work on the lock screen too, as in GNOME 51.
+While the session is on another VT, the compositor does not use DRM or input.
+When you come back, it sets the modes again and draws all of each output again.
 The seat must come from logind or seatd.
 
 ### Nested, inside your current desktop
@@ -148,7 +159,8 @@ for a new one (`CreateTransientDisplay`). If that fails, the shell logs
 
 The compositor and the shells print plain lines to standard error. Every line
 starts with the program's name: `tuna-compositor:`, `tuna-shell-gtk:`,
-`tuna-shell-host:`, `tuna-ibus-bridge:`. They log codes, counts and service
+`tuna-ibus-bridge:`, `tuna-x11-frames:`. They log codes,
+counts and service
 names, never window titles, typed text or passwords. There are no log levels;
 the [trace variables](environment.md#debugging-and-trace-output) add more
 output for one area at a time.
@@ -242,7 +254,7 @@ stack, like GDM's `gdm-fingerprint`.
    A source install must copy it from `share/pam.d/tuna-lock`
    ([install guide](install.md#logging-in-through-gdm)).
 2. The lock screen authenticates `$LOGNAME` (else `$USER`) from the
-   compositor's environment (`crates/compositor/src/unlock.rs:70-77`).
+   compositor's environment (`crates/compositor/src/unlock.rs:67-74`).
 3. Each attempt has 10 seconds; a PAM stack that hangs longer is treated as a
    failure (`crates/compositor/src/pam.rs:31-32`).
 4. For more detail, reproduce with `TUNA_LOCK_TRACE=1` in the compositor's

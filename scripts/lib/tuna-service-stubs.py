@@ -24,6 +24,10 @@ starts), just enough of each daemon behind GNOME 51's quick settings:
   three devices (paired Headphones, paired and connected Keyboard, an
   unpaired Stranger) whose Device1.Connect and Disconnect flip Connected
   and are appended to $TUNA_STUB_BT_LOG.
+- UPower's keyboard backlight (KbdBacklight): three levels, 0 to 2,
+  off at start; SetBrightness is appended to $TUNA_STUB_KBD_LOG. Only
+  gsd-power reads it (the proof's stand-in for it,
+  tuna-gsd-rfkill-kbd-stub.py), as in a GNOME session.
 - power-profiles-daemon: ActiveProfile (rw), Profiles (power-saver,
   balanced, performance) and PerformanceDegraded, UPower name.
 - logind: session/auto SetBrightness, which writes BACKLIGHT_DIR's
@@ -64,6 +68,8 @@ from gi.repository import Gio, GLib
 
 BACKLIGHT = sys.argv[1]
 POWER_LOG = sys.argv[2] if len(sys.argv) > 2 else None
+# Serial of the weak inhibitors logind handed out.
+INHIBITS = [0]
 
 XML = """
 <node>
@@ -157,6 +163,14 @@ XML = """
     <property name="Percentage" type="d" access="readwrite"/>
     <property name="TimeToEmpty" type="x" access="readwrite"/>
     <property name="TimeToFull" type="x" access="readwrite"/>
+    <property name="ChargeThresholdEnabled" type="b" access="readwrite"/>
+    <property name="IconName" type="s" access="readwrite"/>
+  </interface>
+  <interface name="org.freedesktop.UPower.KbdBacklight">
+    <method name="GetBrightness"><arg type="i" direction="out"/></method>
+    <method name="GetMaxBrightness"><arg type="i" direction="out"/></method>
+    <method name="SetBrightness"><arg type="i" direction="in"/></method>
+    <signal name="BrightnessChanged"><arg type="i"/></signal>
   </interface>
   <interface name="org.freedesktop.UPower.PowerProfiles">
     <property name="ActiveProfile" type="s" access="readwrite"/>
@@ -203,6 +217,11 @@ XML = """
     <method name="GetSessionByPID">
       <arg type="u" direction="in"/><arg type="o" direction="out"/>
     </method>
+    <method name="Inhibit">
+      <arg type="s" direction="in"/><arg type="s" direction="in"/>
+      <arg type="s" direction="in"/><arg type="s" direction="in"/>
+      <arg type="h" direction="out"/>
+    </method>
     <method name="CanRebootToBootLoaderMenu"><arg type="s" direction="out"/></method>
     <method name="SetRebootToBootLoaderMenu"><arg type="t" direction="in"/></method>
     <signal name="PrepareForSleep"><arg type="b"/></signal>
@@ -244,6 +263,10 @@ BT_DEVICES = [
     ("dev_AA_AA_AA_AA_AA_03", "Stranger", "phone", False, False),
 ]
 PPD = "/org/freedesktop/UPower/PowerProfiles"
+# UPower's keyboard backlight: three levels (0..2), off at start.
+KBD = "org.freedesktop.UPower.KbdBacklight"
+KBD_MAX = 2
+KBD_LEVEL = [0]
 SESSION = "/org/freedesktop/login1/session/auto"
 ME = os.environ.get("USER") or __import__("pwd").getpwuid(os.getuid()).pw_name
 OWN_SESSION = os.environ.get("XDG_SESSION_ID") or "c1"
@@ -324,6 +347,8 @@ state = {
         "IsPresent": GLib.Variant("b", False), "Type": GLib.Variant("u", 2),
         "State": GLib.Variant("u", 2), "Percentage": GLib.Variant("d", 37.0),
         "TimeToEmpty": GLib.Variant("x", 5400), "TimeToFull": GLib.Variant("x", 1800),
+        "ChargeThresholdEnabled": GLib.Variant("b", False),
+        "IconName": GLib.Variant("s", "battery-good-symbolic"),
     },
     **{(path, "org.freedesktop.login1.Session"): {
         "Id": GLib.Variant("s", sid), "Name": GLib.Variant("s", user),
@@ -408,7 +433,25 @@ def proof_request(c, kind, flags, delete=False):
 
 def method_call(c, sender, path, iface, method, params, invocation):
     global second_wired, wwan_present
-    if iface == "org.tuna.Proof.Network":
+    if iface == KBD:
+        if method == "GetBrightness":
+            invocation.return_value(GLib.Variant("(i)", (KBD_LEVEL[0],)))
+        elif method == "GetMaxBrightness":
+            invocation.return_value(GLib.Variant("(i)", (KBD_MAX,)))
+        elif method == "SetBrightness":
+            level = params.unpack()[0]
+            if not 0 <= level <= KBD_MAX:
+                invocation.return_dbus_error("org.freedesktop.DBus.Error.InvalidArgs", f"level {level}")
+                return
+            KBD_LEVEL[0] = level
+            log = os.environ.get("TUNA_STUB_KBD_LOG")
+            if log:
+                with open(log, "a") as fh:
+                    fh.write(f"{time.time():.3f} SetBrightness {level}\n")
+            invocation.return_value(None)
+        else:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+    elif iface == "org.tuna.Proof.Network":
         if method == "SecondWired":
             second_wired = params.unpack()[0]
             c.emit_signal(None, NM, "org.freedesktop.NetworkManager", "DeviceAdded" if second_wired else "DeviceRemoved", GLib.Variant("(o)", (DEV_ETH2,)))
@@ -529,6 +572,33 @@ def method_call(c, sender, path, iface, method, params, invocation):
             [(sid, uid, user, seat, path) for sid, uid, user, seat, path, *_ in SESSIONS],)))
     elif method == "GetSessionByPID":
         invocation.return_value(GLib.Variant("(o)", (SESSION,)))
+    elif method == "Inhibit" and params.unpack()[3] == "block-weak":
+        # gnome-session's weak inhibitor (the session manager's logout and
+        # suspend flags). The caller holds the write end of a pipe; its
+        # close is the release, logged as logind drops the inhibitor.
+        # Other modes stay unserved, as before: the sleep delay inhibitor
+        # proofs never asked logind for keeps behaving as it did.
+        what, who, why, mode = params.unpack()
+        read_end, write_end = os.pipe()
+        log = os.environ.get("TUNA_STUB_INHIBIT_LOG")
+        serial = INHIBITS[0] = INHIBITS[0] + 1
+
+        def note(line):
+            if log:
+                with open(log, "a") as fh:
+                    fh.write(line + "\n")
+
+        note(f"inhibit {serial} what={what} who={who} why={why} mode={mode}")
+
+        def released(fd, _condition):
+            note(f"release {serial} what={what}")
+            os.close(fd)
+            return False
+
+        GLib.unix_fd_add_full(GLib.PRIORITY_DEFAULT, read_end, GLib.IOCondition.HUP | GLib.IOCondition.ERR,
+                              released)
+        fds = Gio.UnixFDList.new_from_array([write_end])
+        invocation.return_value_with_unix_fd_list(GLib.Variant("(h)", (0,)), fds)
     elif method == "CanRebootToBootLoaderMenu":
         invocation.return_value(GLib.Variant("(s)", ("yes",)))
     elif method == "FindUserByName":
@@ -667,6 +737,7 @@ SERVICES = {
     ]),
     "upower": (["org.freedesktop.UPower"], [
         ("/org/freedesktop/UPower/devices/DisplayDevice", "org.freedesktop.UPower.Device"),
+        ("/org/freedesktop/UPower/KbdBacklight", KBD),
     ]),
     "ppd": (["org.freedesktop.UPower.PowerProfiles"], [
         (PPD, "org.freedesktop.UPower.PowerProfiles"),

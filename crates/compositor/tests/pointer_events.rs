@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use smithay::utils::{Logical, Point};
 use tuna_compositor::motion_coalesce::MotionCoalescer;
-use tuna_compositor::windows::{AxisStop, ManagerInput, WindowManager, WHEEL_STEP_PX};
+use tuna_compositor::windows::{
+    AxisStop, ManagerInput, ScrollSource, WindowManager, WHEEL_STEP_PX,
+};
 use tuna_compositor::TestCompositor;
 use wayland_client::{
     protocol::{
@@ -71,8 +73,11 @@ struct Client {
     v120: Vec<i32>,
     /// The axis of every wl_pointer.axis_stop, vertical = 0.
     stops: Vec<u32>,
-    /// Every wl_pointer.axis_source, finger = 1.
+    /// Every wl_pointer.axis_source, wheel = 0, finger = 1, continuous = 2.
     sources: Vec<u32>,
+    /// (axis, direction) for every wl_pointer.axis_relative_direction,
+    /// identical = 0, inverted = 1.
+    directions: Vec<(u32, u32)>,
     /// Motion, button and frame events, in order.
     wire: Vec<Wire>,
 }
@@ -236,6 +241,17 @@ impl Dispatch<WlPointer, ()> for Client {
                 wayland_client::WEnum::Value(s) => s as u32,
                 wayland_client::WEnum::Unknown(s) => s,
             }),
+            PointerEvent::AxisRelativeDirection { axis, direction } => {
+                let axis = match axis {
+                    wayland_client::WEnum::Value(a) => a as u32,
+                    wayland_client::WEnum::Unknown(a) => a,
+                };
+                let direction = match direction {
+                    wayland_client::WEnum::Value(d) => d as u32,
+                    wayland_client::WEnum::Unknown(d) => d,
+                };
+                state.directions.push((axis, direction));
+            }
             PointerEvent::Button {
                 state: wayland_client::WEnum::Value(s),
                 ..
@@ -398,6 +414,20 @@ fn motion_and_buttons_end_with_a_pointer_frame() {
     );
 }
 
+fn scroll(horizontal: f64, vertical: f64, source: ScrollSource, time: u32) -> ManagerInput {
+    ManagerInput::Axis {
+        horizontal,
+        vertical,
+        source,
+        inverted: false,
+        stop: AxisStop::NONE,
+        time,
+    }
+}
+
+/// One detent is value120 120 and Mutter 51's 10 px
+/// (`meta_seat_impl_notify_discrete_scroll_in_impl`: v120 / 12), not
+/// libinput's 15 degree angle.
 #[test]
 fn wheel_scrolls_the_client_under_the_pointer() {
     let mut f = fixture();
@@ -406,20 +436,85 @@ fn wheel_scrolls_the_client_under_the_pointer() {
     // One notch down: v120 = 120.
     f.manager.on_input(
         &mut f.comp.state,
+        scroll(0.0, 120.0, ScrollSource::Wheel, 2),
+    );
+    sync(&mut f);
+    assert_eq!(WHEEL_STEP_PX, 10.0, "Mutter's DISCRETE_SCROLL_STEP");
+    assert_eq!(f.client.axes, vec![(0, 10.0)], "vertical, one step");
+    assert_eq!(f.client.v120, vec![120]);
+    assert_eq!(f.client.sources, vec![0], "a wheel");
+}
+
+/// A high-resolution wheel's quarter detent is still a wheel: value120
+/// 30 and a quarter of Mutter's step, not 30 px of finger scrolling.
+#[test]
+fn a_high_resolution_wheel_fraction_is_a_wheel_step() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    f.manager
+        .on_input(&mut f.comp.state, scroll(0.0, 30.0, ScrollSource::Wheel, 2));
+    f.manager.on_input(
+        &mut f.comp.state,
+        scroll(-15.0, 0.0, ScrollSource::Wheel, 3),
+    );
+    sync(&mut f);
+    assert_eq!(f.client.axes, vec![(0, 2.5), (1, -1.25)]);
+    assert_eq!(f.client.v120, vec![30, -15]);
+    assert_eq!(f.client.sources, vec![0, 0], "both are wheel scrolls");
+    assert!(f.client.stops.is_empty(), "a wheel never stops");
+}
+
+/// A finger distance that happens to be a multiple of 120 stays a
+/// finger distance: the source, not the value, says what it is.
+#[test]
+fn a_finger_scroll_of_120_px_is_not_a_wheel_detent() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    f.manager.on_input(
+        &mut f.comp.state,
+        scroll(0.0, 120.0, ScrollSource::Finger, 2),
+    );
+    f.manager.on_input(
+        &mut f.comp.state,
+        scroll(0.0, 4.0, ScrollSource::Continuous, 3),
+    );
+    sync(&mut f);
+    assert_eq!(f.client.axes, vec![(0, 120.0), (0, 4.0)]);
+    assert!(f.client.v120.is_empty());
+    assert_eq!(f.client.sources, vec![1, 2], "finger, then continuous");
+}
+
+/// Natural scrolling is sent as Mutter sends it: the device's inverted
+/// direction as `wl_pointer.axis_relative_direction`, which GTK's
+/// physical-direction scroll controllers (sliders) read.
+#[test]
+fn natural_scrolling_is_an_inverted_relative_direction() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    f.manager.on_input(
+        &mut f.comp.state,
         ManagerInput::Axis {
             horizontal: 0.0,
-            vertical: 120.0,
+            vertical: -6.5,
+            source: ScrollSource::Finger,
+            inverted: true,
             stop: AxisStop::NONE,
             time: 2,
         },
     );
+    f.manager.on_input(
+        &mut f.comp.state,
+        scroll(0.0, 120.0, ScrollSource::Wheel, 3),
+    );
     sync(&mut f);
     assert_eq!(
-        f.client.axes,
-        vec![(0, WHEEL_STEP_PX)],
-        "vertical, one step"
+        f.client.directions,
+        vec![(0, 1), (0, 0)],
+        "the natural touchpad inverted, the mouse identical"
     );
-    assert_eq!(f.client.v120, vec![120]);
 }
 
 #[test]
@@ -427,15 +522,8 @@ fn touchpad_scroll_is_continuous() {
     let mut f = fixture();
     let at = inside(&f);
     f.manager.pointer_motion(&mut f.comp.state, at, 1);
-    f.manager.on_input(
-        &mut f.comp.state,
-        ManagerInput::Axis {
-            horizontal: 3.5,
-            vertical: 0.0,
-            stop: AxisStop::NONE,
-            time: 2,
-        },
-    );
+    f.manager
+        .on_input(&mut f.comp.state, scroll(3.5, 0.0, ScrollSource::Finger, 2));
     sync(&mut f);
     assert_eq!(f.client.axes, vec![(1, 3.5)], "horizontal, pixel distance");
     assert!(f.client.v120.is_empty(), "no discrete steps for touchpads");
@@ -451,15 +539,8 @@ fn a_finished_finger_scroll_sends_axis_stop() {
     let mut f = fixture();
     let at = inside(&f);
     f.manager.pointer_motion(&mut f.comp.state, at, 1);
-    f.manager.on_input(
-        &mut f.comp.state,
-        ManagerInput::Axis {
-            horizontal: 0.0,
-            vertical: 7.0,
-            stop: AxisStop::NONE,
-            time: 2,
-        },
-    );
+    f.manager
+        .on_input(&mut f.comp.state, scroll(0.0, 7.0, ScrollSource::Finger, 2));
     sync(&mut f);
     let frames = f.client.frames;
     f.manager.on_input(
@@ -467,6 +548,8 @@ fn a_finished_finger_scroll_sends_axis_stop() {
         ManagerInput::Axis {
             horizontal: 0.0,
             vertical: 0.0,
+            source: ScrollSource::Finger,
+            inverted: false,
             stop: AxisStop {
                 horizontal: false,
                 vertical: true,
@@ -484,15 +567,8 @@ fn a_finished_finger_scroll_sends_axis_stop() {
     );
     assert_eq!(f.client.frames, frames + 1, "the stop is its own frame");
     // A zero with no stop (a wheel's idle axis) still sends nothing.
-    f.manager.on_input(
-        &mut f.comp.state,
-        ManagerInput::Axis {
-            horizontal: 0.0,
-            vertical: 0.0,
-            stop: AxisStop::NONE,
-            time: 4,
-        },
-    );
+    f.manager
+        .on_input(&mut f.comp.state, scroll(0.0, 0.0, ScrollSource::Wheel, 4));
     sync(&mut f);
     assert_eq!(f.client.frames, frames + 1);
     assert_eq!(f.client.stops, vec![0]);

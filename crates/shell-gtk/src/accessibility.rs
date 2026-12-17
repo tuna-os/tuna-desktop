@@ -53,6 +53,13 @@ const BOOLEAN_ITEMS: &[(&str, &str, &str)] = &[
         "org.gnome.desktop.a11y.keyboard",
         "mousekeys-enable",
     ),
+    // Tuna's colour-vision filter (#1643), beyond GNOME 51's ten rows:
+    // the compositor draws the screen through `filter` while it is on.
+    (
+        "Color Filter",
+        tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
+        "enabled",
+    ),
 ];
 fn has_key(settings: &gio::Settings, key: &str) -> bool {
     settings.settings_schema().is_some_and(|s| s.has_key(key))
@@ -67,9 +74,39 @@ fn indicator_visible(always: bool, mut active: impl Iterator<Item = bool>) -> bo
 /// gnome-shell script follows); GTK's AT-SPI announcement is the event
 /// Orca presents for them here.
 pub fn announce(widget: &impl IsA<gtk::Accessible>, message: &str) {
-    if !message.is_empty() {
-        widget.announce(message, gtk::AccessibleAnnouncementPriority::Medium);
+    announce_at(widget, message, gtk::AccessibleAnnouncementPriority::Medium);
+}
+
+/// [`announce`] at `priority`, and only where a screen reader can hear
+/// it ([`reaches_screen_reader`]).
+pub fn announce_at(
+    widget: &impl IsA<gtk::Accessible>,
+    message: &str,
+    priority: gtk::AccessibleAnnouncementPriority,
+) {
+    if !message.is_empty() && reaches_screen_reader() {
+        widget.announce(message, priority);
     }
+}
+
+/// Whether the shell's AT contexts talk to an accessibility bus. When
+/// none answers (no at-spi2-core in the session), GTK gives every widget
+/// its test AT context instead (`gtkatcontext.c` `gtk_at_context_create`),
+/// whose class has no `announce`: `gtk_accessible_announce` then calls a
+/// NULL function (GTK 4.14 through main) and the shell dies by SIGSEGV,
+/// as drm-smoke's two-output leg saw on the screenshot banner. Without a
+/// bus no screen reader could hear the announcement anyway.
+///
+/// `GTK_A11Y=none` gives widgets no context at all, and a widget in
+/// destruction answers none either, where `AccessibleExt::at_context`
+/// assumes one; so the backend is read from a fresh probe widget, which
+/// GTK hands the same backend as every other widget on the display.
+fn reaches_screen_reader() -> bool {
+    if std::env::var("GTK_A11Y").is_ok_and(|backend| backend.eq_ignore_ascii_case("none")) {
+        return false;
+    }
+    let context = gtk::Label::new(None).at_context();
+    glib::Type::from_name("GtkTestATContext").is_none_or(|test| !context.type_().is_a(test))
 }
 
 pub fn menu() -> gtk::MenuButton {
@@ -344,10 +381,10 @@ mod tests {
     use super::*;
     #[test]
     fn indicator_follows_gnome_enabled_or_requested_rule() {
-        assert!(!indicator_visible(false, [false; 10].into_iter()));
-        assert!(indicator_visible(true, [false; 10].into_iter()));
-        for active in 0..10 {
-            assert!(indicator_visible(false, (0..10).map(|i| i == active)));
+        assert!(!indicator_visible(false, [false; 11].into_iter()));
+        assert!(indicator_visible(true, [false; 11].into_iter()));
+        for active in 0..11 {
+            assert!(indicator_visible(false, (0..11).map(|i| i == active)));
         }
     }
     #[test]
@@ -453,7 +490,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(count, 10);
+        assert_eq!(count, 11);
         iface.set_double("text-scaling-factor", 1.0).unwrap();
         drain(0.1);
         for (label, schema, key) in BOOLEAN_ITEMS {

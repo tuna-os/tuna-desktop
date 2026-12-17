@@ -5,13 +5,13 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INSTALLER = (ROOT / "scripts/ci-install-gtk4-layer-shell").read_text()
-REVISION = "4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389"
+REVISION = "948622589fbfc8cb6bf1f436ba06592d5802e255"
 
 
 class Gtk4LayerShellInstallerContracts(unittest.TestCase):
     def test_checkout_is_verified_before_build(self):
         self.assertIn(f"REVISION='{REVISION}'", INSTALLER)
-        self.assertNotIn('VERSION="${1:-v1.1.1}"', INSTALLER)
+        self.assertNotIn('VERSION="${1:-v1.2.0}"', INSTALLER)
         clone = INSTALLER.index("git clone")
         verify = INSTALLER.index('actual="$(git -C "$work/src" rev-parse HEAD)"')
         reject = INSTALLER.index('if [ "$actual" != "$REVISION" ]')

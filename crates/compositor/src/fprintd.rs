@@ -94,21 +94,6 @@ pub fn effective_claim_name<'a>(user: &'a str, process_user: Option<&str>) -> &'
     }
 }
 
-/// Login name of the process owner, for [`effective_claim_name`].
-fn process_user() -> Option<String> {
-    // SAFETY: getpwuid returns a pointer into static storage, read at once.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() {
-            return None;
-        }
-        std::ffi::CStr::from_ptr((*pw).pw_name)
-            .to_str()
-            .ok()
-            .map(str::to_owned)
-    }
-}
-
 /// A unix bus endpoint: a filesystem socket path or a Linux abstract
 /// name (raw bytes — abstract names need not be UTF-8).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,7 +418,7 @@ impl Fprintd {
         let Some(device) = self.device_proxy(&path) else {
             return Capability::unavailable();
         };
-        let name = effective_claim_name(user, process_user().as_deref());
+        let name = effective_claim_name(user, crate::unlock::session_user().as_deref());
         let enrolled =
             zbus::block_on(device.call::<_, _, Vec<String>>("ListEnrolledFingers", &(name,)))
                 .unwrap_or_default();
@@ -621,13 +606,9 @@ mod tests {
 
         /// One more peer on this bus (stub service, client handle).
         fn connect(&self) -> zbus::Connection {
-            self.connect_with_timeout(Duration::from_secs(2))
-        }
-
-        fn connect_with_timeout(&self, timeout: Duration) -> zbus::Connection {
             zbus::block_on(
                 zbus::connection::Builder::address(self.address.as_str())
-                    .method_timeout(timeout)
+                    .method_timeout(Duration::from_secs(2))
                     .build(),
             )
             .expect("test peer connects")
@@ -891,27 +872,27 @@ mod tests {
             let bus = TestBus::spawn();
             // Name acquisition is a control-plane setup call on a freshly
             // started private bus; allow CI process contention without
-            // changing the client calls' two-second failure bound.
-            let service = bus.connect_with_timeout(Duration::from_secs(10));
-            zbus::block_on(service.request_name(BUS_NAME)).expect("stub owns the fprintd name");
-            assert!(
-                zbus::block_on(service.object_server().at(MANAGER_PATH, StubManager))
-                    .expect("manager serves")
-                    .is_none(),
-                "manager serves"
-            );
-            assert!(
-                zbus::block_on(service.object_server().at(
-                    STUB_DEVICE_PATH,
-                    StubDevice {
-                        enrolled,
-                        scan_type: scan_type.to_owned(),
-                    }
-                ))
-                .expect("device serves")
-                .is_none(),
-                "device serves"
-            );
+            // changing the client calls' two-second failure bound. The
+            // objects are served from the start and the name taken after
+            // (`Builder::serve_at`, `Builder::name`): an object server added
+            // to a built connection (`object_server().at`) starts listening
+            // in the background, so a client's first call could arrive
+            // before it does and go unanswered.
+            let service = zbus::block_on(
+                zbus::connection::Builder::address(bus.address.as_str())
+                    .method_timeout(Duration::from_secs(10))
+                    .serve_at(MANAGER_PATH, StubManager)
+                    .serve_at(
+                        STUB_DEVICE_PATH,
+                        StubDevice {
+                            enrolled,
+                            scan_type: scan_type.to_owned(),
+                        },
+                    )
+                    .name(BUS_NAME)
+                    .build(),
+            )
+            .expect("stub serves and owns the fprintd name");
             Self {
                 bus,
                 _service: service,

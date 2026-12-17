@@ -222,11 +222,14 @@ fn calibration_session_admission_follows_mutter() {
         .is_err());
     // With colord connected, a device must have finished its setup.
     share.set_status(ColordStatus::Connected);
-    share.set_devices(vec![DeviceSnapshot {
-        connector: "DP-1".to_owned(),
-        ready: false,
-        ..Default::default()
-    }]);
+    share.set_devices(
+        0,
+        vec![DeviceSnapshot {
+            connector: "DP-1".to_owned(),
+            ready: false,
+            ..Default::default()
+        }],
+    );
     assert_eq!(
         share.start_calibration("DP-1", ":1.7").unwrap_err(),
         "Device is not ready"
@@ -765,6 +768,116 @@ fn colord_client_registers_devices_profiles_and_follows_assignment() {
 }
 
 #[test]
+fn superseded_monitor_publications_cannot_restore_a_revoked_sink() {
+    let share = Arc::new(ColorShare::default());
+    let stale = DeviceSnapshot {
+        connector: "DP-1".to_owned(),
+        device_id: "old-sink".to_owned(),
+        ready: true,
+        ..Default::default()
+    };
+    share.set_devices(0, vec![stale.clone()]);
+    share.set_gamma_sizes([("DP-1".to_owned(), 4)]);
+    let session = share.start_calibration("DP-1", ":1.9").unwrap();
+    let acquired = Arc::new(std::sync::Barrier::new(2));
+    let revoked = Arc::new(std::sync::Barrier::new(2));
+    let worker = {
+        let share = share.clone();
+        let acquired = acquired.clone();
+        let revoked = revoked.clone();
+        std::thread::spawn(move || {
+            // An old worker event already read its ready/assigned state,
+            // then blocked in colord while discovery replaced the sink.
+            let generation = share.monitor_generation();
+            acquired.wait();
+            revoked.wait();
+            share.set_devices(generation, vec![stale]);
+            share.update_device(generation, "DP-1", |_| {
+                panic!("stale registration completed")
+            });
+        })
+    };
+    acquired.wait();
+    let replacement = ColordMonitor {
+        identity: MonitorIdentity::new("DP-1", None, true, (0, 0), |_| None),
+        gamma_lut_size: 4,
+    };
+    let generation = share.begin_monitor_update(&[replacement], &[]);
+    revoked.wait();
+    worker.join().unwrap();
+    assert!(share.device("DP-1").is_none());
+    assert!(share.calibration_for("DP-1").is_none());
+    assert!(share
+        .set_calibration_lut(&session.object_path, generate_gamma_lut(None, 6500, 4))
+        .is_err());
+    share.set_devices(
+        generation,
+        vec![DeviceSnapshot {
+            connector: "DP-1".to_owned(),
+            device_id: "replacement".to_owned(),
+            ..Default::default()
+        }],
+    );
+    share.update_device(generation, "DP-1", |device| device.ready = true);
+    assert!(share.device("DP-1").unwrap().ready);
+}
+
+#[test]
+fn hotplug_preserves_unchanged_assignment_and_revokes_removed_calibration() {
+    let bus = TestBus::spawn();
+    let (_fake, _connection) = serve_fake(&bus);
+    let directory = tempfile::tempdir().unwrap();
+    let monitor = |connector, primary| ColordMonitor {
+        identity: MonitorIdentity::new(connector, None, primary, (0, 0), |_| None),
+        gamma_lut_size: 4,
+    };
+    let dp = monitor("DP-1", true);
+    let hdmi = monitor("HDMI-A-1", false);
+    let share = Arc::new(ColorShare::default());
+    share.set_gamma_sizes([("DP-1".to_owned(), 4)]);
+    let mut client = ColordClient::start(
+        share.clone(),
+        vec![dp.clone()],
+        Bus::Address(bus.address.clone()),
+        Some(directory.path().to_owned()),
+    );
+    wait_for("initial assignment", || {
+        share
+            .device("DP-1")
+            .is_some_and(|device| device.ready && device.assigned.is_some())
+    });
+    let before = share.device("DP-1").unwrap();
+    let session = share.start_calibration("DP-1", ":1.22").unwrap();
+    let ramp = generate_gamma_lut(None, 6500, 4);
+    share
+        .set_calibration_lut(&session.object_path, ramp.clone())
+        .unwrap();
+    client.update_monitors(&share, vec![dp.clone(), hdmi.clone()]);
+    wait_for("second monitor registered", || {
+        share.device("HDMI-A-1").is_some_and(|device| device.ready)
+    });
+    let unchanged = share.device("DP-1").unwrap();
+    assert_eq!(unchanged.object_path, before.object_path);
+    assert_eq!(unchanged.assigned, before.assigned);
+    assert_eq!(share.calibration_for("DP-1"), Some(Some(ramp.clone())));
+    client.update_monitors(&share, vec![hdmi]);
+    assert!(share.calibration_for("DP-1").is_none());
+    assert!(share.device("DP-1").is_none());
+    assert!(share
+        .set_calibration_lut(&session.object_path, ramp.clone())
+        .is_err());
+    client.update_monitors(&share, vec![dp]);
+    wait_for("reconnected sink registered", || {
+        share.devices().len() == 1 && share.device("DP-1").is_some_and(|device| device.ready)
+    });
+    assert!(share.calibration_for("DP-1").is_none());
+    assert!(share
+        .set_calibration_lut(&session.object_path, ramp)
+        .is_err());
+    client.shutdown();
+}
+
+#[test]
 fn colord_client_reuses_an_existing_device() {
     let bus = TestBus::spawn();
     let (fake, _conn) = serve_fake(&bus);
@@ -795,6 +908,157 @@ fn colord_client_reuses_an_existing_device() {
     assert!(device.device_profile.is_none());
     assert_eq!(fake.0.lock().unwrap().created_devices, 0);
     client.shutdown();
+}
+
+#[test]
+fn update_devices_keeps_adds_and_removes_by_mutters_monitor_id() {
+    let edid = crate::edid::tests::sample_edid();
+    let monitor = |connector: &str, edid: Option<&[u8]>| ColordMonitor {
+        identity: MonitorIdentity::new(connector, edid, false, (0, 0), |_| None),
+        gamma_lut_size: 256,
+    };
+    let builtin = monitor("eDP-1", None);
+    let dell = monitor("DP-2", Some(&edid));
+    let hdmi = monitor("HDMI-A-1", None);
+    // generate_monitor_id: what exists of vendor, product, serial, connector.
+    assert_eq!(monitor_id(&builtin.identity), "c:eDP-1");
+    assert_eq!(
+        monitor_id(&dell.identity),
+        "v:DEL;p:DELL U2415;s:7MT0175A1B2L;c:DP-2"
+    );
+    // DP-2 plugged next to the panel: the panel keeps its device.
+    let update = update_devices(&[&builtin.identity], &[builtin.clone(), dell.clone()]);
+    assert_eq!(
+        update,
+        DeviceUpdate {
+            kept: vec![(0, 0)],
+            added: vec![1],
+            removed: vec![],
+        }
+    );
+    // DP-2 unplugged, HDMI plugged, in another order.
+    let update = update_devices(
+        &[&builtin.identity, &dell.identity],
+        &[hdmi.clone(), builtin.clone()],
+    );
+    assert_eq!(
+        update,
+        DeviceUpdate {
+            kept: vec![(0, 1)],
+            added: vec![0],
+            removed: vec![1],
+        }
+    );
+    // The same monitor on another connector is another monitor.
+    let moved = monitor("DP-3", Some(&edid));
+    let update = update_devices(&[&dell.identity], std::slice::from_ref(&moved));
+    assert_eq!(update.added, vec![0]);
+    assert_eq!(update.removed, vec![0]);
+    // Every monitor gone.
+    let update = update_devices(&[&builtin.identity], &[]);
+    assert_eq!(update.removed, vec![0]);
+}
+
+#[test]
+fn colord_devices_follow_hotplug_and_a_replug_keeps_the_device_id() {
+    let bus = TestBus::spawn();
+    let (fake, _conn) = serve_fake(&bus);
+    let icc_dir = tempfile::tempdir().unwrap();
+    let edid = crate::edid::tests::sample_edid();
+    let builtin = ColordMonitor {
+        identity: MonitorIdentity::new("eDP-1", None, true, (0, 0), |_| None),
+        gamma_lut_size: 256,
+    };
+    let dell = ColordMonitor {
+        identity: MonitorIdentity::new("DP-2", Some(&edid), false, (527, 296), |_| None),
+        gamma_lut_size: 256,
+    };
+    let share = Arc::new(ColorShare::default());
+    let mut client = ColordClient::start(
+        share.clone(),
+        vec![builtin.clone()],
+        Bus::Address(bus.address.clone()),
+        Some(icc_dir.path().to_owned()),
+    );
+    wait_for("the panel's device", || {
+        share.device("eDP-1").is_some_and(|d| d.ready)
+    });
+    let panel_path = share.device("eDP-1").unwrap().object_path.unwrap();
+    let device_ids = || -> Vec<String> {
+        let mut ids: Vec<String> = fake
+            .0
+            .lock()
+            .unwrap()
+            .devices
+            .iter()
+            .map(|d| d.0.clone())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let dell_id = "xrandr-DEL-DELL U2415-7MT0175A1B2L".to_owned();
+    let expected_profile = format!("edid-{}.icc", crate::edid::md5_hex(&edid));
+
+    // Plug: a device for the new monitor, with its EDID profile.
+    client.update_monitors(&share, vec![builtin.clone(), dell.clone()]);
+    wait_for("DP-2's device", || {
+        share.device("DP-2").is_some_and(|d| d.ready)
+    });
+    assert_eq!(
+        device_ids(),
+        vec![dell_id.clone(), "xrandr-eDP-1".to_owned()]
+    );
+    let first = share.device("DP-2").unwrap();
+    assert_eq!(first.device_id, dell_id);
+    assert!(first
+        .device_profile
+        .as_ref()
+        .and_then(|p| p.filename.as_deref())
+        .is_some_and(|f| f.ends_with(&expected_profile)));
+    assert_eq!(
+        fake.0
+            .lock()
+            .unwrap()
+            .devices
+            .iter()
+            .find(|d| d.0 == dell_id)
+            .unwrap()
+            .2["XRANDR_name"],
+        "DP-2"
+    );
+    // The panel kept its device.
+    assert_eq!(
+        share.device("eDP-1").unwrap().object_path.as_deref(),
+        Some(panel_path.as_str())
+    );
+    let dell_path = first.object_path.clone().unwrap();
+
+    // Unplug: the device is deleted from colord.
+    client.update_monitors(&share, vec![builtin.clone()]);
+    wait_for("DP-2's device deleted", || {
+        fake.0.lock().unwrap().deleted.contains(&dell_path)
+    });
+    assert_eq!(device_ids(), vec!["xrandr-eDP-1".to_owned()]);
+    assert!(share.device("DP-2").is_none());
+    assert_eq!(share.devices().len(), 1);
+
+    // Replug: the same device id again, the panel untouched.
+    client.update_monitors(&share, vec![builtin.clone(), dell.clone()]);
+    wait_for("DP-2's device again", || {
+        share.device("DP-2").is_some_and(|d| d.ready)
+    });
+    assert_eq!(
+        device_ids(),
+        vec![dell_id.clone(), "xrandr-eDP-1".to_owned()]
+    );
+    assert_eq!(share.device("DP-2").unwrap().device_id, dell_id);
+    {
+        let s = fake.0.lock().unwrap();
+        assert_eq!(s.created_devices, 3, "panel once, DP-2 twice");
+        assert!(!s.deleted.contains(&panel_path), "{:?}", s.deleted);
+    }
+    client.shutdown();
+    assert!(device_ids().is_empty());
 }
 
 #[test]

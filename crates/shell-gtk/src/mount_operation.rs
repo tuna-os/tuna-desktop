@@ -167,7 +167,7 @@ fn shell_settings() -> Option<gio::Settings> {
 }
 
 /// Where the password dialog's answer goes (its `response` signal).
-type OnPassword = Rc<dyn Fn(PasswordResponse)>;
+pub(crate) type OnPassword = Rc<dyn Fn(PasswordResponse)>;
 
 /// `ShellMountPasswordDialog`.
 pub struct PasswordDialog {
@@ -363,7 +363,7 @@ impl PasswordDialog {
         dialog
     }
 
-    fn set_response(&self, response: Option<OnPassword>) {
+    pub(crate) fn set_response(&self, response: Option<OnPassword>) {
         *self.response.borrow_mut() = response;
     }
 
@@ -425,13 +425,17 @@ impl PasswordDialog {
 }
 
 /// `ShellMountQuestionDialog`.
-struct QuestionDialog {
+pub(crate) struct QuestionDialog {
     window: gtk::Window,
     fade: crate::transient::ModalFade,
 }
 
 impl QuestionDialog {
-    fn open(
+    pub(crate) fn close(&self) {
+        close_window(&self.window, &self.fade);
+    }
+
+    pub(crate) fn open(
         app: &gtk::Application,
         message: &str,
         choices: &[String],

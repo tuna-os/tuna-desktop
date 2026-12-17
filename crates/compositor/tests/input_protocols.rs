@@ -3,8 +3,12 @@
 //! three-finger swipes classify as the shell's.
 
 use std::os::fd::AsFd;
+use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 
+use smithay::input::keyboard::xkb;
+
+use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::utils::{Logical, Point};
 use tuna_compositor::motion_coalesce::MotionCoalescer;
 use tuna_compositor::windows::{ManagerInput, WindowManager};
@@ -37,6 +41,8 @@ use wayland_protocols::wp::{
     },
 };
 use wayland_protocols::xdg::shell::client::{
+    xdg_popup::XdgPopup,
+    xdg_positioner::{self, XdgPositioner},
     xdg_surface::{self, XdgSurface},
     xdg_toplevel::XdgToplevel,
     xdg_wm_base::{self, XdgWmBase},
@@ -80,6 +86,7 @@ struct Client {
     /// input-method: activations and `done` count (the commit serial).
     ime_active: bool,
     ime_done: u32,
+    ime_keymap: Option<xkb::Keymap>,
     ime_unavailable: bool,
     preedits: Vec<String>,
     text_leaves: usize,
@@ -88,6 +95,8 @@ struct Client {
     ime_keys: usize,
     ime_repeat_events: Vec<(i32, i32)>,
     ime_popup_events: usize,
+    /// The input popup's text-input rectangles, in arrival order.
+    ime_rectangles: Vec<(i32, i32, i32, i32)>,
     /// Relative motion received (dx, dy).
     relative: Vec<(f64, f64)>,
     pointer_entered: bool,
@@ -311,6 +320,24 @@ impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for Client {
                 if let (Some(vk), wayland_client::WEnum::Value(format)) = (&state.vk, format) {
                     vk.keymap(format as u32, fd.as_fd(), size);
                 }
+                // Keymap FDs are shared mappings, not streams at a promised
+                // current seek position. Read the protocol buffer at offset 0.
+                let mut bytes = vec![0; size as usize];
+                std::fs::File::from(fd)
+                    .read_exact_at(&mut bytes, 0)
+                    .unwrap();
+                let mut text = String::from_utf8(bytes).unwrap();
+                text.truncate(text.trim_end_matches('\0').len());
+                let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+                state.ime_keymap = Some(
+                    xkb::Keymap::new_from_string(
+                        &context,
+                        text,
+                        xkb::KEYMAP_FORMAT_TEXT_V1,
+                        xkb::KEYMAP_COMPILE_NO_FLAGS,
+                    )
+                    .expect("usable IM-grab keymap"),
+                );
             }
             _ => {}
         }
@@ -321,14 +348,24 @@ impl Dispatch<ZwpInputPopupSurfaceV2, ()> for Client {
     fn event(
         state: &mut Self,
         _: &ZwpInputPopupSurfaceV2,
-        _: zwp_input_popup_surface_v2::Event,
+        event: zwp_input_popup_surface_v2::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         state.ime_popup_events += 1;
+        if let zwp_input_popup_surface_v2::Event::TextInputRectangle {
+            x,
+            y,
+            width,
+            height,
+        } = event
+        {
+            state.ime_rectangles.push((x, y, width, height));
+        }
     }
 }
+
 impl Dispatch<ZwpRelativePointerV1, ()> for Client {
     fn event(
         state: &mut Self,
@@ -362,6 +399,8 @@ impl Dispatch<ZwpRelativePointerV1, ()> for Client {
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore XdgToplevel);
+wayland_client::delegate_noop!(Client: ignore XdgPopup);
+wayland_client::delegate_noop!(Client: ignore XdgPositioner);
 wayland_client::delegate_noop!(Client: ignore ZwpTextInputManagerV3);
 wayland_client::delegate_noop!(Client: ignore ZwpInputMethodManagerV2);
 wayland_client::delegate_noop!(Client: ignore ZwpVirtualKeyboardManagerV1);
@@ -533,6 +572,176 @@ fn an_input_method_types_into_the_focused_text_field() {
     im.commit(ime.client.ime_done);
     pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
     assert_eq!(app.client.committed, ["é"]);
+}
+
+/// GTK 4 draws a GtkPopover's entry in an xdg popup and reports its
+/// caret in that popup's surface coordinates (gtkimcontextwayland.c
+/// after_layout_cb); Mutter maps it through that surface's own actor
+/// (meta-wayland-text-input.c, meta_wayland_surface_get_absolute_coordinates).
+/// Run 46309595052: Weather's city-search candidates landed by the
+/// window's origin instead, the popover's offset away from the caret,
+/// over the preedit.
+fn popover_caret_reaches_the_bridge_globally(scale: f64) {
+    let mut comp = TestCompositor::new();
+    let output = Output::new(
+        "fixture".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".into(),
+            model: "Test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: ((1280.0 * scale) as i32, (800.0 * scale) as i32).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(scale)),
+        Some((0, 0).into()),
+    );
+    output.create_global::<tuna_compositor::State>(&comp.display.handle());
+    comp.state.add_output("fixture", Some(output), 1280, 800);
+    let mut manager = comp.window_manager();
+    let mut app = connect(&mut comp);
+    let mut ime = connect_ime_bridge(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let qh = ime.queue.handle();
+    let im = ime
+        .client
+        .input_method_manager
+        .as_ref()
+        .unwrap()
+        .get_input_method(ime.client.seat.as_ref().unwrap(), &qh, ());
+    let bridge_surface = ime
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let _input_popup = im.get_input_popup_surface(&bridge_surface, &qh, ());
+    let qh = app.queue.handle();
+    let text = app
+        .client
+        .text_input_manager
+        .as_ref()
+        .unwrap()
+        .get_text_input(app.client.seat.as_ref().unwrap(), &qh, ());
+    let surface = app
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let wm = app.client.wm.clone().unwrap();
+    let xdg = wm.get_xdg_surface(&surface, &qh, ());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let window = manager.visible_windows()[0].1.loc;
+    // A 100x50 popover whose top-left sits at (40, 30) in the window's
+    // geometry, grabbing the keyboard as an autohide GtkPopover does.
+    let positioner = wm.create_positioner(&qh, ());
+    positioner.set_size(100, 50);
+    positioner.set_anchor_rect(40, 30, 1, 1);
+    positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+    positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+    let popover = app
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let popover_xdg = wm.get_xdg_surface(&popover, &qh, ());
+    let popup = popover_xdg.get_popup(Some(&xdg), &positioner, &qh, ());
+    popup.grab(app.client.seat.as_ref().unwrap(), 1);
+    popover.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    // Acked its configure: the next commit maps it into the popup tree.
+    popover.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    let origin = manager
+        .popup_at(&comp.state, (window + Point::from((45, 35))).to_f64())
+        .expect("the popover is mapped")
+        .origin;
+    assert_eq!(origin, window + Point::from((40, 30)));
+    text.enable();
+    text.set_cursor_rectangle(5, 6, 1, 15);
+    text.commit();
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut ime]);
+    assert_eq!(
+        ime.client.ime_rectangles.last().copied(),
+        Some((origin.x + 5, origin.y + 6, 1, 15)),
+        "the caret is the popover's origin plus its surface-local rectangle"
+    );
+}
+
+#[test]
+fn the_bridge_hears_a_popover_fields_caret_in_global_coordinates() {
+    popover_caret_reaches_the_bridge_globally(1.0);
+}
+
+#[test]
+fn the_bridge_hears_a_popover_fields_caret_globally_at_fractional_scale() {
+    popover_caret_reaches_the_bridge_globally(1.25);
+}
+
+#[test]
+fn input_method_grab_receives_live_repeat_settings_and_usable_keymaps() {
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    let mut ime = connect_ime_bridge(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut ime]);
+    let qh = ime.queue.handle();
+    let im = ime
+        .client
+        .input_method_manager
+        .as_ref()
+        .unwrap()
+        .get_input_method(ime.client.seat.as_ref().unwrap(), &qh, ());
+    let grab = im.grab_keyboard(&qh, ());
+    pump(&mut comp, &mut manager, &mut [&mut ime]);
+    let mut settings = tuna_shell_control::InputSettings {
+        repeat: true,
+        repeat_interval_ms: 50,
+        repeat_delay_ms: 350,
+        ..Default::default()
+    };
+    manager.apply_keyboard_repeat(&settings);
+    pump(&mut comp, &mut manager, &mut [&mut ime]);
+    assert_eq!(ime.client.ime_repeat_events.last(), Some(&(20, 350)));
+    settings.repeat = false;
+    manager.apply_keyboard_repeat(&settings);
+    pump(&mut comp, &mut manager, &mut [&mut ime]);
+    assert_eq!(
+        ime.client.ime_repeat_events.last(),
+        Some(&(0, 350)),
+        "disabling repeat reaches the existing grab"
+    );
+    settings.xkb_layout = "de".into();
+    manager.apply_keyboard_settings(&mut comp.state, &settings);
+    pump(&mut comp, &mut manager, &mut [&mut ime]);
+    assert_eq!(
+        ime.client
+            .ime_keymap
+            .as_ref()
+            .unwrap()
+            .key_get_syms_by_level(xkb::Keycode::new(29), 0, 0)[0]
+            .raw(),
+        u32::from('z'),
+        "the grab must interpret keys using the replacement keymap"
+    );
+    grab.release();
+    pump(&mut comp, &mut manager, &mut [&mut ime]);
+    settings.repeat = true;
+    settings.repeat_interval_ms = 33;
+    settings.repeat_delay_ms = 90;
+    manager.apply_keyboard_repeat(&settings);
+    let _replacement = im.grab_keyboard(&qh, ());
+    pump(&mut comp, &mut manager, &mut [&mut ime]);
+    assert_eq!(ime.client.ime_repeat_events.last(), Some(&(30, 90)));
 }
 
 #[test]

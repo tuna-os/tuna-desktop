@@ -199,11 +199,27 @@ pub(crate) struct FrameSignature {
 }
 
 impl FrameSignature {
-    /// The signature of `passes`, as [`damage_region`] tracks them.
-    pub(crate) fn groups(passes: &[Vec<Tracked<'_>>]) -> Vec<Vec<ElementSignature>> {
+    /// The signature of `passes`, as [`damage_region`] tracks them, for
+    /// the elements that reach `frame`: one drawn wholly on another
+    /// output changes nothing here, so committing there does not repaint
+    /// this output (Mutter repaints a stage view only for damage within it).
+    pub(crate) fn groups(
+        passes: &[Vec<Tracked<'_>>],
+        frame: Rectangle<i32, Physical>,
+    ) -> Vec<Vec<ElementSignature>> {
         passes
             .iter()
-            .map(|pass| pass.iter().map(ElementSignature::capture).collect())
+            .map(|pass| {
+                pass.iter()
+                    .filter(|tracked| {
+                        tracked
+                            .element
+                            .geometry(tracked.scale.into())
+                            .overlaps(frame)
+                    })
+                    .map(ElementSignature::capture)
+                    .collect()
+            })
             .collect()
     }
 
@@ -334,10 +350,12 @@ pub(crate) fn scanout_damage(
 /// KMS damage clips in scanout-buffer pixels (#345): `repainted`
 /// damage from [`damage_region`] is in pre-transform output space,
 /// which matches the buffer only when unrotated. Under rotation each
-/// rect maps into the buffer through the output transform (Smithay
-/// `Transform::transform_rect_in`, the logical-to-buffer direction
-/// also used for `RecordArea` capture); unrotated outputs pass
-/// through exactly as [`scanout_damage`] does.
+/// rect maps into the buffer through the inverted output transform,
+/// as the frame renders (`render_transform`) and as Smithay's
+/// `DrmCompositor` places planes (vendored
+/// `third-party/smithay/src/backend/drm/compositor/mod.rs`: "the output
+/// transform we are passed is already inverted"); unrotated outputs
+/// pass through exactly as [`scanout_damage`] does.
 pub(crate) fn scanout_damage_rotated(
     repainted: &[Rectangle<i32, Physical>],
     transform: Transform,
@@ -347,9 +365,10 @@ pub(crate) fn scanout_damage_rotated(
         return scanout_damage(repainted);
     }
     let area = smithay::utils::Size::<i32, smithay::utils::Physical>::from(logical);
+    let to_buffer = transform.invert();
     repainted
         .iter()
-        .map(|rect| transform.transform_rect_in(*rect, &area))
+        .map(|rect| to_buffer.transform_rect_in(*rect, &area))
         .collect()
 }
 
@@ -360,6 +379,24 @@ pub(crate) fn needs_repaint(
     timing: bool,
 ) -> bool {
     timing || previous != Some(next)
+}
+
+/// `TUNA_SKIP_TIMING_FLIPS=1` (#1180): off by default, so a timing-only
+/// request keeps its real page flip (#503) until pacing is measured.
+pub(crate) fn skip_timing_flips_enabled() -> bool {
+    std::env::var("TUNA_SKIP_TIMING_FLIPS").is_ok_and(|v| v == "1")
+}
+
+/// Whether an unchanged frame owed only timing work skips its page flip
+/// (#1180): the setting is on, the image is the one on screen, and no
+/// client asked for presentation feedback (which needs a real flip).
+pub(crate) fn skips_flip(
+    enabled: bool,
+    previous: Option<&FrameSignature>,
+    next: &FrameSignature,
+    presentation_pending: bool,
+) -> bool {
+    enabled && previous == Some(next) && !presentation_pending
 }
 
 #[cfg(test)]
@@ -476,6 +513,38 @@ mod tests {
         assert!(needs_repaint(None, &next, false));
         assert!(!needs_repaint(Some(&next), &next, false));
         assert!(needs_repaint(Some(&next), &next, true));
+    }
+
+    #[test]
+    fn commits_wholly_off_the_frame_do_not_repaint() {
+        // Two outputs side by side: a window animating on the left one
+        // sits at negative x in the right one's frame (P-AN-05).
+        let frame = rect(0, 0, 1024, 768);
+        let (away, straddling) = (Id::new(), Id::new());
+        let signature = |commit: usize| {
+            let away = solid(&away, rect(-1024, 0, 400, 300), commit);
+            let straddling = solid(&straddling, rect(-200, 0, 400, 300), commit);
+            let pass = [straddling, away];
+            FrameSignature {
+                groups: FrameSignature::groups(&[Tracked::pass(&pass, 1.0)], frame),
+                ..scene()
+            }
+        };
+        let before = signature(0);
+        assert_eq!(before.groups[0].len(), 1);
+        assert_eq!(before.groups[0][0].id, straddling);
+        assert!(needs_repaint(Some(&before), &signature(1), false));
+        let away_only = |commit: usize| FrameSignature {
+            groups: FrameSignature::groups(
+                &[Tracked::pass(
+                    &[solid(&away, rect(-1024, 0, 400, 300), commit)],
+                    1.0,
+                )],
+                frame,
+            ),
+            ..scene()
+        };
+        assert!(!needs_repaint(Some(&away_only(0)), &away_only(1), false));
     }
 
     #[test]
@@ -648,10 +717,16 @@ mod tests {
             scanout_damage_rotated(&full, Transform::_90, (2, 4)),
             vec![r(0, 0, 4, 2)]
         );
-        // A logical corner rect rotates with the content it covers.
+        // A logical corner rect rotates with the content it covers: a
+        // 90° panel shows its logical top-left at the buffer's
+        // bottom-left, as the inverted render transform draws it.
         let corner = vec![r(0, 0, 1, 1)];
         assert_eq!(
             scanout_damage_rotated(&corner, Transform::_90, (2, 4)),
+            vec![r(0, 1, 1, 1)]
+        );
+        assert_eq!(
+            scanout_damage_rotated(&corner, Transform::_270, (2, 4)),
             vec![r(3, 0, 1, 1)]
         );
         // 180° and the flip map to their own buffer corners.
@@ -1009,5 +1084,17 @@ mod tests {
         let mut replaced = before.clone();
         replaced.groups[0][0].id = Id::new();
         assert!(replaced.same_global_drawing(&before));
+    }
+
+    #[test]
+    fn timing_only_flip_skipped_only_when_enabled_unchanged_and_unmeasured() {
+        let a = scene();
+        let mut b = scene();
+        b.blank_alpha = 0.5;
+        assert!(skips_flip(true, Some(&a), &a, false));
+        assert!(!skips_flip(false, Some(&a), &a, false));
+        assert!(!skips_flip(true, Some(&a), &b, false));
+        assert!(!skips_flip(true, None, &a, false));
+        assert!(!skips_flip(true, Some(&a), &a, true));
     }
 }

@@ -17,15 +17,39 @@
 #              entry, read back from the client; focus stays there
 #   G-OSK-SHIFT shift types one uppercase letter, then lowercase; the
 #              long-press caps latch types uppercase until tapped off
+#   G-OSK-SLIDE an entry the keyboard would cover slides its window up by
+#              the keyboard's height as it shows, the entry above the
+#              keyboard (gnome-shell keyboard.js `setCursorLocation`,
+#              `_animateWindow`), and back down as it hides; entries the
+#              keyboard leaves clear move nothing
+#   G-OSK-AUTOCAP an entry asking for sentence capitals (GTK's
+#              UPPERCASE_SENTENCES, text-input-v3 auto_capitalization)
+#              shows the shift level for its first letter, after ". "
+#              and at the cursor moved to its start, and lowercase
+#              elsewhere, read from its surrounding text as gnome-shell
+#              keyboard.js `_updateLevelFromHints` does (#1201)
+#   G-OSK-WORD-DELETE tapping Backspace deletes one character; holding it
+#              deletes one character after each text update and a 50 ms
+#              pause, then whole words after 50 deletions, as
+#              `KeyboardController.toggleDelete` does, and stops on release
 #   G-OSK-LOCK  locked, the session keyboard is hidden and never maps; the
 #              lock screen's keyboard types the password into the unlock
 #              prompt alone (it unlocks through PAM, pam_wrapper) and no
 #              text reaches the session's entries
+#   G-OSK-IBUS  with the distro libpinyin engine current, OSK letters reach
+#              it as preedit with candidates and Space commits 你好; a key
+#              the engine declines reaches the client once as a raw key;
+#              back on the XKB engine the text commits natively
+#   G-OSK-IBUS-REPEAT a held OSK Backspace repeats through a real libpinyin
+#              composition without deleting committed text
+#   G-OSK-POPUP-MOTION the extended-key and language popups open as
+#              bottom-arrow BoxPointers (150 ms ease-out-quad fade,
+#              +6 px rise and 96% growth on the proof clock)
 # Writes assertions.txt for the parity ledger.
 set -eu
 
-if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
-    TUNA_PROOF_PRIVATE_BUS=1 exec dbus-run-session -- "$0" "$@"
+if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ]; then
+    TUNA_PROOF_PRIVATE_BUS=1 exec "$(dirname -- "$0")/lib/tuna-proof-session" --bus -- "$0" "$@"
 fi
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -39,7 +63,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,24p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,40p' "$0"; exit 0 ;;
         *) echo "tuna-osk-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -61,6 +85,9 @@ mkdir -p "$HOME_PRIV" "$RUN_PRIV" "$CONF_PRIV"
 chmod 700 "$RUN_PRIV"
 ORIG_HOME="$HOME"
 TUNA_COMPOSITOR_STATE="$CSTATE"
+TUNA_TRANSIENT_TRACE=1
+TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
+rm -f "$TUNA_ANIMATION_CLOCK"
 XDG_RUNTIME_DIR="$RUN_PRIV"
 HOME="$HOME_PRIV"
 # keyfile (not dconf): GSettings writes stay in the private config dir
@@ -68,7 +95,7 @@ HOME="$HOME_PRIV"
 # the runner's own dconf database.
 GSETTINGS_BACKEND=keyfile
 XDG_CONFIG_HOME="$CONF_PRIV"
-export TUNA_COMPOSITOR_STATE XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
+export TUNA_COMPOSITOR_STATE TUNA_TRANSIENT_TRACE TUNA_ANIMATION_CLOCK XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
@@ -82,8 +109,15 @@ cleanup() {
     if [ -n "$WATCH_PID" ]; then kill "$WATCH_PID" 2>/dev/null || true; fi
     if [ -n "$CLIENT_PID" ]; then kill "$CLIENT_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then kill "$COMPOSITOR_PID" 2>/dev/null || true; fi
-    if [ -n "$OWNED_XVFB" ]; then kill "$OWNED_XVFB" 2>/dev/null || true; fi
+    if [ -n "${SOCKET_NAME:-}" ]; then
+        env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
+            ibus exit >/dev/null 2>&1 || true
+    fi
     if [ -n "$COMPOSITOR_PID" ]; then wait "$COMPOSITOR_PID" 2>/dev/null || true; fi
+    if [ -n "$OWNED_XVFB" ]; then
+        kill "$OWNED_XVFB" 2>/dev/null || true
+        wait "$OWNED_XVFB" 2>/dev/null || true
+    fi
     rm -rf "$RUN_PRIV"
 }
 trap cleanup EXIT INT TERM
@@ -235,13 +269,13 @@ fi
 # The private HOME below hides the real toolchain config; point the
 # build at the invoking user's cargo/rustup homes explicitly.
 RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG_HOME/.cargo}" \
-    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host --bin tuna-compositor --bin tuna-shell-gtk --bin tuna-ibus-bridge
 {
     echo "source $(git -C "$ROOT" rev-parse HEAD) $(git -C "$ROOT" status --short | head -c 200)"
-    sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk"
+    sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk" "$BIN_DIR/tuna-ibus-bridge"
 } >"$ARTIFACTS/manifest.txt" 2>&1 || fail G-OSK-SHOW "build identity failed"
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
-RUST_BACKTRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
+TUNA_IBUS_DEBUG=1 RUST_BACKTRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
     PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
     "$BIN_DIR/tuna-compositor" --backend winit --socket "tuna-osk-proof-$$" \
     --width "$WIDTH" --height "$HEIGHT" --shell-bin "$BIN_DIR/tuna-shell-gtk" >"$LOG" 2>&1 &
@@ -286,6 +320,9 @@ set -- $(widget_xy a); AX=$1 AY=$2
 set -- $(widget_xy b); BX=$1 BY=$2
 # shellcheck disable=SC2046
 set -- $(widget_xy "done"); DX=$1 DY=$2
+read -r CX CY <<EOF
+$(widget_xy c)
+EOF
 [ "$DY" -lt $((HEIGHT * 2 / 3)) ] ||
     fail G-OSK-SHOW "probe widgets reach y $DY, under where the keyboard opens"
 
@@ -392,8 +429,292 @@ expect_text b "TuNAs" G-OSK-SHIFT
 [ "$(text_of a)" = tuna ] || fail G-OSK-SHIFT "entry a changed to '$(text_of a)'"
 pass G-OSK-SHIFT "Shift T then u typed 'Tu'; the long-press latch typed 'NA' until tapped off; entry b reads '$(text_of b)'"
 
+# ---- G-OSK-SLIDE
+# Entries clear of the keyboard: nothing moves.
+cstate "$OSK_MAPPED and .osk_window_slide == null" 5 ||
+    fail G-OSK-SLIDE "a window slid for an entry the keyboard leaves clear"
+[ "$(wrect | cut -d' ' -f2)" -eq "$WY" ] || fail G-OSK-SLIDE "the probe moved to $(wrect) with entry b clear of the keyboard"
+rect="$(osk_rect)"
+SKY="$(echo "$rect" | cut -d' ' -f2)"
+SKH="$(echo "$rect" | cut -d' ' -f4)"
+press "$DX" "$DY" G-OSK-SLIDE
+cstate "$OSK_GONE" 10 || fail G-OSK-SLIDE "focus on the button never hid the keyboard"
+# Super+drag the probe down until entry b sits 40 px under the keyboard's top.
+dy=$((SKY + 40 - BY))
+xdotool mousemove --window "$WID" $((WX + 300)) $((WY + 250)) keydown Super_L mousedown 1
+xdotool mousemove_relative -- 0 "$dy"
+xdotool mouseup 1 keyup Super_L
+low=$((WY + dy))
+cstate ".windows | any(.app_id == \"tuna-osk-probe\" and .rect[1] == $low)" 5 ||
+    fail G-OSK-SLIDE "the Super+drag left the probe at $(wrect), not y $low"
+sleep 0.5
+press "$BX" $((BY + dy)) G-OSK-SLIDE
+cstate "$OSK_MAPPED" 10 || fail G-OSK-SLIDE "a click into the covered entry b never showed the keyboard"
+osk_settled G-OSK-SLIDE
+up=$((low - SKH))
+cstate ".osk_window_slide.easing == false and (.windows | any(.app_id == \"tuna-osk-probe\" and .rect[1] == $up))" 5 ||
+    fail G-OSK-SLIDE "the probe is at $(wrect), not slid up by the keyboard's ${SKH} px to y $up"
+b_bottom="$(jq -rs 'map(select(.bounds)) | last | .bounds.b | .[1] + .[3]' "$PROBE_LOG")"
+[ $((up + b_bottom)) -le "$SKY" ] || fail G-OSK-SLIDE "entry b ends at y $((up + b_bottom)), under the keyboard at $SKY"
+[ "$(focus_of)" = b ] || fail G-OSK-SLIDE "the probe's focus is $(focus_of), not entry b"
+# Focus leaving text hides the keyboard: the window slides back down.
+press "$DX" $((DY + dy - SKH)) G-OSK-SLIDE
+cstate "$OSK_GONE and .osk_window_slide == null and (.windows | any(.app_id == \"tuna-osk-probe\" and .rect[1] == $low))" 10 ||
+    fail G-OSK-SLIDE "after the keyboard hid the probe is at $(wrect), not back at y $low"
+# Put the probe back for the lock gate, its keyboard up over entry b.
+xdotool mousemove --window "$WID" $((WX + 300)) $((low + 250)) keydown Super_L mousedown 1
+xdotool mousemove_relative -- 0 $((-dy))
+xdotool mouseup 1 keyup Super_L
+cstate ".windows | any(.app_id == \"tuna-osk-probe\" and .rect[1] == $WY)" 5 ||
+    fail G-OSK-SLIDE "the probe never went back to y $WY"
+sleep 0.5
+press "$BX" "$BY" G-OSK-SLIDE
+cstate "$OSK_MAPPED" 10 || fail G-OSK-SLIDE "a click into entry b never showed the keyboard again"
+osk_settled G-OSK-SLIDE
+cstate '.osk_window_slide == null' 2 || fail G-OSK-SLIDE "the clear entry b slid its window"
+pass G-OSK-SLIDE "covered entry b slid the probe up ${SKH} px (y $low -> $up, entry ends at $((up + b_bottom)) above the keyboard at $SKY) and back on hide; clear entries moved nothing"
+
+# osk_shows NAME GATE: the session keyboard shows the key NAME (its level).
+osk_shows() {
+    read -r kx ky _ _ <<EOF
+$(osk_rect)
+EOF
+    key_xy "On-Screen Keyboard" "$kx" "$ky" "$1" "$2" >/dev/null
+}
+
+# ---- G-OSK-AUTOCAP (#1201): entry c asks for sentence capitals.
+press "$CX" "$CY" G-OSK-AUTOCAP
+cstate '.text_input != null and ((.text_input.hints / 4 | floor) % 2 == 1)' 5 ||
+    fail G-OSK-AUTOCAP "entry c's text input does not ask for auto_capitalization"
+[ "$(focus_of)" = c ] || fail G-OSK-AUTOCAP "the probe's focus is $(focus_of), not entry c"
+cstate "$OSK_MAPPED" 10 || fail G-OSK-AUTOCAP "the keyboard is not up over entry c"
+osk_settled G-OSK-AUTOCAP
+# The empty field starts a sentence: the shift level shows by itself,
+# and the key after the capital is lowercase again. Each tap finds its key
+# by name, so a key of the other level is never tapped.
+session_tap H G-OSK-AUTOCAP
+expect_text c "H" G-OSK-AUTOCAP
+session_tap i G-OSK-AUTOCAP
+expect_text c "Hi" G-OSK-AUTOCAP
+session_tap . G-OSK-AUTOCAP
+expect_text c "Hi." G-OSK-AUTOCAP
+session_tap Space G-OSK-AUTOCAP
+expect_text c "Hi. " G-OSK-AUTOCAP
+session_tap T G-OSK-AUTOCAP
+expect_text c "Hi. T" G-OSK-AUTOCAP
+session_tap o G-OSK-AUTOCAP
+expect_text c "Hi. To" G-OSK-AUTOCAP
+# Cursor moves and text typed elsewhere count at once: the start of the
+# field is a sentence start, its end after "To" is not, and a full stop
+# typed on the physical keyboard starts the next sentence.
+xdotool key --clearmodifiers Home
+osk_shows A G-OSK-AUTOCAP
+xdotool key --clearmodifiers End
+osk_shows a G-OSK-AUTOCAP
+xdotool key --clearmodifiers period
+expect_text c "Hi. To." G-OSK-AUTOCAP
+osk_shows A G-OSK-AUTOCAP
+pass G-OSK-AUTOCAP "entry c (auto_capitalization) typed 'Hi. To' with the shift level shown at its start and after '. ' only; Home showed it, End hid it, a physical '.' showed it; entry a (no hint) typed 'tuna' in lowercase"
+
+# ---- G-OSK-WORD-DELETE (#1201): Backspace in entry c.
+LONG="alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon"
+xdotool key --clearmodifiers ctrl+a BackSpace
+expect_text c "" G-OSK-WORD-DELETE
+xdotool type --delay 20 "$LONG"
+expect_text c "$LONG" G-OSK-WORD-DELETE
+osk_settled G-OSK-WORD-DELETE
+# Hold first, then tap: GTK starts no long press on a button pressed
+# again soon after a click on it.
+read -r kx ky _ _ <<EOF
+$(osk_rect)
+EOF
+read -r bx by <<EOF
+$(key_xy "On-Screen Keyboard" "$kx" "$ky" Backspace G-OSK-WORD-DELETE)
+EOF
+delete_start="$(now)"
+xdotool mousemove --window "$WID" "$bx" "$by" mousedown 1
+# Hold until 50 single characters and four words have gone (or 15 s).
+for _ in $(seq 1 150); do
+    deleted="$(jq -s --argjson t "$delete_start" '[.[] | select(.t >= $t and .text)] | length' "$PROBE_LOG")"
+    [ "$deleted" -ge 54 ] && break
+    sleep 0.1
+done
+delete_end="$(now)"
+xdotool mouseup 1
+sleep 1.5
+"$PY" "$LIB" word-delete "$PROBE_LOG" c "$delete_start" "$delete_end" >"$ARTIFACTS/word-delete.txt" ||
+    fail G-OSK-WORD-DELETE "$(cat "$ARTIFACTS/word-delete.txt")"
+# A tap deletes one character.
+left="$(text_of c)"
+session_tap Backspace G-OSK-WORD-DELETE
+expect_text c "${left%?}" G-OSK-WORD-DELETE
+sleep 0.5
+[ "$(text_of c)" = "${left%?}" ] || fail G-OSK-WORD-DELETE "one tap deleted more than one character: '$(text_of c)'"
+[ "$(text_of a)" = tuna ] || fail G-OSK-WORD-DELETE "entry a changed to '$(text_of a)'"
+[ "$(text_of b)" = TuNAs ] || fail G-OSK-WORD-DELETE "entry b changed to '$(text_of b)'"
+pass G-OSK-WORD-DELETE "a tap deleted one character; held: $(cat "$ARTIFACTS/word-delete.txt"); stopped on release"
+# Entry c sits under the keyboard, so its window slid up (G-OSK-SLIDE).
+# The Done button hides the keyboard and brings the window back; entry b
+# then opens it again for the IBus gates, with nothing slid.
+slid_y="$(wrect | cut -d' ' -f2)"
+press "$DX" $((DY - WY + slid_y)) G-OSK-WORD-DELETE
+cstate "$OSK_GONE and .osk_window_slide == null and (.windows | any(.app_id == \"tuna-osk-probe\" and .rect[1] == $WY))" 10 ||
+    fail G-OSK-WORD-DELETE "the probe is at $(wrect), not back at y $WY after the keyboard hid"
+press "$BX" "$BY" G-OSK-WORD-DELETE
+cstate "$OSK_MAPPED" 10 || fail G-OSK-WORD-DELETE "a click into entry b never showed the keyboard again"
+osk_settled G-OSK-WORD-DELETE
+[ "$(focus_of)" = b ] || fail G-OSK-WORD-DELETE "the probe's focus is $(focus_of), not entry b"
+
+# ---- G-OSK-IBUS: distro libpinyin, never the fixture engine.
+# The current IBus context's engine, rather than an XKB grab or the shell's
+# layout list, owns virtual text. All letters below are actual OSK taps.
+ibus_private() {
+    env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" ibus "$@"
+}
+# `ibus engine NAME` also runs setxkbmap after selecting the engine. With
+# libpinyin's "default" layout it exits 1 silently even when selection succeeds;
+# an XKB source would instead try the intentionally absent outer DISPLAY.
+ibus_select() {
+    gdbus call --address "$(ibus_private address)" --dest org.freedesktop.IBus \
+        --object-path /org/freedesktop/IBus \
+        --method org.freedesktop.IBus.SetGlobalEngine "$1" >/dev/null
+}
+for _ in $(seq 1 40); do grep -q "tuna-ibus-bridge: ready" "$LOG" && break; sleep 0.5; done
+grep -q "tuna-ibus-bridge: ready" "$LOG" || fail G-OSK-IBUS "supervised IBus bridge never became ready"
+ibus_private list-engine >"$ARTIFACTS/ibus-engines.txt"
+grep -q 'libpinyin' "$ARTIFACTS/ibus-engines.txt" ||
+    fail G-OSK-IBUS "distro ibus-libpinyin engine is required"
+ibus_select libpinyin || fail G-OSK-IBUS "cannot activate real libpinyin"
+[ "$(ibus_private engine)" = libpinyin ] || fail G-OSK-IBUS "libpinyin is not current"
+ime_start="$(now)"
+for letter in n i h a o; do session_tap "$letter" G-OSK-IBUS; done
+expect_text b "TuNAs" G-OSK-IBUS
+jq -es --argjson t "$ime_start" 'any(.[]; .t >= $t and .field == "b" and (.preedit // "" | length) > 0)' "$PROBE_LOG" >/dev/null ||
+    fail G-OSK-IBUS "GTK never observed engine preedit from OSK letters"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/ibus-candidates.json" 20 >/dev/null 2>&1 ||
+    fail G-OSK-IBUS "candidate AT-SPI tree unavailable"
+jq -e 'any(.[]; .showing and (.name // "" | contains("你好")))' "$ARTIFACTS/ibus-candidates.json" >/dev/null ||
+    fail G-OSK-IBUS "real engine candidates did not show 你好"
+scrot "$ARTIFACTS/ibus-preedit.png" >/dev/null
+session_tap Space G-OSK-IBUS
+expect_text b "TuNAs你好" G-OSK-IBUS
+
+# The real engine must consume repeated BackSpace while composing. Once its
+# preedit is empty, declined synthetic repeats must not edit committed text:
+# ordinary wl_keyboard clients already own their native repeat clock.
+repeat_start="$(now)"
+for letter in n i h a o; do session_tap "$letter" G-OSK-IBUS-REPEAT; done
+jq -es --argjson t "$repeat_start" 'any(.[]; .t >= $t and .field == "b" and (.preedit // "" | length) > 0)' "$PROBE_LOG" >/dev/null ||
+    fail G-OSK-IBUS-REPEAT "real composition was not active before held delete"
+# shellcheck disable=SC2046
+set -- $(osk_rect)
+# shellcheck disable=SC2046
+set -- $(key_xy "On-Screen Keyboard" "$1" "$2" Backspace G-OSK-IBUS-REPEAT)
+hold_start="$(now)"
+xdotool mousemove --window "$WID" "$1" "$2" mousedown 1
+for _ in $(seq 1 80); do
+    jq -es --argjson t "$hold_start" '[.[] | select(.t >= $t and .field == "b" and has("preedit"))] | last | .preedit == ""' "$PROBE_LOG" >/dev/null && break
+    sleep 0.1
+done
+xdotool mouseup 1
+jq -es --argjson t "$hold_start" '[.[] | select(.t >= $t and .field == "b" and has("preedit"))] | last | .preedit == ""' "$PROBE_LOG" >/dev/null ||
+    fail G-OSK-IBUS-REPEAT "held Backspace stopped after one preedit edit"
+expect_text b "TuNAs你好" G-OSK-IBUS-REPEAT
+pass G-OSK-IBUS-REPEAT "held OSK Backspace cleared real libpinyin composition without deleting committed text"
+
+# A declined key when not composing must arrive once, not twice or not at all.
+session_tap "?123" G-OSK-IBUS
+decline_start="$(now)"
+session_tap "1" G-OSK-IBUS
+expect_text b "TuNAs你好1" G-OSK-IBUS
+grep -q 'OSK outcome: Declined' "$LOG" ||
+    fail G-OSK-IBUS "the once-only character was not actually declined by the engine"
+jq -es --argjson t "$decline_start" '[.[] | select(.t >= $t and .key == 49 and .pressed == true)] | length == 1' "$PROBE_LOG" >/dev/null ||
+    fail G-OSK-IBUS "declined digit did not produce exactly one client key press"
+session_tap "ABC" G-OSK-IBUS
+# Retiring the field resets unfinished composition, never commits it into a.
+ime_a_before="$(text_of a)"
+session_tap n G-OSK-IBUS
+press "$AX" "$AY" G-OSK-IBUS
+for letter in n i h a o; do session_tap "$letter" G-OSK-IBUS; done
+session_tap Space G-OSK-IBUS
+expect_text b "TuNAs你好1" G-OSK-IBUS
+expect_text a "${ime_a_before}你好" G-OSK-IBUS
+# Restore the ordinary XKB source and check direct native text after IBus.
+ibus_select xkb:us::eng || fail G-OSK-IBUS "cannot restore XKB engine"
+xdotool key --clearmodifiers ctrl+a BackSpace
+expect_text a "" G-OSK-IBUS
+xkb_start="$(now)"
+session_tap x G-OSK-IBUS
+expect_text a x G-OSK-IBUS
+jq -es --argjson t "$xkb_start" 'all(.[]; .t < $t or .key != 120 or .pressed != true)' "$PROBE_LOG" >/dev/null ||
+    fail G-OSK-IBUS "confirmed XKB text used raw keys instead of native commit"
+pass G-OSK-IBUS "real libpinyin OSK preedit/candidates and Space→你好; declined 1 exactly once; focus retirement and XKB native commit"
+
+# ---- G-OSK-POPUP-MOTION: extended-key and language popups open as
+# bottom-arrow BoxPointers (+6 px rise, 96% growth, 150 ms out-quad).
+osk_anim_clock() {
+    printf '%s\n' "$1" >"$TUNA_ANIMATION_CLOCK.tmp"
+    mv "$TUNA_ANIMATION_CLOCK.tmp" "$TUNA_ANIMATION_CLOCK"
+}
+osk_wait_log() {
+    owl_from=$1
+    owl_pat=$2
+    owl_end=$(($(date +%s) + ${3:-5}))
+    while [ "$(date +%s)" -le "$owl_end" ]; do
+        if sed -n "${owl_from},\$p" "$LOG" | grep -Eq "$owl_pat"; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    return 1
+}
+osk_anim_clock 0
+cstate '.animation_clock_manual' "osk popup frozen clock" ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "clock did not freeze"; }
+read -r osk_rect_x osk_rect_y _ _ <<EOF
+$(osk_rect)
+EOF
+read -r osk_key_x osk_key_y <<EOF
+$(key_xy "On-Screen Keyboard" "$osk_rect_x" "$osk_rect_y" e G-OSK-POPUP-MOTION)
+EOF
+osk_ext_mark=$(($(wc -l < "$LOG") + 1))
+xdotool mousemove --window "$WID" "$osk_key_x" "$osk_key_y" mousedown 1
+sleep 0.6
+xdotool mouseup 1
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu open motion=true ' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not open with BoxPointer motion"; }
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.0000 dx=0\.00 dy=6\.00 scale=0\.9600$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not start at +6px rise and 96%"; }
+osk_anim_clock 75
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.7500 dx=0\.00 dy=1\.50 scale=0\.9900$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup was not 0.75 / +1.5px / 99% at 75 ms"; }
+osk_anim_clock 150
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu settled after 150 ms of 150 ms$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not settle at 150 ms"; }
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-osk-extended.json" 20 --press "è" ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "could not press extended key è"; }
+expect_text a "xè" G-OSK-POPUP-MOTION
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '.animation_clock_manual | not' "osk real clock" 5 ||
+    fail G-OSK-POPUP-MOTION "removing clock file did not resume real time"
+osk_lang_mark=$(($(wc -l < "$LOG") + 1))
+session_tap Language G-OSK-POPUP-MOTION
+osk_wait_log "$osk_lang_mark" '^tuna-shell-gtk: transient menu open motion=true ' 5 ||
+    fail G-OSK-POPUP-MOTION "language popup did not open with BoxPointer motion"
+osk_wait_log "$osk_lang_mark" '^tuna-shell-gtk: transient menu settled after [0-9]* ms of 150 ms$' 5 ||
+    fail G-OSK-POPUP-MOTION "language popup did not settle over 150 ms"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-osk-lang.json" 20 ||
+    fail G-OSK-POPUP-MOTION "language popup dump failed"
+jq -e 'any(.[]; .showing and .name == "Keyboard Settings")' "$ARTIFACTS/a11y-osk-lang.json" >/dev/null ||
+    fail G-OSK-POPUP-MOTION "language popup did not show Keyboard Settings"
+session_tap Space G-OSK-POPUP-MOTION
+pass G-OSK-POPUP-MOTION "OSK extended-key and language popups open as bottom-arrow BoxPointers (0->0.75->1.0, +6->0 px rise, 0.96->1.0 scale over 150 ms)"
+
 # ---- G-OSK-LOCK
 cstate "$OSK_MAPPED" 5 || fail G-OSK-LOCK "the session keyboard was not up before locking"
+ibus_select libpinyin || fail G-OSK-LOCK "cannot activate libpinyin before lock"
+session_tap n G-OSK-LOCK
 text_a="$(text_of a)"
 text_b="$(text_of b)"
 lock_since="$(now)"

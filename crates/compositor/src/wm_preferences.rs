@@ -1,7 +1,8 @@
-//! Owned GIO reader for GNOME's focus policy keys
-//! (`org.gnome.desktop.wm.preferences`, `org.gnome.mutter`) and Mutter's
-//! `check-alive-timeout`, read by the compositor itself as Mutter's
-//! `prefs.c` does in-process.
+//! Owned GIO reader for the GNOME window-manager keys the compositor
+//! reads itself, as Mutter's `prefs.c` and `meta-settings.c` do
+//! in-process: the focus policy (`org.gnome.desktop.wm.preferences`,
+//! `org.gnome.mutter`), Mutter's `check-alive-timeout` and the Xwayland
+//! grab access rules (`org.gnome.mutter.wayland`).
 //!
 //! The mechanics are `night_light_settings.rs`'s, without its preview:
 //! native `Settings` and their retained `changed` subscription live and
@@ -34,6 +35,22 @@ const KEY_MOUSE_BUTTON_MODIFIER: &str = "mouse-button-modifier";
 const KEY_RESIZE_WITH_RIGHT_BUTTON: &str = "resize-with-right-button";
 const KEY_POINTER_REST: &str = "focus-change-on-pointer-rest";
 const KEY_CHECK_ALIVE_TIMEOUT: &str = "check-alive-timeout";
+/// Mutter's Wayland settings (`meta-settings.c` `wayland_settings`).
+const WAYLAND_SCHEMA: &str = "org.gnome.mutter.wayland";
+const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
+/// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`, #1497).
+pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
+const KEY_STRIP_ENABLED: &str = "enabled";
+const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
+/// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
+/// `enabled` key shares the strip's name, so the watch filter covers it.
+pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
+/// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
+/// only when the installed schema has it.
+const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
+/// GNOME's high-contrast switch, which the selection honours.
+const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
+const KEY_HIGH_CONTRAST: &str = "high-contrast";
 const WM_KEYS: [(&str, &str); 6] = [
     // An enum key's value type is its string nick.
     (KEY_FOCUS_MODE, "s"),
@@ -43,6 +60,32 @@ const WM_KEYS: [(&str, &str); 6] = [
     (KEY_MOUSE_BUTTON_MODIFIER, "s"),
     (KEY_RESIZE_WITH_RIGHT_BUTTON, "b"),
 ];
+
+/// One completed read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawWmPreferences {
+    pub(crate) focus: RawFocusSettings,
+    /// `xwayland-grab-access-rules`; `None` when `org.gnome.mutter.wayland`
+    /// is not installed (Mutter's built-in rules alone then apply).
+    pub(crate) xwayland_grab_access_rules: Option<Vec<String>>,
+    /// `org.tuna.shell.strip`; `None` when the schema is not installed.
+    pub(crate) strip: Option<RawStripSettings>,
+    /// `high-contrast`; `None` when the schema lacks it.
+    pub(crate) high_contrast: Option<bool>,
+    /// `org.tuna.shell.mosaic enabled`; `None` when not installed.
+    pub(crate) mosaic: Option<bool>,
+}
+
+/// `org.tuna.shell.strip` as read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawStripSettings {
+    /// Whether the session is in scroll mode.
+    pub(crate) enabled: bool,
+    /// `focus-indicator`'s nick.
+    pub(crate) focus_indicator: String,
+    /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
+    pub(crate) touchpad_swipe: Option<String>,
+}
 
 #[derive(Clone, Copy)]
 struct Operation {
@@ -56,7 +99,7 @@ struct State {
     stopped: bool,
     status: CacheStatus,
     last: Option<Instant>,
-    completion: Option<Result<RawFocusSettings, ReadError>>,
+    completion: Option<Result<RawWmPreferences, ReadError>>,
 }
 struct Shared {
     state: Mutex<State>,
@@ -65,7 +108,9 @@ struct Shared {
     operation_limit: Duration,
 }
 trait NativeReader {
-    fn read(&mut self) -> Result<RawFocusSettings, ReadError>;
+    fn read(&mut self) -> Result<RawWmPreferences, ReadError>;
+    /// Write `org.tuna.shell.strip enabled` (no-op without the schema).
+    fn write_strip_enabled(&mut self, _enabled: bool) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -146,7 +191,7 @@ impl Reader {
     }
     /// The frame consumer never invokes GIO, waits for a worker, or joins
     /// it. `Some` only for a completed, valid read.
-    pub(crate) fn poll(&self, now: Instant) -> Option<RawFocusSettings> {
+    pub(crate) fn poll(&self, now: Instant) -> Option<RawWmPreferences> {
         self.shared.expire(now);
         let (completion, request) = {
             let Ok(mut state) = self.shared.state.lock() else {
@@ -155,9 +200,12 @@ impl Reader {
             let request = !state.stopped
                 && state.status != CacheStatus::Quarantined
                 && state.active.is_none()
-                && state
-                    .last
-                    .is_none_or(|last| now.saturating_duration_since(last) >= READ_INTERVAL);
+                // A fresh cache waits for its `changed` subscription; only a
+                // failed or never-completed read is retried on a timer (#1542).
+                && state.last.is_none_or(|last| {
+                    state.status != CacheStatus::Fresh
+                        && now.saturating_duration_since(last) >= READ_INTERVAL
+                });
             (state.completion.take(), request)
         };
         if request {
@@ -170,14 +218,49 @@ impl Reader {
         if state.stopped || state.status == CacheStatus::Quarantined {
             return None;
         }
-        Some(
-            state
-                .active
-                .map(|op| op.deadline)
-                .or_else(|| state.last.and_then(|last| last.checked_add(READ_INTERVAL)))
-                .unwrap_or(now)
-                .max(now),
-        )
+        match state.active {
+            Some(op) => Some(op.deadline.max(now)),
+            // A fresh cache has nothing due until a key changes (#1542).
+            None if state.status == CacheStatus::Fresh => None,
+            None => Some(
+                state
+                    .last
+                    .and_then(|last| last.checked_add(READ_INTERVAL))
+                    .unwrap_or(now)
+                    .max(now),
+            ),
+        }
+    }
+    /// Persist a keyboard session-mode flip on the owned worker; the
+    /// frame consumer never calls GIO itself.
+    pub(crate) fn write_strip_enabled(&self, enabled: bool) {
+        let stopped = self
+            .shared
+            .state
+            .lock()
+            .map(|s| s.stopped || s.status == CacheStatus::Quarantined)
+            .unwrap_or(true);
+        if stopped {
+            return;
+        }
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-write"),
+            glib::Priority::DEFAULT,
+            move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    LOCAL.with(|local| {
+                        if let Some(native) =
+                            local.borrow_mut().as_mut().and_then(|l| l.native.as_mut())
+                        {
+                            native.write_strip_enabled(enabled);
+                        }
+                    })
+                }));
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&self.shared.context));
+        self.shared.wake.signal();
     }
     pub(crate) fn status(&self) -> CacheStatus {
         self.shared
@@ -357,6 +440,11 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
     settings.connect_changed(None, move |_, key| {
         if key == KEY_POINTER_REST
             || key == KEY_CHECK_ALIVE_TIMEOUT
+            || key == KEY_XWAYLAND_GRAB_ACCESS_RULES
+            || key == KEY_STRIP_ENABLED
+            || key == KEY_FOCUS_INDICATOR
+            || key == KEY_TOUCHPAD_SWIPE
+            || key == KEY_HIGH_CONTRAST
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
             if let Some(shared) = shared.upgrade() {
@@ -374,6 +462,16 @@ struct GioReader {
     pointer_rest: bool,
     /// Whether `mutter` has `check-alive-timeout` (a `u`).
     check_alive: bool,
+    /// `org.gnome.mutter.wayland`, when installed with the grab rules key.
+    wayland: Option<gio::Settings>,
+    /// `org.tuna.shell.strip`, when installed with both keys.
+    strip: Option<gio::Settings>,
+    /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
+    touchpad_swipe: bool,
+    /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
+    a11y: Option<gio::Settings>,
+    /// `org.tuna.shell.mosaic`, when installed with `enabled`.
+    mosaic: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
 }
 impl GioReader {
@@ -384,11 +482,63 @@ impl GioReader {
             .lookup(WM_SCHEMA, true)
             .ok_or_else(|| ReadError("wm preferences schema unavailable".into()))?;
         let mutter = source.lookup(MUTTER_SCHEMA, true);
-        Self::from_schemas(&wm, mutter.as_ref(), None, shared)
+        let wayland = source.lookup(WAYLAND_SCHEMA, true);
+        let mut reader =
+            Self::from_schemas(&wm, mutter.as_ref(), wayland.as_ref(), None, shared.clone())?;
+        reader.add_strip_schemas(
+            source.lookup(STRIP_SCHEMA, true).as_ref(),
+            source.lookup(A11Y_SCHEMA, true).as_ref(),
+            None,
+            shared.clone(),
+        );
+        reader.add_mosaic_schema(source.lookup(MOSAIC_SCHEMA, true).as_ref(), None, shared);
+        Ok(reader)
+    }
+    /// Watch the optional Mosaic key too.
+    fn add_mosaic_schema(
+        &mut self,
+        mosaic: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.mosaic = mosaic
+            .filter(|schema| schema_matches(schema, &[(KEY_STRIP_ENABLED, "b")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        if let Some(settings) = &self.mosaic {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
+    }
+    /// Watch the optional scroll-mode and high-contrast keys too.
+    fn add_strip_schemas(
+        &mut self,
+        strip: Option<&gio::SettingsSchema>,
+        a11y: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.strip = strip
+            .filter(|schema| {
+                schema_matches(
+                    schema,
+                    &[(KEY_STRIP_ENABLED, "b"), (KEY_FOCUS_INDICATOR, "s")],
+                )
+            })
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.touchpad_swipe = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
+        self.a11y = a11y
+            .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        for settings in self.strip.iter().chain(self.a11y.iter()) {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared.clone())));
+        }
     }
     fn from_schemas(
         wm: &gio::SettingsSchema,
         mutter: Option<&gio::SettingsSchema>,
+        wayland: Option<&gio::SettingsSchema>,
         backend: Option<&gio::SettingsBackend>,
         shared: Weak<Shared>,
     ) -> Result<Self, ReadError> {
@@ -403,8 +553,12 @@ impl GioReader {
         let mutter = mutter
             .filter(|_| pointer_rest || check_alive)
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        let wayland = wayland
+            .filter(|schema| schema_matches(schema, &[(KEY_XWAYLAND_GRAB_ACCESS_RULES, "as")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
         let handlers = std::iter::once(&wm)
             .chain(mutter.as_ref())
+            .chain(wayland.as_ref())
             .map(|settings| (settings.clone(), watch(settings, shared.clone())))
             .collect();
         Ok(Self {
@@ -412,6 +566,11 @@ impl GioReader {
             mutter,
             pointer_rest,
             check_alive,
+            wayland,
+            strip: None,
+            touchpad_swipe: false,
+            a11y: None,
+            mosaic: None,
             handlers,
         })
     }
@@ -420,8 +579,13 @@ impl NativeReader for GioReader {
     #[cfg(test)]
     fn change(&self) {
         self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
+        if let Some(wayland) = &self.wayland {
+            wayland
+                .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
+                .expect("set the Xwayland grab rules fixture");
+        }
     }
-    fn read(&mut self) -> Result<RawFocusSettings, ReadError> {
+    fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
         // Watches connected BEFORE these reads; GSettings emits `changed`
         // only for keys read since. Fixed types bound all data.
         let error = || ReadError("invalid wm preferences value".into());
@@ -432,7 +596,7 @@ impl NativeReader for GioReader {
                 .filter(|_| installed)
                 .map(|mutter| mutter.value(key))
         };
-        Ok(RawFocusSettings {
+        let focus = RawFocusSettings {
             focus_mode: value(KEY_FOCUS_MODE).get::<String>().ok_or_else(error)?,
             auto_raise: value(KEY_AUTO_RAISE).get::<bool>().ok_or_else(error)?,
             auto_raise_delay_ms: value(KEY_AUTO_RAISE_DELAY).get::<i32>().ok_or_else(error)?,
@@ -449,7 +613,70 @@ impl NativeReader for GioReader {
             check_alive_timeout_ms: mutter(self.check_alive, KEY_CHECK_ALIVE_TIMEOUT)
                 .map(|read| read.get::<u32>().ok_or_else(error))
                 .transpose()?,
+        };
+        let xwayland_grab_access_rules = match &self.wayland {
+            Some(wayland) => Some(
+                wayland
+                    .value(KEY_XWAYLAND_GRAB_ACCESS_RULES)
+                    .get::<Vec<String>>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
+        let strip = match &self.strip {
+            Some(strip) => Some(RawStripSettings {
+                enabled: strip
+                    .value(KEY_STRIP_ENABLED)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+                focus_indicator: strip
+                    .value(KEY_FOCUS_INDICATOR)
+                    .get::<String>()
+                    .ok_or_else(error)?,
+                touchpad_swipe: if self.touchpad_swipe {
+                    Some(
+                        strip
+                            .value(KEY_TOUCHPAD_SWIPE)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+            }),
+            None => None,
+        };
+        let high_contrast = match &self.a11y {
+            Some(a11y) => Some(
+                a11y.value(KEY_HIGH_CONTRAST)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
+        let mosaic = match &self.mosaic {
+            Some(mosaic) => Some(
+                mosaic
+                    .value(KEY_STRIP_ENABLED)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
+        Ok(RawWmPreferences {
+            focus,
+            xwayland_grab_access_rules,
+            strip,
+            high_contrast,
+            mosaic,
         })
+    }
+    fn write_strip_enabled(&mut self, enabled: bool) {
+        if let Some(strip) = &self.strip {
+            if strip.boolean(KEY_STRIP_ENABLED) != enabled {
+                let _ = strip.set_boolean(KEY_STRIP_ENABLED, enabled);
+            }
+        }
     }
 }
 impl Drop for GioReader {
@@ -482,7 +709,7 @@ mod tests {
         reader: &Reader,
         loop_: &mut calloop::EventLoop<usize>,
         poll_at: Instant,
-    ) -> RawFocusSettings {
+    ) -> RawWmPreferences {
         let deadline = Instant::now() + HARNESS_LIMIT;
         let mut count = 0;
         loop {
@@ -529,8 +756,20 @@ mod tests {
     const ENUM_XML: &str = "<enum id='org.gnome.desktop.GDesktopFocusMode'>\
         <value nick='click' value='0'/><value nick='sloppy' value='1'/><value nick='mouse' value='2'/>\
         </enum>";
+    const MUTTER_XML: &str = "<schema id='org.gnome.mutter' path='/tuna/mutter-proof/'>\
+        <key name='focus-change-on-pointer-rest' type='b'><default>false</default></key>\
+        </schema>";
+    const WAYLAND_XML: &str =
+        "<schema id='org.gnome.mutter.wayland' path='/tuna/mutter-wayland-proof/'>\
+        <key name='xwayland-grab-access-rules' type='as'><default>[]</default></key>\
+        </schema>";
 
-    fn gio_reader(wake: &Wake, dir: std::path::PathBuf, with_mutter: bool) -> Reader {
+    fn gio_reader(
+        wake: &Wake,
+        dir: std::path::PathBuf,
+        with_mutter: bool,
+        with_wayland: bool,
+    ) -> Reader {
         Reader::with_factory(
             wake,
             Box::new(move |shared| {
@@ -539,10 +778,14 @@ mod tests {
                 let mutter = with_mutter
                     .then(|| schemas.lookup(MUTTER_SCHEMA, false))
                     .flatten();
+                let wayland = with_wayland
+                    .then(|| schemas.lookup(WAYLAND_SCHEMA, false))
+                    .flatten();
                 let backend = gio::memory_settings_backend_new();
                 Ok(Box::new(GioReader::from_schemas(
                     &wm,
                     mutter.as_ref(),
+                    wayland.as_ref(),
                     Some(&backend),
                     shared,
                 )?))
@@ -556,23 +799,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         compile(
             dir.path(),
-            &format!(
-                "<schemalist>{ENUM_XML}{WM_XML}\
-                 <schema id='org.gnome.mutter' path='/tuna/mutter-proof/'>\
-                 <key name='focus-change-on-pointer-rest' type='b'><default>false</default></key>\
-                 </schema></schemalist>"
-            ),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{MUTTER_XML}{WAYLAND_XML}</schemalist>"),
         );
         let (wake, mut loop_) = wake_loop();
         // A frozen poll clock: only the genuine changed callback may
         // schedule the second read, never the periodic re-read.
         let poll_at = Instant::now();
-        let reader = gio_reader(&wake, dir.path().to_path_buf(), true);
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), true, true);
         let first = completed(&reader, &mut loop_, poll_at);
-        assert_eq!(first.focus_mode, "click");
-        assert_eq!(first.mouse_button_modifier, "<Super>");
-        assert_eq!(first.focus_change_on_pointer_rest, Some(false));
-        assert_eq!(first.check_alive_timeout_ms, None);
+        assert_eq!(first.focus.focus_mode, "click");
+        assert_eq!(first.focus.mouse_button_modifier, "<Super>");
+        assert_eq!(first.focus.focus_change_on_pointer_rest, Some(false));
+        assert_eq!(first.focus.check_alive_timeout_ms, None);
+        assert_eq!(first.xwayland_grab_access_rules, Some(Vec::new()));
         assert_eq!(reader.status(), CacheStatus::Fresh);
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-watch-proof"),
@@ -593,9 +832,13 @@ mod tests {
         );
         source.attach(Some(&reader.shared.context));
         let changed = completed(&reader, &mut loop_, poll_at);
-        assert_eq!(changed.focus_mode, "sloppy");
+        assert_eq!(changed.focus.focus_mode, "sloppy");
+        assert_eq!(
+            changed.xwayland_grab_access_rules,
+            Some(vec!["!remote-viewer".to_owned(), "spicy".to_owned()])
+        );
         let mut policy = FocusPolicy::default();
-        policy.apply(&changed);
+        policy.apply(&changed.focus);
         assert_eq!(policy.mode, FocusMode::Sloppy);
         assert!(!policy.focus_change_on_pointer_rest);
         retire(&reader);
@@ -610,12 +853,14 @@ mod tests {
             &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
         );
         let (wake, mut loop_) = wake_loop();
-        let reader = gio_reader(&wake, dir.path().to_path_buf(), false);
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let raw = completed(&reader, &mut loop_, Instant::now());
-        assert_eq!(raw.focus_change_on_pointer_rest, None);
-        assert_eq!(raw.check_alive_timeout_ms, None);
+        assert_eq!(raw.focus.focus_change_on_pointer_rest, None);
+        assert_eq!(raw.focus.check_alive_timeout_ms, None);
+        // Mutter's built-in grab rules alone then apply.
+        assert_eq!(raw.xwayland_grab_access_rules, None);
         let mut policy = FocusPolicy::default();
-        policy.apply(&raw);
+        policy.apply(&raw.focus);
         assert_eq!(policy, FocusPolicy::default());
         retire(&reader);
     }
@@ -635,10 +880,28 @@ mod tests {
             ),
         );
         let (wake, mut loop_) = wake_loop();
-        let reader = gio_reader(&wake, dir.path().to_path_buf(), true);
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), true, false);
         let raw = completed(&reader, &mut loop_, Instant::now());
-        assert_eq!(raw.check_alive_timeout_ms, Some(0));
-        assert_eq!(raw.focus_change_on_pointer_rest, None);
+        assert_eq!(raw.focus.check_alive_timeout_ms, Some(0));
+        assert_eq!(raw.focus.focus_change_on_pointer_rest, None);
+        retire(&reader);
+    }
+
+    #[test]
+    fn mistyped_grab_rules_key_is_skipped_like_a_missing_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!(
+                "<schemalist>{ENUM_XML}{WM_XML}{}</schemalist>",
+                WAYLAND_XML.replace("type='as'><default>[]", "type='s'><default>''")
+            ),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, true);
+        let raw = completed(&reader, &mut loop_, Instant::now());
+        assert_eq!(raw.xwayland_grab_access_rules, None);
+        assert_eq!(raw.focus.focus_mode, "click");
         retire(&reader);
     }
 
@@ -657,7 +920,7 @@ mod tests {
             ),
         );
         let (wake, mut loop_) = wake_loop();
-        let reader = gio_reader(&wake, dir.path().to_path_buf(), false);
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let deadline = Instant::now() + HARNESS_LIMIT;
         let mut count = 0;
         while reader.status() != CacheStatus::Unavailable {
@@ -673,11 +936,11 @@ mod tests {
 
     struct Blocked {
         events: mpsc::Sender<&'static str>,
-        answers: mpsc::Receiver<Result<RawFocusSettings, ReadError>>,
+        answers: mpsc::Receiver<Result<RawWmPreferences, ReadError>>,
         creator: std::thread::ThreadId,
     }
     impl NativeReader for Blocked {
-        fn read(&mut self) -> Result<RawFocusSettings, ReadError> {
+        fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
             assert_eq!(self.creator, std::thread::current().id());
             self.events.send("entered").unwrap();
             self.answers.recv_timeout(HARNESS_LIMIT).unwrap()

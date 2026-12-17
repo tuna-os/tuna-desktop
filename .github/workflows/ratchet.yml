@@ -1,0 +1,52 @@
+name: Ratchet
+
+# Counted metrics held at a budget that only goes down: unsafe, .unwrap(), #[allow], #[ignore] and ShellCheck suppressions.
+# Budgets and patterns live in .ratchet.toml; the checker is the shared
+# count-ratchet action in tuna-os/.github, so the rules cannot drift between
+# repos.
+#
+#   count > budget   fails: remove what the change added.
+#   count < budget   fails: write the new, lower budget (the error names it),
+#                    so an improvement stays locked in.
+#   budget raised    fails on a pull request unless it has the
+#                    `ratchet-raise` label. The check reads the labels the
+#                    run's event carried, so after adding the label push
+#                    again (or close and reopen the pull request); a re-run
+#                    replays the old event.
+
+on:
+  # Pull requests: ci.yml calls this workflow behind ci-gate on every
+  # pull request (scripts/ci-select-workflows).
+  workflow_call:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# labeled/unlabeled fire for every label on every pull request (809 Ratchet
+# runs in the week to 2026-12-09 against 673 ci runs). Only `ratchet-raise`
+# changes the result; any other label skips the job below and gets a group of
+# its own, so it cannot cancel a run in progress for the same pull request.
+# Same pattern as tuna-os/tunaOS's ratchet.yml.
+concurrency:
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: ratchet-${{ github.event.pull_request.number || github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ratchet-raise' && format('-other-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ratchet:
+    name: Ratchet
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+      github.event.label.name == 'ratchet-raise'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # The raise check fetches origin/<base> itself (depth 1), so the
+      # checkout stays shallow.
+      - uses: tuna-os/.github/.github/actions/count-ratchet@main

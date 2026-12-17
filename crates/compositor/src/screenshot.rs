@@ -35,6 +35,13 @@ pub enum Request {
         directory: PathBuf,
         reply: mpsc::Sender<Vec<WindowShot>>,
     },
+    /// Every output's picture for the screenshot UI's frozen screen and
+    /// its per-monitor screen selectors, each saved into `directory`
+    /// (Tuna Desktop's `ScreenshotOutputs`).
+    Outputs {
+        directory: PathBuf,
+        reply: mpsc::Sender<Vec<OutputShot>>,
+    },
     /// Authorized screenshot feedback without a new capture (the shell UI).
     Flash {
         area: [i32; 4],
@@ -54,6 +61,22 @@ pub struct WindowShot {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    pub path: PathBuf,
+}
+
+/// One output as the screenshot UI freezes it: GNOME's stage screenshot
+/// (`screenshot_stage_to_content`) cut along one `UIMonitorBin`. The
+/// rectangle is in global logical pixels; the picture holds the output's
+/// own pixels, rendered at its scale.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputShot {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub scale: f64,
+    pub primary: bool,
     pub path: PathBuf,
 }
 
@@ -80,17 +103,27 @@ struct Service {
 }
 
 /// Tuna Desktop's own addition on the same object: the screenshot UI's window
-/// selector needs every window's picture, which GNOME Shell takes
-/// in-process (`paint_to_content`). Window contents are no more private
-/// than the screen, which `org.gnome.Shell.Screenshot` already hands out.
+/// selector needs every window's picture, and its per-monitor screen
+/// selectors every output's, which GNOME Shell takes in-process
+/// (`paint_to_content`, `screenshot_stage_to_content`) and never writes
+/// anywhere. Only the supervised shell, GNOME Shell's in-process role, may
+/// call it ([`admit_shell`]), and the pictures go only to the compositor's
+/// private runtime directories ([`WINDOWS_DIR`], [`OUTPUTS_DIR`]), the
+/// shell's stand-in for GNOME's in-memory content.
 struct WindowsService {
     authority: crate::capture_security::Authority,
     to_loop: calloop::channel::Sender<Request>,
+    /// The compositor's `$XDG_RUNTIME_DIR`, read once at start.
+    runtime_dir: Option<PathBuf>,
 }
 
 /// One window as `ScreenshotWindows` answers it: id, title, focused,
 /// x, y, width, height, path.
 pub type WindowShotReply = (u64, String, bool, i32, i32, i32, i32, String);
+
+/// One output as `ScreenshotOutputs` answers it: name, x, y, width,
+/// height (global logical pixels), scale, primary, path.
+pub type OutputShotReply = (String, i32, i32, i32, i32, f64, bool, String);
 
 #[zbus::interface(name = "org.tuna.Screenshot")]
 impl WindowsService {
@@ -102,13 +135,15 @@ impl WindowsService {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<Vec<WindowShotReply>> {
-        self.authority.admit(conn, &header).await?;
-        let directory = PathBuf::from(directory);
-        if !directory.is_absolute() {
-            return Err(zbus::fdo::Error::InvalidArgs(
-                "directory must be absolute".into(),
-            ));
-        }
+        self.authority.unlocked()?;
+        let (_, caller) = self.authority.authenticate_caller(conn, &header).await?;
+        admit_shell(caller, crate::lockdown::read_save_to_disk_key)?;
+        let directory = runtime_subdirectory(
+            Path::new(&directory),
+            self.runtime_dir.as_deref(),
+            WINDOWS_DIR,
+        )?;
+        self.authority.unlocked()?;
         let (reply, answer) = mpsc::channel();
         self.to_loop
             .send(Request::Windows { directory, reply })
@@ -127,6 +162,51 @@ impl WindowsService {
                     s.y,
                     s.width,
                     s.height,
+                    s.path.to_string_lossy().into_owned(),
+                )
+            })
+            .collect())
+    }
+
+    /// `(directory) -> a(siiiidbs)`: every output's current picture, each
+    /// saved as a PNG at the output's own scale into `directory`, which
+    /// must be `$XDG_RUNTIME_DIR/`[`OUTPUTS_DIR`], with its logical
+    /// rectangle and whether it is the primary. The screenshot UI freezes
+    /// each monitor with it, as GNOME 51's stage screenshot. Only the
+    /// supervised shell, only while unlocked ([`admit_shell`]).
+    async fn screenshot_outputs(
+        &self,
+        directory: String,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<Vec<OutputShotReply>> {
+        self.authority.unlocked()?;
+        let (_, caller) = self.authority.authenticate_caller(conn, &header).await?;
+        admit_shell(caller, crate::lockdown::read_save_to_disk_key)?;
+        let directory = runtime_subdirectory(
+            Path::new(&directory),
+            self.runtime_dir.as_deref(),
+            OUTPUTS_DIR,
+        )?;
+        self.authority.unlocked()?;
+        let (reply, answer) = mpsc::channel();
+        self.to_loop
+            .send(Request::Outputs { directory, reply })
+            .map_err(|_| zbus::fdo::Error::Failed("compositor gone".into()))?;
+        let shots = answer
+            .recv_timeout(DEADLINE)
+            .map_err(|_| zbus::fdo::Error::Failed("output screenshots failed".into()))?;
+        Ok(shots
+            .into_iter()
+            .map(|s| {
+                (
+                    s.name,
+                    s.x,
+                    s.y,
+                    s.width,
+                    s.height,
+                    s.scale,
+                    s.primary,
                     s.path.to_string_lossy().into_owned(),
                 )
             })
@@ -225,6 +305,77 @@ pub fn refuse_without_disk(
     Ok(())
 }
 
+/// Who may call `ScreenshotWindows` and `ScreenshotOutputs`. GNOME 51's
+/// `screenshot.js` `_createScreenshot` checks `disable-save-to-disk`
+/// before its caller allowlist, so a portal call under lockdown gets
+/// GNOME's lockdown error first ([`refuse_without_disk`]). Then only the
+/// supervised shell passes: GNOME's window selector and the stage
+/// screenshot its UI freezes are in-process, with no D-Bus caller. The
+/// shell itself keeps working under lockdown, clipboard-only, as GNOME's
+/// in-process UI does.
+pub fn admit_shell(
+    caller: crate::capture_security::CaptureCaller,
+    save_to_disk_disabled: impl FnOnce() -> Option<bool>,
+) -> zbus::fdo::Result<()> {
+    refuse_without_disk(caller, save_to_disk_disabled)?;
+    if caller != crate::capture_security::CaptureCaller::Shell {
+        return Err(crate::capture_security::denied(
+            "the screenshot UI's pictures are the supervised shell's",
+        ));
+    }
+    Ok(())
+}
+
+/// The only directory `ScreenshotWindows` writes to, under
+/// `$XDG_RUNTIME_DIR` (the shell's `screenshot_ui.rs` asks for the same).
+pub const WINDOWS_DIR: &str = "tuna-screenshot-windows";
+
+/// The only directory `ScreenshotOutputs` writes to, likewise.
+pub const OUTPUTS_DIR: &str = "tuna-screenshot-outputs";
+
+/// `requested` when it is exactly `runtime_dir`/`name`: a private
+/// per-session tmpfs directory, never a persistent location on disk.
+/// Paths are compared by component, so `..` or another directory fails.
+pub fn runtime_subdirectory(
+    requested: &Path,
+    runtime_dir: Option<&Path>,
+    name: &str,
+) -> zbus::fdo::Result<PathBuf> {
+    let expected = runtime_dir
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .ok_or_else(|| zbus::fdo::Error::Failed("XDG_RUNTIME_DIR is unset".into()))?;
+    if requested != expected {
+        return Err(zbus::fdo::Error::InvalidArgs(format!(
+            "directory must be {}",
+            expected.display()
+        )));
+    }
+    Ok(expected)
+}
+
+/// Create `directory` mode 0700 when missing and check it is a real
+/// directory (not a symlink) the compositor's user owns and nobody else
+/// can enter, so captures cannot be redirected out of it.
+pub fn private_directory(directory: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(directory) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let meta = std::fs::symlink_metadata(directory)?;
+    if !meta.file_type().is_dir()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "screenshot directory is not private",
+        ));
+    }
+    Ok(())
+}
+
 impl Service {
     fn request(
         &self,
@@ -268,7 +419,14 @@ pub fn start(authority: crate::capture_security::Authority) -> calloop::channel:
                             to_loop: to_loop.clone(),
                         },
                     )
-                    .serve_at(PATH, WindowsService { to_loop, authority })
+                    .serve_at(
+                        PATH,
+                        WindowsService {
+                            to_loop,
+                            authority,
+                            runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+                        },
+                    )
                     .build(),
             ) {
                 Ok(conn) => conn,
@@ -339,7 +497,8 @@ pub mod jiff_like {
     }
 }
 
-/// Encode RGBA8 rows (top-down) as a PNG at `path`, creating its dir.
+/// Encode capture-target RGBA8 rows (top-down, BT.709 primaries and
+/// gamma 2.2) as a PNG at `path`, creating its dir.
 pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -348,6 +507,16 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::R
     let mut encoder = png::Encoder::new(file, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    // Capture rendering uses Mutter 51's SDR target, not the monitor's
+    // ICC/HDR state. Its transfer function is gamma 2.2, not piecewise
+    // sRGB: describe the actual encoding with gAMA/cHRM, never sRGB/iCCP.
+    encoder.set_source_gamma(png::ScaledFloat::from_scaled(45455));
+    encoder.set_source_chromaticities(png::SourceChromaticities::new(
+        (0.3127, 0.3290),
+        (0.6400, 0.3300),
+        (0.3000, 0.6000),
+        (0.1500, 0.0600),
+    ));
     let mut writer = encoder
         .write_header()
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -400,6 +569,231 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_ui_pictures_are_the_shells_alone_and_honour_save_to_disk_lockdown() {
+        use crate::capture_security::CaptureCaller;
+        // The shell: GNOME's in-process UI, never refused, never reads.
+        assert!(admit_shell(CaptureCaller::Shell, || panic!("no read")).is_ok());
+        // The portal under lockdown: GNOME's lockdown error comes first.
+        let err = admit_shell(CaptureCaller::Portal, || Some(true)).unwrap_err();
+        assert!(
+            err.to_string().contains("Saving to disk is disabled"),
+            "{err}"
+        );
+        // The portal otherwise: refused, it is not the screenshot UI.
+        for lockdown in [Some(false), None] {
+            let err = admit_shell(CaptureCaller::Portal, || lockdown).unwrap_err();
+            assert!(matches!(err, zbus::fdo::Error::AccessDenied(_)), "{err}");
+        }
+    }
+
+    #[test]
+    fn screenshot_ui_pictures_go_only_to_their_private_runtime_directories() {
+        let run = Path::new("/run/user/1000");
+        for (name, other) in [(WINDOWS_DIR, OUTPUTS_DIR), (OUTPUTS_DIR, WINDOWS_DIR)] {
+            let own = run.join(name);
+            assert_eq!(runtime_subdirectory(&own, Some(run), name).unwrap(), own);
+            for requested in [
+                PathBuf::from("/home/u/Pictures"),
+                run.to_owned(),
+                own.join("sub"),
+                own.join(".."),
+                run.join("other/..").join(name),
+                run.join(other),
+                Path::new("/run/user/1001").join(name),
+                PathBuf::from(name),
+                PathBuf::new(),
+            ] {
+                assert!(
+                    runtime_subdirectory(&requested, Some(run), name).is_err(),
+                    "{} accepted",
+                    requested.display()
+                );
+            }
+            // No (or a relative) runtime directory: nowhere is allowed.
+            assert!(runtime_subdirectory(&own, None, name).is_err());
+            let relative = Path::new("run");
+            assert!(runtime_subdirectory(&relative.join(name), Some(relative), name).is_err());
+        }
+    }
+
+    #[test]
+    fn screenshot_directories_are_private_and_never_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(WINDOWS_DIR);
+        private_directory(&dir).unwrap();
+        let meta = std::fs::symlink_metadata(&dir).unwrap();
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        // Reused as is.
+        private_directory(&dir).unwrap();
+        // Opened to others: refused, not silently reused.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_directory(&dir).is_err());
+        // A planted symlink to a private directory elsewhere: refused.
+        let elsewhere = root.path().join("Pictures");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert!(private_directory(&link).is_err());
+        // A plain file in its place: refused.
+        let file = root.path().join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(private_directory(&file).is_err());
+    }
+
+    #[test]
+    fn screenshot_windows_over_the_bus_admits_only_the_shell_into_its_directory() {
+        over_the_bus_only_the_shell_reaches("ScreenshotWindows", WINDOWS_DIR, OUTPUTS_DIR);
+    }
+
+    #[test]
+    fn screenshot_outputs_over_the_bus_admits_only_the_shell_into_its_directory() {
+        over_the_bus_only_the_shell_reaches("ScreenshotOutputs", OUTPUTS_DIR, WINDOWS_DIR);
+    }
+
+    /// The real `org.tuna.Screenshot` object on a private bus: `method`
+    /// reaches the compositor loop only from the supervised shell, only
+    /// while unlocked, and only into `$XDG_RUNTIME_DIR/name` (not even
+    /// into `other`, the sibling method's directory).
+    fn over_the_bus_only_the_shell_reaches(method: &str, name: &str, other: &str) {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct Bus(std::process::Child);
+        impl Drop for Bus {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut daemon = Bus(Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("private test bus starts"));
+        let mut address = String::new();
+        std::io::BufReader::new(daemon.0.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let address = address.trim().to_owned();
+        let builder = || {
+            zbus::connection::Builder::address(address.as_str())
+                .method_timeout(Duration::from_secs(5))
+        };
+        let connect =
+            |builder: zbus::connection::Builder<'_>| zbus::block_on(builder.build()).unwrap();
+
+        let run = tempfile::tempdir().unwrap();
+        let own = run.path().join(name);
+        let authority = crate::capture_security::Authority::default();
+        let (to_loop, from_dbus) = calloop::channel::channel();
+        // Served from the start, as `start` does: an object server added
+        // to a built connection (`object_server().at`) starts listening in
+        // the background, so a call to the unique name could arrive before
+        // it does and go unanswered (zbus's `Connection::object_server`).
+        let server = connect(builder().serve_at(
+            PATH,
+            WindowsService {
+                authority: authority.clone(),
+                to_loop,
+                runtime_dir: Some(run.path().to_owned()),
+            },
+        ));
+
+        let reached = Arc::new(Mutex::new(Vec::<(&str, PathBuf)>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let event_loop_thread = std::thread::spawn({
+            let (reached, stop) = (reached.clone(), stop.clone());
+            move || {
+                let mut event_loop: calloop::EventLoop<()> = calloop::EventLoop::try_new().unwrap();
+                event_loop
+                    .handle()
+                    .insert_source(from_dbus, move |event, _, _| {
+                        let shot = match event {
+                            calloop::channel::Event::Msg(Request::Windows { directory, reply }) => {
+                                let _ = reply.send(Vec::new());
+                                ("ScreenshotWindows", directory)
+                            }
+                            calloop::channel::Event::Msg(Request::Outputs { directory, reply }) => {
+                                let _ = reply.send(Vec::new());
+                                ("ScreenshotOutputs", directory)
+                            }
+                            _ => return,
+                        };
+                        reached.lock().unwrap().push(shot);
+                    })
+                    .unwrap();
+                while !stop.load(Ordering::SeqCst) {
+                    event_loop
+                        .dispatch(Some(Duration::from_millis(20)), &mut ())
+                        .unwrap();
+                }
+            }
+        });
+
+        let caller = connect(builder());
+        // The shell is the bus names its pinned control session declared
+        // (ADR 0010); this test's caller connection stands in for it.
+        let shell = caller.unique_name().unwrap().to_string();
+        let server_name = server.unique_name().unwrap().to_string();
+        let call = |directory: &Path| {
+            zbus::block_on(caller.call_method(
+                Some(server_name.as_str()),
+                PATH,
+                Some("org.tuna.Screenshot"),
+                method,
+                &(directory.to_string_lossy().as_ref(),),
+            ))
+        };
+        let error_name = |result: zbus::Result<zbus::Message>| match result {
+            Err(zbus::Error::MethodError(name, _, _)) => name.to_string(),
+            Err(zbus::Error::FDO(error)) => zbus::DBusError::name(&*error).to_string(),
+            other => panic!("expected an error, got {other:?}"),
+        };
+
+        // Not the shell (and no portal): denied.
+        authority.publish(false, std::iter::empty());
+        assert_eq!(
+            error_name(call(&own)),
+            "org.freedesktop.DBus.Error.AccessDenied"
+        );
+        // The shell, but anywhere else: refused, and nothing created there.
+        authority.publish(false, [shell.as_str()]);
+        let pictures = run.path().join("Pictures");
+        for elsewhere in [
+            pictures.clone(),
+            run.path().to_owned(),
+            own.join(".."),
+            run.path().join(other),
+        ] {
+            assert_eq!(
+                error_name(call(&elsewhere)),
+                "org.freedesktop.DBus.Error.InvalidArgs",
+                "{}",
+                elsewhere.display()
+            );
+        }
+        assert!(!pictures.exists());
+        // The shell while locked: denied.
+        authority.publish(true, [shell.as_str()]);
+        assert_eq!(
+            error_name(call(&own)),
+            "org.freedesktop.DBus.Error.AccessDenied"
+        );
+        // The shell, unlocked, into its own directory: reaches the loop.
+        authority.publish(false, [shell.as_str()]);
+        call(&own).unwrap();
+
+        stop.store(true, Ordering::SeqCst);
+        event_loop_thread.join().unwrap();
+        assert_eq!(*reached.lock().unwrap(), vec![(method, own)]);
+    }
+
+    #[test]
     fn png_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a/b.png");
@@ -408,6 +802,26 @@ mod tests {
         let decoder =
             png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
         let mut reader = decoder.read_info().unwrap();
+        let metadata = reader.info();
+        assert_eq!(
+            metadata.gama_chunk,
+            Some(png::ScaledFloat::from_scaled(45455))
+        );
+        assert_eq!(
+            metadata.chrm_chunk,
+            Some(png::SourceChromaticities::new(
+                (0.3127, 0.3290),
+                (0.6400, 0.3300),
+                (0.3000, 0.6000),
+                (0.1500, 0.0600),
+            ))
+        );
+        assert_eq!(metadata.srgb, None, "gamma 2.2 is not piecewise sRGB");
+        assert!(metadata.icc_profile.is_none(), "no physical output profile");
+        assert!(
+            metadata.coding_independent_code_points.is_none(),
+            "no HDR claim"
+        );
         let mut buf = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!((info.width, info.height), (2, 1));

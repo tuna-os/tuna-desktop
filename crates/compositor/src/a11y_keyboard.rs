@@ -143,6 +143,16 @@ pub struct Monitor {
 }
 impl Monitor {
     pub fn start() -> Self {
+        Self::start_on(zbus::connection::Builder::session(), || {})
+    }
+    /// [`Self::start`] on the bus `builder` connects to. `named` runs on
+    /// the service thread once the name is owned, before anything else
+    /// happens there: where an AT calling as soon as the name appears
+    /// lands.
+    fn start_on(
+        builder: zbus::connection::Builder<'static>,
+        named: impl FnOnce() + Send + 'static,
+    ) -> Self {
         let inner = Arc::new(Mutex::new(Inner {
             available: Availability::Pending,
             pid: 0,
@@ -166,7 +176,7 @@ impl Monitor {
         let (events, incoming) = mpsc::sync_channel::<Event>(256);
         let monitor = Self { inner, events };
         let service = monitor.clone();
-        std::thread::spawn(move || service.serve(incoming));
+        std::thread::spawn(move || service.serve(builder, named, incoming));
         monitor
     }
     pub fn snapshot(&self) -> serde_json::Value {
@@ -335,9 +345,14 @@ impl Monitor {
             inner.invalidate();
         }
     }
-    fn serve(&self, incoming: mpsc::Receiver<Event>) {
+    fn serve(
+        &self,
+        builder: zbus::connection::Builder<'static>,
+        named: impl FnOnce(),
+        incoming: mpsc::Receiver<Event>,
+    ) {
         let result = (|| -> zbus::Result<()> {
-            let conn = zbus::block_on(zbus::connection::Builder::session().build())?;
+            let conn = zbus::block_on(builder.build())?;
             // Install revocation before exporting a callable interface.
             let rule = zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)
@@ -384,6 +399,16 @@ impl Monitor {
                     }
                 }
             });
+            // Export before taking the name, as GNOME's KeyboardMonitor is
+            // ready once its name appears: an object server added to a
+            // built connection starts listening in the background, and an
+            // AT calling on NameOwnerChanged could otherwise arrive first
+            // and never be answered (zbus `Connection::object_server`).
+            let exported = zbus::block_on(conn.object_server().at(PATH, self.clone()));
+            if let Err(error) = exported {
+                let _ = zbus::block_on(conn.close());
+                return Err(error);
+            }
             if zbus::block_on(
                 conn.request_name_with_flags(NAME, fdo::RequestNameFlags::DO_NOT_QUEUE),
             )? != fdo::RequestNameReply::PrimaryOwner
@@ -392,11 +417,7 @@ impl Monitor {
                 zbus::block_on(conn.close())?;
                 return Ok(());
             }
-            let exported = zbus::block_on(conn.object_server().at(PATH, self.clone()));
-            if let Err(error) = exported {
-                let _ = zbus::block_on(conn.close());
-                return Err(error);
-            }
+            named();
             self.inner.lock().unwrap().available = Availability::Ready;
             let mut emitter = Emitter::default();
             let mut delivery = Ok(());
@@ -1200,6 +1221,63 @@ pub(crate) mod tests {
             .keys
             .push((0x61, 0));
         assert!(!m.key(key(0x61, 38, true, 0), Duration::from_secs(1)));
+    }
+    /// An AT that calls the moment the manager's name appears is answered:
+    /// the service thread is held right after taking the name, so nothing
+    /// it would do later can serve the call.
+    #[test]
+    fn a_call_as_the_name_appears_is_answered() {
+        use std::io::BufRead;
+        use std::process::Stdio;
+
+        struct Bus(Child);
+        impl Drop for Bus {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut daemon = Bus(Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("private test bus starts"));
+        let mut address = String::new();
+        std::io::BufReader::new(daemon.0.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let address = address.trim().to_owned();
+
+        let (named, appeared) = mpsc::channel();
+        let (answered, resume) = mpsc::channel::<()>();
+        let monitor = Monitor::start_on(
+            zbus::connection::Builder::address(address.as_str()),
+            move || {
+                named.send(()).unwrap();
+                let _ = resume.recv();
+            },
+        );
+        appeared
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the manager takes its name");
+        let at = zbus::block_on(
+            zbus::connection::Builder::address(address.as_str())
+                .method_timeout(Duration::from_secs(5))
+                .build(),
+        )
+        .unwrap();
+        let reply =
+            zbus::block_on(at.call_method(Some(NAME), PATH, Some(INTERFACE), "WatchKeyboard", &()));
+        answered.send(()).unwrap();
+        // No reader of ours runs, so the answer is a refusal, not silence.
+        match reply {
+            Err(zbus::Error::FDO(error)) => assert_eq!(
+                zbus::DBusError::name(&*error).to_string(),
+                "org.freedesktop.DBus.Error.AccessDenied"
+            ),
+            other => panic!("expected AccessDenied, got {other:?}"),
+        }
+        monitor.shutdown();
     }
 }
 #[interface(name = "org.freedesktop.a11y.KeyboardMonitor")]

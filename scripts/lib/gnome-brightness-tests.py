@@ -15,6 +15,17 @@ import unittest
 import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[2]
+
+def proof_text():
+    # tuna-gtk-shell-proof is split into parts it sources in place; read
+    # the whole logical script.
+    return ''.join((ROOT / p).read_text() for p in (
+        'scripts/tuna-gtk-shell-proof',
+        'scripts/lib/tuna-gtk-shell-proof-part-1.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-2.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-3.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-4.sh'))
+
 parsed=ast.parse((ROOT/'scripts/lib/gnome-brightness-proof.py').read_text())
 namespace={'ET':ET,'NAME':'org.gnome.Shell.Brightness','os':os,'stat':stat,'json':json,'Path':Path,'time':time,'PATH':'/org/gnome/Shell/Brightness','GLib':SimpleNamespace(Variant=lambda signature,args:args)}
 function=next(node for node in parsed.body if isinstance(node,ast.FunctionDef) and node.name=='schema')
@@ -226,7 +237,7 @@ class FailedRequestReceipt(unittest.TestCase):
 
 class PowerSequenceAdmission(unittest.TestCase):
     def test_dim_and_undim_only_wait_for_the_owned_idle_transaction(self):
-        source=(ROOT/'scripts/tuna-gtk-shell-proof').read_text()
+        source=proof_text()
         helper='shell_dimming() {'+source.split('shell_dimming() {',1)[1].split('\n}\n',1)[0]+'\n}\n'
         for value in ('true','false'):
             for reply,expected in (('',0),('brightness update already pending',77),

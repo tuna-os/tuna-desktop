@@ -410,10 +410,18 @@ fn parse_curve(tag: &[u8]) -> Option<Curve> {
                 0 => Some(Curve::Identity),
                 1 => Some(Curve::Gamma(f64::from(be_u16(tag, 12)?) / 256.0)),
                 _ => {
-                    let mut table = Vec::with_capacity(count);
-                    for i in 0..count {
-                        table.push(be_u16(tag, 12 + i * 2)?);
-                    }
+                    // The count is the profile's claim, and a client's since
+                    // wp_color_management_v1: the table comes from the bytes
+                    // the tag holds. A table reserved by the count alone is
+                    // 8 GiB for u32::MAX, and a refused allocation aborts.
+                    let end = count.checked_mul(2)?.checked_add(12)?;
+                    let table = tag
+                        .get(12..end)?
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|entry| u16::from_be_bytes(*entry))
+                        .collect();
                     Some(Curve::Table(table))
                 }
             }
@@ -849,6 +857,76 @@ mod tests {
         let mut tag_out = bytes;
         tag_out[136..140].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(Profile::parse(&tag_out).is_err());
+    }
+
+    /// Run `test` again in a child of its own, so the limit it sets on
+    /// itself reaches no other test; true in the parent once it passed.
+    fn isolated(test: &str) -> bool {
+        const CHILD: &str = "TUNA_ICC_TEST_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(test) {
+            return false;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads=1"])
+            .env(CHILD, test)
+            .status()
+            .unwrap();
+        assert!(status.success(), "icc child failed: {status}");
+        true
+    }
+
+    #[test]
+    fn a_curve_count_beyond_its_tag_reserves_nothing() {
+        if isolated("icc::tests::a_curve_count_beyond_its_tag_reserves_nothing") {
+            return;
+        }
+        // Leave this child 1 GiB of address space above what it has mapped:
+        // a table reserved for u32::MAX entries (8 GiB) is then refused, and
+        // a refused allocation aborts the child.
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let mapped_kib: libc::rlim_t = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmSize:"))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|kib| kib.parse().ok())
+            .unwrap();
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit writes one rlimit through a valid pointer.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_AS, &mut limit) }, 0);
+        limit.rlim_cur = limit.rlim_cur.min(mapped_kib * 1024 + (1 << 30));
+        // SAFETY: a valid resource and an initialized rlimit for this process.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_AS, &limit) }, 0);
+
+        let mut curve = b"curv\0\0\0\0".to_vec();
+        curve.extend_from_slice(&u32::MAX.to_be_bytes());
+        curve.extend_from_slice(&[0; 4]);
+        let colorant = xyz_type([0.4, 0.2, 0.01]);
+        let bytes = assemble(&[
+            (*b"rXYZ", colorant.clone()),
+            (*b"gXYZ", colorant.clone()),
+            (*b"bXYZ", colorant),
+            (*b"rTRC", curve.clone()),
+            (*b"gTRC", curve.clone()),
+            (*b"bTRC", curve),
+        ]);
+        let profile = Profile::parse(&bytes).unwrap();
+        assert!(profile.matrix_shaper().is_none());
+
+        // A table the tag does hold still decodes.
+        let mut held = b"curv\0\0\0\0".to_vec();
+        held.extend_from_slice(&3u32.to_be_bytes());
+        for entry in [0u16, 0x8000, 0xffff] {
+            held.extend_from_slice(&entry.to_be_bytes());
+        }
+        match parse_curve(&held) {
+            Some(Curve::Table(table)) => assert_eq!(table, [0u16, 0x8000, 0xffff]),
+            _ => panic!("a held table did not decode"),
+        }
+        // One entry short of its count is refused, as before.
+        assert!(parse_curve(&held[..held.len() - 2]).is_none());
     }
 
     #[test]

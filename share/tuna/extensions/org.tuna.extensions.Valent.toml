@@ -1,0 +1,12 @@
+# Valent's Quick Settings tile: replaces the GNOME Shell extensions
+# valent@andyholmes.ca and GSConnect (docs/extension-ports.md, "Valent").
+id = "org.tuna.extensions.Valent"
+name = "Valent"
+description = "Your phone and other devices in Quick Settings: battery, ring, send files, clipboard, messages and browsing, through Valent (KDE Connect)"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-valent"
+api = 1
+capabilities = ["add-quick-settings-toggle"]
+license = "GPL-3.0-or-later"
+url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#valent-tuna-extension"
+# A user who had either enabled under GNOME gets phone integration here.
+gnome-uuid = ["valent@andyholmes.ca", "gsconnect@andyholmes.github.io"]

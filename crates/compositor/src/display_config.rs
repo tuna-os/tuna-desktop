@@ -251,6 +251,44 @@ pub fn calculate_scale(mode: &ModeSpec, width_mm: i32, height_mm: i32) -> f32 {
     best
 }
 
+/// Mutter's public monitor colour-mode values and monitors.xml names.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ColorMode {
+    #[default]
+    Default = 0,
+    Bt2100 = 1,
+    SdrNative = 2,
+}
+
+impl ColorMode {
+    pub fn from_raw(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Default),
+            1 => Some(Self::Bt2100),
+            2 => Some(Self::SdrNative),
+            _ => None,
+        }
+    }
+
+    pub fn from_xml(value: &str) -> Option<Self> {
+        match value {
+            "default" => Some(Self::Default),
+            "bt2100" => Some(Self::Bt2100),
+            "sdr-native" => Some(Self::SdrNative),
+            _ => None,
+        }
+    }
+
+    pub fn xml(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Bt2100 => "bt2100",
+            Self::SdrNative => "sdr-native",
+        }
+    }
+}
+
 /// One connected monitor as GetCurrentState lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorState {
@@ -265,6 +303,9 @@ pub struct MonitorState {
     pub preferred: usize,
     /// The mode it shows; `None` while it is off.
     pub current: Option<usize>,
+    pub color_mode: ColorMode,
+    /// Modes the complete connector, scanout and renderer pipeline supports.
+    pub supported_color_modes: Vec<ColorMode>,
     /// Its privacy screen (#356); `None` without one, and then
     /// GetCurrentState omits `privacy-screen-state`.
     pub privacy_screen: Option<crate::privacy_screen::ScreenState>,
@@ -342,6 +383,7 @@ impl DisplayState {
                         .map(|c| MonitorConfig {
                             spec: spec_of(c),
                             mode: mode_of(c),
+                            color_mode: self.monitor(c).map(|m| m.color_mode).unwrap_or_default(),
                         })
                         .collect(),
                 })
@@ -548,11 +590,10 @@ pub fn verify(
             if monitor.underscanning == Some(true) {
                 return Err(invalid("Underscanning requested but unsupported"));
             }
-            // GNOME Settings always sends `color-mode`; only the
-            // default (SDR) mode is supported (HDR is P-DS-03).
-            if let Some(color_mode) = monitor.color_mode.filter(|c| *c != 0) {
-                return Err(invalid(format!("Color mode {color_mode} not supported")));
-            }
+            let raw_color_mode = monitor.color_mode.unwrap_or(0);
+            let color_mode = ColorMode::from_raw(raw_color_mode)
+                .filter(|mode| state_monitor.supported_color_modes.contains(mode))
+                .ok_or_else(|| invalid(format!("Color mode {raw_color_mode} not supported")))?;
             if seen.contains(&monitor.connector.as_str()) {
                 return Err(invalid(format!(
                     "connector '{}' configured more than once",
@@ -563,6 +604,7 @@ pub fn verify(
             monitors.push(MonitorConfig {
                 spec: state_monitor.spec.clone(),
                 mode: Some(mode),
+                color_mode,
             });
         }
         let Some(first) = monitors.first() else {
@@ -692,6 +734,7 @@ pub struct OutputLayout {
 pub struct EnabledLayout {
     /// `None` keeps the current mode (an arrangement without modes).
     pub mode: Option<ModeSpec>,
+    pub color_mode: ColorMode,
     pub loc: (i32, i32),
     pub scale: f64,
     pub transform: u32,
@@ -713,6 +756,7 @@ pub fn output_layouts(config: &MonitorsConfig) -> Vec<OutputLayout> {
                 connector: monitor.spec.connector.clone(),
                 enabled: Some(EnabledLayout {
                     mode: monitor.mode,
+                    color_mode: monitor.color_mode,
                     loc: (logical.x, logical.y),
                     scale: logical.scale,
                     transform: logical.transform,
@@ -739,6 +783,7 @@ pub struct StartupConnector {
     pub name: String,
     pub modes: Vec<ModeSpec>,
     pub preferred: usize,
+    pub supported_color_modes: Vec<ColorMode>,
 }
 
 /// The layout a hardware session starts with (#59, #340): the stored
@@ -771,6 +816,9 @@ pub fn startup_layouts(
                 .mode
                 .filter(|m| c.modes.iter().any(|x| x.equals(m)))
                 .or(Some(c.modes[c.preferred]));
+            if !c.supported_color_modes.contains(&enabled.color_mode) {
+                enabled.color_mode = ColorMode::Default;
+            }
         }
     }
     if !layouts.iter().any(|l| l.enabled.is_some()) {
@@ -829,6 +877,7 @@ pub fn startup_layouts(
         }
         let enabled = EnabledLayout {
             mode: Some(c.modes[c.preferred]),
+            color_mode: ColorMode::Default,
             loc: (next_x, 0),
             scale: fallback_scale,
             transform: 0,
@@ -889,6 +938,343 @@ pub fn hotplug_layouts(
     layouts
 }
 
+/// Mutter's lid policy: while the lid is closed a built-in panel (eDP,
+/// LVDS, DSI; `meta_monitor_is_laptop_panel`, and the proof-only
+/// `TUNA_PROOF_BUILTIN_CONNECTOR` as everywhere else) is left out of the monitor
+/// set a configuration is chosen for
+/// (`meta_create_monitors_config_key_for_current_state`) and switched
+/// off, unless no other monitor is connected, in which case the panel
+/// stays as it was. Returns the connectors to configure and the panels
+/// to switch off, each in connector order.
+pub fn lid_split(
+    connectors: &[StartupConnector],
+    lid_closed: bool,
+) -> (Vec<StartupConnector>, Vec<String>) {
+    let builtin = |c: &StartupConnector| crate::orientation::is_builtin_panel(&c.name);
+    if !lid_closed || connectors.iter().all(builtin) {
+        return (connectors.to_vec(), Vec::new());
+    }
+    let (closed, open): (Vec<_>, Vec<_>) = connectors.iter().cloned().partition(builtin);
+    (open, closed.into_iter().map(|c| c.name).collect())
+}
+
+/// The layout for the connected monitors as the lid leaves them
+/// (Mutter's `meta_monitor_manager_ensure_configured` after
+/// `lid-is-closed` changes or a hotplug): [`hotplug_layouts`] for the
+/// monitors [`lid_split`] keeps, looked up in the store by exactly that
+/// set (`load_exact`), with every closed panel switched off.
+pub fn lid_aware_layouts(
+    load_exact: impl Fn(&[String]) -> Option<MonitorsConfig>,
+    existing: &[&MonitorsConfig],
+    connectors: &[StartupConnector],
+    primary: Option<&str>,
+    fallback_scale: f64,
+    lid_closed: bool,
+) -> Vec<OutputLayout> {
+    let (active, closed) = lid_split(connectors, lid_closed);
+    let names: Vec<String> = active.iter().map(|c| c.name.clone()).collect();
+    let stored = load_exact(&names);
+    let mut layouts = hotplug_layouts(stored.as_ref(), existing, &active, primary, fallback_scale);
+    with_closed_panels_off(&mut layouts, &closed);
+    layouts
+}
+
+/// Switch off the `closed` panels in `layouts`, which leave them out.
+pub fn with_closed_panels_off(layouts: &mut Vec<OutputLayout>, closed: &[String]) {
+    for name in closed {
+        layouts.retain(|l| &l.connector != name);
+        layouts.push(OutputLayout {
+            connector: name.clone(),
+            enabled: None,
+        });
+    }
+}
+
+/// A configuration as Mutter keys it while the lid is closed:
+/// `meta_monitors_config_new` does not list a closed laptop panel among
+/// the disabled monitors, so the configuration covers the other
+/// monitors only and is never mistaken, once the lid opens, for one
+/// that switched the panel off on purpose.
+pub fn without_closed_panels(mut config: MonitorsConfig, closed: &[String]) -> MonitorsConfig {
+    config
+        .disabled
+        .retain(|spec| !closed.contains(&spec.connector));
+    config
+}
+
+/// GNOME's switch-monitor choices (mutter's `MetaMonitorSwitchConfigType`).
+pub use tuna_shell_control::MonitorSwitchConfig as SwitchConfig;
+
+/// `meta_monitor_manager_can_switch_config`: more than one available
+/// monitor. Every connected monitor is available here.
+pub fn can_switch(state: &DisplayState) -> bool {
+    state.monitors.len() > 1
+}
+
+/// `meta_monitor_manager_get_builtin_monitor` exists (`has_builtin_panel`).
+pub fn has_builtin(state: &DisplayState) -> bool {
+    state.monitors.iter().any(|m| m.builtin)
+}
+
+/// `find_primary_monitor` among `candidates` (indices into the monitors):
+/// the system's primary monitor, else the built-in panel, else the one
+/// with the largest preferred resolution (the first among equals).
+fn switch_primary(state: &DisplayState, candidates: &[usize]) -> Option<usize> {
+    let system = state
+        .logical
+        .iter()
+        .find(|l| l.primary)
+        .and_then(|l| l.monitors.first())
+        .and_then(|connector| {
+            candidates
+                .iter()
+                .copied()
+                .find(|&i| state.monitors[i].spec.connector == *connector)
+        });
+    system
+        .or_else(|| {
+            candidates
+                .iter()
+                .copied()
+                .find(|&i| state.monitors[i].builtin)
+        })
+        .or_else(|| {
+            let area = |i: usize| {
+                let mode = &state.monitors[i].modes[state.monitors[i].preferred];
+                i64::from(mode.width) * i64::from(mode.height)
+            };
+            candidates
+                .iter()
+                .copied()
+                .fold(None, |best: Option<usize>, i| match best {
+                    Some(b) if area(b) >= area(i) => Some(b),
+                    _ => Some(i),
+                })
+        })
+}
+
+/// `compute_scale_for_monitor`: the scale for the monitor's preferred mode.
+fn switch_scale(monitor: &MonitorState) -> f64 {
+    let mode = &monitor.modes[monitor.preferred];
+    f64::from(calculate_scale(mode, monitor.width_mm, monitor.height_mm))
+}
+
+/// The logical size of `width`x`height` at `scale` (`scale_logical_monitor_width`).
+fn switch_logical_width(width: i32, scale: f64) -> i32 {
+    (f64::from(width) / scale).round() as i32
+}
+
+/// A configuration showing `shown` (monitor indices, the primary first)
+/// and switching every other monitor off.
+fn switch_finish(
+    state: &DisplayState,
+    shown: &[usize],
+    logical: Vec<LogicalMonitorConfig>,
+) -> MonitorsConfig {
+    MonitorsConfig {
+        logical,
+        disabled: (0..state.monitors.len())
+            .filter(|i| !shown.contains(i))
+            .map(|i| state.monitors[i].spec.clone())
+            .collect(),
+    }
+}
+
+/// `create_monitors_config` with linear positioning: the monitors
+/// `matching` (the primary first) at their preferred modes and scales,
+/// side by side from x 0.
+fn switch_linear(
+    state: &DisplayState,
+    matching: impl Fn(&MonitorState) -> bool,
+) -> Option<MonitorsConfig> {
+    let candidates: Vec<usize> = (0..state.monitors.len())
+        .filter(|&i| matching(&state.monitors[i]) && !state.monitors[i].modes.is_empty())
+        .collect();
+    let primary = switch_primary(state, &candidates)?;
+    let order: Vec<usize> = std::iter::once(primary)
+        .chain(candidates.iter().copied().filter(|&i| i != primary))
+        .collect();
+    let mut x = 0;
+    let logical = order
+        .iter()
+        .map(|&i| {
+            let monitor = &state.monitors[i];
+            let mode = monitor.modes[monitor.preferred];
+            let scale = switch_scale(monitor);
+            let config = LogicalMonitorConfig {
+                x,
+                y: 0,
+                scale,
+                transform: 0,
+                primary: i == primary,
+                monitors: vec![MonitorConfig {
+                    spec: monitor.spec.clone(),
+                    mode: Some(mode),
+                    color_mode: ColorMode::Default,
+                }],
+            };
+            x += switch_logical_width(mode.width, scale);
+            config
+        })
+        .collect();
+    Some(switch_finish(state, &order, logical))
+}
+
+/// `create_for_switch_config_all_mirror`: one logical monitor at the
+/// largest resolution every monitor offers, at the largest of their
+/// preferred scales (never below 1).
+fn switch_mirror(state: &DisplayState) -> Option<MonitorsConfig> {
+    let all: Vec<usize> = (0..state.monitors.len())
+        .filter(|&i| !state.monitors[i].modes.is_empty())
+        .collect();
+    let primary = switch_primary(state, &all)?;
+    let first = &state.monitors[*all.first()?];
+    let common = |width: i32, height: i32| {
+        all.iter().all(|&i| {
+            state.monitors[i]
+                .modes
+                .iter()
+                .any(|m| m.width == width && m.height == height)
+        })
+    };
+    let (width, height) = first
+        .modes
+        .iter()
+        .filter(|m| common(m.width, m.height))
+        .map(|m| (m.width, m.height))
+        .fold((0, 0), |best, (w, h)| {
+            if i64::from(best.0) * i64::from(best.1) < i64::from(w) * i64::from(h) {
+                (w, h)
+            } else {
+                best
+            }
+        });
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let order: Vec<usize> = std::iter::once(primary)
+        .chain(all.iter().copied().filter(|&i| i != primary))
+        .collect();
+    let scale = order
+        .iter()
+        .map(|&i| switch_scale(&state.monitors[i]))
+        .fold(1.0, f64::max);
+    let monitors = order
+        .iter()
+        .filter_map(|&i| {
+            let monitor = &state.monitors[i];
+            let mode = monitor
+                .modes
+                .iter()
+                .find(|m| m.width == width && m.height == height)?;
+            Some(MonitorConfig {
+                spec: monitor.spec.clone(),
+                mode: Some(*mode),
+                color_mode: ColorMode::Default,
+            })
+        })
+        .collect();
+    let logical = vec![LogicalMonitorConfig {
+        x: 0,
+        y: 0,
+        scale,
+        transform: 0,
+        primary: true,
+        monitors,
+    }];
+    Some(switch_finish(state, &order, logical))
+}
+
+/// `meta_monitor_config_manager_create_for_switch_config`: the layout
+/// GNOME's switch-monitor popup applies for `kind`, or `None` when the
+/// monitors cannot be switched or none matches (Built-in Only without a
+/// panel).
+pub fn switch_config(state: &DisplayState, kind: SwitchConfig) -> Option<MonitorsConfig> {
+    if !can_switch(state) {
+        return None;
+    }
+    match kind {
+        SwitchConfig::AllMirror => switch_mirror(state),
+        SwitchConfig::AllLinear => switch_linear(state, |_| true),
+        SwitchConfig::External => switch_linear(state, |m| !m.builtin),
+        SwitchConfig::Builtin => switch_linear(state, |m| m.builtin),
+    }
+}
+
+/// The next Mutter rotation transform (0 -> 90° -> 180° -> 270° -> 0),
+/// keeping the flipped bit if one was set.
+pub fn next_transform(transform: u32) -> u32 {
+    (transform & 4) | ((transform + 1) & 3)
+}
+
+fn logical_config_rects(logical: &[LogicalMonitorConfig]) -> Option<Vec<Rect>> {
+    logical
+        .iter()
+        .map(|l| {
+            let mode = l.monitors.first()?.mode?;
+            let (w, h) =
+                crate::orientation::logical_extent(mode.width, mode.height, l.scale, l.transform);
+            Some(Rect {
+                x: l.x,
+                y: l.y,
+                w,
+                h,
+            })
+        })
+        .collect()
+}
+
+fn pack_logical_linear(logical: &mut [LogicalMonitorConfig]) {
+    let mut order: Vec<usize> = (0..logical.len()).collect();
+    order.sort_by_key(|&i| (logical[i].x, logical[i].y, i));
+    let mut x = 0;
+    for i in order {
+        let Some(mode) = logical[i].monitors.first().and_then(|m| m.mode) else {
+            continue;
+        };
+        let (w, _) = crate::orientation::logical_extent(
+            mode.width,
+            mode.height,
+            logical[i].scale,
+            logical[i].transform,
+        );
+        logical[i].x = x;
+        logical[i].y = 0;
+        x += w;
+    }
+}
+
+/// Configuration rotating the lit built-in panel (`m.builtin &&
+/// m.current.is_some()`) to `target`, or [`next_transform`] of its
+/// current transform when `target` is `None` (`rotate-monitor`, #1536).
+/// Returns `None` without a lit built-in panel or when the panel already
+/// holds `target`. If changing orientation breaks adjacency or overlaps
+/// another monitor, the logical monitors are packed linearly from `(0, 0)`.
+pub fn rotate_builtin_config(state: &DisplayState, target: Option<u32>) -> Option<MonitorsConfig> {
+    let panel = state
+        .monitors
+        .iter()
+        .find(|m| m.builtin && m.current.is_some())?;
+    let mut config = state.live_config();
+    let idx = config.logical.iter().position(|l| {
+        l.monitors
+            .iter()
+            .any(|m| m.spec.connector == panel.spec.connector)
+    })?;
+    let current = config.logical[idx].transform;
+    let transform = target.unwrap_or_else(|| next_transform(current));
+    if !crate::orientation::transform_is_supported(transform) || current == transform {
+        return None;
+    }
+    config.logical[idx].transform = transform;
+    let valid = logical_config_rects(&config.logical)
+        .is_some_and(|rects| verify_list(&config.logical, &rects).is_ok());
+    if !valid {
+        pack_logical_linear(&mut config.logical);
+    }
+    Some(config)
+}
+
 /// Mutter's current configuration and its history
 /// (`MetaMonitorConfigManager`), plus the pending confirmation of a
 /// persistent change (`persistent_timeout_id`).
@@ -898,6 +1284,7 @@ pub struct ConfigManager {
     history: VecDeque<MonitorsConfig>,
     pending: Option<u64>,
     generation: u64,
+    deferred_keep: bool,
 }
 
 /// What GNOME Shell's answer to the confirmation dialog does.
@@ -932,6 +1319,18 @@ impl ConfigManager {
     /// pending confirmation timeout first.
     pub fn cancel_confirmation(&mut self) {
         self.pending = None;
+        self.deferred_keep = false;
+    }
+
+    /// A tested configuration failed its real hardware commit. It cannot
+    /// subsequently be confirmed or saved; retain the restored live state.
+    pub fn hardware_reverted(&mut self, live: MonitorsConfig) {
+        self.pending = None;
+        self.deferred_keep = false;
+        if self.history.front() == Some(&live) {
+            self.history.pop_front();
+        }
+        self.current = Some(live);
     }
 
     /// `meta_monitor_config_manager_set_current`: the previous
@@ -962,8 +1361,23 @@ impl ConfigManager {
         }
     }
 
+    /// Keep Changes may arrive before the first real KMS commit. Record the
+    /// answer, but do not write monitors.xml until the whole layout commits.
+    pub fn defer_keep_until_commit(&mut self) {
+        self.deferred_keep = self.pending.is_some();
+    }
+
+    pub fn hardware_committed(&mut self) -> Confirmation {
+        if self.deferred_keep {
+            self.confirm(true)
+        } else {
+            Confirmation::Ignored
+        }
+    }
+
     /// `meta_monitor_manager_confirm_configuration`.
     pub fn confirm(&mut self, keep: bool) -> Confirmation {
+        self.deferred_keep = false;
         if self.pending.take().is_none() {
             return Confirmation::Ignored;
         }
@@ -977,7 +1391,7 @@ impl ConfigManager {
     /// The confirmation timeout fired (`save_config_timeout`); true
     /// when it still counts and the previous configuration returns.
     pub fn timed_out(&mut self, generation: u64) -> bool {
-        if self.pending == Some(generation) {
+        if self.pending == Some(generation) && !self.deferred_keep {
             self.pending = None;
             true
         } else {
@@ -1031,6 +1445,8 @@ mod tests {
             modes,
             preferred: 0,
             current,
+            color_mode: ColorMode::Default,
+            supported_color_modes: vec![ColorMode::Default],
             privacy_screen: None,
         }
     }
@@ -1617,6 +2033,7 @@ mod tests {
             name: name.into(),
             modes,
             preferred: 0,
+            supported_color_modes: vec![ColorMode::Default],
         };
         vec![
             connector("eDP-1", vec![mode(1920, 1080, 60.0), mode(1280, 720, 60.0)]),
@@ -1668,6 +2085,7 @@ mod tests {
                 .map(|(c, m)| MonitorConfig {
                     spec: MonitorSpec::connector(c),
                     mode: *m,
+                    color_mode: crate::display_config::ColorMode::Default,
                 })
                 .collect(),
         }
@@ -1775,6 +2193,93 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn color_modes_survive_verification_live_state_and_hotplug_requalification() {
+        let mut state = two_monitors();
+        state.monitors[0]
+            .supported_color_modes
+            .push(ColorMode::Bt2100);
+        state.monitors[0].color_mode = ColorMode::Bt2100;
+        let mut request = request(0, 0, 1.0, true, &[("eDP-1", "1920x1080@60.000")]);
+        request.monitors[0].color_mode = Some(ColorMode::Bt2100 as u32);
+        let config = verify(&state, 7, None, &[request.clone()]).unwrap();
+        assert_eq!(config.logical[0].monitors[0].color_mode, ColorMode::Bt2100);
+        assert_eq!(
+            state.live_config().logical[0].monitors[0].color_mode,
+            ColorMode::Bt2100
+        );
+        assert_eq!(
+            output_layouts(&config)[0]
+                .enabled
+                .as_ref()
+                .unwrap()
+                .color_mode,
+            ColorMode::Bt2100
+        );
+        let mut connectors = startup_connectors();
+        connectors[0].supported_color_modes.push(ColorMode::Bt2100);
+        assert_eq!(
+            startup_layouts(Some(&config), &connectors, 1.0)[0]
+                .enabled
+                .as_ref()
+                .unwrap()
+                .color_mode,
+            ColorMode::Bt2100
+        );
+        connectors[0].supported_color_modes = vec![ColorMode::Default];
+        assert_eq!(
+            startup_layouts(Some(&config), &connectors, 1.0)[0]
+                .enabled
+                .as_ref()
+                .unwrap()
+                .color_mode,
+            ColorMode::Default
+        );
+        state.monitors[0].supported_color_modes = vec![ColorMode::Default];
+        assert!(verify(&state, 7, None, &[request.clone()]).is_err());
+        request.monitors[0].color_mode = Some(u32::MAX);
+        assert!(verify(&state, 7, None, &[request]).is_err());
+    }
+
+    #[test]
+    fn failed_hardware_commit_cannot_be_confirmed_or_persisted() {
+        let before = config(1.0);
+        let mut hdr = before.clone();
+        hdr.logical[0].monitors[0].color_mode = ColorMode::Bt2100;
+        let mut manager = ConfigManager::default();
+        manager.ensure_current(before.clone());
+        let generation = manager.applied(hdr, Method::Persistent).unwrap();
+        manager.hardware_reverted(before.clone());
+        assert_eq!(manager.current(), Some(&before));
+        assert!(!manager.awaiting_confirmation());
+        assert_eq!(manager.confirm(true), Confirmation::Ignored);
+        assert!(!manager.timed_out(generation));
+        // Reapplying and confirming SDR persists the working encoding only.
+        manager.applied(before.clone(), Method::Persistent);
+        assert_eq!(manager.confirm(true), Confirmation::Save(before));
+    }
+
+    #[test]
+    fn keep_before_commit_defers_persistence_and_failure_cancels_it() {
+        let before = config(1.0);
+        let mut hdr = before.clone();
+        hdr.logical[0].monitors[0].color_mode = ColorMode::Bt2100;
+        let mut manager = ConfigManager::default();
+        manager.ensure_current(before.clone());
+        let generation = manager.applied(hdr.clone(), Method::Persistent).unwrap();
+        manager.defer_keep_until_commit();
+        assert!(
+            !manager.timed_out(generation),
+            "the user already answered Keep"
+        );
+        manager.hardware_reverted(before.clone());
+        assert_eq!(manager.hardware_committed(), Confirmation::Ignored);
+        assert_eq!(manager.current(), Some(&before));
+        manager.applied(hdr.clone(), Method::Persistent);
+        manager.defer_keep_until_commit();
+        assert_eq!(manager.hardware_committed(), Confirmation::Save(hdr));
+        assert_eq!(manager.hardware_committed(), Confirmation::Ignored);
+    }
 
     /// Mutter's `ensure_configured` after a hotplug: stored, then the
     /// current or previous configuration that covers exactly the
@@ -1841,5 +2346,398 @@ mod tests {
         assert!(linear
             .iter()
             .all(|l| l.enabled.as_ref().unwrap().scale == 1.0));
+    }
+
+    /// Mutter's lid policy: a closed laptop panel leaves the monitor set
+    /// and is switched off while another monitor is connected; alone, it
+    /// stays lit.
+    #[test]
+    fn closed_lid_switches_the_panel_off_only_beside_another_monitor() {
+        let all = startup_connectors();
+        let names = |c: &[StartupConnector]| c.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let (active, closed) = lid_split(&all, true);
+        assert_eq!(names(&active), ["HDMI-A-1", "DP-1"]);
+        assert_eq!(closed, ["eDP-1"]);
+        // Open lid: nothing changes.
+        let (active, closed) = lid_split(&all, false);
+        assert_eq!(names(&active), names(&all));
+        assert!(closed.is_empty());
+        // The panel alone stays lit with the lid closed (logind, not the
+        // compositor, decides whether that suspends).
+        let (active, closed) = lid_split(&all[..1], true);
+        assert_eq!(names(&active), ["eDP-1"]);
+        assert!(closed.is_empty());
+        // Every built-in connector type counts as the panel.
+        let mut panels = all.clone();
+        panels[1].name = "LVDS-1".into();
+        panels[2].name = "DSI-1".into();
+        assert_eq!(lid_split(&panels, true).1, Vec::<String>::new());
+        panels.push(StartupConnector {
+            name: "DP-2".into(),
+            ..all[2].clone()
+        });
+        assert_eq!(lid_split(&panels, true).1, ["eDP-1", "LVDS-1", "DSI-1"]);
+    }
+
+    #[test]
+    fn closed_lid_layouts_configure_the_external_monitors_alone() {
+        let all = startup_connectors();
+        let lit = |id: &str, x: i32, primary: bool| Some((id.to_owned(), (x, 0), primary, None));
+        // Docked, nothing stored: the external monitor alone, at the
+        // origin and primary even though the panel was primary.
+        let current = stored(
+            vec![
+                stored_logical(0, true, &[("eDP-1", None)]),
+                stored_logical(1920, false, &[("HDMI-A-1", None)]),
+            ],
+            &[],
+        );
+        let docked = &all[..2];
+        let layouts = lid_aware_layouts(|_| None, &[&current], docked, Some("eDP-1"), 1.0, true);
+        assert_eq!(
+            summary(&layouts),
+            [
+                ("HDMI-A-1".to_owned(), lit("1920x1080@60.000", 0, true)),
+                ("eDP-1".to_owned(), None),
+            ]
+        );
+        // The store is asked for exactly the monitors left on, and its
+        // configuration for them wins.
+        let kept = stored(
+            vec![stored_logical(
+                0,
+                true,
+                &[("HDMI-A-1", Some(mode(1280, 1024, 75.025)))],
+            )],
+            &[],
+        );
+        let asked = std::cell::RefCell::new(Vec::new());
+        let layouts = lid_aware_layouts(
+            |names| {
+                asked.borrow_mut().push(names.to_vec());
+                Some(kept.clone())
+            },
+            &[&current],
+            docked,
+            Some("eDP-1"),
+            1.0,
+            true,
+        );
+        assert_eq!(asked.into_inner(), [vec!["HDMI-A-1".to_owned()]]);
+        assert_eq!(
+            summary(&layouts),
+            [
+                ("HDMI-A-1".to_owned(), lit("1280x1024@75.025", 0, true)),
+                ("eDP-1".to_owned(), None),
+            ]
+        );
+        // What the session records while closed covers the external
+        // monitor only, so opening the lid does not mistake it for a
+        // configuration that switched the panel off on purpose: the one
+        // in use before the lid closed returns.
+        let live_closed = stored(
+            vec![stored_logical(0, true, &[("HDMI-A-1", None)])],
+            &["eDP-1"],
+        );
+        let recorded = without_closed_panels(live_closed, &["eDP-1".to_owned()]);
+        assert_eq!(recorded.connectors(), ["HDMI-A-1"]);
+        let reopened = lid_aware_layouts(
+            |_| None,
+            &[&recorded, &current],
+            docked,
+            Some("HDMI-A-1"),
+            1.0,
+            false,
+        );
+        assert_eq!(
+            summary(&reopened),
+            [
+                ("eDP-1".to_owned(), lit("1920x1080@60.000", 0, true)),
+                ("HDMI-A-1".to_owned(), lit("1920x1080@60.000", 1920, false)),
+            ]
+        );
+        // Without the stripping the closed configuration would match the
+        // reopened set and keep the panel dark.
+        let unstripped = stored(
+            vec![stored_logical(0, true, &[("HDMI-A-1", None)])],
+            &["eDP-1"],
+        );
+        assert_eq!(
+            summary(&hotplug_layouts(None, &[&unstripped], docked, None, 1.0))[0],
+            ("eDP-1".to_owned(), None)
+        );
+        // Undocked with the lid closed: the panel stays lit.
+        let alone = lid_aware_layouts(|_| None, &[], &all[..1], Some("eDP-1"), 1.0, true);
+        assert_eq!(
+            summary(&alone),
+            [("eDP-1".to_owned(), lit("1920x1080@60.000", 0, true))]
+        );
+    }
+
+    /// A laptop panel (primary, 1920x1080) and a larger external monitor.
+    fn laptop_and_external() -> DisplayState {
+        let mut state = two_monitors();
+        state.monitors[0].builtin = true;
+        state.monitors[1].modes = vec![mode(2560, 1440, 60.0), mode(1920, 1080, 60.0)];
+        state.logical[1].x = 1920;
+        state
+    }
+
+    /// Per switch configuration: each logical monitor as
+    /// (position, primary, connectors with modes), then the disabled ones.
+    type SwitchSummary = (Vec<((i32, i32), bool, Vec<(String, String)>)>, Vec<String>);
+
+    fn switched(state: &DisplayState, kind: SwitchConfig) -> Option<SwitchSummary> {
+        let config = switch_config(state, kind)?;
+        // Whatever the popup applies must pass ApplyMonitorsConfig's checks.
+        let requested: Vec<LogicalRequest> = config
+            .logical
+            .iter()
+            .map(|l| LogicalRequest {
+                x: l.x,
+                y: l.y,
+                scale: l.scale,
+                transform: l.transform,
+                primary: l.primary,
+                monitors: l
+                    .monitors
+                    .iter()
+                    .map(|m| MonitorRequest {
+                        connector: m.spec.connector.clone(),
+                        mode_id: m.mode.unwrap().id(),
+                        underscanning: None,
+                        color_mode: None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        assert_eq!(
+            verify(state, state.serial, None, &requested).as_ref(),
+            Ok(&config),
+            "{kind:?} must verify as ApplyMonitorsConfig would"
+        );
+        Some((
+            config
+                .logical
+                .iter()
+                .map(|l| {
+                    (
+                        (l.x, l.y),
+                        l.primary,
+                        l.monitors
+                            .iter()
+                            .map(|m| (m.spec.connector.clone(), m.mode.unwrap().id()))
+                            .collect(),
+                    )
+                })
+                .collect(),
+            config
+                .disabled
+                .iter()
+                .map(|s| s.connector.clone())
+                .collect(),
+        ))
+    }
+
+    fn shown(connector: &str, mode: &str) -> (String, String) {
+        (connector.to_owned(), mode.to_owned())
+    }
+
+    /// GNOME's switch-monitor popup (switchMonitor.js) applies mutter's
+    /// `create_for_switch_config`: mirror at the largest common
+    /// resolution, join side by side from the primary, external only,
+    /// built-in only (meta-monitor-config-manager.c).
+    #[test]
+    fn switch_monitor_layouts_follow_mutter() {
+        let state = laptop_and_external();
+        assert!(can_switch(&state) && has_builtin(&state));
+        assert_eq!(
+            switched(&state, SwitchConfig::AllMirror),
+            Some((
+                vec![(
+                    (0, 0),
+                    true,
+                    vec![
+                        shown("eDP-1", "1920x1080@60.000"),
+                        shown("HDMI-A-1", "1920x1080@60.000")
+                    ]
+                )],
+                vec![]
+            ))
+        );
+        assert_eq!(
+            switched(&state, SwitchConfig::AllLinear),
+            Some((
+                vec![
+                    ((0, 0), true, vec![shown("eDP-1", "1920x1080@60.000")]),
+                    (
+                        (1920, 0),
+                        false,
+                        vec![shown("HDMI-A-1", "2560x1440@60.000")]
+                    ),
+                ],
+                vec![]
+            ))
+        );
+        assert_eq!(
+            switched(&state, SwitchConfig::External),
+            Some((
+                vec![((0, 0), true, vec![shown("HDMI-A-1", "2560x1440@60.000")])],
+                vec!["eDP-1".to_owned()]
+            ))
+        );
+        assert_eq!(
+            switched(&state, SwitchConfig::Builtin),
+            Some((
+                vec![((0, 0), true, vec![shown("eDP-1", "1920x1080@60.000")])],
+                vec!["HDMI-A-1".to_owned()]
+            ))
+        );
+        // The system primary leads the join, wherever it sits now.
+        let mut external_primary = state.clone();
+        external_primary.logical[0].primary = false;
+        external_primary.logical[1].primary = true;
+        assert_eq!(
+            switched(&external_primary, SwitchConfig::AllLinear),
+            Some((
+                vec![
+                    ((0, 0), true, vec![shown("HDMI-A-1", "2560x1440@60.000")]),
+                    ((2560, 0), false, vec![shown("eDP-1", "1920x1080@60.000")]),
+                ],
+                vec![]
+            ))
+        );
+        // A switched-off monitor still takes part in joining and mirroring.
+        let mut off = state.clone();
+        off.monitors[1].current = None;
+        off.logical.truncate(1);
+        assert_eq!(switched(&off, SwitchConfig::AllLinear).unwrap().0.len(), 2);
+    }
+
+    #[test]
+    fn switch_monitor_needs_two_monitors_a_panel_and_a_common_mode() {
+        let mut state = laptop_and_external();
+        // Mirroring needs a resolution every monitor offers.
+        state.monitors[1].modes = vec![mode(2560, 1440, 60.0)];
+        assert_eq!(switch_config(&state, SwitchConfig::AllMirror), None);
+        assert!(switch_config(&state, SwitchConfig::AllLinear).is_some());
+        // Without a built-in panel there is nothing for Built-in Only.
+        let mut desktop = laptop_and_external();
+        desktop.monitors[0].builtin = false;
+        assert!(!has_builtin(&desktop));
+        assert_eq!(switch_config(&desktop, SwitchConfig::Builtin), None);
+        // One monitor cannot be switched (can_switch_config).
+        let mut single = laptop_and_external();
+        single.monitors.truncate(1);
+        single.logical.truncate(1);
+        assert!(!can_switch(&single));
+        for kind in [
+            SwitchConfig::AllMirror,
+            SwitchConfig::AllLinear,
+            SwitchConfig::External,
+            SwitchConfig::Builtin,
+        ] {
+            assert_eq!(switch_config(&single, kind), None, "{kind:?}");
+        }
+    }
+
+    /// Mirroring takes the largest of the monitors' preferred scales
+    /// (`best_scale`, never below 1), and joined monitors advance by their
+    /// own scaled width.
+    #[test]
+    fn switch_monitor_scales_follow_the_preferred_modes() {
+        let mut state = laptop_and_external();
+        state.monitors[0].width_mm = 290;
+        state.monitors[0].height_mm = 170;
+        let laptop_scale = f64::from(calculate_scale(&state.monitors[0].modes[0], 290, 170));
+        assert!(laptop_scale > 1.0, "the fixture needs a HiDPI panel");
+        let mirror = switch_config(&state, SwitchConfig::AllMirror).unwrap();
+        assert_eq!(mirror.logical[0].scale, laptop_scale);
+        let join = switch_config(&state, SwitchConfig::AllLinear).unwrap();
+        assert_eq!(join.logical[0].scale, laptop_scale);
+        assert_eq!(
+            join.logical[1].x,
+            (1920.0 / laptop_scale).round() as i32,
+            "the next monitor starts after the laptop's logical width"
+        );
+    }
+
+    #[test]
+    fn rotate_builtin_cycles_transforms_and_keeps_adjacent_monitors_contiguous() {
+        assert_eq!(next_transform(0), 1);
+        assert_eq!(next_transform(1), 2);
+        assert_eq!(next_transform(2), 3);
+        assert_eq!(next_transform(3), 0);
+        assert_eq!(next_transform(4), 5);
+        assert_eq!(next_transform(7), 4);
+
+        let verify_config = |state: &DisplayState, config: &MonitorsConfig| {
+            let requested: Vec<LogicalRequest> = config
+                .logical
+                .iter()
+                .map(|l| LogicalRequest {
+                    x: l.x,
+                    y: l.y,
+                    scale: l.scale,
+                    transform: l.transform,
+                    primary: l.primary,
+                    monitors: l
+                        .monitors
+                        .iter()
+                        .map(|m| MonitorRequest {
+                            connector: m.spec.connector.clone(),
+                            mode_id: m.mode.unwrap().id(),
+                            underscanning: None,
+                            color_mode: None,
+                        })
+                        .collect(),
+                })
+                .collect();
+            assert_eq!(
+                verify(state, state.serial, None, &requested).as_ref(),
+                Ok(config)
+            );
+        };
+
+        // Single built-in panel cycles 0 -> 1 -> 2 -> 3 -> 0.
+        let mut single = laptop_and_external();
+        single.monitors.truncate(1);
+        single.logical.truncate(1);
+        for expected in [1u32, 2, 3, 0] {
+            let rotated = rotate_builtin_config(&single, None).unwrap();
+            verify_config(&single, &rotated);
+            assert_eq!(rotated.logical[0].transform, expected);
+            assert_eq!((rotated.logical[0].x, rotated.logical[0].y), (0, 0));
+            single.logical[0].transform = expected;
+        }
+
+        // No built-in panel or a disabled built-in panel does nothing.
+        let mut desktop = single.clone();
+        desktop.monitors[0].builtin = false;
+        assert_eq!(rotate_builtin_config(&desktop, None), None);
+        let mut off = laptop_and_external();
+        off.monitors[0].current = None;
+        off.logical.remove(0);
+        off.logical[0].x = 0;
+        off.logical[0].primary = true;
+        assert_eq!(rotate_builtin_config(&off, None), None);
+
+        // Two monitors side by side stay contiguous across portrait/landscape swaps.
+        let mut dual = laptop_and_external();
+        let step1 = rotate_builtin_config(&dual, None).unwrap();
+        verify_config(&dual, &step1);
+        assert_eq!(step1.logical[0].transform, 1);
+        assert_eq!(step1.logical[1].x, 1080);
+
+        dual.logical[0].transform = 1;
+        dual.logical[1].x = 1080;
+        let step2 = rotate_builtin_config(&dual, None).unwrap();
+        verify_config(&dual, &step2);
+        assert_eq!(step2.logical[0].transform, 2);
+        assert_eq!(step2.logical[1].x, 1920);
+
+        // Explicit target matching current is a no-op.
+        assert_eq!(rotate_builtin_config(&dual, Some(1)), None);
+        assert_eq!(rotate_builtin_config(&dual, Some(8)), None);
     }
 }

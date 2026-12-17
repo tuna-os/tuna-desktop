@@ -1,0 +1,10 @@
+# Harness commit for a shipped tuna-desktop package whose own release tag
+# cannot qualify the published image. One line per package:
+#   <pacman version> <40-hex commit on main>
+# A package without a line uses its release tag (docs/marlin-tuna-nightly.md).
+#
+# v1.0.0-beta.3's published fixture lacks the lifecycle helpers that #1092
+# added after the tag (brightness-contract fails: run 47248781502). 458287cd
+# is the last main commit before #1170; its harness passed on this package
+# (run 43843399982, 2026-11-16).
+1.0.0beta.3-1 458287cd847bf805d94c71c564f79a690f8473e7

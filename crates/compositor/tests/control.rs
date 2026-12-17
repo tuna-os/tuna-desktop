@@ -704,6 +704,69 @@ fn hub_broadcasts_lock_screen_shown_and_hands_newcomers_the_value() {
     assert_eq!(client_read(&mut old), Message::Overview { open: true });
 }
 
+/// Mutter's attention flags reach the shell (`WindowAttention`, gnome-shell's
+/// "“%s” is ready"): each change once, a window that left the set as both
+/// off, nothing while they hold, every flagged window in a newcomer's
+/// handshake, and nothing to a peer older than 0.64.
+#[test]
+fn hub_broadcasts_window_attention_changes_and_hands_newcomers_the_flagged() {
+    use std::collections::BTreeMap;
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    let attention = |window, demands_attention, urgent| Message::WindowAttention {
+        window,
+        demands_attention,
+        urgent,
+    };
+
+    hub.set_window_attention(BTreeMap::from([(4, (true, false))]));
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), attention(4, true, false));
+    hub.set_window_attention(BTreeMap::from([(4, (true, false))]));
+    hub.poll(&mut model);
+    client.set_nonblocking(true).unwrap();
+    let mut prefix = [0u8; 4];
+    match client.read_exact(&mut prefix) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("unchanged flags must stay quiet, got {other:?}"),
+    }
+    client.set_nonblocking(false).unwrap();
+
+    hub.set_window_attention(BTreeMap::from([(4, (true, false)), (9, (false, true))]));
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), attention(4, true, false));
+    assert_eq!(client_read(&mut newcomer), attention(9, false, true));
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), attention(9, false, true));
+
+    // Focus cleared window 4.
+    hub.set_window_attention(BTreeMap::from([(9, (false, true))]));
+    hub.poll(&mut model);
+    for client in [&mut client, &mut newcomer] {
+        assert_eq!(client_read(client), attention(4, false, false));
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 63),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_window_attention(4, (true, false)).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
 /// Temp dir with owner-only permissions: the control socket refuses to
 /// bind anywhere less private (#30).
 fn private_tempdir() -> tempfile::TempDir {
@@ -999,6 +1062,163 @@ fn hub_replays_shown_close_dialogs_to_newcomers_and_gates_minor50() {
     assert_eq!(client_read(&mut old), Message::Overview { open: true });
 }
 
+/// What GNOME's switch-monitor popup reads (#1195): broadcast when it
+/// changes, replayed to a newcomer, never sent to a peer older than 0.77;
+/// the popup's choice reaches the runtime.
+#[test]
+fn hub_carries_the_switch_monitor_state_and_choices() {
+    use tuna_compositor::control::MonitorSwitchState;
+    use tuna_shell_control::MonitorSwitchConfig;
+    let state = MonitorSwitchState {
+        can_switch: true,
+        has_builtin: true,
+        current: Some(MonitorSwitchConfig::External),
+    };
+    let wire = Message::MonitorSwitch {
+        can_switch: true,
+        has_builtin: true,
+        current: Some(MonitorSwitchConfig::External),
+    };
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    // Nothing to switch is what a shell assumes: no frame for it.
+    hub.set_monitor_switch(MonitorSwitchState::default());
+    hub.poll(&mut model);
+    hub.set_monitor_switch(state);
+    hub.poll(&mut model);
+    assert_eq!(client_read(&mut client), wire);
+
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), wire);
+
+    // The choice arrives, in order, as one applied command each.
+    for (id, config) in [
+        (1, MonitorSwitchConfig::AllMirror),
+        (2, MonitorSwitchConfig::Builtin),
+    ] {
+        client_write(
+            &mut client,
+            &Message::Command {
+                id,
+                kind: CommandKind::SwitchMonitor { config },
+            },
+        );
+        assert_eq!(hub.poll(&mut model).switch_monitor, vec![config]);
+        assert_eq!(
+            client_read(&mut client),
+            Message::CommandResult {
+                id,
+                status: CommandStatus::Applied,
+            }
+        );
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 68),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_monitor_switch(state).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
+/// `rotate-monitor` (#1536) requires negotiated minor 79, is denied while
+/// locked, and reaches the runtime poll outcome when unlocked.
+#[test]
+fn hub_carries_rotate_monitor_and_gates_lock_and_minor() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 1,
+            kind: CommandKind::RotateMonitor,
+        },
+    );
+    assert_eq!(hub.poll(&mut model).rotate_monitor, 1);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 1,
+            status: CommandStatus::Applied,
+        }
+    );
+
+    hub.set_locked(true);
+    hub.poll(&mut model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::Snapshot { locked: true, .. }
+    ));
+    client_write(
+        &mut client,
+        &Message::Command {
+            id: 2,
+            kind: CommandKind::RotateMonitor,
+        },
+    );
+    assert_eq!(hub.poll(&mut model).rotate_monitor, 0);
+    assert_eq!(
+        client_read(&mut client),
+        Message::CommandResult {
+            id: 2,
+            status: CommandStatus::Denied {
+                reason: "locked".into()
+            },
+        }
+    );
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 78),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    let mut old_model = StateModel::new();
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 3,
+            kind: CommandKind::RotateMonitor,
+        },
+    );
+    assert!(matches!(
+        session.handle_next(&mut old_model),
+        Ok(Handled::ErrorSent {
+            kind: ErrorKind::UnknownCommand
+        })
+    ));
+    assert!(matches!(
+        client_read(&mut old),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+}
+
 /// Force Quit and Wait reach the window manager for a known window only.
 #[test]
 fn close_dialog_answers_reach_the_hub_outcome_for_known_windows() {
@@ -1041,6 +1261,159 @@ fn close_dialog_answers_reach_the_hub_outcome_for_known_windows() {
     }
 }
 
+fn portal_share(id: u64) -> tuna_shell_control::RemoteAccessHandle {
+    tuna_shell_control::RemoteAccessHandle {
+        kind: tuna_shell_control::RemoteAccessKind::ScreenCast,
+        id,
+        owner: tuna_shell_control::RemoteAccessOwner::Portal,
+        owner_name: ":1.9".into(),
+        recording: false,
+        targets: vec![tuna_shell_control::RemoteAccessTarget::Monitor {
+            connector: "Virtual-1".into(),
+        }],
+    }
+}
+
+/// #1162 F2: the active remote access grants reach every live shell whole
+/// whenever they change (an empty list once the last ends), a shell that
+/// (re)connects gets them with its handshake, and a peer older than 0.54
+/// gets nothing.
+#[test]
+fn hub_publishes_remote_access_grants_and_hands_newcomers_the_list() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+
+    hub.set_remote_access(vec![portal_share(3)]);
+    hub.poll(&mut model);
+    let shown = Message::RemoteAccess {
+        handles: vec![portal_share(3)],
+    };
+    assert_eq!(client_read(&mut client), shown);
+    hub.set_remote_access(vec![portal_share(3)]);
+    hub.poll(&mut model);
+    client.set_nonblocking(true).unwrap();
+    let mut prefix = [0u8; 4];
+    match client.read_exact(&mut prefix) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("unchanged grants must stay quiet, got {other:?}"),
+    }
+    client.set_nonblocking(false).unwrap();
+
+    let mut newcomer = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut newcomer);
+    assert_eq!(client_read(&mut newcomer), shown);
+
+    hub.set_remote_access(Vec::new());
+    hub.poll(&mut model);
+    for client in [&mut client, &mut newcomer] {
+        assert_eq!(
+            client_read(client),
+            Message::RemoteAccess {
+                handles: Vec::new()
+            }
+        );
+    }
+    let mut late = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut late);
+    late.set_nonblocking(true).unwrap();
+    match late.read_exact(&mut prefix) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("no grant, nothing to hand over, got {other:?}"),
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 53),
+        },
+    );
+    let mut session = Session::handshake(conn, &StateModel::new()).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    session.send_remote_access(&[portal_share(3)]).unwrap();
+    session.send_overview(true).unwrap();
+    assert_eq!(client_read(&mut old), Message::Overview { open: true });
+}
+
+/// #1162 F2: the indicator's Stop reaches the runtime for a published
+/// grant only, and needs a 0.54 peer.
+#[test]
+fn remote_access_stops_reach_the_hub_outcome_for_published_grants() {
+    use tuna_shell_control::RemoteAccessKind;
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    hub.set_remote_access(vec![portal_share(3)]);
+    hub.poll(&mut model);
+    assert!(matches!(
+        client_read(&mut client),
+        Message::RemoteAccess { .. }
+    ));
+    for (id, kind, grant, applied) in [
+        (1, RemoteAccessKind::ScreenCast, 3, true),
+        // The same id of another kind, and an id never published.
+        (2, RemoteAccessKind::RemoteDesktop, 3, false),
+        (3, RemoteAccessKind::ScreenCast, 4, false),
+    ] {
+        client_write(
+            &mut client,
+            &Message::Command {
+                id,
+                kind: CommandKind::StopRemoteAccess { kind, id: grant },
+            },
+        );
+        let outcome = hub.poll(&mut model);
+        let expected = if applied {
+            vec![(kind, grant)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(outcome.remote_access_stops, expected);
+        let Message::CommandResult { id: reply, status } = client_read(&mut client) else {
+            panic!("expected command result");
+        };
+        assert_eq!(reply, id);
+        assert_eq!(matches!(status, CommandStatus::Applied), applied);
+    }
+
+    let (conn, mut old) = pair();
+    client_write(
+        &mut old,
+        &Message::Hello {
+            version: ProtocolVersion::new(CURRENT_VERSION.major, 53),
+        },
+    );
+    let mut session = Session::handshake(conn, &model).unwrap();
+    assert!(matches!(client_read(&mut old), Message::Hello { .. }));
+    assert!(matches!(client_read(&mut old), Message::Snapshot { .. }));
+    client_write(
+        &mut old,
+        &Message::Command {
+            id: 9,
+            kind: CommandKind::StopRemoteAccess {
+                kind: RemoteAccessKind::ScreenCast,
+                id: 3,
+            },
+        },
+    );
+    assert!(matches!(
+        session.handle_next(&mut model),
+        Ok(Handled::ErrorSent {
+            kind: ErrorKind::UnknownCommand
+        })
+    ));
+}
+
 /// #503: a hub round reports whether anything arrived on its sockets, so
 /// the runtime's idle tick can tell a round that read something (which may
 /// change what is drawn) from one that only looked.
@@ -1077,7 +1450,104 @@ fn hub_round_reports_whether_anything_arrived_on_its_sockets() {
     assert!(hub.poll(&mut model).received, "a command frame was read");
     assert!(!hub.poll(&mut model).received, "and only once");
 
+    // Hang up with shutdown, not close alone: a concurrent test's child
+    // spawn (ControlHub::bind runs gsettings) holds a duplicate of this
+    // descriptor until its exec, so dropping ours may not release the
+    // socket before the next round looks.
+    client.shutdown(std::net::Shutdown::Both).unwrap();
     drop(client);
     assert!(hub.poll(&mut model).received, "the hang-up was read");
     assert!(!hub.poll(&mut model).received);
+}
+
+/// #1193: the shell's app launches reach the hub outcome as startup
+/// sequences (mutter's `MetaLaunchContext`); empty or oversized ids are
+/// denied and nothing is queued.
+#[test]
+fn app_launch_startup_sequences_reach_the_hub_outcome() {
+    let dir = private_tempdir();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut client = hub_client(&path);
+    hub_handshake(&mut hub, &mut model, &mut client);
+    let long = "x".repeat(tuna_shell_control::MAX_TITLE_LEN + 1);
+    for (id, app_id, wm_class, applied) in [
+        (1, "org.gnome.TextEditor", Some("gnome-text-editor"), true),
+        (2, "", None, false),
+        (3, long.as_str(), None, false),
+        (4, "xterm", Some(long.as_str()), false),
+        (5, "xterm", None, true),
+    ] {
+        client_write(
+            &mut client,
+            &Message::Command {
+                id,
+                kind: CommandKind::BeginStartupSequence {
+                    app_id: app_id.into(),
+                    wm_class: wm_class.map(Into::into),
+                },
+            },
+        );
+        let outcome = hub.poll(&mut model);
+        let expected = if applied {
+            vec![(app_id.to_owned(), wm_class.map(str::to_owned))]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(outcome.startup_sequences, expected);
+        let Message::CommandResult { id: reply, status } = client_read(&mut client) else {
+            panic!("expected command result");
+        };
+        assert_eq!(reply, id);
+        assert_eq!(matches!(status, CommandStatus::Applied), applied);
+    }
+}
+
+/// `BeginStartupSequence` is new in 0.53: a 0.52 peer gets
+/// `UnknownCommand`, a 0.53 peer's launch is applied.
+#[test]
+fn startup_sequences_require_minor53() {
+    for minor in [52, 53] {
+        let mut model = StateModel::new();
+        let (conn, mut client) = pair();
+        client_write(
+            &mut client,
+            &Message::Hello {
+                version: ProtocolVersion::new(0, minor),
+            },
+        );
+        let mut session = Session::handshake(conn, &model).unwrap();
+        assert!(matches!(client_read(&mut client), Message::Hello { .. }));
+        assert!(matches!(client_read(&mut client), Message::Snapshot { .. }));
+        client_write(
+            &mut client,
+            &Message::Command {
+                id: 31,
+                kind: CommandKind::BeginStartupSequence {
+                    app_id: "org.gnome.TextEditor".into(),
+                    wm_class: None,
+                },
+            },
+        );
+        session.handle_next(&mut model).unwrap();
+        if minor >= 53 {
+            assert_eq!(
+                client_read(&mut client),
+                Message::CommandResult {
+                    id: 31,
+                    status: CommandStatus::Applied,
+                }
+            );
+        } else {
+            assert!(matches!(
+                client_read(&mut client),
+                Message::Error {
+                    kind: ErrorKind::UnknownCommand,
+                    ..
+                }
+            ));
+        }
+    }
 }

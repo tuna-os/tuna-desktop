@@ -5,22 +5,45 @@ import json
 from pathlib import Path
 import re
 
+
 def fixture_members(fixture):
-    """Fixed immutable installed observer set, never a caller-selected list."""
+    """Fixed immutable installed observer set, never a caller-selected list.
+
+    `autotz` is the standalone native clock consumer; `core-apps` is the
+    full native Core consumer with its own installed copy of the clock
+    modules. Neither admits the other's members.
+    """
     if fixture == 'lifecycle':
         return {}
-    if fixture != 'autotz':
-        raise ValueError('unknown native image fixture')
     directory = 'packaging/marlin/vm-lane/'
-    members = {'/usr/libexec/tuna-native-session/' + name:
-               directory + 'tuna-native-session/' + name
-               for name in ('native_session.py', 'autotz_guest.py')}
-    members.update({'/usr/libexec/tuna-native-session/' + name:
-                    directory + 'core-apps/' + name
-                    for name in ('autotz.py', 'geoclue_fixture.py')})
-    members['/usr/libexec/tuna-geoclue-agent-policy'] = 'packaging/marlin/tuna-geoclue-agent-policy'
+    if fixture == 'autotz':
+        members = {'/usr/libexec/tuna-native-session/' + name:
+                   directory + 'tuna-native-session/' + name
+                   for name in ('native_session.py', 'autotz_guest.py')}
+        members.update({'/usr/libexec/tuna-native-session/' + name:
+                        directory + 'core-apps/' + name
+                        for name in ('autotz.py', 'geoclue_fixture.py')})
+        members['/usr/libexec/tuna-geoclue-agent-policy'] = 'packaging/marlin/tuna-geoclue-agent-policy'
+        return members
+    if fixture == 'colour':
+        members = {'/usr/libexec/tuna-vm-colour': directory + 'tuna-vm-colour',
+                   '/usr/share/tuna-colour/source.json': 'native-colour-overlay/usr/share/tuna-colour/source.json'}
+        members.update({'/usr/libexec/tuna-colour/' + name:
+                        'native-colour-overlay/usr/libexec/tuna-colour/' + name
+                        for name in ('unit', 'pixel', 'cast')})
+        return members
+    if fixture != 'core-apps':
+        raise ValueError('unknown native image fixture')
+    members = {
+        '/usr/libexec/tuna-core-apps-install': directory + 'tuna-core-apps-install',
+        '/usr/libexec/tuna-geoclue-agent-policy': 'packaging/marlin/tuna-geoclue-agent-policy',
+        '/usr/libexec/tuna-native-session/native_session.py':
+            directory + 'tuna-native-session/native_session.py'}
+    for name in ('guest', 'native', 'basic', 'data', 'media', 'system', 'web',
+                 'autotz', 'geoclue_fixture'):
+        members['/usr/libexec/tuna-core-apps/' + name + '.py'] = (
+            directory + 'core-apps/' + name + '.py')
     return members
-
 
 
 def canonical_image_id(observed):
@@ -64,7 +87,7 @@ def validate_product_origin(origin, image, root):
     require(isinstance(origin, dict) and
             origin.get("schema") == "tuna-native-product-selection-v1" and
             origin.get("mode") in ("fresh", "reused") and
-            origin.get("profile") in ("distribution", "upstream51"), "invalid explicit product origin")
+            origin.get("profile") == "distribution", "invalid explicit product origin")
     product = git_source(root, image.get("commit"))
     capture = git_source(root, image.get("capture_commit"))
     require(origin.get("product_source") == product and origin.get("current_capture_source") == capture and
@@ -146,6 +169,13 @@ def admission(package, observed, root, commit, image_id, base_image, *, fixture=
         expected['/usr/libexec/' + name] = hashlib.sha256(path.read_bytes()).hexdigest()
     for installed, source in fixture_members(fixture).items():
         expected[installed] = hashlib.sha256((Path(root) / source).read_bytes()).hexdigest()
+    if fixture == 'colour':
+        receipt = json.loads((Path(root) / fixture_members(fixture)['/usr/share/tuna-colour/source.json']).read_bytes())
+        if receipt.get('revision') != commit or receipt.get('installed_signed_release_qualified') is not False:
+            raise ValueError('native colour build receipt differs from exact source')
+        if receipt.get('elf_sha256') != {name: expected['/usr/libexec/tuna-colour/' + name]
+                                         for name in ('unit', 'pixel', 'cast')}:
+            raise ValueError('native colour original ELF receipt differs from overlay bytes')
     if observed.get('member_sha256') != expected:
         raise ValueError('final image installed executables differ from package/source bytes')
     digest = package['package']['sha256']
@@ -202,7 +232,7 @@ print(json.dumps({"schema":1,"image_id":sys.argv[1],"member_sha256":result}))
 
 def inspection_program(fixture='lifecycle'):
     names = ['/usr/bin/tuna-' + name for name in
-             ('compositor', 'session', 'shell-host', 'shell-gtk', 'ibus-bridge')]
+             ('compositor', 'session', 'shell-gtk', 'ibus-bridge')]
     names += ['/usr/libexec/tuna-vm-input', '/usr/libexec/tuna-vm-lifecycle',
               '/usr/libexec/tuna-vm-shell-focus']
     names += list(fixture_members(fixture))

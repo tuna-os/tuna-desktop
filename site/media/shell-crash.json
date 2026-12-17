@@ -1,0 +1,53 @@
+{
+ "what": "kill -9 of the GTK shell (tuna-shell-gtk) in a nested Tuna Desktop session with three GNOME apps open",
+ "recorded": "2026-11-29",
+ "source_commit": "98b86e9fefe66495d20dd8359b8c8eaea32330c7",
+ "binaries_sha256": {
+  "tuna-compositor": "d5aca4c3fec0ac84e1eabf1844bb2200a1edec78cd4ea2b31ab034e0cf0d36d6",
+  "tuna-shell-gtk": "17f67928af658c4fdaba3a1fae5ef20b44943a30d0fccac9ef6512281d241a52"
+ },
+ "build": "cargo build (debug profile) of tuna-compositor and tuna-shell-gtk at source_commit",
+ "session": "tuna-compositor --shell-bin tuna-shell-gtk, nested (winit) on Xvfb 1280x800, Mesa llvmpipe; apps: gnome-disks, gnome-system-monitor, nautilus over Wayland",
+ "compositor_pid": 3527268,
+ "shell_pid_before": 3527327,
+ "shell_pid_after": 3528016,
+ "apps": [
+  {
+   "name": "gnome-disks",
+   "pid": 3527434,
+   "alive_after": true
+  },
+  {
+   "name": "gnome-system-monitor",
+   "pid": 3527513,
+   "alive_after": true
+  },
+  {
+   "name": "nautilus",
+   "pid": 3527621,
+   "alive_after": true
+  }
+ ],
+ "supervision_log": [
+  "tuna-compositor: shell supervision: ShellExited { code: None }",
+  "tuna-compositor: shell supervision: RestartScheduled { delay_ms: 250 }"
+ ],
+ "assertions": [
+  "R-DESKTOP pass desktop ready",
+  "R-MAP-gnome-disks pass gnome-disks mapped",
+  "R-MAP-gnome-system-monitor pass gnome-system-monitor mapped",
+  "R-MAP-nautilus pass nautilus mapped",
+  "R-APPS pass three app windows mapped",
+  "R-RESYNC pass restarted shell resynced three windows",
+  "R-OVERVIEW pass overview shows the same three windows"
+ ],
+ "video": {
+  "duration_s": 16.6,
+  "slow_motion": "2.6-3.8 s of the recording slowed 5x",
+  "frame_times_s": {
+   "recovery_overlay": 2.933,
+   "panel_back": 3.4,
+   "overview_open": 6.4
+  }
+ }
+}

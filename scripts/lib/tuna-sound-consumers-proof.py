@@ -20,6 +20,7 @@ from pathlib import Path
 import select
 import signal
 import subprocess
+import sys
 import time
 import wave
 
@@ -115,7 +116,7 @@ def validate_identity(identity_path, revision, volume_client, bell_client, deliv
     assert identity['source_revision'] == revision, 'frozen source identity mismatch'
     binaries = [volume_client, bell_client]
     if delivered:
-        binaries += [identity_path.parent / name for name in ('tuna-compositor', 'tuna-shell-gtk', 'tuna-shell-host')]
+        binaries += [identity_path.parent / name for name in ('tuna-compositor', 'tuna-shell-gtk')]
     for binary in binaries:
         assert binary.resolve().parent == identity_path.resolve().parent, 'client outside frozen bundle'
         assert hashlib.sha256(binary.read_bytes()).hexdigest() == identity['binary_sha256'][binary.name], 'frozen client byte mismatch'
@@ -558,4 +559,8 @@ def main():
 
 
 if __name__ == '__main__':
+    if not os.environ.get('TUNA_PROOF_SESSION'):
+        # One owned session (#1082): nothing this run starts outlives it.
+        session = str(Path(__file__).with_name('tuna-proof-session'))
+        os.execv(session, [session, '--', sys.executable, *sys.argv])
     main()

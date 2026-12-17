@@ -1,14 +1,19 @@
 //! Protocols beyond the core slice (#89): what GTK4, libadwaita and
 //! Chromium look for on a GNOME 51 session.
 //!
-//! - linux-dmabuf (v3, formats from the renderer): GPU clients and the
-//!   GTK4 GL renderer stop falling back to software. The runtime
-//!   creates the global once its renderer exists
-//!   ([`State::enable_dmabuf`]); buffers import lazily at draw time.
+//! - linux-dmabuf (v5 with feedback naming the renderer's device, v3
+//!   without one; formats from the renderer): GPU clients and the GTK4
+//!   GL renderer stop falling back to software. The runtime creates the
+//!   global once its renderer exists ([`State::enable_dmabuf`]); buffers
+//!   import lazily at draw time.
+//! - linux-drm-syncobj v1 (explicit sync): only when the renderer's
+//!   device has timeline syncobjs, as Mutter; see [`crate::explicit_sync`].
 //! - xdg-activation v1: an app may hand focus to another only with a
 //!   token minted while the requesting client held keyboard focus,
 //!   used within [`ACTIVATION_TOKEN_TTL`] (Mutter's focus-stealing
-//!   shape). Valid requests focus and raise the window.
+//!   shape). Valid requests focus and raise the window; one with a token
+//!   minted without that right makes the window demand attention
+//!   instead, as Mutter's `maybe_activate` does.
 //! - viewporter, fractional-scale v1 (preferred scale follows the target output),
 //!   single-pixel-buffer, cursor-shape v1.
 //! - idle-inhibit: an inhibitor on a surface the user sees holds off the
@@ -30,7 +35,7 @@
 //! - xdg-dialog v1: a modal dialog is attached to its parent as in
 //!   GNOME (attach-modal-dialogs): focusing the parent focuses the
 //!   dialog. xdg-foreign v2 lets the portal parent its dialogs to the
-//!   app's window the same way.
+//!   app's window the same way; v1 (GTK 3) shares v2's handle table.
 //! - xdg-system-bell v1: rings GNOME's `bell-window-system` theme sound
 //!   (Mutter's audible bell) through libcanberra's player.
 //! - xdg-toplevel-tag v1: each window keeps its tag and description.
@@ -38,10 +43,23 @@
 //!   get every key while focused; Super+Escape (Mutter's
 //!   restore-shortcuts) hands the shortcuts back until the window is
 //!   focused again. A trusted shell consent response is required first;
-//!   unapproved requests remain inactive, even after refocusing.
+//!   unapproved requests remain inactive, even after refocusing. The
+//!   consent belongs to the window, not to one inhibitor object: as in
+//!   Mutter, a client replacing its inhibitor while asked keeps the
+//!   prompt up, and the answer applies to the window's current one.
+//! - Xwayland keyboard grab v1 (Xwayland only): a granted X11 keyboard
+//!   grab inhibits shortcuts the same way, without consent; see
+//!   [`crate::xwayland_grab`].
 //! - pointer-warp v1: a client may move the pointer within its own
 //!   surface while it has pointer focus (the enter serial must match).
 //! - presentation-time, fifo and commit-timing: see [`crate::frame_timing`].
+//! - wl_fixes v1: `destroy_registry` frees a wl_registry, which the
+//!   core protocol gives no destructor (Mutter's meta-wayland-fixes.c).
+//! - ext-background-effect v1: the blur behind a surface's blur region
+//!   (`background_effect.rs`, drawn by `background_blur.rs`).
+//! - wp_drm_lease_device_v1 (native backend only): see `crate::drm::lease`.
+//! - xdg-toplevel-drag v1: a window attached to a drag-and-drop follows
+//!   the pointer (detachable tabs); see [`crate::toplevel_drag`].
 //!
 //! Wired from Smithay 0.7 beyond Mutter 51 (#1046; docs/protocols.md,
 //! Deliberate differences):
@@ -51,8 +69,9 @@
 //!   (`State::take_security_contexts`, `ClientState::security_context`).
 //!   Such a client passes no privileged global's filter
 //!   (`ClientState::privileged`: layer-shell, the foreign toplevel list,
-//!   input-method, virtual keyboard, mutter_x11_interop) and sees neither
-//!   session-lock nor security-context itself, so it cannot nest.
+//!   input-method, virtual keyboard, tuna_osk_input_v1,
+//!   mutter_x11_interop) and sees neither session-lock nor
+//!   security-context itself, so it cannot nest.
 //! - ext-idle-notify v2: served on the idle clock of
 //!   org.gnome.Mutter.IdleMonitor, fed by the same input path
 //!   (`idle_notify.rs`).
@@ -76,10 +95,10 @@ use smithay::{
     backend::allocator::{dmabuf::Dmabuf, Format},
     delegate_alpha_modifier, delegate_content_type, delegate_cursor_shape, delegate_dmabuf,
     delegate_foreign_toplevel_list, delegate_fractional_scale, delegate_idle_inhibit,
-    delegate_input_method_manager, delegate_pointer_constraints, delegate_pointer_gestures,
-    delegate_relative_pointer, delegate_security_context, delegate_single_pixel_buffer,
-    delegate_tablet_manager, delegate_viewporter, delegate_xdg_activation, delegate_xdg_dialog,
-    delegate_xdg_foreign, delegate_xdg_system_bell, delegate_xdg_toplevel_tag,
+    delegate_pointer_constraints, delegate_pointer_gestures, delegate_relative_pointer,
+    delegate_security_context, delegate_single_pixel_buffer, delegate_tablet_manager,
+    delegate_viewporter, delegate_xdg_activation, delegate_xdg_dialog, delegate_xdg_foreign,
+    delegate_xdg_system_bell, delegate_xdg_toplevel_tag,
     input::pointer::PointerHandle,
     reexports::{
         wayland_protocols::{
@@ -90,8 +109,12 @@ use smithay::{
             xdg::shell::server::xdg_toplevel::XdgToplevel,
         },
         wayland_server::{
-            backend::GlobalId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
-            DisplayHandle, GlobalDispatch, New, Resource,
+            backend::GlobalId,
+            protocol::{
+                wl_fixes::{self, WlFixes},
+                wl_surface::WlSurface,
+            },
+            Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         },
     },
     utils::{Logical, Point, Rectangle},
@@ -144,9 +167,26 @@ pub const ACTIVATION_TOKEN_TTL: Duration = Duration::from_secs(10);
 pub(crate) struct Protocols {
     #[cfg(feature = "xwayland")]
     pub(crate) x11_interop: crate::x11_interop::Interop,
+    #[cfg(feature = "xwayland")]
+    pub(crate) xwayland_grabs: crate::xwayland_grab::XwaylandGrabs,
     pub(crate) dmabuf_state: DmabufState,
     pub(crate) dmabuf_global: Option<DmabufGlobal>,
+    /// wp_linux_drm_syncobj_manager_v1, once the renderer passes Mutter's
+    /// checks ([`crate::explicit_sync`]).
+    #[cfg(feature = "drm")]
+    pub(crate) syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    /// Acquire points held commits wait on, until the event loop watches them.
+    #[cfg(feature = "drm")]
+    pub(crate) acquire_waits: Vec<(
+        smithay::wayland::drm_syncobj::DrmSyncPointSource,
+        smithay::reexports::wayland_server::Weak<WlSurface>,
+    )>,
     pub(crate) activation_state: XdgActivationState,
+    /// Tokens committed without the right to activate (a client without
+    /// keyboard focus, or no input serial): kept like the rest, so an
+    /// activation with one demands attention rather than being ignored
+    /// as an unknown token is.
+    pub(crate) refused_tokens: std::collections::HashSet<XdgActivationToken>,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _single_pixel_buffer: SinglePixelBufferState,
@@ -169,11 +209,21 @@ pub(crate) struct Protocols {
     pub(crate) foreign: XdgForeignState,
     pub(crate) shortcuts_inhibit: KeyboardShortcutsInhibitState,
     shortcut_approved: Vec<KeyboardShortcutsInhibitor>,
-    shortcut_pending: Option<(u64, KeyboardShortcutsInhibitor, String, Instant)>,
+    /// The request on screen: its id, the window surface it asks for,
+    /// that window's app id and when it was asked.
+    shortcut_pending: Option<(u64, WlSurface, String, Instant)>,
     shortcut_next: u64,
     shortcut_changed: bool,
     pub(crate) shortcut_locked: bool,
+    /// Which side of the lock each key handed to the IBus bridge was
+    /// routed on ([`crate::ime_returns`]).
+    pub(crate) ime_returns: crate::ime_returns::ImeReturns,
     _pointer_warp: GlobalId,
+    _fixes: GlobalId,
+    /// ext_background_effect_manager_v1 (blur behind surfaces).
+    pub(crate) background_effects: crate::background_effect::BackgroundEffects,
+    /// xdg_toplevel_drag_manager_v1 and its toplevel drags.
+    pub(crate) toplevel_drag: crate::toplevel_drag::ToplevelDrags,
     /// Pointer warps clients asked for, drained by the window manager:
     /// surface, surface-local position, enter serial.
     pub(crate) pointer_warps: Vec<(WlSurface, Point<f64, Logical>, u32)>,
@@ -185,6 +235,16 @@ pub(crate) struct Protocols {
     pub(crate) preferred_scale: f64,
     /// Every text input's committed state, for the on-screen keyboard.
     pub(crate) text_inputs: crate::osk::TextInputs,
+    /// wp_color_manager_v1 and wp_color_representation_manager_v1
+    /// (P-DS-03, see [`crate::color_management`]).
+    pub(crate) color: crate::color_management::ColorManagement,
+    /// tuna_osk_input_v1: on-screen-keyboard text for the supervised IBus
+    /// bridge alone, filtered like its input-method and virtual keyboard.
+    pub(crate) osk_ime: crate::osk_ime::OskIme,
+    /// wp_drm_lease_device_v1 on the native backend (Mutter advertises it
+    /// nowhere else); see [`crate::drm::lease`].
+    #[cfg(feature = "drm")]
+    pub(crate) drm_lease: Option<crate::drm::lease::LeaseDevice>,
     /// wp_security_context_manager_v1 (#1046).
     _security_context: SecurityContextState,
     /// Contexts committed since the runtime last took them: each
@@ -206,8 +266,14 @@ impl Protocols {
     pub(crate) fn new(dh: &DisplayHandle) -> Self {
         Self {
             dmabuf_state: DmabufState::new(),
+            osk_ime: crate::osk_ime::OskIme::new(dh),
             dmabuf_global: None,
+            #[cfg(feature = "drm")]
+            syncobj: None,
+            #[cfg(feature = "drm")]
+            acquire_waits: Vec::new(),
             activation_state: XdgActivationState::new::<State>(dh),
+            refused_tokens: Default::default(),
             _viewporter: ViewporterState::new::<State>(dh),
             _fractional_scale: FractionalScaleManagerState::new::<State>(dh),
             _single_pixel_buffer: SinglePixelBufferState::new::<State>(dh),
@@ -243,14 +309,23 @@ impl Protocols {
             shortcut_next: 0,
             shortcut_changed: false,
             shortcut_locked: false,
+            ime_returns: Default::default(),
             #[cfg(feature = "xwayland")]
             x11_interop: crate::x11_interop::Interop::new(dh),
+            #[cfg(feature = "xwayland")]
+            xwayland_grabs: crate::xwayland_grab::XwaylandGrabs::new(dh),
             _pointer_warp: dh.create_global::<State, WpPointerWarpV1, ()>(1, ()),
+            _fixes: dh.create_global::<State, WlFixes, ()>(1, ()),
+            background_effects: crate::background_effect::BackgroundEffects::new(dh),
+            toplevel_drag: crate::toplevel_drag::ToplevelDrags::new(dh),
             pointer_warps: Vec::new(),
             bell: Bell::default(),
             inhibitors: Vec::new(),
             preferred_scale: 1.0,
             text_inputs: crate::osk::TextInputs::default(),
+            color: crate::color_management::ColorManagement::new(dh),
+            #[cfg(feature = "drm")]
+            drm_lease: None,
             // Any client outside a security context may create one; a
             // client inside one must not see it (the protocol's nesting
             // rule, and Smithay's filter contract).
@@ -317,26 +392,70 @@ fn update_tag(state: &State, toplevel: &XdgToplevel, update: impl FnOnce(&mut To
     });
 }
 
+/// The main device Mutter gives linux-dmabuf feedback
+/// (`meta_wayland_dma_buf_manager_new` in meta-wayland-dma-buf.c): the
+/// renderer's EGL device's render node, else its DRM device node. None
+/// (no EGL device, neither extension, or the node cannot be read) keeps
+/// the global at version 3, as in Mutter.
+pub fn renderer_main_device(
+    renderer: &smithay::backend::renderer::gles::GlesRenderer,
+) -> Option<libc::dev_t> {
+    use std::os::unix::fs::MetadataExt;
+    let device =
+        smithay::backend::egl::EGLDevice::device_for_display(renderer.egl_context().display())
+            .ok()?;
+    let path = device
+        .render_device_path()
+        .or_else(|_| device.drm_device_path())
+        .ok()?;
+    std::fs::metadata(path).ok().map(|meta| meta.rdev())
+}
+
 impl State {
     /// Advertise linux-dmabuf with the renderer's importable formats.
     /// No formats (software rendering) means no global: clients then
     /// use shm, exactly as before.
-    pub fn enable_dmabuf(&mut self, formats: Vec<Format>) {
+    ///
+    /// With the renderer's `main_device` the global is version 5, as
+    /// Mutter's: its default feedback names that device and one tranche
+    /// of the same formats, and surface feedback is the default (Tuna
+    /// Desktop composites every surface, so it offers no scanout
+    /// tranche). Without one it stays version 3, as Mutter does.
+    pub fn enable_dmabuf(&mut self, formats: Vec<Format>, main_device: Option<libc::dev_t>) {
         if formats.is_empty() || self.protocols.dmabuf_global.is_some() {
             if formats.is_empty() {
                 eprintln!("tuna-compositor: no dmabuf formats, linux-dmabuf not advertised");
             }
             return;
         }
-        eprintln!(
-            "tuna-compositor: linux-dmabuf v3 with {} formats",
-            formats.len()
-        );
+        let feedback = main_device.and_then(|device| {
+            smithay::wayland::dmabuf::DmabufFeedbackBuilder::new(device, formats.iter().copied())
+                .build()
+                .map_err(|e| eprintln!("tuna-compositor: dmabuf feedback: {e}"))
+                .ok()
+        });
         let dh = self.dh.clone();
-        let global = self
-            .protocols
-            .dmabuf_state
-            .create_global::<State>(&dh, formats);
+        let global = match feedback {
+            Some(feedback) => {
+                eprintln!(
+                    "tuna-compositor: linux-dmabuf v5 with {} formats on device {:#x}",
+                    formats.len(),
+                    main_device.unwrap_or_default()
+                );
+                self.protocols
+                    .dmabuf_state
+                    .create_global_with_default_feedback::<State>(&dh, &feedback)
+            }
+            None => {
+                eprintln!(
+                    "tuna-compositor: linux-dmabuf v3 with {} formats (no renderer device)",
+                    formats.len()
+                );
+                self.protocols
+                    .dmabuf_state
+                    .create_global::<State>(&dh, formats)
+            }
+        };
         self.protocols.dmabuf_global = Some(global);
     }
 
@@ -376,16 +495,31 @@ impl State {
     }
 
     /// Where `surface`'s buffer origin lands globally: a mapped
-    /// toplevel's (its window rect less the client's shadow margin) or
-    /// a layer surface's.
+    /// toplevel's (its window rect less the client's shadow margin), a
+    /// layer surface's, or an xdg popup's placed under the toplevel or
+    /// layer surface its chain hangs off. GTK 4 draws a GtkPopover's
+    /// fields in such a popup and reports their caret in its coordinates
+    /// (gtkimcontextwayland.c after_layout_cb).
     fn surface_origin(&self, surface: &WlSurface) -> Option<Point<i32, Logical>> {
         if let Some(window) = self.window_origins.get(surface) {
             return Some(*window - crate::popup::window_geometry_loc(surface));
         }
-        crate::layer::layer_layout(self)
-            .into_iter()
-            .find(|(s, _, _)| s == surface)
-            .map(|(_, (x, y), _)| (x, y).into())
+        let layers = crate::layer::layer_layout(self);
+        if let Some((_, (x, y), _)) = layers.iter().find(|(s, _, _)| s == surface) {
+            return Some((*x, *y).into());
+        }
+        self.popups.find_popup(surface)?;
+        self.window_origins
+            .iter()
+            .flat_map(|(root, window)| {
+                let origin = *window - crate::popup::window_geometry_loc(root);
+                crate::popup::placed_popups(root, origin, true)
+            })
+            .chain(layers.iter().flat_map(|(root, (x, y), _)| {
+                crate::popup::placed_popups(root, (*x, *y).into(), false)
+            }))
+            .find(|placed| &placed.surface == surface)
+            .map(|placed| placed.origin)
     }
 
     /// Times the system bell rang.
@@ -400,7 +534,8 @@ impl State {
     }
 
     /// Whether the surface holding keyboard focus inhibits the
-    /// compositor's shortcuts (keyboard-shortcuts-inhibit).
+    /// compositor's shortcuts (keyboard-shortcuts-inhibit, or a granted
+    /// Xwayland keyboard grab).
     pub fn shortcuts_inhibited(&self) -> bool {
         if self.protocols.shortcut_locked {
             return false;
@@ -408,14 +543,19 @@ impl State {
         let Some(focus) = self.seat.get_keyboard().and_then(|k| k.current_focus()) else {
             return false;
         };
+        #[cfg(feature = "xwayland")]
+        if self.protocols.xwayland_grabs.inhibits(&focus) {
+            return true;
+        }
         self.seat
             .keyboard_shortcuts_inhibitor_for_surface(&focus)
             .is_some_and(|inhibitor| inhibitor.is_active())
     }
 
     /// Mutter's restore-shortcuts (Super+Escape): the focused surface's
-    /// inhibitor goes inactive until it is focused again. Returns
-    /// whether one was active.
+    /// inhibitor goes inactive until it is focused again, and its
+    /// Xwayland grab ends (`shortcuts_restored_cb`). Returns whether
+    /// either was active.
     pub fn restore_shortcuts(&mut self) -> bool {
         if self.protocols.shortcut_locked {
             return false;
@@ -423,12 +563,16 @@ impl State {
         let Some(focus) = self.seat.get_keyboard().and_then(|k| k.current_focus()) else {
             return false;
         };
+        #[cfg(feature = "xwayland")]
+        let grab = self.protocols.xwayland_grabs.restore(&focus);
+        #[cfg(not(feature = "xwayland"))]
+        let grab = false;
         match self.seat.keyboard_shortcuts_inhibitor_for_surface(&focus) {
             Some(inhibitor) if inhibitor.is_active() => {
                 inhibitor.inactivate();
                 true
             }
-            _ => false,
+            _ => grab,
         }
     }
 
@@ -445,7 +589,7 @@ impl State {
                 .protocols
                 .shortcut_pending
                 .as_ref()
-                .is_some_and(|(_, i, _, _)| i.wl_surface() != surface)
+                .is_some_and(|(_, asked, _, _)| asked != surface)
         {
             self.cancel_shortcut_consent();
         }
@@ -475,7 +619,12 @@ impl State {
     }
 
     /// Lock transitions fail closed and invalidate outstanding consent.
+    /// They are also the boundary keys returned by the IBus bridge may not
+    /// cross ([`crate::ime_returns`]).
     pub fn set_shortcut_inhibition_locked(&mut self, locked: bool) {
+        if self.protocols.shortcut_locked != locked {
+            self.protocols.ime_returns.boundary();
+        }
         self.protocols.shortcut_locked = locked;
         if locked {
             self.cancel_shortcut_consent();
@@ -507,45 +656,46 @@ impl State {
         {
             return;
         }
-        let (_, inhibitor, _, since) = self.protocols.shortcut_pending.take().unwrap();
+        let (_, surface, _, since) = self.protocols.shortcut_pending.take().unwrap();
         self.protocols.shortcut_changed = true;
-        if since.elapsed() > Duration::from_secs(30) {
+        if since.elapsed() > Duration::from_secs(30) || !allow {
             return;
         }
-        if allow
-            && self.window_origins.contains_key(inhibitor.wl_surface())
-            && self
-                .seat
-                .keyboard_shortcuts_inhibitor_for_surface(inhibitor.wl_surface())
-                .as_ref()
-                == Some(&inhibitor)
-        {
-            if self
-                .seat
-                .get_keyboard()
-                .and_then(|k| k.current_focus())
-                .as_ref()
-                == Some(inhibitor.wl_surface())
-            {
-                inhibitor.activate();
-            }
-            self.protocols.shortcut_approved.push(inhibitor);
+        // The client may have replaced its inhibitor while the prompt
+        // was up (gtk-vnc drops it on every pointer leave and asks
+        // again on enter): Mutter applies the answer to the surface
+        // (meta-wayland-inhibit-shortcuts-dialog.c
+        // inhibit_shortcuts_dialog_response_apply), so its live one
+        // is granted.
+        if !self.window_origins.contains_key(&surface) {
+            return;
         }
+        let Some(inhibitor) = self.seat.keyboard_shortcuts_inhibitor_for_surface(&surface) else {
+            return;
+        };
+        if self
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .as_ref()
+            == Some(&surface)
+        {
+            inhibitor.activate();
+        }
+        self.protocols.shortcut_approved.push(inhibitor);
     }
 
-    pub(crate) fn take_shortcut_consent_update(&mut self) -> Option<Option<(u64, String)>> {
+    /// The request to show the shell now, when it changed since the last
+    /// call (`Some(None)`: none is pending any more). Expired requests
+    /// and those whose window went away are withdrawn first.
+    pub fn take_shortcut_consent_update(&mut self) -> Option<Option<(u64, String)>> {
         if self
             .protocols
             .shortcut_pending
             .as_ref()
-            .is_some_and(|(_, i, _, since)| {
+            .is_some_and(|(_, surface, _, since)| {
                 since.elapsed() > Duration::from_secs(30)
-                    || !self.window_origins.contains_key(i.wl_surface())
-                    || self
-                        .seat
-                        .keyboard_shortcuts_inhibitor_for_surface(i.wl_surface())
-                        .as_ref()
-                        != Some(i)
+                    || !self.window_origins.contains_key(surface)
             })
         {
             self.cancel_shortcut_consent();
@@ -591,12 +741,36 @@ impl XdgActivationHandler for State {
         &mut self.protocols.activation_state
     }
 
-    /// Mint only for the client holding keyboard focus, and only with
-    /// an input serial: a background app cannot mint its way to focus.
-    fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        data.serial.is_some()
+    /// Only the client holding keyboard focus, with an input serial, gets
+    /// a token that activates: a background app cannot mint its way to
+    /// focus. Mutter (`token_commit`) keeps every committed token and
+    /// asks `token_can_activate` only at activation, where a refused one
+    /// demands attention; the refused ones are kept too, until they
+    /// expire as the rest do. A token that activates starts a startup
+    /// sequence, as mutter's `token_commit` does: the busy cursor until
+    /// a window activates with it or it times out (#1193).
+    fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+        let minted = data.serial.is_some()
             && data.client_id.is_some()
-            && data.client_id == self.keyboard_client()
+            && data.client_id == self.keyboard_client();
+        let protocols = &mut self.protocols;
+        protocols
+            .activation_state
+            .retain_tokens(|_, data| data.timestamp.elapsed() < ACTIVATION_TOKEN_TTL);
+        let known = &protocols.activation_state;
+        protocols
+            .refused_tokens
+            .retain(|token| known.data_for_token(token).is_some());
+        if minted {
+            self.startup.add_token(
+                token.to_string(),
+                data.app_id.clone(),
+                std::time::Instant::now(),
+            );
+        } else {
+            protocols.refused_tokens.insert(token);
+        }
+        true
     }
 
     fn request_activation(
@@ -607,10 +781,21 @@ impl XdgActivationHandler for State {
     ) {
         // One use per token (ADR 0002's policy, now on the protocol).
         self.protocols.activation_state.remove_token(&token);
-        if token_data.timestamp.elapsed() < ACTIVATION_TOKEN_TTL {
-            self.window_requests
-                .push((surface, WindowRequest::Activate));
+        let refused = self.protocols.refused_tokens.remove(&token);
+        // maybe_activate completes the sequence whether or not it focuses.
+        self.startup.complete_token(&token);
+        if token_data.timestamp.elapsed() >= ACTIVATION_TOKEN_TTL {
+            // Past its startup sequence's timeout Mutter no longer knows
+            // the token, and ignores the request.
+            return;
         }
+        let request = if refused {
+            // `token_can_activate` failed: `meta_window_set_demands_attention`.
+            WindowRequest::DemandAttention
+        } else {
+            WindowRequest::Activate
+        };
+        self.window_requests.push((surface, request));
     }
 }
 delegate_xdg_activation!(State);
@@ -910,7 +1095,66 @@ impl InputMethodHandler for State {
             .unwrap_or_default()
     }
 }
-delegate_input_method_manager!(State);
+// Smithay's input-method-v2, but with every request of the seat's input
+// method watched first: GNOME's held delete falls back to a held
+// BackSpace while the input method shows preedit (`hasPreedit`, #1201).
+smithay::reexports::wayland_server::delegate_global_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_manager_v2::ZwpInputMethodManagerV2:
+    smithay::wayland::input_method::InputMethodManagerGlobalData
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_manager_v2::ZwpInputMethodManagerV2: ()
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2:
+    smithay::wayland::input_method::InputMethodKeyboardUserData<State>
+] => InputMethodManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(State: [
+    smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2:
+    smithay::wayland::input_method::InputMethodPopupSurfaceUserData
+] => InputMethodManagerState);
+
+impl
+    Dispatch<
+        smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::ZwpInputMethodV2,
+        smithay::wayland::input_method::InputMethodUserData<State>,
+    > for State
+{
+    fn request(
+        state: &mut State,
+        client: &Client,
+        resource: &smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::ZwpInputMethodV2,
+        request: smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::Request,
+        data: &smithay::wayland::input_method::InputMethodUserData<State>,
+        handle: &DisplayHandle,
+        data_init: &mut DataInit<'_, State>,
+    ) {
+        use smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::Request;
+        // Only the seat's input method reaches the field.
+        use smithay::wayland::input_method::InputMethodSeat;
+        if state.seat.input_method().instance_serial(client).is_some() {
+            match &request {
+                Request::SetPreeditString { text, .. } => {
+                    state.protocols.text_inputs.im_preedit(text);
+                }
+                Request::Commit { .. } => state.protocols.text_inputs.im_commit(),
+                _ => {}
+            }
+        }
+        <InputMethodManagerState as Dispatch<_, _, State>>::request(
+            state, client, resource, request, data, handle, data_init,
+        );
+    }
+
+    fn destroyed(
+        state: &mut State,
+        client: smithay::reexports::wayland_server::backend::ClientId,
+        resource: &smithay::reexports::wayland_protocols_misc::zwp_input_method_v2::server::zwp_input_method_v2::ZwpInputMethodV2,
+        data: &smithay::wayland::input_method::InputMethodUserData<State>,
+    ) {
+        <InputMethodManagerState as Dispatch<_, _, State>>::destroyed(state, client, resource, data);
+    }
+}
 
 impl State {
     /// A moved parent changes the caret's global position even when the app
@@ -987,6 +1231,20 @@ impl Dispatch<
         match request {
             Request::Key { time, key, state: pressed } => {
                 let Some(keyboard) = state.seat.get_keyboard() else { return };
+                // A key routed on the other side of a lock boundary is
+                // dropped, never delivered to whatever now has focus.
+                if !state.protocols.ime_returns.admit(key, pressed == 1, time) {
+                    return;
+                }
+                // While locked a returned key goes only to the lock
+                // client's surface, never to a focus a client took
+                // behind the lock.
+                if state.protocols.shortcut_locked
+                    && keyboard.current_focus().as_ref()
+                        != state.lock_focus_surface.as_ref()
+                {
+                    return;
+                }
                 // The physical event has already updated XKB. Do not update
                 // it twice or send it back into the IM grab recursively.
                 let ime_grab = keyboard.with_grab(|_, grab| {
@@ -1103,8 +1361,12 @@ impl KeyboardShortcutsInhibitHandler for State {
                 .unwrap_or_default()
         });
         self.protocols.shortcut_next += 1;
-        self.protocols.shortcut_pending =
-            Some((self.protocols.shortcut_next, inhibitor, app, Instant::now()));
+        self.protocols.shortcut_pending = Some((
+            self.protocols.shortcut_next,
+            inhibitor.wl_surface().clone(),
+            app,
+            Instant::now(),
+        ));
         self.protocols.shortcut_changed = true;
     }
 }
@@ -1145,6 +1407,38 @@ impl Dispatch<WpPointerWarpV1, ()> for State {
                 .protocols
                 .pointer_warps
                 .push((surface, (x, y).into(), serial));
+        }
+    }
+}
+
+impl GlobalDispatch<WlFixes, ()> for State {
+    fn bind(
+        _state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<WlFixes>,
+        _data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        data_init.init(resource, ());
+    }
+}
+
+impl Dispatch<WlFixes, ()> for State {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _resource: &WlFixes,
+        request: wl_fixes::Request,
+        _data: &(),
+        dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        // Mutter's wl_fixes_destroy_registry: wl_resource_destroy on the
+        // registry, which tells the client its id is free (delete_id)
+        // and stops global announcements to it.
+        if let wl_fixes::Request::DestroyRegistry { registry } = request {
+            let _ = dh.backend_handle().destroy_object::<State>(&registry.id());
         }
     }
 }

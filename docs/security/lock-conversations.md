@@ -5,7 +5,9 @@ through GDM's UserVerifier: a password conversation and a fingerprint
 conversation run side by side, every PAM prompt and message reaches the
 prompt in order, and either service can unlock. The compositor plays GDM's
 part (`crates/compositor/src/runtime/auth.rs`); the GTK shell plays
-`authPrompt.js` (`crates/shell-gtk/src/lock.rs`).
+`authPrompt.js` (`crates/shell-gtk/src/lock.rs` over the
+`crates/auth-prompt` state machine, which the login screen shares with
+GDM's own UserVerifier as its host; see [greeter.md](../greeter.md)).
 
 GNOME 51 sources: [authPrompt.js](https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authPrompt.js),
 [authServicesLegacy.js](https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authServicesLegacy.js),
@@ -14,6 +16,95 @@ GNOME 51 sources: [authPrompt.js](https://gitlab.gnome.org/GNOME/gnome-shell/-/b
 GDM 51 [gdm-session-worker.c](https://gitlab.gnome.org/GNOME/gdm/-/blob/51.0/daemon/gdm-session-worker.c)
 and fprintd's [pam_fprintd.c](https://gitlab.freedesktop.org/libfprint/fprintd/-/blob/master/pam/pam_fprintd.c)
 with [fingerprint-strings.h](https://gitlab.freedesktop.org/libfprint/fprintd/-/blob/master/pam/fingerprint-strings.h).
+
+## Where PAM runs
+
+GNOME Shell's unlock dialog does not run PAM itself: it opens GDM's
+reauthentication channel (`Gdm.Client.open_reauthentication_channel`,
+`js/gdm/userVerifier.js`) and GDM's root session worker runs `gdm-password`
+and `gdm-fingerprint`. The compositor does the same whenever GDM's channel
+opens for the session (`crates/compositor/src/gdm_reauth.rs`, over the GDM
+client in `crates/gdm` that the greeter uses): `OpenReauthenticationChannel`
+for the session user, then `BeginVerificationForUser` on the channel's
+`UserVerifier`. GDM's `Info` and `Problem` become the relay's info and error
+messages, `InfoQuery` and `SecretInfoQuery` its visible and secret questions
+(answered with `AnswerQuery`), and only `VerificationComplete` for the
+conversation's own service, timely and uncancelled, retires it authenticated;
+`VerificationFailed` or `ServiceUnavailable` keep GDM's class (failed,
+expired, too many tries, unavailable), and a dismissed dialog sends GDM's
+`Cancel`. The password and fingerprint conversations share one channel, as
+GNOME's do. GDM answers a `Cancel` by resetting the channel's session, which
+stops every conversation without `ConversationStopped` (a frozen session's
+temporary channel closes instead): its `Reset` ends every attempt already
+sent on the channel, and after a `Cancel` nothing more goes out on the
+channel until that `Reset` arrived (or the channel closed), so the next
+attempt is never stopped by an earlier cancel's reset; calls on a channel go
+out one at a time. Both run on the same stable owners, Slots and epochs as
+below, so every ownership rule here holds for either backend, and the legacy
+single-password `Unlock` answers GDM's one question itself.
+
+Which backend runs is decided per attempt: GDM's channel when it opens; a
+refusal when it does not open in a session GDM started (logind's `Service`
+is a `gdm-*` service), as GNOME's unlock dialog cannot verify without it;
+otherwise (no GDM: nested sessions, other display managers) the private
+helper on `tuna-lock` and `tuna-lock-fingerprint`, unchanged. With
+`TUNA_LOCK_TRACE` each attempt logs `lock verification backend` with its
+service and backend. Tests: `crates/compositor/tests/gdm_reauth.rs` against a
+GDM 51 fixture (relay and completion, selection, cancellation and its reset,
+the shared channel, and a real `pam_faillock` stack); VM gate
+`V-LOCK-FAILLOCK` against GDM itself.
+
+GDM verifies only the session's own user: an attempt for any other name
+takes the private helper. The session user is the real uid's login name,
+read with the reentrant `getpwuid_r` (`unlock::session_user`), since the
+password and fingerprint owner threads and the runtime look it up at once.
+`getpwuid` shares one static record per process, so a lookup on another
+thread could rewrite it while it was being read. In coverage run 46218930536
+an owner thread read a name other than the attempt's this way, sent the
+attempt to the private helper, and failed
+`dismissing_the_lock_dialog_cancels_gdm_verification` with `no challenge:
+Disconnected` 11 ms in. That is too early for the fixture's `Reset`, which
+comes 500 ms after the cancel.
+
+### Consecutive refusals (run 46198922339)
+
+`V-LOCK-FAILLOCK` once recorded `[True, False, True]` for its three wrong
+passwords. The second was refused, not accepted and not lost: GDM's worker
+logged its `pam_unix` failure, the compositor retired that request
+unauthenticated and uncancelled and sent its `Problem`, the shell logged
+its denied result, `faillock --user` listed all three failures (the third
+logging the lockout) and the session stayed locked throughout. The image
+carried #1300's per-channel gate (merge base `610c94e1`), and
+`consecutive_wrong_passwords_are_each_refused_as_their_own` drives three
+wrong passwords back to back beside fingerprint cancels at seeded random
+points without a lost, misattributed or hung result. The gate misread its
+own evidence: it polled the serial journal while the console was still
+writing the retirement receipt and parsed the truncated JSON as malformed,
+failing the attempt closed. It also attributed refusals by count, not by
+conversation: Escape already lifts the curtain (unlockDialog.js), so its
+following Return answered the first question with the empty entry, and
+text typed while a refusal showed became the next question's answer
+(authPrompt.js preemptive input). The gate now reads complete lines only,
+types each password into a question nothing answered yet, and counts it
+refused only when that same request was answered, retired unauthenticated
+and uncancelled, and denied to the shell, with four distinct requests.
+
+### A refusal is not a refused password (run 46213539801)
+
+`V-AUTH-FAIL-CLOSED` swapped the unlock services to `auth required
+pam_deny.so` and passed on any refused conversation. `pam_deny` asks no
+question, so each conversation (requests 252 to 260) was refused at its
+begin. Escape cancelled the conversation the earlier "probe" keys had
+begun, the Return reached the prompt on its way off, Control lifted the
+curtain again, and the typed `tuna` sat in the entry as an answer no
+question ever took: no password reached PAM. The claim that the correct
+password is refused was unproven. The deny stack now runs `pam_unix`
+before `pam_deny`, so the correct password is asked for, checked and
+accepted, then refused by policy. The gate types it only into an
+unanswered question of a conversation begun after the swap (one begun
+before runs the real stack) and needs that request answered, retired
+unauthenticated and uncancelled, and denied to the shell, with no
+password-check failure logged.
 
 ## Wire (shell protocol 0.44)
 
@@ -59,19 +150,43 @@ helper's retirement writes the same `lock authentication owned retirement`
 receipt as the single-password worker, and the `auth_owner` snapshot names
 the conversation's Slot attempt, so the VM lanes bind it the same way.
 
+## Smart-card conversation
+
+GNOME runs `gdm-smartcard`: `pam_sss` asks for the card's PIN, then the
+service's account stack decides. The compositor runs it on its own PAM
+service, `tuna-lock-smartcard` (`share/pam.d/tuna-lock-smartcard`:
+`auth required pam_sss.so require_cert_auth`, `account include login`; owner review needed,
+it is login policy), through the password conversation's relay: the PIN
+prompt reaches the shell as a hidden `Query` and every message as `Info` or
+`Problem`, one at a time. Because it shares that relay, it shares the common
+Slot (`MethodKind::PamConversation`), so it excludes the password service
+while it runs and every ownership rule above applies unchanged. The
+compositor enforces `org.gnome.login-screen enable-smartcard-authentication`
+itself. A failed conversation shows GDM's smart-card message. `require_cert_auth` keeps the service from falling
+back to a password (which would skip `login`'s lockout); sssd must allow the
+service with `pam_p11_allowed_services = +tuna-lock-smartcard` as well as
+`pam_cert_auth = True`, or the service is refused. Test status:
+no `pam_sss` or card runs in CI, and no emulated pam_wrapper test exists yet
+(ADR 0008 item 5 would require its notes to say "emulated"); the lock prompt
+does not begin the service yet.
+
 ## Fingerprint conversation
 
 GNOME runs `gdm-fingerprint`: `pam_fprintd` plus that service's account
-stack. The compositor does the same (#1162 F5). The fingerprint conversation
-is a PAM transaction on its own service, `tuna-lock-fingerprint`
+stack. The compositor does the same (#1162 F5): through GDM's channel on
+`gdm-fingerprint` when GDM runs the session (above), otherwise as a PAM
+transaction on its own service, `tuna-lock-fingerprint`
 (`share/pam.d/tuna-lock-fingerprint`: `auth required pam_fprintd.so`,
 `account include login`, installed beside `tuna-lock`), in its own private
-helper (`Backend::live_fingerprint`, a second stable owner so it runs beside
-the password helper) on its own Slot (`MethodKind::Fingerprint`). The
-helper runs `pam_authenticate` then `pam_acct_mgmt`, so an expired or
-locked account, `pam_access` or faillock refuses a finger exactly as it
-refuses a password; a match alone never unlocks. The attempt retires only
-on its helper's retirement, like the password conversation's.
+helper. Either way it has its own stable owner (`Backend::live_fingerprint`,
+so it runs beside the password conversation) and its own Slot
+(`MethodKind::Fingerprint`). Both stacks run `pam_authenticate` then
+`pam_acct_mgmt`, so an expired or locked account or `pam_access` refuses a
+finger exactly as it refuses a password; a match alone never unlocks.
+Modules that keep root-owned state, such as `pam_faillock`'s tally, apply
+where root runs the stack: in GDM's worker, not in the private helper. The
+attempt retires only when its backend has retired, like the password
+conversation's.
 
 Before PAM runs, a probe off the loop reads
 `org.gnome.login-screen enable-fingerprint-authentication` afresh (the
@@ -154,7 +269,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
 - `scripts/tuna-vm-lane` V-SLEEP-AUTH-FAIL-CLOSED and V-AUTH-FAIL-CLOSED
   (marlin-vm, KVM, CI only): a real delayed PAM helper of an open
   conversation is cancelled and physically retired by real S3 without
-  unlocking, and a real `pam_deny` stack refuses a conversation.
+  unlocking, and a real `pam_unix` then `pam_deny` stack refuses the
+  correct password that answered its question.
 
 Not covered: real readers and the installed `pam_fprintd`, smartcards and
 PIN pads (`pam_pkcs11` or `pam_sss` smartcard), web login (GDM's `eidp`

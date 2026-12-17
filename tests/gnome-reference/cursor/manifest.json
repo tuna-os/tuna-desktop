@@ -1,0 +1,207 @@
+{
+ "theme": "Adwaita",
+ "cursor_size": 24,
+ "capture": "tests/gnome-reference/cursor.js in localhost/tuna-gnome51-reference (gnome-shell 51.1-1.fc45, mutter 51.1-1.fc45, librsvg2 2.63.4-1.fc45); scale 2 via a temporary DisplayConfig change",
+ "shapes": {
+  "default-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    8,
+    7
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "0da87807af9e358e9e221646d7b3602c402b3b15c8ae1f81d0a8b8c352e6b9bb"
+  },
+  "default-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    16,
+    14
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "dfd7f6b97d61d35af27f1e7822d9871aec1e43d55b398a385f8d5d2eade8056d"
+  },
+  "text-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "d9384b178fb5052d24867d2a238cccdbbebaa159ca4b27a4957f2d7da918d59a"
+  },
+  "text-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "649d1d0788454b1f547b1abc9851dae0817523abff69181ce2217cfc9056ff48"
+  },
+  "pointer-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    13,
+    10
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "5379c5514dc432aff6c3b7f45ba068584551e3ca38e27bf5489c3f3527078ad0"
+  },
+  "pointer-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    26,
+    20
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "e7541c278f62834f2f65382f75f1f68b1f5976f3e545d7ca0dda617a5114c4c5"
+  },
+  "wait-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "librsvg 2.63.4 (rsvg-convert, GNOME 51's librsvg build) render of cursors_scalable/wait/wait-01.svg at the same size; GNOME 51's own capture of this shape matched frame 22 exactly",
+   "sha256": "7df023251ed4ee9b196e812b9f25867f5db94292d76717051dfaff65aee2ecea"
+  },
+  "wait-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "librsvg 2.63.4 (rsvg-convert, GNOME 51's librsvg build) render of cursors_scalable/wait/wait-01.svg at the same size; GNOME 51's own capture of this shape matched frame 53 exactly",
+   "sha256": "54d080a8c85d1a82b35715a10d77626fe9edb90712041b18b9ec8ce24bbdd704"
+  },
+  "ew-resize-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "5646e11add3bcad09e1bd62d2ff9df6e75086e82f979520523062246e04a6241"
+  },
+  "ew-resize-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "cacc545bf4cc13950711b9801c9cfae01205b9daba0d1c2e07a6f811c00d6268"
+  },
+  "ns-resize-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "3cf9474da68dd15f7b3f6d6d45f4ce03ab5c406ae4aaaf593dd8d0d46079094e"
+  },
+  "ns-resize-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "5a96ceaccdec1adc60be5d7760542e0b1851e1a0b1acbe7cc120497f7fc9e198"
+  },
+  "nwse-resize-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "ad1dccb00bda07fb986278e32b5733e1949a1f5b9f79945075dd8bc1efc0047f"
+  },
+  "nwse-resize-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "200c79612a507267541b6c6a7e7b50e9cdab219b7028a7390aa01762f9bf76c0"
+  },
+  "nesw-resize-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "16c2a6fff7833039d014a1f89121e83f505a96cd01f9f198b3d9c2f687857312"
+  },
+  "nesw-resize-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "c10b40fa8b1976c0845877b8e5f4a2d078127cd3900883e760809ba4eef84dde"
+  },
+  "crosshair-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "0429ab1e1922dcaf25311ed42a3e7c38e09c48a036664fe5d0d52618b74b9c7a"
+  },
+  "crosshair-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "0b95aa8ed36ce2c9e120b75355efef83a1ff514ece59d22b53e20cdb7bba2047"
+  },
+  "not-allowed-1": {
+   "width": 32,
+   "height": 32,
+   "hot": [
+    15,
+    15
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "07ce20f03c4f28b33b93a396fc5b54c493ccc627a2efb85da7fd6b06f0dda6d8"
+  },
+  "not-allowed-2": {
+   "width": 64,
+   "height": 64,
+   "hot": [
+    30,
+    30
+   ],
+   "source": "GNOME Shell 51.1 / Mutter 51.1 (Fedora 45) MetaCursorTracker sprite",
+   "sha256": "3957e0e6d6ed106bfa1e5d6d5c76f91921ced30e450ad3a38bed36783c63fae6"
+  }
+ }
+}

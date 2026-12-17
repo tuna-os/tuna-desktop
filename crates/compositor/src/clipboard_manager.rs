@@ -96,14 +96,16 @@ pub enum CompositorSelection {
     /// The saved copy of a gone client's selection; the generation of
     /// the client selection it was copied from.
     Retained(u64),
+    /// A clipboard history entry the user picked again; its id (#1556).
+    History(u64),
 }
 
 /// A finished copy of one client selection.
 #[derive(Clone)]
 pub(crate) struct Saved {
-    generation: u64,
-    mime_type: String,
-    data: Arc<[u8]>,
+    pub(crate) generation: u64,
+    pub(crate) mime_type: String,
+    pub(crate) data: Arc<[u8]>,
 }
 
 /// Mutter's `display->saved_clipboard*` and `display->selection_source`.
@@ -124,9 +126,22 @@ pub(crate) struct ClipboardManager {
     served: Option<Saved>,
     /// Serves in flight.
     writes: Arc<AtomicU32>,
+    /// Woken when a copy finishes, so the clipboard history records it
+    /// without waiting for the loop's next reason to tick (#1556).
+    wake: Option<crate::wake::Wake>,
 }
 
 impl ClipboardManager {
+    /// Wake the loop through `wake` whenever a copy finishes.
+    pub(crate) fn set_wake(&mut self, wake: &crate::wake::Wake) {
+        self.wake = Some(wake.clone());
+    }
+
+    /// The generation of the current client selection.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     /// Cancel a copy in flight and drop the saved and served copies.
     fn reset(&mut self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
@@ -178,6 +193,7 @@ impl ClipboardManager {
         let generation = self.generation.load(Ordering::SeqCst);
         let current = self.generation.clone();
         let saved = self.saved.clone();
+        let wake = self.wake.clone();
         std::thread::Builder::new()
             .name("tuna-clip-retain".into())
             .spawn(move || {
@@ -194,6 +210,10 @@ impl ClipboardManager {
                         mime_type,
                         data: data.into(),
                     });
+                    drop(slot);
+                    if let Some(wake) = wake {
+                        wake.signal();
+                    }
                 }
             })
             .map(|_| ())
@@ -211,6 +231,12 @@ impl ClipboardManager {
         else {
             return false;
         };
+        self.serve_bytes(served.data.clone(), fd)
+    }
+
+    /// Write `data` into `fd` on a thread of its own, counted against
+    /// `MAX_WRITES`. False (and `fd` closed) when too many serves run.
+    pub(crate) fn serve_bytes(&self, data: Arc<[u8]>, fd: OwnedFd) -> bool {
         let mut writes = self.writes.load(Ordering::SeqCst);
         loop {
             if writes >= MAX_WRITES {
@@ -226,7 +252,6 @@ impl ClipboardManager {
                 Err(current) => writes = current,
             }
         }
-        let data = served.data.clone();
         let counter = self.writes.clone();
         let spawned = std::thread::Builder::new()
             .name("tuna-clip-serve".into())
@@ -335,6 +360,9 @@ impl crate::State {
                 Err(error) => eprintln!("tuna-compositor: clipboard copy not started: {error}"),
             }
         }
+        // A copy that finished reaches the clipboard history (#1556).
+        self.record_clipboard_copy();
+        let manager = &mut self.clipboard_manager;
         if !std::mem::take(&mut manager.owner_gone) {
             return;
         }
@@ -357,6 +385,7 @@ impl crate::State {
                     clear_data_device_selection(&self.dh, &self.seat);
                 }
                 self.remote_clipboard.client_selection(None);
+                self.clipboard_history.cleared();
             }
         }
     }

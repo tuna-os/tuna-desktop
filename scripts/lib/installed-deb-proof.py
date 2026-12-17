@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk', 'tuna-shell-host', 'tuna-ibus-bridge', 'tuna-wallpaper-svg')
+BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk', 'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter')
 # Distro LLVM exceeds 128 MiB (libLLVM.so.20.1 is 143,545,784 bytes and is
 # mapped by the GTK shell via Mesa); hashing streams in 64 KiB blocks so the
 # cap bounds proof time, not memory.
@@ -106,7 +106,19 @@ def preflight():
     manifest_path = fixture_root / 'provenance.json'
     digest(manifest_path)
     companion = bounded_json(manifest_path)
-    if type(companion) is not dict or set(companion) != {'commit', 'files'} or type(companion['commit']) is not str or type(companion['files']) is not dict or companion['commit'] != run(['git', 'rev-parse', 'HEAD']) or set(companion['files']) != {'icon-probe', 'shortcut-inhibit-client'}:
+    if (
+        type(companion) is not dict
+        or set(companion) != {'commit', 'pr_head', 'files'}
+        or type(companion['commit']) is not str
+        or type(companion['files']) is not dict
+        or companion['commit'] != run(['git', 'rev-parse', 'HEAD'])
+        or set(companion['files']) != {'icon-probe', 'shortcut-inhibit-client', 'tuna-bell-client'}
+        or (companion['pr_head'] is not None and (
+            type(companion['pr_head']) is not str
+            or len(companion['pr_head']) != 40
+            or any(c not in '0123456789abcdef' for c in companion['pr_head'])
+        ))
+    ):
         raise ValueError('companion-source-contract')
     for name, expected in companion['files'].items():
         if digest(fixture_root / name)['sha256'] != expected:

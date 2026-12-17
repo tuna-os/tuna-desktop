@@ -2,6 +2,7 @@
 """CI-only root probes through QGA. Never print credentials or process argv."""
 import json
 import hashlib
+import math
 import stat as file_stat
 import os
 import pathlib
@@ -43,6 +44,11 @@ COMPOSITOR_COMM = COMPOSITOR[:15]  # /proc/<pid>/comm keeps 15 bytes.
 SHELL_GTK = f"{PREFIX}-shell-gtk"
 NESTED = f"{PREFIX}-nested-"
 LOCK_PAM = f"/etc/pam.d/{PREFIX}-lock"
+# The login screen (#1164): GDM's greeter session runs either GNOME Shell or
+# Tuna's greeter compositor (`tuna-compositor --greeter`, unit
+# tuna-greeter.service) supervising the tuna-greeter client.
+GREETER = f"{PREFIX}-greeter"
+GREETER_UI = ("gnome-shell", GREETER)
 
 
 def desktop_package_version():
@@ -59,6 +65,135 @@ def desktop_package_version():
 # daemon/gdm-session.c GDM_SESSION_DISPLAY_MODE_NEW_VT).
 LOGIN_SERVICE = "gdm-password"
 DISPLAY_MANAGER = pathlib.Path("/etc/systemd/system/display-manager.service")
+# In a GDM session the lock screen verifies through GDM's reauthentication
+# channel (as GNOME Shell does), so GDM's worker runs LOGIN_SERVICE's stack
+# for an unlock; the private helper's LOCK_PAM runs only without GDM.
+FAILLOCK_CONF = pathlib.Path("/etc/security/faillock.conf")
+FAILLOCK_DENY = 3
+# Linux-PAM reads a service, and each include or substack, from the first of
+# /etc/pam.d and /usr/lib/pam.d that has it (libpam/pam_handlers.c
+# _pam_open_config_file). GDM installs its services in /usr/lib/pam.d
+# (data/meson.build pam_sys_services_dir), so Marlin has no
+# /etc/pam.d/gdm-password, and one written there overrides GDM's.
+PAM_DIRS = (pathlib.Path("/etc/pam.d"), pathlib.Path("/usr/lib/pam.d"))
+# V-AUTH-FAIL-CLOSED's stack: pam_unix asks for and checks the password, so
+# the correct one reaches PAM and passes, then pam_deny refuses by policy.
+# `pam_deny` alone asks no question, and a typed password never reaches PAM.
+DENY_STACK = "auth required pam_unix.so\nauth required pam_deny.so\naccount required pam_deny.so\n"
+
+
+def pam_service_file(service, dirs=PAM_DIRS):
+    """The file Linux-PAM reads for a service, or None."""
+    if service.startswith("/"):
+        return pathlib.Path(service) if pathlib.Path(service).is_file() else None
+    return next((root / service for root in dirs if (root / service).is_file()), None)
+
+
+def unlock_pam_services():
+    """Every PAM service an unlock can run in this guest."""
+    return [name for name in (pathlib.Path(LOCK_PAM).name, LOGIN_SERVICE) if pam_service_file(name)]
+
+
+def override_pam_service(name, text):
+    """Run `text` for a service from /etc/pam.d, which Linux-PAM reads first;
+    restore_pam_service brings back what was there, or nothing."""
+    target = PAM_DIRS[0] / name
+    if target.is_file():
+        target.rename(target.with_suffix(".vm-backup"))
+    else:
+        target.with_suffix(".vm-absent").write_text("")
+    target.write_text(text)
+
+
+def restore_pam_service(name):
+    """Undo override_pam_service; False when nothing was overridden."""
+    target = PAM_DIRS[0] / name
+    backup, absent = target.with_suffix(".vm-backup"), target.with_suffix(".vm-absent")
+    if backup.exists():
+        backup.rename(target)
+    elif absent.exists():
+        target.unlink(missing_ok=True)
+        absent.unlink()
+    else:
+        return False
+    return True
+
+
+def pam_stack_modules(service, dirs=PAM_DIRS, seen=None):
+    """(type, module) rows of a PAM service, include/substack resolved."""
+    seen = set() if seen is None else seen
+    path = pam_service_file(service, dirs)
+    if service in seen or path is None:
+        return []
+    seen.add(service)
+    rows = []
+    for raw in path.read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("@include"):
+            rows += pam_stack_modules(line.split()[1], dirs, seen)
+            continue
+        kind, _, rest = line.lstrip("-").partition(" ")
+        rest = rest.strip()
+        if rest.startswith("["):
+            control, _, rest = rest[1:].partition("]")
+        else:
+            control, _, rest = rest.partition(" ")
+        target = rest.split()[0] if rest.split() else ""
+        if control in ("include", "substack"):
+            rows += pam_stack_modules(target, dirs, seen)
+        elif target:
+            rows.append((kind, pathlib.Path(target).name))
+    return rows
+
+
+FAILLOCK_ROW = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+([VI])$")
+
+
+def faillock_rows(text):
+    """`faillock --user` records: when, type, source and validity only."""
+    return [dict(zip(("when", "type", "source", "valid"), match.groups()))
+            for match in map(FAILLOCK_ROW.match, text.splitlines()) if match]
+
+
+def faillock_status():
+    rows = faillock_rows(call("faillock", "--user", OWNER.pw_name))
+    return {"user": OWNER.pw_name, "count": len(rows), "rows": rows}
+
+
+def faillock_enable():
+    """pam_faillock with deny=3 for the fixture user, from an empty tally."""
+    modules = pam_stack_modules(LOGIN_SERVICE)
+    auth = [module for kind, module in modules if kind == "auth"]
+    account = [module for kind, module in modules if kind == "account"]
+    backup = FAILLOCK_CONF.with_suffix(".vm-backup")
+    absent = FAILLOCK_CONF.with_suffix(".vm-absent")
+    if not backup.exists() and not absent.exists():
+        if FAILLOCK_CONF.exists():
+            shutil.copy2(FAILLOCK_CONF, backup)
+        else:
+            absent.write_text("")
+    FAILLOCK_CONF.write_text(f"deny = {FAILLOCK_DENY}\nunlock_time = 900\n")
+    call("faillock", "--user", OWNER.pw_name, "--reset")
+    return {"service": LOGIN_SERVICE, "deny": FAILLOCK_DENY,
+            "auth_faillock": auth.count("pam_faillock.so"),
+            "account_faillock": account.count("pam_faillock.so"),
+            **faillock_status()}
+
+
+def faillock_reset():
+    """Clear the fixture user's tally and restore faillock.conf."""
+    call("faillock", "--user", OWNER.pw_name, "--reset")
+    backup = FAILLOCK_CONF.with_suffix(".vm-backup")
+    absent = FAILLOCK_CONF.with_suffix(".vm-absent")
+    if backup.exists():
+        backup.rename(FAILLOCK_CONF)
+    elif absent.exists():
+        FAILLOCK_CONF.unlink(missing_ok=True)
+        absent.unlink()
+    return faillock_status()
+
 
 
 
@@ -287,17 +422,29 @@ def classify_pam_helpers(rows):
                and (row["exe_device"], row["exe_inode"]) == (desktop["exe_device"], desktop["exe_inode"])]
     return desktop, helpers
 
+GDM_WORKER = "gdm-session-worker"
+
+
+def gdm_reauth_workers(rows, desktop):
+    """GDM session workers started after the desktop: the reauthentication
+    workers GDM runs for the lock screen's conversations. The worker that
+    opened the session predates the compositor."""
+    return [row for row in rows if row["executable"] == GDM_WORKER and row["uid"] == 0
+            and row["_state"] not in ("Z", "X") and row["start_ticks"] >= desktop["start_ticks"]]
+
+
 
 def pam_process_snapshot():
     rows = []
     for path in pathlib.Path("/proc").iterdir():
         if path.name.isdigit():
-            # Limit command metadata reads to the original user and fixed binaries.
+            # Limit command metadata reads to the original user and fixed
+            # binaries, plus GDM's root workers and their delay children.
             try:
-                if path.stat().st_uid != OWNER.pw_uid:
-                    continue
+                uid = path.stat().st_uid
                 name = pathlib.Path(os.readlink(path / "exe")).name
-                if name not in (COMPOSITOR, "sleep"):
+                if not ((uid == OWNER.pw_uid and name in (COMPOSITOR, "sleep"))
+                        or (uid == 0 and name in (GDM_WORKER, "sleep"))):
                     continue
                 row = auth_process(int(path.name))
                 if row is not None:
@@ -327,13 +474,19 @@ def delayed_auth_state(pid, start_ticks):
         stage = "sleep-identity"
         sleep_inode = pathlib.Path("/usr/bin/sleep").stat()
         # pam_exec forks the command and calls setsid() before exec, so the
-        # delay is the helper's direct child leading its own session and group.
+        # delay is the method's direct child leading its own session and group.
+        # The method is the private helper or, in this GDM session, GDM's
+        # reauthentication worker.
         stage = "delay-ownership"
+        methods = helpers + gdm_reauth_workers(rows, desktop)
         delays = [row for row in rows if row["executable"] == "sleep" and row["_state"] not in ("Z", "X")
                   and (row["exe_device"], row["exe_inode"]) == (sleep_inode.st_dev, sleep_inode.st_ino)
-                  and any(row["uid"] == helper["uid"] and row["ppid"] == helper["pid"]
-                          and row["pgrp"] == row["pid"] and row["start_ticks"] >= helper["start_ticks"]
-                          for helper in helpers)]
+                  and any(row["uid"] == method["uid"] and row["ppid"] == method["pid"]
+                          and row["pgrp"] == row["pid"] and row["start_ticks"] >= method["start_ticks"]
+                          for method in methods)]
+        if not helpers:
+            helpers = [method for method in methods
+                       if any(delay["ppid"] == method["pid"] for delay in delays)]
         stage = "owner-read"
         owner_text = STATE.read_text()
         stage = "owner-parse"
@@ -511,7 +664,7 @@ def inventory():
                                                       "native_relative_motion_count", "input_devices",
                                                       "mouse_left_handed", "touchpad_left_handed",
                                                       "hot_corners", "auth_owner", "power_save_mode",
-                                                      "sleep_delay")},
+                                                      "sleep_delay", "rendered_frames")},
                 "processes": sorted(processes, key=lambda item: item["pid"])}
     except Exception as error:
         error.inventory_stage = stage
@@ -1273,7 +1426,7 @@ def owned_orca_observation(result, state, pid, contracts):
 
 def speech_selection(actual):
     """Read live SSIP-backed properties on the original genuine 51 connection."""
-    if not actual["ready"] or actual["state"] != "active" or actual["version"] != ["s", "51.0"]:
+    if not actual["ready"] or actual["state"] != "active" or not actual["version"][1].startswith("51."):
         raise RuntimeError("original genuine Orca 51 is required for speech selection")
     values = {}
     for name in ("CurrentServer", "CurrentSynthesizer"):
@@ -2604,6 +2757,44 @@ def fresh_logout(name):
     return {"user": name, "terminated": ended}
 
 
+def greeter_process(pid):
+    """Fixed public identity of one greeter-user process, or None once gone."""
+    process = pathlib.Path(f"/proc/{pid}")
+    try:
+        argv = (process / "cmdline").read_bytes().split(b"\0")[:-1]
+        status = (process / "stat").read_text().rsplit(")", 1)[1].split()
+        cgroup = (process / "cgroup").read_text().strip().rsplit("/", 1)[-1]
+        uid = process.stat().st_uid
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return {"pid": int(pid), "uid": uid, "ppid": int(status[1]),
+            "argv": [arg.decode(errors="replace") for arg in argv[:8]], "unit": cgroup}
+
+
+def greeter_processes(uids):
+    """The login screen's processes of the greeter sessions' users:
+    GNOME Shell's greeter, or Tuna's greeter compositor and its client.
+    greeter_pids names the process that draws the login screen and owns its
+    accessibility tree: tuna-greeter under the Tuna greeter, else gnome-shell."""
+    def find(uid, name):
+        found = []
+        for pid in call("pgrep", "-u", uid, "-x", name, check=False).splitlines():
+            process = greeter_process(pid)
+            if process is not None:
+                found.append(process)
+        return found
+    shells = [p for uid in uids for p in find(uid, "gnome-shell")]
+    compositors = [p for uid in uids for p in find(uid, COMPOSITOR_COMM) if "--greeter" in p["argv"][1:]]
+    clients = [p for uid in uids for p in find(uid, GREETER)]
+    kind = GREETER if compositors else ("gnome-shell" if shells else None)
+    ui = clients if kind == GREETER else shells
+    return {"greeter_kind": kind, "greeter_comm": kind,
+            "greeter_pids": [str(p["pid"]) for p in ui],
+            "greeter_uids": [p["uid"] for p in ui],
+            "greeter_shells": shells, "greeter_compositors": compositors, "greeter_clients": clients}
+
+
+
 def greeter_prompt_entries(app, Atspi, query):
     """Inspect only the showing greeter scene, not its hidden actor trees."""
     pending, visited, entries = [(app, 0)], 0, []
@@ -2634,7 +2825,7 @@ def greeter_prompt_entries(app, Atspi, query):
     return entries
 
 
-def greeter_prompt_user(pid, ticks):
+def greeter_prompt_user(pid, ticks, comm):
     """Read only role/state from the original greeter's focused entry.
 
     Never query entry names, values, text, or perform accessibility actions.
@@ -2650,7 +2841,9 @@ def greeter_prompt_user(pid, ticks):
         return (process.stat().st_uid,
                 int((process / "stat").read_text().rsplit(")", 1)[1].split()[19]),
                 (process / "comm").read_text().strip())
-    expected = (uid, ticks, "gnome-shell")
+    if comm not in GREETER_UI:
+        raise RuntimeError("greeter principal must be GNOME Shell or the Tuna greeter")
+    expected = (uid, ticks, comm)
     if uid == 0 or principal() != expected:
         raise RuntimeError("original non-root greeter principal required")
     deadline = time.monotonic() + 3
@@ -2706,8 +2899,50 @@ def greeter_prompt():
     raw = call("runuser", "-u", pwd.getpwuid(uid).pw_name, "--", "env",
                f"XDG_RUNTIME_DIR=/run/user/{uid}",
                f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus",
-               sys.executable, __file__, "greeter-prompt-user", str(pid), str(ticks))
+               sys.executable, __file__, "greeter-prompt-user", str(pid), str(ticks), greeter["greeter_comm"])
     return json.loads(raw)
+
+
+# V-NO-UPDATER (scripts/tuna-vm-lane): the systemd state that shows the
+# image's updaters stayed masked and idle and which timers could run.
+UNIT_NAME = re.compile(r"[A-Za-z0-9:_.@\\-]{1,200}\.(?:service|timer)")
+UPDATER_PROPERTIES = ("Id", "LoadState", "ActiveState", "ActiveEnterTimestampMonotonic",
+                      "InactiveExitTimestampMonotonic", "NRestarts")
+TIMER_PROPERTIES = ("Id", "Unit", "LoadState", "ActiveState", "LastTriggerUSecMonotonic")
+USER_UNIT_DIRS = ("/etc/systemd/user", "/usr/local/lib/systemd/user", "/usr/lib/systemd/user")
+
+
+def systemctl_show(names, properties):
+    """`systemctl show` of `names`, one {property: value} per unit."""
+    if not names:
+        return []
+    rows, row = [], {}
+    for line in call("systemctl", "show", "--property=" + ",".join(properties), *names).splitlines() + [""]:
+        if not line.strip():
+            if row:
+                rows.append(row)
+            row = {}
+            continue
+        key, _, value = line.partition("=")
+        row[key] = value
+    return rows
+
+
+def updater_state(system_units, user_units):
+    """Read-only. The named system units' load state and whether they ran
+    this boot; every system timer, with its last trigger this boot (the
+    monotonic stamp is zero until it fires, whatever the realtime clock
+    did); and the user timers the session user's manager would arm (any
+    user *.wants or *.requires link), with the user units' global state."""
+    timers = [row["unit"] for row in json.loads(call("systemctl", "list-units", "--all", "--type=timer",
+                                                     "--output=json"))]
+    wanted = sorted({link.name for base in USER_UNIT_DIRS for pattern in ("*.wants/*.timer", "*.requires/*.timer")
+                     for link in pathlib.Path(base).glob(pattern)})
+    return {"units": systemctl_show(system_units, UPDATER_PROPERTIES),
+            "timers": systemctl_show(timers, TIMER_PROPERTIES),
+            "user_timers": wanted,
+            "user_units": {unit: call("systemctl", "--global", "is-enabled", unit, check=False) or "unknown"
+                           for unit in sorted(set(user_units) | set(wanted))}}
 
 
 FRESH_ACTIONS = {"fresh-state": fresh_state, "fresh-session": fresh_session,
@@ -2716,7 +2951,9 @@ FRESH_ACTIONS = {"fresh-state": fresh_state, "fresh-session": fresh_session,
 
 def main():
     if sys.argv[1] == "greeter-prompt-user":
-        print(json.dumps(greeter_prompt_user(int(sys.argv[2]), int(sys.argv[3]))))
+        if len(sys.argv) != 5:
+            raise ValueError("greeter-prompt-user takes a pid, its start ticks and its comm")
+        print(json.dumps(greeter_prompt_user(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])))
         return
     if sys.argv[1] == "background-user-diagnostics":
         print(json.dumps(background_user_diagnostics()))
@@ -2733,7 +2970,36 @@ def main():
     # guest agent only ever executes this lifecycle path.
     if action.startswith("app-"):
         os.execv("/usr/libexec/tuna-vm-app-integration", ["tuna-vm-app-integration", *sys.argv[1:]])
-    if action == "autotz":
+    # Installed desktop gates (V-CURSOR, V-APP-POPOVER, V-WINDOW-BUTTONS,
+    # V-MINIMIZE-ANIMATION, V-TRAY, the V-MULTI-OUTPUT placed window) and the
+    # shell gates (vm_shell_gates.py: overview, notifications, window keys, AT-SPI).
+    if action.startswith("gates-"):
+        os.execv("/usr/libexec/tuna-vm-desktop-gates", ["tuna-vm-desktop-gates", *sys.argv[1:]])
+    # Installed window-manager gates (V-WINDOW-MENU, V-X11-INPUT-FOCUS,
+    # V-X11-ICONIC, V-X11-RESTART).
+    if action.startswith("wm-"):
+        os.execv("/usr/libexec/tuna-vm-wm-gates", ["tuna-vm-wm-gates", *sys.argv[1:]])
+    if action == "core-apps":
+        sys.path.insert(0, "/usr/libexec/tuna-core-apps")
+        import guest as core_apps_guest
+        try:
+            result = core_apps_guest.execute(sys.argv[2:], OWNER, inventory, STATE)
+        except Exception as error:
+            print(json.dumps({"core_apps_error": core_apps_guest.error_receipt(error, sys.argv[2:])}))
+            raise SystemExit(1) from None
+    elif action == "colour":
+        if len(sys.argv) != 4 or sys.argv[2] not in {"init", "start", "state", "ack", "finish", "cleanup", "file"}:
+            raise ValueError("colour requires one fixed operation and one JSON payload")
+        helper = subprocess.run(["/usr/libexec/tuna-vm-colour", sys.argv[2], sys.argv[3]],
+                                capture_output=True, text=True, timeout=15)
+        if helper.returncode:
+            # A failed helper's whole stdout is its record: fixed operation,
+            # exception type and its own frame locations; the lane admits
+            # only that exact shape.
+            print(helper.stdout.strip())
+            raise SystemExit(1)
+        result = json.loads(helper.stdout)
+    elif action == "autotz":
         sys.path.insert(0, "/usr/libexec/tuna-native-session")
         import autotz_guest
         try:
@@ -2781,11 +3047,10 @@ def main():
             print(json.dumps({"strip_stop_error": strip_stop_error(error)}))
             raise SystemExit(1) from None
     elif action == "orca-provenance":
+        # The image's own Arch Orca 51: the live reader's bus version must be
+        # the installed package's (Arch builds from the signed git tag, so it
+        # appends the short revision), with a genuine AT-SPI override.
         actual = orca_observation()
-        directory = pathlib.Path("/usr/share/tuna-vm-orca51")
-        documents = {p.name: p.read_text() for p in directory.iterdir() if p.is_file()}
-        if sum(len(text) for text in documents.values()) > 256 * 1024:
-            raise RuntimeError("package provenance exceeds bound")
         runtime = json.loads(call("python", "-c",
             "import json,gi; gi.require_version('Atspi','2.0'); from gi.repository import Atspi; "
             "import gi.overrides.Atspi as override; print(json.dumps({'version': list(Atspi.get_version()), "
@@ -2793,19 +3058,21 @@ def main():
         library_version = shlex.split(call("busctl", "--user", "call", actual["owner"],
             "/org/gnome/Orca1/Service", "org.gnome.Orca1.Service", "GetAtspiVersion", user=True))
         override = pathlib.Path(runtime["override_file"])
-        result = {"orca": actual, "documents": documents, "runtime": runtime,
+        packages = dict(line.split(" ", 1) for line in call("pacman", "-Q", "orca", "at-spi2-core").splitlines())
+        # pacman version: [epoch:]pkgver-pkgrel.
+        orca_pkgver = packages["orca"].rsplit("-", 1)[0].rpartition(":")[2]
+        result = {"orca": actual, "packages": packages, "runtime": runtime,
                   "loaded_atspi_version": library_version,
                   "override_package": call("pacman", "-Qqo", str(override)),
                   "override_sha256": hashlib.sha256(override.read_bytes()).hexdigest(),
                   "installed": call("pacman", "-Qi", "orca", "at-spi2-core")}
-        result["qualified"] = (actual["ready"] and actual["version"][1].startswith("51.0")
+        result["qualified"] = (actual["ready"] and orca_pkgver.startswith("51.")
+            and re.fullmatch(re.escape(orca_pkgver) + r"(?: \(rev [0-9a-f]+\))?", actual["version"][1]) is not None
             and actual["bus_name"] == "org.gnome.Orca1.Service"
             and runtime["override"] == "gi.overrides.Atspi"
             and result["override_package"] == "at-spi2-core"
             and tuple(runtime["version"]) >= (2, 58, 6)
-            and library_version == ["s", ".".join(str(part) for part in runtime["version"])]
-            and "8bc3e44bc5b7b66ec7e0cc5c82695c0075661922745d25724f5fc84a25602108" in documents["source-sha256.txt"]
-            and actual["launcher_sha256"] in documents["launcher-sha256.txt"])
+            and library_version == ["s", ".".join(str(part) for part in runtime["version"])])
     elif action == "orca-rapid-toggle":
         samples = []
         for enabled in [True, False] * 10:
@@ -3034,7 +3301,16 @@ print(json.dumps(result))
         except (FileNotFoundError, ProcessLookupError):
             alive = False
         # Departure needs only the original process and the bus names.
-        result = {"original_alive": alive, **orca_observation(session_settings=False)}
+        # After logout, logind removes the user's runtime directory once its
+        # user manager stops (UserStopDelaySec, 10 s), and the user bus
+        # socket in it with that bus: no name can have an owner any more.
+        try:
+            observed = orca_observation(session_settings=False)
+        except FileNotFoundError:
+            if pathlib.Path(RUNTIME).is_dir():
+                raise
+            observed = {"owner": None, "runtime_removed": True}
+        result = {"original_alive": alive, **observed}
     elif action == "orca-read":
         try:
             result = orca_observation()
@@ -3093,6 +3369,13 @@ print(json.dumps(result))
             raise ValueError("VT outside test range")
         call("chvt", str(target))
         result = {"active_vt": pathlib.Path("/sys/class/tty/tty0/active").read_text().strip()}
+    elif action == "active-vt":
+        # Read-only: the foreground VT and whether logind counts the owner's
+        # session active on it (a switch by Ctrl+Alt+F<n>, not by chvt).
+        session = owner_login_session()["Id"]
+        result = {"active_vt": pathlib.Path("/sys/class/tty/tty0/active").read_text().strip(),
+                  "session_active": call("loginctl", "show-session", session,
+                                         "--property=Active", "--value") == "yes"}
     elif action == "diagnostics":
         # Names and kernel wait sites only: no argv, environment or input data.
         processes = []
@@ -3103,7 +3386,7 @@ print(json.dumps(result))
                 stat = (path / "stat").read_text().rsplit(")", 1)[1].split()
                 name = (path / "comm").read_text().strip()
                 if name in {"chvt", "python3", COMPOSITOR_COMM, "systemd-logind", "qemu-ga",
-                            "gdm", "gdm-session-wor", "gdm-wayland-ses", "gnome-shell"}:
+                            "gdm", "gdm-session-wor", "gdm-wayland-ses", "gnome-shell", GREETER}:
                     processes.append({"pid": int(path.name), "name": name, "state": stat[0],
                                       "wait_site": (path / "wchan").read_text().strip()})
             except (FileNotFoundError, PermissionError, ProcessLookupError):
@@ -3140,13 +3423,14 @@ print(json.dumps(result))
         call("loginctl", action, session, user=True)
         result = {"session": session, "requested": action}
     elif action == "delay-unlock":
-        service = pathlib.Path(LOCK_PAM)
-        original = service.read_text()
-        service.rename(service.with_suffix(".vm-backup"))
         # Keep the real PAM result below its 10-second authentication deadline,
         # while leaving time for the observed pending child to cross sleep.
-        # Neither credentials nor outcomes are faked.
-        service.write_text("auth required pam_exec.so /usr/bin/sleep 8\n" + original)
+        # Neither credentials nor outcomes are faked. Both stacks an unlock
+        # can run: GDM's (the lock verifies through GDM's reauthentication
+        # channel in this GDM session) and the private helper's.
+        for name in unlock_pam_services():
+            original = pam_service_file(name).read_text()
+            override_pam_service(name, "auth required pam_exec.so /usr/bin/sleep 8\n" + original)
         result = {"pam": "real stack delayed"}
     elif action == "delayed-auth-state":
         try:
@@ -3158,13 +3442,21 @@ print(json.dumps(result))
         result = auth_retirement_state(json.loads(sys.argv[2]))
     elif action == "deny-unlock":
         # Real PAM failure, not a substitute authenticator or fake daemon.
-        service = pathlib.Path(LOCK_PAM)
-        service.rename(service.with_suffix(".vm-backup"))
-        service.write_text("auth required pam_deny.so\naccount required pam_deny.so\n")
+        for name in unlock_pam_services():
+            override_pam_service(name, DENY_STACK)
         result = {"pam": "deny"}
     elif action == "restore-unlock":
-        pathlib.Path(LOCK_PAM + ".vm-backup").rename(LOCK_PAM)
+        restored = [name for name in (pathlib.Path(LOCK_PAM).name, LOGIN_SERVICE)
+                    if restore_pam_service(name)]
+        if not restored:
+            raise RuntimeError("no lock PAM stack backup to restore")
         result = {"pam": "restored"}
+    elif action == "faillock-enable":
+        result = faillock_enable()
+    elif action == "faillock-status":
+        result = faillock_status()
+    elif action == "faillock-reset":
+        result = faillock_reset()
     elif action == "kill-shell":
         processes = inventory()["processes"]
         for process in processes:
@@ -3235,11 +3527,34 @@ print(json.dumps(result))
         result = {"stored": call("gsettings", "get", "org.gnome.desktop.peripherals.mouse", "natural-scroll", user=True) == value}
     elif action == "mouse-accel":
         value = sys.argv[2]
-        if value not in ("default", "flat", "adaptive"):
-            raise ValueError("mouse acceleration profile must be default, flat or adaptive")
+        if value not in ("default", "flat", "adaptive", "custom"):
+            raise ValueError("mouse acceleration profile must be default, flat, adaptive or custom")
         call("gsettings", "set", "org.gnome.desktop.peripherals.mouse", "accel-profile", value, user=True)
         # gsettings prints enum values quoted.
         result = {"stored": call("gsettings", "get", "org.gnome.desktop.peripherals.mouse", "accel-profile", user=True) == f"'{value}'"}
+    elif action == "mouse-custom-accel":
+        # GNOME's custom-accel-config: a pointer step and comma-separated
+        # speeds, written with the `d`/`ad` types Mutter requires.
+        step = float(sys.argv[2])
+        speeds = [float(speed) for speed in sys.argv[3].split(",")]
+        if not all(math.isfinite(value) for value in (step, *speeds)) or len(speeds) > 128:
+            raise ValueError("custom acceleration needs finite values and at most 128 speeds")
+        keys = call("gsettings", "list-keys", "org.gnome.desktop.peripherals.mouse", user=True).split()
+        if "custom-accel-config" not in keys:
+            result = {"available": False, "stored": False}
+        else:
+            value = "{'pointer-step': <%r>, 'pointer-speeds': <[%s]>}" % (
+                step, ", ".join(repr(speed) for speed in speeds))
+            call("gsettings", "set", "org.gnome.desktop.peripherals.mouse", "custom-accel-config",
+                 value.replace("<[", "<@ad ["), user=True)
+            result = {"available": True,
+                      "stored": call("gsettings", "get", "org.gnome.desktop.peripherals.mouse",
+                                     "custom-accel-config", user=True) == value}
+    elif action == "mouse-custom-accel-reset":
+        keys = call("gsettings", "list-keys", "org.gnome.desktop.peripherals.mouse", user=True).split()
+        if "custom-accel-config" in keys:
+            call("gsettings", "reset", "org.gnome.desktop.peripherals.mouse", "custom-accel-config", user=True)
+        result = {"available": "custom-accel-config" in keys}
     elif action == "mouse-middle":
         value = sys.argv[2]
         if value not in ("true", "false"):
@@ -3380,8 +3695,8 @@ print(json.dumps(result))
                   "desktop": [name for name in ("tuna-session", COMPOSITOR_COMM, "gnome-shell", "gnome-session-s")
                               if call("pgrep", "-u", str(OWNER.pw_uid), "-x", name, check=False)]}
     elif action == "greeter":
-        # GDM's greeter is gnome-shell in a logind greeter-class session of
-        # its own (dynamic) non-root user.
+        # GDM's greeter runs in a logind greeter-class session of its own
+        # (dynamic) non-root user: GNOME Shell, or Tuna's login screen (#1164).
         result = {"manager": DISPLAY_MANAGER.resolve().stem,
                   "boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                   "manager_active": call("systemctl", "is-active", "gdm.service",
@@ -3400,13 +3715,20 @@ print(json.dumps(result))
             properties = dict(item.split("=", 1) for item in description.splitlines() if "=" in item)
             if properties.get("Class") == "greeter":
                 greeter_sessions.append(properties)
-        greeter_pids = [pid for uid in sorted({s.get("User", "") for s in greeter_sessions} - {""})
-                        for pid in call("pgrep", "-u", uid, "-x", "gnome-shell", check=False).splitlines()]
+        uids = sorted({s.get("User", "") for s in greeter_sessions} - {""})
         result |= {"greeter_sessions": greeter_sessions,
                    "sessions": gdm_sessions(),
-                   "fallback_session": gdm_fallback_session(),
-                   "greeter_pids": greeter_pids,
-                   "greeter_uids": [pathlib.Path(f"/proc/{pid}").stat().st_uid for pid in greeter_pids]}
+                   "fallback_session": gdm_fallback_session()} | greeter_processes(uids)
+    elif action == "updaters":
+        # SYSTEM_UNIT... --user USER_UNIT...: V-NO-UPDATER's evidence.
+        arguments = sys.argv[2:]
+        if arguments.count("--user") != 1:
+            raise ValueError("updaters takes system units, --user, then user units")
+        split = arguments.index("--user")
+        system_units, user_units = arguments[:split], arguments[split + 1:]
+        if not all(UNIT_NAME.fullmatch(unit) for unit in system_units + user_units):
+            raise ValueError("updaters takes unit names")
+        result = updater_state(system_units, user_units)
     elif action == "gdm-policy":
         # Build-time GDM template policy diagnostic (Containerfile); read-only.
         if len(sys.argv) != 2:

@@ -1,0 +1,676 @@
+//! ext-background-effect-v1 at Mutter 51's version 1
+//! (`meta-wayland-background-effect.c`): a client asks for the
+//! content behind part of its surface to be blurred.
+//!
+//! As in Mutter the global is created unconditionally
+//! (`meta_wayland_init_background_effect`). The blur capability is sent
+//! only after the real scene framebuffer passes renderer admission.
+//! One `ext_background_effect_surface_v1` per surface (`background_effect_exists`
+//! on the manager otherwise);
+//! `set_blur_region` copies the region into the surface's pending state,
+//! applied on the next `wl_surface.commit` (synchronised subsurfaces
+//! included), a NULL region removing the effect. On a destroyed surface it
+//! raises `surface_destroyed`. Destroying the object unsets the pending
+//! region, so the blur goes on the next commit, and the surface may take
+//! a new object. The blur itself is drawn by `background_blur.rs`.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Mutex;
+
+use smithay::backend::renderer::element::Id;
+use smithay::backend::renderer::utils::{CommitCounter, RendererSurfaceStateUserData};
+use smithay::reexports::wayland_protocols::ext::background_effect::v1::server::{
+    ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
+};
+use smithay::reexports::wayland_server::{
+    backend::{ClientId, GlobalId},
+    protocol::wl_surface::WlSurface,
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
+};
+use smithay::utils::{Logical, Rectangle, Size};
+use smithay::wayland::compositor::{
+    get_region_attributes, with_states, Cacheable, RectangleKind, RegionAttributes,
+};
+
+use crate::State;
+
+/// `META_EXT_BACKGROUND_EFFECT_V1_VERSION` in meta-wayland-versions.h.
+pub const VERSION: u32 = 1;
+
+/// A window blurred behind as a whole: its toplevel surface and its
+/// frame's region, surface-local.
+type WindowRegion = (Weak<WlSurface>, Vec<Rectangle<i32, Logical>>);
+
+/// The global, and every surface that ever took an effect object.
+pub(crate) struct BackgroundEffects {
+    _global: GlobalId,
+    surfaces: Vec<Weak<WlSurface>>,
+    managers: Vec<Weak<ExtBackgroundEffectManagerV1>>,
+    blur_supported: bool,
+    /// Windows blurred behind as a whole though their clients asked for
+    /// nothing (Blur my Shell's applications, [`WindowBlurPolicy`]): each
+    /// toplevel surface with its window frame's region, surface-local.
+    windows: Vec<WindowRegion>,
+    /// The shell's own surfaces, which take [`BlurStyle`] too.
+    shell: Vec<Weak<WlSurface>>,
+    style: BlurStyle,
+}
+
+/// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
+/// the windows blurred behind as a whole; other clients' regions keep
+/// Mutter's look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlurStyle {
+    /// Blur radius, logical pixels (twice the gaussian's sigma).
+    pub radius: f64,
+    /// What the blurred backdrop is multiplied by.
+    pub brightness: f32,
+}
+
+impl Default for BlurStyle {
+    /// Mutter's `DEFAULT_BACKGROUND_BLUR_RADIUS`, unchanged brightness.
+    fn default() -> Self {
+        Self {
+            radius: crate::background_blur::BLUR_RADIUS,
+            brightness: 1.0,
+        }
+    }
+}
+
+impl BlurStyle {
+    /// From the shell's `SetBlurStyle`: sigma in logical pixels (the
+    /// radius is twice it, as clutter-blur.c's sigma is half the
+    /// radius), brightness in thousandths, both bounded.
+    pub fn from_wire(sigma: u32, brightness_milli: u32) -> Self {
+        Self {
+            radius: f64::from(sigma.min(100)) * 2.0,
+            brightness: (brightness_milli.min(2000) as f32) / 1000.0,
+        }
+    }
+}
+
+/// Which windows to blur behind as a whole (the shell's
+/// `SetBlurWindows`, Blur my Shell's `applications` component).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowBlurPolicy {
+    pub apps: Vec<String>,
+    pub all: bool,
+    pub except: Vec<String>,
+}
+
+/// Whether `app_id` is `name`: the whole id or its last dot-separated
+/// part, case-insensitively (Blur my Shell lists X11 window classes, such
+/// as `Ghostty` for `com.mitchellh.ghostty`).
+fn names(app_id: &str, name: &str) -> bool {
+    let last = app_id.rsplit('.').next().unwrap_or(app_id);
+    app_id.eq_ignore_ascii_case(name) || last.eq_ignore_ascii_case(name)
+}
+
+impl WindowBlurPolicy {
+    /// Whether a window of `app_id` is blurred behind.
+    pub fn blurs(&self, app_id: Option<&str>) -> bool {
+        let Some(app_id) = app_id.filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if self.except.iter().any(|name| names(app_id, name)) {
+            return false;
+        }
+        self.all || self.apps.iter().any(|name| names(app_id, name))
+    }
+}
+
+/// The corner radius of a client-decorated window's frame: libadwaita's
+/// `$window_radius` (`window.csd`, 15px since libadwaita 1.6), which
+/// Blueshell and Ghostty draw.
+pub const WINDOW_CORNER_RADIUS: i32 = 15;
+
+/// The blur region of a window blurred behind as a whole: its `frame`,
+/// with the corners rounded at `radius` when the client draws them
+/// rounded (a floating or strip window; maximized, tiled and fullscreen
+/// windows are square). A square region under a rounded window showed
+/// the blurred backdrop in a square around each corner, so the window
+/// read as square-cornered (#1871).
+///
+/// Like GTK 4.24's own rounded blur regions, each corner row is a
+/// rectangle; a row starts where the arc crosses the row's centre,
+/// rounded inward, so no blur reaches past the arc.
+pub fn frame_region(frame: Rectangle<i32, Logical>, radius: i32) -> Vec<Rectangle<i32, Logical>> {
+    let radius = radius.min(frame.size.w / 2).min(frame.size.h / 2).max(0);
+    if radius == 0 {
+        return vec![frame];
+    }
+    let r = f64::from(radius);
+    let inset = |row: i32| {
+        let dy = r - (f64::from(row) + 0.5);
+        (r - (r * r - dy * dy).max(0.0).sqrt()).ceil() as i32
+    };
+    let (x, y, w, h) = (frame.loc.x, frame.loc.y, frame.size.w, frame.size.h);
+    let mut top: Vec<Rectangle<i32, Logical>> = Vec::new();
+    for row in 0..radius {
+        let i = inset(row);
+        match top.last_mut() {
+            Some(last) if last.loc.x == x + i => last.size.h += 1,
+            _ => top.push(Rectangle::new(
+                (x + i, y + row).into(),
+                (w - 2 * i, 1).into(),
+            )),
+        }
+    }
+    let bottom = top.iter().rev().map(|band| {
+        let row = band.loc.y - y;
+        Rectangle::new((band.loc.x, y + h - row - band.size.h).into(), band.size)
+    });
+    let middle = Rectangle::new((x, y + radius).into(), (w, h - 2 * radius).into());
+    let mut region = top.clone();
+    if middle.size.h > 0 {
+        region.push(middle);
+    }
+    region.extend(bottom);
+    region
+}
+
+/// A committed blur region, as the renderer reads it.
+#[derive(Debug, Clone)]
+pub(crate) struct Blurred {
+    /// The surface's render element id (`Id::from_wayland_resource`).
+    pub id: Id,
+    /// Damage-tracking id of the area the blur samples.
+    pub marker: Id,
+    /// Changes whenever the committed region does.
+    pub commit: CommitCounter,
+    /// Surface-local, clipped to the surface's size.
+    pub rects: Vec<Rectangle<i32, Logical>>,
+    /// The surface's size (its viewport destination).
+    pub size: Size<i32, Logical>,
+    /// The shell's own surface, or a window blurred behind as a whole:
+    /// drawn with the [`BlurStyle`].
+    pub styled: bool,
+}
+
+impl BackgroundEffects {
+    pub(crate) fn new(dh: &DisplayHandle) -> Self {
+        Self {
+            _global: dh.create_global::<State, ExtBackgroundEffectManagerV1, ()>(VERSION, ()),
+            surfaces: Vec::new(),
+            managers: Vec::new(),
+            blur_supported: false,
+            windows: Vec::new(),
+            shell: Vec::new(),
+            style: BlurStyle::default(),
+        }
+    }
+
+    /// The shell's surfaces now (they take the [`BlurStyle`]).
+    pub(crate) fn set_shell_surfaces(&mut self, surfaces: Vec<WlSurface>) {
+        self.shell = surfaces.iter().map(|s| s.downgrade()).collect();
+    }
+
+    /// Blur my Shell's sigma and brightness.
+    pub(crate) fn set_style(&mut self, style: BlurStyle) {
+        self.style = style;
+    }
+
+    /// The style in force.
+    pub(crate) fn style(&self) -> BlurStyle {
+        self.style
+    }
+
+    /// The windows blurred behind as a whole now: toplevel surfaces with
+    /// their window frames' regions ([`frame_region`]), surface-local. A
+    /// surface with its own committed region keeps that instead.
+    pub(crate) fn set_blurred_windows(
+        &mut self,
+        windows: Vec<(WlSurface, Vec<Rectangle<i32, Logical>>)>,
+    ) {
+        self.windows = windows
+            .into_iter()
+            .map(|(surface, frame)| (surface.downgrade(), frame))
+            .collect();
+    }
+
+    /// Re-admit after a scene format/context change; revoke on draw failure.
+    /// The global remains available even when the device cannot render blur.
+    pub(crate) fn set_blur_supported(&mut self, supported: bool) -> bool {
+        if self.blur_supported == supported {
+            return false;
+        }
+        self.blur_supported = supported;
+        let capabilities = self.capabilities();
+        self.managers.retain(|weak| {
+            if let Ok(manager) = weak.upgrade() {
+                manager.capabilities(capabilities);
+                true
+            } else {
+                false
+            }
+        });
+        true
+    }
+
+    fn capabilities(&self) -> ext_background_effect_manager_v1::Capability {
+        if self.blur_supported {
+            ext_background_effect_manager_v1::Capability::Blur
+        } else {
+            ext_background_effect_manager_v1::Capability::empty()
+        }
+    }
+
+    /// Live surfaces with a non-empty committed blur region; nothing to
+    /// look at (and no work for the renderer) when no client asked.
+    pub(crate) fn blurred(&self) -> Vec<Blurred> {
+        if !self.blur_supported {
+            return Vec::new();
+        }
+        let requested = self
+            .surfaces
+            .iter()
+            .filter_map(|weak| weak.upgrade().ok())
+            .filter_map(|surface| {
+                let rects = blur_region(&surface)?;
+                let styled = self
+                    .shell
+                    .iter()
+                    .any(|weak| weak.upgrade().ok().as_ref() == Some(&surface));
+                Some((surface, rects, styled))
+            });
+        let windows = self
+            .windows
+            .iter()
+            .filter_map(|(weak, region)| Some((weak.upgrade().ok()?, region.clone(), true)))
+            .filter(|(surface, _, _)| blur_region(surface).is_none());
+        requested
+            .chain(windows)
+            .filter_map(|(surface, rects, styled)| {
+                let (size, marker) = with_states(&surface, |states| {
+                    let size = states
+                        .data_map
+                        .get::<RendererSurfaceStateUserData>()?
+                        .lock()
+                        .unwrap()
+                        .view()?
+                        .dst;
+                    let marker = states
+                        .data_map
+                        .get_or_insert_threadsafe(|| BlurMarker(Id::new()))
+                        .0
+                        .clone();
+                    Some((size, marker))
+                })?;
+                let rects = clip(&rects, size);
+                if rects.is_empty() {
+                    return None;
+                }
+                let mut hasher = DefaultHasher::new();
+                for rect in &rects {
+                    (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h).hash(&mut hasher);
+                }
+                // A new sigma or brightness repaints the styled blur.
+                if styled {
+                    (self.style.radius.to_bits(), self.style.brightness.to_bits())
+                        .hash(&mut hasher);
+                }
+                Some(Blurred {
+                    id: Id::from_wayland_resource(&surface),
+                    marker,
+                    commit: CommitCounter::from(hasher.finish() as usize),
+                    rects,
+                    size,
+                    styled,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The surface's committed blur region, surface-local and unclipped
+/// (`None`: no effect).
+pub fn blur_region(surface: &WlSurface) -> Option<Vec<Rectangle<i32, Logical>>> {
+    with_states(surface, |states| {
+        states
+            .cached_state
+            .get::<BlurRegionState>()
+            .current()
+            .region
+            .clone()
+    })
+}
+
+/// The double-buffered blur region (`background_blur_region` and
+/// `background_blur_region_set` of MetaWaylandSurfaceState).
+#[derive(Debug, Default, Clone)]
+struct BlurRegionState {
+    region: Option<Vec<Rectangle<i32, Logical>>>,
+    set: bool,
+}
+
+impl Cacheable for BlurRegionState {
+    fn commit(&mut self, _dh: &DisplayHandle) -> Self {
+        // Like Mutter's state reset after a commit: nothing pending.
+        Self {
+            region: self.region.take(),
+            set: std::mem::take(&mut self.set),
+        }
+    }
+
+    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
+        if self.set {
+            into.region = self.region;
+            into.set = true;
+        }
+    }
+}
+
+/// Whether the surface has its effect object (Mutter's
+/// `BACKGROUND_EFFECT_SURFACE_DATA`).
+#[derive(Default)]
+struct EffectObject(Mutex<bool>);
+
+/// The damage-tracking id of a surface's blur sample area.
+struct BlurMarker(Id);
+
+/// Regions are kept within this many pixels of the origin: a client's
+/// "everything" region (`i32::MAX` wide) must not overflow.
+const REGION_LIMIT: i32 = 1 << 24;
+
+/// A wl_region as disjoint rectangles, in the order its adds and
+/// subtracts were made.
+fn flatten(attributes: &RegionAttributes) -> Vec<Rectangle<i32, Logical>> {
+    let mut rects: Vec<Rectangle<i32, Logical>> = Vec::new();
+    for (kind, rect) in &attributes.rects {
+        let x0 = rect.loc.x.clamp(-REGION_LIMIT, REGION_LIMIT);
+        let y0 = rect.loc.y.clamp(-REGION_LIMIT, REGION_LIMIT);
+        let x1 = rect
+            .loc
+            .x
+            .saturating_add(rect.size.w)
+            .clamp(-REGION_LIMIT, REGION_LIMIT);
+        let y1 = rect
+            .loc
+            .y
+            .saturating_add(rect.size.h)
+            .clamp(-REGION_LIMIT, REGION_LIMIT);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let rect = Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into());
+        match kind {
+            RectangleKind::Add => {
+                let fresh = Rectangle::subtract_rects_many([rect], rects.iter().copied());
+                rects.extend(fresh);
+            }
+            RectangleKind::Subtract => {
+                rects = Rectangle::subtract_rects_many(rects, [rect]);
+            }
+        }
+    }
+    rects
+}
+
+/// The region clipped to the surface (Mutter's actor-surface sync
+/// intersects it with the surface rectangle).
+fn clip(
+    rects: &[Rectangle<i32, Logical>],
+    size: Size<i32, Logical>,
+) -> Vec<Rectangle<i32, Logical>> {
+    let bounds = Rectangle::from_size(size);
+    rects
+        .iter()
+        .filter_map(|rect| rect.intersection(bounds))
+        .filter(|rect| !rect.is_empty())
+        .collect()
+}
+
+impl GlobalDispatch<ExtBackgroundEffectManagerV1, ()> for State {
+    fn bind(
+        state: &mut Self,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<ExtBackgroundEffectManagerV1>,
+        _data: &(),
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let manager = data_init.init(resource, ());
+        let effects = &mut state.protocols.background_effects;
+        manager.capabilities(effects.capabilities());
+        effects.managers.retain(|weak| weak.upgrade().is_ok());
+        effects.managers.push(manager.downgrade());
+    }
+}
+
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        resource: &ExtBackgroundEffectManagerV1,
+        request: ext_background_effect_manager_v1::Request,
+        _data: &(),
+        _dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_background_effect_manager_v1::Request::GetBackgroundEffect { id, surface } => {
+                let exists = with_states(&surface, |states| {
+                    let object = states
+                        .data_map
+                        .get_or_insert_threadsafe(EffectObject::default);
+                    let mut exists = object.0.lock().unwrap();
+                    std::mem::replace(&mut *exists, true)
+                });
+                if exists {
+                    resource.post_error(
+                        ext_background_effect_manager_v1::Error::BackgroundEffectExists,
+                        "Background effect resource already exists on surface",
+                    );
+                    return;
+                }
+                data_init.init(id, surface.downgrade());
+                let effects = &mut state.protocols.background_effects;
+                effects.surfaces.retain(|weak| weak.upgrade().is_ok());
+                if !effects
+                    .surfaces
+                    .iter()
+                    .any(|weak| weak.id() == surface.id())
+                {
+                    effects.surfaces.push(surface.downgrade());
+                }
+            }
+            ext_background_effect_manager_v1::Request::Destroy => {}
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for State {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        resource: &ExtBackgroundEffectSurfaceV1,
+        request: ext_background_effect_surface_v1::Request,
+        data: &Weak<WlSurface>,
+        _dh: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            ext_background_effect_surface_v1::Request::SetBlurRegion { region } => {
+                let Ok(surface) = data.upgrade() else {
+                    resource.post_error(
+                        ext_background_effect_surface_v1::Error::SurfaceDestroyed,
+                        "Surface destroyed",
+                    );
+                    return;
+                };
+                // Copy semantics: the wl_region may go right after.
+                let region = region.map(|region| flatten(&get_region_attributes(&region)));
+                with_states(&surface, |states| {
+                    let mut cached = states.cached_state.get::<BlurRegionState>();
+                    let pending = cached.pending();
+                    pending.region = region;
+                    pending.set = true;
+                });
+            }
+            ext_background_effect_surface_v1::Request::Destroy => {}
+            _ => unreachable!(),
+        }
+    }
+
+    fn destroyed(
+        _state: &mut Self,
+        _client: ClientId,
+        _resource: &ExtBackgroundEffectSurfaceV1,
+        data: &Weak<WlSurface>,
+    ) {
+        // background_effect_surface_destructor: unset the pending region
+        // (the blur goes on the next commit) and free the surface for a
+        // new object.
+        let Ok(surface) = data.upgrade() else {
+            return;
+        };
+        with_states(&surface, |states| {
+            {
+                let mut cached = states.cached_state.get::<BlurRegionState>();
+                let pending = cached.pending();
+                pending.region = None;
+                pending.set = true;
+            }
+            if let Some(object) = states.data_map.get::<EffectObject>() {
+                *object.0.lock().unwrap() = false;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn window_blur_names_an_app_by_id_or_last_part_and_never_an_exception() {
+        use super::WindowBlurPolicy;
+        let policy = WindowBlurPolicy {
+            apps: vec!["org.tunaos.blueshell".into(), "Ghostty".into()],
+            all: false,
+            except: vec!["Plank".into()],
+        };
+        assert!(policy.blurs(Some("org.tunaos.blueshell")));
+        assert!(policy.blurs(Some("com.mitchellh.ghostty")));
+        assert!(!policy.blurs(Some("org.gnome.Nautilus")));
+        assert!(!policy.blurs(None));
+        assert!(!policy.blurs(Some("")));
+        let all = WindowBlurPolicy {
+            all: true,
+            ..policy.clone()
+        };
+        assert!(all.blurs(Some("org.gnome.Nautilus")));
+        assert!(!all.blurs(Some("net.launchpad.plank")));
+        assert!(!WindowBlurPolicy::default().blurs(Some("org.tunaos.blueshell")));
+    }
+
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// Whether logical pixel (`px`, `py`) is in `region`.
+    fn covers(region: &[Rectangle<i32, Logical>], px: i32, py: i32) -> bool {
+        region.iter().any(|r| r.contains((px, py)))
+    }
+
+    #[test]
+    fn a_rounded_window_frame_blurs_nothing_past_its_corners() {
+        let frame = rect(26, 23, 600, 400);
+        let region = frame_region(frame, WINDOW_CORNER_RADIUS);
+        // Disjoint bands inside the frame.
+        for (i, a) in region.iter().enumerate() {
+            assert!(frame.contains_rect(*a), "{a:?} leaves the frame");
+            for b in &region[i + 1..] {
+                assert!(!a.overlaps(*b), "{a:?} overlaps {b:?}");
+            }
+        }
+        // The corner pixels themselves are not blurred (#1871) ...
+        let (right, bottom) = (26 + 600 - 1, 23 + 400 - 1);
+        for (px, py) in [(26, 23), (right, 23), (26, bottom), (right, bottom)] {
+            assert!(!covers(&region, px, py), "corner ({px}, {py}) blurred");
+        }
+        // ... nor any pixel whose centre lies outside the arc.
+        let r = f64::from(WINDOW_CORNER_RADIUS);
+        for dy in 0..WINDOW_CORNER_RADIUS {
+            for dx in 0..WINDOW_CORNER_RADIUS {
+                let (cx, cy) = (r - (f64::from(dx) + 0.5), r - (f64::from(dy) + 0.5));
+                if cx * cx + cy * cy > r * r {
+                    for (px, py) in [
+                        (26 + dx, 23 + dy),
+                        (right - dx, 23 + dy),
+                        (26 + dx, bottom - dy),
+                        (right - dx, bottom - dy),
+                    ] {
+                        assert!(!covers(&region, px, py), "({px}, {py}) past the arc");
+                    }
+                }
+            }
+        }
+        // The edges' middles and the whole interior still blur.
+        for (px, py) in [
+            (26 + 300, 23),
+            (26, 23 + 200),
+            (right, 23 + 200),
+            (26 + 300, bottom),
+        ] {
+            assert!(covers(&region, px, py), "({px}, {py}) unblurred");
+        }
+        let area: i32 = region.iter().map(|r| r.size.w * r.size.h).sum();
+        let lost = 600 * 400 - area;
+        // Four corners of 15px: a bit more than (4 - pi) r^2 = 193px.
+        assert!((193..=320).contains(&lost), "lost {lost}px");
+    }
+
+    #[test]
+    fn a_square_or_tiny_frame_stays_whole_or_bounded() {
+        let frame = rect(0, 0, 640, 480);
+        assert_eq!(frame_region(frame, 0), vec![frame]);
+        // A radius wider than half the window is bounded by it.
+        let tiny = rect(5, 5, 10, 6);
+        let region = frame_region(tiny, WINDOW_CORNER_RADIUS);
+        assert!(!region.is_empty());
+        assert!(region
+            .iter()
+            .all(|r| tiny.contains_rect(*r) && r.size.w > 0 && r.size.h > 0));
+    }
+
+    fn area(rects: &[Rectangle<i32, Logical>]) -> i64 {
+        rects
+            .iter()
+            .map(|r| i64::from(r.size.w) * i64::from(r.size.h))
+            .sum()
+    }
+
+    #[test]
+    fn regions_flatten_in_order_and_clip_to_the_surface() {
+        let region = RegionAttributes {
+            rects: vec![
+                (RectangleKind::Add, rect(0, 0, 100, 100)),
+                (RectangleKind::Add, rect(50, 50, 100, 100)),
+                (RectangleKind::Subtract, rect(0, 0, 10, 10)),
+            ],
+        };
+        let rects = flatten(&region);
+        assert_eq!(area(&rects), 100 * 100 + 100 * 100 - 50 * 50 - 10 * 10);
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                assert!(!a.overlaps(*b), "{a:?} overlaps {b:?}");
+            }
+        }
+        let clipped = clip(&rects, (120, 80).into());
+        assert_eq!(area(&clipped), 100 * 80 - 10 * 10 + 20 * 30);
+    }
+
+    #[test]
+    fn an_everything_region_does_not_overflow() {
+        let region = RegionAttributes {
+            rects: vec![(RectangleKind::Add, rect(10, 10, i32::MAX, i32::MAX))],
+        };
+        let clipped = clip(&flatten(&region), (64, 48).into());
+        assert_eq!(clipped, vec![rect(10, 10, 54, 38)]);
+    }
+}

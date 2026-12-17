@@ -1,0 +1,350 @@
+#!/usr/bin/python3
+"""OV-SWIPE-STACK: a held overview swipe keeps the focused GPU window on top.
+
+Nested rendering proof (#1512); requires built binaries, Xvfb and the system
+DMA heap. Run under scripts/lib/tuna-proof-session --bus (it re-executes
+itself there). --bin-dir holds tuna-compositor and tuna-shell-gtk;
+--yuv-client is the tuna-color-yuv-client example, a fullscreen client that
+commits a linux-dmabuf buffer from /dev/dma_heap/system (the window a GPU
+client draws, on a runner without a render node).
+
+The dmabuf window opens first, a GTK window over it, and a click raises the
+dmabuf window again: it is focused and stacked on top although it was
+created first. A three-finger swipe up is then held at overview progress 0,
+0.1 and 0.5 on the frozen animation clock, and released slowly from 0.2 so it
+goes back to the desktop. At every step the dmabuf window's clone covers the
+GTK one where they overlap, its clone is drawn between its desktop place and
+its slot, and the release eases back to exactly the desktop it started from.
+Before #1512 the clones were drawn in creation order, so at the start of the
+swipe the GTK window was drawn over the focused one, as if it had vanished.
+
+This is local rendering evidence on winit/Xvfb/llvmpipe, not a paired GNOME
+capture or a hardware touchpad qualification.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    # One owned session on a private bus: nothing this run starts outlives it (#1082).
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(session, [session, "--bus", "--", sys.executable, *sys.argv],
+              os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"})
+
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio
+from PIL import Image
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument("--bin-dir", type=Path, required=True)
+p.add_argument("--yuv-client", type=Path, required=True)
+p.add_argument("--artifacts", type=Path, required=True)
+a = p.parse_args()
+root = Path(__file__).resolve().parent.parent
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+# Short, outside the artifacts: a unix socket path holds 107 bytes, and
+# under the workspace's artifacts path the Wayland socket and the AT-SPI
+# bus's socket do not fit (CI saw the AT-SPI bus land outside it).
+runtime = Path(tempfile.mkdtemp(prefix="tuna-swipe-stack-"))
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+clock = art / "clock"
+swipe = art / "swipe.json"
+command = art / "command.json"
+HEAP = Path("/dev/dma_heap/system")
+for stale in (state, clock, swipe, command, art / "assertions.txt"):
+    stale.unlink(missing_ok=True)
+env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime),
+           XDG_CONFIG_HOME=str(art / "config"), GSETTINGS_BACKEND="keyfile",
+           TUNA_COMPOSITOR_STATE=str(state), TUNA_ANIMATION_CLOCK=str(clock),
+           TUNA_PROOF_SWIPE_INPUT=str(swipe), TUNA_XWAYLAND="0",
+           LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo",
+           TUNA_LIFECYCLE_COMMAND=str(command), TUNA_COLOR_DMABUF_HEAP=str(HEAP))
+env.pop("DISPLAY", None)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+# Freeze the tested binaries so another worktree's build cannot change this run.
+frozen = art / "bin"
+frozen.mkdir(exist_ok=True)
+manifest = {"binaries": {}, "proof_sha256": digest(Path(__file__).resolve()),
+            "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+            "backend": "winit/Xvfb/llvmpipe", "buffer": "linux-dmabuf from the system DMA heap"}
+for source in (a.bin_dir / "tuna-compositor", a.bin_dir / "tuna-shell-gtk", a.yuv_client):
+    dest = frozen / source.name
+    shutil.copy2(source, dest)
+    manifest["binaries"][source.name] = {"source_path": str(source.resolve()), "sha256": digest(dest)}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+processes = []
+logs = []
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(args, env=env | (extra or {}), stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True, **kw)
+    processes.append(proc)
+    return proc
+
+
+def read_state():
+    return json.loads(state.read_text())
+
+
+def wait(check, label, seconds=25):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            data = read_state()
+            if check(data):
+                (art / f"{label}.json").write_text(json.dumps(data, indent=2))
+                return data
+        except (OSError, ValueError, KeyError, IndexError, TypeError, StopIteration):
+            pass
+        time.sleep(.05)
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+shots = 0
+
+
+def screenshot(name):
+    global shots
+    shots += 1
+    # Two frames at the display rate after the state changed.
+    time.sleep(.15)
+    path = art / f"{shots:02d}-{name}.png"
+    subprocess.run(["scrot", "--overwrite", str(path)], env=env, check=True)
+    return Image.open(path).convert("RGB")
+
+
+def move_clock(ms):
+    temp = art / "clock.tmp"
+    temp.write_text(f"{ms}\n")
+    temp.replace(clock)
+    wait(lambda d: d["animation_clock_manual"] and d.get("animation_clock_ms") is not None
+         and d["animation_clock_ms"] - base_ms == ms, f"clock-{ms}")
+
+
+sequence = 0
+
+
+def phase(name, dy, at):
+    global sequence
+    sequence += 1
+    temp = art / "swipe.tmp"
+    temp.write_text(json.dumps({"phase": name, "dx": 0, "dy": dy, "time": at, "sequence": sequence}) + "\n")
+    temp.replace(swipe)
+    wait(lambda d: d.get("proof_swipe_sequence") == sequence, f"swipe-{sequence}-{name}")
+
+
+def close(pixel, colour, tolerance=10):
+    return all(abs(x - y) <= tolerance for x, y in zip(pixel, colour))
+
+
+def rect_of(scene, wid):
+    return next(p["rect"] for p in scene["transition_previews"] if p["id"] == wid)
+
+
+def centre(r):
+    return (r[0] + r[2] // 2, r[1] + r[3] // 2)
+
+
+def inside(r, point):
+    return r[0] <= point[0] < r[0] + r[2] and r[1] <= point[1] < r[1] + r[3]
+
+
+def intersection(r1, r2):
+    x0, y0 = max(r1[0], r2[0]), max(r1[1], r2[1])
+    x1, y1 = min(r1[0] + r1[2], r2[0] + r2[2]), min(r1[1] + r1[3], r2[1] + r2[3])
+    return [x0, y0, x1 - x0, y1 - y0] if x1 > x0 and y1 > y0 else None
+
+
+assertions = []
+success = False
+base_ms = 0
+try:
+    if not os.access(HEAP, os.R_OK | os.W_OK):
+        # The fixture allocates its own dma-buf; the heap is root-only by default.
+        subprocess.run(["sudo", "-n", "setfacl", "-m", f"u:{os.getuid()}:rw", str(HEAP)], check=True)
+    assert os.access(HEAP, os.R_OK | os.W_OK), f"{HEAP} is not usable"
+    # Private session buses alone do not isolate the fixed AT-SPI runtime socket.
+    spawn(["/usr/libexec/at-spi-bus-launcher", "--launch-immediately"], "atspi")
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            address = bus.call_sync("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", None, None,
+                                    Gio.DBusCallFlags.NO_AUTO_START, 2000, None).unpack()[0]
+            break
+        except Exception:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.1)
+    assert str(runtime) in address, f"accessibility bus escaped private runtime: {address}"
+    env["AT_SPI_BUS_ADDRESS"] = address
+    # tuna-xvfb picks a free display and locks it, so concurrent proofs never collide.
+    r, w = os.pipe()
+    spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0", "1280x800x24",
+           "-nolisten", "tcp"], "xvfb", pass_fds=(w,))
+    os.close(w)
+    number, deadline = b"", time.monotonic() + 30
+    while not number.endswith(b"\n"):
+        assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+        chunk = os.read(r, 32)
+        assert chunk, "Xvfb exited before choosing a display"
+        number += chunk
+    os.close(r)
+    env["DISPLAY"] = ":" + number.decode().strip()
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(.05)
+    compositor = spawn([str(frozen / "tuna-compositor"), "--socket", "swipe-stack-proof",
+                        "--shell-bin", str(frozen / "tuna-shell-gtk")], "compositor")
+    wait(lambda d: d["rendered_frames"] >= 5 and any(layer["namespace"] == "tuna-panel" for layer in d["layers"]),
+         "ready", 60)
+    client_env = {"WAYLAND_DISPLAY": "swipe-stack-proof", "GDK_BACKEND": "wayland"}
+    # The dmabuf client paces itself on real frame callbacks: the clock runs
+    # free (no clock file) until both windows are up.
+    yuv = spawn([str(frozen / a.yuv_client.name), "--format", "nv12"], "yuv-client", client_env)
+    end = time.monotonic() + 30
+    ready = None
+    while ready is None:
+        assert yuv.poll() is None, "dmabuf client exited; see yuv-client.log"
+        assert time.monotonic() < end, "dmabuf client never presented"
+        ready = next((line for line in (art / "yuv-client.log").read_text().splitlines()
+                      if line.startswith("READY ")), None)
+        time.sleep(.1)
+    gpu_colour = tuple(int(v) for v in ready.split()[4:7])
+    gpu = wait(lambda d: any(x["app_id"] == "tuna-color-yuv" for x in d["windows"]), "gpu-mapped")
+    gpu_id = next(x["id"] for x in gpu["windows"] if x["app_id"] == "tuna-color-yuv")
+    gtk = spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-window-lifecycle-client.py")], "gtk-client",
+                client_env)
+    two = wait(lambda d: len(d["windows"]) == 2 and not d["window_lifecycle"]["opening"]
+               and d["focused"] != gpu_id, "gtk-mapped")
+    gtk_win = next(x for x in two["windows"] if x["id"] != gpu_id)
+    gtk_id = gtk_win["id"]
+    assert gtk_id > gpu_id, "the GTK window must be created after the dmabuf window"
+    # Raise the dmabuf window: click it where the GTK window does not cover it.
+    gx, gy, gw, gh = gtk_win["rect"]
+    spot = (40, 760)
+    assert not inside(gtk_win["rect"], spot)
+    subprocess.run(["xdotool", "mousemove", str(spot[0]), str(spot[1]), "click", "1"], env=env, check=True)
+    raised = wait(lambda d: d["focused"] == gpu_id and d["stacking"][-1] == gpu_id, "gpu-raised")
+    # Park the pointer where no clone goes, then freeze the clock.
+    subprocess.run(["xdotool", "mousemove", "1279", "799"], env=env, check=True)
+    clock.write_text("0\n")
+    frozen_state = wait(lambda d: d["animation_clock_manual"], "clock-frozen")
+    base_ms = frozen_state["animation_clock_ms"]
+    gtk_centre = centre(gtk_win["rect"])
+    baseline = screenshot("desktop")
+    assert close(baseline.getpixel(gtk_centre), gpu_colour), \
+        f"desktop: the raised dmabuf window is not on top: {baseline.getpixel(gtk_centre)} != {gpu_colour}"
+    samples = {"gpu_colour": gpu_colour, "gpu_id": gpu_id, "gtk_id": gtk_id, "steps": []}
+
+    def check_held(label, progress):
+        scene = wait(lambda d: abs(d["overview_progress"] - progress) < 0.002 and not d["overview_open"]
+                     and (progress == 0 or len(d["transition_previews"]) == 2), f"held-{label}")
+        image = screenshot(f"held-{label}")
+        step = {"progress": scene["overview_progress"]}
+        if progress == 0:
+            # Nothing is drawn as clones yet: the desktop exactly as it was.
+            step["pixel"] = image.getpixel(gtk_centre)
+            assert close(step["pixel"], gpu_colour), f"progress 0: {step['pixel']} != {gpu_colour}"
+            assert image.getpixel(spot) == baseline.getpixel(spot)
+        else:
+            order = [p["id"] for p in scene["transition_previews"]]
+            assert order == [gtk_id, gpu_id], f"progress {progress}: clones drawn bottom to top {order}"
+            gpu_rect, gtk_rect = rect_of(scene, gpu_id), rect_of(scene, gtk_id)
+            overlap = intersection(gpu_rect, gtk_rect)
+            assert overlap, f"progress {progress}: the clones no longer overlap"
+            point = centre(overlap)
+            step.update(gpu_rect=gpu_rect, gtk_rect=gtk_rect, point=point, pixel=image.getpixel(point))
+            # The focused window's clone covers the one stacked below it.
+            assert close(step["pixel"], gpu_colour), \
+                f"progress {progress}: the window below covers the focused one: {step['pixel']} != {gpu_colour}"
+            # ... and it is drawn on its way, between the desktop and its slot.
+            full = [0, 0, 1280, 800]
+            assert gpu_rect != full and gpu_rect[2] < 1280, f"progress {progress}: not moving {gpu_rect}"
+            # Its own part, clear of the GTK clone and of the top bar.
+            own = (gpu_rect[0] + gpu_rect[2] // 10, gpu_rect[1] + gpu_rect[3] // 2)
+            assert not inside(gtk_rect, own) and own[1] > 40
+            step["own_pixel"] = image.getpixel(own)
+            assert close(step["own_pixel"], gpu_colour), f"progress {progress}: the clone is missing"
+        samples["steps"].append({"label": label, **step})
+
+    phase("begin", 0, 1000)
+    check_held("0", 0.0)
+    phase("update", -30, 1010)
+    check_held("0.1", 0.1)
+    phase("update", -120, 1020)
+    check_held("0.5", 0.5)
+    # Back to 0.2 and a slow release: no velocity, so the swipe goes back.
+    phase("update", 90, 1030)
+    check_held("0.2", 0.2)
+    phase("end", 0, 1530)
+    released = read_state()["overview_motion"]["release"]
+    assert released["target"] == 0, f"the slow release did not go back: {released}"
+    duration = int(released["duration_ms"])
+    samples["release"] = released
+    for ms in sorted({max(1, duration // 2), duration + 50}):
+        move_clock(ms)
+        image = screenshot(f"cancel-{ms}ms")
+        scene = read_state()
+        if scene["overview_progress"] > 0:
+            gpu_rect, gtk_rect = rect_of(scene, gpu_id), rect_of(scene, gtk_id)
+            point = centre(intersection(gpu_rect, gtk_rect))
+        else:
+            point = gtk_centre
+        pixel = image.getpixel(point)
+        samples["steps"].append({"label": f"cancel-{ms}ms", "progress": scene["overview_progress"],
+                                 "point": point, "pixel": pixel})
+        assert close(pixel, gpu_colour), f"cancel {ms} ms: the focused window flickered away: {pixel}"
+    settled = wait(lambda d: d["overview_progress"] == 0 and not d["overview_open"], "cancel-settled")
+    assert settled["focused"] == gpu_id and settled["stacking"][-1] == gpu_id
+    restored = screenshot("restored")
+    for point in (gtk_centre, spot, (640, 400), (100, 100)):
+        assert restored.getpixel(point) == baseline.getpixel(point), \
+            f"cancel left the desktop changed at {point}: {restored.getpixel(point)} != {baseline.getpixel(point)}"
+    assert compositor.poll() is None, "compositor exited"
+    (art / "samples.json").write_text(json.dumps(samples, indent=2))
+    success = True
+finally:
+    for proc in reversed(processes):
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text(
+        "OV-SWIPE-STACK pass a held swipe at progress 0, 0.1 and 0.5 keeps the focused dmabuf window's clone "
+        "over the window below it, moving toward its slot, and a slow release eases back to the same desktop\n")
+    print(f"overview swipe stack proof passed: {art}")

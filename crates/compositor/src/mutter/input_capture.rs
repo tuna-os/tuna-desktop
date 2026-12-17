@@ -1147,6 +1147,13 @@ impl Router {
         }
     }
 
+    /// A session holds the input: the local pointer is not where the
+    /// user is, so the compositor hides it (mutter's capture activation
+    /// hides the cursor sprite until the session deactivates).
+    pub(crate) fn is_capturing(&mut self) -> bool {
+        self.active_session().is_some()
+    }
+
     fn active_session(&mut self) -> Option<Arc<CaptureShared>> {
         let (session, id) = self.active.as_ref()?;
         if session.activation() == Some(*id) {
@@ -1206,15 +1213,11 @@ impl Router {
             ManagerInput::Axis {
                 horizontal,
                 vertical,
+                source,
                 stop,
                 ..
             } => {
-                let wheel = |v: f64| v == 0.0 || crate::windows::is_v120_wheel(v);
-                let input = if (horizontal != 0.0 || vertical != 0.0)
-                    && wheel(horizontal)
-                    && wheel(vertical)
-                    && !stop.any()
-                {
+                let input = if source == crate::windows::ScrollSource::Wheel {
                     CapturedInput::ScrollDiscrete {
                         dx: horizontal as i32,
                         dy: vertical as i32,
@@ -1250,9 +1253,21 @@ impl Router {
                 session.captured_key(keycode, pressed);
                 true
             }
+            // Mutter's capture supports keyboard and pointer only:
+            // touchscreens stay local.
             ManagerInput::SwipeBegin { .. }
             | ManagerInput::SwipeUpdate { .. }
-            | ManagerInput::SwipeEnd { .. } => false,
+            | ManagerInput::SwipeEnd { .. }
+            | ManagerInput::PinchBegin { .. }
+            | ManagerInput::PinchUpdate { .. }
+            | ManagerInput::PinchEnd { .. }
+            | ManagerInput::HoldBegin { .. }
+            | ManagerInput::HoldEnd { .. }
+            | ManagerInput::TouchDown { .. }
+            | ManagerInput::TouchMotion { .. }
+            | ManagerInput::TouchUp { .. }
+            | ManagerInput::TouchFrame { .. }
+            | ManagerInput::TouchCancel { .. } => false,
         }
     }
 }
@@ -1609,7 +1624,8 @@ mod tests {
         ));
         assert_eq!(drain(&channel), vec![EisCommand::Start(1)]);
         assert_eq!(session.activation(), Some(1));
-        // Captured: nothing local, everything to EIS.
+        // Captured: nothing local, everything to EIS, no local cursor.
+        assert!(router.is_capturing());
         let routed = route(&mut router, motion(0.0, 10.0, 3.0, 2.0), (0.0, 10.0));
         assert!(routed.deliver.is_empty() && routed.captured);
         assert!(route(&mut router, key(30, true), (0.0, 10.0))
@@ -1621,6 +1637,8 @@ mod tests {
         let wheel = vec![ManagerInput::Axis {
             horizontal: 0.0,
             vertical: 240.0,
+            source: crate::windows::ScrollSource::Wheel,
+            inverted: false,
             stop: crate::windows::AxisStop::NONE,
             time: 3,
         }];
@@ -1658,6 +1676,7 @@ mod tests {
             .deliver
             .is_empty());
         session.release().unwrap();
+        assert!(!router.is_capturing());
         assert!(route(&mut router, key(32, false), (0.0, 10.0))
             .deliver
             .is_empty());
@@ -1791,5 +1810,42 @@ mod tests {
         ] {
             assert!(cursor_position(&options(bad)).is_err());
         }
+    }
+
+    /// #1162 F2: a capturing session is a remote access grant (mutter's
+    /// handle from activation to release); the user's Stop closes it for
+    /// good and input goes back to the desktop.
+    #[test]
+    fn a_capturing_session_is_a_remote_access_grant_the_user_can_stop() {
+        use tuna_shell_control::{
+            RemoteAccessHandle, RemoteAccessKind, RemoteAccessOwner, RemoteAccessTarget,
+        };
+        let (session, _channel, mut router) = armed();
+        let captures = router.sessions.clone();
+        let handles = || {
+            super::super::remote_access_handles(&Default::default(), &Default::default(), &captures)
+        };
+        assert!(handles().is_empty(), "enabled, not capturing");
+        route(&mut router, motion(0.0, 10.0, -6.0, 0.0), (1.0, 10.0));
+        assert_eq!(session.activation(), Some(1));
+        assert_eq!(
+            handles(),
+            vec![RemoteAccessHandle {
+                kind: RemoteAccessKind::InputCapture,
+                id: 1,
+                owner: RemoteAccessOwner::Portal,
+                owner_name: ":1.1".into(),
+                recording: false,
+                targets: vec![RemoteAccessTarget::Input],
+            }]
+        );
+        let stops = super::super::RemoteAccessStops::default();
+        stops.stop(RemoteAccessKind::InputCapture, 1);
+        stops.apply(&Default::default(), &Default::default(), &captures);
+        assert!(session.is_closed());
+        assert!(handles().is_empty());
+        assert!(session.enable().is_err(), "closed for good");
+        let routed = route(&mut router, key(30, true), (0.0, 10.0));
+        assert!(!routed.captured && routed.deliver.len() == 1);
     }
 }

@@ -1,5 +1,4 @@
 //! Launch the actual compositor helper under an isolated, required PAM wrapper.
-use std::ffi::CStr;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
@@ -22,10 +21,7 @@ fn identity() -> Identity {
     }
 }
 fn user() -> String {
-    unsafe { CStr::from_ptr((*libc::getpwuid(libc::getuid())).pw_name) }
-        .to_str()
-        .unwrap()
-        .to_owned()
+    tuna_compositor::unlock::session_user().expect("kernel session account")
 }
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_tuna-compositor"))

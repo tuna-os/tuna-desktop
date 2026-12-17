@@ -38,12 +38,13 @@ use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use tuna_shell_control::{
-    decode_frame, encode_frame, ActivationToken, CommandKind, CommandStatus, DecodeError,
+    decode_frame, encode_frame, framing, ActivationToken, CommandKind, CommandStatus, DecodeError,
     ErrorKind, Message, OutputInfo, ProtocolVersion, StateOp, SwitcherAction, WorkspaceInfo,
-    CURRENT_VERSION, MAX_FRAME_BYTES,
+    CURRENT_VERSION,
 };
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
+use crate::osk::InputPanel;
 use crate::state::{StateChange, StateModel, TokenPolicy, TokenStore, WindowEntry};
 
 /// How soon the hub wants another [`ControlHub::poll`] while a handshake
@@ -112,21 +113,11 @@ impl ControlConn {
     /// length cap is enforced from the prefix before any body is awaited.
     pub fn read_frame(&mut self) -> Result<Message, ControlError> {
         loop {
-            if self.rbuf.len() >= 4 {
-                let len =
-                    u32::from_le_bytes([self.rbuf[0], self.rbuf[1], self.rbuf[2], self.rbuf[3]])
-                        as usize;
-                if len > MAX_FRAME_BYTES {
-                    return Err(ControlError::Decode(DecodeError::Oversize {
-                        len,
-                        max: MAX_FRAME_BYTES,
-                    }));
-                }
-                if self.rbuf.len() >= 4 + len {
-                    let frame = self.rbuf[..4 + len].to_vec();
-                    self.rbuf.drain(..4 + len);
-                    return decode_frame(&frame).map_err(ControlError::Decode);
-                }
+            if let Some(total) = framing::complete_frame_len(&self.rbuf)
+                .map_err(|e| ControlError::Decode(e.into()))?
+            {
+                let frame: Vec<u8> = self.rbuf.drain(..total).collect();
+                return decode_frame(&frame).map_err(ControlError::Decode);
             }
             let mut chunk = [0u8; 8192];
             match self.stream.read(&mut chunk) {
@@ -195,12 +186,7 @@ impl ControlConn {
     /// at once) already arrived. The socket is then not readable, so the
     /// loop must come back without waiting for it.
     pub fn has_buffered_frame(&self) -> bool {
-        if self.rbuf.len() < 4 {
-            return false;
-        }
-        let len =
-            u32::from_le_bytes([self.rbuf[0], self.rbuf[1], self.rbuf[2], self.rbuf[3]]) as usize;
-        len > MAX_FRAME_BYTES || self.rbuf.len() >= 4 + len
+        !matches!(framing::complete_frame_len(&self.rbuf), Ok(None))
     }
 }
 
@@ -222,6 +208,19 @@ pub fn deny_all_tokens(_: &ActivationToken, _: Option<&str>) -> bool {
 }
 
 /// Outcome of [`Session::handle_next`]: what one inbound frame produced.
+/// Which windows reach one dock surface ([`Message::DockOverlap`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DockOverlap {
+    /// Any normal window or dialog on the active workspace.
+    pub any: bool,
+    /// One of the focused window's app.
+    pub focused_app: bool,
+    /// A maximized or fullscreen one.
+    pub maximized: bool,
+    /// A fullscreen window is shown on the dock's output.
+    pub fullscreen: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handled {
     /// A shell command was answered with `CommandResult`.
@@ -335,6 +334,10 @@ pub struct Session<'a> {
     shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` keeps), drained by the hub.
     display_change: Vec<bool>,
+    /// Switch-monitor popup choices, drained by the hub.
+    switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536), drained by the hub.
+    rotate_monitor: usize,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -360,6 +363,12 @@ pub struct Session<'a> {
     /// Latest `SetInputSettings` from the shell, drained by the hub.
     input_settings: Option<tuna_shell_control::InputSettings>,
     wellbeing_effects: Option<(bool, bool)>,
+    blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
+    blur_style: Option<(u32, u32)>,
+    dock_pressure: Option<u32>,
+    activities_bounds: Option<(u32, u32)>,
+    clipboard_settings: Option<(bool, u32, u32, u32)>,
+    clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
     screenshot_pointer: Option<(i32, i32)>,
@@ -388,6 +397,18 @@ pub struct Session<'a> {
     close_menu_unanimated: bool,
     /// Close-dialog answers `(window, response)`, drained by the hub.
     close_dialog_responses: Vec<(u64, tuna_shell_control::CloseDialogResponse)>,
+    /// An admitted `WakeUpScreen`, drained by the hub.
+    wake_up_screen: bool,
+    /// The session-bus unique name the supervised shell declared over this
+    /// session (`DeclareBusName`), read by [`ControlHub::shell_bus_names`].
+    bus_name: Option<String>,
+    /// Admitted `BeginStartupSequence`s `(app_id, wm_class)`, drained by the hub.
+    startup_sequences: Vec<(String, Option<String>)>,
+    /// The hub's published remote access grants a `StopRemoteAccess` may
+    /// name (#1162 F2).
+    remote_access: std::rc::Rc<Vec<tuna_shell_control::RemoteAccessHandle>>,
+    /// Grants the shell stopped, drained by the hub.
+    remote_access_stops: Vec<(tuna_shell_control::RemoteAccessKind, u64)>,
 }
 
 impl std::fmt::Debug for Session<'_> {
@@ -466,6 +487,8 @@ impl<'a> Session<'a> {
             window_actions: Vec::new(),
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
+            switch_monitor: Vec::new(),
+            rotate_monitor: 0,
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
@@ -476,6 +499,12 @@ impl<'a> Session<'a> {
             auth_cancel: false,
             input_settings: None,
             wellbeing_effects: None,
+            blur_windows: None,
+            blur_style: None,
+            dock_pressure: None,
+            activities_bounds: None,
+            clipboard_settings: None,
+            clipboard_actions: Vec::new(),
             icon_geometries: None,
             screen_reader: None,
             screenshot_pointer: None,
@@ -490,6 +519,11 @@ impl<'a> Session<'a> {
             pad_osd_closed: Vec::new(),
             close_menu_unanimated: false,
             close_dialog_responses: Vec::new(),
+            wake_up_screen: false,
+            bus_name: None,
+            startup_sequences: Vec::new(),
+            remote_access: std::rc::Rc::default(),
+            remote_access_stops: Vec::new(),
         };
         let msg = match session.conn.read_frame() {
             Ok(msg) => msg,
@@ -590,6 +624,11 @@ impl<'a> Session<'a> {
         self.idle_timeout.take()
     }
 
+    /// Whether the shell woke the locked screen since the last call.
+    pub fn take_wake_up_screen(&mut self) -> bool {
+        std::mem::take(&mut self.wake_up_screen)
+    }
+
     /// Replace this session's lockdown policy (#357). The hub pushes
     /// its live policy here on accept and refresh; tests inject a
     /// restrictive policy to prove `Lock` denies under it.
@@ -616,7 +655,8 @@ impl<'a> Session<'a> {
     /// Peers older than 0.42 cannot decode `ConfirmDisplayChange`, nor
     /// older than 0.45 the tablet OSD messages, nor older than 0.48
     /// `WorkspaceProgress`, nor older than 0.49 `OverviewSwipe`, nor older
-    /// than 0.50 the close-dialog messages, and receive nothing.
+    /// than 0.50 the close-dialog messages, nor older than 0.61
+    /// `OskGesture`, and receive nothing.
     pub fn send_window_menu(&mut self, menu: &Message) -> Result<(), ControlError> {
         if matches!(menu, Message::ConfirmDisplayChange { .. }) && self.peer_minor < 42 {
             return Ok(());
@@ -643,6 +683,9 @@ impl<'a> Session<'a> {
                 | Message::ClosePadOsd { .. }
         );
         if tablet && self.peer_minor < 45 {
+            return Ok(());
+        }
+        if matches!(menu, Message::OskGesture { .. }) && self.peer_minor < 61 {
             return Ok(());
         }
         self.conn.write_frame(menu)
@@ -681,16 +724,32 @@ impl<'a> Session<'a> {
     }
 
     /// Send what GNOME's on-screen keyboard follows (#349). Peers older
-    /// than 0.43 cannot decode it and receive nothing.
+    /// than 0.43 cannot decode it and receive nothing; an input-panel OFF
+    /// request follows the update as `HideInputPanel`, only to peers of
+    /// 0.62 and newer.
     pub fn send_on_screen_keyboard(&mut self, osk: OskBroadcast) -> Result<(), ControlError> {
         if self.peer_minor < 43 {
             return Ok(());
         }
         self.conn.write_frame(&Message::OnScreenKeyboard {
             focus: osk.focus,
-            show: osk.show,
+            show: osk.panel == Some(InputPanel::On),
             touch_auto: osk.touch_auto,
-        })
+        })?;
+        if osk.panel == Some(InputPanel::Off) && self.peer_minor >= 62 {
+            self.conn.write_frame(&Message::HideInputPanel)?;
+        }
+        Ok(())
+    }
+
+    /// Send the on-screen keyboard's Shift decision from the focused
+    /// field's surrounding text (#1201). Peers older than 0.68 cannot
+    /// decode it and receive nothing.
+    pub fn send_osk_auto_shift(&mut self, shift: Option<bool>) -> Result<(), ControlError> {
+        if self.peer_minor < 68 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::OskAutoShift { shift })
     }
 
     /// Send mutter's seat touch-mode (#502), which picks the unlock
@@ -704,6 +763,104 @@ impl<'a> Session<'a> {
             .write_frame(&Message::SeatTouchMode { touch_mode })
     }
 
+    /// Tell the shell a push past the hidden dock's edge on `output`
+    /// reveals it. Peers older than 0.73 cannot decode it and receive
+    /// nothing.
+    pub fn send_dock_pressure(&mut self, output: &str) -> Result<(), ControlError> {
+        if self.peer_minor < 73 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::DockPressure {
+            output: output.to_owned(),
+        })
+    }
+
+    /// Send the clipboard and its history (#1556). Peers older than 0.80
+    /// cannot decode the `ClipItem::thumbnail` field and receive nothing.
+    pub fn send_clipboard_history(
+        &mut self,
+        current: &Option<tuna_shell_control::ClipItem>,
+        items: &[tuna_shell_control::ClipItem],
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 80 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ClipboardHistory {
+            current: current.clone(),
+            items: items.to_vec(),
+        })
+    }
+
+    /// Send a clipboard entry's text the shell asked to show (reveal or
+    /// Edit sub-view). Peers older than 0.75 cannot decode it and receive
+    /// nothing.
+    pub fn send_clipboard_revealed(&mut self, id: u64, text: &str) -> Result<(), ControlError> {
+        if self.peer_minor < 75 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ClipboardRevealed {
+            id,
+            text: tuna_shell_control::Secret(text.to_owned()),
+        })
+    }
+
+    /// Send whether a window reaches the GTK shell's top bar. Peers older
+    /// than 0.63 cannot decode it and receive nothing.
+    pub fn send_window_near_panel(&mut self, near: bool) -> Result<(), ControlError> {
+        if self.peer_minor < 63 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::WindowNearPanel { near })
+    }
+
+    /// Send a window's attention flags (gnome-shell's "is ready"
+    /// notification). Peers older than 0.64 cannot decode it and receive
+    /// nothing.
+    pub fn send_window_attention(
+        &mut self,
+        window: u64,
+        (demands_attention, urgent): (bool, bool),
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 64 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::WindowAttention {
+            window,
+            demands_attention,
+            urgent,
+        })
+    }
+
+    /// Send whether an overview window drag is running. Peers older than
+    /// 0.67 cannot decode it and receive nothing.
+    pub fn send_overview_window_drag(&mut self, dragging: bool) -> Result<(), ControlError> {
+        if self.peer_minor < 67 {
+            return Ok(());
+        }
+        self.conn
+            .write_frame(&Message::OverviewWindowDrag { dragging })
+    }
+
+    /// Send which windows reach the shell's dock on `output` (Dash to
+    /// Dock's intellihide). Peers older than 0.70 cannot decode it and
+    /// receive nothing.
+    pub fn send_dock_overlap(
+        &mut self,
+        output: &str,
+        overlap: DockOverlap,
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 70 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::DockOverlap {
+            output: output.to_owned(),
+            any: overlap.any,
+            focused_app: overlap.focused_app,
+            maximized: overlap.maximized,
+            fullscreen: overlap.fullscreen,
+        })
+    }
+
     /// Send whether the lock screen is shown (the curtain has landed on
     /// a locked session). Peers older than 0.51 cannot decode it and
     /// receive nothing.
@@ -712,6 +869,33 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         self.conn.write_frame(&Message::LockScreenShown { shown })
+    }
+
+    /// Send every active remote access grant (#1162 F2). Peers older than
+    /// 0.54 cannot decode it and receive nothing.
+    pub fn send_remote_access(
+        &mut self,
+        handles: &[tuna_shell_control::RemoteAccessHandle],
+    ) -> Result<(), ControlError> {
+        if self.peer_minor < 54 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::RemoteAccess {
+            handles: handles.to_vec(),
+        })
+    }
+
+    /// Send what GNOME's switch-monitor popup reads (#1195). Peers older
+    /// than 0.77 cannot decode it and receive nothing.
+    pub fn send_monitor_switch(&mut self, state: MonitorSwitchState) -> Result<(), ControlError> {
+        if self.peer_minor < 77 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::MonitorSwitch {
+            can_switch: state.can_switch,
+            has_builtin: state.has_builtin,
+            current: state.current,
+        })
     }
 
     /// Send where the overview's window previews sit.
@@ -894,6 +1078,17 @@ impl<'a> Session<'a> {
                         kind: ErrorKind::UnknownCommand,
                     });
                 }
+                if matches!(input, tuna_shell_control::OskInput::Delete { .. })
+                    && self.peer_minor < 68
+                {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "on-screen keyboard delete requires negotiated minor 68".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
                 // The lock screen's keyboard edits only its own prompt:
                 // nothing typed through the compositor while locked.
                 let applied = !self.locked.get();
@@ -914,6 +1109,84 @@ impl<'a> Session<'a> {
                 kind: CommandKind::SetScreenReader { enabled },
             } => {
                 self.screen_reader = Some(enabled);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetBlurStyle {
+                        sigma,
+                        brightness_milli,
+                    },
+            } => {
+                self.blur_style = Some((sigma, brightness_milli));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetDockPressure { threshold },
+            } => {
+                self.dock_pressure = Some(threshold);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetActivitiesBounds { start, width },
+            } => {
+                self.activities_bounds = Some((start, width));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetClipboardHistory {
+                        enabled,
+                        max_items,
+                        max_age_secs,
+                        sensitive_max_age_secs,
+                    },
+            } => {
+                self.clipboard_settings =
+                    Some((enabled, max_items, max_age_secs, sensitive_max_age_secs));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::ClipboardHistory { action },
+            } => {
+                self.clipboard_actions.push(action);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetBlurWindows { apps, all, except },
+            } => {
+                self.blur_windows =
+                    Some(crate::background_effect::WindowBlurPolicy { apps, all, except });
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1014,7 +1287,9 @@ impl<'a> Session<'a> {
                 // ends. One owed result per service; the password service
                 // shares the legacy unlock slot, so the two exclude each other.
                 let pending = match service {
-                    tuna_shell_control::AuthService::Password => &mut self.unlock_pending,
+                    // Smartcard shares the password conversation's Slot.
+                    tuna_shell_control::AuthService::Password
+                    | tuna_shell_control::AuthService::Smartcard => &mut self.unlock_pending,
                     tuna_shell_control::AuthService::Fingerprint => &mut self.fingerprint_pending,
                 };
                 if pending.is_some() || self.peer_minor < 44 {
@@ -1121,6 +1396,45 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::SwitchMonitor { config },
+            } => {
+                if !self.locked.get() {
+                    self.switch_monitor.push(config);
+                }
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::RotateMonitor,
+            } => {
+                if self.peer_minor < 79 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "rotate-monitor requires negotiated minor 79".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else {
+                    self.rotate_monitor += 1;
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
                 kind:
                     CommandKind::RequestPadOsd {
                         target,
@@ -1206,11 +1520,124 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::WakeUpScreen,
+            } => {
+                // screenShield.js `_wakeUpScreen`: only an active shield
+                // wakes; it never unlocks.
+                let status = if self.locked.get() {
+                    self.wake_up_screen = true;
+                    CommandStatus::Applied
+                } else {
+                    CommandStatus::Denied {
+                        reason: "not locked".into(),
+                    }
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::DeclareBusName { unique_name },
+            } => {
+                if self.peer_minor < 52 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "bus name declarations require negotiated minor 52".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // Only a session the hub bound to the supervised shell
+                // child (its pidfd-pinned peer) names the shell on D-Bus.
+                let status = if self.auth_owner.is_none() {
+                    CommandStatus::Denied {
+                        reason: "only the supervised shell declares its bus name".into(),
+                    }
+                } else if !is_unique_bus_name(&unique_name) {
+                    CommandStatus::Denied {
+                        reason: "not a unique bus name".into(),
+                    }
+                } else {
+                    self.bus_name = Some(unique_name);
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::BeginStartupSequence { app_id, wm_class },
+            } => {
+                if self.peer_minor < 53 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "startup sequences require negotiated minor 53".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // Bounded like titles; the compositor holds at most a
+                // handful (see `startup::MAX_SEQUENCES`).
+                let fits = |s: &str| !s.is_empty() && s.len() <= tuna_shell_control::MAX_TITLE_LEN;
+                let status = if fits(&app_id) && wm_class.as_deref().is_none_or(fits) {
+                    self.startup_sequences.push((app_id, wm_class));
+                    CommandStatus::Applied
+                } else {
+                    CommandStatus::Denied {
+                        reason: "invalid startup sequence".into(),
+                    }
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::StopRemoteAccess { kind, id: grant },
+            } => {
+                if self.peer_minor < 54 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "remote access stops require negotiated minor 54".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                // The revocation scan carries it out (drained by the hub).
+                // Stopping is always allowed, locked or not.
+                let status = if self
+                    .remote_access
+                    .iter()
+                    .any(|handle| handle.kind == kind && handle.id == grant)
+                {
+                    self.remote_access_stops.push((kind, grant));
+                    CommandStatus::Applied
+                } else {
+                    CommandStatus::Denied {
+                        reason: "unknown remote access grant".into(),
+                    }
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::WindowAction { window, action },
             } => {
                 // The window manager carries it out (drained by the hub);
                 // unknown windows are denied here, like CloseWindow.
-                let known = model.windows().any(|w| w.id == window);
+                let known = model.windows().any(|w| w.id == window)
+                    || action == tuna_shell_control::WindowAction::ToggleShowDesktop;
                 let status = if known {
                     self.window_actions.push((window, action));
                     CommandStatus::Applied
@@ -1341,6 +1768,15 @@ impl<'a> Session<'a> {
             | Message::KeyboardAidToggled { .. }
             | Message::DwellClickType { .. }
             | Message::OnScreenKeyboard { .. }
+            | Message::HideInputPanel
+            | Message::OskAutoShift { .. }
+            | Message::WindowNearPanel { .. }
+            | Message::WindowAttention { .. }
+            | Message::OverviewWindowDrag { .. }
+            | Message::DockOverlap { .. }
+            | Message::DockPressure { .. }
+            | Message::ClipboardHistory { .. }
+            | Message::ClipboardRevealed { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1355,6 +1791,9 @@ impl<'a> Session<'a> {
             | Message::ShowCloseDialog { .. }
             | Message::HideCloseDialog { .. }
             | Message::LockScreenShown { .. }
+            | Message::RemoteAccess { .. }
+            | Message::OskGesture { .. }
+            | Message::MonitorSwitch { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -1409,6 +1848,15 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::DwellClickType { .. } => "DwellClickType",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
+        Message::HideInputPanel => "HideInputPanel",
+        Message::OskAutoShift { .. } => "OskAutoShift",
+        Message::WindowNearPanel { .. } => "WindowNearPanel",
+        Message::WindowAttention { .. } => "WindowAttention",
+        Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
+        Message::DockOverlap { .. } => "DockOverlap",
+        Message::DockPressure { .. } => "DockPressure",
+        Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -1419,6 +1867,9 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::ShowCloseDialog { .. } => "ShowCloseDialog",
         Message::HideCloseDialog { .. } => "HideCloseDialog",
         Message::LockScreenShown { .. } => "LockScreenShown",
+        Message::RemoteAccess { .. } => "RemoteAccess",
+        Message::OskGesture { .. } => "OskGesture",
+        Message::MonitorSwitch { .. } => "MonitorSwitch",
     }
 }
 
@@ -1553,6 +2004,14 @@ fn apply_command(
                 );
             };
             if model.set_active_workspace(workspace) {
+                // Greppable end-to-end signal for the CI journey, as the
+                // compositor's built-in workspace keys emit: the GTK shell
+                // owns those keys in its own session, so its FocusWorkspace
+                // is the path that actually switches there.
+                eprintln!(
+                    "tuna-compositor: workspace now {}",
+                    model.active_workspace()
+                );
                 (CommandStatus::Applied, None)
             } else {
                 (
@@ -1590,6 +2049,8 @@ fn apply_command(
         | CommandKind::WindowAction { .. }
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
+        | CommandKind::SwitchMonitor { .. }
+        | CommandKind::RotateMonitor
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -1597,9 +2058,19 @@ fn apply_command(
         | CommandKind::PadOsdClosed { .. }
         | CommandKind::CloseMenuUnanimated
         | CommandKind::RespondCloseDialog { .. }
+        | CommandKind::WakeUpScreen
+        | CommandKind::DeclareBusName { .. }
+        | CommandKind::BeginStartupSequence { .. }
+        | CommandKind::StopRemoteAccess { .. }
         | CommandKind::SwitchInputSource { .. }
         | CommandKind::SetWindowIconGeometries { .. }
         | CommandKind::SetWellbeingEffects { .. }
+        | CommandKind::SetBlurWindows { .. }
+        | CommandKind::SetBlurStyle { .. }
+        | CommandKind::SetDockPressure { .. }
+        | CommandKind::SetActivitiesBounds { .. }
+        | CommandKind::SetClipboardHistory { .. }
+        | CommandKind::ClipboardHistory { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
         | CommandKind::MoveScreenshotPointer { .. }
@@ -1657,6 +2128,19 @@ pub struct PollOutcome {
     /// GNOME input settings the shell sent, if any.
     pub input_settings: Option<tuna_shell_control::InputSettings>,
     pub wellbeing_effects: Option<(bool, bool)>,
+    /// Which windows to blur behind as a whole, when the shell changed it.
+    pub blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
+    /// Blur my Shell's sigma and brightness (thousandths), when changed.
+    pub blur_style: Option<(u32, u32)>,
+    /// Dash to Dock's pressure threshold (0: off), when changed.
+    pub dock_pressure: Option<u32>,
+    /// Where the shell drew Activities (`start`, `width`), when sent.
+    pub activities_bounds: Option<(u32, u32)>,
+    /// `org.tuna.shell.clipboard`: enabled, max items, max age and
+    /// sensitive max age (s), when the shell sent them.
+    pub clipboard_settings: Option<(bool, u32, u32, u32)>,
+    /// What the user did in the clipboard history popover, in order.
+    pub clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     pub screen_reader: Option<bool>,
     pub screenshot_pointer: Option<(i32, i32)>,
@@ -1670,6 +2154,10 @@ pub struct PollOutcome {
     pub shortcut_consent: Vec<(u64, bool)>,
     /// Display-change dialog answers (`true` = Keep Changes), in order.
     pub display_change: Vec<bool>,
+    /// Switch-monitor choices (#1195), in order.
+    pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536).
+    pub rotate_monitor: usize,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -1678,6 +2166,14 @@ pub struct PollOutcome {
     pub close_menu_unanimated: bool,
     /// Close-dialog answers `(window, response)`, in order (#1035).
     pub close_dialog_responses: Vec<(u64, tuna_shell_control::CloseDialogResponse)>,
+    /// App launches' startup sequences `(app_id, wm_class)`, in order: the
+    /// busy cursor until their windows map (#1193).
+    pub startup_sequences: Vec<(String, Option<String>)>,
+    /// Remote access grants the shell stopped, in order (#1162 F2).
+    pub remote_access_stops: Vec<(tuna_shell_control::RemoteAccessKind, u64)>,
+    /// The shell asked to wake the locked screen (a lock-screen
+    /// notification, #348).
+    pub wake_up_screen: bool,
     /// Input-source switches to make (`true` backward), in order.
     pub input_source_switches: Vec<bool>,
     /// New switcher thumbnail frames, if the shell sent any.
@@ -1697,10 +2193,23 @@ pub struct PollOutcome {
 pub struct OskBroadcast {
     /// The field holding input-method focus (none while locked).
     pub focus: Option<tuna_shell_control::TextFieldFocus>,
-    /// An input-panel ON request not yet delivered.
-    pub show: bool,
+    /// An input-panel request not yet delivered.
+    pub panel: Option<InputPanel>,
     /// Touch-mode auto-show.
     pub touch_auto: bool,
+}
+
+/// What GNOME's switch-monitor popup reads from mutter's monitor manager
+/// (`Message::MonitorSwitch`, #1195). The default is what a shell assumes
+/// before any message: nothing to switch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorSwitchState {
+    /// `can_switch_config`: more than one available monitor.
+    pub can_switch: bool,
+    /// `has_builtin_panel`.
+    pub has_builtin: bool,
+    /// `get_switch_config`: `None` when any other configuration is in effect.
+    pub current: Option<tuna_shell_control::MonitorSwitchConfig>,
 }
 
 /// Peers accepted but not yet handshaken are capped so a same-user
@@ -1708,13 +2217,28 @@ pub struct OskBroadcast {
 pub const MAX_PENDING_PEERS: usize = 8;
 
 /// Kernel-reported credentials of a connected control peer
-/// (`SO_PEERCRED`): what the peer *is*, not what it claims.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// (`SO_PEERCRED`, plus `SO_PEERPIDFD`): what the peer *is*, not what it
+/// claims.
+#[derive(Clone, Debug)]
 pub struct PeerCred {
     /// Peer process id at connect time.
     pub pid: u32,
     /// Peer effective user id.
     pub uid: u32,
+    /// Descriptor pinned to the process that connected (`SO_PEERPIDFD`);
+    /// `None` on a kernel without it (before 6.5).
+    pub pidfd: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
+}
+
+impl PeerCred {
+    /// `pid` while the pinned process that connected is still alive. A
+    /// numeric PID without a pin, or the pin of an exited process, is no
+    /// identity: that number may since have been recycled.
+    pub fn pinned_pid(&self) -> Option<u32> {
+        use std::os::fd::AsFd;
+        let pidfd = self.pidfd.as_deref()?;
+        crate::capture_security::pidfd_live(pidfd.as_fd()).then_some(self.pid)
+    }
 }
 
 /// Who may hold a control session (#30).
@@ -1727,7 +2251,8 @@ pub struct PeerCred {
 pub enum PeerGate {
     /// Any peer running as our user (tests, unsupervised development).
     SameUser,
-    /// Only the supervised shell process with this pid, as our user.
+    /// Only the supervised shell process with this pid, as our user,
+    /// pinned by `SO_PEERPIDFD`.
     Pid(u32),
     /// Nobody: no shell is running (between restarts, or none spawned).
     Closed,
@@ -1735,8 +2260,11 @@ pub enum PeerGate {
 
 impl PeerGate {
     /// Whether a peer with `peer` credentials may hold a session.
-    /// Unknown credentials are refused: fail closed.
-    pub fn admits(self, peer: Option<PeerCred>, our_uid: u32) -> bool {
+    /// Unknown credentials are refused: fail closed. The shell's gate
+    /// matches only the live pinned process, so a connection made under a
+    /// PID that was later recycled onto the shell is refused, and so is
+    /// every peer on a kernel without `SO_PEERPIDFD`.
+    pub fn admits(self, peer: Option<&PeerCred>, our_uid: u32) -> bool {
         let Some(peer) = peer else {
             return false;
         };
@@ -1745,7 +2273,7 @@ impl PeerGate {
         }
         match self {
             Self::SameUser => true,
-            Self::Pid(pid) => peer.pid == pid,
+            Self::Pid(pid) => peer.pinned_pid() == Some(pid),
             Self::Closed => false,
         }
     }
@@ -1757,7 +2285,14 @@ pub fn peer_cred(stream: &UnixStream) -> Option<PeerCred> {
     Some(PeerCred {
         pid: u32::try_from(cred.pid.as_raw_nonzero().get()).ok()?,
         uid: cred.uid.as_raw(),
+        pidfd: crate::capture_security::socket_pidfd(stream).map(std::sync::Arc::new),
     })
+}
+
+/// Whether `name` is a connection's unique bus name (`:1.N`), the only
+/// kind the bus never hands to another connection.
+fn is_unique_bus_name(name: &str) -> bool {
+    name.starts_with(':') && zbus::names::UniqueName::try_from(name).is_ok()
 }
 
 /// Our effective uid, for [`PeerGate::admits`].
@@ -1819,6 +2354,8 @@ pub struct ControlHub {
     /// intent (level), steps are discrete events: each one is sent to
     /// every live session exactly once, retained until all sends land.
     switcher_queue: Vec<SwitcherAction>,
+    /// Outputs whose hidden dock a push revealed, not yet sent.
+    dock_pressure_queue: Vec<String>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away
     /// first takes them with it, as GNOME's clones die with its popup.
@@ -1834,14 +2371,52 @@ pub struct ControlHub {
     /// and the value every live session holds (#349).
     osk: OskBroadcast,
     osk_sent: Option<OskBroadcast>,
+    /// The focused field's revision and the keyboard's Shift decision
+    /// from its surrounding text, and what every live session holds
+    /// (#1201).
+    osk_shift: (u64, Option<bool>),
+    osk_shift_sent: (u64, Option<bool>),
     /// Mutter's seat touch-mode as last set by the runtime, and the
     /// value every live session holds (#502).
     touch_mode: bool,
     touch_mode_sent: Option<bool>,
+    /// Whether a window reaches the GTK top bar, as last set by the
+    /// runtime, and the value every live session holds.
+    panel_near: bool,
+    panel_near_sent: Option<bool>,
+    /// A window preview is being dragged in the overview (0.67).
+    window_drag: bool,
+    window_drag_sent: bool,
+    /// Each flagged window's attention flags `(demands_attention,
+    /// urgent)`, as last set by the runtime, and what every live session
+    /// holds.
+    attention: std::collections::BTreeMap<u64, (bool, bool)>,
+    attention_sent: std::collections::BTreeMap<u64, (bool, bool)>,
+    /// Which windows reach the shell's dock, per output, as last set by
+    /// the runtime, and what every live session holds.
+    docks: std::collections::BTreeMap<String, DockOverlap>,
+    docks_sent: std::collections::BTreeMap<String, DockOverlap>,
     /// Whether the lock screen is shown, as last set by the runtime, and
     /// the value every live session holds.
     lock_shown: bool,
     lock_shown_sent: Option<bool>,
+    /// The clipboard and its history (#1556) as last set by the runtime,
+    /// and whether every live session has it.
+    clipboard: (
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    ),
+    clipboard_sent: bool,
+    /// Sensitive clipboard texts to show once, not yet sent.
+    clipboard_reveals: Vec<(u64, String)>,
+    /// The active remote access grants as last set by the runtime, and
+    /// the list every live session holds (#1162 F2).
+    remote_access: std::rc::Rc<Vec<tuna_shell_control::RemoteAccessHandle>>,
+    remote_access_sent: std::rc::Rc<Vec<tuna_shell_control::RemoteAccessHandle>>,
+    /// What the switch-monitor popup reads, as last set by the runtime,
+    /// and the value every live session holds (#1195).
+    monitor_switch: MonitorSwitchState,
+    monitor_switch_sent: Option<MonitorSwitchState>,
     /// Output inventory last handed to [`set_outputs`](Self::set_outputs)
     /// (multi-monitor): the runtime refreshes this every tick from the
     /// compositor's tracking, and [`poll`](Self::poll) broadcasts it
@@ -1930,6 +2505,7 @@ impl ControlHub {
             lockdown,
             pad_targets: std::rc::Rc::default(),
             switcher_queue: Vec::new(),
+            dock_pressure_queue: Vec::new(),
             switcher_thumbnails_owner: None,
             accelerator_queue: Vec::new(),
             menu_queue: Vec::new(),
@@ -1938,11 +2514,32 @@ impl ControlHub {
             // No focus and no auto-show is what a shell assumes before
             // any message: only a change is owed.
             osk_sent: Some(OskBroadcast::default()),
+            // No decision is what a shell assumes before any message.
+            osk_shift: (0, None),
+            osk_shift_sent: (0, None),
             // No touch-mode is what a shell assumes before any message.
             touch_mode: false,
             touch_mode_sent: Some(false),
+            // No window near the bar is what a shell assumes before any
+            // message.
+            panel_near: false,
+            panel_near_sent: Some(false),
+            window_drag: false,
+            window_drag_sent: false,
+            attention: Default::default(),
+            attention_sent: Default::default(),
+            // No window over a dock is what a shell assumes.
+            docks: Default::default(),
+            docks_sent: Default::default(),
             lock_shown: false,
             lock_shown_sent: Some(false),
+            clipboard: (None, Vec::new()),
+            clipboard_sent: true,
+            clipboard_reveals: Vec::new(),
+            remote_access: std::rc::Rc::default(),
+            remote_access_sent: std::rc::Rc::default(),
+            monitor_switch: MonitorSwitchState::default(),
+            monitor_switch_sent: Some(MonitorSwitchState::default()),
             outputs: Vec::new(),
             native_outputs: Vec::new(),
             pointer_output: None,
@@ -2027,8 +2624,11 @@ impl ControlHub {
                 session.connection_id == lease.origin.connection
                     && session.auth_lease == Some(lease)
                     && session.auth_owner == Some(lease.owner)
-                    && PeerGate::Pid(lease.owner.pid).admits(self.session_peers[index], our_uid())
-                    && self.gate.admits(self.session_peers[index], our_uid())
+                    && PeerGate::Pid(lease.owner.pid)
+                        .admits(self.session_peers[index].as_ref(), our_uid())
+                    && self
+                        .gate
+                        .admits(self.session_peers[index].as_ref(), our_uid())
                     && session.conn.peer_live()
             })
     }
@@ -2070,6 +2670,30 @@ impl ControlHub {
         self.gate
     }
 
+    /// The session-bus unique names the supervised shell declared over its
+    /// live control sessions: bound to the current shell child, whose
+    /// `SO_PEERPIDFD`-pinned peer is still that child, and still connected.
+    /// Empty between restarts, under any other gate, and once the
+    /// declaring session or process ended. The bus never reuses a unique
+    /// name, so this identity cannot pass to another process.
+    pub fn shell_bus_names(&self) -> impl Iterator<Item = &str> + Clone {
+        let uid = our_uid();
+        let owner = self.auth_owner;
+        let gate = self.gate;
+        self.sessions
+            .iter()
+            .zip(&self.session_peers)
+            .filter(move |(session, peer)| {
+                owner.is_some_and(|owner| {
+                    session.auth_owner == Some(owner)
+                        && PeerGate::Pid(owner.pid).admits(peer.as_ref(), uid)
+                        && gate.admits(peer.as_ref(), uid)
+                        && session.conn.peer_live()
+                })
+            })
+            .filter_map(|(session, _)| session.bus_name.as_deref())
+    }
+
     /// Connections refused so far (gate or pending cap).
     pub fn refused_count(&self) -> u64 {
         self.refused
@@ -2089,13 +2713,31 @@ impl ControlHub {
             || self.previews != self.previews_sent
             || self.outputs != self.outputs_sent
             || !self.switcher_queue.is_empty()
+            || !self.dock_pressure_queue.is_empty()
             || self.osk_sent != Some(self.osk)
+            || self.osk_shift != self.osk_shift_sent
             || self.touch_mode_sent != Some(self.touch_mode)
+            || self.panel_near_sent != Some(self.panel_near)
+            || self.window_drag_sent != self.window_drag
+            || self.attention != self.attention_sent
+            || self.docks != self.docks_sent
             || self.lock_shown_sent != Some(self.lock_shown)
+            || !self.clipboard_sent
+            || !self.clipboard_reveals.is_empty()
+            || self.remote_access != self.remote_access_sent
+            || self.monitor_switch_sent != Some(self.monitor_switch)
             || !self.accelerator_queue.is_empty()
             || !self.menu_queue.is_empty()
             || self.sessions.iter().any(|s| s.owes_deltas(model));
         (owed || self.pending_count() > 0).then_some(RETRY)
+    }
+
+    /// When the windows' activation tokens are due for reissue
+    /// ([`TOKEN_REISSUE`]), so an idle loop wakes for it (#1542). `None`
+    /// with no window or no shell session: nothing holds a token then.
+    pub fn token_deadline(&self, model: &StateModel) -> Option<std::time::Instant> {
+        (!self.sessions.is_empty() && model.windows().next().is_some())
+            .then(|| self.tokens_reissued + TOKEN_REISSUE)
     }
 
     /// Accepted peers still waiting for their handshake round.
@@ -2144,17 +2786,26 @@ impl ControlHub {
     }
 
     /// Refresh what the on-screen keyboard follows (#349); the next
-    /// [`poll`](Self::poll) broadcasts a change. `show` queues one
-    /// input-panel ON request, dropped if focus is gone by then.
+    /// [`poll`](Self::poll) broadcasts a change. `panel` queues one
+    /// input-panel request, replacing an undelivered one as mutter's
+    /// later `set_input_panel_state` does; it is dropped if focus is gone
+    /// by then.
     pub fn set_on_screen_keyboard(
         &mut self,
         focus: Option<tuna_shell_control::TextFieldFocus>,
-        show: bool,
+        panel: Option<InputPanel>,
         touch_auto: bool,
     ) {
         self.osk.focus = focus;
         self.osk.touch_auto = touch_auto;
-        self.osk.show = (self.osk.show || show) && focus.is_some();
+        self.osk.panel = panel.or(self.osk.panel).filter(|_| focus.is_some());
+    }
+
+    /// Refresh the on-screen keyboard's Shift decision for the focused
+    /// field at `revision` (#1201); the next [`poll`](Self::poll) sends
+    /// it once per revision, and a `None` only to clear a decision.
+    pub fn set_osk_auto_shift(&mut self, revision: u64, shift: Option<bool>) {
+        self.osk_shift = (revision, shift);
     }
 
     /// Refresh mutter's seat touch-mode (#502); the next
@@ -2163,10 +2814,75 @@ impl ControlHub {
         self.touch_mode = touch_mode;
     }
 
+    /// Refresh whether a window reaches the GTK top bar; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_window_near_panel(&mut self, near: bool) {
+        self.panel_near = near;
+    }
+
+    /// Refresh whether an overview window drag is running; the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_overview_window_drag(&mut self, dragging: bool) {
+        self.window_drag = dragging;
+    }
+
+    /// A push past the hidden dock's edge on `output` reveals it: the next
+    /// [`poll`](Self::poll) tells the shell.
+    pub fn push_dock_pressure(&mut self, output: String) {
+        self.dock_pressure_queue.push(output);
+    }
+
+    /// Refresh which windows reach each dock surface, keyed by output;
+    /// the next [`poll`](Self::poll) broadcasts each change, a dock gone
+    /// from an output as nothing over it.
+    pub fn set_dock_overlap(&mut self, docks: std::collections::BTreeMap<String, DockOverlap>) {
+        self.docks = docks;
+    }
+
+    /// Refresh the flagged windows' attention flags; the next
+    /// [`poll`](Self::poll) broadcasts each change, an unflagged or
+    /// departed window as both off.
+    pub fn set_window_attention(
+        &mut self,
+        attention: std::collections::BTreeMap<u64, (bool, bool)>,
+    ) {
+        self.attention = attention;
+    }
+
     /// Refresh whether the lock screen is shown (the curtain landed on a
     /// locked session); the next [`poll`](Self::poll) broadcasts a change.
     pub fn set_lock_screen_shown(&mut self, shown: bool) {
         self.lock_shown = shown;
+    }
+
+    /// The clipboard or its history changed (#1556); the next
+    /// [`poll`](Self::poll) broadcasts it.
+    pub fn set_clipboard_history(
+        &mut self,
+        current: Option<tuna_shell_control::ClipItem>,
+        items: Vec<tuna_shell_control::ClipItem>,
+    ) {
+        self.clipboard = (current, items);
+        self.clipboard_sent = false;
+    }
+
+    /// A sensitive clipboard entry's text the shell asked to show; the
+    /// next [`poll`](Self::poll) sends it once to every live session.
+    pub fn push_clipboard_reveal(&mut self, id: u64, text: String) {
+        self.clipboard_reveals.push((id, text));
+    }
+
+    /// Refresh the active remote access grants (#1162 F2); the next
+    /// [`poll`](Self::poll) broadcasts a change, and every newcomer gets
+    /// them right after the handshake.
+    pub fn set_remote_access(&mut self, handles: Vec<tuna_shell_control::RemoteAccessHandle>) {
+        self.remote_access = std::rc::Rc::new(handles);
+    }
+
+    /// Refresh what the switch-monitor popup reads (#1195); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_monitor_switch(&mut self, state: MonitorSwitchState) {
+        self.monitor_switch = state;
     }
 
     /// Set the session environment (#59); the next [`poll`](Self::poll)
@@ -2182,17 +2898,23 @@ impl ControlHub {
         self.previews = (previews, hovered);
     }
 
+    /// The previews and hovered preview last handed to the shell's chrome.
+    pub fn overview_previews(&self) -> (&[tuna_shell_control::PreviewInfo], Option<u64>) {
+        (&self.previews.0, self.previews.1)
+    }
+
     /// Whether `origin`'s authentication result is still owed to a live,
     /// admitted, authenticated shell connection.
     pub fn origin_pending_live(&self, origin: crate::auth_owner::Origin) -> bool {
         self.sessions.iter().enumerate().any(|(i, session)| {
             session.connection_id == origin.connection
                 && session.owes_auth(origin.request)
-                && self.gate.admits(self.session_peers[i], our_uid())
+                && self.gate.admits(self.session_peers[i].as_ref(), our_uid())
                 && (!self.auth_owner_configured
                     || self.auth_owner.is_some_and(|owner| {
                         session.auth_owner == Some(owner)
-                            && PeerGate::Pid(owner.pid).admits(self.session_peers[i], our_uid())
+                            && PeerGate::Pid(owner.pid)
+                                .admits(self.session_peers[i].as_ref(), our_uid())
                     }))
                 && session.conn.peer_live()
         })
@@ -2348,6 +3070,12 @@ impl ControlHub {
         self.menu_queue.push(message);
     }
 
+    /// Tell the shell how GNOME's bottom-edge OSK drag goes (wire 0.61;
+    /// older peers receive nothing).
+    pub fn queue_osk_gesture(&mut self, phase: tuna_shell_control::OskGesturePhase) {
+        self.queue_message(Message::OskGesture { phase });
+    }
+
     /// Report a grabbed accelerator's press to the shell on the next poll.
     pub fn queue_accelerator(&mut self, action: u32, time: u32, mode: u32) {
         self.accelerator_queue.push((action, time, mode, false));
@@ -2394,7 +3122,7 @@ impl ControlHub {
         while let Ok((stream, _)) = self.listener.accept() {
             received = true;
             let cred = peer_cred(&stream);
-            if !self.gate.admits(cred, uid) || self.pending_count() >= MAX_PENDING_PEERS {
+            if !self.gate.admits(cred.as_ref(), uid) || self.pending_count() >= MAX_PENDING_PEERS {
                 // Dropping the stream closes it: the peer sees EOF
                 // before any state crosses the socket.
                 self.refused += 1;
@@ -2416,7 +3144,7 @@ impl ControlHub {
         // A narrowed gate evicts sessions it no longer admits.
         let mut i = 0;
         while i < self.sessions.len() {
-            if self.gate.admits(self.session_peers[i], uid) {
+            if self.gate.admits(self.session_peers[i].as_ref(), uid) {
                 i += 1;
             } else {
                 self.sessions.swap_remove(i);
@@ -2436,6 +3164,7 @@ impl ControlHub {
                 let workspace_before = model.active_workspace();
                 let deltas_ok = session.emit_deltas(model).is_ok();
                 session.pad_targets = self.pad_targets.clone();
+                session.remote_access = self.remote_access.clone();
                 let cmd_ok = match session.handle_next(model) {
                     Ok(_) => {
                         received = true;
@@ -2470,6 +3199,10 @@ impl ControlHub {
                         .display_change
                         .extend(std::mem::take(&mut session.display_change));
                     outcome
+                        .switch_monitor
+                        .extend(std::mem::take(&mut session.switch_monitor));
+                    outcome.rotate_monitor += std::mem::take(&mut session.rotate_monitor);
+                    outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));
                     outcome
@@ -2477,9 +3210,16 @@ impl ControlHub {
                         .extend(std::mem::take(&mut session.pad_osd_closed));
                     outcome.close_menu_unanimated |=
                         std::mem::take(&mut session.close_menu_unanimated);
+                    outcome.wake_up_screen |= session.take_wake_up_screen();
                     outcome
                         .close_dialog_responses
                         .extend(std::mem::take(&mut session.close_dialog_responses));
+                    outcome
+                        .startup_sequences
+                        .extend(std::mem::take(&mut session.startup_sequences));
+                    outcome
+                        .remote_access_stops
+                        .extend(std::mem::take(&mut session.remote_access_stops));
                     outcome
                         .input_source_switches
                         .extend(std::mem::take(&mut session.input_source_switches));
@@ -2544,6 +3284,24 @@ impl ControlHub {
                     if let Some(effects) = session.wellbeing_effects.take() {
                         outcome.wellbeing_effects = Some(effects);
                     }
+                    if let Some(policy) = session.blur_windows.take() {
+                        outcome.blur_windows = Some(policy);
+                    }
+                    if let Some(style) = session.blur_style.take() {
+                        outcome.blur_style = Some(style);
+                    }
+                    if let Some(threshold) = session.dock_pressure.take() {
+                        outcome.dock_pressure = Some(threshold);
+                    }
+                    if let Some(bounds) = session.activities_bounds.take() {
+                        outcome.activities_bounds = Some(bounds);
+                    }
+                    if let Some(settings) = session.clipboard_settings.take() {
+                        outcome.clipboard_settings = Some(settings);
+                    }
+                    outcome
+                        .clipboard_actions
+                        .append(&mut session.clipboard_actions);
                     if let Some(settings) = session.input_settings.take() {
                         outcome.input_settings = Some(settings);
                     }
@@ -2671,8 +3429,23 @@ impl ControlHub {
             }
             if all_sent {
                 // The input-panel request is an edge: sent once.
-                self.osk.show = false;
+                self.osk.panel = None;
                 self.osk_sent = Some(self.osk);
+            }
+        }
+        // After the update it belongs to; each revision once, and no
+        // decision twice in a row.
+        if self.osk_shift != self.osk_shift_sent {
+            let mut all_sent = true;
+            if self.osk_shift.1.is_some() || self.osk_shift_sent.1.is_some() {
+                for session in &mut self.sessions {
+                    if session.send_osk_auto_shift(self.osk_shift.1).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.osk_shift_sent = self.osk_shift;
             }
         }
         if self.touch_mode_sent != Some(self.touch_mode) {
@@ -2686,6 +3459,99 @@ impl ControlHub {
                 self.touch_mode_sent = Some(self.touch_mode);
             }
         }
+        if self.panel_near_sent != Some(self.panel_near) {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_window_near_panel(self.panel_near).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.panel_near_sent = Some(self.panel_near);
+            }
+        }
+        if self.window_drag_sent != self.window_drag {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_overview_window_drag(self.window_drag).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.window_drag_sent = self.window_drag;
+            }
+        }
+        if self.docks != self.docks_sent {
+            let changed: Vec<(String, DockOverlap)> = self
+                .docks
+                .keys()
+                .chain(self.docks_sent.keys())
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|output| {
+                    let now = self.docks.get(&output).copied().unwrap_or_default();
+                    let sent = self.docks_sent.get(&output).copied().unwrap_or_default();
+                    (now != sent).then_some((output, now))
+                })
+                .collect();
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                for (output, overlap) in &changed {
+                    if session.send_dock_overlap(output, *overlap).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.docks_sent = self.docks.clone();
+            }
+        }
+        if self.attention != self.attention_sent {
+            let changed: Vec<(u64, (bool, bool))> = self
+                .attention
+                .keys()
+                .chain(self.attention_sent.keys())
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter_map(|id| {
+                    let now = self.attention.get(&id).copied().unwrap_or_default();
+                    let sent = self.attention_sent.get(&id).copied().unwrap_or_default();
+                    (now != sent).then_some((id, now))
+                })
+                .collect();
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                for (id, flags) in &changed {
+                    if session.send_window_attention(*id, *flags).is_err() {
+                        all_sent = false;
+                    }
+                }
+            }
+            if all_sent {
+                self.attention_sent = self.attention.clone();
+            }
+        }
+        if !self.clipboard_sent {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session
+                    .send_clipboard_history(&self.clipboard.0, &self.clipboard.1)
+                    .is_err()
+                {
+                    all_sent = false;
+                }
+            }
+            self.clipboard_sent = all_sent;
+        }
+        // Shown once, never retried: a reveal the shell missed is asked
+        // for again.
+        for (id, text) in std::mem::take(&mut self.clipboard_reveals) {
+            for session in &mut self.sessions {
+                let _ = session.send_clipboard_revealed(id, &text);
+            }
+        }
         if self.lock_shown_sent != Some(self.lock_shown) {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -2695,6 +3561,28 @@ impl ControlHub {
             }
             if all_sent {
                 self.lock_shown_sent = Some(self.lock_shown);
+            }
+        }
+        if self.remote_access != self.remote_access_sent {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_remote_access(&self.remote_access).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.remote_access_sent = self.remote_access.clone();
+            }
+        }
+        if self.monitor_switch_sent != Some(self.monitor_switch) {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_monitor_switch(self.monitor_switch).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.monitor_switch_sent = Some(self.monitor_switch);
             }
         }
         if self.outputs != self.outputs_sent {
@@ -2711,6 +3599,11 @@ impl ControlHub {
         // Broadcast switcher drive events (002 workspaces): each queued
         // action goes to every live session exactly once; actions that
         // miss a session stay queued for the next poll.
+        for output in std::mem::take(&mut self.dock_pressure_queue) {
+            for session in &mut self.sessions {
+                let _ = session.send_dock_pressure(&output);
+            }
+        }
         if !self.switcher_queue.is_empty() {
             let pending = std::mem::take(&mut self.switcher_queue);
             let mut unsent = Vec::with_capacity(pending.len());
@@ -2756,7 +3649,7 @@ impl ControlHub {
         let uid = our_uid();
         for (stream, peer) in pending.into_iter().zip(peers) {
             // The gate may have narrowed since accept (shell restart).
-            if !self.gate.admits(peer, uid) {
+            if !self.gate.admits(peer.as_ref(), uid) {
                 self.refused += 1;
                 continue;
             }
@@ -2801,17 +3694,43 @@ impl ControlHub {
                     let _ = session.send_overview_previews(&self.previews.0, self.previews.1);
                 }
                 let osk = OskBroadcast {
-                    show: false,
+                    panel: None,
                     ..self.osk
                 };
                 if osk != OskBroadcast::default() {
                     let _ = session.send_on_screen_keyboard(osk);
                 }
+                if self.osk_shift.1.is_some() {
+                    let _ = session.send_osk_auto_shift(self.osk_shift.1);
+                }
                 if self.touch_mode {
                     let _ = session.send_seat_touch_mode(true);
                 }
+                if self.panel_near {
+                    let _ = session.send_window_near_panel(true);
+                }
+                if self.window_drag {
+                    let _ = session.send_overview_window_drag(true);
+                }
+                for (id, flags) in &self.attention {
+                    let _ = session.send_window_attention(*id, *flags);
+                }
+                for (output, overlap) in &self.docks {
+                    if *overlap != DockOverlap::default() {
+                        let _ = session.send_dock_overlap(output, *overlap);
+                    }
+                }
                 if self.lock_shown {
                     let _ = session.send_lock_screen_shown(true);
+                }
+                if !self.remote_access.is_empty() {
+                    let _ = session.send_remote_access(&self.remote_access);
+                }
+                if self.clipboard.0.is_some() || !self.clipboard.1.is_empty() {
+                    let _ = session.send_clipboard_history(&self.clipboard.0, &self.clipboard.1);
+                }
+                if self.monitor_switch != MonitorSwitchState::default() {
+                    let _ = session.send_monitor_switch(self.monitor_switch);
                 }
                 if self.pointer_output.is_some() {
                     let _ = session.send_window_menu(&Message::PointerOutput {
@@ -2843,6 +3762,7 @@ mod readiness_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+    use tuna_shell_control::MAX_FRAME_BYTES;
 
     #[test]
     fn buffered_complete_frames_require_continuation_but_partial_frames_wait_for_io() {
@@ -3025,6 +3945,15 @@ mod readiness_tests {
         assert_eq!(wakes, 2, "accepted peer must wake for its Hello");
         hub.poll(&mut model);
         assert_eq!(hub.sessions.len(), 1);
+        // #1542: the token reissue is a deadline only while a window
+        // holds a token for the shell.
+        assert_eq!(hub.token_deadline(&model), None);
+        let mut windowed = StateModel::new();
+        windowed.insert("a", None, 0);
+        let due = hub
+            .token_deadline(&windowed)
+            .expect("a window's token is due");
+        assert!(due <= std::time::Instant::now() + TOKEN_REISSUE);
         event_loop
             .dispatch(Some(Duration::ZERO), &mut wakes)
             .unwrap();
@@ -3453,6 +4382,14 @@ mod switcher_thumbnail_tests {
             .collect()
     }
 
+    /// The peer leaves. Shut the socket down rather than only dropping it:
+    /// a concurrently forked test child holds a duplicate of every open
+    /// descriptor until it execs, so a bare drop may not reach the hub as
+    /// EOF within `applied`'s rounds.
+    fn depart(client: ControlConn) {
+        client.stream.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
     #[test]
     fn a_departed_shell_takes_its_switcher_thumbnails_with_it() {
         let (_dir, mut hub, mut model) = setup();
@@ -3464,11 +4401,11 @@ mod switcher_thumbnail_tests {
         assert_eq!(drawn[0].len(), 2);
         assert_eq!(drain(&mut shell), [(1, CommandStatus::Applied)]);
         // Another peer leaving changes nothing.
-        drop(other);
+        depart(other);
         assert!(applied(&mut hub, &mut model).is_empty());
         assert_eq!(hub.sessions.len(), 1);
         // The shell dies mid-fade: the hub clears the drawn images once.
-        drop(shell);
+        depart(shell);
         assert_eq!(applied(&mut hub, &mut model), [Vec::new()]);
         assert!(hub.sessions.is_empty());
         assert!(applied(&mut hub, &mut model).is_empty());
@@ -3479,7 +4416,7 @@ mod switcher_thumbnail_tests {
         assert_eq!(applied(&mut hub, &mut model).len(), 1);
         send_thumbnails(&mut shell, 3, &[]);
         assert_eq!(applied(&mut hub, &mut model), [Vec::new()]);
-        drop(shell);
+        depart(shell);
         assert!(applied(&mut hub, &mut model).is_empty());
 
         // A replaced shell: the gate narrows to the new process and

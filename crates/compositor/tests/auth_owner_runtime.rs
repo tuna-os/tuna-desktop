@@ -43,6 +43,11 @@ fn connect() -> ControlConn {
 fn receive(conn: &mut ControlConn, wanted: impl FnMut(&Message) -> bool) -> Message {
     receive_until(conn, wanted, Instant::now() + LIMIT)
 }
+thread_local! {
+    /// Every frame this client read, in order, so a proof can inspect
+    /// traffic a narrower receive skipped past.
+    static SEEN: std::cell::RefCell<Vec<Message>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 fn receive_until(
     conn: &mut ControlConn,
     mut wanted: impl FnMut(&Message) -> bool,
@@ -51,8 +56,12 @@ fn receive_until(
     loop {
         assert!(Instant::now() < end, "control reply deadline");
         match conn.read_frame() {
-            Ok(m) if wanted(&m) => return m,
-            Ok(_) => {}
+            Ok(m) => {
+                SEEN.with(|seen| seen.borrow_mut().push(m.clone()));
+                if wanted(&m) {
+                    return m;
+                }
+            }
             Err(ControlError::WouldBlock) => {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -262,8 +271,16 @@ fn epoch_client() {
     // without the module ever being released to succeed.
     result(&mut original, 1, false);
     assert_helper_retired_unreleased(&root, 1);
-    assert_eq!(state(&root)["locked"], true);
-    assert_eq!(state(&root)["auth_owner"]["epoch"], 2);
+    // The control reply can overtake the state file, which the runtime
+    // republishes on its own tick (a stale file still shows epoch 1 and no
+    // pending attempt): wait for the post-injection publication.
+    assert_eq!(injected["after"], 2);
+    wait(|| {
+        let state = state(&root);
+        state["locked"] == true
+            && state["auth_owner"]["epoch"] == 2
+            && state["auth_owner"]["outer_pending"] == false
+    });
     drop(original);
     let mut replacement = connect();
     std::fs::write(root.join("release-2"), b"1").unwrap();
@@ -486,6 +503,7 @@ fn conversation_client() {
         state(&root)["locked"] == false
             && state(&root)["auth_owner"]["conversations"]["password"] == false
     });
+    assert_unlock_restored_session_intact(&mut a);
     // Unlocked: nothing to verify, so a new conversation is denied.
     begin(&mut a, 50, AuthService::Password);
     result(&mut a, 50, false);
@@ -501,10 +519,70 @@ fn conversation_client() {
             "wrong_pin_denied_with_problem": true,
             "cancel_denied_silently": true,
             "fresh_answers_unlock": true,
+            "unlock_restores_session_intact": true,
             "scope": "actual nested Runtime + private PAM helper + controlled multi-prompt module; no GTK, reader or installed stack"
         }),
     );
     std::thread::sleep(Duration::from_secs(2));
+}
+
+/// The production unlock (`Runtime::apply_verified_unlock`) hands the
+/// shell its session back intact: from the lock on, every snapshot was
+/// locked and window-free, until the unlocked one, which carries the
+/// windows and workspaces of the shell's first snapshot.
+fn assert_unlock_restored_session_intact(conn: &mut ControlConn) {
+    let snapshots = || -> Vec<(bool, Message)> {
+        SEEN.with(|seen| {
+            seen.borrow()
+                .iter()
+                .filter_map(|m| match m {
+                    Message::Snapshot { locked, .. } => Some((*locked, m.clone())),
+                    _ => None,
+                })
+                .collect()
+        })
+    };
+    let restored = |list: &[(bool, Message)]| {
+        list.iter()
+            .position(|(locked, _)| *locked)
+            .is_some_and(|at| list[at..].iter().any(|(locked, _)| !locked))
+    };
+    if !restored(&snapshots()) {
+        receive(conn, |m| {
+            matches!(m, Message::Snapshot { locked: false, .. })
+        });
+    }
+    let list = snapshots();
+    let content = |m: &Message| match m {
+        Message::Snapshot {
+            windows,
+            workspaces,
+            ..
+        } => (windows.clone(), workspaces.clone()),
+        _ => unreachable!(),
+    };
+    let (first_locked, first) = &list[0];
+    assert!(!first_locked, "the shell starts unlocked");
+    let lock_at = list
+        .iter()
+        .position(|(locked, _)| *locked)
+        .expect("locking sends a locked snapshot");
+    let unlock_at = lock_at
+        + list[lock_at..]
+            .iter()
+            .position(|(locked, _)| !locked)
+            .expect("unlocking sends an unlocked snapshot");
+    for (_, locked) in &list[lock_at..unlock_at] {
+        assert!(
+            content(locked).0.is_empty(),
+            "locked snapshots carry no windows"
+        );
+    }
+    assert_eq!(
+        content(&list[unlock_at].1),
+        content(first),
+        "unlock restores the session intact"
+    );
 }
 
 #[test]
@@ -818,20 +896,19 @@ impl FprintdStub {
             .read_line(&mut address)
             .unwrap();
         let address = address.trim().to_owned();
+        // Served from the start, the name taken after: an object server
+        // added to a built connection (`object_server().at`) starts
+        // listening in the background, so a client's first call could
+        // arrive before it does and go unanswered.
         let service = zbus::block_on(
             zbus::connection::Builder::address(address.as_str())
                 .method_timeout(Duration::from_secs(10))
+                .serve_at("/net/reactivated/Fprint/Manager", StubManager)
+                .serve_at(STUB_DEVICE, StubDevice)
+                .name("net.reactivated.Fprint")
                 .build(),
         )
         .unwrap();
-        zbus::block_on(service.request_name("net.reactivated.Fprint")).unwrap();
-        zbus::block_on(
-            service
-                .object_server()
-                .at("/net/reactivated/Fprint/Manager", StubManager),
-        )
-        .unwrap();
-        zbus::block_on(service.object_server().at(STUB_DEVICE, StubDevice)).unwrap();
         Self {
             daemon,
             address,
@@ -1002,7 +1079,13 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
         .env("TUNA_LOCK_TRACE", "1")
         .env("TUNA_XWAYLAND", "0")
         .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DBUS_SYSTEM_BUS_ADDRESS")
+        // No system bus unless a role brings its own: a GDM on the runner's
+        // would open a reauthentication channel and take the attempt off
+        // the private helper these roles prove.
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", root.path().join("no-system-bus").display()),
+        )
         .stdout(Stdio::null())
         .stderr(log);
     match &fprintd {
@@ -1028,6 +1111,15 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
             status.is_none(),
             "actual compositor exited before proof: {status:?}"
         );
+        // The supervised driver is libtest: its panic is in compositor.log,
+        // and the restarted driver cannot finish the proof it began.
+        let log = std::fs::read_to_string(root.path().join("compositor.log")).unwrap_or_default();
+        if let Some(at) = log.find("panicked at") {
+            panic!(
+                "supervised driver failed: {}",
+                log[at..].lines().take(4).collect::<Vec<_>>().join(" / ")
+            );
+        }
         assert!(Instant::now() < end, "actual runtime proof deadline");
         std::thread::sleep(Duration::from_millis(10));
     }

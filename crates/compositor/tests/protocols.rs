@@ -5,7 +5,8 @@
 //! together. xdg-decoration stays absent on purpose (Mutter parity).
 //! `EXPECTED` is what an ordinary client sees; `SHELL_ONLY` holds the
 //! globals the supervised shell's connection sees on top of it (#1048),
-//! and `SANDBOX_HIDDEN` the ones a client inside a
+//! `IME_BRIDGE_ONLY` the ones the compositor's own IBus bridge sees on
+//! top of it, and `SANDBOX_HIDDEN` the ones a client inside a
 //! wp_security_context_v1 does not see (#1046).
 
 use std::collections::BTreeMap;
@@ -38,6 +39,10 @@ use wayland_protocols::xdg::{
     },
 };
 
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+};
 use wayland_protocols::xdg::toplevel_icon::v1::client::{
     xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, xdg_toplevel_icon_v1::XdgToplevelIconV1,
 };
@@ -86,14 +91,18 @@ const ROUNDS: usize = 200;
 /// version. linux-dmabuf joins once a renderer reports formats (see
 /// below), and wl_output once an output is connected.
 const EXPECTED: &[(&str, u32)] = &[
+    ("ext_background_effect_manager_v1", 1),
     ("ext_idle_notifier_v1", 2),
     ("ext_session_lock_manager_v1", 1),
     ("wl_compositor", 6),
     ("wl_data_device_manager", 3),
+    ("wl_fixes", 1),
     ("wl_seat", 9),
     ("wl_shm", 2),
     ("wl_subcompositor", 1),
     ("wp_alpha_modifier_v1", 1),
+    ("wp_color_manager_v1", 2),
+    ("wp_color_representation_manager_v1", 1),
     ("wp_commit_timing_manager_v1", 1),
     ("wp_content_type_manager_v1", 1),
     ("wp_cursor_shape_manager_v1", 2),
@@ -107,9 +116,10 @@ const EXPECTED: &[(&str, u32)] = &[
     ("xdg_activation_v1", 1),
     ("xdg_session_manager_v1", 1),
     ("xdg_system_bell_v1", 1),
+    ("xdg_toplevel_drag_manager_v1", 1),
     ("xdg_toplevel_icon_manager_v1", 1),
     ("xdg_toplevel_tag_manager_v1", 1),
-    ("xdg_wm_base", 6),
+    ("xdg_wm_base", 7),
     ("xdg_wm_dialog_v1", 1),
     ("zwp_idle_inhibit_manager_v1", 1),
     ("zwp_keyboard_shortcuts_inhibit_manager_v1", 1),
@@ -118,8 +128,10 @@ const EXPECTED: &[(&str, u32)] = &[
     ("zwp_primary_selection_device_manager_v1", 1),
     ("zwp_relative_pointer_manager_v1", 1),
     ("zwp_tablet_manager_v2", 2),
-    ("zwp_text_input_manager_v3", 1),
+    ("zwp_text_input_manager_v3", 2),
+    ("zxdg_exporter_v1", 1),
     ("zxdg_exporter_v2", 1),
+    ("zxdg_importer_v1", 1),
     ("zxdg_importer_v2", 1),
     ("zxdg_output_manager_v1", 3),
 ];
@@ -131,6 +143,18 @@ const EXPECTED: &[(&str, u32)] = &[
 const SHELL_ONLY: &[(&str, u32)] = &[
     ("ext_foreign_toplevel_list_v1", 1),
     ("zwlr_layer_shell_v1", 4),
+];
+
+/// Globals filtered to the compositor's own IBus bridge connection: its
+/// registry is `EXPECTED` plus these, every other client's lacks them.
+/// They type for other clients and observe their text, so the filter is
+/// `ClientState::privileged` on the bridge flag (docs/security-model.md).
+/// `tuna_osk_input_v1` is the on-screen keyboard's private virtual-text
+/// route (#349, `crates/compositor/src/osk_ime.rs`).
+const IME_BRIDGE_ONLY: &[(&str, u32)] = &[
+    ("tuna_osk_input_v1", 1),
+    ("zwp_input_method_manager_v2", 1),
+    ("zwp_virtual_keyboard_manager_v1", 1),
 ];
 
 /// Globals of `EXPECTED` a client inside a wp_security_context_v1 does
@@ -158,6 +182,8 @@ struct Client {
     icons: Option<XdgToplevelIconManagerV1>,
     shm: Option<wayland_client::protocol::wl_shm::WlShm>,
     keyboard_serial: Option<u32>,
+    /// Interfaces each tagged registry announced.
+    tagged: BTreeMap<u32, Vec<String>>,
     token: Option<String>,
     /// ext-idle-notify events by notification tag: `true` for idled.
     idle_events: Vec<(u32, bool)>,
@@ -282,6 +308,23 @@ wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore XdgToplevel);
 wayland_client::delegate_noop!(Client: ignore XdgActivationV1);
+wayland_client::delegate_noop!(Client: ignore wayland_client::protocol::wl_fixes::WlFixes);
+
+/// A second registry, tagged: the interfaces each one announced.
+impl Dispatch<WlRegistry, u32> for Client {
+    fn event(
+        state: &mut Self,
+        _: &WlRegistry,
+        event: wl_registry::Event,
+        tag: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global { interface, .. } = event {
+            state.tagged.entry(*tag).or_default().push(interface);
+        }
+    }
+}
 
 impl Dispatch<ExtIdleNotificationV1, u32> for Client {
     fn event(
@@ -514,25 +557,325 @@ fn layer_shell_is_visible_and_bindable_only_by_the_supervised_shell() {
 }
 
 #[test]
+fn ime_bridge_globals_are_visible_only_to_the_supervised_bridge() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut app = connect(&mut comp);
+    let mut shell = connect_with(&mut comp, TestCompositor::add_shell_client);
+    let mut bridge = connect_with(&mut comp, TestCompositor::add_ime_bridge_client);
+    pump(
+        &mut comp,
+        &mut manager,
+        &mut [&mut app, &mut shell, &mut bridge],
+    );
+
+    // The bridge's registry is the ordinary one plus the filtered globals.
+    let mut expected: Vec<(String, u32)> = EXPECTED
+        .iter()
+        .chain(IME_BRIDGE_ONLY)
+        .map(|(k, v)| ((*k).to_owned(), *v))
+        .collect();
+    expected.sort();
+    assert_eq!(
+        seen_globals(&bridge),
+        expected,
+        "update IME_BRIDGE_ONLY and docs/protocols.md together"
+    );
+    for (interface, _) in IME_BRIDGE_ONLY {
+        assert!(
+            !app.client.globals.contains_key(*interface),
+            "{interface} must stay out of an ordinary client's registry"
+        );
+        assert!(
+            !shell.client.globals.contains_key(*interface),
+            "{interface} must stay out of the supervised shell's registry"
+        );
+    }
+}
+
+#[test]
 fn dmabuf_is_advertised_only_with_renderer_formats() {
     let mut comp = TestCompositor::new();
     let mut manager = comp.window_manager();
-    comp.state.enable_dmabuf(Vec::new());
+    comp.state.enable_dmabuf(Vec::new(), Some(RENDER_NODE));
     let mut peer = connect(&mut comp);
     pump(&mut comp, &mut manager, &mut [&mut peer]);
     assert!(!peer.client.globals.contains_key("zwp_linux_dmabuf_v1"));
 
-    comp.state
-        .enable_dmabuf(vec![smithay::backend::allocator::Format {
+    // No renderer device: version 3, as Mutter without
+    // EGL_EXT_device_drm(_render_node).
+    comp.state.enable_dmabuf(
+        vec![smithay::backend::allocator::Format {
             code: Fourcc::Argb8888,
             modifier: Modifier::Linear,
-        }]);
+        }],
+        None,
+    );
     let mut late = connect(&mut comp);
     pump(&mut comp, &mut manager, &mut [&mut late]);
     assert_eq!(
         late.client.globals.get("zwp_linux_dmabuf_v1").map(|g| g.1),
         Some(3)
     );
+}
+
+/// A stand-in import device: the gate only needs one to exist (timeline
+/// imports on it fail).
+#[cfg(feature = "drm")]
+fn stand_in_drm_device() -> smithay::backend::drm::DrmDeviceFd {
+    let file = std::fs::File::open("/dev/null").unwrap();
+    smithay::backend::drm::DrmDeviceFd::new(smithay::utils::DeviceFd::from(
+        std::os::fd::OwnedFd::from(file),
+    ))
+}
+
+/// Mutter creates wp_linux_drm_syncobj_manager_v1 only when every check of
+/// `meta_wayland_drm_syncobj_manager_new` passes; one missing capability
+/// keeps it away, all of them give version 1.
+#[cfg(feature = "drm")]
+#[test]
+fn explicit_sync_is_advertised_only_with_timeline_syncobj() {
+    use tuna_compositor::explicit_sync::SyncobjSupport;
+    let capable = || SyncobjSupport {
+        native_fence_sync: true,
+        device_path: Some("/dev/dri/renderD128".into()),
+        device: Some(stand_in_drm_device()),
+        timeline: true,
+        eventfd: true,
+    };
+    type Without = fn(&mut SyncobjSupport);
+    let lacking: [(&str, Without); 5] = [
+        ("native fence sync", |s| s.native_fence_sync = false),
+        ("EGL device node", |s| s.device_path = None),
+        ("opened device", |s| s.device = None),
+        ("timeline syncobj", |s| s.timeline = false),
+        ("syncobj eventfd", |s| s.eventfd = false),
+    ];
+    for (missing, without) in lacking {
+        let mut comp = TestCompositor::new();
+        let mut manager = comp.window_manager();
+        let mut support = capable();
+        without(&mut support);
+        assert!(!comp.state.enable_explicit_sync(support), "{missing}");
+        let mut peer = connect(&mut comp);
+        pump(&mut comp, &mut manager, &mut [&mut peer]);
+        assert!(
+            !peer
+                .client
+                .globals
+                .contains_key("wp_linux_drm_syncobj_manager_v1"),
+            "advertised without {missing}"
+        );
+    }
+
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    assert!(comp.state.enable_explicit_sync(capable()));
+    let mut peer = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        peer.client
+            .globals
+            .get("wp_linux_drm_syncobj_manager_v1")
+            .map(|g| g.1),
+        Some(1)
+    );
+}
+
+/// renderD128's device number (major 226, minor 128).
+const RENDER_NODE: u64 = (226 << 8) | 128;
+
+#[derive(Default)]
+struct Feedback {
+    main_device: Option<Vec<u8>>,
+    table: Option<(std::os::fd::OwnedFd, u32)>,
+    target_device: Option<Vec<u8>>,
+    indices: Vec<u16>,
+    tranche_flags: Option<u32>,
+    tranches: usize,
+    done: bool,
+}
+
+#[derive(Default)]
+struct DmabufClient {
+    globals: BTreeMap<String, (u32, u32)>,
+    feedback: Feedback,
+}
+
+impl Dispatch<WlRegistry, ()> for DmabufClient {
+    fn event(
+        state: &mut Self,
+        _: &WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global {
+            name,
+            interface,
+            version,
+        } = event
+        {
+            state.globals.insert(interface, (name, version));
+        }
+    }
+}
+
+impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for DmabufClient {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufFeedbackV1,
+        event: zwp_linux_dmabuf_feedback_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_linux_dmabuf_feedback_v1::Event;
+        let feedback = &mut state.feedback;
+        match event {
+            Event::MainDevice { device } => feedback.main_device = Some(device),
+            Event::FormatTable { fd, size } => feedback.table = Some((fd, size)),
+            Event::TrancheTargetDevice { device } => feedback.target_device = Some(device),
+            Event::TrancheFormats { indices } => feedback.indices.extend(
+                indices
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|i| u16::from_ne_bytes(*i)),
+            ),
+            Event::TrancheFlags { flags } => {
+                feedback.tranche_flags = Some(match flags {
+                    wayland_client::WEnum::Value(flags) => flags.bits(),
+                    wayland_client::WEnum::Unknown(bits) => bits,
+                })
+            }
+            Event::TrancheDone => feedback.tranches += 1,
+            Event::Done => feedback.done = true,
+            _ => {}
+        }
+    }
+}
+
+wayland_client::delegate_noop!(DmabufClient: ignore ZwpLinuxDmabufV1);
+
+#[test]
+fn dmabuf_feedback_names_the_renderer_device_like_mutter() {
+    // Mutter 51 (meta-wayland-dma-buf.c): with the EGL device's node the
+    // global is version 5 and the default feedback names that device
+    // with one tranche of the renderer's formats.
+    let mut comp = TestCompositor::new();
+    let formats = [
+        (Fourcc::Argb8888, Modifier::Linear),
+        (Fourcc::Xrgb8888, Modifier::Invalid),
+    ];
+    comp.state.enable_dmabuf(
+        formats
+            .iter()
+            .map(|&(code, modifier)| smithay::backend::allocator::Format { code, modifier })
+            .collect(),
+        Some(RENDER_NODE),
+    );
+    let (server, stream) = UnixStream::pair().unwrap();
+    comp.add_client(server);
+    let conn = Connection::from_socket(stream).unwrap();
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let registry = conn.display().get_registry(&qh, ());
+    let mut client = DmabufClient::default();
+    let mut pump = |client: &mut DmabufClient, comp: &mut TestCompositor| {
+        for _ in 0..10 {
+            queue.flush().unwrap();
+            comp.pump();
+            if let Some(guard) = queue.prepare_read() {
+                let _ = guard.read();
+            }
+            queue.dispatch_pending(client).unwrap();
+        }
+    };
+    pump(&mut client, &mut comp);
+    let (name, version) = client.globals["zwp_linux_dmabuf_v1"];
+    assert_eq!(version, 5);
+    let dmabuf: ZwpLinuxDmabufV1 = registry.bind(name, 5, &qh, ());
+    let _feedback = dmabuf.get_default_feedback(&qh, ());
+    pump(&mut client, &mut comp);
+
+    let feedback = &client.feedback;
+    assert!(feedback.done);
+    let device = RENDER_NODE.to_ne_bytes().to_vec();
+    assert_eq!(feedback.main_device.as_ref(), Some(&device));
+    assert_eq!(feedback.target_device.as_ref(), Some(&device));
+    assert_eq!(feedback.tranches, 1);
+    assert_eq!(feedback.tranche_flags, Some(0), "no scanout tranche");
+
+    // The format table: 16-byte (format, padding, modifier) entries the
+    // tranche indexes.
+    let (fd, size) = feedback.table.as_ref().expect("format table");
+    let mut table = vec![0u8; *size as usize];
+    let mut file = std::fs::File::from(fd.try_clone().unwrap());
+    std::io::Read::read_exact(&mut file, &mut table).unwrap();
+    let mut offered: Vec<(u32, u64)> = feedback
+        .indices
+        .iter()
+        .map(|&i| {
+            let entry = &table[usize::from(i) * 16..usize::from(i) * 16 + 16];
+            (
+                u32::from_ne_bytes(entry[0..4].try_into().unwrap()),
+                u64::from_ne_bytes(entry[8..16].try_into().unwrap()),
+            )
+        })
+        .collect();
+    offered.sort();
+    let mut expected: Vec<(u32, u64)> = formats
+        .iter()
+        .map(|&(code, modifier)| (code as u32, u64::from(modifier)))
+        .collect();
+    expected.sort();
+    assert_eq!(offered, expected);
+}
+
+#[test]
+fn wl_fixes_destroys_a_registry_and_its_announcements_stop() {
+    // Mutter 51 (meta-wayland-fixes.c): destroy_registry destroys the
+    // registry resource; later globals are announced to live registries
+    // only.
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut peer = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let qh = peer.queue.handle();
+    let (name, version) = peer.client.globals["wl_fixes"];
+    assert_eq!(version, 1);
+    let kept = peer._conn.display().get_registry(&qh, 1u32);
+    let dropped = peer._conn.display().get_registry(&qh, 2u32);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let fixes: wayland_client::protocol::wl_fixes::WlFixes = kept.bind(name, 1, &qh, ());
+    assert!(peer.client.tagged[&2].iter().any(|i| i == "wl_compositor"));
+    fixes.destroy_registry(&dropped);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+
+    // A new global: the renderer reports dmabuf formats.
+    let dmabuf = "zwp_linux_dmabuf_v1";
+    assert!(!peer.client.tagged[&1].iter().any(|i| i == dmabuf));
+    comp.state.enable_dmabuf(
+        vec![smithay::backend::allocator::Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        }],
+        None,
+    );
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(
+        peer.client.tagged[&1].iter().any(|i| i == dmabuf),
+        "a live registry hears the new global"
+    );
+    assert!(
+        !peer.client.tagged[&2].iter().any(|i| i == dmabuf),
+        "a destroyed registry hears nothing more"
+    );
+    fixes.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(peer.queue.dispatch_pending(&mut peer.client).is_ok());
 }
 
 fn mint(peer: &mut Peer, with_serial: bool) -> XdgActivationTokenV1 {
@@ -667,6 +1010,148 @@ fn background_clients_and_serial_less_tokens_cannot_steal_focus() {
     assert_eq!(focused_title(&manager).as_deref(), Some("front"));
 }
 
+/// A launcher hands focus to another app's mapped window, as Files does
+/// for an already-running app (GdkAppLaunchContext mints, the app's
+/// `gtk_window_present` activates). Mutter's `token_can_activate` checks
+/// the minting surface's focus and serial, never which client activates.
+#[test]
+fn launcher_token_activates_another_clients_mapped_window() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut app = connect(&mut comp);
+    let mut launcher = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    let app_window = window(&mut app, "app");
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    let _launcher_window = window(&mut launcher, "launcher");
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    assert_eq!(focused_title(&manager).as_deref(), Some("launcher"));
+
+    let _t = mint(&mut launcher, true);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    let token = launcher.client.token.take().expect("token issued");
+    app.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &app_window);
+    pump(&mut comp, &mut manager, &mut [&mut app, &mut launcher]);
+    assert_eq!(focused_title(&manager).as_deref(), Some("app"));
+}
+
+fn window_id(manager: &WindowManager, title: &str) -> u64 {
+    manager
+        .model()
+        .windows()
+        .find(|w| w.title == title)
+        .map(|w| w.id)
+        .expect("window mapped")
+}
+
+/// mutter 51 `meta-wayland-activation.c` `maybe_activate`: a token the
+/// compositor committed but `token_can_activate` refuses ends in
+/// `meta_window_set_demands_attention` (only on an obscured window), and
+/// one it never issued is ignored; focus clears the flag (`meta_window_focus`).
+#[test]
+fn refused_activation_demands_attention_until_the_window_takes_focus() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut back = connect(&mut comp);
+    let mut front = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let back_window = window(&mut back, "back");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let front_window = window(&mut front, "front");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let (back_id, front_id) = (window_id(&manager, "back"), window_id(&manager, "front"));
+
+    // Never issued: no startup sequence, nothing happens.
+    back.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate("not-a-token".into(), &back_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(!manager.demands_attention(back_id));
+
+    // The background client's token is refused: the window it names,
+    // under the focused one, demands attention instead of taking focus.
+    let _t = mint(&mut back, true);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let token = back.client.token.take().expect("token string");
+    back.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &back_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert_eq!(focused_title(&manager).as_deref(), Some("front"));
+    assert!(manager.demands_attention(back_id));
+    assert!(!manager.is_urgent(back_id));
+    assert_eq!(
+        manager.attention().into_iter().collect::<Vec<_>>(),
+        [(back_id, (true, false))]
+    );
+
+    // A refused token for the window on top, in full view: "there's no
+    // point setting the flag".
+    let _t = mint(&mut front, false);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let token = front.client.token.take().expect("token string");
+    front
+        .client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &front_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(!manager.demands_attention(front_id));
+
+    // Focus clears it.
+    manager.focus(&mut comp.state, Some(back_id));
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(!manager.demands_attention(back_id));
+    assert!(manager.attention().is_empty());
+}
+
+/// A window minimized or on another workspace is obscured by definition
+/// (`meta_window_set_demands_attention`), and one that closes takes its
+/// flag with it.
+#[test]
+fn a_hidden_window_demands_attention_and_closing_clears_it() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut back = connect(&mut comp);
+    let mut front = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let back_window = window(&mut back, "back");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let _front_window = window(&mut front, "front");
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let back_id = window_id(&manager, "back");
+    manager.minimize(&mut comp.state, back_id);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+
+    let _t = mint(&mut back, false);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    let token = back.client.token.take().expect("token string");
+    back.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &back_window);
+    pump(&mut comp, &mut manager, &mut [&mut back, &mut front]);
+    assert!(manager.demands_attention(back_id));
+    assert!(manager.is_minimized(back_id), "still hidden");
+
+    // The client goes, and its window with it (`unmanaged`).
+    drop((back_window, back));
+    pump(&mut comp, &mut manager, &mut [&mut front]);
+    assert!(manager.model().windows().all(|w| w.id != back_id));
+    assert!(!manager.demands_attention(back_id));
+    assert!(manager.attention().is_empty());
+}
+
 #[test]
 fn toplevel_icon_assignment_is_double_buffered_and_survives_resource_destroy() {
     let mut comp = TestCompositor::new();
@@ -780,7 +1265,7 @@ fn security_context_clients_see_no_privileged_global() {
         .map(|(k, v)| ((*k).to_owned(), *v))
         .collect();
     assert_eq!(seen_globals(&sandboxed), expected);
-    for (interface, _) in SHELL_ONLY {
+    for (interface, _) in SHELL_ONLY.iter().chain(IME_BRIDGE_ONLY) {
         assert!(
             !sandboxed.client.globals.contains_key(*interface),
             "{interface} must stay out of a sandboxed client's registry"
@@ -1081,4 +1566,50 @@ fn content_type_hint_is_recorded_per_surface_on_commit() {
     surface.commit();
     pump(&mut comp, &mut manager, &mut [&mut peer]);
     assert_eq!(surface_content_type(&mapped), Type::Video);
+}
+
+/// #1193, mutter 51 `token_commit` / `maybe_activate`: a minted
+/// activation token is a pending startup sequence (the busy cursor) until
+/// a window activates with it; one that never does times out after
+/// `STARTUP_TIMEOUT_MS`. A refused mint starts nothing.
+#[test]
+fn activation_tokens_are_startup_sequences_until_used() {
+    let mut comp = TestCompositor::new();
+    let mut manager = comp.window_manager();
+    let mut peer = connect(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let first = window(&mut peer, "first");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let _second = window(&mut peer, "second");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let _refused = mint(&mut peer, false);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(
+        !comp.state.startup.pending(Instant::now()),
+        "no serial, no sequence"
+    );
+    peer.client.token = None;
+    let _token = mint(&mut peer, true);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let token = peer.client.token.take().expect("token issued");
+    assert!(
+        comp.state.startup.pending(Instant::now()),
+        "busy while pending"
+    );
+    assert!(
+        !comp.state.startup.pending(
+            Instant::now() + tuna_compositor::startup::STARTUP_TIMEOUT + Duration::from_millis(1)
+        ),
+        "a sequence never used times out"
+    );
+    peer.client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &first);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(
+        !comp.state.startup.pending(Instant::now()),
+        "used: complete"
+    );
 }

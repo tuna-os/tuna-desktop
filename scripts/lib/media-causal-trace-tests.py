@@ -12,6 +12,17 @@ import unittest
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+
+def proof_text():
+    # tuna-gtk-shell-proof is split into parts it sources in place; read
+    # the whole logical script.
+    return ''.join((ROOT / p).read_text() for p in (
+        'scripts/tuna-gtk-shell-proof',
+        'scripts/lib/tuna-gtk-shell-proof-part-1.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-2.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-3.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-4.sh'))
+
 spec = importlib.util.spec_from_file_location('media_trace', HERE / 'media-causal-trace.py')
 trace = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(trace)
@@ -63,7 +74,7 @@ class TraceTests(unittest.TestCase):
     def test_actual_generated_wpctl_quoting_and_entry_exit(self):
         self.enabled()
         (self.root / 'bin').mkdir()
-        script = (ROOT / 'scripts/tuna-gtk-shell-proof').read_text()
+        script = proof_text()
         block = script.split('cat >"$ARTIFACTS/bin/wpctl" <<WPCTL\n', 1)[1].split('\nWPCTL', 1)[0]
         # Replace only the FIFO wake after the recorded mutation; no monitor needed.
         block = block.replace('"$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event', ':')
@@ -84,7 +95,7 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(rows[0]['args'], ['set-volume', '@DEFAULT_AUDIO_SINK@', '0.4800'])
 
     def test_timing_application_and_lock_contract(self):
-        proof = (ROOT / 'scripts/tuna-gtk-shell-proof').read_text()
+        proof = proof_text()
         section = proof.split('media_mark static-disable-before', 1)[1].split('gsettings set "$MEDIA_SCHEMA" volume-up "', 1)[0]
         self.assertEqual(section.count('sleep 0.7'), 2)
         self.assertEqual(section.count('xdotool key XF86AudioRaiseVolume'), 1)

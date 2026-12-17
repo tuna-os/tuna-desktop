@@ -123,7 +123,8 @@ gaps visible. The separate measured lane below enforces current module
 floors and artifact completeness for the registered cases.
 
 `measured-coverage.yml` separately runs instrumented workspace tests with
-Rust 1.94.1, LLVM tools, and cargo-llvm-cov 0.9.1. Its artifact contains raw
+LLVM tools and the Rust toolchain and cargo-llvm-cov version that the workflow
+pins. Its artifact contains raw
 LLVM JSON, test output, exact source revision, package/tool versions, the
 reproduction command, and a report of source line/region coverage for every
 crate and the lock, PAM unlock, session-lock and IPC modules. Missing crate

@@ -11,7 +11,10 @@
 //! and lock surfaces, never pinged; a toplevel of the supervised shell
 //! process would be skipped too. Pongs are Smithay's
 //! `XdgShellHandler::client_pong` (mutter's `xdg_wm_base_pong` →
-//! `meta_display_pong_for_serial`).
+//! `meta_display_pong_for_serial`). X11 windows that list `_NET_WM_PING`
+//! in `WM_PROTOCOLS` are pinged with it and answer through the root
+//! window (`meta_window_x11_ping`); X11 windows without it are never
+//! pinged, as in Mutter.
 //!
 //! The dialog: gnome-shell parents it to the window actor, so it covers
 //! the window, follows it and hides with it. The shell's GTK dialog is a
@@ -29,9 +32,18 @@ use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::wayland::shell::PingError;
 use tuna_shell_control::{CloseDialogResponse, Message, MAX_CLOSE_DIALOG_SIDE};
 
-use super::WindowManager;
+use super::{WindowManager, WindowSurface};
 use crate::unresponsive::{self, AliveChecks, Event, Response};
 use crate::State;
+
+/// Where a window's pings go.
+enum PingTarget {
+    /// `xdg_wm_base.ping` to the toplevel's client.
+    Xdg(ToplevelSurface),
+    /// `_NET_WM_PING` to an X11 window that supports it.
+    #[cfg(feature = "xwayland")]
+    X11(smithay::xwayland::X11Surface),
+}
 
 /// Where a shown close dialog sits, as last sent to the shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,16 +102,29 @@ impl WindowManager {
         self.alive.shell_pid = pid;
     }
 
-    /// The xdg toplevel `id` pings go to: none for X11 windows (Smithay
-    /// delivers no `_NET_WM_PING` replies) and the shell's own windows.
-    fn ping_target(&self, id: u64) -> Option<ToplevelSurface> {
+    /// Where `id`'s pings go: none for the shell's own windows or an X11
+    /// window that does not list `_NET_WM_PING`.
+    fn ping_target(&self, id: u64) -> Option<PingTarget> {
         let window = self.windows.get(&id)?;
-        let toplevel = window.surface.toplevel()?.clone();
-        let shell = self.alive.shell_pid.and_then(|pid| i32::try_from(pid).ok());
-        if shell.is_some() && self.alive.client_pid(toplevel.wl_surface()) == shell {
-            return None;
+        match window.surface.underlying_surface() {
+            WindowSurface::Wayland(_) => {
+                let toplevel = window.surface.toplevel()?.clone();
+                let shell = self.alive.shell_pid.and_then(|pid| i32::try_from(pid).ok());
+                if shell.is_some() && self.alive.client_pid(toplevel.wl_surface()) == shell {
+                    return None;
+                }
+                Some(PingTarget::Xdg(toplevel))
+            }
+            #[cfg(feature = "xwayland")]
+            WindowSurface::X11(surface) => surface
+                .supports_ping()
+                .then(|| PingTarget::X11(surface.clone())),
         }
-        Some(toplevel)
+    }
+
+    /// An X11 window answered `_NET_WM_PING`.
+    pub(super) fn x11_pong(&mut self, id: u64) {
+        self.alive.checks.pong(id);
     }
 
     /// `meta_window_check_alive`: ping `id` unless the check is disabled,
@@ -109,21 +134,34 @@ impl WindowManager {
         if self.lock_input_active || !self.alive.checks.can_ping(id) {
             return;
         }
-        let Some(toplevel) = self.ping_target(id) else {
+        let Some(target) = self.ping_target(id) else {
             return;
         };
         if self.alive.checks.check_alive(id, Instant::now()) {
-            self.ping(id, &toplevel);
+            self.ping(id, &target);
         }
     }
 
     /// `meta_window_wayland_ping`: `xdg_wm_base.ping` to the window's
     /// client. A client with a ping already out shares it (Smithay keeps
     /// one per client); a gone client cancels the check.
-    fn ping(&mut self, id: u64, toplevel: &ToplevelSurface) {
-        match toplevel.client().send_ping(SERIAL_COUNTER.next_serial()) {
-            Ok(()) | Err(PingError::PingAlreadyPending(_)) => {}
-            Err(PingError::DeadSurface) => self.alive.checks.cancel_ping(id),
+    /// `meta_window_x11_ping`: `_NET_WM_PING` with a fresh serial as its
+    /// timestamp; a window gone from the X server cancels the check.
+    fn ping(&mut self, id: u64, target: &PingTarget) {
+        match target {
+            PingTarget::Xdg(toplevel) => {
+                match toplevel.client().send_ping(SERIAL_COUNTER.next_serial()) {
+                    Ok(()) | Err(PingError::PingAlreadyPending(_)) => {}
+                    Err(PingError::DeadSurface) => self.alive.checks.cancel_ping(id),
+                }
+            }
+            #[cfg(feature = "xwayland")]
+            PingTarget::X11(surface) => {
+                let serial: u32 = SERIAL_COUNTER.next_serial().into();
+                if !matches!(surface.ping(serial), Ok(true)) {
+                    self.alive.checks.cancel_ping(id);
+                }
+            }
         }
     }
 
@@ -159,7 +197,7 @@ impl WindowManager {
         for event in self.alive.checks.tick(now) {
             if let Event::Ping(id) = event {
                 match self.ping_target(id) {
-                    Some(toplevel) => self.ping(id, &toplevel),
+                    Some(target) => self.ping(id, &target),
                     None => self.alive.checks.cancel_ping(id),
                 }
             }
@@ -212,11 +250,15 @@ impl WindowManager {
     /// our own process, the shell, or kill failed) the protocol error
     /// `meta_window_wayland_kill` posts on the window's surface.
     fn kill_window(&self, id: u64) {
-        let Some(toplevel) = self
-            .windows
-            .get(&id)
-            .and_then(|window| window.surface.toplevel())
-        else {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        #[cfg(feature = "xwayland")]
+        if let WindowSurface::X11(surface) = window.surface.underlying_surface() {
+            self.kill_x11_window(id, surface);
+            return;
+        }
+        let Some(toplevel) = window.surface.toplevel() else {
             return;
         };
         let surface = toplevel.wl_surface();
@@ -236,6 +278,32 @@ impl WindowManager {
             unresponsive::KILL_MESSAGE,
         );
         eprintln!("tuna-compositor: window {id} not responding; disconnected its client");
+    }
+
+    /// `meta_window_x11_kill`: SIGKILL to the client's process when its
+    /// pid is known (XRes), else `XKillClient`.
+    #[cfg(feature = "xwayland")]
+    fn kill_x11_window(&self, id: u64, surface: &smithay::xwayland::X11Surface) {
+        let pid = unresponsive::kill_target(
+            surface
+                .get_client_pid()
+                .ok()
+                .and_then(|pid| i32::try_from(pid).ok()),
+            std::process::id(),
+            self.alive.shell_pid,
+        );
+        if let Some(pid) = pid.and_then(rustix::process::Pid::from_raw) {
+            if rustix::process::kill_process(pid, rustix::process::Signal::KILL).is_ok() {
+                eprintln!("tuna-compositor: X11 window {id} not responding; killed its client");
+                return;
+            }
+        }
+        match surface.kill_client() {
+            Ok(()) => eprintln!("tuna-compositor: X11 window {id} not responding; XKillClient"),
+            Err(error) => {
+                eprintln!("tuna-compositor: X11 window {id} not responding; kill failed: {error}")
+            }
+        }
     }
 
     /// Where `id`'s dialog belongs: over its frame on the output it

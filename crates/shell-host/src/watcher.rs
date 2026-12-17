@@ -2,25 +2,26 @@
 //!
 //! The shell owns the `org.kde.StatusNotifierWatcher` name (GNOME
 //! sessions run no watcher, so nothing fights for it) and tracks the
-//! items that register. Icons paint into the bar's right edge beside
-//! the service tiles; a press opens the item's dbusmenu as a popup.
+//! items that register. Before the shell runs, the name is D-Bus
+//! activatable: `tuna-shell-gtk --status-notifier-watcher`
+//! ([`serve_until_replaced`]) holds it, replaceable, so an item started
+//! ahead of the shell (a `default.target` unit such as `tailscale
+//! systray`, whose library never retries) still registers; the shell then
+//! takes the name over and adopts the items the early watcher kept.
 //!
-//! The core ([`IndicatorHost`], layout, paint) is wire-free. The
-//! D-Bus edge ([`WatcherBus`]) polls on the panel's slow tick, or, once
+//! The core ([`IndicatorHost`]) is wire-free. The
+//! D-Bus edge ([`WatcherBus`]) polls on a slow tick, or, once
 //! [`WatcherBus::watch`] is set up, reports registrations, item change
 //! signals and vanished items as they happen — the same degradation
-//! shape as settings and tiles: no bus, or a taken watcher name, reads
+//! shape as settings: no bus, or a taken watcher name, reads
 //! as an empty host, never a hang.
 
 use std::sync::{Arc, Mutex};
 
 use futures_lite::StreamExt;
 
-use crate::overview::{
-    blit_glyph, glyph_index, put_pixel, ACCENT, BYTES_PER_PIXEL, DOT_GAP, DOT_MARGIN, DOT_SIZE,
-    FONT_SCALE, GLYPH_ADVANCE,
-};
-use crate::popup::Rect;
+/// ARGB32 / BGRA8888 pixel width in bytes.
+const BYTES_PER_PIXEL: usize = 4;
 
 /// Well-known watcher name and object path (kde StatusNotifier spec).
 pub const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
@@ -28,8 +29,6 @@ pub const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// Fallback item path when a registration carries no object path.
 pub const FALLBACK_ITEM_PATH: &str = "/StatusNotifierItem";
-/// Fallback menu path is per-item; empty means no menu.
-pub const INDICATOR_CELL: i32 = 28;
 
 /// Wire shape of the item `ToolTip` property: `(sa(iiay)ss)`.
 type WireToolTip = (String, Vec<Pixmap>, String, String);
@@ -37,8 +36,8 @@ type WireToolTip = (String, Vec<Pixmap>, String, String);
 /// One `a(iiay)` entry: width, height, big-endian ARGB32 bytes.
 pub type Pixmap = (i32, i32, Vec<u8>);
 
-/// One top-level dbusmenu row for the legacy one-level painter
-/// ([`paint_indicator_menu`]): labelled, visible, non-separator rows
+/// One top-level dbusmenu row for [`IndicatorItem`].
+/// ([`menu_entries`]): labelled, visible, non-separator rows
 /// of the root, submenus arriving as their parent row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuEntry {
@@ -288,135 +287,6 @@ impl IndicatorHost {
     }
 }
 
-/// Cells for `count` indicators extending left from `right_x` (the
-/// tile row's left edge) in a `strip_h`-high strip.
-pub fn indicator_cells(right_x: i32, strip_h: i32, count: usize) -> Vec<Rect> {
-    (0..count)
-        .map(|index| {
-            let x = right_x - (index as i32 + 1) * INDICATOR_CELL;
-            Rect {
-                x,
-                y: (strip_h - INDICATOR_CELL) / 2,
-                w: INDICATOR_CELL,
-                h: INDICATOR_CELL,
-            }
-        })
-        .collect()
-}
-
-/// Left edge a `count`-cell indicator row starts from, given the
-/// surface `width`: mirror of the tile packing in
-/// [`crate::popup::panel_layout`] (three dots from the right
-/// margin), so cells sit exactly left of the sound tile.
-pub fn indicator_right_x(width: i32) -> i32 {
-    width - DOT_MARGIN - 3 * DOT_SIZE - 2 * DOT_GAP - 4 - 4
-}
-
-/// Cell index under the strip point, if any.
-pub fn indicator_at(cells: &[Rect], x: i32, y: i32) -> Option<usize> {
-    cells.iter().position(|cell| cell.contains(x, y))
-}
-
-/// Paint indicator cells: pixmaps blit centered and clipped, named
-/// icons paint their initial like dock icons.
-pub fn paint_indicators(pixels: &mut [u8], width: i32, cells: &[Rect], items: &[IndicatorItem]) {
-    let stride = width as usize * BYTES_PER_PIXEL;
-    for (cell, item) in cells.iter().zip(items.iter()) {
-        // Cell frame so the indicator reads as a tile.
-        for dx in 0..cell.w {
-            put_pixel(pixels, stride, cell.x + dx, cell.y, ACCENT);
-            put_pixel(pixels, stride, cell.x + dx, cell.y + cell.h - 1, ACCENT);
-        }
-        match &item.icon {
-            IndicatorIcon::Pixmap {
-                width,
-                height,
-                argb,
-            } => {
-                let w = (*width).min(cell.w - 4).max(1);
-                let h = (*height).min(cell.h - 4).max(1);
-                let ox = cell.x + (cell.w - w) / 2;
-                let oy = cell.y + (cell.h - h) / 2;
-                // Nearest-sample the pixmap into the cell.
-                for dy in 0..h {
-                    for dx in 0..w {
-                        let sx = (dx * *width / w).clamp(0, *width - 1) as usize;
-                        let sy = (dy * *height / h).clamp(0, *height - 1) as usize;
-                        let from = (sy * *width as usize + sx) * BYTES_PER_PIXEL;
-                        let into =
-                            ((oy + dy) as usize * stride) + ((ox + dx) as usize * BYTES_PER_PIXEL);
-                        if let (Some(src), Some(dst)) = (
-                            argb.get(from..from + BYTES_PER_PIXEL),
-                            pixels.get_mut(into..into + BYTES_PER_PIXEL),
-                        ) {
-                            dst.copy_from_slice(src);
-                        }
-                    }
-                }
-            }
-            IndicatorIcon::Named(name) => {
-                let face = name.chars().next().unwrap_or('?');
-                if let Some(glyph) = glyph_index(face) {
-                    let gx = cell.x + (cell.w - 4 * FONT_SCALE) / 2;
-                    let gy = cell.y + (cell.h - 5 * FONT_SCALE) / 2;
-                    blit_glyph(pixels, stride, gx, gy, glyph, ACCENT);
-                }
-            }
-        }
-    }
-}
-
-/// Menu rows for an indicator popup: labels truncated to the box.
-pub fn paint_indicator_menu(pixels: &mut [u8], stride: usize, rect: &Rect, item: &IndicatorItem) {
-    const DIM: [u8; 4] = [0x4a, 0x44, 0x44, 0xff];
-    const ROW_H: i32 = 24;
-    let max_chars = ((rect.w - 24) / GLYPH_ADVANCE).max(1) as usize;
-    for (row, entry) in item.menu.iter().enumerate() {
-        let gy = rect.y + 10 + row as i32 * ROW_H;
-        if gy + ROW_H > rect.y + rect.h {
-            break;
-        }
-        let color = if entry.enabled { ACCENT } else { DIM };
-        let mut gx = rect.x + 12;
-        for ch in entry.label.chars().take(max_chars) {
-            if ch == ' ' {
-                gx += GLYPH_ADVANCE;
-                continue;
-            }
-            if let Some(glyph) = glyph_index(ch) {
-                blit_glyph(pixels, stride, gx, gy, glyph, color);
-            }
-            gx += GLYPH_ADVANCE;
-        }
-    }
-}
-
-/// Menu row under the popup point, if any.
-pub fn menu_row_at(rect: &Rect, y: i32, count: usize) -> Option<usize> {
-    const ROW_H: i32 = 24;
-    if count == 0 || y < rect.y + 10 {
-        return None;
-    }
-    let row = ((y - rect.y - 10) / ROW_H) as usize;
-    (row < count).then_some(row)
-}
-
-/// Paint box for indicator-menu row `index`: the inverse of
-/// [`menu_row_at`], so the keyboard focus ring lands where presses
-/// do. Slightly inset from the menu box edges.
-pub fn menu_row_rect(rect: &Rect, index: usize, count: usize) -> Option<Rect> {
-    const ROW_H: i32 = 24;
-    if index >= count {
-        return None;
-    }
-    Some(Rect {
-        x: rect.x + 4,
-        y: rect.y + 10 + index as i32 * ROW_H,
-        w: (rect.w - 8).max(0),
-        h: ROW_H,
-    })
-}
-
 /// Split a registration string into bus name and object path.
 pub fn split_service(service: &str) -> (String, String) {
     match service.split_once('/') {
@@ -658,6 +528,9 @@ fn spec_item_name(name: &str) -> bool {
 #[derive(Debug)]
 struct Watcher {
     state: Arc<Mutex<WatcherState>>,
+    /// Whether a host shows the items: the shell's watcher, not the
+    /// early one that only keeps registrations until the shell comes.
+    host: bool,
 }
 
 #[zbus::interface(interface = "org.kde.StatusNotifierWatcher")]
@@ -724,10 +597,12 @@ impl Watcher {
             .unwrap_or_default()
     }
 
-    /// This shell is the host.
+    /// The shell is the host; the early watcher has none yet, and items
+    /// that wait for one (libayatana-appindicator) hear
+    /// `StatusNotifierHostRegistered` once the shell takes over.
     #[zbus(property)]
     fn is_status_notifier_host_registered(&self) -> bool {
-        true
+        self.host
     }
 
     /// Watcher protocol version (always zero per the spec).
@@ -819,6 +694,158 @@ fn menu_path_of(props: &Props) -> Option<String> {
     (!path.is_empty() && path != "/" && path != "/NO_DBUSMENU").then_some(path)
 }
 
+/// The unique name owning `name`, if any.
+async fn name_owner(conn: &zbus::Connection, name: &str) -> Option<String> {
+    let name = zbus::names::BusName::try_from(name).ok()?;
+    let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
+    dbus.get_name_owner(name)
+        .await
+        .ok()
+        .map(|owner| owner.to_string())
+}
+
+/// `RegisteredStatusNotifierItems` of the watcher object served by
+/// `owner` (a unique name): what an early watcher kept for the shell.
+/// Only ids of the `bus/path` form the watcher itself records are taken.
+async fn registered_at(conn: &zbus::Connection, owner: &str) -> Vec<String> {
+    let Ok(reply) = conn
+        .call_method(
+            Some(owner),
+            WATCHER_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(WATCHER_NAME, "RegisteredStatusNotifierItems"),
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let Ok(value) = reply.body().deserialize::<zbus::OwnedVariant>() else {
+        return Vec::new();
+    };
+    let Ok(items) = Vec::<String>::try_from(value) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter(|id| {
+            let (bus, path) = split_service(id);
+            id.contains('/')
+                && zbus::names::UniqueName::try_from(bus.as_str()).is_ok()
+                && zbus::ObjectPath::try_from(path.as_str()).is_ok()
+        })
+        .collect()
+}
+
+/// Whether the early watcher should run in a session with this
+/// `XDG_CURRENT_DESKTOP`: a Tuna Desktop session (`Tuna:GNOME`), or one
+/// whose activation environment does not name a desktop yet. Another
+/// desktop's activation of the name (GNOME with the AppIndicator
+/// extension, Plasma) is left to that desktop's own watcher.
+pub fn early_watcher_wanted(current_desktop: Option<&str>) -> bool {
+    match current_desktop {
+        None => true,
+        Some(desktops) if desktops.trim().is_empty() => true,
+        Some(desktops) => desktops.split(':').any(|d| d.eq_ignore_ascii_case("Tuna")),
+    }
+}
+
+/// The D-Bus activated early watcher (`org.kde.StatusNotifierWatcher`
+/// before the shell runs): owns the name, replaceable, keeps every
+/// registration and forgets an item that leaves the bus. When the shell
+/// takes the name it keeps answering on its unique name for `grace`, so
+/// the shell can read what it kept, then returns. `Ok(false)` when the
+/// name was already owned (a watcher is there; nothing to do).
+pub fn serve_until_replaced(
+    address: Option<&str>,
+    grace: std::time::Duration,
+) -> zbus::Result<bool> {
+    let replaced = zbus::block_on(async move {
+        let state = Arc::new(Mutex::new(WatcherState::default()));
+        let watcher = Watcher {
+            state: state.clone(),
+            host: false,
+        };
+        let builder = match address {
+            Some(address) => zbus::connection::Builder::address(address),
+            None => zbus::connection::Builder::session(),
+        };
+        let conn = builder
+            .method_timeout(CALL_TIMEOUT)
+            .serve_at(WATCHER_PATH, watcher)
+            .build()
+            .await?;
+        let dbus = zbus::fdo::DBusProxy::new(&conn).await?;
+        let mut lost = dbus.receive_name_lost().await?;
+        let mut owners = dbus.receive_name_owner_changed().await?;
+        let reply = conn
+            .request_name_with_flags(
+                WATCHER_NAME,
+                zbus::fdo::RequestNameFlags::DO_NOT_QUEUE
+                    | zbus::fdo::RequestNameFlags::ALLOW_REPLACEMENT,
+            )
+            .await?;
+        if reply != zbus::fdo::RequestNameReply::PrimaryOwner {
+            return zbus::Result::Ok(None);
+        }
+        let replaced = async {
+            while let Some(signal) = lost.next().await {
+                if signal.args().is_ok_and(|a| a.name() == WATCHER_NAME) {
+                    break;
+                }
+            }
+        };
+        // An item that leaves the bus is forgotten, so the shell never
+        // adopts a stale registration.
+        let prune = async {
+            while let Some(signal) = owners.next().await {
+                let Ok(args) = signal.args() else {
+                    continue;
+                };
+                let name = args.name().to_string();
+                let new_owner = args
+                    .new_owner()
+                    .as_ref()
+                    .map(|owner| owner.to_string())
+                    .unwrap_or_default();
+                let gone: Vec<String> = match state.lock() {
+                    Ok(mut state) if vanished_item(&state.items, &name, &new_owner) => {
+                        let (gone, kept) = state
+                            .items
+                            .drain(..)
+                            .partition(|id| split_service(id).0 == name);
+                        state.items = kept;
+                        gone
+                    }
+                    _ => continue,
+                };
+                let server = conn.object_server();
+                if let Ok(watcher) = server.interface::<_, Watcher>(WATCHER_PATH).await {
+                    let emitter = watcher.signal_emitter();
+                    for id in &gone {
+                        let _ = Watcher::status_notifier_item_unregistered(emitter, id).await;
+                    }
+                    let _ = watcher
+                        .get()
+                        .await
+                        .registered_status_notifier_items_changed(emitter)
+                        .await;
+                }
+            }
+        };
+        futures_lite::future::or(replaced, prune).await;
+        Ok(Some(conn))
+    })?;
+    let Some(conn) = replaced else {
+        return Ok(false);
+    };
+    // Replaced: the connection keeps answering on its unique name long
+    // enough for the new owner to read the registrations, then leaves.
+    std::thread::sleep(grace);
+    drop(conn);
+    Ok(true)
+}
+
 /// D-Bus edge behind the host: owns the watcher role when the name
 /// is free and talks to the registered items.
 pub struct WatcherBus {
@@ -847,13 +874,26 @@ impl WatcherBus {
     /// the role. A taken name (or no bus) reads as no host: the bar
     /// keeps its tiles and nothing else changes.
     pub fn ensure(&mut self) -> bool {
+        self.connect(None)
+    }
+
+    /// Serve over an explicit bus address (`None` means the session
+    /// bus). Tests point this at a private daemon instead of setting
+    /// `DBUS_SESSION_BUS_ADDRESS` for the whole process; production
+    /// passes `None` through [`WatcherBus::ensure`].
+    fn connect(&mut self, address: Option<&str>) -> bool {
         if self.conn.is_some() {
             return true;
         }
         let watcher = Watcher {
             state: self.state.clone(),
+            host: true,
         };
-        let builder = zbus::connection::Builder::session()
+        let builder = match address {
+            Some(address) => zbus::connection::Builder::address(address),
+            None => zbus::connection::Builder::session(),
+        };
+        let builder = builder
             .method_timeout(CALL_TIMEOUT)
             .serve_at(WATCHER_PATH, watcher);
         let conn = match zbus::block_on(builder.build()) {
@@ -863,11 +903,29 @@ impl WatcherBus {
                 return false;
             }
         };
-        let reply = zbus::block_on(
-            conn.request_name_with_flags(WATCHER_NAME, zbus::fdo::RequestNameFlags::DO_NOT_QUEUE),
-        );
+        // The early watcher, if it ran, allows replacement: the shell
+        // takes over from it and adopts what it kept. Any other owner
+        // keeps the name and the bar shows no items, as before.
+        let previous = zbus::block_on(name_owner(&conn, WATCHER_NAME));
+        let reply = zbus::block_on(conn.request_name_with_flags(
+            WATCHER_NAME,
+            zbus::fdo::RequestNameFlags::DO_NOT_QUEUE
+                | zbus::fdo::RequestNameFlags::REPLACE_EXISTING,
+        ));
         match reply {
             Ok(zbus::fdo::RequestNameReply::PrimaryOwner) => {
+                if let Some(previous) =
+                    previous.filter(|p| Some(p.as_str()) != conn.unique_name().map(|u| u.as_str()))
+                {
+                    let adopted = zbus::block_on(registered_at(&conn, &previous));
+                    if let Ok(mut state) = self.state.lock() {
+                        for id in adopted {
+                            if !state.items.contains(&id) {
+                                state.items.push(id);
+                            }
+                        }
+                    }
+                }
                 // Items waiting for a host (KStatusNotifierItem,
                 // libayatana-appindicator) register on this signal.
                 zbus::block_on(async {
@@ -1286,7 +1344,6 @@ impl WatcherBus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overview::{BG, BYTES_PER_PIXEL};
 
     fn item(service: &str, icon: IndicatorIcon) -> IndicatorItem {
         IndicatorItem {
@@ -1813,102 +1870,6 @@ mod tests {
         assert!(parse_menu_layout(&garbage).is_empty());
     }
 
-    #[test]
-    fn indicator_cells_round_trip_through_hit_test() {
-        let cells = indicator_cells(1000, 32, 3);
-        assert_eq!(cells.len(), 3);
-        for (index, cell) in cells.iter().enumerate() {
-            assert_eq!((cell.w, cell.h), (INDICATOR_CELL, INDICATOR_CELL));
-            let cx = cell.x + cell.w / 2;
-            let cy = cell.y + cell.h / 2;
-            assert_eq!(indicator_at(&cells, cx, cy), Some(index));
-        }
-        // Cells extend left from the right edge in order.
-        assert!(cells[0].x > cells[1].x);
-        assert!(indicator_at(&cells, 0, 0).is_none());
-        assert!(indicator_at(&cells, cells[0].x + 1, 1000).is_none());
-    }
-
-    fn non_bg_count(pixels: &[u8]) -> usize {
-        let (chunks, _) = pixels.as_chunks::<BYTES_PER_PIXEL>();
-        chunks.iter().filter(|pixel| **pixel != BG).count()
-    }
-
-    #[test]
-    fn paint_indicators_and_menu_leave_non_bg_pixels() {
-        let named = item("named.service", IndicatorIcon::Named("test".to_owned()));
-        let pixmap = item(
-            "pixmap.service",
-            IndicatorIcon::Pixmap {
-                width: 2,
-                height: 2,
-                argb: vec![0xff; 2 * 2 * BYTES_PER_PIXEL],
-            },
-        );
-        let items = [named, pixmap];
-        let cells = indicator_cells(400, 32, items.len());
-        let mut pixels = vec![0u8; 400 * 32 * BYTES_PER_PIXEL];
-        for (i, byte) in pixels.iter_mut().enumerate() {
-            *byte = BG[i % BYTES_PER_PIXEL];
-        }
-        paint_indicators(&mut pixels, 400, &cells, &items);
-        assert!(
-            non_bg_count(&pixels) > 0,
-            "named and pixmap icons must paint over the strip face"
-        );
-
-        let rect = crate::popup::Rect {
-            x: 8,
-            y: 40,
-            w: 300,
-            h: 200,
-        };
-        let stride = 320 * BYTES_PER_PIXEL;
-        let with_rows = IndicatorItem {
-            menu: vec![MenuEntry {
-                id: 1,
-                label: "quit".to_owned(),
-                enabled: true,
-            }],
-            ..item("menu.service", IndicatorIcon::Named("m".to_owned()))
-        };
-        let mut menu_pixels = vec![0u8; 320 * 260 * BYTES_PER_PIXEL];
-        for (i, byte) in menu_pixels.iter_mut().enumerate() {
-            *byte = BG[i % BYTES_PER_PIXEL];
-        }
-        paint_indicator_menu(&mut menu_pixels, stride, &rect, &with_rows);
-        assert!(
-            non_bg_count(&menu_pixels) > 0,
-            "a labeled row must paint glyph pixels"
-        );
-        let empty_rows = IndicatorItem {
-            menu: Vec::new(),
-            ..item("menu.service", IndicatorIcon::Named("m".to_owned()))
-        };
-        let mut empty_pixels = vec![0u8; 320 * 260 * BYTES_PER_PIXEL];
-        for (i, byte) in empty_pixels.iter_mut().enumerate() {
-            *byte = BG[i % BYTES_PER_PIXEL];
-        }
-        paint_indicator_menu(&mut empty_pixels, stride, &rect, &empty_rows);
-        assert_eq!(non_bg_count(&empty_pixels), 0);
-    }
-
-    #[test]
-    fn menu_row_at_respects_top_pad_and_count() {
-        let rect = crate::popup::Rect {
-            x: 8,
-            y: 40,
-            w: 300,
-            h: 200,
-        };
-        assert_eq!(menu_row_at(&rect, 49, 2), None);
-        assert_eq!(menu_row_at(&rect, 50, 2), Some(0));
-        assert_eq!(menu_row_at(&rect, 73, 2), Some(0));
-        assert_eq!(menu_row_at(&rect, 74, 2), Some(1));
-        assert_eq!(menu_row_at(&rect, 10_000, 2), None);
-        assert_eq!(menu_row_at(&rect, 60, 0), None);
-    }
-
     /// Live stub over a private session bus: a stub
     /// StatusNotifierItem plus its dbusmenu, served in-process, drive
     /// the real [`WatcherBus`] edge. Skips (loudly) when no bus
@@ -2069,29 +2030,6 @@ mod tests {
             }
         }
 
-        /// Process-global session-bus address while a live test owns
-        /// the bus; restores the prior value on drop.
-        struct BusAddressGuard {
-            prior: Option<String>,
-        }
-
-        impl BusAddressGuard {
-            fn point_at(address: &str) -> Self {
-                let prior = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
-                std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address);
-                Self { prior }
-            }
-        }
-
-        impl Drop for BusAddressGuard {
-            fn drop(&mut self) {
-                match &self.prior {
-                    Some(value) => std::env::set_var("DBUS_SESSION_BUS_ADDRESS", value),
-                    None => std::env::remove_var("DBUS_SESSION_BUS_ADDRESS"),
-                }
-            }
-        }
-
         /// Private bus daemon plus its address, or `None` when no
         /// daemon is usable (the caller skips the test).
         fn private_bus() -> Option<(String, std::process::Child)> {
@@ -2124,7 +2062,6 @@ mod tests {
                 eprintln!("SKIP live indicator test: no usable dbus-daemon on PATH");
                 return;
             };
-            let _bus_address = BusAddressGuard::point_at(&address);
 
             let activated = Arc::new(AtomicBool::new(false));
             let secondary = Arc::new(AtomicBool::new(false));
@@ -2213,7 +2150,10 @@ mod tests {
             let mut owned = false;
             let start = std::time::Instant::now();
             while start.elapsed() < Duration::from_secs(20) {
-                if bus.ensure() {
+                // The address goes to this edge alone: setting the
+                // process's session bus would also send other tests'
+                // edges (and the children they spawn) to this bus.
+                if bus.connect(Some(&address)) {
                     owned = true;
                     break;
                 }
@@ -2408,6 +2348,85 @@ mod tests {
             drop(observer);
 
             let _ = daemon.kill();
+        }
+
+        /// Item 3 on himachal: `tailscale systray` (a `default.target`
+        /// unit) asked for the watcher before the shell ran and failed
+        /// "not provided by any .service files". The activated early
+        /// watcher keeps that registration, the shell replaces it and
+        /// adopts the item, and the early watcher then leaves.
+        #[test]
+        fn shell_adopts_items_registered_with_the_early_watcher() {
+            let Some((address, mut daemon)) = private_bus() else {
+                eprintln!("SKIP live indicator test: no usable dbus-daemon on PATH");
+                return;
+            };
+            let early = {
+                let address = address.clone();
+                std::thread::spawn(move || {
+                    super::super::serve_until_replaced(Some(&address), Duration::from_secs(3))
+                })
+            };
+            let item = zbus::block_on(zbus::connection::Builder::address(address.as_str()).build())
+                .expect("item connects");
+            let watcher = || {
+                zbus::block_on(zbus::Proxy::new(
+                    &item,
+                    WATCHER_NAME,
+                    WATCHER_PATH,
+                    WATCHER_NAME,
+                ))
+                .expect("watcher proxy builds")
+            };
+            let start = std::time::Instant::now();
+            let registered = loop {
+                let attempt = zbus::block_on(
+                    watcher().call::<&str, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,)),
+                );
+                if attempt.is_ok() || start.elapsed() > Duration::from_secs(10) {
+                    break attempt;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            registered.expect("an item registers with the early watcher");
+            let service = format!("{}{ITEM_PATH}", item.unique_name().expect("unique name"));
+            let host: bool =
+                zbus::block_on(watcher().get_property("IsStatusNotifierHostRegistered"))
+                    .expect("host property reads");
+            assert!(!host, "the early watcher is not a host");
+
+            let mut bus = WatcherBus::new();
+            assert!(
+                bus.connect(Some(&address)),
+                "the shell takes the name from the early watcher"
+            );
+            assert_eq!(
+                bus.registered(),
+                vec![service.clone()],
+                "the shell adopts the early registration"
+            );
+            let items: Vec<String> =
+                zbus::block_on(watcher().get_property("RegisteredStatusNotifierItems"))
+                    .expect("items property reads");
+            assert_eq!(items, vec![service]);
+            assert_eq!(
+                early.join().expect("early watcher thread"),
+                Ok(true),
+                "the replaced early watcher exits"
+            );
+            drop(item);
+            let _ = daemon.kill();
+        }
+
+        #[test]
+        fn the_early_watcher_stays_out_of_other_desktops() {
+            assert!(super::super::early_watcher_wanted(Some("Tuna:GNOME")));
+            assert!(super::super::early_watcher_wanted(Some("tuna")));
+            assert!(super::super::early_watcher_wanted(None));
+            assert!(super::super::early_watcher_wanted(Some("")));
+            assert!(!super::super::early_watcher_wanted(Some("GNOME")));
+            assert!(!super::super::early_watcher_wanted(Some("KDE")));
+            assert!(!super::super::early_watcher_wanted(Some("ubuntu:GNOME")));
         }
     }
 }

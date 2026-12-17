@@ -1,0 +1,13 @@
+[package]
+name = "tuna-background"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "GNOME background placement, shading and colors shared by the Tuna Desktop shell, compositor and wallpaper decoder"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+postcard.workspace = true
+serde_json.workspace = true

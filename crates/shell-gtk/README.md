@@ -19,10 +19,11 @@ they continue beyond.
 
 `tuna-shell-gtk` (`src/main.rs`). This crate has no library target and no
 public Rust API. The compositor runs it as its supervised shell when it is
-installed beside it, otherwise falls back to `tuna-shell-host`; select it
-explicitly with `TUNA_SHELL_BIN=tuna-shell-gtk` or
-`tuna-compositor --shell-bin`. Compositor state arrives over the shell
-control socket (`TUNA_CONTROL_SOCKET`).
+installed beside it or on `PATH`; override explicitly with
+`TUNA_SHELL_BIN` or `tuna-compositor --shell-bin`. Compositor state arrives
+over the shell control socket (`TUNA_CONTROL_SOCKET`). Invoking
+`tuna-shell-gtk --status-notifier-watcher` runs the D-Bus-activatable early
+StatusNotifierWatcher service before the shell starts.
 
 Modules in `src/` map to GNOME surfaces and services, for example
 `calendar`, `events`, `world_clocks`, `weather` and `weather_section`,

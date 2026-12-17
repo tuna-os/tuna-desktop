@@ -172,6 +172,86 @@ class DetachBulkyEntries(unittest.TestCase):
                 self.assertEqual(self.tree_files(self.root), before)
 
 
+class BoundNestedLogs(unittest.TestCase):
+    """The full-proof nested.log is unbounded per-frame grid trace; the
+    upload must stay under the maintained-media refresh's 512 MiB
+    per-member bound (main's reached 645 MB and broke the refresh)."""
+
+    BOUND = 64 * 1024 * 1024
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.tree = self.root / "artifacts"
+        self.tree.mkdir(parents=True)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def write_log(self, name, size):
+        """A log with a 1 MiB head, filler middle and 1 MiB tail, so a cut
+        keeps exactly the last BOUND bytes: filler then tail."""
+        path = self.tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        head, tail = b"H" * (1024 * 1024), b"T" * (1024 * 1024)
+        chunk = b"m" * (1024 * 1024)
+        with path.open("wb") as stream:
+            stream.write(head)
+            remaining = size - len(head) - len(tail)
+            while remaining > 0:
+                step = min(len(chunk), remaining)
+                stream.write(chunk[:step])
+                remaining -= step
+            stream.write(tail)
+        return path
+
+    def test_oversized_nested_logs_keep_only_their_tail_and_name_the_cut(self):
+        top = self.write_log("nested.log", 70 * 1024 * 1024)
+        sub = self.write_log("proof/nested.log", 65 * 1024 * 1024)
+        other = self.tree / "big.bin"
+        other.write_bytes(b"x" * (70 * 1024 * 1024))
+
+        result = run("artifacts", cwd=self.root)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        for path in (top, sub):
+            kept = path.read_bytes()
+            self.assertEqual(len(kept), self.BOUND)
+            self.assertEqual(kept, b"m" * (self.BOUND - 1024 * 1024) + b"T" * (1024 * 1024))
+        self.assertEqual(other.stat().st_size, 70 * 1024 * 1024)
+        self.assertEqual(sorted((self.tree / "ci-truncated-entries.txt").read_text().splitlines()),
+                         ["nested.log\t73400320\t67108864", "proof/nested.log\t68157440\t67108864"])
+        self.assertIn("truncated artifacts/nested.log from 73400320 to 67108864 bytes", result.stdout)
+        self.assertIn("truncated artifacts/proof/nested.log from 68157440 to 67108864 bytes", result.stdout)
+
+    def test_a_log_at_the_bound_and_other_files_are_left_alone(self):
+        log = self.write_log("nested.log", self.BOUND)
+        small = self.tree / "proof/nested.log"
+        small.parent.mkdir(parents=True)
+        small.write_text("short\n")
+
+        result = run("artifacts", cwd=self.root)
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(log.stat().st_size, self.BOUND)
+        self.assertEqual(small.read_text(), "short\n")
+        self.assertFalse((self.tree / "ci-truncated-entries.txt").exists())
+
+    def test_a_second_run_is_a_noop(self):
+        self.write_log("nested.log", 70 * 1024 * 1024)
+        first = run("artifacts", cwd=self.root)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        record = (self.tree / "ci-truncated-entries.txt").read_text()
+        kept = (self.tree / "nested.log").read_bytes()
+
+        second = run("artifacts", cwd=self.root)
+
+        self.assertEqual((second.returncode, second.stdout, second.stderr), (0, "", ""))
+        self.assertEqual((self.tree / "ci-truncated-entries.txt").read_text(), record)
+        self.assertEqual((self.tree / "nested.log").read_bytes(), kept)
+
+
 class GtkShellUploadContract(unittest.TestCase):
     """#1063: the required evidence must not wait behind the executables."""
 
@@ -205,8 +285,12 @@ class GtkShellUploadContract(unittest.TestCase):
     def test_both_uploads_are_required_and_bounded_inside_the_job_deadline(self):
         _, evidence = self.upload("gtk-shell")
         _, binaries = self.upload("gtk-shell-binaries")
+        # The evidence always uploads; the executables (~300 MB) upload when
+        # the job failed and on every push, schedule and dispatch run, not on
+        # a passing pull request.
+        self.assertEqual(evidence["if"], "always()")
+        self.assertEqual(binaries["if"], "${{ failure() || github.event_name != 'pull_request' }}")
         for step in (evidence, binaries):
-            self.assertEqual(step["if"], "always()")
             self.assertEqual(step["with"]["if-no-files-found"], "error")
             self.assertNotIn("continue-on-error", step)
         self.assertEqual((evidence["timeout-minutes"], binaries["timeout-minutes"]), (5, 10))
@@ -220,6 +304,95 @@ class GtkShellUploadContract(unittest.TestCase):
         produced = "\n".join(step.get("run", "") for step in self.steps)
         self.assertIn("gtk-shell-artifacts/a11y/bin/gtk-tests", produced)
         self.assertIn("mkdir -p gtk-shell-artifacts/bin", produced)
+
+
+class GtkShellBinaryCollection(unittest.TestCase):
+    """#1124: an earlier failure must stay the job's reported failure.
+
+    Runs the workflow's own collection script under the runner's default
+    shell options, with /usr/local/lib pointed at a temporary tree.
+    """
+
+    BINARIES = ("tuna-compositor", "tuna-shell-gtk", "tuna-wallpaper-svg", "tuna-x11-frames")
+    LIBRARIES = ("libgtk4-layer-shell.so", "libgtk4-layer-shell.so.0")
+    EXAMPLE = "examples/tuna-bell-client"
+
+    def setUp(self):
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["gtk-shell"]["steps"]
+        found = [step for step in steps if "mkdir -p gtk-shell-artifacts/bin" in step.get("run", "")]
+        self.assertEqual(len(found), 1)
+        self.step = found[0]
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.lib = self.root / "usr-local-lib"
+        (self.root / "target/debug").mkdir(parents=True)
+        (self.lib / "x86_64-linux-gnu").mkdir(parents=True)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def build(self, *names, libraries=LIBRARIES, example=False):
+        for name in names:
+            (self.root / "target/debug" / name).write_text(name)
+        for name in libraries:
+            (self.lib / "x86_64-linux-gnu" / name).write_text(name)
+        if example:
+            (self.root / "target/debug/examples").mkdir()
+            (self.root / "target/debug/examples/tuna-bell-client").write_text("bell")
+
+    def collect(self, job_status):
+        script = self.step["run"].replace("/usr/local/lib", str(self.lib))
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                              cwd=self.root, env={**os.environ, "JOB_STATUS": job_status},
+                              text=True, capture_output=True, timeout=30)
+
+    def collected(self):
+        # Files only: the step always creates bin/examples, even when it is empty.
+        bin_dir = self.root / "gtk-shell-artifacts/bin"
+        return sorted(path.relative_to(bin_dir).as_posix() for path in bin_dir.rglob("*") if path.is_file())
+
+    def test_step_always_runs_and_reads_the_job_status(self):
+        self.assertEqual(self.step["if"], "always()")
+        self.assertEqual(self.step["env"]["JOB_STATUS"], "${{ job.status }}")
+
+    def test_everything_built_collects_every_binary_and_library(self):
+        self.build(*self.BINARIES, example=True)
+        result = self.collect("success")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.collected(), sorted(self.BINARIES + self.LIBRARIES + (self.EXAMPLE,)))
+        self.assertNotIn("::warning::", result.stdout)
+
+    def test_unversioned_library_directory_is_the_fallback(self):
+        self.build(*self.BINARIES, libraries=(), example=True)
+        (self.lib / "libgtk4-layer-shell.so.0").write_text("flat")
+        result = self.collect("success")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.collected(),
+                         sorted(self.BINARIES + ("libgtk4-layer-shell.so.0", self.EXAMPLE)))
+
+    def test_after_an_earlier_failure_what_exists_is_collected_without_a_new_failure(self):
+        self.build("tuna-compositor", "tuna-shell-gtk")
+        result = self.collect("failure")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.collected(), sorted(("tuna-compositor", "tuna-shell-gtk") + self.LIBRARIES))
+        self.assertIn("::warning::not collected, never built or installed: target/debug/tuna-wallpaper-svg",
+                      result.stdout)
+        self.assertIn("::warning::not collected, never built or installed: target/debug/examples/tuna-bell-client",
+                      result.stdout)
+
+    def test_failure_before_any_build_or_install_still_succeeds(self):
+        self.build(libraries=())
+        result = self.collect("failure")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.collected(), [])
+        # Four binaries, the layer-shell library's literal fallback path, and the bell example.
+        self.assertEqual(result.stdout.count("::warning::"), 6)
+
+    def test_a_missing_binary_fails_the_step_when_nothing_failed_before(self):
+        self.build("tuna-compositor", "tuna-shell-gtk")
+        result = self.collect("success")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("target/debug/tuna-wallpaper-svg", result.stdout)
 
 
 if __name__ == "__main__":

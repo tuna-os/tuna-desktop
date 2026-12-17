@@ -6,6 +6,7 @@ use smithay::input::keyboard::xkb;
 use tuna_shell_control::OskInput;
 
 use crate::osk::{keysyms_for, level_modifier, pick_keycode};
+use crate::osk_text::{DeleteLoop, DeleteOp, KeyRepeat};
 
 use super::Runtime;
 
@@ -22,7 +23,17 @@ struct Held {
 #[derive(Debug, Default)]
 pub(super) struct RuntimeOsk {
     held: Vec<Held>,
+    /// The delete key held down (`toggleDelete`, #1201).
+    delete: DeleteLoop,
+    /// The text inputs' focus epoch the delete key last saw.
+    delete_focus: u64,
 }
+
+/// `Clutter.KEY_BackSpace`.
+const KEY_BACKSPACE: u32 = 0xff08;
+
+/// gnome-shell 51 keyboard.js `KEYBOARD_ANIMATION_TIME`.
+const KEYBOARD_ANIMATION_TIME_MS: f64 = 150.0;
 
 impl Runtime {
     /// Hand the shell what its keyboard follows: the focused field (none
@@ -30,25 +41,135 @@ impl Runtime {
     /// screen), a pending input-panel request and touch-mode auto-show.
     pub(super) fn publish_on_screen_keyboard(&mut self) {
         let locked = self.is_locked();
-        let focus = self
-            .state
-            .seat
-            .get_keyboard()
-            .and_then(|k| k.current_focus());
-        let inputs = &mut self.state.protocols.text_inputs;
-        let show = inputs.take_show(focus.as_ref()) && !locked;
-        let field = if locked {
-            None
-        } else {
-            inputs.focus(focus.as_ref())
-        };
+        let (field, panel) = self.state.on_screen_keyboard(locked);
         #[allow(unused_mut)]
         let mut touch_auto = false;
         #[cfg(feature = "drm")]
         if let super::Backend::Drm(drm) = &self.backend {
             touch_auto = drm.touch_mode().auto();
         }
-        self.control.set_on_screen_keyboard(field, show, touch_auto);
+        self.control
+            .set_on_screen_keyboard(field, panel, touch_auto);
+        let focus = self
+            .state
+            .seat
+            .get_keyboard()
+            .and_then(|k| k.current_focus());
+        // GNOME's Shift decision from the field's surrounding text,
+        // never the text itself (#1201); nothing while locked.
+        let inputs = &self.state.protocols.text_inputs;
+        let shift = if locked {
+            None
+        } else {
+            inputs.auto_shift(focus.as_ref())
+        };
+        self.control.set_osk_auto_shift(inputs.revision(), shift);
+        self.osk_delete_tick(focus.as_ref());
+        self.slide_window_for_keyboard(focus.as_ref(), locked);
+    }
+
+    /// The held delete key's loop: a new focus stops it, a text update
+    /// arms the next deletion, and a due one runs.
+    fn osk_delete_tick(
+        &mut self,
+        focus: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    ) {
+        let inputs = &mut self.state.protocols.text_inputs;
+        let epoch = inputs.focus_epoch();
+        if std::mem::replace(&mut self.osk.delete_focus, epoch) != epoch {
+            self.osk.delete.focus_changed();
+        }
+        let changed = inputs.take_changed();
+        let now = std::time::Instant::now();
+        let field = self.state.protocols.text_inputs.delete_field(focus);
+        let mut ops = Vec::new();
+        if changed {
+            ops.extend(self.osk.delete.surrounding_changed(now, field));
+        }
+        ops.extend(self.osk.delete.fire(now, field));
+        for op in ops {
+            self.osk_delete_op(op);
+        }
+    }
+
+    /// When the held delete key deletes next.
+    pub(super) fn osk_delete_deadline(&self) -> Option<std::time::Instant> {
+        self.osk.delete.deadline()
+    }
+
+    fn osk_delete_op(&mut self, op: DeleteOp) {
+        match op {
+            DeleteOp::PressBackspace => self.osk_keyval(KEY_BACKSPACE, true),
+            DeleteOp::RepeatBackspace => self.osk_keyval_repeat(KEY_BACKSPACE),
+            DeleteOp::ReleaseBackspace => self.osk_keyval(KEY_BACKSPACE, false),
+            DeleteOp::DeleteSurrounding { before, after } => {
+                let focus = self
+                    .state
+                    .seat
+                    .get_keyboard()
+                    .and_then(|k| k.current_focus());
+                self.state
+                    .protocols
+                    .text_inputs
+                    .delete_surrounding(focus.as_ref(), before, after);
+            }
+        }
+    }
+
+    /// gnome-shell 51 `Keyboard.setCursorLocation`: the session keyboard
+    /// (the mapped `tuna-osk` layer surface, `keyboardBox`) moves the
+    /// focused field's window up when the field's cursor would sit under
+    /// it, easing over `KEYBOARD_ANIMATION_TIME`.
+    fn slide_window_for_keyboard(
+        &mut self,
+        focus: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+        locked: bool,
+    ) {
+        let keyboard = if locked {
+            None
+        } else {
+            self.session_keyboard_box()
+        };
+        let cursor = focus.and_then(|surface| {
+            let rect = self
+                .state
+                .protocols
+                .text_inputs
+                .cursor_rectangle(Some(surface))?;
+            self.manager.field_cursor(surface, rect)
+        });
+        let duration = std::time::Duration::from_secs_f64(
+            self.input_settings
+                .motion
+                .adjust_ms(KEYBOARD_ANIMATION_TIME_MS)
+                .max(0.0)
+                / 1000.0,
+        );
+        let now = self.animation_clock.now();
+        self.manager.osk_slide(keyboard, cursor, now, duration);
+        self.manager.step_osk_slide(now);
+    }
+
+    /// The session keyboard's top edge and height while it is mapped.
+    fn session_keyboard_box(&self) -> Option<crate::osk::KeyboardBox> {
+        let surface = self
+            .state
+            .panel_surfaces()
+            .into_iter()
+            .find(|record| record.namespace == tuna_shell_control::OSK_NAMESPACE)?
+            .surface;
+        let (_, (_, top), _) = crate::layer::layer_layout(&self.state)
+            .into_iter()
+            .find(|(placed, _, _)| *placed == surface)?;
+        let height = self
+            .state
+            .layer_surfaces()
+            .into_iter()
+            .find(|layer| layer.wl_surface() == &surface)?
+            .current_state()
+            .size?
+            .h;
+        (height > 0).then_some(crate::osk::KeyboardBox { top, height })
     }
 
     /// Type one action from the shell's keyboard. The hub refuses these
@@ -59,10 +180,43 @@ impl Runtime {
         }
         match input {
             OskInput::Keyval { keysym, pressed } => self.osk_keyval(keysym, pressed),
-            OskInput::Commit { text, modifiers } => {
-                // `KeyboardController.commit`: without input-method focus
-                // (X11 clients) or with modifiers latched, raw keys;
-                // otherwise the input method commits the string.
+            OskInput::Delete { enabled } => {
+                let focus = self
+                    .state
+                    .seat
+                    .get_keyboard()
+                    .and_then(|k| k.current_focus());
+                let field = self
+                    .state
+                    .protocols
+                    .text_inputs
+                    .delete_field(focus.as_ref());
+                // The fallback's held BackSpace repeats on the seat's
+                // advertised repeat clock, taken from the same input
+                // settings the keyboard's repeat info is derived from;
+                // no repeat when those settings turn repeat off.
+                let settings = &self.input_settings;
+                let repeat =
+                    (settings.repeat && settings.repeat_interval_ms > 0).then(|| KeyRepeat {
+                        delay: std::time::Duration::from_millis(u64::from(
+                            settings.repeat_delay_ms,
+                        )),
+                        interval: std::time::Duration::from_millis(u64::from(
+                            settings.repeat_interval_ms,
+                        )),
+                    });
+                let now = std::time::Instant::now();
+                if let Some(op) = self.osk.delete.toggle(enabled, now, repeat, field) {
+                    self.osk_delete_op(op);
+                }
+            }
+            OskInput::Commit {
+                mut text,
+                modifiers,
+            } => {
+                // Modified shortcuts and X11 retain the physical path.
+                // Native fields ask the supervised context which source owns
+                // text; a persistent keyboard grab is not source identity.
                 let focus = self
                     .state
                     .seat
@@ -73,9 +227,23 @@ impl Runtime {
                         .state
                         .protocols
                         .text_inputs
-                        .commit(focus.as_ref(), &text)
+                        .focus(focus.as_ref())
+                        .is_some()
                 {
-                    return;
+                    text = match self.state.protocols.osk_ime.send(&self.state, text) {
+                        Ok(()) => return,
+                        Err(text) => text,
+                    };
+                    // Without IBus, keep native direct commit. A configured
+                    // but unavailable context takes GNOME's raw-key fallback
+                    // below, for the current focus only (never queued/replayed).
+                    if self.ime.is_none() {
+                        self.state
+                            .protocols
+                            .text_inputs
+                            .commit(focus.as_ref(), &text);
+                        return;
+                    }
                 }
                 for modifier in &modifiers {
                     self.osk_keyval(*modifier, true);
@@ -89,6 +257,21 @@ impl Runtime {
                 }
             }
         }
+    }
+
+    /// One repeat of a key the keyboard already holds: the key stays
+    /// down and its press is delivered again, as the seat's repeat
+    /// clock delivers a held physical key to the input method.
+    /// `osk_keyval` would refuse it — mutter's button count ignores a
+    /// second press — so a repeat goes straight to the held key. A key
+    /// that is not held repeats nothing.
+    fn osk_keyval_repeat(&mut self, keysym: u32) {
+        let Some(held) = self.osk.held.iter().find(|h| h.keysym == keysym) else {
+            return;
+        };
+        let key = held.key;
+        let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+        self.manager.keyboard_key(&mut self.state, key, true, time);
     }
 
     /// mutter's `notify_keyval`: the keysym's key in the current layout,
@@ -156,6 +339,7 @@ impl Runtime {
     /// Lift every key the keyboard holds (the session locked, or the
     /// shell went away mid-press), as mutter disposes its virtual device.
     pub(super) fn release_osk_keys(&mut self) {
+        self.osk.delete.reset();
         for keysym in self.osk.held.iter().map(|h| h.keysym).collect::<Vec<_>>() {
             self.osk_keyval(keysym, false);
         }

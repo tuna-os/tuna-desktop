@@ -32,8 +32,8 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-pub use tuna_shell_host::ibus::text as ibus_text;
-use tuna_shell_host::ibus::{address as ibus_address, debug};
+pub use tuna_ibus::text as ibus_text;
+use tuna_ibus::{address as ibus_address, debug};
 
 const PANEL_NAME: &str = "org.freedesktop.IBus.Panel";
 const PANEL_PATH: &str = "/org/freedesktop/IBus/Panel";
@@ -814,7 +814,14 @@ impl CandidatePopup {
                 match code {
                     // DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER / ALREADY_OWNER.
                     Ok(Some(1 | 4)) => {
-                        eprintln!("tuna-shell-gtk: IBus panel: owns {PANEL_NAME} on the IBus bus");
+                        // One write: eprintln! writes each format piece
+                        // separately, and the IBus bridge shares this
+                        // stderr, so its lines could split the proof's
+                        // marker (journey run 40988329984).
+                        let line = format!(
+                            "tuna-shell-gtk: IBus panel: owns {PANEL_NAME} on the IBus bus\n"
+                        );
+                        eprint!("{line}");
                     }
                     Ok(code) => {
                         eprintln!("tuna-shell-gtk: IBus panel: {PANEL_NAME} not owned ({code:?})")
@@ -861,7 +868,7 @@ pub fn start(app: &gtk::Application, properties: Rc<crate::ibus_property_menu::P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuna_shell_host::ibus::text_variant as text;
+    use tuna_ibus::text_variant as text;
 
     fn texts(items: &[&str]) -> glib::Variant {
         glib::Variant::array_from_iter_with_type(

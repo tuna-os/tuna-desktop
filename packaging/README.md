@@ -4,6 +4,8 @@
 |---|---|---|
 | Debian / Ubuntu `.deb` (Ubuntu 26.04) | `scripts/tuna-release` | CI `journey` job |
 | Arch Linux package (TunaOS Marlin) | `packaging/arch/PKGBUILD` | CI `arch-package` job |
+| Fedora COPR spec | `packaging/copr/tuna-desktop.spec` | not in CI yet (#1365) |
+| Nix flake (`nix run .#nested`) | `flake.nix` | not in CI yet (#1365) |
 | Marlin preview image | `packaging/marlin/Containerfile` | CI `marlin-image` job (main) |
 
 All three stamp the version from the git tag, and every binary's
@@ -26,11 +28,9 @@ also opens Tuna Desktop in a window inside GNOME. Upstreaming a `marlin:tuna`
 flavor to `tuna-os/tunaOS` (#69) follows once hardware runs in the VM
 lane (#68) are green.
 
-The Arch package and `.deb` ship both shells. The compositor runs the
-GTK4/libadwaita shell (`tuna-shell-gtk`, ADR 0006) when it is installed
-beside it and falls back to the legacy `tuna-shell-host`; set
-`TUNA_SHELL_BIN=tuna-shell-host` to choose the legacy shell. The
-`.deb` targets Ubuntu 26.04; Debian 13 requires a separate packaged
+The Arch package, `.deb`, and RPM ship `tuna-shell-gtk` (ADR 0006) as the
+sole desktop shell; the legacy `tuna-shell-host` painter has been retired.
+The `.deb` targets Ubuntu 26.04; Debian 13 requires a separate packaged
 backport and installed-session qualification (see `docs/install.md`).
 
 The `.deb` requires `libgtk-4-1 (>= 4.14)` (`tuna-shell-gtk` builds with
@@ -41,7 +41,14 @@ is optional: the `.deb` recommends `geoclue-2.0` and the PKGBUILD lists
 hides its panel indicator and the session otherwise runs normally. An image
 that runs the helper must install GeoClue itself, because the helper reads
 GeoClue's packaged `/etc/geoclue/geoclue.conf`; the Marlin `Containerfile`
-does so explicitly.
+does so explicitly. The helper checks that file against the pacman, dpkg, rpm
+or portage database. An image built without a package database (a
+BuildStream image such as Ohio) runs it as
+`TUNA_IMAGE_BUILD=1 tuna-geoclue-agent-policy --image-build-vendor --destdir "$DESTDIR"`
+with GeoClue staged: it takes the build's own `geoclue.conf` as the vendor
+default and writes `etc/geoclue/conf.d/00-tuna-desktop-agent.conf` and its
+receipt below `$DESTDIR`. That mode is refused when a package database is
+present.
 
 The release builder uses `dpkg-deb --root-owner-group`. CI verifies original
 archive ownership with `scripts/check-release-package`, then runs

@@ -70,8 +70,13 @@ pub struct WorkspaceCard {
 pub struct Preview {
     /// Window id.
     pub id: u64,
-    /// The preview's on-screen rectangle (scaled window).
+    /// The preview's on-screen rectangle (scaled window), in whole
+    /// pixels: what input hits.
     pub rect: Rectangle<i32, Logical>,
+    /// Where the scaled window is drawn, unrounded: GNOME places a
+    /// window's clone at fractional positions and sizes. `rect` is this
+    /// snapped to pixels.
+    pub exact: Rectangle<f64, Logical>,
     /// Surface scale (preview size over window size).
     pub scale: f64,
     /// Whether it sits on the active card (clickable to focus).
@@ -144,10 +149,59 @@ pub fn hovered_at(layout: &OverviewLayout, pointer: Point<f64, Logical>) -> Opti
         .map(|p| p.id)
 }
 
+/// The preview `pointer` hovers when `held` was hovered until now:
+/// GNOME's close button is a child of the preview it closes
+/// (windowPreview.js), so the pointer on the hovered preview's close
+/// button still hovers that preview, even where the button reaches past
+/// it or over a neighbour. Otherwise [`hovered_at`]. Without this the
+/// shell's chrome dropped the button the moment the pointer reached its
+/// centre, just outside the preview, and the click fell through to the
+/// overview (#1530).
+pub fn hovered_holding(
+    layout: &OverviewLayout,
+    pointer: Point<f64, Logical>,
+    held: Option<u64>,
+) -> Option<u64> {
+    let on_close = held.filter(|id| {
+        close_button_of(layout, *id).is_some_and(|rect| rect.to_f64().contains(pointer))
+    });
+    on_close.or_else(|| hovered_at(layout, pointer))
+}
+
+/// Where the shell draws the close button of preview `id` once it is
+/// hovered (grown by [`HOVER_GROWTH`]): the published preview's
+/// [`tuna_shell_control::PreviewInfo::close_button`].
+pub fn close_button_of(layout: &OverviewLayout, id: u64) -> Option<Rectangle<i32, Logical>> {
+    let p = layout
+        .previews
+        .iter()
+        .rev()
+        .find(|p| p.active && p.id == id)?;
+    let grown = tuna_shell_control::PreviewInfo {
+        window: id,
+        x: p.rect.loc.x - HOVER_GROWTH,
+        y: p.rect.loc.y - HOVER_GROWTH,
+        width: p.rect.size.w + 2 * HOVER_GROWTH,
+        height: p.rect.size.h + 2 * HOVER_GROWTH,
+    };
+    let (x, y, w, h) = grown.close_button();
+    Some(Rectangle::new((x, y).into(), (w, h).into()))
+}
+
 /// Grow the topmost active preview under `pointer` by
 /// [`HOVER_GROWTH`] a side, as GNOME does, and remember it as hovered.
 pub fn grow_hovered(layout: &mut OverviewLayout, pointer: Point<f64, Logical>) {
-    let Some(id) = hovered_at(layout, pointer) else {
+    grow_hovered_holding(layout, pointer, None);
+}
+
+/// [`grow_hovered`], keeping `held` hovered while the pointer is on its
+/// close button ([`hovered_holding`]).
+pub fn grow_hovered_holding(
+    layout: &mut OverviewLayout,
+    pointer: Point<f64, Logical>,
+    held: Option<u64>,
+) {
+    let Some(id) = hovered_holding(layout, pointer, held) else {
         return;
     };
     grow_preview(layout, id, 1.0);
@@ -178,6 +232,18 @@ pub fn grow_preview(layout: &mut OverviewLayout, id: u64, amount: f64) {
     p.rect = Rectangle::new(
         (p.rect.loc.x - g, p.rect.loc.y - g).into(),
         (p.rect.size.w + 2 * g, p.rect.size.h + 2 * g).into(),
+    );
+    // The drawn window scales about its centre (`window_container`'s
+    // pivot), keeping its aspect.
+    let k = (w + 2.0 * growth) / w;
+    let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
+    p.exact = Rectangle::new(
+        (
+            p.exact.loc.x - (ew - p.exact.size.w) / 2.0,
+            p.exact.loc.y - (eh - p.exact.size.h) / 2.0,
+        )
+            .into(),
+        (ew, eh).into(),
     );
 }
 
@@ -234,6 +300,8 @@ pub fn drag_preview_shrinking(
             .into(),
         (nw as i32, nh as i32).into(),
     );
+    let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
+    p.exact = Rectangle::new((pos.x - fx * ew, pos.y - fy * eh).into(), (ew, eh).into());
     p.scale *= k;
     p.alpha = DRAGGING_WINDOW_OPACITY;
     // Not a click target while it rides the pointer.
@@ -306,6 +374,7 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
                 .find(|(rect, _)| rect.contains(preview.rect.loc))
             {
                 preview.rect.loc.x += offset;
+                preview.exact.loc.x += f64::from(*offset);
             }
         }
     }
@@ -482,7 +551,7 @@ impl Tween {
 }
 
 /// Whether `preview` is a miniature in the thumbnails strip.
-fn in_thumbnail(layout: &OverviewLayout, preview: &Preview) -> bool {
+pub(crate) fn in_thumbnail(layout: &OverviewLayout, preview: &Preview) -> bool {
     let center = preview.rect.loc
         + Point::<i32, Logical>::from((preview.rect.size.w / 2, preview.rect.size.h / 2));
     layout.thumbnails.iter().any(|t| t.rect.contains(center))
@@ -498,6 +567,19 @@ fn scale_about_center(rect: Rectangle<i32, Logical>, k: f64) -> Rectangle<i32, L
         (
             rect.loc.x + (rect.size.w - w) / 2,
             rect.loc.y + (rect.size.h - h) / 2,
+        )
+            .into(),
+        (w, h).into(),
+    )
+}
+
+/// [`scale_about_center`], unrounded.
+fn scale_exact_about_center(rect: Rectangle<f64, Logical>, k: f64) -> Rectangle<f64, Logical> {
+    let (w, h) = (rect.size.w * k, rect.size.h * k);
+    Rectangle::new(
+        (
+            rect.loc.x + (rect.size.w - w) / 2.0,
+            rect.loc.y + (rect.size.h - h) / 2.0,
         )
             .into(),
         (w, h).into(),
@@ -607,12 +689,14 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
         out.previews.push(match old {
             Some(o) => Preview {
                 rect: lerp_rect(o.rect, t.rect, p),
+                exact: lerp_exact(o.exact, t.exact, p),
                 scale: o.scale + (t.scale - o.scale) * p,
                 alpha: mix(o.alpha, t.alpha),
                 ..*t
             },
             None if t.active => Preview {
                 rect: scale_about_center(t.rect, p),
+                exact: scale_exact_about_center(t.exact, p),
                 scale: t.scale * p,
                 alpha: if p > 0.0 { t.alpha } else { 0.0 },
                 ..*t
@@ -840,6 +924,11 @@ impl Default for OverviewMotion {
 }
 
 impl OverviewMotion {
+    /// The preview hovered as of the last [`OverviewMotion::step_scene`].
+    pub fn hovered(&self) -> Option<u64> {
+        self.hovered
+    }
+
     /// Whether any of the overview's tweens still moves (or a motion is
     /// pending). The loop keeps the frame cadence until they settle (#503).
     pub(crate) fn animating(&self) -> bool {
@@ -1287,7 +1376,7 @@ impl OverviewMotion {
         );
         // GNOME grows the preview under the pointer once settled.
         self.hovered = (self.progress.value() >= 1.0 && drag.is_none())
-            .then(|| hovered_at(base, pointer))
+            .then(|| hovered_holding(base, pointer, self.hovered))
             .flatten();
         if let Some(id) = self.hovered {
             if !self.hover.iter().any(|(h, _)| *h == id) {
@@ -1414,7 +1503,11 @@ impl OverviewMotion {
         }
         let progress = self.progress.value();
         if progress < 1.0 {
-            return transition(&scene, progress, output, work_top, windows);
+            scene = transition(&scene, progress, output, work_top, windows);
+            // Only while the clones move over the desktop: settled, the
+            // previews keep layout order, which is also their keyboard
+            // order (the window picker focuses the first; G-CTRL-ALT-TAB).
+            stack_active_previews(&mut scene, windows);
         }
         scene
     }
@@ -1497,6 +1590,19 @@ fn lerp_rect(
     p: f64,
 ) -> Rectangle<i32, Logical> {
     let l = |x: i32, y: i32| (f64::from(x) + (f64::from(y) - f64::from(x)) * p).round() as i32;
+    Rectangle::new(
+        (l(a.loc.x, b.loc.x), l(a.loc.y, b.loc.y)).into(),
+        (l(a.size.w, b.size.w), l(a.size.h, b.size.h)).into(),
+    )
+}
+
+/// [`lerp_rect`], unrounded.
+fn lerp_exact(
+    a: Rectangle<f64, Logical>,
+    b: Rectangle<f64, Logical>,
+    p: f64,
+) -> Rectangle<f64, Logical> {
+    let l = |x: f64, y: f64| x + (y - x) * p;
     Rectangle::new(
         (l(a.loc.x, b.loc.x), l(a.loc.y, b.loc.y)).into(),
         (l(a.size.w, b.size.w), l(a.size.h, b.size.h)).into(),
@@ -1592,17 +1698,13 @@ pub fn transition(
                     .filter(|c| !c.active)
                     .find(|c| c.rect.contains(center))
             });
-            let rect = owner
-                .map(|c| {
-                    let translated = slide(c, thumbnail.is_some());
-                    Rectangle::new(
-                        preview.rect.loc + (translated.loc - c.rect.loc),
-                        preview.rect.size,
-                    )
-                })
-                .unwrap_or(preview.rect);
+            let shift = owner.map_or((0, 0).into(), |c| {
+                let translated = slide(c, thumbnail.is_some());
+                translated.loc - c.rect.loc
+            });
             out.previews.push(Preview {
-                rect,
+                rect: Rectangle::new(preview.rect.loc + shift, preview.rect.size),
+                exact: Rectangle::new(preview.exact.loc + shift.to_f64(), preview.exact.size),
                 alpha: preview.alpha * p as f32,
                 ..*preview
             });
@@ -1615,11 +1717,43 @@ pub fn transition(
         let scale = f64::from(rect.size.w) / f64::from(window.geometry.size.w.max(1));
         out.previews.push(Preview {
             rect,
+            exact: lerp_exact(window.geometry.to_f64(), preview.exact, p),
             scale,
             ..*preview
         });
     }
     out
+}
+
+/// Put the active workspace's window clones in window stacking order
+/// (`windows`, bottom to top), leaving every other preview where it is
+/// drawn: neighbouring and thumbnail clones below, a dragged clone on
+/// top. The layout assigns slots in creation order (GNOME's stable
+/// sequence), but GNOME stacks the clones as the windows are stacked
+/// (workspace.js `syncStacking`, run on every restack), so while a
+/// swipe holds them over the desktop the focused window stays on top.
+/// In creation order a window opened later was drawn over the focused
+/// one at the start of a swipe, as if the focused window had vanished
+/// (#1512).
+pub fn stack_active_previews(layout: &mut OverviewLayout, windows: &[OverviewWindow]) {
+    let slots: Vec<usize> = layout
+        .previews
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.active)
+        .map(|(i, _)| i)
+        .collect();
+    let rank = |id: u64| {
+        windows
+            .iter()
+            .position(|w| w.id == id)
+            .unwrap_or(usize::MAX)
+    };
+    let mut active: Vec<Preview> = slots.iter().map(|i| layout.previews[*i]).collect();
+    active.sort_by_key(|p| rank(p.id));
+    for (slot, preview) in slots.into_iter().zip(active) {
+        layout.previews[slot] = preview;
+    }
 }
 
 /// What a press at a point means in the overview.
@@ -1970,6 +2104,24 @@ pub fn layout_with_policy(
     windows: &[OverviewWindow],
     dynamic: bool,
 ) -> OverviewLayout {
+    layout_directed(
+        output, work_top, workspaces, active, windows, dynamic, false,
+    )
+}
+
+/// [`layout_with_policy`] under the shell's text direction: with `rtl`
+/// the previous workspace peeks in on the right and the next on the
+/// left, and the thumbnails strip runs right to left, as GNOME's
+/// workspaces view and thumbnails box mirror under an RTL locale.
+pub fn layout_directed(
+    output: Rectangle<i32, Logical>,
+    work_top: i32,
+    workspaces: &[u32],
+    active: u32,
+    windows: &[OverviewWindow],
+    dynamic: bool,
+    rtl: bool,
+) -> OverviewLayout {
     let mut out = OverviewLayout {
         allow_workspace_insertion: dynamic,
         ..Default::default()
@@ -1980,9 +2132,10 @@ pub fn layout_with_policy(
         workspaces.to_vec()
     };
     let index = workspaces.iter().position(|w| *w == active).unwrap_or(0);
+    let side = if rtl { -1 } else { 1 };
     let neighbors = [
-        (index.checked_sub(1), -1),
-        (Some(index + 1).filter(|i| *i < workspaces.len()), 1),
+        (index.checked_sub(1), -side),
+        (Some(index + 1).filter(|i| *i < workspaces.len()), side),
     ];
     // No output (every monitor unplugged), or none of it below the top
     // bar: no workspaces view, nothing to lay out.
@@ -1993,7 +2146,15 @@ pub fn layout_with_policy(
     let strip = workspaces.len() >= THUMBNAILS_MIN_WORKSPACES;
     let shift = if strip { thumbnails_offset(work_h) } else { 0 };
     if strip {
-        thumbnails(&mut out, output, work_top, &workspaces, active, windows);
+        thumbnails(
+            &mut out,
+            output,
+            work_top,
+            &workspaces,
+            active,
+            windows,
+            rtl,
+        );
     }
     let active_card = card_rect(output, work_top, 0, shift);
     for (slot, offset) in neighbors {
@@ -2020,6 +2181,7 @@ pub fn layout_with_policy(
             out.previews.push(Preview {
                 id: w.id,
                 rect: Rectangle::new((x, y).into(), size.into()),
+                exact: in_card(rect, w.geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2058,15 +2220,41 @@ pub fn layout_with_policy(
     // GNOME sorts by stable sequence: creation order (Tuna Desktop ids rise).
     mine.sort_by_key(|(id, _)| *id);
     for (id, rect, scale) in window_slots(workarea, output.size.h, picker, &mine) {
+        // GNOME floors the clone's position, not its size.
+        let size = mine
+            .iter()
+            .find(|(w, _)| *w == id)
+            .map_or(rect.size.to_f64(), |(_, g)| g.size.to_f64().upscale(scale));
         out.previews.push(Preview {
             id,
             rect,
+            exact: Rectangle::new(rect.loc.to_f64(), size),
             scale,
             active: true,
             alpha: 1.0,
         });
     }
     out
+}
+
+/// Where a window at `window` (global) lands in a workspace miniature at
+/// `card` showing `output`'s work area below `work_top`, scaled by
+/// `(sx, sy)`, unrounded (the clone's fractional placement).
+fn in_card(
+    card: Rectangle<i32, Logical>,
+    window: Rectangle<i32, Logical>,
+    output: Rectangle<i32, Logical>,
+    work_top: i32,
+    (sx, sy): (f64, f64),
+) -> Rectangle<f64, Logical> {
+    Rectangle::new(
+        (
+            f64::from(card.loc.x) + f64::from(window.loc.x - output.loc.x) * sx,
+            f64::from(card.loc.y) + f64::from(window.loc.y - output.loc.y - work_top) * sy,
+        )
+            .into(),
+        (f64::from(window.size.w) * sx, f64::from(window.size.h) * sy).into(),
+    )
 }
 
 /// GNOME's thumbnails strip (workspaceThumbnail.js `ThumbnailsBox`):
@@ -2080,6 +2268,7 @@ fn thumbnails(
     workspaces: &[u32],
     active: u32,
     windows: &[OverviewWindow],
+    rtl: bool,
 ) {
     let work_h = (output.size.h - work_top).max(1);
     let (w, h) = thumbnail_size_for(output.size.w, work_h);
@@ -2089,9 +2278,13 @@ fn thumbnails(
     let top =
         output.loc.y + (f64::from(output.size.h) * THUMBNAILS_TOP).round() as i32 + THUMBNAILS_PAD;
     let scale = f64::from(w) / f64::from(output.size.w.max(1));
+    // Each thumbnail scales its work area by its own size on each axis
+    // (ThumbnailsBox `roundedHScale`, `roundedVScale`).
+    let scale_xy = (scale, f64::from(h) / f64::from(work_h));
     for (i, &workspace) in workspaces.iter().enumerate() {
+        let slot = if rtl { workspaces.len() - 1 - i } else { i } as i32;
         let rect = Rectangle::new(
-            (start + i as i32 * (w + THUMBNAILS_PAD), top).into(),
+            (start + slot * (w + THUMBNAILS_PAD), top).into(),
             (w, h).into(),
         );
         out.thumbnails.push(WorkspaceCard {
@@ -2116,6 +2309,7 @@ fn thumbnails(
                     )
                         .into(),
                 ),
+                exact: in_card(rect, win.geometry, output, work_top, scale_xy),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2124,50 +2318,121 @@ fn thumbnails(
     }
 }
 
-/// Rows of a rounded rectangle as `(y, x0, x1)` spans (x1 exclusive):
-/// solid fills built from rectangles, as the renderer draws decor.
-pub fn rounded_rows(rect: Rectangle<i32, Logical>, radius: i32) -> Vec<(i32, i32, i32)> {
-    let r = radius.min(rect.size.w / 2).min(rect.size.h / 2).max(0);
-    (0..rect.size.h)
-        .map(|row| {
-            let from_edge = row.min(rect.size.h - 1 - row);
-            let inset = if from_edge < r {
-                let d = f64::from(r) - f64::from(from_edge) - 0.5;
-                (f64::from(r) - (f64::from(r * r) - d * d).max(0.0).sqrt()).round() as i32
-            } else {
-                0
-            };
-            (
-                rect.loc.y + row,
-                rect.loc.x + inset,
-                rect.loc.x + rect.size.w - inset,
-            )
-        })
-        .collect()
-}
-
 /// One solid color (RGBA, 0..1) over a set of rectangles.
 pub type DecorFill = ([f32; 4], Vec<Rectangle<i32, Logical>>);
 
-/// The strip as solid fills, bottom to top: each thumbnail's background
-/// (rounded), then the active indicator's ring. RGBA, 0..1.
+/// Coverage of St's corner texture for a box with `radius` and `border`
+/// (`crate::st_corner`); `hollow` for a border without background.
+/// Cached: the strip draws the same two every frame.
+fn corner_coverage(radius: i32, border: i32, hollow: bool) -> std::rc::Rc<Vec<f32>> {
+    use std::{cell::RefCell, collections::HashMap, rc::Rc};
+    type Cache = HashMap<(i32, i32, bool), Rc<Vec<f32>>>;
+    thread_local! { static CACHE: RefCell<Cache> = RefCell::new(HashMap::new()); }
+    CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .entry((radius, border, hollow))
+            .or_insert_with(|| {
+                const WHITE: [f32; 4] = [1.0; 4];
+                let background = if hollow { [0.0; 4] } else { WHITE };
+                let corner = crate::st_corner::corner(
+                    radius.unsigned_abs(),
+                    border.unsigned_abs(),
+                    WHITE,
+                    background,
+                );
+                Rc::new(corner.texels.iter().map(|t| t[3]).collect())
+            })
+            .clone()
+    })
+}
+
+/// Corner-square pixels with their coverage, 0..1.
+type CornerCoverage = Vec<((i32, i32), f32)>;
+
+/// A rounded box as St paints it (`st_theme_node_paint_borders`): the
+/// spans it covers fully, and each pixel of its four r×r corner squares
+/// with the coverage of the matching quarter of the corner texture. A
+/// `hollow` box is only its `border` (no background).
+fn st_box(
+    rect: Rectangle<i32, Logical>,
+    radius: i32,
+    border: i32,
+    hollow: bool,
+) -> (Vec<Rectangle<i32, Logical>>, CornerCoverage) {
+    let Rectangle { loc, size } = rect;
+    // st_theme_node_reduce_border_radius: corners never overlap.
+    let r = radius.min(size.w / 2).min(size.h / 2).max(0);
+    let border = border.min(r);
+    let span = |x0: i32, x1: i32, y: i32| Rectangle::new((x0, y).into(), (x1 - x0, 1).into());
+    let mut spans = Vec::new();
+    for row in 0..size.h {
+        let y = loc.y + row;
+        let in_corner_band = row < r || row >= size.h - r;
+        let in_border_band = row < border || row >= size.h - border;
+        if in_corner_band {
+            if !hollow || in_border_band {
+                spans.push(span(loc.x + r, loc.x + size.w - r, y));
+            }
+        } else if hollow {
+            spans.push(span(loc.x, loc.x + border, y));
+            spans.push(span(loc.x + size.w - border, loc.x + size.w, y));
+        } else {
+            spans.push(span(loc.x, loc.x + size.w, y));
+        }
+    }
+    spans.retain(|s| s.size.w > 0);
+    let mut corners = Vec::new();
+    if r > 0 {
+        let coverage = corner_coverage(r, border, hollow);
+        let n = (2 * r) as usize;
+        // Each corner square shows the texture's quarter on that side.
+        for (qx, qy, x, y) in [
+            (0, 0, loc.x, loc.y),
+            (r, 0, loc.x + size.w - r, loc.y),
+            (0, r, loc.x, loc.y + size.h - r),
+            (r, r, loc.x + size.w - r, loc.y + size.h - r),
+        ] {
+            for dy in 0..r {
+                for dx in 0..r {
+                    let texel = ((qy + dy) as usize) * n + (qx + dx) as usize;
+                    corners.push(((x + dx, y + dy), coverage[texel]));
+                }
+            }
+        }
+    }
+    (spans, corners)
+}
+
+/// The strip as solid fills, bottom to top: each thumbnail's background,
+/// then the active indicator's ring, then the antialiased pixels of their
+/// rounded corners (St's cairo corner textures, composited over what
+/// lies beneath). RGBA, 0..1.
 pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFill> {
     // `.workspace-thumbnail` background on the dark overview (#46464e);
     // the indicator in GNOME's accent.
     const FILL: [f32; 4] = [70.0 / 255.0, 70.0 / 255.0, 78.0 / 255.0, 1.0];
+    const BACKDROP: [f32; 3] = [34.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0];
     let [ar, ag, ab] = accent;
     let accent = [ar, ag, ab, 1.0];
     if layout.thumbnails.is_empty() {
         return Vec::new();
     }
-    let span = |(y, x0, x1): (i32, i32, i32)| Rectangle::new((x0, y).into(), (x1 - x0, 1).into());
-    let fills = layout
-        .thumbnails
-        .iter()
-        .flat_map(|t| rounded_rows(t.rect, THUMBNAIL_RADIUS))
-        .filter(|(_, x0, x1)| x1 > x0)
-        .map(span)
-        .collect();
+    let over = |under: [f32; 3], color: [f32; 4], coverage: f32| {
+        [0, 1, 2].map(|i| under[i] + (color[i] - under[i]) * coverage)
+    };
+    // Corner pixels by position: their colour, and whether it differs
+    // from the backdrop already there.
+    let mut edges = std::collections::BTreeMap::new();
+    let mut fills = Vec::new();
+    for t in &layout.thumbnails {
+        // `border: 1px solid transparent` draws in the background colour.
+        let (spans, corners) = st_box(t.rect, THUMBNAIL_RADIUS, 1, false);
+        fills.extend(spans);
+        for (at, coverage) in corners {
+            edges.insert(at, (over(BACKDROP, FILL, coverage), coverage > 0.0));
+        }
+    }
     let mut ring = Vec::new();
     if let Some(t) = layout.thumbnails.iter().find(|t| t.active) {
         let b = THUMBNAIL_INDICATOR_BORDER;
@@ -2175,31 +2440,47 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
             (t.rect.loc.x - b, t.rect.loc.y - b).into(),
             (t.rect.size.w + 2 * b, t.rect.size.h + 2 * b).into(),
         );
-        let inner = rounded_rows(t.rect, (THUMBNAIL_INDICATOR_RADIUS - b).max(0));
-        for (y, x0, x1) in rounded_rows(outer, THUMBNAIL_INDICATOR_RADIUS) {
-            match inner.iter().find(|(iy, _, _)| *iy == y) {
-                Some(&(_, i0, i1)) => {
-                    ring.push(span((y, x0, i0)));
-                    ring.push(span((y, i1, x1)));
-                }
-                None => ring.push(span((y, x0, x1))),
+        let (spans, corners) = st_box(outer, THUMBNAIL_INDICATOR_RADIUS, b, true);
+        ring = spans;
+        for ((x, y), coverage) in corners {
+            if coverage <= 0.0 {
+                continue;
             }
+            let under = match edges.get(&(x, y)) {
+                Some(&(color, _)) => color,
+                None if t.rect.contains((x, y)) => [FILL[0], FILL[1], FILL[2]],
+                None => BACKDROP,
+            };
+            edges.insert((x, y), (over(under, accent, coverage), true));
         }
-        ring.retain(|r| r.size.w > 0);
     }
     // Decor is painted with GLES clear, so blend into the overview backdrop
     // explicitly (clear does not alpha-blend like surface render elements).
     let alpha = layout.thumbnails[0].alpha;
     let fade = |color: [f32; 4]| {
-        let background = [34.0 / 255.0, 34.0 / 255.0, 38.0 / 255.0];
         [
-            background[0] + (color[0] - background[0]) * alpha,
-            background[1] + (color[1] - background[1]) * alpha,
-            background[2] + (color[2] - background[2]) * alpha,
+            BACKDROP[0] + (color[0] - BACKDROP[0]) * alpha,
+            BACKDROP[1] + (color[1] - BACKDROP[1]) * alpha,
+            BACKDROP[2] + (color[2] - BACKDROP[2]) * alpha,
             1.0,
         ]
     };
     let mut decor = vec![(fade(FILL), fills), (fade(accent), ring)];
+    // One fill per distinct edge colour, at the 8-bit level it lands on:
+    // corners repeat the same few.
+    let mut by_color: Vec<DecorFill> = Vec::new();
+    for ((x, y), ([r, g, b], drawn)) in edges {
+        if !drawn {
+            continue;
+        }
+        let color = fade([r, g, b, 1.0]).map(|c| (c * 255.0).round() / 255.0);
+        let pixel = Rectangle::new((x, y).into(), (1, 1).into());
+        match by_color.iter_mut().find(|(c, _)| *c == color) {
+            Some((_, rects)) => rects.push(pixel),
+            None => by_color.push((color, vec![pixel])),
+        }
+    }
+    decor.extend(by_color);
     if let Some((_, rect)) = layout.placeholder {
         // GNOME's workspace-placeholder.svg: a fading vertical line,
         // a radial halo and a small solid white center. CSS reserves 18px.
@@ -2235,9 +2516,7 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
 }
 
 /// Thumbnail scale of the work area in the app grid state.
-pub const THUMBNAIL_SCALE: f64 = 0.15;
-/// Thumbnail row top as a fraction of the output height.
-pub const THUMBNAIL_TOP: f64 = 0.1275;
+pub const THUMBNAIL_SCALE: f64 = tuna_shell_control::app_grid::SMALL_WORKSPACE_RATIO;
 
 /// GNOME's app grid state (`ControlsState.APP_GRID`, workspacesView.js
 /// fit-all mode): every workspace as a small card along the top, 0.15 of
@@ -2261,6 +2540,22 @@ pub fn app_grid_layout_with_policy(
     windows: &[OverviewWindow],
     dynamic: bool,
 ) -> OverviewLayout {
+    app_grid_layout_directed(
+        output, work_top, workspaces, active, windows, dynamic, false,
+    )
+}
+
+/// [`app_grid_layout_with_policy`] under the shell's text direction: with
+/// `rtl` the row of workspace cards runs right to left.
+pub fn app_grid_layout_directed(
+    output: Rectangle<i32, Logical>,
+    work_top: i32,
+    workspaces: &[u32],
+    active: u32,
+    windows: &[OverviewWindow],
+    dynamic: bool,
+    rtl: bool,
+) -> OverviewLayout {
     let mut out = OverviewLayout {
         allow_workspace_insertion: dynamic,
         ..Default::default()
@@ -2275,15 +2570,20 @@ pub fn app_grid_layout_with_policy(
     };
     let work_h = workarea.size.h;
     let w = (f64::from(output.size.w) * THUMBNAIL_SCALE).round();
-    let h = (f64::from(work_h) * THUMBNAIL_SCALE).round();
+    // The strip sits a fixed band below the work area's top, as GNOME's
+    // workspaces box does; the shell places the icon grid below it with
+    // the same numbers (`tuna_shell_control::app_grid`).
+    let (strip_top, strip_h) = tuna_shell_control::app_grid::workspace_strip(work_h);
+    let h = f64::from(strip_h);
     let spacing = f64::from(WORKSPACE_SPACING);
     let n = shown.len() as f64;
     let total = n * w + (n - 1.0) * spacing;
     let start = f64::from(output.loc.x) + f64::from(output.size.w) / 2.0 - total / 2.0;
-    let top = f64::from(output.loc.y) + (f64::from(output.size.h) * THUMBNAIL_TOP).round();
+    let top = f64::from(workarea.loc.y + strip_top);
     for (i, &workspace) in shown.iter().enumerate() {
         let is_active = workspace == active;
-        let (cx, cy) = (start + i as f64 * (w + spacing) + w / 2.0, top + h / 2.0);
+        let slot = if rtl { shown.len() - 1 - i } else { i };
+        let (cx, cy) = (start + slot as f64 * (w + spacing) + w / 2.0, top + h / 2.0);
         let k = if is_active { 1.0 } else { INACTIVE_SCALE };
         let (sw, sh) = ((w * k).round(), (h * k).round());
         let rect = Rectangle::new(
@@ -2322,6 +2622,7 @@ pub fn app_grid_layout_with_policy(
                     )
                         .into(),
                 ),
+                exact: in_card(rect, win.geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2407,6 +2708,57 @@ mod tests {
             workspace: ws,
             geometry: Rectangle::new((x, y).into(), (w, h).into()),
         }
+    }
+
+    #[test]
+    fn a_held_swipe_keeps_window_clones_in_stacking_order() {
+        // #1512: window 1 opened first but is focused, so it is stacked
+        // above window 2 (bottom to top: 2, 1). Both cover the same spot.
+        let windows = [win(2, 0, 300, 150, 800, 500), win(1, 0, 50, 100, 800, 600)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let mut motion = OverviewMotion::default();
+        motion.swipe_begin(0, false);
+        for (travel, progress) in [(0.0, 0.0), (30.0, 0.1), (150.0, 0.5)] {
+            motion.swipe_update(10, travel, 300.0);
+            let scene = motion.scene(&base, None, AWAY, output(), 32, &windows);
+            let drawn: Vec<u64> = scene
+                .previews
+                .iter()
+                .filter(|p| p.active)
+                .map(|p| p.id)
+                .collect();
+            assert_eq!(
+                drawn,
+                [2, 1],
+                "clone order at progress {progress}: bottom to top"
+            );
+        }
+        // Stacking settled clones gives the same order (the scene leaves
+        // settled previews in layout order, their keyboard order).
+        let settled = transition(&base, 1.0, output(), 32, &windows);
+        let mut stacked = settled.clone();
+        stack_active_previews(&mut stacked, &windows);
+        let ids: Vec<u64> = stacked
+            .previews
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, [2, 1]);
+        // A dragged clone (inactive, pushed last) stays on top.
+        let mut dragged = settled;
+        drag_preview_shrinking(
+            &mut dragged,
+            2,
+            (300.0, 300.0).into(),
+            (320.0, 320.0).into(),
+            0.0,
+        );
+        stack_active_previews(&mut dragged, &windows);
+        assert_eq!(
+            dragged.previews.last().map(|p| (p.id, p.active)),
+            Some((2, false))
+        );
     }
 
     #[test]
@@ -2682,10 +3034,52 @@ mod tests {
     }
 
     #[test]
+    fn rtl_mirrors_neighbors_thumbnails_and_app_grid_row() {
+        let ws = [0, 1, 2, 3];
+        let x_of = |cards: &[WorkspaceCard], w| {
+            cards.iter().find(|c| c.workspace == w).unwrap().rect.loc.x
+        };
+        let ltr = layout_directed(output(), 24, &ws, 1, &[], false, false);
+        let rtl = layout_directed(output(), 24, &ws, 1, &[], false, true);
+        // The previous workspace peeks in on the left, the next on the right.
+        assert!(x_of(&ltr.cards, 0) < x_of(&ltr.cards, 1));
+        assert!(x_of(&ltr.cards, 1) < x_of(&ltr.cards, 2));
+        // Mirrored under RTL; the active card stays centered.
+        assert!(x_of(&rtl.cards, 0) > x_of(&rtl.cards, 1));
+        assert!(x_of(&rtl.cards, 1) > x_of(&rtl.cards, 2));
+        assert_eq!(x_of(&ltr.cards, 1), x_of(&rtl.cards, 1));
+        // The thumbnails strip keeps its extent but runs right to left.
+        for pair in ltr.thumbnails.windows(2) {
+            assert!(pair[0].rect.loc.x < pair[1].rect.loc.x);
+        }
+        for pair in rtl.thumbnails.windows(2) {
+            assert!(pair[0].rect.loc.x > pair[1].rect.loc.x);
+        }
+        assert_eq!(
+            ltr.thumbnails.first().unwrap().rect.loc.x,
+            rtl.thumbnails.last().unwrap().rect.loc.x
+        );
+        let grid = app_grid_layout_directed(output(), 24, &ws, 1, &[], false, true);
+        let mut by_ws: Vec<_> = grid
+            .cards
+            .iter()
+            .map(|c| (c.workspace, c.rect.loc.x))
+            .collect();
+        by_ws.sort();
+        for pair in by_ws.windows(2) {
+            assert!(pair[0].1 > pair[1].1, "app grid row runs right to left");
+        }
+        // LTR stays the default.
+        assert_eq!(
+            layout_with_policy(output(), 24, &ws, 1, &[], false).cards,
+            ltr.cards
+        );
+    }
+
+    #[test]
     fn thumbnail_decor_rounds_and_rings() {
         let l = layout(output(), 32, &[0, 1], 0, &[win(2, 1, 0, 32, 640, 400)]);
         let decor = thumbnail_decor(&l, BLUE);
-        assert_eq!(decor.len(), 2);
         let (_, fills) = &decor[0];
         // Rounded: the top row of the first thumbnail is inset.
         let top = fills
@@ -2702,6 +3096,42 @@ mod tests {
         assert!(!ring
             .iter()
             .any(|r| r.loc.y == 115 && r.loc.x < 600 && r.loc.x + r.size.w > 580));
+    }
+
+    #[test]
+    fn thumbnail_corners_antialias_as_gnome_51() {
+        // GNOME Shell 51's frame (16b-workspace-insertion-placeholder),
+        // blue channel around the active thumbnail's top-left corner
+        // (570,102) under the #3584e4 indicator, and an inactive
+        // thumbnail's corner (619,102): St's cairo corner textures.
+        let l = layout(output(), 32, &[0, 1], 0, &[win(2, 1, 0, 32, 640, 400)]);
+        assert_eq!(l.thumbnails[1].rect.loc, (619, 102).into());
+        let accent = [53.0 / 255.0, 132.0 / 255.0, 228.0 / 255.0];
+        let decor = thumbnail_decor(&l, accent);
+        let blue = |x: i32, y: i32| {
+            let painted = decor
+                .iter()
+                .rev()
+                .find(|(_, rects)| rects.iter().any(|r| r.contains((x, y))));
+            painted.map_or(38, |(c, _)| (c[2] * 255.0).round() as i32)
+        };
+        let gnome: [(i32, i32, &[i32]); 6] = [
+            (99, 567, &[38, 38, 38, 38, 71, 146, 196, 220, 228]),
+            (100, 567, &[38, 38, 43, 150, 226, 228, 228, 228]),
+            (102, 567, &[38, 150, 228, 228, 228, 177, 112, 85, 78]),
+            (103, 567, &[71, 226, 228, 228, 147, 78, 78, 78]),
+            (102, 619, &[38, 45, 66, 75, 78]),
+            (103, 619, &[47, 77, 78, 78, 78]),
+        ];
+        for (y, x0, row) in gnome {
+            let ours: Vec<i32> = (0..row.len() as i32).map(|i| blue(x0 + i, y)).collect();
+            for (o, g) in ours.iter().zip(row) {
+                assert!(
+                    (o - g).abs() <= 2,
+                    "row {y} from {x0}: {ours:?} vs GNOME {row:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2752,6 +3182,38 @@ mod tests {
     }
 
     #[test]
+    fn app_grid_strip_stays_above_the_shells_icon_grid() {
+        // himachal (1920x1200 at scale 1) drew 288x175 cards at y 153..328
+        // while the shell's grid started at 32 + 200: the first icon row
+        // sat under the strip. GNOME keeps the strip a fixed band below the
+        // bar and the grid below the strip, at every height.
+        for (w, h, top, card_h) in [
+            (1920, 1200, 102, 175),
+            (1366, 768, 102, 110),
+            (1280, 720, 102, 103),
+            (1280, 800, 102, 115),
+        ] {
+            let out = Rectangle::new((0, 0).into(), (w, h).into());
+            let l = app_grid_layout(out, 32, &[0], 0, &[win(1, 0, 100, 100, 640, 420)]);
+            let active = l.cards[0];
+            assert!(active.active);
+            assert_eq!(
+                (active.rect.loc.y, active.rect.size.h),
+                (top, card_h),
+                "{w}x{h}"
+            );
+            let grid = 32 + tuna_shell_control::app_grid::grid_top(h - 32);
+            for card in &l.cards {
+                assert!(
+                    card.rect.loc.y + card.rect.size.h <= grid,
+                    "{w}x{h}: card {:?} reaches the grid at {grid}",
+                    card.rect
+                );
+            }
+        }
+    }
+
+    #[test]
     fn hovered_preview_grows_five_pixels_a_side() {
         let mut l = layout(output(), 32, &[0], 0, &[win(1, 0, 100, 100, 640, 420)]);
         let before = l.previews[0].rect;
@@ -2767,6 +3229,52 @@ mod tests {
             (after.size.w, after.size.h),
             (before.size.w + 10, before.size.h + 10)
         );
+    }
+
+    /// #1530: the close button sits on the grown preview's top-right
+    /// corner, three quarters of it outside the preview. The pointer on
+    /// it, centre included, keeps that preview hovered, so the shell keeps
+    /// the button and its input region, and the click reaches it.
+    #[test]
+    fn the_hovered_previews_close_button_keeps_it_hovered() {
+        let mut l = layout(output(), 32, &[0], 0, &[win(1, 0, 100, 100, 640, 420)]);
+        let base = l.clone();
+        let rect = base.previews[0].rect;
+        let inside = Point::from((f64::from(rect.loc.x + 10), f64::from(rect.loc.y + 10)));
+        grow_hovered_holding(&mut l, inside, None);
+        assert_eq!(l.hovered, Some(1));
+        // The button the shell draws over the published (grown) preview.
+        let grown = l.previews[0].rect;
+        let published = tuna_shell_control::PreviewInfo {
+            window: 1,
+            x: grown.loc.x,
+            y: grown.loc.y,
+            width: grown.size.w,
+            height: grown.size.h,
+        };
+        let (bx, by, bw, bh) = published.close_button();
+        assert_eq!(
+            close_button_of(&base, 1),
+            Some(Rectangle::new((bx, by).into(), (bw, bh).into()))
+        );
+        let centre = Point::from((f64::from(bx + bw / 2), f64::from(by + bh / 2)));
+        let outer = Point::from((f64::from(bx + bw - 1), f64::from(by + 1)));
+        for on_button in [centre, outer] {
+            // Outside the preview: no hover of its own.
+            assert_eq!(hovered_at(&base, on_button), None);
+            // Held while it was hovered.
+            assert_eq!(hovered_holding(&base, on_button, Some(1)), Some(1));
+            let mut held = base.clone();
+            grow_hovered_holding(&mut held, on_button, Some(1));
+            assert_eq!(held.previews[0].rect, grown, "the preview stays grown");
+        }
+        // Coming from elsewhere, the button's place hovers nothing: the
+        // button only shows on a hovered preview.
+        assert_eq!(hovered_holding(&base, centre, None), None);
+        assert_eq!(hovered_holding(&base, centre, Some(2)), None);
+        // Past the button the hover goes.
+        let beyond = Point::from((f64::from(bx + bw + 1), f64::from(by - 1)));
+        assert_eq!(hovered_holding(&base, beyond, Some(1)), None);
     }
 
     #[test]
@@ -2794,6 +3302,7 @@ mod tests {
         l.previews.push(Preview {
             id: 99,
             rect: Rectangle::new(original, (1, 1).into()),
+            exact: Rectangle::new(original.to_f64(), (1.0, 1.0).into()),
             scale: 1.0,
             active: false,
             alpha: 1.0,

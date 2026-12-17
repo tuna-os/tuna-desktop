@@ -1,0 +1,23 @@
+# The real-GTK session restore gate (scripts/tuna-session-restore-gtk-proof,
+# P-SY-08, #1631): the candidate compositor nested on Xvfb with GTK clients
+# that opt in to xdg_session_manager_v1. Fedora 45 ships GNOME 51's GTK
+# 4.24, the control that cannot opt in, and the GLib 2.84+, Pango 1.58+ and
+# wayland-protocols 1.48+ that the pinned GTK 4.23.2 (build-gtk.sh) needs.
+FROM quay.io/fedora/fedora:45
+# GTK 4.23.2's build dependencies, for the options build-gtk.sh sets, and
+# a compiler for the test client.
+RUN dnf -y --setopt=install_weak_deps=False install gcc meson ninja-build pkgconf-pkg-config \
+      glib2-devel pango-devel cairo-devel cairo-gobject-devel harfbuzz-devel fribidi-devel \
+      gdk-pixbuf2-devel libpng-devel libtiff-devel libjpeg-turbo-devel libepoxy-devel graphene-devel \
+      libxkbcommon-devel wayland-devel wayland-protocols-devel libdrm-devel fontconfig-devel \
+      gettext xz \
+    && dnf clean all
+# GNOME 51's GTK 4.24 for the control client, and the proof's own tools.
+RUN dnf -y --setopt=install_weak_deps=False install gtk4 gtk4-devel mesa-dri-drivers dbus-daemon \
+      adwaita-fonts-all adwaita-icon-theme xorg-x11-server-Xvfb xdotool python3 \
+    && dnf clean all
+# The candidate compositor's own libraries and winit's X11/EGL ones (as
+# tests/blur-reference).
+RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libwacom libxkbcommon-x11 libXcursor libXi \
+      libX11-xcb libglvnd-egl libglvnd-gles pipewire-libs mesa-libgbm libgudev \
+    && dnf clean all

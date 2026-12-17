@@ -24,8 +24,10 @@ arch=('x86_64')
 url='https://github.com/tuna-os/tuna-desktop'
 license=('GPL-3.0-or-later')
 depends=(
+    'colord'
     'dbus'
     'glib2'
+    'gnome-color-manager'
     'gnome-settings-daemon'
     'gnome-session'
     'gdk-pixbuf2'
@@ -41,6 +43,9 @@ depends=(
     'libdrm'
     'libinput'
     'libsecret'
+    'libx11'
+    'libxfixes'
+    'libxi'
     'libxkbcommon'
     'libxkbcommon-x11'
     'mesa'
@@ -57,16 +62,17 @@ optdepends=(
     'orca: GNOME Screen Reader activation and speech'
     'gnome-keyring: user network secret storage'
     'xdg-desktop-portal-gnome: screenshots and screen sharing for apps'
-    'xorg-xwayland: X11 application support'
+    'xorg-xwayland: X11 application support (tuna-x11-frames draws their title bars)'
     'ibus: input methods (tuna-ibus-bridge, as GNOME uses IBus)'
     'gst-plugin-pipewire: screen recording from the screenshot UI'
     'gst-plugins-good: screen recording (VP8 and WebM)'
     # Optional: without the service the shell's location agent hides its
     # indicator; an image running tuna-geoclue-agent-policy must install it.
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
+    'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
 )
 options=('!lto' '!debug')
-backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/roost-lock')  # tuna-rename: keep
+backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/tuna-lock-smartcard' 'etc/pam.d/roost-lock')  # tuna-rename: keep
 
 if [[ -n "${TUNA_LOCAL_SRC:-}" ]]; then
     source=()
@@ -96,12 +102,19 @@ build() {
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$srcdir/target}"
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
-        -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk
+        -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd
+    # DEV only: retain the original native package's compiler, flags,
+    # version and target directory while staging same-source proof ELFs.
+    # No hook runs or payload is installed when the destination is unset.
+    if [[ -n "${TUNA_NATIVE_COLOUR_OUT:-}" ]]; then
+        /usr/bin/python3 scripts/tuna-colour-build "$TUNA_NATIVE_COLOUR_OUT"
+    fi
 }
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -115,9 +128,43 @@ package() {
     local root target bin
     root="$(_srcroot)"
     target="${CARGO_TARGET_DIR:-$srcdir/target}/release"
-    for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
         install -Dm0755 "$target/$bin" "$pkgdir/usr/bin/$bin"
     done
+    # The Extensions window (docs/extensions.md), built with tuna-shell-gtk.
+    install -Dm0755 "$target/tuna-extensions" "$pkgdir/usr/bin/tuna-extensions"
+    # Tuna Accounts' identity service (#1547): D-Bus activated through its
+    # user unit.
+    install -Dm0755 "$target/tuna-identityd" "$pkgdir/usr/bin/tuna-identityd"
+    install -Dm0644 "$root/share/systemd/user/tuna-identityd.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-identityd.service"
+    install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Identity1.service" \
+        "$pkgdir/usr/share/dbus-1/services/org.tunaos.Identity1.service"
+    install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
+        "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
+    # Extension ports (docs/extension-ports.md): one binary and manifest
+    # per port, and the upstream schemas they read in place, compiled
+    # into their own directory.
+    local port manifest schema
+    for port in "$target"/tuna-ext-*; do
+        [[ -x "$port" && -f "$port" ]] || continue
+        install -Dm0755 "$port" "$pkgdir/usr/libexec/tuna-extensions/${port##*/}"
+    done
+    for manifest in "$root"/share/tuna/extensions/*.toml; do
+        [[ -e "$manifest" ]] || continue
+        install -Dm0644 "$manifest" "$pkgdir/usr/share/tuna/extensions/${manifest##*/}"
+    done
+    for schema in "$root"/share/tuna/extensions/schemas/*.gschema.xml; do
+        [[ -e "$schema" ]] || continue
+        install -Dm0644 "$schema" "$pkgdir/usr/share/tuna/extensions/schemas/${schema##*/}"
+    done
+    if [[ -d "$pkgdir/usr/share/tuna/extensions/schemas" ]]; then
+        glib-compile-schemas --strict "$pkgdir/usr/share/tuna/extensions/schemas"
+    fi
+    # Icons the ports show (a hicolor tree the shell searches after the
+    # theme, docs/extensions.md "Icons").
+    install -d "$pkgdir/usr/share/tuna/extensions/icons"
+    cp -a "$root/share/tuna/extensions/icons/." "$pkgdir/usr/share/tuna/extensions/icons/"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.
@@ -127,10 +174,35 @@ package() {
     # tuna-rename: keep-end
     install -Dm0644 "$root/share/systemd/user/tuna-session.target" \
         "$pkgdir/usr/lib/systemd/user/tuna-session.target"
+    # The login screen (#1164): its user unit, and GDM's gnome-login drop-in
+    # that selects it, installed inactive. GDM owns the active drop-in's
+    # /usr/lib path; an image opts in by copying this file over it in /etc
+    # (docs/greeter.md).
+    install -Dm0644 "$root/share/systemd/user/tuna-greeter.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-greeter.service"
+    install -Dm0644 "$root/share/greeter/gnome-login.session.conf" \
+        "$pkgdir/usr/share/tuna-desktop/greeter/gnome-login.session.conf"
+    # GNOME Initial Setup without GNOME Shell (#1430), inactive the same way.
+    install -Dm0644 "$root/share/systemd/user/tuna-initial-setup.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-initial-setup.service"
+    install -Dm0644 "$root/share/initial-setup/gnome-initial-setup.conf" \
+        "$pkgdir/usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf"
+    # The early tray watcher (P-TR-01): items started before the shell
+    # activate org.kde.StatusNotifierWatcher; the shell adopts them.
+    install -Dm0644 "$root/share/dbus-1/services/org.kde.StatusNotifierWatcher.service" \
+        "$pkgdir/usr/share/dbus-1/services/org.kde.StatusNotifierWatcher.service"
     install -Dm0644 "$root/share/xdg-desktop-portal/portals/tuna.portal" \
         "$pkgdir/usr/share/xdg-desktop-portal/portals/tuna.portal"
     install -Dm0644 "$root/packaging/marlin/tuna-portals.conf" \
         "$pkgdir/usr/share/xdg-desktop-portal/tuna-portals.conf"
+    # Tuna's own shell settings (the opt-in blur, org.tuna.shell.blur):
+    # glib2's libalpm hook (glib-compile-schemas.hook) compiles them on
+    # install, upgrade and removal.
+    install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" \
+        "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+    # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
+    install -Dm0644 "$root/share/gnome-control-center/keybindings/50-tuna-shell.xml" \
+        "$pkgdir/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"
     # Normal image construction adds Tuna to the pristine vendor agent list;
     # never change live administrator policy or application consent.
     install -Dm0755 "$root/packaging/marlin/tuna-geoclue-agent-policy" \
@@ -142,6 +214,8 @@ package() {
     # here; fingerprint unlock runs tuna-lock-fingerprint (pam_fprintd).
     install -Dm0644 "$root/share/pam.d/tuna-lock" "$pkgdir/etc/pam.d/tuna-lock"
     install -Dm0644 "$root/share/pam.d/tuna-lock-fingerprint" "$pkgdir/etc/pam.d/tuna-lock-fingerprint"
+    # Smart-card unlock runs tuna-lock-smartcard (pam_sss, #366).
+    install -Dm0644 "$root/share/pam.d/tuna-lock-smartcard" "$pkgdir/etc/pam.d/tuna-lock-smartcard"
     # Every PAM service uses pacman backup handling; no migration hooks.
     # tuna-rename: keep-begin
     install -Dm0644 "$root/share/compat/pam.d/roost-lock" "$pkgdir/etc/pam.d/roost-lock"

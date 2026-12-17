@@ -23,6 +23,8 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import os
+import shutil
 import re
 import secrets
 import shlex
@@ -35,6 +37,7 @@ from PIL import Image, ImageChops
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 from corral_identity import Identity, save_identity
+import corral_session_restore as session_restore
 import corral_upgrade as upgrade
 
 USER, PASSWORD = 'tuna-test', 'tuna'  # public fixture account, as in packaging/marlin/vm-lane
@@ -46,19 +49,37 @@ POINTS = {
     'appearance-wallpaper': (600, 658), # Background: first tile
     'qs-night-light': (1165, 237),      # beta.2 Night Light tile (row 2, right)
     'qs-power': (1236, 76),             # quick settings power button
+    'power-restart': (950, 228),        # power menu "Restart..."
     'power-log-out': (950, 321),        # power menu "Log Out..."
+    'dialog-restart': (731, 457),       # end-session dialog "Restart"
     'dialog-log-out': (731, 457),       # end-session dialog "Log Out"
     'gdm-user': (640, 349),             # GDM user list, the only row
 }
-CROSSCHECK = {'greeter-user-list', 'session-is-tuna', 'lock'}
+# desktop and portal-screencast: the overview-exit frame (06) that noVNC shows
+# frozen mid-transition; both VNC views and the guest scanout are compared.
+CROSSCHECK = {'greeter-user-list', 'session-is-tuna', 'desktop', 'portal-screencast', 'lock'}
+# The guest's own scanout, read from KMS as root: the primary plane of each
+# card, XRGB8888 (bgr0) or ARGB8888 (bgra), printed base64 after "@@ok CARD FMT".
+SCANOUT = (
+    'command -v ffmpeg >/dev/null || { echo "@@skip ffmpeg is not on the image"; exit 0; }; '
+    'for card in /dev/dri/card*; do for fmt in bgra bgr0; do '
+    'if ffmpeg -hide_banner -loglevel error -device "$card" -f kmsgrab -i - -frames:v 1 '
+    '-vf "hwdownload,format=$fmt" -f image2 -c:v png -y /run/tuna-scanout.png 2>/run/tuna-scanout.err; then '
+    'echo "@@ok $card $fmt"; base64 -w0 /run/tuna-scanout.png; echo; rm -f /run/tuna-scanout.png /run/tuna-scanout.err; exit 0; fi; '
+    'echo "@@try $card $fmt $(tail -c 300 /run/tuna-scanout.err | tr "\\n" " ")"; done; done; '
+    'rm -f /run/tuna-scanout.png /run/tuna-scanout.err; exit 3')
 QUALIFICATION_CORE = {
     'greeter-user-list', 'greeter-password', 'session-is-tuna', 'portal-availability', 'portal-screenshot',
     'portal-screencast',
     'desktop', 'lock', 'unlock-refused', 'unlock', 'power-menu', 'logout-dialog', 'logout',
 }
 # Ready means: boot finished, GDM active, its greeter session on seat0, and
-# something painted on the console.
-GREETER = 'loginctl list-sessions --no-legend | awk \'$6=="greeter" && $4=="seat0"\' | grep -q .'
+# something painted on the console. The greeter is found by its Class
+# property: `loginctl list-sessions` has a CLASS column only from systemd 256
+# (255, as on Ubuntu 24.04, prints TTY STATE IDLE SINCE after SEAT).
+GREETER_SID = ('for s in $(loginctl list-sessions --no-legend | awk \'$4=="seat0"{print $1}\'); do '
+               '[ "$(loginctl show-session "$s" -p Class --value)" != greeter ] || echo "$s"; done')
+GREETER = f'{GREETER_SID} | grep -q .'
 
 
 class NotExercised(Exception):
@@ -83,6 +104,50 @@ def corral_json(argv, timeout=120, check=True, input=None):
     return json.loads(r.stdout) if r.stdout.strip() else None
 
 
+def compare_frames(frame, other):
+    """Pixel comparison of two captures: identical, or the bounding box and
+    share of pixels that differ in any channel."""
+    a, b = Image.open(frame).convert('RGB'), Image.open(other).convert('RGB')
+    if a.size != b.size:
+        return {'identical': False, 'sizes': [list(a.size), list(b.size)]}
+    diff = ImageChops.difference(a, b)
+    box = diff.getbbox()
+    if box is None:
+        return {'identical': True}
+    red, green, blue = diff.split()
+    changed = a.width * a.height - ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()[0]
+    return {'identical': False, 'diff_bbox': box, 'diff_fraction': round(changed / (a.width * a.height), 5)}
+
+
+def bootc_plugin():
+    """The corral-bootc plugin `corral bootc create` runs, resolved as Corral
+    resolves it (CORRAL_PLUGIN_DIR, else the XDG plugin dir, else PATH). It,
+    not the corral binary, writes the disk and provisions the account."""
+    plugins = os.environ.get('CORRAL_PLUGIN_DIR') or str(
+        Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share') / 'corral' / 'plugins')
+    path = Path(plugins) / 'corral-bootc'
+    if not os.access(path, os.X_OK):
+        found = shutil.which('corral-bootc')
+        path = Path(found) if found else None
+    if path is None:
+        return {'path': None}
+    return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def qemu_version(identity, vm):
+    """The QEMU in the VM's virt-launcher pod, which serves its VNC."""
+    kubectl = ['kubectl', '--context', identity.scope['kubernetes_context'], '-n', identity.scope['namespace']]
+    pods = run(kubectl + ['get', 'pods', '-l', f'vm.kubevirt.io/name={vm}', '-o', 'name'], check=False)
+    pod = pods.stdout.split()[0] if pods.stdout.split() else None
+    if pod is None:
+        return {'pod': None, 'exit': pods.returncode, 'stderr': pods.stderr.strip()}
+    r = run(kubectl + ['exec', pod, '-c', 'compute', '--', 'sh', '-c',
+                       'for q in /usr/libexec/qemu-kvm /usr/bin/qemu-system-x86_64; do '
+                       '[ -x "$q" ] && exec "$q" --version; done; exit 3'], check=False)
+    return {'pod': pod, 'exit': r.returncode,
+            'version': r.stdout.strip().splitlines()[0] if r.stdout.strip() else None, 'stderr': r.stderr.strip()}
+
+
 def ini_values(text, section, key):
     """Every `key=` value inside `[section]` of a GDM/AccountsService key file."""
     values, current = [], None
@@ -105,6 +170,7 @@ def fresh_account_session(sections):
     major = int(version.group(1)) if version else None
     fallback = ini_values(sections.get('custom.conf'), 'daemon', 'FallbackSession')
     result = {'gdm_version': sections.get('version', '').strip(), 'gdm_major': major,
+              'gdm_config': (sections.get('custom.conf-path') or '').strip() or None,
               'fallback_session': fallback, 'templates': {}}
     for kind in ('standard', 'administrator'):
         text = sections.get(f'template-{kind}')
@@ -159,14 +225,18 @@ class Guest:
         return dict(line.split('=', 1) for line in props.splitlines())
 
     def greeter_session(self):
-        return self.out("loginctl list-sessions --no-legend | awk '$6==\"greeter\" && $4==\"seat0\"{print $1}'")
+        return self.out(GREETER_SID)
 
     def session_defaults(self):
         """GDM's version and `[daemon]`, the AccountsService templates and the
-        test account's own record, read in one exchange."""
+        test account's own record, read in one exchange. GDM reads one
+        compiled-in config file: Debian's gdm3 /etc/gdm3/daemon.conf (it never
+        reads custom.conf there), Ubuntu's /etc/gdm3/custom.conf, others
+        /etc/gdm/custom.conf."""
         raw = self.out(
             'gdm=$(command -v gdm || command -v gdm3); echo "@@version"; "$gdm" --version 2>&1 || true; '
-            'echo "@@custom.conf"; cat /etc/gdm3/custom.conf 2>/dev/null || cat /etc/gdm/custom.conf 2>/dev/null || true; '
+            'for f in /etc/gdm3/daemon.conf /etc/gdm3/custom.conf /etc/gdm/custom.conf; do if [ -f "$f" ]; then '
+            'echo "@@custom.conf-path"; echo "$f"; echo "@@custom.conf"; cat "$f"; break; fi; done; '
             f'if [ -f /var/lib/AccountsService/users/{USER} ]; then echo "@@user"; cat /var/lib/AccountsService/users/{USER}; fi; '
             'for t in standard administrator; do for d in /run /etc /usr/local/share /usr/share; do '
             'f=$d/accountsservice/user-templates/$t; if [ -f "$f" ]; then echo "@@template-$t-path"; echo "$f"; '
@@ -187,6 +257,26 @@ class Guest:
         lines = self.out(f'journalctl -b --after-cursor={shlex.quote(cursor)} _UID=$(id -u {USER}) -o cat --no-pager'
                          ' | grep -E "^tuna-" | grep -v "modifier super" || true').splitlines()
         return lines[-limit:]
+
+    def diagnostics(self, cursor, limit=600):
+        """A failed step's whole journal since the step began, the user's
+        processes with their cgroups, each user session's state and process
+        tree, and crashes, so the cause survives VM deletion."""
+        code, out, err = self.sh(
+            f'echo "@@journal"; journalctl -b --after-cursor={shlex.quote(cursor)} -o short-monotonic --no-pager'
+            f' | tail -n {limit}; echo "@@sessions"; loginctl list-sessions --no-legend; '
+            f'echo "@@session-status"; for s in $(loginctl list-sessions --no-legend | awk \'$3=="{USER}"{{print $1}}\'); do '
+            'loginctl session-status "$s" --no-pager --lines=0; done; '
+            f'echo "@@processes"; ps -u {USER} -o pid=,etimes=,comm=,cgroup= 2>/dev/null; '
+            'echo "@@coredumps"; coredumpctl list --no-pager --no-legend 2>/dev/null | tail -n 10', timeout=180)
+        sections, name = {'exit': code, 'stderr': err[-400:]}, None
+        for line in out.splitlines():
+            if line.startswith('@@'):
+                name = line[2:]
+                sections[name] = []
+            elif name is not None:
+                sections[name].append(line)
+        return sections
 
 
 class Console:
@@ -227,10 +317,34 @@ class Console:
         """The middle of the screen, below the clock, as raw pixels."""
         return Image.open(io.BytesIO(self.png())).crop((340, 120, 940, 600)).tobytes()
 
-    def click(self, name):
-        x, y = POINTS[name]
+    def _canvas_point(self, x, y):
         box = self.page.locator('#vnc-canvas').bounding_box()
-        self.page.mouse.click(box['x'] + x * box['width'] / WIDTH, box['y'] + y * box['height'] / HEIGHT)
+        return box['x'] + x * box['width'] / WIDTH, box['y'] + y * box['height'] / HEIGHT
+
+    def click(self, name):
+        px, py = self._canvas_point(*POINTS[name])
+        self.page.mouse.click(px, py)
+
+    def click_at(self, x, y, wait=1000):
+        px, py = self._canvas_point(x, y)
+        self.page.mouse.click(px, py)
+        if wait:
+            self.page.wait_for_timeout(wait)
+
+    def drag(self, start, end, steps=8, wait=1500):
+        sx, sy = self._canvas_point(*start)
+        ex, ey = self._canvas_point(*end)
+        self.page.mouse.move(sx, sy)
+        self.page.wait_for_timeout(200)
+        self.page.mouse.down()
+        self.page.wait_for_timeout(200)
+        for step in range(1, steps + 1):
+            self.page.mouse.move(sx + (ex - sx) * step / steps, sy + (ey - sy) * step / steps)
+            self.page.wait_for_timeout(50)
+        self.page.wait_for_timeout(200)
+        self.page.mouse.up()
+        if wait:
+            self.page.wait_for_timeout(wait)
 
     def key(self, chord, wait=1500):
         self.page.keyboard.press(chord)
@@ -332,14 +446,15 @@ def provision(args, guest, receipt, identity):
                 '--context', identity.scope['corral_context_alias'],
                 '--user', USER, '--password-stdin', '--tag', 'purpose=tuna-corral-journey']
         argv += ['--node', args.node] if args.node else []
+        plugin = bootc_plugin()
         try:
             result = run(argv, timeout=3600, input=PASSWORD + '\n', check=False)
         except subprocess.TimeoutExpired as error:
-            receipt['provision'] = {'argv': argv, 'timeout': 3600,
+            receipt['provision'] = {'argv': argv, 'bootc_plugin': plugin, 'timeout': 3600,
                                     'stdout': error.stdout.decode() if isinstance(error.stdout, bytes) else error.stdout,
                                     'stderr': error.stderr.decode() if isinstance(error.stderr, bytes) else error.stderr}
             raise
-        receipt['provision'] = {'argv': argv, 'exit': result.returncode,
+        receipt['provision'] = {'argv': argv, 'bootc_plugin': plugin, 'exit': result.returncode,
                                 'stdout': result.stdout, 'stderr': result.stderr}
         # Resolve immediately after create, including failures which left a VM.
         # Never replace failed resolution with a bare-name selector.
@@ -375,6 +490,7 @@ def provision(args, guest, receipt, identity):
         raise RuntimeError(f'post-wait VM identity/placement mismatch: {json.dumps(info)}')
     receipt['vm'].update({k: info.get(k) for k in ('node', 'cpu', 'memory', 'firmware', 'inputs', 'disks',
                                                    'tagValues', 'image')})
+    receipt['vm']['qemu'] = qemu_version(identity, args.vm)
     if not any(i.get('type') == 'tablet' for i in info.get('inputs') or []):
         raise RuntimeError(f"no absolute pointer on the VM (inputs: {info.get('inputs')})")
     booted = json.loads(guest.out('bootc status --format json'))['status']['booted']['image']
@@ -446,14 +562,18 @@ class Journey:
             record['result'] = 'not-exercised'
         else:
             record['result'] = 'pass' if checks and all(c['ok'] for c in checks) else 'fail'
+        if record['result'] == 'fail':
+            record['diagnostics'] = self.guest.diagnostics(cursor)
         record['finished'] = now()
         print(f"{record['result']:4}  {sid}: {title}", flush=True)
         (self.out / 'manifest.json').write_text(json.dumps(self.receipt, indent=2) + '\n')
 
     def crosscheck(self, frame):
-        """Same frame through `corral screenshot`, independent of noVNC.
+        """Same frame through `corral screenshot` (a fresh VNC session,
+        independent of noVNC), then the guest's own KMS scanout.
 
-        The capture is kept only when its pixels differ from the frame."""
+        The corral capture is kept only when its pixels differ from the frame;
+        the scanout is always kept."""
         other = self.out / 'crosscheck' / f'{frame.stem}-corral.png'
         other.parent.mkdir(exist_ok=True)
         argv = ['corral', 'screenshot', self.guest.vm, '-o', str(other)]
@@ -461,15 +581,35 @@ class Journey:
         # KubeVirt keeps one VNC session; the screenshot's session ends the
         # page's, and the page reconnects by itself.
         self.console.connected()
+        scanout = self.scanout(frame)
         if r.returncode:
             return {'identical': False, 'argv': argv, 'exit': r.returncode,
-                    'stdout': r.stdout, 'stderr': r.stderr, 'observed': r.stderr.strip()}
+                    'stdout': r.stdout, 'stderr': r.stderr, 'observed': r.stderr.strip(), 'scanout': scanout}
         digest = hashlib.sha256(other.read_bytes()).hexdigest()
-        box = ImageChops.difference(Image.open(frame).convert('RGB'), Image.open(other).convert('RGB')).getbbox()
-        if box is None:
+        result = compare_frames(frame, other)
+        if result['identical']:
             other.unlink()
-            return {'identical': True, 'corral_png_sha256': digest}
-        return {'identical': False, 'diff_bbox': box, 'file': f'crosscheck/{other.name}'}
+            return {**result, 'corral_png_sha256': digest, 'scanout': scanout}
+        return {**result, 'file': f'crosscheck/{other.name}', 'scanout': scanout}
+
+    def scanout(self, frame):
+        """The guest's KMS scanout read as root with ffmpeg kmsgrab, past
+        QEMU's VNC, compared with the noVNC frame."""
+        code, out, err = self.guest.sh(SCANOUT, timeout=120)
+        lines = out.splitlines()
+        tries = [line[6:] for line in lines if line.startswith('@@try ')]
+        skip = next((line[7:] for line in lines if line.startswith('@@skip ')), None)
+        if skip:
+            return {'captured': False, 'skipped': skip}
+        ok = next((i for i, line in enumerate(lines) if line.startswith('@@ok ')), None)
+        if code or ok is None or ok + 1 >= len(lines):
+            return {'captured': False, 'exit': code, 'tries': tries, 'stderr': err[-400:]}
+        _, card, fmt = lines[ok].split()
+        path = self.out / 'crosscheck' / f'{frame.stem}-scanout.png'
+        path.write_bytes(base64.b64decode(lines[ok + 1]))
+        return {'captured': True, 'card': card, 'pix_fmt': fmt, 'tries': tries,
+                'file': f'crosscheck/{path.name}', 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                **compare_frames(frame, path)}
 
     def gsetting(self, schema, key):
         return self.guest.out(f'gsettings get {schema} {key}', user=True)
@@ -482,6 +622,13 @@ class Journey:
             check('console size', c.size() == [WIDTH, HEIGHT], c.size())
             check('GDM greeter session on seat0', g.greeter_session(), g.greeter_session())
             check('no user session yet', g.seat_session() is None, g.seat_session())
+            # The overview step reads the compositor's `overview focus parked`,
+            # a TUNA_WINDOW_TRACE line (#1613). /run/environment.d reaches the
+            # session through the user manager GDM imports, lasts only this
+            # boot and leaves the image and the account's home untouched.
+            code, _, err = g.sh('mkdir -p /run/environment.d && printf "TUNA_WINDOW_TRACE=1\\n" '
+                                '> /run/environment.d/90-tuna-journey-trace.conf')
+            check('window trace enabled for the session', code == 0, err or 'TUNA_WINDOW_TRACE=1')
             # #1050: the first login of an account that never chose a session
             # must start Tuna through GDM's own default (tunaOS#4055).
             fresh = g.session_defaults()
@@ -519,8 +666,9 @@ class Journey:
                   [p for p in procs if p.startswith('tuna')])
             check('no gnome-shell for the user', 'gnome-shell' not in procs, 'gnome-shell' in procs)
             env = g.out(f'tr "\\0" "\\n" < /proc/$(pgrep -u {USER} -x tuna-compositor)/environ'
-                        ' | grep -E "^XDG_(SESSION_DESKTOP|CURRENT_DESKTOP|SESSION_TYPE)="')
+                        ' | grep -E "^(XDG_(SESSION_DESKTOP|CURRENT_DESKTOP|SESSION_TYPE)|TUNA_WINDOW_TRACE)="')
             check('session desktop is tuna', 'XDG_SESSION_DESKTOP=tuna' in env, env.splitlines())
+            check('compositor has the window trace', 'TUNA_WINDOW_TRACE=1' in env.splitlines(), env.splitlines())
             after = g.session_defaults()['saved']
             self.receipt.setdefault('fresh_account', {})['after_login'] = after
             check('first login saved no other session', after['session'] in (None, '', 'tuna'), after)
@@ -846,7 +994,88 @@ class Journey:
         self.step('logout', 'Logging out returns to GDM', logout)
 
 
-class UpgradeJourney(Journey):
+class MultiBootJourney(Journey):
+    """Shared GDM login, logout-wait and reboot-wait helpers for multi-boot journeys."""
+
+    def step(self, sid, title, action):
+        # Slow guest probes outlast the idle delay; real pointer motion before
+        # each step keeps the session active, as the tour does. It never unlocks.
+        def active(check):
+            self.console.activity()
+            action(check)
+        super().step(sid, title, active)
+
+    def uid(self):
+        return self.guest.out(f'id -u {USER}')
+
+    def pid(self, pattern, exact=True):
+        flag = '-x' if exact else '-f'
+        code, out, _ = self.guest.sh(f'pgrep -u {USER} {flag} {shlex.quote(pattern)} | head -1')
+        return out if code == 0 and out else None
+
+    def alive(self, pid):
+        code, out, _ = self.guest.sh(f'sed -n "s/^State:\\s*//p" /proc/{int(pid)}/status')
+        return code == 0 and bool(out) and not out.startswith(('Z', 'X'))
+
+    def settle(self, probe, ok, timeout=30):
+        """Last value of `probe` once `ok(value)`, or after `timeout` seconds; never raises for a miss."""
+        deadline, value = time.monotonic() + timeout, None
+        while True:
+            value = probe()
+            if ok(value) or time.monotonic() >= deadline:
+                return value
+            time.sleep(3)
+
+    def login(self, check):
+        g, c = self.guest, self.console
+        check('GDM greeter on seat0, nobody logged in',
+              g.greeter_session() and g.seat_session() is None, g.greeter_session())
+        before = c.centre()
+        c.key('Enter')
+        if c.centre() == before:
+            c.click('gdm-user')
+            c.wait(1500)
+        c.type(PASSWORD, wait=300)
+        c.key('Enter', wait=1000)
+        session = wait_for(g.seat_session, 90, 'user session')
+        wait_for(lambda: self.pid('tuna-shell-gtk'), 90, 'tuna-shell-gtk')
+        c.wait(6000)
+        c.activity()
+        check('logind session via gdm-password', session.get('Service') == 'gdm-password', session)
+        procs = g.out(f'ps -u {USER} -o comm= | sort -u').split()
+        check('Tuna compositor and shell run', {'tuna-compositor', 'tuna-shell-gtk'} <= set(procs),
+              [p for p in procs if p.startswith('tuna')])
+        check('no gnome-shell for the user', 'gnome-shell' not in procs, 'gnome-shell' in procs)
+
+    def wait_logout_complete(self, check):
+        g = self.guest
+        wait_for(lambda: g.seat_session() is None, 90, 'user session to end')
+        greeter = wait_for(g.greeter_session, 120, 'GDM greeter')
+        uid = self.uid()
+        manager = wait_for(lambda: (lambda s: s if s not in ('active', 'deactivating', 'reloading') else None)(
+            g.sh(f'systemctl is-active user@{uid}.service')[1]), 90, 'the user manager to stop')
+        g.out('sync')
+        check('GDM greeter back on seat0', greeter, greeter)
+        check('user manager stopped, nothing left writing the home', manager, manager)
+        self.console.connected(timeout=120000)
+
+    def wait_reboot_to_gdm(self, check, boundary, old_boot_id, record_list):
+        g = self.guest
+        g.identity.acquire(boundary=boundary)
+        argv = ['corral', '--json', 'wait', g.identity.target, '--boot-complete', '--unit', 'gdm.service',
+                '--exec', GREETER, '--paint', '--boot-id', old_boot_id, '--timeout', '20m']
+        result = run(argv, timeout=1300, check=False)
+        ready = json.loads(result.stdout) if result.stdout.strip() else None
+        record_list.append({'boundary': boundary, 'argv': argv, 'exit': result.returncode, 'ready': ready,
+                            'stderr': result.stderr[-2000:], 'previous_boot_id': old_boot_id})
+        check('VM booted again and GDM is ready', (ready or {}).get('ready'), ready)
+        new = g.out('cat /proc/sys/kernel/random/boot_id')
+        check('a new boot', new != old_boot_id, {'before': old_boot_id, 'after': new})
+        self.console.connected(timeout=180000)
+        return new
+
+
+class UpgradeJourney(MultiBootJourney):
     """`--upgrade-to`: user state and session across a bootc switch, crash recovery and rollback.
 
     The source image is the installed one. The user's state is written in a
@@ -862,27 +1091,6 @@ class UpgradeJourney(Journey):
         self.checkpoints = {}
         self.texts = {}
         self.locked_hint = False
-
-    def step(self, sid, title, action):
-        # Slow guest probes outlast the idle delay; real pointer motion before
-        # each step keeps the session active, as the tour does. It never unlocks.
-        def active(check):
-            self.console.activity()
-            action(check)
-        super().step(sid, title, active)
-
-    # -- guest helpers ----------------------------------------------------
-    def uid(self):
-        return self.guest.out(f'id -u {USER}')
-
-    def pid(self, pattern, exact=True):
-        flag = '-x' if exact else '-f'
-        code, out, _ = self.guest.sh(f'pgrep -u {USER} {flag} {shlex.quote(pattern)} | head -1')
-        return out if code == 0 and out else None
-
-    def alive(self, pid):
-        code, out, _ = self.guest.sh(f'sed -n "s/^State:\\s*//p" /proc/{int(pid)}/status')
-        return code == 0 and bool(out) and not out.startswith(('Z', 'X'))
 
     def bootc(self, phase):
         status = json.loads(self.guest.out('bootc status --format json'))
@@ -939,43 +1147,10 @@ class UpgradeJourney(Journey):
 
     def reboot(self, check, boundary):
         """Reboot from inside the guest, as the user would, and wait for GDM on the new boot."""
-        g = self.guest
-        old = g.out('cat /proc/sys/kernel/random/boot_id')
-        code, out, err = g.sh('systemd-run --on-active=3 --unit=tuna-upgrade-proof-reboot systemctl reboot')
+        old = self.guest.out('cat /proc/sys/kernel/random/boot_id')
+        code, out, err = self.guest.sh('systemd-run --on-active=3 --unit=tuna-upgrade-proof-reboot systemctl reboot')
         check('reboot scheduled', code == 0, {'exit': code, 'stdout': out, 'stderr': err})
-        g.identity.acquire(boundary=boundary)
-        argv = ['corral', '--json', 'wait', g.identity.target, '--boot-complete', '--unit', 'gdm.service',
-                '--exec', GREETER, '--paint', '--boot-id', old, '--timeout', '20m']
-        result = run(argv, timeout=1300, check=False)
-        ready = json.loads(result.stdout) if result.stdout.strip() else None
-        self.upgrade.setdefault('reboots', []).append(
-            {'boundary': boundary, 'argv': argv, 'exit': result.returncode, 'ready': ready,
-             'stderr': result.stderr[-2000:], 'previous_boot_id': old})
-        check('VM booted again and GDM is ready', (ready or {}).get('ready'), ready)
-        new = g.out('cat /proc/sys/kernel/random/boot_id')
-        check('a new boot', new != old, {'before': old, 'after': new})
-        self.console.connected(timeout=180000)
-
-    def login(self, check):
-        g, c = self.guest, self.console
-        check('GDM greeter on seat0, nobody logged in',
-              g.greeter_session() and g.seat_session() is None, g.greeter_session())
-        before = c.centre()
-        c.key('Enter')
-        if c.centre() == before:
-            c.click('gdm-user')
-            c.wait(1500)
-        c.type(PASSWORD, wait=300)
-        c.key('Enter', wait=1000)
-        session = wait_for(g.seat_session, 90, 'user session')
-        wait_for(lambda: self.pid('tuna-shell-gtk'), 90, 'tuna-shell-gtk')
-        c.wait(6000)
-        c.activity()
-        check('logind session via gdm-password', session.get('Service') == 'gdm-password', session)
-        procs = g.out(f'ps -u {USER} -o comm= | sort -u').split()
-        check('Tuna compositor and shell run', {'tuna-compositor', 'tuna-shell-gtk'} <= set(procs),
-              [p for p in procs if p.startswith('tuna')])
-        check('no gnome-shell for the user', 'gnome-shell' not in procs, 'gnome-shell' in procs)
+        self.wait_reboot_to_gdm(check, boundary, old, self.upgrade.setdefault('reboots', []))
 
     def logout(self, check):
         """End the session as logout does (SIGTERM to its processes) and wait for an idle home."""
@@ -983,15 +1158,7 @@ class UpgradeJourney(Journey):
         sid = g.out(f"loginctl list-sessions --no-legend | awk '$3==\"{USER}\" && $4==\"seat0\"{{print $1}}'")
         check('a seat0 session to end', sid, sid)
         g.out(f'loginctl terminate-session {shlex.quote(sid)}')
-        wait_for(lambda: g.seat_session() is None, 90, 'user session to end')
-        greeter = wait_for(g.greeter_session, 120, 'GDM greeter')
-        uid = self.uid()
-        manager = wait_for(lambda: (lambda s: s if s not in ('active', 'deactivating', 'reloading') else None)(
-            g.sh(f'systemctl is-active user@{uid}.service')[1]), 90, 'the user manager to stop')
-        g.out('sync')
-        check('GDM greeter back on seat0', greeter, greeter)
-        check('user manager stopped, nothing left writing the home', manager, manager)
-        self.console.connected(timeout=120000)
+        self.wait_logout_complete(check)
 
     def gsettings_now(self):
         observed = {}
@@ -1245,6 +1412,352 @@ class UpgradeJourney(Journey):
         self.step('rollback-logout', 'Log out after the rollback', final_logout)
 
 
+class SessionRestoreJourney(MultiBootJourney):
+    """`--session-restore`: installed logout, reboot and shutdown-ordering proof (#1632)."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.sr = self.receipt['session_restore']
+        self.uid_val = None
+        self.home = None
+        self.payload_script = None
+
+    def state_path(self):
+        return f'/run/user/{self.uid_val}/tuna-session-restore-state.json'
+
+    def read_compositor_state(self):
+        code, out, _ = self.guest.sh(f'cat {shlex.quote(self.state_path())}')
+        return json.loads(out) if code == 0 and out else None
+
+    def read_report(self, path):
+        code, out, _ = self.guest.sh(f'cat {shlex.quote(path)}')
+        return json.loads(out) if code == 0 and out else None
+
+    def read_store(self):
+        store = f'{self.home}/.local/share/tuna/window-sessions.json'
+        code, out, _ = self.guest.sh(
+            'python3 -c '
+            + shlex.quote(
+                'import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); '
+                'print(json.dumps({"exists":False}) if not p.exists() else '
+                '(lambda st: json.dumps({"exists":True,"mtime_ns":st.st_mtime_ns,'
+                '"size":st.st_size,"doc":json.loads(p.read_text())}))(p.stat()))'
+            )
+            + ' '
+            + shlex.quote(store)
+        )
+        return json.loads(out) if code == 0 and out else {'exists': False}
+
+    def wayland_display(self):
+        out = self.guest.sh(
+            'systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"', user=True
+        )[1].strip()
+        return out or 'wayland-0'
+
+    def safe_drag_target(self, rect, dx, dy):
+        x, y, w, h = rect
+        tx = x + dx
+        ty = y + dy
+        if tx < 20 or tx + w > WIDTH - 20:
+            tx = x - dx
+        if ty < 48 or ty + h > HEIGHT - 20:
+            ty = y - dy
+        return tx - x, ty - y
+
+    def launch_and_wait_client(self, unit_name, report_path, *, session_id=None, no_session=False, exclude_ids=()):
+        g = self.guest
+        g.sh(f'rm -f {shlex.quote(report_path)} {shlex.quote(report_path + ".log")}')
+        cmd = session_restore.launch_client_command(
+            unit_name,
+            self.payload_script,
+            report_path,
+            self.wayland_display(),
+            session_id=session_id,
+            no_session=no_session,
+        )
+        g.out(cmd, user=True)
+        report = wait_for(
+            lambda: (
+                lambda r: r
+                if r
+                and len(r.get('sizes') or []) == 2
+                and all(s[0] > 0 and s[1] > 0 for s in r['sizes'])
+                and (session_id or no_session or r.get('session_id'))
+                else None
+            )(self.read_report(report_path)),
+            60,
+            f'client report {unit_name}',
+            interval=1,
+        )
+        windows = wait_for(
+            lambda: (
+                lambda w: w if len(w) >= 2 else None
+            )(session_restore.matching_windows(self.read_compositor_state(), exclude_ids=exclude_ids)),
+            60,
+            f'client windows for {unit_name}',
+            interval=1,
+        )
+        return report, windows
+
+    def run(self):
+        g, c = self.guest, self.console
+        state = {}
+
+        def booted(check):
+            check('console size', c.size() == [WIDTH, HEIGHT], c.size())
+            self.uid_val = self.uid()
+            self.home = g.out(f'getent passwd {USER} | cut -d: -f6')
+            pkg = (self.receipt.get('guest') or {}).get('packages') or []
+            self.sr['package_version'] = next((line for line in pkg if 'tuna-desktop' in line), pkg)
+            self.sr['image_digest'] = (self.receipt.get('image') or {}).get('booted_manifest_digest')
+            code, _, err = g.sh(session_restore.environment_conf_script(self.uid_val))
+            check('compositor state env armed for login', code == 0, err or self.state_path())
+            _, qt_raw, _ = g.sh(session_restore.qt6_probe_script())
+            self.sr['qt6'] = session_restore.parse_qt6_probe(qt_raw)
+            check('image package version recorded', bool(self.sr['package_version']), self.sr['package_version'])
+        self.step('sr-booted', 'Installed Marlin image booted at GDM; environment armed', booted)
+
+        def login_initial(check):
+            self.login(check)
+            c.key('Escape', wait=2500)
+        self.step('sr-login-initial', 'Log in through the real GDM greeter', login_initial)
+
+        def start_clients(check):
+            payload_dir = f'{self.home}/.cache/tuna-session-restore-payload'
+            g.out(session_restore.stage_client_script(payload_dir), user=True)
+            self.payload_script = f'{payload_dir}/corral_session_restore_client.py'
+            report_path = f'{payload_dir}/session-1.json'
+            report, windows = self.launch_and_wait_client('tuna-sr-session-1', report_path)
+            state['session_id'] = report['session_id']
+            state['initial_windows'] = windows
+            self.sr['session_id'] = state['session_id']
+            check('restore client opened xdg_session_manager_v1 session', bool(state['session_id']), report)
+            check('two client windows mapped in compositor', len(windows) == 2, windows)
+            if self.sr['qt6'].get('present'):
+                chosen = self.sr['qt6']['chosen']
+                qt_log = f'{payload_dir}/qt6.log'
+                g.out(session_restore.launch_qt6_command('tuna-sr-qt6-1', chosen['path'], qt_log, self.wayland_display()), user=True)
+                qt_win = wait_for(
+                    lambda: [w for w in (self.read_compositor_state() or {}).get('windows', [])
+                             if w.get('id') not in {win['id'] for win in windows}],
+                    30,
+                    'Qt 6 window',
+                    interval=1,
+                )
+                state['qt6_window'] = qt_win[0]
+                check('Qt 6 app mapped on image', True, qt_win[0])
+            else:
+                self.sr['qt6']['exercised'] = False
+        self.step('sr-start-clients', 'Start test-payload restore client (and Qt 6 app if present)', start_clients)
+
+        def move_windows(check):
+            main_w, aux_w = state['initial_windows']
+            grip = session_restore.grip_point(main_w['rect'], [aux_w['rect']])
+            dx, dy = self.safe_drag_target(main_w['rect'], 160, 80)
+            c.drag(grip, (grip[0] + dx, grip[1] + dy))
+            moved = wait_for(
+                lambda: (
+                    lambda ws: ws[0] if len(ws) >= 2 and ws[0]['rect'][:2] != main_w['rect'][:2] else None
+                )(session_restore.matching_windows(self.read_compositor_state())),
+                20,
+                'main window moved',
+                interval=1,
+            )
+            corner = session_restore.resize_corner_point(moved['rect'])
+            rdx = 120 if moved['rect'][0] + moved['rect'][2] + 120 < WIDTH - 20 else -80
+            rdy = 90 if moved['rect'][1] + moved['rect'][3] + 90 < HEIGHT - 20 else -60
+            c.drag(corner, (corner[0] + rdx, corner[1] + rdy))
+            resized = wait_for(
+                lambda: (
+                    lambda ws: ws[0] if len(ws) >= 2 and ws[0]['rect'][2:] != moved['rect'][2:] else None
+                )(session_restore.matching_windows(self.read_compositor_state())),
+                20,
+                'main window resized',
+                interval=1,
+            )
+            aux_now = session_restore.matching_windows(self.read_compositor_state())[1]
+            aux_grip = session_restore.grip_point(aux_now['rect'], [resized['rect']])
+            c.click_at(*aux_grip, wait=1000)
+            c.key('Meta+Up', wait=2000)
+            arranged = wait_for(
+                lambda: (
+                    lambda ws: ws if len(ws) >= 2 and ws[1]['rect'] != aux_now['rect'] else None
+                )(session_restore.matching_windows(self.read_compositor_state())),
+                20,
+                'aux window maximized',
+                interval=1,
+            )
+            report1 = self.read_report(f'{self.home}/.cache/tuna-session-restore-payload/session-1.json')
+            events1 = (report1 or {}).get('events') or []
+            check('main moved and resized via real noVNC input',
+                  'move main' in events1 and 'resize main' in events1,
+                  {'events': events1, 'main': arranged[0], 'aux': arranged[1]})
+            state['arranged'] = {'main': arranged[0], 'aux': arranged[1]}
+            if 'qt6_window' in state:
+                qt_w = state['qt6_window']
+                qt_grip = session_restore.grip_point(qt_w['rect'], [arranged[0]['rect'], arranged[1]['rect']])
+                qdx, qdy = self.safe_drag_target(qt_w['rect'], 100, 60)
+                c.drag(qt_grip, (qt_grip[0] + qdx, qt_grip[1] + qdy))
+                qt_after = wait_for(
+                    lambda: next((w for w in (self.read_compositor_state() or {}).get('windows', [])
+                                  if w.get('id') == qt_w['id'] and w.get('rect') != qt_w['rect']), None),
+                    15,
+                    'Qt 6 window moved',
+                    interval=1,
+                )
+                state['arranged']['qt6'] = qt_after
+            self.sr['arranged'] = state['arranged']
+        self.step('sr-move-windows', 'Move/resize main and maximize aux with real noVNC input', move_windows)
+
+        def logout_power_menu(check):
+            c.key('Meta+s', wait=2000)
+            c.click('qs-power')
+            c.wait(2000)
+            c.click('power-log-out')
+            c.wait(2500)
+            c.click('dialog-log-out')
+            self.wait_logout_complete(check)
+            store = self.read_store()
+            self.sr['store_after_logout'] = store
+            check('window-sessions.json written after logout', store.get('exists'), store)
+            problems = session_restore.verify_store_session(
+                store.get('doc'), state['session_id'], state['arranged']['main']['rect'],
+                state['arranged']['aux']['rect'],
+            )
+            check('stored session matches arranged layout after logout', not problems, problems)
+        self.step('sr-logout-power-menu', 'Log out from the power menu and verify stored layout', logout_power_menu)
+
+        def login_after_logout(check):
+            self.login(check)
+            c.key('Escape', wait=2500)
+            report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-2.json'
+            report2, windows2 = self.launch_and_wait_client(
+                'tuna-sr-session-2', report_path, session_id=state['session_id']
+            )
+            problems = session_restore.verify_restored_report(report2, state['arranged']['main']['rect'][2:])
+            check('client received restored before first configure after logout', not problems,
+                  {'problems': problems, 'report': report2})
+            check('main window restored to pre-logout rect',
+                  windows2[0]['rect'] == state['arranged']['main']['rect'],
+                  {'expected': state['arranged']['main']['rect'], 'actual': windows2[0]['rect']})
+            check('aux window restored to pre-logout rect',
+                  windows2[1]['rect'] == state['arranged']['aux']['rect'],
+                  {'expected': state['arranged']['aux']['rect'], 'actual': windows2[1]['rect']})
+            if self.sr['qt6'].get('present'):
+                chosen = self.sr['qt6']['chosen']
+                qt_log = f'{self.home}/.cache/tuna-session-restore-payload/qt6-2.log'
+                g.out(session_restore.launch_qt6_command('tuna-sr-qt6-2', chosen['path'], qt_log, self.wayland_display()), user=True)
+                qt_win = wait_for(
+                    lambda: [w for w in (self.read_compositor_state() or {}).get('windows', [])
+                             if w.get('app_id') != session_restore.APP_ID],
+                    30,
+                    'Qt 6 window after logout',
+                    interval=1,
+                )
+                self.sr['qt6']['after_logout'] = qt_win[0]
+            state['after_logout_windows'] = windows2
+        self.step('sr-login-after-logout', 'Log back in and assert layout restored after logout', login_after_logout)
+
+        def move_before_reboot(check):
+            main_w, aux_w = state['after_logout_windows']
+            # Focus and move main to a fresh position so reboot must capture the latest layout.
+            grip = session_restore.grip_point(main_w['rect'], [])
+            c.click_at(*grip, wait=1000)
+            dx, dy = self.safe_drag_target(main_w['rect'], -140, -70)
+            c.drag(grip, (grip[0] + dx, grip[1] + dy))
+            moved = wait_for(
+                lambda: (
+                    lambda ws: ws if len(ws) >= 2 and ws[0]['rect'] != main_w['rect'] else None
+                )(session_restore.matching_windows(self.read_compositor_state())),
+                20,
+                'main moved before reboot',
+                interval=1,
+            )
+            state['before_reboot_store'] = self.read_store()
+            state['reboot_arranged'] = {'main': moved[0], 'aux': moved[1]}
+            self.sr['reboot_arranged'] = state['reboot_arranged']
+            check('main moved to new rect before reboot',
+                  moved[0]['rect'] != state['arranged']['main']['rect'],
+                  {'before': state['arranged']['main']['rect'], 'after': moved[0]['rect']})
+        self.step('sr-move-before-reboot', 'Move main to a fresh position before reboot', move_before_reboot)
+
+        def reboot_power_menu(check):
+            old_boot_id = g.out('cat /proc/sys/kernel/random/boot_id')
+            c.key('Meta+s', wait=2000)
+            c.click('qs-power')
+            c.wait(2000)
+            c.click('power-restart')
+            c.wait(2500)
+            c.click('dialog-restart')
+            self.wait_reboot_to_gdm(check, 'reboot-session-restore', old_boot_id, self.sr.setdefault('reboots', []))
+            _, raw_order, _ = g.sh(session_restore.shutdown_ordering_script(self.uid_val, 'tuna-sr-session-2'))
+            after_store = self.read_store()
+            ordering = session_restore.parse_shutdown_ordering(
+                raw_order,
+                before_store_stat=state['before_reboot_store'],
+                after_store_stat=after_store,
+                scope_unit='tuna-sr-session-2',
+            )
+            self.sr['shutdown_ordering'] = ordering
+            self.sr['store_after_reboot'] = after_store
+            check('shutdown ordering measured', ordering['order'] != 'unknown' or bool(ordering['matched_lines']),
+                  ordering)
+            problems = session_restore.verify_store_session(
+                after_store.get('doc'), state['session_id'], state['reboot_arranged']['main']['rect'],
+                state['reboot_arranged']['aux']['rect'],
+            )
+            check('stored session matches latest pre-reboot layout', not problems,
+                  {'problems': problems, 'ordering': ordering})
+            code, _, err = g.sh(session_restore.environment_conf_script(self.uid_val))
+            check('compositor state env re-armed after reboot', code == 0, err or self.state_path())
+        self.step('sr-reboot-power-menu', 'Reboot from the power menu and measure shutdown ordering', reboot_power_menu)
+
+        def login_after_reboot(check):
+            self.login(check)
+            c.key('Escape', wait=2500)
+            report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-3.json'
+            report3, windows3 = self.launch_and_wait_client(
+                'tuna-sr-session-3', report_path, session_id=state['session_id']
+            )
+            problems = session_restore.verify_restored_report(report3, state['reboot_arranged']['main']['rect'][2:])
+            check('client received restored before first configure after reboot', not problems,
+                  {'problems': problems, 'report': report3})
+            check('main window restored to pre-reboot rect',
+                  windows3[0]['rect'] == state['reboot_arranged']['main']['rect'],
+                  {'expected': state['reboot_arranged']['main']['rect'], 'actual': windows3[0]['rect']})
+            check('aux window restored to pre-reboot rect',
+                  windows3[1]['rect'] == state['reboot_arranged']['aux']['rect'],
+                  {'expected': state['reboot_arranged']['aux']['rect'], 'actual': windows3[1]['rect']})
+            if self.sr['qt6'].get('present'):
+                chosen = self.sr['qt6']['chosen']
+                qt_log = f'{self.home}/.cache/tuna-session-restore-payload/qt6-3.log'
+                g.out(session_restore.launch_qt6_command('tuna-sr-qt6-3', chosen['path'], qt_log, self.wayland_display()), user=True)
+                qt_win = wait_for(
+                    lambda: [w for w in (self.read_compositor_state() or {}).get('windows', [])
+                             if w.get('app_id') != session_restore.APP_ID],
+                    30,
+                    'Qt 6 window after reboot',
+                    interval=1,
+                )
+                self.sr['qt6']['after_reboot'] = qt_win[0]
+            state['after_reboot_windows'] = windows3
+        self.step('sr-login-after-reboot', 'Log back in and assert layout restored after reboot', login_after_reboot)
+
+        def negative_control(check):
+            existing_ids = [w['id'] for w in state['after_reboot_windows']]
+            report_path = f'{self.home}/.cache/tuna-session-restore-payload/session-plain.json'
+            plain_report, plain_windows = self.launch_and_wait_client(
+                'tuna-sr-plain', report_path, no_session=True, exclude_ids=existing_ids
+            )
+            problems = session_restore.verify_negative_control(
+                plain_report, plain_windows, state['reboot_arranged']['main']['rect']
+            )
+            check('client without a session is placed as usual', not problems,
+                  {'problems': problems, 'report': plain_report, 'windows': plain_windows})
+        self.step('sr-negative-control', 'Negative control: same client without a session is placed as usual',
+                  negative_control)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--image', required=True, help='bootc image pinned by digest: REPO@sha256:...')
@@ -1262,6 +1775,8 @@ def main():
     p.add_argument('--upgrade-to', metavar='REPO@sha256:...',
                    help='instead of the tour, prove user state across bootc switch to this digest, shell and '
                         'compositor crashes, and bootc rollback (docs/upgrade-recovery.md)')
+    p.add_argument('--session-restore', action='store_true',
+                   help='prove session restore across logout and reboot from the power menu, and measure shutdown ordering')
     args = p.parse_args()
     if not re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', args.image):
         p.error('--image must be pinned by digest (REPO@sha256:...)')
@@ -1271,6 +1786,10 @@ def main():
     # rejects label values above 63 bytes after the disk PVC already exists.
     if len(args.vm + '-bootc-builder-cloudinit') > 63:
         p.error('--vm is too long for the Corral bootc builder labels (max 39 characters)')
+    if args.session_restore:
+        problem = session_restore.validate_args(args)
+        if problem:
+            p.error(problem)
     if args.upgrade_to:
         problem = upgrade.validate_refs(args.image, args.upgrade_to)
         if problem:
@@ -1283,7 +1802,8 @@ def main():
 
     receipt = {'schema': 2, 'started': now(), 'runner': 'scripts/tuna-corral-journey',
                'runner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-               'scope': ('upgrade-recovery' if args.upgrade_to else
+               'scope': ('session-restore' if args.session_restore else
+                         'upgrade-recovery' if args.upgrade_to else
                          'qualification-core' if args.qualification_only else 'daily-driver'),
                'corral': run(['corral', 'version']).stdout.strip(),
                'image': {'ref': args.image},
@@ -1295,6 +1815,13 @@ def main():
         receipt['upgrade'] = {'source': args.image, 'target': args.upgrade_to, 'token': secrets.token_hex(8),
                               'logic': 'scripts/lib/corral_upgrade.py',
                               'logic_sha256': hashlib.sha256(Path(upgrade.__file__).read_bytes()).hexdigest()}
+    if args.session_restore:
+        receipt['session_restore'] = {
+            'logic': 'scripts/lib/corral_session_restore.py',
+            'logic_sha256': hashlib.sha256(Path(session_restore.__file__).read_bytes()).hexdigest(),
+            'client': 'scripts/lib/corral_session_restore_client.py',
+            'client_sha256': hashlib.sha256(session_restore.CLIENT_PATH.read_bytes()).hexdigest(),
+        }
     identity, console_proc = None, None
     identity_path = out / 'identity.json'
     # Both the normal runner and an interrupted-run driver use this same receipt.
@@ -1315,7 +1842,9 @@ def main():
         with sync_playwright() as pw:
             console = Console(pw, endpoint['url'])
             console.open()
-            (UpgradeJourney if args.upgrade_to else Journey)(args, guest, console, receipt, out).run()
+            journey_cls = (SessionRestoreJourney if args.session_restore else
+                           UpgradeJourney if args.upgrade_to else Journey)
+            journey_cls(args, guest, console, receipt, out).run()
             console.close()
     except Exception as error:
         receipt['error'] = f'{type(error).__name__}: {error}'

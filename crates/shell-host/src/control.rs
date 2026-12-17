@@ -40,9 +40,9 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use tuna_shell_control::{
-    ActivationToken, CommandKind, CommandStatus, DecodeError, ErrorKind, Message, OutputInfo,
-    PadOsd, PadOsdEvent, PadOsdLabels, PadOsdTarget, SwitcherAction, WindowInfo, WorkspaceInfo,
-    CURRENT_VERSION, MAX_FRAME_BYTES,
+    framing, ActivationToken, CommandKind, CommandStatus, ErrorKind, Message, OutputInfo, PadOsd,
+    PadOsdEvent, PadOsdLabels, PadOsdTarget, SwitcherAction, WindowInfo, WorkspaceInfo,
+    CURRENT_VERSION,
 };
 
 /// Transport and protocol failures, shared with the compositor endpoint.
@@ -153,6 +153,17 @@ pub enum Handled {
     /// locked session (0.51). Read it back through
     /// [`ControlClient::lock_screen_shown`].
     LockScreenShown(bool),
+    /// Every active remote access grant, whole (0.54, #1162 F2): GNOME's
+    /// screen sharing and recording indicators follow it.
+    RemoteAccess(Vec<tuna_shell_control::RemoteAccessHandle>),
+    /// What the switch-monitor popup reads from the compositor (0.77):
+    /// whether the monitors can be switched, whether there is a built-in
+    /// panel (Built-in Only and External Only), and the choice in effect.
+    MonitorSwitch {
+        can_switch: bool,
+        has_builtin: bool,
+        current: Option<tuna_shell_control::MonitorSwitchConfig>,
+    },
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
     KeyboardAidToggled {
         aid: tuna_shell_control::KeyboardAid,
@@ -166,6 +177,53 @@ pub enum Handled {
         focus: Option<tuna_shell_control::TextFieldFocus>,
         show: bool,
         touch_auto: bool,
+    },
+    /// The touchscreen bottom-edge OSK drag (0.61): gnome-shell's
+    /// `KeyboardManager` bottom drag gesture progress, end or cancel.
+    OskGesture(tuna_shell_control::OskGesturePhase),
+    /// The focused text input asked to hide the input panel (0.62,
+    /// mutter's input-panel OFF); follows the `OnScreenKeyboard` update it
+    /// belongs to.
+    HideInputPanel,
+    /// The on-screen keyboard's shift level from the focused field's
+    /// surrounding text (0.68, `_updateLevelFromHints`); follows the
+    /// `OnScreenKeyboard` update it belongs to.
+    OskAutoShift(Option<bool>),
+    /// Whether a window reaches the GTK top bar (0.63): the opt-in shell
+    /// blur turns the bar opaque while it holds.
+    WindowNearPanel(bool),
+    /// An overview window drag started or ended (0.67): the dash fades.
+    OverviewWindowDrag(bool),
+    /// A window's attention flags changed (0.64): mutter's
+    /// `demands-attention` and `urgent`, for gnome-shell's "“%s” is
+    /// ready" notification.
+    WindowAttention {
+        window: u64,
+        demands_attention: bool,
+        urgent: bool,
+    },
+    /// Which windows reach the dock on `output` (0.70), for Dash to
+    /// Dock's intellihide.
+    DockOverlap {
+        output: String,
+        any: bool,
+        focused_app: bool,
+        maximized: bool,
+        fullscreen: bool,
+    },
+    /// A push past the hidden dock's edge on `output` reveals it (0.73).
+    DockPressure {
+        output: String,
+    },
+    /// The clipboard and its history, newest first (0.75, #1556).
+    ClipboardHistory {
+        current: Option<tuna_shell_control::ClipItem>,
+        items: Vec<tuna_shell_control::ClipItem>,
+    },
+    /// A sensitive clipboard entry's text, as asked for (0.75, #1556).
+    ClipboardRevealed {
+        id: u64,
+        text: tuna_shell_control::Secret,
     },
     /// A pointer accessibility timeout started or stopped (pie timer).
     PointerTimeout {
@@ -320,6 +378,10 @@ pub struct ControlClient {
     /// The read half reached end-of-file or failed: nothing more will
     /// arrive on this connection.
     closed: bool,
+    /// The session-bus unique name declared with
+    /// [`declare_bus_name`](Self::declare_bus_name), declared again on
+    /// every redial: the compositor forgets it with the old session.
+    bus_name: Option<String>,
 }
 
 impl ControlClient {
@@ -368,6 +430,7 @@ impl ControlClient {
             wellbeing_applied: None,
             wellbeing_pending: None,
             closed: false,
+            bus_name: None,
         })
     }
 
@@ -415,11 +478,13 @@ impl ControlClient {
     /// The socket does not report these as readable, so a caller that
     /// waits for readability drains them first.
     pub fn has_buffered_frame(&self) -> bool {
-        let Some(prefix) = self.read_buf.first_chunk::<4>() else {
-            return false;
-        };
-        let len = u32::from_le_bytes(*prefix) as usize;
-        len > MAX_FRAME_BYTES || self.read_buf.len() >= 4 + len
+        !matches!(framing::complete_frame_len(&self.read_buf), Ok(None))
+    }
+
+    /// The workspaces as the compositor last described them (names
+    /// included), in its order.
+    pub fn workspace_infos(&self) -> &[WorkspaceInfo] {
+        &self.shadow_workspaces
     }
 
     /// Session-lock display value from the latest snapshot (false before
@@ -648,6 +713,97 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Name the windows the compositor blurs behind as a whole (Blur my
+    /// Shell's applications). Returns the request id.
+    pub fn set_blur_windows(
+        &mut self,
+        apps: Vec<String>,
+        all: bool,
+        except: Vec<String>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurWindows { apps, all, except },
+        })?;
+        Ok(id)
+    }
+
+    /// `org.tuna.shell.clipboard`'s history settings (#1556). Returns
+    /// the request id.
+    pub fn set_clipboard_history(
+        &mut self,
+        enabled: bool,
+        max_items: u32,
+        max_age_secs: u32,
+        sensitive_max_age_secs: u32,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetClipboardHistory {
+                enabled,
+                max_items,
+                max_age_secs,
+                sensitive_max_age_secs,
+            },
+        })?;
+        Ok(id)
+    }
+
+    /// Act on the clipboard history (#1556). Returns the request id.
+    pub fn clipboard_history(
+        &mut self,
+        action: tuna_shell_control::ClipboardHistoryAction,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::ClipboardHistory { action },
+        })?;
+        Ok(id)
+    }
+
+    /// Dash to Dock's pressure threshold for the hidden dock's edge (0:
+    /// off). Returns the request id.
+    pub fn set_dock_pressure(&mut self, threshold: u32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetDockPressure { threshold },
+        })?;
+        Ok(id)
+    }
+
+    /// Where Activities is on the primary panel, in logical pixels from
+    /// its leading edge. Returns the request id.
+    pub fn set_activities_bounds(&mut self, start: u32, width: u32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetActivitiesBounds { start, width },
+        })?;
+        Ok(id)
+    }
+
+    /// Send Blur my Shell's sigma and brightness (thousandths). Returns
+    /// the request id.
+    pub fn set_blur_style(
+        &mut self,
+        sigma: u32,
+        brightness_milli: u32,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurStyle {
+                sigma,
+                brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
     /// Send the wellbeing grayscale/fade pair in one protocol command.
     pub fn set_wellbeing_effects(
         &mut self,
@@ -794,6 +950,34 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// GNOME's switch-monitor popup choice (`MonitorManager.switch_config`):
+    /// the compositor applies mutter's layout for it. The result is
+    /// `Applied` once it accepted the request, not once the monitors
+    /// changed; the popup learns the outcome from
+    /// [`Handled::MonitorSwitch`].
+    pub fn switch_monitor(
+        &mut self,
+        config: tuna_shell_control::MonitorSwitchConfig,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SwitchMonitor { config },
+        })?;
+        Ok(id)
+    }
+
+    /// Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536): step the
+    /// built-in panel to its next transform as a temporary configuration.
+    pub fn rotate_monitor(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::RotateMonitor,
+        })?;
+        Ok(id)
+    }
+
     /// Ask the compositor to show the pad OSD for `target`
     /// (`org.gnome.Shell.Wacom.PadOsd.Show` or the pad chooser). The
     /// result is `Denied` when the pad is unknown or has no layout.
@@ -849,6 +1033,47 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Wake the locked, blanked screen for a lock-screen notification
+    /// (screenShield.js `_wakeUpScreen`, #348; 0.55). The compositor
+    /// denies it unless the session is locked.
+    pub fn wake_up_screen(&mut self) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::WakeUpScreen,
+        })?;
+        Ok(id)
+    }
+
+    /// Name this shell's session-bus connection (its unique name, `:1.N`)
+    /// to the compositor, which then admits D-Bus calls as the shell from
+    /// that connection only (0.52, ADR 0010). Kept and declared again
+    /// after every redial. Returns the request id.
+    pub fn declare_bus_name(&mut self, unique_name: String) -> Result<u64, ControlError> {
+        self.bus_name = Some(unique_name.clone());
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::DeclareBusName { unique_name },
+        })?;
+        Ok(id)
+    }
+
+    /// The user stopped a remote access grant from the screen sharing
+    /// indicator (0.54): the compositor revokes it for good.
+    pub fn stop_remote_access(
+        &mut self,
+        kind: tuna_shell_control::RemoteAccessKind,
+        grant: u64,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::StopRemoteAccess { kind, id: grant },
+        })?;
+        Ok(id)
+    }
+
     /// Carry out one of GNOME's window-menu actions. Returns the request id.
     pub fn window_action(
         &mut self,
@@ -872,6 +1097,21 @@ impl ControlClient {
         self.write_message(&Message::Command {
             id,
             kind: CommandKind::SetWindowIconGeometries { geometries },
+        })?;
+        Ok(id)
+    }
+
+    /// An app launch's startup sequence (mutter's `MetaLaunchContext`,
+    /// #1193): the compositor shows the busy cursor until a window of
+    /// `app_id` (the desktop id without `.desktop`) maps or 15 s pass.
+    pub fn begin_startup_sequence(&mut self, app_id: &str) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::BeginStartupSequence {
+                app_id: app_id.trim_end_matches(".desktop").to_owned(),
+                wm_class: None,
+            },
         })?;
         Ok(id)
     }
@@ -1261,6 +1501,7 @@ impl ControlClient {
             Message::PadOsdInput { pad, event } => Ok(Handled::PadOsdInput { pad, event }),
             Message::ClosePadOsd { pad } => Ok(Handled::ClosePadOsd { pad }),
             Message::SeatTouchMode { touch_mode } => Ok(Handled::SeatTouchMode(touch_mode)),
+            Message::OskGesture { phase } => Ok(Handled::OskGesture(phase)),
             Message::OverviewSwipe { state, settle_us } => {
                 Ok(Handled::OverviewSwipe { state, settle_us })
             }
@@ -1286,6 +1527,16 @@ impl ControlClient {
                 self.lock_shown = shown;
                 Ok(Handled::LockScreenShown(shown))
             }
+            Message::RemoteAccess { handles } => Ok(Handled::RemoteAccess(handles)),
+            Message::MonitorSwitch {
+                can_switch,
+                has_builtin,
+                current,
+            } => Ok(Handled::MonitorSwitch {
+                can_switch,
+                has_builtin,
+                current,
+            }),
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -1298,6 +1549,37 @@ impl ControlClient {
                 focus,
                 show,
                 touch_auto,
+            }),
+            Message::HideInputPanel => Ok(Handled::HideInputPanel),
+            Message::OskAutoShift { shift } => Ok(Handled::OskAutoShift(shift)),
+            Message::WindowNearPanel { near } => Ok(Handled::WindowNearPanel(near)),
+            Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
+            Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
+            Message::ClipboardHistory { current, items } => {
+                Ok(Handled::ClipboardHistory { current, items })
+            }
+            Message::ClipboardRevealed { id, text } => Ok(Handled::ClipboardRevealed { id, text }),
+            Message::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            } => Ok(Handled::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            }),
+            Message::WindowAttention {
+                window,
+                demands_attention,
+                urgent,
+            } => Ok(Handled::WindowAttention {
+                window,
+                demands_attention,
+                urgent,
             }),
             Message::PointerTimeout {
                 kind,
@@ -1462,9 +1744,17 @@ impl ControlClient {
         self.read_buf.clear();
         self.revision = None;
         self.needs_snapshot = true;
-        let frame = tuna_shell_control::encode_frame(&Message::Hello {
+        let mut frame = tuna_shell_control::encode_frame(&Message::Hello {
             version: CURRENT_VERSION,
         });
+        // The new session knows no bus name: declare it right behind Hello.
+        if let Some(unique_name) = self.bus_name.clone() {
+            let id = self.alloc_request_id();
+            frame.extend(tuna_shell_control::encode_frame(&Message::Command {
+                id,
+                kind: CommandKind::DeclareBusName { unique_name },
+            }));
+        }
         self.stream.write_all(&frame)?;
         Ok(())
     }
@@ -1475,21 +1765,12 @@ impl ControlClient {
     /// without waiting for more bytes.
     fn read_frame(&mut self) -> Result<Message, ControlError> {
         loop {
-            if self.read_buf.len() >= 4 {
-                let mut prefix = [0u8; 4];
-                prefix.copy_from_slice(&self.read_buf[..4]);
-                let len = u32::from_le_bytes(prefix) as usize;
-                if len > MAX_FRAME_BYTES {
-                    return Err(ControlError::Decode(DecodeError::Oversize {
-                        len,
-                        max: MAX_FRAME_BYTES,
-                    }));
-                }
-                if self.read_buf.len() >= 4 + len {
-                    let msg = tuna_shell_control::decode_frame(&self.read_buf[..4 + len])?;
-                    self.read_buf.drain(..4 + len);
-                    return Ok(msg);
-                }
+            if let Some(total) = framing::complete_frame_len(&self.read_buf)
+                .map_err(|e| ControlError::Decode(e.into()))?
+            {
+                let msg = tuna_shell_control::decode_frame(&self.read_buf[..total])?;
+                self.read_buf.drain(..total);
+                return Ok(msg);
             }
             let mut chunk = [0u8; 8192];
             match self.stream.read(&mut chunk) {
@@ -1599,6 +1880,15 @@ fn message_label(msg: &Message) -> &'static str {
         Message::KeyboardAidToggled { .. } => "KeyboardAidToggled",
         Message::DwellClickType { .. } => "DwellClickType",
         Message::OnScreenKeyboard { .. } => "OnScreenKeyboard",
+        Message::HideInputPanel => "HideInputPanel",
+        Message::OskAutoShift { .. } => "OskAutoShift",
+        Message::WindowNearPanel { .. } => "WindowNearPanel",
+        Message::WindowAttention { .. } => "WindowAttention",
+        Message::OverviewWindowDrag { .. } => "OverviewWindowDrag",
+        Message::DockOverlap { .. } => "DockOverlap",
+        Message::DockPressure { .. } => "DockPressure",
+        Message::ClipboardHistory { .. } => "ClipboardHistory",
+        Message::ClipboardRevealed { .. } => "ClipboardRevealed",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",
@@ -1606,10 +1896,13 @@ fn message_label(msg: &Message) -> &'static str {
         Message::PadOsdInput { .. } => "PadOsdInput",
         Message::ClosePadOsd { .. } => "ClosePadOsd",
         Message::SeatTouchMode { .. } => "SeatTouchMode",
+        Message::OskGesture { .. } => "OskGesture",
         Message::OverviewSwipe { .. } => "OverviewSwipe",
         Message::ShowCloseDialog { .. } => "ShowCloseDialog",
         Message::HideCloseDialog { .. } => "HideCloseDialog",
         Message::LockScreenShown { .. } => "LockScreenShown",
+        Message::RemoteAccess { .. } => "RemoteAccess",
+        Message::MonitorSwitch { .. } => "MonitorSwitch",
     }
 }
 
@@ -1702,7 +1995,9 @@ fn apply_ops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tuna_shell_control::{decode_frame, encode_frame, ProtocolVersion, WindowId, WorkspaceId};
+    use tuna_shell_control::{
+        decode_frame, encode_frame, DecodeError, ProtocolVersion, WindowId, WorkspaceId,
+    };
 
     fn pair() -> (ControlClient, UnixStream) {
         let (ours, peer) = UnixStream::pair().expect("socketpair");
@@ -1712,9 +2007,11 @@ mod tests {
 
     /// Blocking one-frame read for the in-test fake server.
     fn server_read(peer: &mut UnixStream) -> Message {
-        let mut prefix = [0u8; 4];
+        let mut prefix = [0u8; framing::PREFIX_LEN];
         peer.read_exact(&mut prefix).expect("server prefix");
-        let len = u32::from_le_bytes(prefix) as usize;
+        let len = framing::body_len(&prefix)
+            .expect("server prefix within cap")
+            .expect("whole prefix");
         let mut body = vec![0u8; len];
         peer.read_exact(&mut body).expect("server body");
         let mut frame = prefix.to_vec();
@@ -2143,11 +2440,117 @@ mod tests {
                     settle_us: Some(180_000),
                 },
             ),
+            (
+                Message::OskGesture {
+                    phase: tuna_shell_control::OskGesturePhase::Progress { distance: 12.0 },
+                },
+                Handled::OskGesture(tuna_shell_control::OskGesturePhase::Progress {
+                    distance: 12.0,
+                }),
+            ),
         ];
         for (message, expected) in cases {
             server_write(&mut peer, &message);
             assert_eq!(client.poll().expect("poll"), expected);
         }
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn input_panel_off_follows_its_keyboard_update() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let focus = Some(tuna_shell_control::TextFieldFocus {
+            purpose: 0,
+            hints: 0,
+        });
+        server_write(
+            &mut peer,
+            &Message::OnScreenKeyboard {
+                focus,
+                show: false,
+                touch_auto: false,
+            },
+        );
+        server_write(&mut peer, &Message::HideInputPanel);
+        assert_eq!(
+            client.poll().expect("update"),
+            Handled::OnScreenKeyboard {
+                focus,
+                show: false,
+                touch_auto: false,
+            }
+        );
+        assert_eq!(client.poll().expect("hide"), Handled::HideInputPanel);
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn overview_window_drag_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        server_write(&mut peer, &Message::OverviewWindowDrag { dragging: true });
+        server_write(&mut peer, &Message::OverviewWindowDrag { dragging: false });
+        assert_eq!(
+            client.poll().expect("drag"),
+            Handled::OverviewWindowDrag(true)
+        );
+        assert_eq!(
+            client.poll().expect("end"),
+            Handled::OverviewWindowDrag(false)
+        );
+    }
+
+    #[test]
+    fn osk_auto_shift_reaches_the_keyboard_without_text() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        for shift in [Some(true), Some(false), None] {
+            server_write(&mut peer, &Message::OskAutoShift { shift });
+            assert_eq!(client.poll().expect("shift"), Handled::OskAutoShift(shift));
+        }
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn window_near_panel_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        server_write(&mut peer, &Message::WindowNearPanel { near: true });
+        server_write(&mut peer, &Message::WindowNearPanel { near: false });
+        assert_eq!(client.poll().expect("near"), Handled::WindowNearPanel(true));
+        assert_eq!(
+            client.poll().expect("clear"),
+            Handled::WindowNearPanel(false)
+        );
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
+    fn window_attention_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        server_write(
+            &mut peer,
+            &Message::WindowAttention {
+                window: 9,
+                demands_attention: true,
+                urgent: false,
+            },
+        );
+        assert_eq!(
+            client.poll().expect("attention"),
+            Handled::WindowAttention {
+                window: 9,
+                demands_attention: true,
+                urgent: false,
+            }
+        );
         assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
     }
 
@@ -2236,6 +2639,60 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn remote_access_grants_decode_and_stops_reach_the_compositor() {
+        use tuna_shell_control::{
+            RemoteAccessHandle, RemoteAccessKind, RemoteAccessOwner, RemoteAccessTarget,
+        };
+        let (mut client, mut peer) = handshook();
+        let handles = vec![RemoteAccessHandle {
+            kind: RemoteAccessKind::ScreenCast,
+            id: 3,
+            owner: RemoteAccessOwner::Portal,
+            owner_name: ":1.9".into(),
+            recording: false,
+            targets: vec![RemoteAccessTarget::Monitor {
+                connector: "DP-1".into(),
+            }],
+        }];
+        server_write(
+            &mut peer,
+            &Message::RemoteAccess {
+                handles: handles.clone(),
+            },
+        );
+        assert_eq!(
+            client.poll().expect("grants"),
+            Handled::RemoteAccess(handles)
+        );
+        let id = client
+            .stop_remote_access(RemoteAccessKind::ScreenCast, 3)
+            .expect("sent");
+        assert_eq!(
+            server_read(&mut peer),
+            Message::Command {
+                id,
+                kind: CommandKind::StopRemoteAccess {
+                    kind: RemoteAccessKind::ScreenCast,
+                    id: 3
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn wake_up_screen_is_one_command() {
+        let (mut client, mut peer) = handshook();
+        let id = client.wake_up_screen().expect("wake");
+        assert_eq!(
+            server_read(&mut peer),
+            Message::Command {
+                id,
+                kind: CommandKind::WakeUpScreen,
+            }
+        );
     }
 
     #[test]
@@ -3323,6 +3780,84 @@ mod tests {
         // lands through the normal poll path.
         assert!(client.needs_snapshot());
         assert_eq!(client.revision(), None);
+    }
+
+    /// The shell's bus name reaches the compositor, and a redialed session
+    /// (which starts without one) declares it again right behind Hello.
+    #[test]
+    fn the_bus_name_is_declared_and_declared_again_after_a_redial() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (path, listener) = listener_at(&dir);
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let mut client = ControlClient::connect(&path).expect("connect");
+        let (mut server1, _) = listener.accept().expect("accept one");
+        let id = client.declare_bus_name(":1.42".into()).expect("sent");
+        assert_eq!(
+            server_read(&mut server1),
+            Message::Command {
+                id,
+                kind: CommandKind::DeclareBusName {
+                    unique_name: ":1.42".into()
+                },
+            }
+        );
+        server1
+            .shutdown(std::net::Shutdown::Both)
+            .expect("evicted peer shutdown");
+        drop(server1);
+        client.toggle_overview().expect("resend after reconnect");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut server2 = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "reconnect redial timed out");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("accept: {e}"),
+            }
+        };
+        assert_eq!(
+            server_read(&mut server2),
+            Message::Hello {
+                version: CURRENT_VERSION
+            }
+        );
+        assert!(matches!(
+            server_read(&mut server2),
+            Message::Command {
+                kind: CommandKind::DeclareBusName { unique_name },
+                ..
+            } if unique_name == ":1.42"
+        ));
+    }
+
+    /// #1193: an app launch's startup sequence reaches the compositor as
+    /// `BeginStartupSequence` under the bare desktop id (no `.desktop`),
+    /// the app id its window will carry; the shell knows no WM class.
+    #[test]
+    fn a_launch_begins_its_startup_sequence_under_the_bare_desktop_id() {
+        let (mut client, mut peer) = handshook();
+        for (desktop_id, app_id) in [
+            ("org.gnome.TextEditor.desktop", "org.gnome.TextEditor"),
+            ("tuna-probe", "tuna-probe"),
+        ] {
+            let id = client.begin_startup_sequence(desktop_id).expect("sent");
+            assert_eq!(
+                server_read(&mut peer),
+                Message::Command {
+                    id,
+                    kind: CommandKind::BeginStartupSequence {
+                        app_id: app_id.into(),
+                        wm_class: None,
+                    },
+                }
+            );
+        }
     }
 
     #[test]

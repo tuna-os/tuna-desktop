@@ -182,26 +182,107 @@ pub fn lock_offsets(height: i32) -> (i32, i32) {
     ((third + 9).max(0), (third - 61).max(0))
 }
 
+/// The lock screens to drop and the monitors to cover after the
+/// monitor list changed: the indices into `covered` (each lock screen's
+/// monitor, `None` for one assigned to none) of screens whose monitor is
+/// gone, ascending, and the monitors no screen covers yet, in list order.
+/// Screens on a monitor that stays are kept (GNOME's unlock dialog
+/// follows `monitors-changed` without rebuilding its prompt).
+pub fn lock_monitors_changed<M: PartialEq + Clone>(
+    covered: &[Option<M>],
+    monitors: &[M],
+) -> (Vec<usize>, Vec<M>) {
+    let gone = covered
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.as_ref().is_some_and(|m| !monitors.contains(m)))
+        .map(|(i, _)| i)
+        .collect();
+    let added = monitors
+        .iter()
+        .filter(|m| !covered.iter().any(|c| c.as_ref() == Some(*m)))
+        .cloned()
+        .collect();
+    (gone, added)
+}
+
+/// GNOME's `.unlock-dialog-clock` top margin: the clock and prompt stack
+/// starts this far above the clock's time.
+pub const LOCK_CLOCK_MARGIN: i32 = 150;
+
+/// GNOME 51's UnlockDialogLayout with its NotificationsBox: the box takes
+/// the bottom of the screen as tall as it is, though never closer than a
+/// tenth of the height to the top of the stack (`maxNotificationsHeight`),
+/// and the clock and prompt stack rises when the box would reach into
+/// it (`stackY`). `stack_top` is where the stack sits with no
+/// notifications. Returns how far the stack rises and how tall the box
+/// draws (the rest of it scrolls).
+pub fn lock_notifications_layout(
+    height: i32,
+    stack_top: i32,
+    stack_height: i32,
+    notifications: i32,
+) -> (i32, i32) {
+    let room = (height - height / 10 - stack_height).max(0);
+    let shown = notifications.clamp(0, room);
+    let top = stack_top.min(height - stack_height - shown);
+    ((stack_top - top).max(0), shown)
+}
+
 /// The user's display name for the unlock prompt: the GECOS real name,
 /// else the login name (GNOME's user widget, without AccountsService).
 pub fn real_name() -> String {
-    // SAFETY: getpwuid returns a pointer into static storage, read at once.
+    // SAFETY: getuid has no preconditions.
+    account(unsafe { libc::getuid() })
+        .map(|(login, gecos)| display_name(&gecos, &login))
+        .unwrap_or_default()
+}
+
+/// (login name, GECOS) of `uid`, read with the reentrant `getpwuid_r`:
+/// `getpwuid` shares one static record per process, which a lookup on
+/// another thread rewrites while it is read.
+pub fn account(uid: libc::uid_t) -> Option<(String, String)> {
+    let mut stack = [0u8; 4096];
+    match account_into(uid, &mut stack) {
+        Err(libc::ERANGE) => account_into(uid, &mut vec![0u8; 1 << 16]).ok().flatten(),
+        result => result.ok().flatten(),
+    }
+}
+
+/// `getpwuid_r` for `uid` into `buffer`; `Err(ERANGE)` when it is too small.
+fn account_into(
+    uid: libc::uid_t,
+    buffer: &mut [u8],
+) -> Result<Option<(String, String)>, libc::c_int> {
+    // SAFETY: getpwuid_r writes only `record`, `buffer` (its length passed)
+    // and `found`; the record's strings point into `buffer`, read before it
+    // is reused.
     unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() {
-            return String::new();
+        let mut record: libc::passwd = std::mem::zeroed();
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let code = libc::getpwuid_r(
+            uid,
+            &mut record,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut found,
+        );
+        if code != 0 {
+            return Err(code);
         }
-        let gecos = if (*pw).pw_gecos.is_null() {
-            String::new()
-        } else {
-            std::ffi::CStr::from_ptr((*pw).pw_gecos)
-                .to_string_lossy()
-                .into_owned()
+        if found.is_null() {
+            return Ok(None);
+        }
+        let text = |field: *const libc::c_char| {
+            if field.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr(field)
+                    .to_string_lossy()
+                    .into_owned()
+            }
         };
-        let login = std::ffi::CStr::from_ptr((*pw).pw_name)
-            .to_string_lossy()
-            .into_owned();
-        display_name(&gecos, &login)
+        Ok(Some((text(record.pw_name), text(record.pw_gecos))))
     }
 }
 
@@ -248,9 +329,15 @@ pub fn workspace_pills(workspaces: &[u32], active: u32, occupied: &[u32]) -> Vec
 }
 
 /// GTK's font settings (`gtk-xft-hinting`, `-hintstyle`, `-antialias`,
-/// `-rgba`) for GNOME's `font-hinting` and `font-antialiasing` keys, the
-/// mapping gnome-settings-daemon's xsettings plugin uses.
-pub fn font_rendering(hinting: &str, antialiasing: &str) -> (i32, &'static str, i32, &'static str) {
+/// `-rgba`) for GNOME's `font-hinting`, `font-antialiasing` and
+/// `font-rgba-order` keys, the mapping gnome-settings-daemon's xsettings
+/// plugin uses (subpixel order only under rgba antialiasing; Clutter
+/// reads `rgba` as rgb too).
+pub fn font_rendering(
+    hinting: &str,
+    antialiasing: &str,
+    rgba_order: &str,
+) -> (i32, &'static str, i32, &'static str) {
     let style = match hinting {
         "none" => "hintnone",
         "medium" => "hintmedium",
@@ -260,7 +347,15 @@ pub fn font_rendering(hinting: &str, antialiasing: &str) -> (i32, &'static str, 
     let hint = i32::from(hinting != "none");
     let (aa, rgba) = match antialiasing {
         "none" => (0, "none"),
-        "rgba" => (1, "rgb"),
+        "rgba" => (
+            1,
+            match rgba_order {
+                "bgr" => "bgr",
+                "vrgb" => "vrgb",
+                "vbgr" => "vbgr",
+                _ => "rgb",
+            },
+        ),
         _ => (1, "none"),
     };
     (hint, style, aa, rgba)
@@ -285,6 +380,38 @@ pub fn is_dark(color_scheme: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// The unlock prompt's and polkit dialog's account names are read
+    /// reentrantly: another thread's `getpwuid` never changes them.
+    #[test]
+    fn accounts_survive_concurrent_passwd_lookups() {
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let own = account(uid).expect("kernel session account");
+        let other = if uid == 0 { 65534 } else { 0 };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let wrong: usize = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    // SAFETY: the returned record is never read.
+                    unsafe { libc::getpwuid(other) };
+                }
+            });
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..25_000)
+                            .filter(|_| account(uid).as_ref() != Some(&own))
+                            .count()
+                    })
+                })
+                .collect();
+            let wrong = readers.into_iter().map(|r| r.join().unwrap()).sum();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            wrong
+        });
+        assert_eq!(wrong, 0);
+    }
+
     fn at(h: i8, m: i8) -> jiff::civil::DateTime {
         jiff::civil::date(2026, 10, 1).at(h, m, 0, 0)
     }
@@ -299,6 +426,50 @@ mod tests {
         assert_eq!(display_name("Ada Lovelace,,,", "ada"), "Ada Lovelace");
         assert_eq!(display_name("", "ada"), "ada");
         assert_eq!(display_name(",,,", "ada"), "ada");
+    }
+
+    #[test]
+    fn lock_screens_follow_monitors_changed() {
+        // Locked on A: B plugged in gets a screen, A's is untouched.
+        let (gone, added) = lock_monitors_changed(&[Some("A")], &["A", "B"]);
+        assert!(gone.is_empty());
+        assert_eq!(added, ["B"]);
+        // B and C swap: B's screen goes, C gets one, A's stays.
+        let (gone, added) = lock_monitors_changed(&[Some("A"), Some("B")], &["A", "C"]);
+        assert_eq!(gone, [1]);
+        assert_eq!(added, ["C"]);
+        // The primary unplugged: only its screen goes.
+        let (gone, added) = lock_monitors_changed(&[Some("A"), Some("B"), Some("C")], &["B", "C"]);
+        assert_eq!(gone, [0]);
+        assert!(added.is_empty());
+        // Every monitor gone, then one back: indices ascend.
+        let (gone, added) = lock_monitors_changed(&[Some("A"), Some("B")], &[]);
+        assert_eq!(gone, [0, 1]);
+        assert!(added.is_empty());
+        let (gone, added) = lock_monitors_changed::<&str>(&[], &["A"]);
+        assert!(gone.is_empty());
+        assert_eq!(added, ["A"]);
+        // A screen assigned to no monitor is never dropped for it.
+        let (gone, added) = lock_monitors_changed(&[None, Some("A")], &["A"]);
+        assert!(gone.is_empty());
+        assert!(added.is_empty());
+    }
+
+    #[test]
+    fn lock_notifications_push_the_clock_up_like_unlock_dialog_layout() {
+        // 800 rows, the stack 125 down and 450 tall: 225 rows below it.
+        let layout = |n| lock_notifications_layout(800, 125, 450, n);
+        assert_eq!(layout(0), (0, 0));
+        // Fits below the stack: nothing moves.
+        assert_eq!(layout(225), (0, 225));
+        // Taller: the stack rises as far as the box reaches into it...
+        assert_eq!(layout(250), (25, 250));
+        // ...until it is a tenth of the height from the top; the rest of
+        // the box scrolls.
+        assert_eq!(layout(270), (45, 270));
+        assert_eq!(layout(1000), (45, 270));
+        // A stack too tall for the screen leaves the box no room.
+        assert_eq!(lock_notifications_layout(800, 125, 760, 200), (85, 0));
     }
 
     #[test]
@@ -402,11 +573,25 @@ mod tests {
     #[test]
     fn font_rendering_follows_gnome_keys() {
         assert_eq!(
-            font_rendering("slight", "grayscale"),
+            font_rendering("slight", "grayscale", "rgb"),
             (1, "hintslight", 1, "none")
         );
-        assert_eq!(font_rendering("none", "rgba"), (0, "hintnone", 1, "rgb"));
-        assert_eq!(font_rendering("full", "none"), (1, "hintfull", 0, "none"));
+        assert_eq!(
+            font_rendering("none", "rgba", "rgb"),
+            (0, "hintnone", 1, "rgb")
+        );
+        assert_eq!(
+            font_rendering("slight", "rgba", "bgr"),
+            (1, "hintslight", 1, "bgr")
+        );
+        assert_eq!(
+            font_rendering("slight", "rgba", "rgba"),
+            (1, "hintslight", 1, "rgb")
+        );
+        assert_eq!(
+            font_rendering("full", "none", "vrgb"),
+            (1, "hintfull", 0, "none")
+        );
     }
 
     #[test]
@@ -533,22 +718,28 @@ mod tests {
 /// GNOME-style app search ranking (#57): names starting with the query
 /// first, then names with a word starting with it, then any other match
 /// on name, generic name, keywords, or id; ties keep discovery order.
+/// With `fuzzy` (`org.tuna.shell.search fuzzy-app-search`, off by
+/// default as in GNOME), after those come the apps only a fuzzy match
+/// finds, best first, as Fuzzy Application Search (Dakota's default
+/// extension) ranks them: the query's characters in order in the name or
+/// a keyword ([`tuna_shell_host::fuzzy`], docs/extension-ports.md).
 /// Case-insensitive; a blank query matches nothing.
 pub fn rank_apps<'a>(
     apps: &'a [tuna_shell_host::apps::AppEntry],
     query: &str,
     limit: usize,
+    fuzzy: bool,
 ) -> Vec<&'a tuna_shell_host::apps::AppEntry> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Vec::new();
     }
-    let mut scored: Vec<(u8, usize, &tuna_shell_host::apps::AppEntry)> = apps
+    let mut scored: Vec<(u8, f64, usize, &tuna_shell_host::apps::AppEntry)> = apps
         .iter()
         .enumerate()
         .filter_map(|(i, app)| {
             let name = app.name.to_lowercase();
-            let score = if name.starts_with(&needle) {
+            let tier = if name.starts_with(&needle) {
                 0
             } else if name
                 .split(|c: char| !c.is_alphanumeric())
@@ -568,17 +759,25 @@ pub fn rank_apps<'a>(
                 if hay.contains(&needle) {
                     2
                 } else {
+                    if !fuzzy {
+                        return None;
+                    }
+                    let score =
+                        tuna_shell_host::fuzzy::app_score(&needle, &app.name, &app.keywords);
+                    if score > 0.0 {
+                        return Some((3, score, i, app));
+                    }
                     return None;
                 }
             };
-            Some((score, i, app))
+            Some((tier, 0.0, i, app))
         })
         .collect();
-    scored.sort_by_key(|(score, i, _)| (*score, *i));
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
     scored
         .into_iter()
         .take(limit)
-        .map(|(_, _, app)| app)
+        .map(|(_, _, _, app)| app)
         .collect()
 }
 
@@ -609,6 +808,7 @@ mod search_tests {
             icon: None,
             categories: Vec::new(),
             new_window: Default::default(),
+            terminal: false,
         }
     }
 
@@ -619,7 +819,7 @@ mod search_tests {
             app("b.desktop", "Edit Tool", None, &[]),
             app("c.desktop", "Credits", None, &["editing"]),
         ];
-        let names: Vec<&str> = rank_apps(&apps, "edit", 10)
+        let names: Vec<&str> = rank_apps(&apps, "edit", 10, false)
             .iter()
             .map(|a| a.name.as_str())
             .collect();
@@ -634,9 +834,65 @@ mod search_tests {
             Some("File Manager"),
             &["folder"],
         )];
-        assert_eq!(rank_apps(&apps, "folder", 5).len(), 1);
-        assert_eq!(rank_apps(&apps, "manager", 5).len(), 1);
-        assert_eq!(rank_apps(&apps, "nautilus", 5).len(), 1);
+        assert_eq!(rank_apps(&apps, "folder", 5, false).len(), 1);
+        assert_eq!(rank_apps(&apps, "manager", 5, false).len(), 1);
+        assert_eq!(rank_apps(&apps, "nautilus", 5, false).len(), 1);
+    }
+
+    fn names(apps: &[AppEntry], query: &str) -> Vec<String> {
+        rank_apps(apps, query, 10, true)
+            .iter()
+            .map(|a| a.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn fuzzy_matches_follow_substring_matches() {
+        let apps = vec![
+            app(
+                "org.mozilla.firefox.desktop",
+                "Firefox",
+                None,
+                &["browser", "web"],
+            ),
+            app(
+                "org.gnome.Settings.desktop",
+                "GNOME Settings",
+                None,
+                &["preferences"],
+            ),
+            app("org.gnome.Software.desktop", "Software", None, &["store"]),
+            app("org.gnome.Console.desktop", "Console", None, &["terminal"]),
+        ];
+        // Typo-style queries only a fuzzy match finds.
+        assert_eq!(names(&apps, "fx"), vec!["Firefox"]);
+        assert_eq!(names(&apps, "gnmset"), vec!["GNOME Settings"]);
+        // An exact name ranks first; substring tiers stay ahead of fuzzy ones.
+        assert_eq!(names(&apps, "software")[0], "Software");
+        let so = names(&apps, "so");
+        assert_eq!(&so[..2], ["Software", "Console"]);
+        // Keyword matches (weighted 0.9) rank below name matches.
+        let kw = vec![
+            app("a.desktop", "Brwsr Tool", None, &[]),
+            app("b.desktop", "Other", None, &["brwsr thing"]),
+        ];
+        assert_eq!(names(&kw, "brr"), vec!["Brwsr Tool", "Other"]);
+        assert!(names(&apps, "zq").is_empty());
+    }
+
+    #[test]
+    fn fuzzy_matching_is_off_unless_enabled() {
+        let apps = vec![app("org.mozilla.firefox.desktop", "Firefox", None, &[])];
+        assert!(
+            rank_apps(&apps, "fx", 10, false).is_empty(),
+            "GNOME's default"
+        );
+        assert_eq!(rank_apps(&apps, "fx", 10, true).len(), 1);
+        assert_eq!(
+            rank_apps(&apps, "fire", 10, false).len(),
+            1,
+            "substring still matches"
+        );
     }
 
     #[test]
@@ -644,8 +900,8 @@ mod search_tests {
         let apps: Vec<AppEntry> = (0..20)
             .map(|i| app(&format!("{i}.desktop"), &format!("App {i}"), None, &[]))
             .collect();
-        assert!(rank_apps(&apps, "   ", 5).is_empty());
-        assert_eq!(rank_apps(&apps, "app", 6).len(), 6);
+        assert!(rank_apps(&apps, "   ", 5, false).is_empty());
+        assert_eq!(rank_apps(&apps, "app", 6, false).len(), 6);
     }
 }
 
@@ -658,14 +914,26 @@ pub fn power_mode_checked(profile: &str) -> bool {
     profile != BALANCED
 }
 
-/// Profile a Power Mode tile click switches to: back to balanced when
-/// checked, else to power saver (GNOME's quick toggle shape).
-pub fn power_mode_after_click(profile: &str) -> &'static str {
+/// `last-selected-power-profile`'s schema default (GNOME's
+/// `org.gnome.shell` key): what the tile switches to until the user has
+/// picked another non-balanced profile.
+pub const LAST_SELECTED_DEFAULT: &str = "power-saver";
+
+/// Profile a Power Mode tile click switches to (powerProfiles.js
+/// `clicked`): back to balanced when checked, else the last non-balanced
+/// profile the user had active.
+pub fn power_mode_after_click(profile: &str, last_selected: &str) -> String {
     if power_mode_checked(profile) {
-        BALANCED
+        BALANCED.to_owned()
     } else {
-        "power-saver"
+        last_selected.to_owned()
     }
+}
+
+/// The profile to remember in `last-selected-power-profile` after the
+/// daemon reports `profile` (powerProfiles.js `_sync`): any checked one.
+pub fn power_mode_remembered(profile: &str) -> Option<&str> {
+    power_mode_checked(profile).then_some(profile)
 }
 
 /// Alt+Tab icon size (altTab.js `_setIconSize`): the largest of 96, 64,
@@ -735,21 +1003,27 @@ pub fn time_span(seconds: u64) -> String {
     }
 }
 
-/// Icon for a power profile, as GNOME's Power Mode toggle shows it.
+/// Icon for a power profile, as GNOME's Power Mode toggle shows it
+/// (`PROFILE_PARAMS`, else `FALLBACK_PARAMS`).
 pub fn power_mode_icon(profile: &str) -> &'static str {
     match profile {
         "power-saver" => "power-profile-power-saver-symbolic",
         "performance" => "power-profile-performance-symbolic",
-        _ => "power-profile-balanced-symbolic",
+        "balanced" => "power-profile-balanced-symbolic",
+        // powerProfiles.js FALLBACK_PARAMS.
+        _ => "gnome-power-manager-symbolic",
     }
 }
 
-/// Tile subtitle for a power profile, in GNOME's words.
+/// Tile subtitle for a power profile, in GNOME's words: the active
+/// profile's name, `Custom` for one the shell does not know.
 pub fn power_mode_label(profile: &str) -> &'static str {
     match profile {
         "power-saver" => "Power Saver",
         "performance" => "Performance",
-        _ => "Balanced",
+        "balanced" => "Balanced",
+        // A profile GNOME has no name for (powerProfiles.js FALLBACK_PARAMS).
+        _ => "Custom",
     }
 }
 
@@ -778,6 +1052,52 @@ pub fn wpctl_volume_arg_with_limit(percent: f64, limit: f64) -> String {
     }
 }
 
+/// When the output slider sounds the volume-change feedback, as gnome-shell
+/// 51's `StreamSlider` does (js/ui/status/volume.js `_sliderChanged`,
+/// `drag-begin`/`drag-end`; js/ui/slider.js `_onPanBegin` emits
+/// `drag-begin` before the press moves the handle): never during a drag,
+/// once when the drag ends whether or not it moved, and after any other
+/// change that moved the level (scroll, keys). Volume writes are
+/// asynchronous here, so the drag-end sound waits for writes still in
+/// flight and plays at the final level.
+#[derive(Debug, Default)]
+pub struct VolumeFeedback {
+    dragging: bool,
+    writes: u32,
+    after_writes: bool,
+}
+
+impl VolumeFeedback {
+    pub fn drag_begin(&mut self) {
+        self.dragging = true;
+    }
+
+    /// A drag ended: true to sound now, else when the last write lands.
+    pub fn drag_end(&mut self) -> bool {
+        if !std::mem::take(&mut self.dragging) {
+            return false;
+        }
+        self.after_writes = self.writes > 0;
+        !self.after_writes
+    }
+
+    /// A volume write began; returns whether it belongs to a drag.
+    pub fn write_started(&mut self) -> bool {
+        self.writes += 1;
+        self.dragging
+    }
+
+    /// A write landed (`changed`: it moved the level); true to sound.
+    pub fn write_finished(&mut self, in_drag: bool, changed: bool) -> bool {
+        self.writes = self.writes.saturating_sub(1);
+        let drag_end = self.after_writes && self.writes == 0;
+        if drag_end {
+            self.after_writes = false;
+        }
+        drag_end || (changed && !in_drag)
+    }
+}
+
 /// Slider percentage for a backlight reading.
 pub fn brightness_percent(value: u32, max: u32) -> f64 {
     if max == 0 {
@@ -795,12 +1115,14 @@ pub fn brightness_step(percent: f64, up: bool) -> f64 {
     (next * step).clamp(0.0, 100.0)
 }
 
-/// Backlight value for a slider percentage. Never zero: a black
-/// screen is not a brightness level. GNOME 51's sysfs backlight minimum
-/// is max(1, max_brightness / 100), so zero percent selects that floor.
-pub fn brightness_value(percent: f64, max: u32) -> u32 {
+/// Backlight value for a slider percentage, never below `minimum`, the
+/// floor's value (`tuna_backlight::floor_value`). GNOME 51's is
+/// max(1, max_brightness / 100), so zero percent selects that floor and
+/// the screen never goes black; `org.tuna.shell.brightness` `floor` can
+/// lower it to 1 or 0.
+pub fn brightness_value(percent: f64, max: u32, minimum: u32) -> u32 {
     let raw = (percent.clamp(0.0, 100.0) * max as f64 / 100.0).round() as u32;
-    raw.clamp((max / 100).max(1).min(max), max)
+    raw.clamp(minimum.min(max), max)
 }
 
 #[cfg(test)]
@@ -820,11 +1142,39 @@ mod service_tests {
         assert!(!power_mode_checked("balanced"));
         assert!(power_mode_checked("power-saver"));
         assert!(power_mode_checked("performance"));
-        assert_eq!(power_mode_after_click("balanced"), "power-saver");
-        assert_eq!(power_mode_after_click("power-saver"), "balanced");
-        assert_eq!(power_mode_after_click("performance"), "balanced");
         assert_eq!(power_mode_label("power-saver"), "Power Saver");
-        assert_eq!(power_mode_label("unknown"), "Balanced");
+        assert_eq!(power_mode_label("balanced"), "Balanced");
+        assert_eq!(power_mode_label("unknown"), "Custom");
+        assert_eq!(power_mode_icon("unknown"), "gnome-power-manager-symbolic");
+        assert_eq!(
+            power_mode_icon("balanced"),
+            "power-profile-balanced-symbolic"
+        );
+    }
+
+    #[test]
+    fn power_mode_click_returns_to_the_last_non_balanced_profile() {
+        // Balanced -> the key's value; any other profile -> balanced.
+        assert_eq!(
+            power_mode_after_click("balanced", "performance"),
+            "performance"
+        );
+        assert_eq!(
+            power_mode_after_click("balanced", LAST_SELECTED_DEFAULT),
+            "power-saver"
+        );
+        assert_eq!(
+            power_mode_after_click("performance", "performance"),
+            "balanced"
+        );
+        assert_eq!(
+            power_mode_after_click("power-saver", "performance"),
+            "balanced"
+        );
+        // Only checked (non-balanced) profiles are remembered.
+        assert_eq!(power_mode_remembered("performance"), Some("performance"));
+        assert_eq!(power_mode_remembered("power-saver"), Some("power-saver"));
+        assert_eq!(power_mode_remembered("balanced"), None);
     }
 
     #[test]
@@ -840,6 +1190,33 @@ mod service_tests {
     }
 
     #[test]
+    fn slider_feedback_sounds_once_at_drag_end_and_after_other_changes() {
+        // Scroll/keys: every change that moved the level sounds.
+        let mut feedback = VolumeFeedback::default();
+        let write = feedback.write_started();
+        assert!(feedback.write_finished(write, true));
+        let write = feedback.write_started();
+        assert!(!feedback.write_finished(write, false));
+        // A drag is silent while it moves, then sounds once when it ends,
+        // after the writes it started have landed.
+        feedback.drag_begin();
+        let first = feedback.write_started();
+        let last = feedback.write_started();
+        assert!(!feedback.write_finished(first, true));
+        assert!(!feedback.drag_end());
+        assert!(!feedback.dragging);
+        assert!(feedback.write_finished(last, true));
+        // A press and release that moved nothing still sounds (drag-end).
+        feedback.drag_begin();
+        assert!(feedback.drag_end());
+        // A release without a drag is nothing.
+        assert!(!feedback.drag_end());
+        // A write that starts after the drag is an ordinary change again.
+        let write = feedback.write_started();
+        assert!(feedback.write_finished(write, true));
+    }
+
+    #[test]
     fn wpctl_volume_argument_is_bounded() {
         assert_eq!(wpctl_volume_arg(40.0), "0.40");
         assert_eq!(wpctl_volume_arg(250.0), "1.00");
@@ -849,12 +1226,38 @@ mod service_tests {
     fn brightness_round_trips_and_never_goes_black() {
         assert_eq!(brightness_percent(512, 1024), 50.0);
         assert_eq!(brightness_percent(5, 0), 0.0);
-        assert_eq!(brightness_value(50.0, 1024), 512);
-        assert_eq!(brightness_value(0.0, 1024), 10);
-        assert_eq!(brightness_value(0.0, 1000), 10);
-        assert_eq!(brightness_value(0.0, 20), 1);
-        assert_eq!(brightness_value(100.0, 1024), 1024);
-        assert_eq!(brightness_value(30.0, 0), 0);
+        let gnome = |max: u32| {
+            tuna_backlight::floor_value(
+                tuna_backlight::BacklightKind::Firmware,
+                max,
+                tuna_backlight::Floor::Gnome,
+            )
+        };
+        assert_eq!(brightness_value(50.0, 1024, gnome(1024)), 512);
+        assert_eq!(brightness_value(0.0, 1024, gnome(1024)), 10);
+        assert_eq!(brightness_value(0.0, 1000, gnome(1000)), 10);
+        assert_eq!(brightness_value(0.0, 20, gnome(20)), 1);
+        assert_eq!(brightness_value(100.0, 1024, gnome(1024)), 1024);
+        assert_eq!(brightness_value(30.0, 0, gnome(0)), 0);
+    }
+
+    #[test]
+    fn brightness_value_reaches_each_floor_and_steps_back_up() {
+        use tuna_backlight::{floor_value, BacklightKind, Floor};
+        for kind in [BacklightKind::Raw, BacklightKind::Firmware] {
+            for (floor, bottom) in [(Floor::Gnome, 4), (Floor::Minimum, 1), (Floor::Off, 0)] {
+                let min = floor_value(kind, 400, floor);
+                assert_eq!(brightness_value(0.0, 400, min), bottom);
+                assert_eq!(brightness_value(0.1, 400, min), bottom);
+                assert_eq!(brightness_value(100.0, 400, min), 400);
+                // A key press up from the bottom lights the panel again.
+                let up = brightness_step(brightness_percent(bottom, 400), true);
+                assert_eq!(brightness_value(up, 400, min), 20);
+                // And down from the first step lands on the floor.
+                let down = brightness_step(brightness_percent(20, 400), false);
+                assert_eq!(brightness_value(down, 400, min), bottom);
+            }
+        }
     }
 }
 
@@ -896,72 +1299,6 @@ mod idle_tests {
         );
         // A slowed fade (factor 4) outlasts a short lock delay, as in GNOME.
         assert_eq!(idle_lock_ms(300, true, 30, 4 * IDLE_FADE_MS), 340_000);
-    }
-}
-
-/// GNOME touchpad orientation can override or follow the mouse preference.
-pub fn touchpad_left_handed(policy: &str, mouse_left_handed: bool) -> bool {
-    match policy {
-        "left" => true,
-        "right" => false,
-        _ => mouse_left_handed,
-    }
-}
-
-/// GNOME's input sources (`[('xkb', 'us'), ('xkb', 'de+nodeadkeys')]`)
-/// as one xkb keymap: comma-separated layouts and variants in order.
-/// Non-xkb sources (IBus engines) are skipped; none at all means `us`.
-pub fn xkb_from_sources(sources: &[(String, String)]) -> (String, String) {
-    let parts: Vec<(&str, &str)> = sources
-        .iter()
-        .filter(|(kind, _)| kind == "xkb")
-        .map(|(_, id)| id.split_once('+').unwrap_or((id.as_str(), "")))
-        .collect();
-    if parts.is_empty() {
-        return ("us".to_owned(), String::new());
-    }
-    let layouts: Vec<&str> = parts.iter().map(|(l, _)| *l).collect();
-    let variants: Vec<&str> = parts.iter().map(|(_, v)| *v).collect();
-    let variants = if variants.iter().all(|v| v.is_empty()) {
-        String::new()
-    } else {
-        variants.join(",")
-    };
-    (layouts.join(","), variants)
-}
-
-#[cfg(test)]
-mod input_tests {
-    use super::*;
-
-    #[test]
-    fn touchpad_handedness_overrides_or_tracks_mouse_changes() {
-        for mouse in [false, true] {
-            assert!(touchpad_left_handed("left", mouse));
-            assert!(!touchpad_left_handed("right", mouse));
-            assert_eq!(touchpad_left_handed("mouse", mouse), mouse);
-        }
-    }
-
-    fn src(kind: &str, id: &str) -> (String, String) {
-        (kind.to_owned(), id.to_owned())
-    }
-
-    #[test]
-    fn input_sources_become_one_keymap() {
-        assert_eq!(xkb_from_sources(&[]), ("us".into(), String::new()));
-        assert_eq!(
-            xkb_from_sources(&[src("xkb", "us"), src("xkb", "de")]),
-            ("us,de".into(), String::new())
-        );
-        assert_eq!(
-            xkb_from_sources(&[src("xkb", "us"), src("xkb", "de+nodeadkeys")]),
-            ("us,de".into(), ",nodeadkeys".into())
-        );
-        assert_eq!(
-            xkb_from_sources(&[src("ibus", "anthy"), src("xkb", "fr+bepo")]),
-            ("fr".into(), "bepo".into())
-        );
     }
 }
 
@@ -1053,7 +1390,7 @@ pub fn event_overlaps(e0: i64, e1: i64, i0: i64, i1: i64) -> bool {
 pub fn day_bounds(day: jiff::civil::Date, tz: &jiff::tz::TimeZone) -> (i64, i64) {
     let at = |d: jiff::civil::Date| {
         d.at(0, 0, 0, 0)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .map(|z| z.timestamp().as_second())
             .unwrap_or(0)
     };
@@ -1148,7 +1485,7 @@ pub fn event_time_text(
     let local = |t: i64| {
         jiff::Timestamp::from_second(t)
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .datetime()
     };
     let time_only = |t: i64| {

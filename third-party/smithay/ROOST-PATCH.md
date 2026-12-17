@@ -116,8 +116,44 @@ keyboard enter) is sent enter at once, that instance alone, as
 meta_wayland_text_input_create_new_resource does. Input-method
 deactivation stays gated on an instance, and text-input requests without
 an input method are still discarded by Smithay (Roost tracks them itself
-before Smithay dispatches them). The isolated diff is retained in
+before Smithay dispatches them). Issue #1288 additionally changes
+src/wayland/input_method/mod.rs: upstream replays text-input enter to the
+focused field when an input method binds, because enter was withheld until
+then. With enter now sent on every keyboard enter, that replay was a second
+enter without a leave; it is now a balanced leave and enter, so a field
+whose enable was discarded before the input method existed still enables
+for it (the IBus bridge starting or restarting while a field is focused).
+The isolated diff is retained in
 TEXT-INPUT-FOCUS-API-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #349's IBus OSK route additionally changes
+src/wayland/input_method/input_method_handle.rs. The additive
+InputMethodHandle::instance_serial API returns the current input-method done
+epoch only to the client owning that instance. The compositor uses it to order
+private virtual text with the supervised bridge's existing focus stream and to
+reject stale fallback replies, without exposing another client's input state.
+Actual Wayland consumer regressions cover denied ordinary-client binding,
+mixed raw/commit ordering, and rejection across focus retirement and lock.
+The isolated diff is retained in INPUT-METHOD-EPOCH-API-PATCH.diff; the pinned
+version stays 0.7.0.
+
+Issue #349's held-delete fallback also changes `src/input/keyboard/mod.rs`
+and `src/wayland/input_method/input_method_handle.rs`. A keyboard retains a
+weak reference to its current input-method keyboard grab, registered when the
+grab receives its initial repeat information. `change_repeat_info` now sends
+live settings to that grab as well as ordinary `wl_keyboard` resources;
+`send_keymap` likewise publishes replacement keymaps and modifiers. Without
+these events the bridge could not honor repeat disabling or retire an old
+held key when the keyboard layout changed. The weak reference creates no
+ownership cycle and is replaced when a new grab is installed. Keyboard-grab
+`unset` clears the registration only when it names the retiring resource, so
+a retired grab is never rearmed and a replacement's registration survives.
+The real Wayland consumer regression
+`input_method_grab_receives_live_repeat_settings_and_usable_keymaps`
+drives the production settings consumer, receives live repeat enable/disable,
+and parses the replacement keymap to interpret the German Z key correctly.
+The isolated delta is `INPUT-METHOD-REPEAT-API-PATCH.diff`; the pinned version
+remains 0.7.0.
 
 Issue #366 changes src/wayland/session_lock/lock.rs: the lock surface's
 pre-commit hook returns early once the client destroyed the
@@ -139,6 +175,210 @@ meta_x11_display_set_input_focus does; enter/leave are unchanged. The
 nested proof G-X11-INPUT-FOCUS (scripts/tuna-gtk-shell-proof) covers it.
 The isolated diff is retained in X11-INPUT-FOCUS-API-PATCH.diff; the pinned
 version stays 0.7.0.
+
+Issue #341 (wp_color_management_v1 / wp_color_representation_v1) adds two
+small APIs. RendererSurfaceState::invalidate_buffer
+(src/backend/renderer/utils/wayland.rs) drops the cached textures and marks
+the whole buffer damaged, so a surface whose image description or colour
+representation changed on commit repaints without new client damage, as
+Mutter redraws an actor whose colour state changed. A wl_shm buffer that
+release_imported_shm_buffer (#1084) already released keeps its textures,
+which are the only copy once the client may draw into it again; only the
+damage is added. The isolated diff is retained in
+COLOR-DAMAGE-API-PATCH.diff and applies on top of
+SHM-EARLY-RELEASE-PATCH.diff.
+
+The same issue adds EGL YCbCr conversion hints at dmabuf import
+(src/backend/egl, src/backend/renderer/gles). EGLDisplay::create_image_from_dmabuf
+takes an optional YuvConversion (EGL_YUV_COLOR_SPACE_HINT_EXT and
+EGL_SAMPLE_RANGE_HINT_EXT, BT.601/709/2020 at full or narrow range), a
+YuvConversionHint in a surface's data_map selects it for that surface's
+buffers, and the GLES renderer's dmabuf cache re-imports a buffer when its
+conversion changes. Without a hint the driver default applies, as before,
+only for ordinary imports; identity YCbCr never uses that converted result.
+The isolated diff is retained in YUV-CONVERSION-API-PATCH.diff; the pinned
+version stays 0.7.0.
+
+Identity YCbCr additionally uses the isolated RAW-YUV-PLANES-API-PATCH.diff:
+Dmabuf::flags exposes interlacing/orientation metadata,
+GlesRenderer::import_dmabuf_raw imports a single RGB component view only
+when EGL advertises non-external sampling for its exact format/modifier,
+and GlesFrame::with_texture_bindings holds the additional textures' read
+locks through the draw, waits for uploads, retains texture lifetimes and
+uses the existing per-frame/shared-context read-fence policy. It allocates
+no per-draw binding/lock vectors. EGL/GL view-import errors are returned,
+never retried through a driver YUV conversion. These APIs are independently
+implemented Smithay plumbing under the retained MIT license, not copied
+Mutter shader code. The pinned version remains 0.7.0.
+
+The compositor builds zero-copy views using duplicated dma-buf descriptors,
+original plane offsets/strides and explicit linear layout; it never copies
+production pixels to the CPU. Representable layouts are NV12/NV21,
+NV16/NV61, NV24/NV42, P010/P012/P016/P210, 8-bit three-plane YUV/YVU
+410/411/420/422/444, AYUV/XYUV8888 and packed YUYV/YVYU/UYVY/VYUY.
+R16/GR1616 views preserve normalized high-bit-depth samples as Mutter does,
+provided the EGL driver actually advertises and accepts those views.
+Opaque/implicit modifiers, auxiliary compression planes, interlacing,
+unsupported packed/tiled layouts, and unsupported raw RGB views are
+refused with a representation pixel-format error and are not drawn through
+a guessed default conversion. Explicitly linear, subsampling-aligned sizes
+are required; this deliberately does not claim every advertised original
+YUV modifier is separately importable as RGB component planes.
+
+Layout/source evidence is Mutter 51.0 commit
+138a14fbeef09d49ebf5be8a0cb83b042dd5c841 from the official GNOME GitLab
+repository: src/compositor/meta-multi-texture-format.c:34-43,346-608 and
+src/common/meta-cogl-drm-formats.h:72-75. The former is GPL-2.0-or-later,
+Copyright 2018 Barco NV, authored by Niels De Graef. Compositor shader/layout
+sources retain that attribution and select GPL-3.0-or-later; the upstream
+identity-limited shader's unmatched parentheses are not reproduced.
+Limited identity expands each distinct raw Y/U/V channel independently as
+`(sample - 16/255) * (255/219)` before alpha and colour transforms.
+
+GPU regressions in color_render/raw_tests.rs cover every sampling layout,
+distinct out-of-neutral channels, full/limited boundaries and transparent
+AYUV. An opt-in real dma-buf qualification test uses Linux DMA-heap
+allocation plus DMA_BUF_IOCTL_SYNC and EGL imports: set
+TUNA_COLOR_DMABUF_HEAP to an accessible DMA heap and either
+TUNA_COLOR_DRM_RENDER_NODE to the intended DRM device (GBM/EGL) or
+TUNA_COLOR_EGL_SURFACELESS=1 (Mesa's surfaceless platform), then run
+real_dmabuf_identity_component_import_qualification with the drm feature.
+Explicit qualification fails if any required raw view cannot be imported;
+without those environment variables it reports a skip, not qualification.
+No execution of these added regressions is asserted by this patch record.
+
+The independent native producer example tuna-color-yuv-client exercises
+the complete wl_buffer import and colour-representation commit path with
+real DMA-heap storage. It supports NV12/P010/AYUV, identity and
+BT.601/709/2020 at both ranges, and an unset-coefficients BT.709-limited
+control. It refuses an original YUV format not advertised with explicit
+LINEAR; no fallback to SHM, memfd or another coefficient matrix exists.
+The READY line contains independently calculated expected RGB, not a
+producer-side rendering result. The capture proof's external-yuv mode can
+consume it as --color-client target/debug/examples/tuna-color-yuv-client;
+select formats/coefficients through TUNA_COLOR_YUV_FORMAT and
+TUNA_COLOR_YUV_COEFFICIENTS (or the example's --format/--coeff options).
+
+A concrete headless positive-qualification invocation, as CI's drm-smoke
+runs it through scripts/tuna-color-yuv-proof on a host without a render node
+(where llvmpipe maps the foreign dma-buf itself), is:
+`TUNA_COLOR_DMABUF_HEAP=/dev/dma_heap/system TUNA_COLOR_EGL_SURFACELESS=1 cargo test -p tuna-compositor --features drm real_dmabuf_identity_component_import_qualification -- --nocapture`.
+With TUNA_COLOR_DRM_RENDER_NODE instead, the selected GBM device needs no
+connected monitor. virtio-gpu with virgl 3D cannot import a DMA-heap buffer
+at all (its sg-table PRIME import returns -ENODEV).
+A primary card such as
+/dev/dri/card0 can be supplied instead of a render node; the code does not
+require a DRM render-node type. However vkms/KMS swrast alone does not establish
+positive YUV capability: the active EGL driver must advertise and accept
+the original YUV format and its non-external RGB component views, and the
+kernel must expose an accessible real DMA heap. Missing capabilities are
+reported failures/skips, not a successful pixel qualification. A native
+compositor using that device can run the producer with, for example,
+`TUNA_COLOR_DMABUF_HEAP=/dev/dma_heap/system TUNA_COLOR_YUV_FORMAT=p010 TUNA_COLOR_YUV_COEFFICIENTS=identity-limited target/debug/examples/tuna-color-yuv-client`;
+the consumer must compare actual scanout/captured pixels to READY.
+
+Native FP16 composition also requires the default Smithay copy shader to
+preserve extended-range texture samples. The isolated
+FP16-SAMPLER-PRECISION-PATCH.diff changes only the sampler2D and
+samplerExternalOES precision qualifiers in
+src/backend/renderer/gles/shaders/implicit/texture.frag to highp where
+GL_FRAGMENT_PRECISION_HIGH is available. GLES2 implementations without
+fragment highp retain the original SDR sampler declarations; native HDR
+admission separately rejects insufficient fragment precision.
+This independently implemented MIT-licensed shader qualifier change does
+not change ordinary normalized SDR sampling or the pinned version.
+
+Issue #364 changes src/wayland/shell/xdg/mod.rs: xdg_wm_base is created at
+version 7, as Mutter 51 advertises it (META_XDG_WM_BASE_VERSION). Version 7
+adds only the four xdg_toplevel constrained_* states. A configure keeps
+every state a client's bind can name and drops the rest: tiled states below
+version 2, suspended below 6 and constrained below 7, the same version
+gates as Mutter's fill_states (meta-wayland-xdg-shell.c). Roost sets the
+states from Mutter's edge constraints. Real-client tests in
+crates/compositor/tests/windows.rs bind versions 7 and 6 and read the
+configure states. The isolated diff is retained in
+XDG-WM-BASE-7-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #364 additionally changes src/wayland/xdg_foreign/mod.rs and
+handlers.rs: zxdg_exporter_v1 and zxdg_importer_v1 join the v2 globals,
+sharing one handle table, as Mutter's meta-wayland-legacy-xdg-foreign.c
+calls the same export and import functions as v2. GTK 3 exports with v1 and
+the portal imports with v2, so each version imports the other's handles.
+Each import now parents at most one child (Mutter's imported->parent_of;
+upstream kept one child per export, so a second importer replaced the
+first's relationship), and revoking an export sends destroyed to every
+import and clears the parents they set, as meta_wayland_xdg_exported_destroy
+does; upstream only cleared the parent. An import of an unknown handle is
+destroyed at once, as before. An invalid v1 parent posts error 0 on the
+import, Mutter's WL_DISPLAY_ERROR_INVALID_OBJECT, since zxdg_imported_v1 has
+no error enum. Real socketpair tests in
+crates/compositor/tests/protocol_gaps.rs cover v1 export with v2 import, v2
+export with v1 import, revocation and unknown handles. The isolated diff is
+retained in XDG-FOREIGN-V1-PATCH.diff; the pinned version stays 0.7.0.
+
+Issues #364 and #588 change src/wayland/drm_lease/mod.rs, with a crate-private
+accessor in src/backend/drm/device/mod.rs and a crate-private re-export in
+src/backend/drm/mod.rs, for wp_drm_lease_device_v1 as Mutter 51 offers it
+(meta-wayland-drm-lease.c, meta-drm-lease.c). DrmLeaseBuilder is now Clone
+and shares its device's plane claims: a compositor keeps an empty builder and
+claims planes on a clone (DrmLeaseBuilder::claim_plane) when a request
+arrives, as the lease handler has no access to the DrmDevice. The additive
+DrmLeaseState::revoke_lease ends a lease from the compositor's side (finished,
+connectors offered again), for Mutter's update_leases (a lessee the kernel
+destroyed because its client closed the lease fd) and update_connectors (a
+leased connector unplugged). Request validation follows
+wp_drm_lease_request_request_connector and wp_drm_lease_request_submit: a
+connector of another lease device posts wrong_device and a repeated one
+duplicate_connector when it is requested (upstream checked only at submit
+and posted wrong_device for a withdrawn connector); an empty submit posts
+empty_lease and stops (upstream went on to call the handler); a connector
+withdrawn since it was requested fails the lease with finished. A binding
+that cannot open a non-master DRM fd stays pending without events, as
+Mutter's lease_device_bind keeps it, until
+DrmLeaseState::retry_pending_binds (session activation); upstream sent the
+released destructor from inside the bind, which made wayland-backend panic
+on the destroyed object, and refused to create the global when the
+compositor could not open the node, where Mutter advertises it anyway.
+drm-smoke's D-LEASE leases the vkms connector through it with a real
+client. The isolated diff is retained in DRM-LEASE-PATCH.diff; the pinned
+version stays 0.7.0.
+
+Issue #345 additionally changes src/input/touch/grab.rs,
+src/input/touch/mod.rs and src/wayland/selection/data_device/device.rs
+so a touch drag-and-drop can start from any finger, as in Mutter
+(meta_wayland_seat_get_grab_info looks through every touch sequence).
+Upstream accepts only the serial of the touch grab itself, i.e. the first
+finger. TouchGrab gains sequence_start_data(serial), defaulting to None,
+and TouchHandle::sequence_start_data matches the grab's own serial or asks
+the grab; wl_data_device.start_drag uses it and starts the touch DnD from
+that sequence's slot, focus and location. Upstream's touch cancel also
+skipped every sequence whose events had been framed, so a cancel after
+wl_touch.frame (always the case with hardware) reached no client; it now
+cancels every focused sequence, still once per wl_touch for one cancel
+(meta_wayland_touch_cancel). The isolated diff is retained in
+TOUCH-SEQUENCE-API-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #495 adds `_NET_WM_ICON_GEOMETRY` to src/xwayland/xwm/mod.rs and
+surface.rs. X11Surface reads it at map and on PropertyNotify (reported as
+the new WmWindowProperty::IconGeometry) and exposes it as
+`icon_geometry()` in logical coordinates, with Mutter's
+`reload_icon_geometry` semantics: a missing or non-CARDINAL property
+unsets it, a value of other than four cardinals keeps the previous one.
+Roost minimizes toward it as GNOME Shell 51's `_minimizeWindow` does. No
+match in the tree is exhaustive over WmWindowProperty. The isolated diff
+is retained in ICON-GEOMETRY-API-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #1078 changes src/xwayland/xwm/surface.rs. Upstream writes WM_STATE
+only from set_mapped, which also unmaps the frame, and set_suspended adds
+_NET_WM_STATE_HIDDEN alone, so a minimized window that stays mapped (its
+contents drawn by the minimize animation, as Mutter keeps them) was never
+told it is iconic. The additive X11Surface::set_iconic writes WM_STATE
+IconicState and adds _NET_WM_STATE_HIDDEN, or NormalState and removes it,
+without touching the frame, as Mutter's meta_window_x11_set_wm_state and
+set_net_wm_state do on minimize and restore. The nested proof G-X11-ICONIC
+(scripts/tuna-gtk-shell-proof --x11-iconic-only) covers it. The isolated
+diff is retained in X11-ICONIC-STATE-API-PATCH.diff; the pinned version
+stays 0.7.0.
 
 Issue #729 changes src/wayland/session_lock/lock.rs and mod.rs: the
 ext_session_lock_v1 duplicate_output check now tracks outputs per lock
@@ -222,6 +462,90 @@ the parent's list likewise returns an error instead of unwrapping.
 The real-client regression in crates/compositor/tests/popups.rs covers
 both requests and confirms another client is still served afterward.
 
+Issue #1034 changes src/xwayland/xwm/mod.rs and surface.rs for server-side
+frames of X11 windows, with the X11 protocol of Mutter 51's frames client
+(mutter src/x11/meta-x11-frame.c, events.c, window-x11.c; src/frames/). The
+frame handling is additive: without a frames client, and for a compositor
+that never calls set_needs_frame, a window is wrapped, mapped, configured
+and unmapped as before, with one correction found while proving the frames
+against a live Xwayland. The bare wrapper is created with the client's depth
+and visual (create_wrapper; a window of another depth than the root gets
+the client's colormap and a border pixel): in a wrapper of the root's depth
+the X server composited a 32-bit client without alpha, so a client-decorated
+GTK window showed an opaque black box where its shadow is transparent. New atoms:
+_MUTTER_NEEDS_FRAME, _MUTTER_FRAME_FOR, _MUTTER_FRAME_EXTENTS,
+_GTK_FRAME_EXTENTS, _NET_FRAME_EXTENTS,
+_GTK_SHOW_WINDOW_MENU and _NET_CLOSE_WINDOW; _NET_SUPPORTED lists the last
+four of them, as Mutter's set_supported_hint does, because GTK draws
+client-side shadows only with _GTK_FRAME_EXTENTS supported and asks for the
+window menu only with _GTK_SHOW_WINDOW_MENU supported.
+X11Surface::set_needs_frame is meta_window_ensure_frame and
+meta_window_destroy_frame. A MapRequest for a window whose _MUTTER_FRAME_FOR
+names a managed window that wants a frame adopts it
+(meta_window_x11_set_frame_xwindow): the client is reparented from the bare
+wrapper into the frame at the extents offset, the wrapper is destroyed, and
+the frame becomes mapped_window_id, so WL_SURFACE_SERIAL on the frame
+associates the Wayland surface. Such a window is never passed to
+map_window_request; its own handle from new_window is retired through
+destroyed_window. The frame's borders are read as meta_frame_query_borders
+reads them and re-read on PropertyNotify; X11Surface::frame_extents returns
+them (or, without a frame, the window's own _GTK_FRAME_EXTENTS as invisible
+borders), with the Mutter rectangle conversions on the new FrameExtents and
+FrameBorder types. X11Surface::configure and geometry keep meaning the
+window that carries the surface; under a frame the client is placed inside
+it at the extents offset, _NET_FRAME_EXTENTS is published on the client, and
+_NET_WM_STATE is mirrored onto the frame. A client keeps its size when a
+frame is adopted or lost: the buffer rectangle grows or shrinks by the
+borders around the same frame rectangle origin
+(FrameExtents::bare_rect_to_buffer_rect, buffer_rect_to_bare_rect), as
+Mutter grows the frame around the client; a change of borders before the
+map was granted does the same, and afterwards keeps the buffer rectangle
+until the compositor lays the window out. A managed client is always mapped
+inside what it is mapped onto (adopt_frame and unframe map it after the
+reparent): the save-set's own MapWindow for a client handed back to the
+root is redirected to this window manager as a MapRequest for a window it
+already manages, and the client would stay unmapped in its new wrapper and
+in its next frame. The frame's own ConfigureRequest is answered with a
+synthetic ConfigureNotify. _NET_WM_STATE, WM_CHANGE_STATE
+and _NET_WM_MOVERESIZE messages are accepted for the client or its frame
+(X11Surface::is_message_target); XwmHandler gains close_request
+(_NET_CLOSE_WINDOW), show_window_menu_request (_GTK_SHOW_WINDOW_MENU) and
+frame_changed, each with a default body. Reparents by the window manager
+are told from withdrawals by an unmaps_pending count, as in Mutter. Two
+things differ from Mutter because an unframed window lives in a wrapper
+here, not on the root: when the frames client dies and the X server's
+save-set returns a client to the root, the window is wrapped bare again in
+place (Mutter unmanages and re-manages it), and X11Wm::request_frames
+re-announces unframed windows to a frames client that started after they
+were wrapped (_MUTTER_NEEDS_FRAME again plus a synthetic root
+ConfigureNotify, which the tracker treats like a configured root child).
+The frame keeps the wrapper's event mask (SubstructureNotify,
+SubstructureRedirect, PropertyChange) instead of Mutter's EVENT_MASK, since
+structure events of root children already arrive through the root.
+_NET_WM_ALLOWED_ACTIONS and _NET_WM_SYNC_REQUEST_COUNTER on the frame are
+not handled. Pure tests of the border arithmetic, the property parsing and
+the frame-id message predicate are in crates/compositor/src/xwayland.rs
+(frame_tests). The handshake itself needs a live X server and frames
+client; no cargo test covers it. The nested session's X11 frame gates do
+(scripts/tuna-gtk-shell-proof G-X11-FRAME, G-X11-FRAME-ACTIONS,
+G-X11-FRAME-CSD, G-X11-FRAME-RECOVERY, G-X11-RESTART), against a real
+Xwayland and tuna-x11-frames. The isolated diff is retained in
+X11-FRAMES-API-PATCH.diff; the pinned version stays 0.7.0.
+
+Issues #1076 and #1078 additionally change src/xwayland/xwm/mod.rs and
+surface.rs, additively. X11Wm::pointer_grabbed says whether an X11 client
+holds an active pointer grab (an open menu): a GrabPointer on the window
+manager's own never-mapped window answers AlreadyGrabbed when another
+client holds the pointer and NotViewable otherwise (dix GrabDevice tests
+them in that order), so the request never takes a grab. Roost uses it to
+hand a press outside every Xwayland surface to the X server while an
+override-redirect window shows, so the grabbing client learns of the click
+that dismisses its menu. The live paths are gated
+by scripts/tuna-gtk-shell-proof (G-X11-MENU's clicks outside the menu,
+G-X11-FRAME-ACTIONS' minimize and restore). The isolated diff, on top of
+X11-FRAMES-API-PATCH.diff, is retained in X11-UNMANAGED-API-PATCH.diff;
+the pinned version stays 0.7.0.
+
 Issue #1084 changes src/backend/renderer/utils/wayland.rs: the additive
 RendererSurfaceState::release_imported_shm_buffer sends wl_buffer.release
 for the attached wl_shm buffer once the given renderer context has
@@ -290,9 +614,8 @@ Permanent grab replacement also sends the retiring live IM grab
 `repeat_info(0, 0)` after releasing its state lock. Returned-key forwarding
 does not send a pause or change the live repeat rate. The consumer checks
 the actual pause event and that a later keyboard repeat-settings change
-does not rearm the retired grab. This baseline has no IM weak repeat
-registration; integrations which add one must clear only the retiring
-resource's registration, never a replacement's.
+does not rearm the retired grab. The IM weak repeat registration above is
+cleared only for the retiring resource, never a replacement's.
 
 A standard `grab_keyboard` request from the admitted current IM also
 rechecks actual seat ownership: it cannot replace a non-IM compositor grab.
@@ -300,6 +623,53 @@ Such a late request receives a tracked inert child without metadata; its
 release and parent teardown cannot unset the compositor owner. The returned-
 key consumer exercises this race with actual standard requests and verifies
 continued physical-key delivery to the compositor grab.
+
+PR #1004 additionally changes src/input/keyboard/mod.rs,
+src/wayland/seat/{keyboard.rs,mod.rs} and
+src/wayland/virtual_keyboard/virtual_keyboard_handle.rs for the native
+Core-app qualification, which must show that typed keys reached the
+application's own wl_keyboard rather than a shell surface. Upstream keeps
+no record of what it sent. The additive, opt-in
+KeyboardHandle::enable_delivery_observer counts each actual
+wl_keyboard.key send per live resource, on the physical path
+(KeyboardTarget::key for WlSurface) and on the virtual-keyboard path,
+after the send and without calling compositor code or taking the keyboard
+internal lock, which both paths may already hold.
+KeyboardHandle::delivery_snapshot returns one client's live bindings as
+KeyboardDeliverySnapshot/KeyboardDeliveryResource with connection and
+binding generations that are never reused, so a recreated binding cannot
+pass for a zero baseline; delivery_observer_status reports availability
+without a snapshot. The counts are sends, not client consumption.
+Enabling after any keyboard was bound is refused for good
+("late-activation"), since earlier sends cannot be reconstructed; a
+retired or missing binding, an unobserved resource, a failed keymap
+transfer and counter or generation overflow are errors, never zero.
+Destroying a keyboard resource removes its entry. A handle that never
+enables the observer records nothing. Real socket tests in
+crates/compositor/src/runtime/native_keyboard_observer_tests.rs send keys
+through a trusted virtual keyboard and check that only the focused
+client's count advances. The isolated diff is retained in
+KEYBOARD-DELIVERY-OBSERVER-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #364 additionally changes src/wayland/text_input/mod.rs and
+text_input_handle.rs: zwp_text_input_manager_v3 is created at version 2, as
+Mutter 51 advertises it (META_ZWP_TEXT_INPUT_V3_VERSION), and text inputs
+take that version from their manager. Upstream reached unreachable!() on the
+three version 2 requests. set_available_actions is now checked before the
+focus and input-method gates, as Mutter's text_input_set_available_actions
+does: a none action, an unknown one or one listed twice posts
+invalid_action with Mutter's message. show_input_panel, hide_input_panel
+and a valid action set are accepted and go no further, since
+input-method-v2 carries neither; Roost reads the panel requests before
+Smithay dispatches them and sends input-panel ON or OFF to the shell's
+keyboard at commit (meta-wayland-text-input.c text_input_commit_state).
+Smithay never sends the version 2 action, language or preedit_hint events:
+Mutter sends no language, sends action only from an input method's
+trigger_action (which no GNOME Shell 51 code calls), and preedit hints only
+from IBus preedit attributes, which input-method-v2 cannot carry.
+Real-client tests in crates/compositor/tests/protocol_gaps.rs bind versions
+2 and 1. The isolated diff is retained in TEXT-INPUT-V3-V2-PATCH.diff; the
+pinned version stays 0.7.0.
 
 Issue #1088 changes src/wayland/shell/xdg/handlers/surface/toplevel.rs:
 the xdg_toplevel's destructor now also drops the xdg_dialog_v1 handle its
@@ -338,3 +708,247 @@ are nearest and show only source texels, while shrunk, grown, one-axis
 stretched and half-texel-shifted draws stay linear and filtered. The
 isolated diff is retained in UNSCALED-NEAREST-PATCH.diff; the pinned
 version stays 0.7.0.
+
+Issues #364 and #588 change src/wayland/drm_syncobj/mod.rs: a commit on a
+surface with a wp_linux_drm_syncobj_surface_v1 is checked as Mutter 51's
+meta_wayland_surface_explicit_sync_validate (meta-wayland-linux-drm-syncobj.c)
+does, and as the protocol's "if and only if" requires: a non-dmabuf buffer
+is unsupported_buffer whether or not points are set; a dmabuf without an
+acquire point is no_acquire_point (upstream let it through), then
+no_release_point; on one timeline acquire must be below release
+(conflicting_points); a point without a buffer is no_buffer (upstream
+called a lone release point no_acquire_point). Only the first error is
+posted. The check is the public pure function commit_error, with
+pending_commit_error reading it from a surface's pending state, so Roost's
+acquire-point pre-commit hook skips commits the check refuses. Unit tests in
+crates/compositor/src/explicit_sync.rs cover every case; real socketpair
+tests in crates/compositor/tests/protocol_gaps.rs cover surface_exists,
+invalid_timeline, unsupported_buffer and no_acquire_point. The isolated
+diff is retained in DRM-SYNCOBJ-PATCH.diff; the pinned version stays 0.7.0.
+
+Issues #364 and #89 change src/xwayland/xwm/mod.rs and surface.rs: the XWM
+interns `_XWAYLAND_MAY_GRAB_KEYBOARD` and records a client message of that
+type for a known window (data.l[0] non-zero allows, zero revokes), read with
+the additive `X11Surface::xwayland_may_grab_keyboard`. This is Mutter 51's
+`xwayland-may-grab-keyboard` window property, set from the same client
+message in src/x11/events.c; `meta_xwayland_grab_is_granted` grants a
+zwp_xwayland_keyboard_grab_v1 to such a window unless a deny rule matches.
+Smithay's xwayland_keyboard_grab module is used unchanged (its global is
+already visible to the Xwayland client only); Roost overrides its grab
+handler. The real Xwayland test in crates/compositor/src/xwayland_grab.rs
+sends the message from an X11 client. The isolated diff is retained in
+XWAYLAND-MAY-GRAB-PATCH.diff; the pinned version stays 0.7.0.
+
+Issues #364 and #588 additionally change
+src/wayland/selection/data_device/mod.rs and dnd_grab.rs for
+xdg_toplevel_drag_v1, which Roost implements outside Smithay
+(crates/compositor/src/toplevel_drag.rs). Mutter's drag_grab_release
+(meta-wayland-data-device.c) reports dnd_drop_performed to the source of a
+drag that moves a toplevel before it resolves the drop, then cancels the
+source as usual when no target accepted; upstream reports dnd_drop_performed
+only after an accepted drop. The additive
+ClientDndGrabHandler::drop_performed_without_target hook, asked once on a
+release that was not cancelled while the source lives, lets the handler opt a
+drag in: the source then hears dnd_drop_performed before the target's drop,
+exactly once, and cancelled afterwards if nothing accepted. The default
+returns false, keeping upstream behaviour for every other drag; Escape
+cancellation never reports a drop. Real socketpair tests in
+crates/compositor/tests/protocol_gaps.rs cover an unaccepted and an accepted
+toplevel drag drop. The isolated diff is retained in
+XDG-TOPLEVEL-DRAG-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #503 additionally changes the instanced draws of GlesFrame
+(draw_solid, render_texture, and the custom-program solid draw) in
+src/backend/renderer/gles/mod.rs: each instance's rectangle is two
+triangles sharing its top-left to bottom-right diagonal (the corners of
+the non-instanced path's TRIANGLE_VERTS), drawn with
+DrawArraysInstanced(TRIANGLES, 0, 6, n), instead of a four-vertex
+triangle strip. llvmpipe recognises such a pair as one axis-aligned
+rectangle (lp_setup_vbuf.c tries lp_setup_rect for triangle lists, but
+for strips only with the first-vertex provoking convention, which GL
+does not use) and shades it tile by tile, rather than testing every
+pixel along the diagonal against two triangle edges. Cogl submits its
+rectangles as indexed triangle lists, so Mutter already takes that path.
+Coverage is the same; a scaled (filtered) draw's interpolants come from
+the rectangle setup instead of the triangle setup, which can move a
+filtered channel by one unit at most. On a vkms replica of the paired
+lane's overview phase it cut about 5% of the compositor's CPU (11% in a
+surfaceless llvmpipe micro-benchmark). GL tests in instanced_rect_tests
+(surfaceless Mesa EGL) check the vertex list (two equally wound halves of
+the unit square sharing the diagonal) and that translucent instanced
+rectangles cover each pixel exactly once. The isolated diff is retained
+in INSTANCED-TRIANGLES-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #503 also changes src/backend/allocator/gbm.rs: the additive
+GbmAllocator::keep_mapped(bool) builder makes every buffer create_buffer
+returns hold a read mapping (gbm_bo_map with GBM_BO_TRANSFER_READ of the
+whole buffer) until it is destroyed; GbmBuffer releases it with
+gbm_bo_unmap before the buffer object itself (field order). Mesa's
+kms_swrast winsys (kms_dri_sw_winsys.c) maps a render target's dumb
+buffer for every llvmpipe scene and unmaps it when its map count returns
+to zero, so each frame faulted in again every page it drew. With a
+mapping held for the buffer's life the renderer's own mapping persists.
+Hardware drivers may copy (detile) a buffer to map it, so the builder is
+off by default and Roost enables it only when GL_RENDERER is a Mesa
+software rasterizer (crates/compositor/src/drm.rs). Buffers from
+create_buffer_with_flags, from_bo and import_to are unchanged. The
+isolated diff is retained in GBM-KEEP-MAPPED-PATCH.diff; the pinned
+version stays 0.7.0.
+
+## Native HDR connector transactions
+
+`NATIVE-HDR-API-PATCH.diff` extends the existing atomic DRM surface, rather
+than issuing independent HDR property writes. `ConnectorColorState` is
+staged in pending state, included in the real-framebuffer atomic test and
+modesetting commit, and promoted to current state only on success. It
+programs discovered `Colorspace`, `max bpc` and `HDR_OUTPUT_METADATA`
+properties together; blob ID zero clears HDR on the SDR transition.
+Callers retain metadata blob ownership until both states release it.
+
+`GbmBufferedSurface::test_next_buffer` tests the actual negotiated GBM
+framebuffer, including ten-bit format/modifier allocation. Buffer resets
+do not pretend to renegotiate precision: the compositor keeps a negotiated
+ten-bit swapchain for both SDR and HDR on capable connectors. Mode-change
+rollback retains the old committed mode blob until the real atomic commit
+succeeds and releases superseded pending mode blobs.
+
+The implementation reuses this vendored Smithay backend. Behavioral source
+references are official Mutter 51.0 commit
+`138a14fbeef09d49ebf5be8a0cb83b042dd5c841`:
+`meta-output-kms.c:547-600`, `meta-output.c:536-575` and
+`meta-kms-impl-device-atomic.c:229-292`. This is a local patch, not a claim
+of upstream acceptance or physical HDR display qualification. The
+compositor's `color_output` regression exercises real EGL FP16 blending,
+ten-bit PQ rendering and pixel readback; `TUNA_REQUIRE_COLOR_GL=1` makes
+missing GPU capabilities fail the selected qualification lane.
+
+VT activation re-reads each surface's current KMS state, invalidating the
+cached connector encoding even if the EDID and property capabilities are
+unchanged. The next framebuffer therefore commits the retained pending
+HDR properties instead of issuing a plain page flip with another VT's
+signaling. Replaced current-state mode blobs are released unless pending
+still owns them.
+
+Discovery independently probes actual EGL renderability for every
+negotiated GBM target. A failed ten-bit candidate is destroyed before
+creating and testing a fresh eight-bit surface; disabling HDR never
+retains a known-unrenderable target as an SDR fallback. FP16/shader
+qualification remains a separate gate. Hotplug teardown also releases
+the CRTC calibration gamma/CTM blobs using an independently retained DRM
+FD. Focused regressions cover candidate release/fallback, connector
+encoding state/request transitions and exactly-once calibration cleanup;
+no execution is asserted here.
+
+Issue #353 changes Cargo.toml (the xwayland feature enables x11rb's xkb
+protocol) and src/xwayland/xwm/mod.rs, additively. X11Wm::select_bell_events
+does what Mutter 51's init_x11_bell does (src/x11/meta-x11-display.c): select
+XkbBellNotify on the core keyboard and turn off its AudibleBell control, so
+X11 bells reach the new XwmHandler::bell callback (default: ignore) with the
+window the client named and the X server time, and Xwayland never rings them
+itself. X11Wm::release_xsettings_selection gives up the _XSETTINGS_S0
+selection start_wm takes: Mutter never owns XSETTINGS, and
+gnome-settings-daemon's xsettings plugin exits while another manager holds
+it. The isolated diff is retained in XKB-BELL-XSETTINGS-API-PATCH.diff; the
+pinned version stays 0.7.0.
+Issue #344 (P-IN-05) adds src/wayland/tablet_manager/tablet_pad.rs and
+changes the tablet manager's mod.rs, tablet.rs, tablet_seat.rs and
+tablet_tool.rs and src/backend/libinput/mod.rs for graphics tablets and
+their pads. Upstream 0.7.0 serves tablets and tools but not
+zwp_tablet_pad_v2 (upstream has only the unmerged drafts Smithay PR 1955
+and PR 1836), so a pad's buttons, rings and strips reached no client and
+GNOME's pad actions and pad OSD had nothing to follow. The additive
+TabletSeatHandle::add_pad, get_pad and remove_pad announce a
+TabletPadDescriptor (its buttons, and libinput's mode groups of buttons,
+rings and strips) to every bound tablet seat. The returned
+TabletPadHandle follows keyboard focus, paired with its tablet, and sends
+button, ring, strip and mode-switch events only to the focused client's
+objects, as Mutter 51 does (meta-wayland-tablet-pad*.c). The focused
+client's set_feedback labels for buttons, rings and strips are kept, but
+only when they quote the group's current mode-switch serial and never
+for a mode-switch button, and a focus change clears them;
+button_label, ring_label and strip_label give them to Roost's pad OSD
+(crates/compositor/src/runtime.rs). LibinputInputBackend's SpecialEvent
+becomes TabletPadEvent, so libinput pad events reach the compositor
+instead of being dropped. The manager offers version 2, as Mutter 51
+does, and sends zwp_tablet_v2.bustype; zwp_tablet_v2.path now names the
+/dev/input/eventN node instead of the sysfs path, and id sends the vendor
+before the product, as the protocol and Mutter do. Removing a tablet or
+a pad sends removed, so the clients' objects go inert. The tool's
+hardware_serial and hardware_id_wacom high halves are now the upper 32
+bits instead of bits 16 to 47. The emulated Wacom Cintiq 22HD pen and
+pad of D-TABLET (scripts/tuna-drm-smoke) cover it with a GTK 4 client
+and the shell's pad OSD. The isolated diff is retained in
+TABLET-PAD-API-PATCH.diff; the pinned version stays 0.7.0.
+
+Tuna Desktop's antialiasing parity work changes src/backend/renderer/gles/
+(mod.rs, texture.rs) additively: GlesRenderer::generate_mipmaps builds a
+texture's mipmap chain (glGenerateMipmap; OpenGL ES 3.0; external textures
+are refused) and marks the texture. render_texture_from_to then draws a
+marked texture from the level Mutter 51's sampler takes: Mutter paints a
+window below half size from a half-size copy and its chain
+(meta-shaped-texture.c do_paint_content, meta-texture-mipmap.c) with
+GL_LINEAR_MIPMAP_NEAREST, and Cogl adds a -0.5 LOD bias for that filter
+(_cogl_texture_min_filter_get_lod_bias), so the level below the one GL would
+round to. OpenGL ES has no LOD bias without GL_EXT_texture_lod_bias, which
+Mesa does not expose there, so the draw pins that level with
+GL_TEXTURE_BASE_LEVEL/MAX_LEVEL and samples it linearly; for an
+axis-aligned draw lambda is constant over the quad, so the picture is the
+one the biased sampler makes. The compositor keeps the copies
+(crates/compositor/src/scaled_surface.rs). Unmarked textures are unchanged;
+unscaled draws of marked ones sample level 0 with GL_NEAREST. GL tests in
+mipmap_tests (surfaceless Mesa EGL) shrink a texture whose thin lines plain
+linear filtering skips (white) and level 3 averages (about 239), check
+level selection against the GL rule with the bias, and check that an
+unscaled draw of a mipmapped texture stays texel for pixel. The isolated
+diff is retained in MIPMAP-MINIFY-PATCH.diff; the pinned version stays
+0.7.0.
+
+The G-SCROLL focus-ring fix additionally changes src/xwayland/xwm/mod.rs
+and surface.rs, additively. X11Surface::set_edge_constraints writes
+_GTK_EDGE_CONSTRAINTS as Mutter's update_gtk_edge_constraints does
+(window-x11.c): per edge from the top, a tiled bit then a resizable bit,
+from the new EdgeConstraints (Mutter's MetaEdgeConstraint none, window or
+monitor per edge), on the frame of a framed window and on the window
+itself otherwise. adopt_frame copies the last value onto a new frame,
+unframe back onto the window, and a withdrawal forgets it so the next map
+is told again; X11Surface::edge_constraints returns it. The window manager
+now lists _GTK_EDGE_CONSTRAINTS in _NET_SUPPORTED, as Mutter's
+set_supported_hint does, without which GDK ignores the property; with it,
+GDK takes a window lacking the property for one without resizable edges,
+so Roost tells every managed window. Roost tells a scroll-mode strip
+column it is tiled on every edge, as a native column's xdg tiled states,
+so a tuna-x11-frames frame drops the shadow that covered niri's focus
+ring. Covered by cargo:x11_edge_constraints_are_gtks_bits_for_each_layout
+and scripts/tuna-gtk-shell-proof's G-SCROLL-X11. The isolated diff is
+retained in X11-EDGE-CONSTRAINTS-API-PATCH.diff; the pinned version stays
+0.7.0.
+
+Issue #1161 adds XwmHandler::activate_request to src/xwayland/xwm/mod.rs: a
+`_NET_ACTIVE_WINDOW` client message (EWMH) for a managed window reaches the
+handler with its source indication (0 old client, 1 application, 2 pager) and
+X server timestamp, so the compositor can honour or refuse it as Mutter's
+focus-stealing prevention does. The default does nothing. The isolated diff is
+retained in X11-ACTIVE-WINDOW-API-PATCH.diff; the pinned version stays 0.7.0.
+
+Issue #1035 additionally changes src/xwayland/xwm/mod.rs and surface.rs so
+X11 windows take part in Mutter's alive checks. `WM_PROTOCOLS` now records
+`_NET_WM_PING`; the additive `X11Surface::supports_ping` and
+`X11Surface::ping(timestamp)` send the EWMH ping (Mutter's
+`meta_window_x11_ping`), and a reply arriving on the root window reaches
+the new `XwmHandler::ping_reply` (default no-op), as
+`meta_display_pong_for_serial`. The additive `X11Surface::kill_client`
+issues `XKillClient` for Force Quit when the client's pid is unknown
+(`meta_window_x11_kill`). Existing APIs are unchanged. The isolated diff is
+retained in X11-PING-API-PATCH.diff; the pinned version stays 0.7.0.
+
+
+Issue #1956's follow-up changes src/wayland/selection/data_device/device.rs
+and src/wayland/selection/primary_selection/device.rs: a set_selection from
+a client without keyboard focus is still refused, but its source is now
+cancelled, as Mutter's data device does (meta-wayland-data-device.c cancels
+the source of a selection it refuses). Upstream only logged the refusal, so
+the client kept believing it owned the clipboard, and a GTK client went on
+pasting its own copy (one made while the screen was locked survived "Clear
+clipboard", G-CLIPBOARD-CLEAR). A socketpair test in
+crates/compositor/tests/data_device.rs covers it. The isolated diff is
+retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.

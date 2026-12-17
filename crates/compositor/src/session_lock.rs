@@ -3,12 +3,14 @@
 //! (GPL-3.0-or-later, like Tuna Desktop).
 //!
 //! Authority stays with the compositor (ADR: the lock flag is
-//! compositor-owned). A lock request is granted only to the supervised
-//! shell (the runtime checks the client's pid), and a client's unlock
-//! never unlocks by itself: the session unlocks only once the
-//! compositor has verified the password through PAM and cleared its
-//! flag. Until then the lock surfaces are all that is drawn and all that
-//! takes input.
+//! compositor-owned). A lock request is considered only from the
+//! supervised shell's pidfd-pinned connection; any other client's is
+//! refused on arrival, so it can neither replace nor cancel the shell's.
+//! The runtime then grants it only while that pinned process is still the
+//! held shell child. A client's unlock never unlocks by itself: the
+//! session unlocks only once the compositor has verified the password
+//! through PAM and cleared its flag. Until then the lock surfaces are all
+//! that is drawn and all that takes input.
 
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -33,21 +35,23 @@ pub enum LockVerdict {
     /// The supervised shell asked, but administrative lockdown (#357)
     /// disabled the lock screen: no Wayland bypass of the policy.
     RefusedByPolicy,
-    /// Not the supervised shell (or its pid is unknown).
+    /// Not the supervised shell (or it is no longer the held child).
     RefusedForeign,
 }
 
-/// Only the supervised shell may lock: the requesting client's
-/// SO_PEERCRED pid must be the shell child the runtime spawned. An
-/// unknown pid on either side is never a match.
+/// Only the supervised shell may lock: `requester_pid` is the live
+/// `SO_PEERPIDFD`-pinned PID of a connection flagged as the shell's at
+/// accept ([`crate::ClientState::pinned_shell_pid`]), and it must still be
+/// the shell child the runtime holds. An unknown pid on either side is
+/// never a match.
 pub fn lock_request_verdict(
-    client_pid: Option<i32>,
+    requester_pid: Option<u32>,
     shell_pid: Option<u32>,
     lock_screen_allowed: bool,
 ) -> LockVerdict {
     let ours = matches!(
-        (client_pid, shell_pid),
-        (Some(pid), Some(shell)) if u32::try_from(pid).ok() == Some(shell)
+        (requester_pid, shell_pid),
+        (Some(pid), Some(shell)) if pid == shell
     );
     match (ours, lock_screen_allowed) {
         (true, true) => LockVerdict::Approved,
@@ -59,9 +63,9 @@ pub fn lock_request_verdict(
 /// Session-lock protocol state the handler and the runtime share.
 pub(crate) struct LockProtocol {
     pub(crate) state: SessionLockManagerState,
-    /// Lock requests awaiting the runtime's decision, each with the
-    /// requesting client's pid: at most one per client, oldest first.
-    pub(crate) pending: Vec<(SessionLocker, Option<i32>)>,
+    /// The supervised shell's lock request awaiting the runtime's
+    /// decision. Never another client's: those are refused on arrival.
+    pub(crate) pending: Option<SessionLocker>,
     /// Only this runtime-approved client may supply visible lock surfaces.
     pub(crate) owner: Option<ClientId>,
     /// Only the approved lock resource may request release.
@@ -80,7 +84,7 @@ impl LockProtocol {
             state: SessionLockManagerState::new::<State, _>(dh, |client| {
                 !crate::ClientState::sandboxed(client)
             }),
-            pending: Vec::new(),
+            pending: None,
             owner: None,
             approved_lock: None,
             surfaces: Vec::new(),
@@ -100,20 +104,23 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        let pid = confirmation
+        if confirmation
             .ext_session_lock()
             .client()
-            .and_then(|client| client.get_credentials(&self.dh).ok())
-            .map(|credentials| credentials.pid);
-        // A newer request replaces the same client's older one (dropping
-        // the old locker tells its client the lock failed). Another
-        // client's request keeps waiting for its own verdict: a request
-        // the runtime will refuse must not cancel the shell's first.
-        let client = locker_client(&confirmation);
-        self.lock_protocol
-            .pending
-            .retain(|(locker, _)| locker_client(locker) != client);
-        self.lock_protocol.pending.push((confirmation, pid));
+            .as_ref()
+            .and_then(crate::ClientState::pinned_shell_pid)
+            .is_none()
+        {
+            // Refused on arrival: dropping the locker sends `finished`,
+            // and the shell's pending request, the approved owner and
+            // their surfaces are untouched. So no other client's request
+            // can cancel the shell's before the runtime judges it.
+            return;
+        }
+        // A newer request from the shell replaces its older one (dropping
+        // the old locker tells it that lock failed), and with it any
+        // abandoned pending surfaces, but never an approved owner's.
+        self.lock_protocol.pending = Some(confirmation);
         self.retain_claimed_surfaces();
     }
 
@@ -134,8 +141,8 @@ impl SessionLockHandler for State {
         let pending = self
             .lock_protocol
             .pending
-            .iter()
-            .any(|(locker, _)| locker_client(locker).as_ref() == Some(&client));
+            .as_ref()
+            .is_some_and(|locker| locker_client(locker).as_ref() == Some(&client));
         // Protocol clients may create surfaces before Locked. Keep those
         // pending surfaces, but expose them only after runtime approval.
         if self.lock_protocol.owner.as_ref() != Some(&client) && !pending {
@@ -145,10 +152,16 @@ impl SessionLockHandler for State {
             return;
         };
         let name = output.name();
-        let size = self
+        // The inventory's output by that name, and only if it is this one:
+        // a connector plugged in again is a new output, and the withdrawn
+        // wl_output of the old one is inert (Mutter's `make_output_inert`
+        // on `meta_wayland_compositor_update_outputs`).
+        let current = self
             .output_entries()
             .into_iter()
-            .find(|(entry, ..)| *entry == name)
+            .find(|(entry, out, ..)| *entry == name && *out == output);
+        let size = current
+            .as_ref()
             .and_then(|(_, out, ..)| out.current_mode().map(|m| (m, out.current_scale())))
             .map(|(mode, scale)| {
                 let s = scale.fractional_scale();
@@ -160,6 +173,12 @@ impl SessionLockHandler for State {
             .unwrap_or((1280, 800));
         surface.with_pending_state(|state| state.size = Some(size.into()));
         surface.send_configure();
+        // A lock surface made for a removed output (the locker had not yet
+        // heard of the removal) covers nothing, and never the output that
+        // later takes the connector's name.
+        if current.is_none() {
+            return;
+        }
         self.lock_protocol
             .surfaces
             .retain(|(existing_surface, existing)| {
@@ -204,26 +223,28 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for State {
 }
 
 impl State {
-    /// The oldest lock request the runtime has not yet decided on, with
-    /// the requesting client's pid. Resolve it before taking the next:
-    /// a taken request no longer holds its client's early surfaces.
-    pub fn take_lock_request(&mut self) -> Option<(SessionLocker, Option<i32>)> {
-        let pending = &mut self.lock_protocol.pending;
-        (!pending.is_empty()).then(|| pending.remove(0))
+    /// The shell's lock request the runtime has not yet decided on, with
+    /// the live pinned pid of its connection, read now: `None` once the
+    /// process that opened the connection has exited.
+    pub fn take_lock_request(&mut self) -> Option<(SessionLocker, Option<u32>)> {
+        let locker = self.lock_protocol.pending.take()?;
+        let pid = locker
+            .ext_session_lock()
+            .client()
+            .as_ref()
+            .and_then(crate::ClientState::pinned_shell_pid);
+        Some((locker, pid))
     }
 
     /// Drop the lock surfaces nobody may still show: those of a client
     /// that is neither the approved owner nor waiting on a lock request.
     fn retain_claimed_surfaces(&mut self) {
         let lock = &mut self.lock_protocol;
-        let (owner, pending) = (&lock.owner, &lock.pending);
+        let pending = lock.pending.as_ref().and_then(locker_client);
+        let owner = &lock.owner;
         lock.surfaces.retain(|(surface, _)| {
             let client = surface.wl_surface().client().map(|c| c.id());
-            client.is_some()
-                && (client == *owner
-                    || pending
-                        .iter()
-                        .any(|(locker, _)| locker_client(locker) == client))
+            client.is_some() && (client == *owner || client == pending)
         });
     }
 
@@ -260,6 +281,28 @@ impl State {
             .map(|(surface, _)| surface.wl_surface().clone())
     }
 
+    /// Inventory outputs the approved lock client covers, in inventory
+    /// order: the outputs that draw a lock surface rather than only the
+    /// lock background.
+    pub fn lock_surface_outputs(&self) -> Vec<String> {
+        self.outputs
+            .iter()
+            .filter(|entry| self.lock_surface_for(&entry.name).is_some())
+            .map(|entry| entry.name.clone())
+            .collect()
+    }
+
+    /// An output left the inventory: its lock surface goes with it, as
+    /// Mutter's per-output state does on `OUTPUT_DESTROYED`
+    /// (`make_output_inert`). The output that next takes the connector's
+    /// name shows the lock background until the locker gives it a surface
+    /// of its own, never this one, sized for an output that is gone.
+    pub(crate) fn forget_output_lock_surface(&mut self, name: &str) {
+        self.lock_protocol
+            .surfaces
+            .retain(|(_, output)| output != name);
+    }
+
     /// Every live lock surface.
     pub fn lock_surfaces(&self) -> Vec<WlSurface> {
         self.lock_protocol
@@ -276,6 +319,58 @@ impl State {
             .surfaces
             .iter()
             .any(|(s, _)| self.approved_lock_surface(s))
+    }
+
+    /// Where `surface`, a lock surface, sits in the global space: the
+    /// origin of the output it covers, so locked pointer, touch and
+    /// tablet input reach it in its own coordinates on any output, not
+    /// only one at `(0, 0)` (#1879).
+    pub fn lock_surface_origin(
+        &self,
+        surface: &WlSurface,
+    ) -> smithay::utils::Point<f64, smithay::utils::Logical> {
+        let output = self
+            .lock_protocol
+            .surfaces
+            .iter()
+            .find(|(lock, _)| lock.wl_surface() == surface)
+            .map(|(_, name)| name.as_str());
+        let (x, y) = output.map_or((0, 0), |name| self.loc_for_output(Some(name)));
+        (f64::from(x), f64::from(y)).into()
+    }
+
+    /// Whether the pointer is on an approved lock surface, so the lock
+    /// client's own cursor request applies (#1879).
+    pub fn pointer_on_lock_surface(&self) -> bool {
+        let Some(focus) = self
+            .seat
+            .get_pointer()
+            .and_then(|pointer| pointer.current_focus())
+        else {
+            return false;
+        };
+        self.lock_surfaces().contains(&focus)
+    }
+
+    /// Forget the session's cursor requests as the lock engages: a
+    /// window's hidden or custom cursor, or a tablet tool's, never shows
+    /// over the lock screen, which shows the arrow until the lock client
+    /// sets its own (#1879).
+    pub fn forget_session_cursors(&mut self) {
+        self.cursor_image = smithay::input::pointer::CursorImageStatus::default_named();
+        self.tablet_cursor_images.clear();
+    }
+
+    /// Whether `image` is a cursor surface of the approved lock client.
+    /// A tool's shape or hidden request carries no client, so while
+    /// locked only the lock client's own surface replaces the arrow
+    /// (#1879).
+    pub fn lock_client_cursor(&self, image: &smithay::input::pointer::CursorImageStatus) -> bool {
+        let smithay::input::pointer::CursorImageStatus::Surface(surface) = image else {
+            return false;
+        };
+        let client = surface.client().map(|c| c.id());
+        client.is_some() && client == self.lock_protocol.owner
     }
 
     /// Whether the lock client asked to unlock since the last check.
@@ -303,7 +398,7 @@ mod tests {
 
     #[test]
     fn an_unknown_pid_is_never_the_shell() {
-        // No SO_PEERCRED credentials, or no supervised shell running
+        // No live pinned shell connection, or no supervised shell running
         // (crashed, being restarted): nobody may lock.
         assert_eq!(
             lock_request_verdict(None, Some(4242), true),
@@ -315,20 +410,6 @@ mod tests {
         );
         assert_eq!(
             lock_request_verdict(None, None, true),
-            LockVerdict::RefusedForeign
-        );
-    }
-
-    #[test]
-    fn negative_pids_never_wrap_onto_the_shell_pid() {
-        // A bogus negative pid must not alias the shell's through an
-        // unsigned cast (-1 as u32 == u32::MAX).
-        assert_eq!(
-            lock_request_verdict(Some(-1), Some(u32::MAX), true),
-            LockVerdict::RefusedForeign
-        );
-        assert_eq!(
-            lock_request_verdict(Some(i32::MIN), Some(1 << 31), true),
             LockVerdict::RefusedForeign
         );
     }

@@ -29,6 +29,10 @@ xkbcommon.workspace = true
 png = "0.18"
 # EDID and ICC checksums (colord device/profile ids, P-DS-03).
 md-5 = "0.11"
+# ICC image descriptions without a matrix/TRC model (wp_color_manager_v1,
+# P-DS-03): the profile's transform sampled into a 3D LUT, as Mutter does
+# with lcms2. Already built for `image`.
+moxcms = "=0.9.3"
 # PNP vendor names from the udev hwdb, as gnome-desktop looks them up.
 udev = { version = "0.9", features = ["hwdb"], optional = true }
 # Raw KMS property blobs for GAMMA_LUT/CTM (the drm crate takes sized values only).
@@ -49,7 +53,11 @@ wayland-protocols.workspace = true
 wayland-server.workspace = true
 wayland-scanner = "=0.31.11"
 tuna-shell-control = { path = "../shell-control-schema", version = "0.1.0" }
+# GDM's reauthentication channel: the lock screen's PAM runs in GDM's
+# session worker when GDM started the session, as GNOME Shell's does.
+tuna-gdm = { path = "../gdm", version = "0.1.0" }
 tuna-output = { path = "../output", version = "0.1.0" }
+tuna-background = { path = "../background", version = "0.1.0" }
 image.workspace = true
 tempfile = "3"
 tuna-wallpaper = { path = "../wallpaper" }
@@ -93,3 +101,6 @@ zbus = { workspace = true, features = ["p2p"] }
 # Smithay's test renderer imports shm buffers as an upload does, without GL
 # (tests/buffer_release.rs, tests/window_teardown.rs).
 smithay = { workspace = true, features = ["renderer_test"] }
+# An X11 client for the real Xwayland keyboard grab test (Smithay's own
+# X11 crate, already in the lock).
+x11rb = "=0.14.0"

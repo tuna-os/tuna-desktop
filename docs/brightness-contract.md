@@ -69,6 +69,54 @@ deadline and 100-attempt cap. Every attempt keeps principal/signal verification
 and its receipt; unrelated errors fail immediately and accepted operations are
 never repeated. This admission pacing changes no device policy or assertion.
 
+## Opt-in lower floor
+
+GNOME 51's floor is Mutter's (`meta-backlight-sysfs.c`
+`get_backlight_info`): `max(1, max_brightness / 100)`, or 0 on raw
+interfaces with fewer than 99 steps, because "0 does not turn off the
+backlight completely" there; by the same reasoning, on larger raw
+interfaces GNOME assumes 0 turns the backlight off. Tuna's own key
+`org.tuna.shell.brightness` `floor` (#1650) lowers it, opt-in:
+
+| `floor` | 0 % is | himachal (raw, 0..400) |
+| --- | --- | --- |
+| `gnome` (default) | GNOME's floor | 4 |
+| `minimum` | 1 (0 where GNOME already uses 0) | 1 |
+| `off` | 0, backlight off on most raw panels | 0 |
+
+`tuna_backlight::floor_value` computes it; the associated controller
+(`Model`) and the legacy global helper (`logic::brightness_value`) both use
+it. Normalized levels are relative to the floor's range, so the slider's 0 %,
+brightness-down and Cycle reach the floor, the step size is a twentieth of
+that range, and one step up from 0 lights the panel again. A changed key
+applies at once.
+
+Safety rules:
+
+- Only the user's own choice reaches 0. Idle dimming and automatic
+  brightness never take a backlight below `minimum`, nor below the user's
+  level when that is lower (a user at 0 stays at 0 while dimmed; dimming
+  never brightens). `idle-brightness` 0 with `floor` `off` dims to 1.
+- The lock screen and the greeter keep GNOME's floor. Locking with a lower
+  floor lifts each backlight below GNOME's floor to it, and the lifted level
+  stays after unlock: unlocking never drops the screen back to black. Any
+  floor that rises (lock, or the key set back) does the same.
+- A clean shell exit lifts a backlight below GNOME's floor (a synchronous
+  logind call, one second per device), so the login screen, which has no
+  brightness control, is not black. A crash or SIGKILL skips this; boot is
+  covered by systemd-backlight's own clamp.
+- The kernel backlight class and logind's `SetBrightness` accept any value
+  from 0 to `max_brightness` on every type. On `firmware` (ACPI) and
+  `platform` interfaces 0 is vendor-defined; the key's description records
+  the risk.
+
+With `floor` `gnome` every path is unchanged: no write, no lift on lock,
+nothing at exit. `G-BRIGHTNESS-FLOOR` drives the pointer-monitor keys,
+dimming and the live key on the synthetic raw 0..1010 fixture: `minimum`
+cycles to 1, `off` steps to 0 and up to 51, dimming with `idle-brightness`
+0 stops at 1, and `gnome` lifts 0 to 10 at once. It proves no panel
+luminance. A GUI for the key can follow in Extensions & Tweaks (#1573).
+
 Display power saving is the compositor's: DisplayConfig `PowerSaveMode`
 follows Mutter 51 (`crates/compositor/src/power_save.rs`). gsd's blank (3)
 stops scanout and turns every CRTC off on hardware; its unblank (0) repaints
@@ -76,6 +124,10 @@ and modesets back; -1 is ignored. `G-POWER-SAVE-MODE` drives gsd 51's
 dim → blank → unblank → undim sequence in the nested proof: the dim lowers
 the controlled backlight, the blank stops frames while the pointer moves,
 the unblank repaints and the undim restores the exact user baseline.
+`D-POWER-SAVE` in `scripts/tuna-drm-smoke` blanks a locked session on vkms:
+3 turns the connector off and the compositor's main loop all but sleeps
+(Mutter's 100 ms dummy flip and the hidden windows' beat, #1122); 0 lights
+the connector again with a full repaint of the still lock screen at once.
 
 The power-save proof waits for an in-flight idle-brightness transaction
 before both dimming and undimming. Only a
@@ -84,13 +136,14 @@ attempt, within the existing ten-second bound. Other errors fail immediately;
 an accepted call must still complete its own transaction and satisfy the
 unchanged backlight and scanout assertions.
 
-Issue #355 remains open for physical hardware, connector association on other
-backlight topologies, persistence across shell restart, cloned-monitor policy,
-ambient sensor integration, the hardware CRTC disable, a session
-gnome-settings-daemon power plugin (idle/suspend and battery/AC policy),
-external service and shipped-image qualification. Two adapter behaviors
-differ from GNOME Shell 51 and stay open: `idle-brightness` is followed live
-(GNOME reads it once when the shell starts) and positive operations fail
+Issue #355 is closed by maintainer decision. The remaining hardware and
+installed-image items (physical dimming and CRTC disable, automatic suspend,
+battery/AC/lid/ambient policies, physical keys, connector association on other
+backlight topologies, persistence across shell restart, cloned-monitor policy
+and shipped-image qualification) are tracked in #1072 (installed image) and
+#1049 (physical hardware). Two adapter behaviors differ from GNOME Shell 51 and
+are recorded deviations in ledger row P-ST-03: `idle-brightness` is followed
+live (GNOME reads it once when the shell starts) and positive operations fail
 without an associated backlight (GNOME accepts them).
 
 Primary contracts and formulas: GNOME Shell 51.0

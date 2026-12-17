@@ -34,6 +34,9 @@ pub enum Action {
     ToggleApplicationView,
     ToggleMessageTray,
     ToggleQuickSettings,
+    /// Tuna's clipboard history popover (`org.tuna.shell.clipboard
+    /// toggle-clipboard-history`, #1556); bound only while it is on.
+    ToggleClipboardHistory,
     /// Focus the nth dash app (1-based), launching it when not running.
     SwitchToApplication(u8),
     /// Open a new window of the nth dash app.
@@ -92,6 +95,10 @@ pub enum Action {
     Maximize,
     Minimize,
     Close,
+    /// Always on Top, on or off (`toggle-above`).
+    ToggleAbove,
+    /// Always on Visible Workspace, on or off (`toggle-on-all-workspaces`).
+    ToggleSticky,
     /// Mutter's half tiling (toggles back).
     TileLeft,
     TileRight,
@@ -102,6 +109,25 @@ pub enum Action {
     Workspace(Target),
     /// Move the focused window there and follow it.
     MoveToWorkspace(Target),
+    /// Tuna's own keyboard shortcuts overlay
+    /// (`org.tuna.shell.keybindings show-keyboard-shortcuts`).
+    ShowKeyboardShortcuts,
+    /// One of mutter's other window keys, carried out by the compositor
+    /// on the focused window (`show-desktop` needs none).
+    Window(tuna_shell_control::WindowAction),
+    /// Grabbed and consumed, doing nothing: GNOME 51's keys that have
+    /// no effect in its layout (`switch-to-workspace-up`/`down` and
+    /// `move-to-workspace-up`/`down` with one row of workspaces,
+    /// windowManager.js:1854-1861; `cycle-panels` with no X11 docks).
+    /// Grabbing them keeps the chord from reaching the focused app, as
+    /// in GNOME.
+    Swallow,
+    /// GNOME's switch-monitor popup (`switch-monitor`, switchMonitor.js):
+    /// Mirror, Join Displays, External Only, Built-in Only.
+    SwitchMonitor,
+    /// Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536): step the
+    /// built-in panel to its next transform.
+    RotateMonitor,
 }
 
 /// A workspace a key goes to.
@@ -111,13 +137,17 @@ pub enum Target {
     Last,
     Left,
     Right,
+    /// The nth workspace by index (0-based): `switch-to-workspace-N` is
+    /// N - 1. Mutter ignores an index past the last workspace.
+    Index(u32),
 }
 
 impl Target {
     /// The workspace id for this target, from `active` among `workspaces`
     /// with windows on `occupied`. GNOME's workspaces are dynamic: one
     /// empty workspace always follows the last occupied one, and that is
-    /// where Last goes; Right past the end is the next new one.
+    /// where Last goes. Right on that last workspace has nowhere to go:
+    /// mutter clamps (workspace.c:1312-1321), so it never opens another.
     pub fn resolve(self, active: u32, workspaces: &[u32], occupied: &[u32]) -> Option<u32> {
         let first = workspaces.iter().copied().min().unwrap_or(0);
         let trailing = occupied.iter().copied().max().map_or(0, |m| m + 1);
@@ -131,7 +161,8 @@ impl Target {
             Target::First => Some(first),
             Target::Last => Some(last),
             Target::Left => (active > first).then(|| active - 1),
-            Target::Right => Some(active + 1),
+            Target::Right => (active < last).then(|| active + 1),
+            Target::Index(index) => (index <= last).then_some(index),
         }
     }
 
@@ -469,6 +500,27 @@ fn specs() -> Vec<Spec> {
             defaults: vec!["<Super>Right"],
             modes: NORMAL_OVERVIEW,
         },
+        // windowManager.js `setCustomKeybindingHandler('switch-monitor',
+        // NORMAL | OVERVIEW)`; mutter's gschema binds Super+P and the
+        // laptop's display key. POPUP joins them here: the popup holds
+        // the keyboard exclusively, which puts the compositor in popup
+        // mode, and a binding that stops matching there can never be
+        // pressed again to step the popup (switch-input-source carries
+        // ALL for the same reason).
+        Spec {
+            schema: Schema::Mutter,
+            key: "switch-monitor".into(),
+            action: Action::SwitchMonitor,
+            defaults: vec!["<Super>p", "XF86Display"],
+            modes: NORMAL_OVERVIEW | MODE_POPUP,
+        },
+        Spec {
+            schema: Schema::Mutter,
+            key: "rotate-monitor".into(),
+            action: Action::RotateMonitor,
+            defaults: vec!["XF86RotateWindows"],
+            modes: NORMAL_OVERVIEW,
+        },
         wm("begin-move", Action::BeginMove, vec!["<Alt>F7"]),
         wm("panel-run-dialog", Action::RunDialog, vec!["<Alt>F2"]),
         wm("begin-resize", Action::BeginResize, vec!["<Alt>F8"]),
@@ -502,17 +554,27 @@ fn specs() -> Vec<Spec> {
         wm(
             "switch-to-workspace-left",
             Action::Workspace(Target::Left),
-            vec!["<Super>Page_Up", "<Super><Alt>Left", "<Control><Alt>Left"],
+            vec![
+                "<Super>Page_Up",
+                "<Super>KP_Prior",
+                "<Super><Alt>Left",
+                "<Control><Alt>Left",
+            ],
         ),
         wm(
             "switch-to-workspace-right",
             Action::Workspace(Target::Right),
             vec![
                 "<Super>Page_Down",
+                "<Super>KP_Next",
                 "<Super><Alt>Right",
                 "<Control><Alt>Right",
             ],
         ),
+        // GNOME 51 binds only workspace 1 by default; 2-12 exist for
+        // the user's own accelerators.
+        wm("toggle-above", Action::ToggleAbove, vec![]),
+        wm("toggle-on-all-workspaces", Action::ToggleSticky, vec![]),
         wm(
             "move-to-workspace-1",
             Action::MoveToWorkspace(Target::First),
@@ -528,6 +590,7 @@ fn specs() -> Vec<Spec> {
             Action::MoveToWorkspace(Target::Left),
             vec![
                 "<Super><Shift>Page_Up",
+                "<Super><Shift>KP_Prior",
                 "<Super><Shift><Alt>Left",
                 "<Control><Shift><Alt>Left",
             ],
@@ -537,11 +600,91 @@ fn specs() -> Vec<Spec> {
             Action::MoveToWorkspace(Target::Right),
             vec![
                 "<Super><Shift>Page_Down",
+                "<Super><Shift>KP_Next",
                 "<Super><Shift><Alt>Right",
                 "<Control><Shift><Alt>Right",
             ],
         ),
     ]);
+    // Mutter 51's remaining window-manager keys (keybindings.c:2580-2657)
+    // with gsettings-desktop-schemas 51's defaults.
+    {
+        use tuna_shell_control::{Direction as D, WindowAction as W, WindowPlace as P};
+        let window = |key: &str, action, defaults: Vec<&'static str>| {
+            wm(key, Action::Window(action), defaults)
+        };
+        specs.extend([
+            window("toggle-fullscreen", W::ToggleFullscreen, vec![]),
+            window("always-on-top", W::ToggleAbove, vec![]),
+            window("raise", W::Raise, vec![]),
+            window("lower", W::Lower, vec![]),
+            window("raise-or-lower", W::RaiseOrLower, vec![]),
+            window("maximize-vertically", W::MaximizeVertically, vec![]),
+            window("maximize-horizontally", W::MaximizeHorizontally, vec![]),
+            window("show-desktop", W::ToggleShowDesktop, vec![]),
+            window(
+                "move-to-monitor-left",
+                W::MoveToMonitor { direction: D::Left },
+                vec!["<Super><Shift>Left"],
+            ),
+            window(
+                "move-to-monitor-right",
+                W::MoveToMonitor {
+                    direction: D::Right,
+                },
+                vec!["<Super><Shift>Right"],
+            ),
+            window(
+                "move-to-monitor-up",
+                W::MoveToMonitor { direction: D::Up },
+                vec!["<Super><Shift>Up"],
+            ),
+            window(
+                "move-to-monitor-down",
+                W::MoveToMonitor { direction: D::Down },
+                vec!["<Super><Shift>Down"],
+            ),
+        ]);
+        for (key, place) in [
+            ("move-to-corner-nw", P::NorthWest),
+            ("move-to-corner-ne", P::NorthEast),
+            ("move-to-corner-sw", P::SouthWest),
+            ("move-to-corner-se", P::SouthEast),
+            ("move-to-side-n", P::North),
+            ("move-to-side-s", P::South),
+            ("move-to-side-e", P::East),
+            ("move-to-side-w", P::West),
+            ("move-to-center", P::Center),
+        ] {
+            specs.push(window(key, W::MoveTo { place }, vec![]));
+        }
+        for (key, defaults) in [
+            ("switch-to-workspace-up", vec!["<Control><Alt>Up"]),
+            ("switch-to-workspace-down", vec!["<Control><Alt>Down"]),
+            ("move-to-workspace-up", vec!["<Control><Shift><Alt>Up"]),
+            ("move-to-workspace-down", vec!["<Control><Shift><Alt>Down"]),
+            ("cycle-panels", vec!["<Control><Alt>Escape"]),
+            ("cycle-panels-backward", vec!["<Shift><Control><Alt>Escape"]),
+        ] {
+            specs.push(wm(key, Action::Swallow, defaults));
+        }
+    }
+    for n in 2..=12u32 {
+        specs.push(Spec {
+            schema: Schema::Wm,
+            key: format!("switch-to-workspace-{n}"),
+            action: Action::Workspace(Target::Index(n - 1)),
+            defaults: vec![],
+            modes: NORMAL_OVERVIEW,
+        });
+        specs.push(Spec {
+            schema: Schema::Wm,
+            key: format!("move-to-workspace-{n}"),
+            action: Action::MoveToWorkspace(Target::Index(n - 1)),
+            defaults: vec![],
+            modes: NORMAL_OVERVIEW,
+        });
+    }
     for n in 1..=9u8 {
         specs.push(Spec {
             schema: Schema::Shell,
@@ -576,10 +719,23 @@ impl Action {
     /// magnifier and screen reader toggles ignore autorepeat
     /// (`shortcuts-list.h` at gsd 51.0), so holding the chord flips once.
     pub fn grab_flags(self) -> u32 {
+        use tuna_shell_control::WindowAction as W;
         match self {
             Action::ToggleMagnifier | Action::ToggleScreenReader => {
                 tuna_shell_control::GRAB_IGNORE_AUTOREPEAT
             }
+            // META_KEY_BINDING_IGNORE_AUTOREPEAT in mutter 51's
+            // keybindings.c: holding the chord acts once.
+            Action::Window(
+                W::ToggleFullscreen
+                | W::Raise
+                | W::Lower
+                | W::RaiseOrLower
+                | W::MaximizeVertically
+                | W::MaximizeHorizontally
+                | W::MoveTo { .. }
+                | W::ToggleAbove,
+            ) => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             _ => 0,
         }
     }
@@ -598,7 +754,20 @@ pub fn bindings(
     mutter: Option<&gio::Settings>,
     media: Option<&gio::Settings>,
     gsd_media_keys: bool,
+    clipboard: &[String],
 ) -> Vec<Binding> {
+    // Tuna's clipboard history shortcut wins over the same chord in
+    // GNOME's own bindings, so an image can give it Super+V (Ohio does)
+    // even where GNOME's schema is not installed and its default
+    // toggle-message-tray ['<Super>v', '<Super>m'] applies; the other
+    // accelerators of that key keep working.
+    let taken: Vec<String> = clipboard.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let clipboard = clipboard.iter().map(|accelerator| Binding {
+        action: Action::ToggleClipboardHistory,
+        accelerator: accelerator.clone(),
+        modes: NORMAL_OVERVIEW,
+        flags: Action::ToggleClipboardHistory.grab_flags(),
+    });
     specs()
         .into_iter()
         .filter(|spec| !(gsd_media_keys && spec.schema == Schema::Media))
@@ -626,6 +795,8 @@ pub fn bindings(
                     flags: spec.action.grab_flags(),
                 })
         })
+        .filter(|binding| !taken.contains(&binding.accelerator.to_ascii_lowercase()))
+        .chain(clipboard)
         .collect()
 }
 
@@ -648,6 +819,26 @@ pub fn runs_while_panel_held(action: Action, mode: u32) -> bool {
 /// else GNOME 51's defaults. The compositor drives the switcher from
 /// them: it holds the popup open while the chord's modifiers are held.
 pub fn switcher_keys(wm: Option<&gio::Settings>) -> Vec<(String, SwitcherKeyKind)> {
+    switcher_specs()
+        .into_iter()
+        .flat_map(|(key, kind, defaults)| {
+            let has = wm
+                .and_then(|s| s.settings_schema())
+                .is_some_and(|schema| schema.has_key(key));
+            let accels: Vec<String> = match wm {
+                Some(s) if has => s.strv(key).iter().map(|a| a.to_string()).collect(),
+                _ => defaults.iter().map(|a| (*a).to_owned()).collect(),
+            };
+            accels
+                .into_iter()
+                .filter(|a| !a.is_empty())
+                .map(move |a| (a, kind))
+        })
+        .collect()
+}
+
+/// The switcher's keys, their kinds and GNOME 51's defaults.
+fn switcher_specs() -> Vec<(&'static str, SwitcherKeyKind, Vec<&'static str>)> {
     use SwitcherKeyKind as K;
     let mut keys: Vec<(&str, K, Vec<&str>)> = vec![
         (
@@ -687,21 +878,31 @@ pub fn switcher_keys(wm: Option<&gio::Settings>) -> Vec<(String, SwitcherKeyKind
             vec!["<Shift><Alt>F6"],
         ),
     ]);
-    keys.into_iter()
-        .flat_map(|(key, kind, defaults)| {
-            let has = wm
-                .and_then(|s| s.settings_schema())
-                .is_some_and(|schema| schema.has_key(key));
-            let accels: Vec<String> = match wm {
-                Some(s) if has => s.strv(key).iter().map(|a| a.to_string()).collect(),
-                _ => defaults.iter().map(|a| (*a).to_owned()).collect(),
+    keys
+}
+
+/// Every key the shell registers: its schema id, key and GNOME 51
+/// defaults (the parity table in docs/keybinding-parity.md).
+#[cfg(test)]
+pub fn registered() -> Vec<(&'static str, String, Vec<&'static str>)> {
+    let mut keys: Vec<_> = specs()
+        .into_iter()
+        .map(|spec| {
+            let schema = match spec.schema {
+                Schema::Shell => SCHEMA,
+                Schema::Wm => WM_SCHEMA,
+                Schema::Mutter => MUTTER_SCHEMA,
+                Schema::Media => MEDIA_SCHEMA,
             };
-            accels
-                .into_iter()
-                .filter(|a| !a.is_empty())
-                .map(move |a| (a, kind))
+            (schema, spec.key, spec.defaults)
         })
-        .collect()
+        .collect();
+    keys.extend(
+        switcher_specs()
+            .into_iter()
+            .map(|(key, _, defaults)| (WM_SCHEMA, key.to_owned(), defaults)),
+    );
+    keys
 }
 
 /// A switcher accelerator as the compositor matches it: Mutter's
@@ -759,13 +960,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index() {
+        let specs = specs();
+        for n in 2..=12u32 {
+            for (prefix, move_) in [
+                ("switch-to-workspace-", false),
+                ("move-to-workspace-", true),
+            ] {
+                let spec = specs
+                    .iter()
+                    .find(|s| s.key == format!("{prefix}{n}"))
+                    .unwrap();
+                let target = Target::Index(n - 1);
+                assert_eq!(
+                    spec.action,
+                    if move_ {
+                        Action::MoveToWorkspace(target)
+                    } else {
+                        Action::Workspace(target)
+                    }
+                );
+                assert!(spec.defaults.is_empty());
+            }
+        }
+        // Occupied 0,1 -> workspaces 0..=2 exist (one trailing empty).
+        let ws = [0, 1, 2];
+        assert_eq!(Target::Index(2).resolve(0, &ws, &[0, 1]), Some(2));
+        assert_eq!(Target::Index(3).resolve(0, &ws, &[0, 1]), None);
+        assert_eq!(Target::Index(3).destination(1, &ws, &[0, 1], None), 1);
+        assert_eq!(Target::Index(3).destination(0, &ws, &[], Some(3)), 0);
+        assert!(specs.iter().any(|s| s.key == "toggle-above"));
+        assert!(specs.iter().any(|s| s.key == "toggle-on-all-workspaces"));
+    }
+
+    #[test]
     fn workspace_targets_resolve_like_mutter() {
         let ws = [0, 1, 2];
         assert_eq!(Target::First.resolve(1, &ws, &[0, 1]), Some(0));
         assert_eq!(Target::Last.resolve(0, &ws, &[0, 1]), Some(2));
         assert_eq!(Target::Left.resolve(0, &ws, &[0]), None);
         assert_eq!(Target::Left.resolve(2, &ws, &[0]), Some(1));
-        assert_eq!(Target::Right.resolve(2, &ws, &[0]), Some(3));
+        assert_eq!(Target::Right.resolve(1, &ws, &[0]), Some(2));
+        // Right on the last workspace does not open a new one.
+        assert_eq!(Target::Right.resolve(2, &ws, &[0]), None);
+        // Occupied last workspace: the trailing empty one is still reachable.
+        assert_eq!(Target::Right.resolve(1, &[0, 1], &[0, 1]), Some(2));
+        assert_eq!(Target::Right.resolve(2, &[0, 1], &[0, 1]), None);
         // Everything on the first workspace: Last is the empty one after.
         assert_eq!(Target::Last.resolve(0, &[0], &[0]), Some(1));
     }
@@ -780,6 +1020,8 @@ mod tests {
         assert_eq!(Target::Last.destination(0, &[0, 1, 2, 3], &[], Some(4)), 3);
         assert_eq!(Target::First.destination(2, &[0, 1, 2, 3], &[], Some(4)), 0);
         assert_eq!(Target::Left.destination(2, &[0, 1, 2], &[0], None), 1);
+        // Dynamic workspaces: Right past the trailing empty one stays put.
+        assert_eq!(Target::Right.destination(2, &[0, 1, 2], &[0, 1], None), 2);
     }
 
     #[test]
@@ -823,7 +1065,7 @@ mod tests {
 
     #[test]
     fn gnome_51_defaults_without_the_schema() {
-        let all = bindings(None, None, None, None, false);
+        let all = bindings(None, None, None, None, false, &[]);
         let find = |action| {
             all.iter()
                 .filter(|b| b.action == action)
@@ -908,6 +1150,8 @@ mod tests {
         assert_eq!(find(Action::Close), ["<Alt>F4"]);
         assert_eq!(find(Action::TileLeft), ["<Super>Left"]);
         assert_eq!(find(Action::TileRight), ["<Super>Right"]);
+        assert_eq!(find(Action::SwitchMonitor), ["<Super>p", "XF86Display"]);
+        assert_eq!(find(Action::RotateMonitor), ["XF86RotateWindows"]);
         assert_eq!(
             find(Action::NextInputSource),
             ["<Super>space", "XF86Keyboard"]
@@ -921,6 +1165,7 @@ mod tests {
             find(Action::MoveToWorkspace(Target::Right)),
             [
                 "<Super><Shift>Page_Down",
+                "<Super><Shift>KP_Next",
                 "<Super><Shift><Alt>Right",
                 "<Control><Shift><Alt>Right"
             ]
@@ -935,6 +1180,18 @@ mod tests {
             0,
             "brightness keys work locked"
         );
+        // The switch-monitor popup holds the keyboard exclusively, which
+        // puts the compositor in popup mode: the binding must keep
+        // matching there or a second press can never step the popup.
+        let switch_monitor = all
+            .iter()
+            .find(|b| b.action == Action::SwitchMonitor)
+            .unwrap();
+        assert_eq!(
+            switch_monitor.modes,
+            MODE_NORMAL | MODE_OVERVIEW | MODE_POPUP,
+            "switch-monitor fires in normal, overview and popup modes"
+        );
         // Every default parses into a grabbable key.
         for b in &all {
             assert!(
@@ -947,8 +1204,8 @@ mod tests {
 
     #[test]
     fn gsd_media_keys_owns_every_media_schema_key_and_nothing_else() {
-        let native = bindings(None, None, None, None, false);
-        let standing_down = bindings(None, None, None, None, true);
+        let native = bindings(None, None, None, None, false, &[]);
+        let standing_down = bindings(None, None, None, None, true, &[]);
         let media = [
             Action::LockScreen,
             Action::VolumeUp { precise: false },
@@ -1018,5 +1275,113 @@ mod tests {
             assert!(runs_while_panel_held(Action::VolumeUpQuiet, mode));
             assert!(runs_while_panel_held(Action::LockScreen, mode));
         }
+    }
+
+    /// GNOME 51.1's own defaults, dumped from its session.
+    const GNOME_51: &str = include_str!("testdata/gnome51-keybinding-defaults.txt");
+
+    /// Keys of GNOME 51's keybinding schemas the shell does not grab, and
+    /// who handles them instead.
+    const NOT_GRABBED: &[(&str, &str)] = &[
+        // The compositor's own, below every grab (crates/compositor).
+        (
+            "restore-shortcuts",
+            "compositor: Super+Escape ends shortcut inhibition",
+        ),
+        (
+            "cancel-input-capture",
+            "compositor: Super+Shift+Escape ends input capture",
+        ),
+        (
+            "switch-to-session-",
+            "compositor (DRM): Ctrl+Alt+F1..F12 change VT",
+        ),
+        // GNOME's own toggle-overview is unbound in 51; the overlay key
+        // (Super) opens the overview in the compositor.
+        ("set-spew-mark", "debug only: no reader in GNOME Shell 51"),
+        ("panel-main-menu", "deprecated: no reader in GNOME Shell 51"),
+    ];
+
+    #[test]
+    fn every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults() {
+        let registered = registered();
+        let mut checked = 0;
+        for line in GNOME_51.lines().filter(|l| !l.starts_with('#')) {
+            let mut parts = line.splitn(3, ' ');
+            let (Some(schema), Some(key), Some(value)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let Ok(variant) = glib::Variant::parse(None, value) else {
+                continue;
+            };
+            let Some(defaults) = variant.get::<Vec<String>>() else {
+                // Non-accelerator keys (volume-step, custom-keybindings).
+                continue;
+            };
+            let ours = registered.iter().find(|(s, k, _)| *s == schema && k == key);
+            match ours {
+                Some((_, _, tuna)) => {
+                    // gsd-media-keys keeps its defaults in the -static keys;
+                    // the shell's native subset uses those, not the empty
+                    // user-facing key.
+                    if schema != MEDIA_SCHEMA {
+                        assert_eq!(tuna, &defaults, "{schema} {key}");
+                    }
+                    checked += 1;
+                }
+                None if schema == MEDIA_SCHEMA => {
+                    // gnome-settings-daemon's own: it grabs them through
+                    // org.gnome.Shell.GrabAccelerators in every session.
+                }
+                None => assert!(
+                    NOT_GRABBED.iter().any(|(k, _)| key.starts_with(k)),
+                    "{schema} {key} {defaults:?} is neither grabbed nor listed"
+                ),
+            }
+        }
+        assert!(checked > 100, "{checked}");
+    }
+
+    #[test]
+    fn the_clipboard_history_key_is_bound_only_when_given() {
+        let none = bindings(None, None, None, None, false, &[]);
+        assert!(!none
+            .iter()
+            .any(|b| b.action == Action::ToggleClipboardHistory));
+        let on = bindings(
+            None,
+            None,
+            None,
+            None,
+            false,
+            &["<Super><Shift>v".to_owned()],
+        );
+        let found: Vec<_> = on
+            .iter()
+            .filter(|b| b.action == Action::ToggleClipboardHistory)
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].accelerator, "<Super><Shift>v");
+        assert_eq!(found[0].modes, MODE_NORMAL | MODE_OVERVIEW);
+        // Ohio's Super+V takes the chord from the notification list,
+        // which keeps Super+M.
+        let ohio = bindings(None, None, None, None, false, &["<Super>v".to_owned()]);
+        let tray: Vec<_> = ohio
+            .iter()
+            .filter(|b| b.action == Action::ToggleMessageTray)
+            .map(|b| b.accelerator.as_str())
+            .collect();
+        assert_eq!(tray, ["<Super>m"]);
+        let super_v: Vec<_> = ohio
+            .iter()
+            .filter(|b| b.accelerator == "<Super>v")
+            .map(|b| b.action)
+            .collect();
+        assert_eq!(super_v, [Action::ToggleClipboardHistory]);
+        // GNOME 51 binds no Super+Shift+V of its own.
+        assert!(!none
+            .iter()
+            .any(|b| b.accelerator.eq_ignore_ascii_case("<Super><Shift>v")));
     }
 }

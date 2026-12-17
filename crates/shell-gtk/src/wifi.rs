@@ -42,6 +42,9 @@ pub struct WifiMenu {
     pending: Cell<bool>,
     scan: RefCell<Option<glib::SourceId>>,
     enabled: Cell<bool>,
+    /// The top-bar network indicator (GNOME's primary connection icon).
+    panel: RefCell<Option<gtk::Image>>,
+    wired_up: Cell<bool>,
 }
 
 impl WifiMenu {
@@ -56,12 +59,46 @@ impl WifiMenu {
             pending: Cell::new(false),
             scan: RefCell::default(),
             enabled: Cell::new(false),
+            panel: RefCell::default(),
+            wired_up: Cell::new(false),
         })
     }
 
     /// The toggle whose subtitle and icon follow the connection.
     pub fn set_tile(&self, tile: Tile) {
         *self.tile.borrow_mut() = Some(tile);
+    }
+
+    /// The top-bar indicator this menu drives alongside the wired link.
+    pub fn set_panel(&self, panel: gtk::Image) {
+        *self.panel.borrow_mut() = Some(panel);
+    }
+
+    /// Whether an Ethernet device is activated (it wins the indicator).
+    pub fn set_wired_up(&self, up: bool) {
+        self.wired_up.set(up);
+        self.sync_panel();
+    }
+
+    /// Wired when up, else the connected network's signal, else hidden.
+    fn sync_panel(&self) {
+        let Some(panel) = self.panel.borrow().clone() else {
+            return;
+        };
+        let networks = self.networks.borrow();
+        let active = networks
+            .iter()
+            .find(|n| n.active)
+            .filter(|_| self.enabled.get());
+        if self.wired_up.get() {
+            panel.set_icon_name(Some("network-wired-symbolic"));
+            panel.set_visible(true);
+        } else if let Some(net) = active {
+            panel.set_icon_name(Some(logic::signal_icon(net.strength)));
+            panel.set_visible(true);
+        } else {
+            panel.set_visible(false);
+        }
     }
 
     /// NetworkManager's Wi-Fi device (or none), on `conn`.
@@ -303,6 +340,7 @@ impl WifiMenu {
     /// GNOME's subtitle (the connected network's name, else none) and
     /// icon (its signal, or disabled / none).
     fn sync_tile(&self) {
+        self.sync_panel();
         let Some(tile) = self.tile.borrow().clone() else {
             return;
         };

@@ -857,6 +857,76 @@ fn clipboard_copy_paste_round_trips_between_focused_clients() {
     assert_eq!(pasted, PASTE_BYTES);
 }
 
+/// A client without keyboard focus cannot take the clipboard, and is told
+/// so: its source is cancelled, as Mutter does. Without the cancel a GTK
+/// client keeps pasting its own copy (copied while the screen was locked,
+/// it outlived "Clear clipboard", G-CLIPBOARD-CLEAR).
+#[test]
+fn an_unfocused_clients_selection_is_cancelled() {
+    let mut comp = TestCompositor::new();
+    let mut manager: WindowManager = comp.window_manager();
+
+    let (conn_a, mut queue_a, mut client_a) = clip_connect(&mut comp);
+    let (conn_b, mut queue_b, mut client_b) = clip_connect(&mut comp);
+
+    map_selection_client(&mut comp, &conn_a, &mut queue_a, &mut client_a, "focused");
+    map_selection_client(
+        &mut comp,
+        &conn_b,
+        &mut queue_b,
+        &mut client_b,
+        "background",
+    );
+    manager.reconcile(&mut comp.state);
+    sync_mapped(
+        &mut comp,
+        &conn_a,
+        &mut queue_a,
+        &mut client_a,
+        &conn_b,
+        &mut queue_b,
+        &mut client_b,
+    );
+    let id_a = manager
+        .model()
+        .windows()
+        .find(|w| w.title == "focused")
+        .unwrap()
+        .id;
+    assert!(manager.focus(&mut comp.state, Some(id_a)));
+
+    // The background client offers text and asks for the clipboard.
+    let qh_b = queue_b.handle();
+    let source = client_b
+        .manager
+        .as_ref()
+        .unwrap()
+        .create_data_source(&qh_b, ());
+    source.offer("text/plain".to_owned());
+    client_b
+        .device
+        .as_ref()
+        .unwrap()
+        .set_selection(Some(&source), 0);
+    client_b.source = Some(source);
+    pump_both(
+        &mut comp,
+        &mut queue_a,
+        &mut client_a,
+        &mut queue_b,
+        &mut client_b,
+        |_, b| b.cancelled > 0,
+    );
+    assert_eq!(
+        client_b.cancelled, 1,
+        "the refused source must be cancelled"
+    );
+    assert!(
+        client_a.selection.is_none(),
+        "the focused client must not be offered the refused selection"
+    );
+}
+
 /// Middle-click select in the focused client pastes in the
 /// next-focused one, on the primary selection beside the clipboard.
 #[test]
@@ -1685,7 +1755,7 @@ fn native_source_less_drag_enters_same_surface_at_start_without_further_motion()
 
 // --- Clipboard retention after the owner goes (#1033) ---
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the first copying client serves (distinct from `PASTE_BYTES`).
 const COPY_A: &[u8] = b"copied by the first client";
@@ -1918,6 +1988,152 @@ fn clipboard_survives_owner_disconnect() {
     assert_eq!(t.paste("text/plain;charset=utf-8"), COPY_A);
 }
 
+/// Clipboard history (#1556): copies are kept newest first, and picking
+/// an older one makes it the clipboard again, still pasteable after the
+/// client that copied it quits.
+#[test]
+fn clipboard_history_keeps_copies_and_activates_them() {
+    use tuna_shell_control::{ClipKind, ClipboardHistoryAction};
+    let mut t = Retention::new();
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_B);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let (current, items) = t.comp.clipboard_history();
+    let previews: Vec<_> = items.iter().map(|i| i.preview.as_bytes()).collect();
+    assert_eq!(previews, [COPY_B, COPY_A]);
+    assert_eq!(current.as_ref().map(|c| c.id), Some(items[0].id));
+    assert!(items.iter().all(|i| i.kind == ClipKind::Text));
+
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::Activate { id: items[1].id });
+    t.a = None;
+    t.focus(false);
+    t.wait_offer(1);
+    assert!(t
+        .b
+        .2
+        .offered_mimes
+        .contains(&"text/plain;charset=utf-8".to_owned()));
+    assert_eq!(t.paste("text/plain;charset=utf-8"), COPY_A);
+    assert_eq!(t.paste("text/plain"), COPY_A);
+    let (current, items) = t.comp.clipboard_history();
+    assert_eq!(
+        items[0].preview.as_bytes(),
+        COPY_A,
+        "the pick moves to the top"
+    );
+    assert_eq!(current.map(|c| c.id), Some(items[0].id));
+
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::ClearCurrent);
+    t.pump(|_, b| b.selection.is_none());
+    assert!(t.comp.clipboard_history().0.is_none());
+    assert_eq!(t.comp.clipboard_history().1.len(), 2, "the history stays");
+}
+
+/// A password manager's hint keeps the copy masked: the history holds it
+/// but the shell is never sent its text; with the history off nothing is
+/// kept.
+#[test]
+fn clipboard_history_masks_sensitive_copies_and_is_off_by_default() {
+    use tuna_shell_control::ClipKind;
+    let mut t = Retention::new();
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    assert!(t.comp.clipboard_history().1.is_empty(), "off by default");
+
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(
+        true,
+        &["text/plain;charset=utf-8", "x-kde-passwordManagerHint"],
+        COPY_B,
+    );
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let (current, items) = t.comp.clipboard_history();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, ClipKind::Sensitive);
+    assert!(items[0].preview.is_empty());
+    let current = current.unwrap();
+    assert_eq!(current.kind, ClipKind::Sensitive);
+    assert!(current.preview.is_empty());
+    // It is still retained for pasting, as GNOME 51 retains it.
+    t.focus(false);
+    t.wait_offer(1);
+    assert_eq!(t.paste("text/plain;charset=utf-8"), COPY_B);
+}
+
+/// Editing the current clipboard entry replaces its bytes and makes a
+/// pasting client receive the edited text (#1556).
+#[test]
+fn clipboard_history_edits_current_entry_and_updates_paste() {
+    use tuna_shell_control::ClipboardHistoryAction;
+    let mut t = Retention::new();
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let id = t.comp.clipboard_history().1[0].id;
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::PrepareEdit { id });
+    assert_eq!(
+        t.comp.clipboard_history_reveals(),
+        [(id, String::from_utf8(COPY_A.to_vec()).unwrap())]
+    );
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::Edit {
+            id,
+            text: "edited-clipboard-text".into(),
+        });
+    t.a = None;
+    t.focus(false);
+    t.wait_offer(1);
+    assert_eq!(
+        t.paste("text/plain;charset=utf-8"),
+        b"edited-clipboard-text"
+    );
+    assert_eq!(
+        t.comp.clipboard_history().0.unwrap().preview,
+        "edited-clipboard-text"
+    );
+}
+
+/// Copying an image records it with a thumbnail, and activating it
+/// serves the original encoded image bytes back to pasting clients (#1556).
+#[test]
+fn clipboard_history_keeps_images_with_thumbnails_and_serves_them() {
+    use tuna_shell_control::{ClipKind, ClipboardHistoryAction};
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(40, 20, image::Rgba([0x35, 0x84, 0xe4, 0xff]));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let mut t = Retention::new();
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(true, &["image/png"], &png);
+    t.wait_copy_saved();
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let items = t.comp.clipboard_history().1;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].kind, ClipKind::Image);
+    let thumb = items[1].thumbnail.as_ref().unwrap();
+    assert_eq!((thumb.width, thumb.height), (40, 20));
+
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::Activate { id: items[1].id });
+    t.a = None;
+    t.focus(false);
+    t.wait_offer(1);
+    assert!(t.b.2.offered_mimes.contains(&"image/png".to_owned()));
+    assert_eq!(t.paste("image/png"), png);
+}
+
 /// The copying client clears the clipboard: the saved copy takes over.
 #[test]
 fn clipboard_survives_owner_null_selection() {
@@ -2014,4 +2230,753 @@ fn new_client_selection_replaces_retained_copy() {
         t.paste("text/plain;charset=utf-8").is_empty(),
         "the first client's copy is gone"
     );
+}
+
+// A client's drag-and-drop through the overview (#1189): the hot corner and
+// the Activities control answer the drag, a window preview it rests on is
+// activated, and the end returns an overview still showing to where the drag
+// began. A second client's window is the drop target; the overview itself is
+// the compositor's own scene (the runtime's glue is mirrored by `apply`).
+
+use tuna_compositor::dnd_overview::{
+    DndAction, DndOverview, Hover, DND_ACTIVITIES_TIMEOUT, DND_WINDOW_SWITCH_TIMEOUT,
+};
+use tuna_compositor::overview::{layout_with_policy, OverviewLayout};
+use tuna_compositor::windows::{TriggerAction, TriggerState, WORK_AREA_TOP};
+
+const DRAG_OUTPUT: (i32, i32) = (1280, 800);
+
+type Peer = (Connection, EventQueue<ClipClient>, ClipClient);
+
+/// A native drag in flight between two windows of two clients, on a desktop
+/// of three workspaces, with the compositor's view of it.
+struct DragRig {
+    comp: TestCompositor,
+    manager: WindowManager,
+    dragger: Peer,
+    target: Peer,
+    dragger_id: u64,
+    target_id: u64,
+    dnd: DndOverview,
+    triggers: TriggerState,
+    overview_open: bool,
+    time: u32,
+    base: Instant,
+}
+
+impl DragRig {
+    /// Two mapped windows on workspace 0 (the dragger's above the target's)
+    /// and workspaces 1 and 2 beside them. `shell`: the dragger is the
+    /// supervised shell's connection.
+    fn new(shell: bool) -> Self {
+        let mut comp = TestCompositor::new();
+        comp.state
+            .add_output("tuna-0", None, DRAG_OUTPUT.0, DRAG_OUTPUT.1);
+        let mut manager = comp.window_manager();
+        // The clients bind wl_touch at registry time, and a wl_touch
+        // created while the seat has no touch handle stays inactive
+        // forever (smithay wires the resource only when a handle
+        // exists), so the touchscreen must be present before either
+        // client connects.
+        manager.set_touch_capability(&mut comp.state, true);
+        let connect = |comp: &mut TestCompositor, shell: bool| {
+            let (server_stream, client_stream) = UnixStream::pair().unwrap();
+            if shell {
+                comp.add_shell_client(server_stream);
+            } else {
+                comp.add_client(server_stream);
+            }
+            let conn = Connection::from_socket(client_stream).unwrap();
+            let mut queue = conn.new_event_queue();
+            let qh = queue.handle();
+            let mut client = ClipClient::default();
+            conn.display().get_registry(&qh, ());
+            pump_one(comp, &mut queue, &mut client, |c| c.ready());
+            (conn, queue, client)
+        };
+        let mut target = connect(&mut comp, false);
+        map_selection_client(&mut comp, &target.0, &mut target.1, &mut target.2, "target");
+        manager.reconcile(&mut comp.state);
+        let mut dragger = connect(&mut comp, shell);
+        map_selection_client(
+            &mut comp,
+            &dragger.0,
+            &mut dragger.1,
+            &mut dragger.2,
+            "dragger",
+        );
+        manager.reconcile(&mut comp.state);
+        let id = |title: &str| {
+            manager
+                .model()
+                .windows()
+                .find(|w| w.title == title)
+                .unwrap()
+                .id
+        };
+        let (dragger_id, target_id) = (id("dragger"), id("target"));
+        // GNOME's fixed workspaces: 1 and 2 exist beside the windows' 0.
+        manager.model_mut().set_fixed_workspace_count(Some(3));
+        assert_eq!(manager.model().workspaces(), [0, 1, 2]);
+        let mut rig = Self {
+            comp,
+            manager,
+            dragger,
+            target,
+            dragger_id,
+            target_id,
+            dnd: DndOverview::default(),
+            triggers: TriggerState::default(),
+            overview_open: false,
+            time: 100,
+            base: Instant::now(),
+        };
+        rig.settle();
+        rig
+    }
+
+    /// Both clients have seen everything the compositor sent so far.
+    fn settle(&mut self) {
+        for (conn, queue, client) in [&mut self.dragger, &mut self.target] {
+            client.synced = false;
+            conn.display().sync(&queue.handle(), ());
+            pump_one(&mut self.comp, queue, client, |c| c.synced);
+        }
+    }
+
+    fn center(&self, id: u64) -> (f64, f64) {
+        let rect = self.manager.geometry(id).unwrap();
+        (
+            f64::from(rect.loc.x) + f64::from(rect.size.w) / 2.0,
+            f64::from(rect.loc.y) + f64::from(rect.size.h) / 2.0,
+        )
+    }
+
+    fn motion(&mut self, (x, y): (f64, f64)) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::Motion {
+                pos: (x, y).into(),
+                time: self.time,
+            },
+        );
+    }
+
+    fn enable_touch(&mut self) {
+        self.manager
+            .set_touch_capability(&mut self.comp.state, true);
+        self.settle();
+    }
+
+    fn touch_down(&mut self, slot: u32, (x, y): (f64, f64)) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchDown {
+                slot,
+                pos: (x, y).into(),
+                time: self.time,
+            },
+        );
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchFrame { time: self.time },
+        );
+    }
+
+    fn touch_motion(&mut self, slot: u32, (x, y): (f64, f64)) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchMotion {
+                slot,
+                pos: (x, y).into(),
+                time: self.time,
+            },
+        );
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchFrame { time: self.time },
+        );
+    }
+
+    fn touch_up(&mut self, slot: u32) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchUp {
+                slot,
+                time: self.time,
+            },
+        );
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::TouchFrame { time: self.time },
+        );
+        self.settle();
+    }
+
+    fn start_drag_with_serial(&mut self, serial: u32) {
+        let (_, queue, client) = &mut self.dragger;
+        let qh = queue.handle();
+        let source = client.manager.as_ref().unwrap().create_data_source(&qh, ());
+        source.offer("text/plain".into());
+        source.set_actions(wayland_client::protocol::wl_data_device_manager::DndAction::Move);
+        client.device.as_ref().unwrap().start_drag(
+            Some(&source),
+            client.surface.as_ref().unwrap(),
+            None,
+            serial,
+        );
+        client.source = Some(source);
+        self.settle();
+        assert!(self.comp.client_dnd_active(), "StartDrag must be accepted");
+        assert!(self.follow().is_empty());
+    }
+
+    /// The press on the dragger's window and the `StartDrag` the real
+    /// serial allows, followed by the compositor noticing the drag.
+    fn start(&mut self) {
+        let at = self.center(self.dragger_id);
+        self.motion(at);
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::Button {
+                button: 0x110,
+                pressed: true,
+                time: self.time,
+            },
+        );
+        self.settle();
+        let serial = *self.dragger.2.buttons.last().expect("real pointer serial");
+        self.start_drag_with_serial(serial);
+    }
+
+    /// A touch down on the dragger's window and the `StartDrag` its real
+    /// touch serial allows, followed by the compositor noticing the drag.
+    fn touch_start(&mut self, slot: u32) {
+        self.enable_touch();
+        let at = self.center(self.dragger_id);
+        self.touch_down(slot, at);
+        self.settle();
+        let serial = *self
+            .dragger
+            .2
+            .touch_downs
+            .last()
+            .expect("real touch serial");
+        self.start_drag_with_serial(serial);
+    }
+
+    fn release(&mut self) {
+        self.time += 1;
+        self.manager.on_input(
+            &mut self.comp.state,
+            ManagerInput::Button {
+                button: 0x110,
+                pressed: false,
+                time: self.time,
+            },
+        );
+        self.settle();
+    }
+
+    fn cancel(&mut self) {
+        self.time += 1;
+        assert!(self.comp.cancel_client_dnd(self.time));
+        self.settle();
+    }
+
+    /// What the runtime does before anything else with a drag: notice it
+    /// begin or end.
+    fn follow(&mut self) -> Vec<DndAction> {
+        let actions = self.dnd.sync(
+            self.comp.state.client_dnd_overview_active(),
+            self.manager.model().active_workspace(),
+            self.overview_open,
+        );
+        self.apply(&actions);
+        actions
+    }
+
+    fn open(&mut self, open: bool) {
+        self.overview_open = open;
+        self.manager.set_overview_open(open);
+    }
+
+    /// The runtime's `apply_dnd_actions`.
+    fn apply(&mut self, actions: &[DndAction]) {
+        for action in actions {
+            match *action {
+                DndAction::OpenOverview => self.open(true),
+                DndAction::SwitchWorkspace(ws) => {
+                    assert!(self.manager.switch_to_workspace(&mut self.comp.state, ws));
+                }
+                DndAction::ActivateWindow(id) => {
+                    let ws = self.manager.model().window(id).unwrap().workspace;
+                    if ws != self.manager.model().active_workspace() {
+                        self.manager.switch_to_workspace(&mut self.comp.state, ws);
+                    }
+                    self.manager.focus(&mut self.comp.state, Some(id));
+                    self.open(false);
+                }
+                DndAction::CloseOverview | DndAction::ToggleClose => self.open(false),
+            }
+        }
+    }
+
+    fn layout(&self) -> OverviewLayout {
+        let model = self.manager.model();
+        layout_with_policy(
+            smithay::utils::Rectangle::new((0, 0).into(), DRAG_OUTPUT.into()),
+            WORK_AREA_TOP,
+            model.workspaces(),
+            model.active_workspace(),
+            &self.manager.overview_windows(),
+            false,
+        )
+    }
+
+    fn hover(&self) -> Hover {
+        let pos = self.manager.client_dnd_pos(&self.comp.state);
+        let activities = self.comp.state.overview_activities_at(&self.triggers, pos);
+        if self.overview_open {
+            Hover::in_overview(&self.layout(), pos, activities)
+        } else {
+            Hover {
+                activities,
+                ..Hover::default()
+            }
+        }
+    }
+
+    fn at(&self, ms: u64) -> Instant {
+        self.base + Duration::from_millis(ms)
+    }
+
+    fn sync_dnd_motion(&mut self, ms: u64) -> Vec<DndAction> {
+        let actions = self.dnd.motion(
+            self.hover(),
+            self.manager.model().active_workspace(),
+            self.at(ms),
+        );
+        self.apply(&actions);
+        actions
+    }
+
+    /// The drag moves to `to`, `ms` after the rig began.
+    fn drag_to(&mut self, to: (f64, f64), ms: u64) -> Vec<DndAction> {
+        self.motion(to);
+        self.sync_dnd_motion(ms)
+    }
+
+    /// The touch drag on `slot` moves to `to`, `ms` after the rig began.
+    fn touch_drag_to(&mut self, slot: u32, to: (f64, f64), ms: u64) -> Vec<DndAction> {
+        self.touch_motion(slot, to);
+        self.sync_dnd_motion(ms)
+    }
+
+    fn poll(&mut self, ms: u64) -> Vec<DndAction> {
+        let actions = self.dnd.poll(self.hover(), self.overview_open, self.at(ms));
+        self.apply(&actions);
+        actions
+    }
+
+    /// What the trigger makes of the pointer reaching `to`.
+    fn corner(&mut self, to: (f64, f64)) -> TriggerAction {
+        self.motion(to);
+        let input = ManagerInput::Motion {
+            pos: to.into(),
+            time: self.time,
+        };
+        self.comp.state.overview_trigger_action(
+            &mut self.triggers,
+            &input,
+            self.overview_open,
+            self.manager.pointer_pos(),
+        )
+    }
+
+    /// What the trigger makes of touch `slot` moving to `to`.
+    fn touch_corner(&mut self, slot: u32, to: (f64, f64)) -> TriggerAction {
+        self.touch_motion(slot, to);
+        let input = ManagerInput::TouchMotion {
+            slot,
+            pos: to.into(),
+            time: self.time,
+        };
+        self.comp.state.overview_trigger_action(
+            &mut self.triggers,
+            &input,
+            self.overview_open,
+            self.manager.pointer_pos(),
+        )
+    }
+
+    /// What the trigger makes of pressure against the corner's barrier.
+    fn pressure(&mut self) -> TriggerAction {
+        let input = ManagerInput::CornerPressure {
+            pos: (0.0, 3.0).into(),
+            time: self.time,
+        };
+        self.comp.state.overview_trigger_action(
+            &mut self.triggers,
+            &input,
+            self.overview_open,
+            self.manager.pointer_pos(),
+        )
+    }
+
+    fn preview_center(&self, id: u64) -> (f64, f64) {
+        let preview = self
+            .layout()
+            .previews
+            .into_iter()
+            .find(|p| p.id == id && p.active)
+            .expect("the window has a preview on the active card");
+        let rect = preview.rect;
+        (
+            f64::from(rect.loc.x) + f64::from(rect.size.w) / 2.0,
+            f64::from(rect.loc.y) + f64::from(rect.size.h) / 2.0,
+        )
+    }
+
+    /// Inside the thumbnail of workspace `ws`, clear of its miniatures.
+    fn thumbnail_corner(&self, ws: u32) -> (f64, f64) {
+        let rect = self
+            .layout()
+            .thumbnails
+            .into_iter()
+            .find(|t| t.workspace == ws)
+            .expect("a thumbnail per workspace")
+            .rect;
+        (f64::from(rect.loc.x) + 1.0, f64::from(rect.loc.y) + 1.0)
+    }
+}
+
+#[test]
+fn a_client_drag_opens_the_hot_corner_even_where_only_pressure_does() {
+    let mut rig = DragRig::new(false);
+    // A native seat opens its corner by pressure alone.
+    rig.triggers.set_pressure_only(true);
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::None);
+    rig.start();
+    assert!(rig.comp.state.client_dnd_overview_active());
+    // The drag holds the pointer: hovering the corner is what opens it.
+    assert_eq!(rig.corner((400.0, 400.0)), TriggerAction::None);
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::Open);
+    // Only the corner: not its surroundings, not an open overview, not a
+    // corner GNOME's setting took away.
+    assert_eq!(rig.corner((20.0, 3.0)), TriggerAction::None);
+    rig.open(true);
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::None);
+    rig.open(false);
+    rig.triggers.set_hot_corner(false);
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::None);
+    rig.triggers.set_hot_corner(true);
+    // The pressure that follows the hover (the pointer pushing on into
+    // the barrier) opens a closed overview but never closes the open one.
+    assert_eq!(rig.pressure(), TriggerAction::Toggle);
+    rig.open(true);
+    assert_eq!(rig.pressure(), TriggerAction::None);
+    rig.open(false);
+    // When the drag is over, the corner is pressure's again.
+    rig.cancel();
+    assert!(!rig.comp.client_dnd_active());
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::None);
+    rig.open(true);
+    assert_eq!(rig.pressure(), TriggerAction::Toggle);
+}
+
+#[test]
+fn the_shells_own_drags_are_not_the_overviews() {
+    // The dash and the app grid drag inside the overview: the supervised
+    // shell's drags never open the corner, arm a timer or end the overview.
+    let mut rig = DragRig::new(true);
+    rig.triggers.set_pressure_only(true);
+    rig.start();
+    assert!(rig.comp.client_dnd_active());
+    assert!(!rig.comp.state.client_dnd_overview_active());
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::None);
+    rig.open(true);
+    assert!(rig.drag_to((40.0, 10.0), 0).is_empty());
+    assert_eq!(rig.dnd.deadline(), None);
+    rig.cancel();
+    assert!(rig.follow().is_empty(), "the overview stays open");
+    assert!(!rig.dnd.active());
+    assert!(rig.overview_open);
+}
+
+#[test]
+fn a_drag_resting_on_the_activities_button_opens_the_overview() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    // Off the button: nothing waits.
+    assert!(rig.drag_to((400.0, 10.0), 0).is_empty());
+    assert_eq!(rig.dnd.deadline(), None);
+    // Onto the button: GNOME waits 250 ms from the last motion over it.
+    let wait = DND_ACTIVITIES_TIMEOUT.as_millis() as u64;
+    assert!(rig.drag_to((40.0, 10.0), 1_000).is_empty());
+    assert!(rig.drag_to((50.0, 12.0), 1_200).is_empty());
+    assert!(rig.poll(1_200 + wait - 1).is_empty());
+    assert!(!rig.overview_open);
+    assert_eq!(rig.poll(1_200 + wait), [DndAction::OpenOverview]);
+    assert!(rig.overview_open);
+    // Resting on it again with the overview showing closes it (GNOME's
+    // handleDragOver toggles).
+    assert!(rig.drag_to((400.0, 400.0), 2_000).is_empty());
+    assert!(rig.drag_to((40.0, 10.0), 2_100).is_empty());
+    assert_eq!(rig.poll(2_100 + wait), [DndAction::ToggleClose]);
+    assert!(!rig.overview_open);
+    // Leaving the button first cancels it.
+    let mut rig = DragRig::new(false);
+    rig.start();
+    rig.drag_to((40.0, 10.0), 0);
+    rig.drag_to((400.0, 400.0), 100);
+    assert!(rig.poll(10_000).is_empty());
+    assert!(!rig.overview_open);
+}
+
+#[test]
+fn a_drag_resting_in_the_hot_corner_is_not_a_rest_on_the_button() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    // The corner sits above the button: it opens the overview, and the
+    // drag staying there must not then close it as a rest on the button.
+    assert_eq!(rig.corner((2.0, 3.0)), TriggerAction::Open);
+    rig.open(true);
+    assert!(rig.drag_to((2.0, 3.0), 0).is_empty());
+    assert_eq!(rig.dnd.deadline(), None);
+    assert!(rig.poll(10_000).is_empty());
+    assert!(rig.overview_open);
+}
+
+#[test]
+fn a_drag_resting_on_a_window_preview_activates_that_window() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    assert_eq!(rig.manager.model().focused(), Some(rig.dragger_id));
+    rig.open(true);
+    let target_id = rig.target_id;
+    let preview = rig.preview_center(target_id);
+    let wait = DND_WINDOW_SWITCH_TIMEOUT.as_millis() as u64;
+    assert!(rig.drag_to(preview, 100).is_empty());
+    // Moving within the preview does not restart the wait.
+    assert!(rig.drag_to((preview.0 + 1.0, preview.1), 400).is_empty());
+    assert!(rig.poll(100 + wait - 1).is_empty());
+    assert!(rig.overview_open);
+    assert_eq!(rig.poll(100 + wait), [DndAction::ActivateWindow(target_id)]);
+    // The window is up, raised, and the overview gone.
+    assert!(!rig.overview_open);
+    assert_eq!(rig.manager.model().focused(), Some(target_id));
+    assert_eq!(rig.manager.stacking_order().last(), Some(&target_id));
+    // The drop lands on it.
+    let at = rig.center(target_id);
+    rig.motion(at);
+    rig.settle();
+    let client = &rig.target.2;
+    assert_eq!(
+        client.drag_enters.last().map(|e| e.0.clone()),
+        client.surface.clone(),
+        "the activated window is the drag's target"
+    );
+    let offer = client.drag_enters.last().unwrap().3.clone().unwrap();
+    offer.accept(client.drag_enter_serial.unwrap(), Some("text/plain".into()));
+    offer.set_actions(
+        wayland_client::protocol::wl_data_device_manager::DndAction::Move,
+        wayland_client::protocol::wl_data_device_manager::DndAction::Move,
+    );
+    rig.settle();
+    rig.release();
+    assert_eq!(rig.target.2.drops, 1);
+    assert!(!rig.comp.client_dnd_active());
+    // The overview is gone: the drop stays where the window is.
+    assert!(rig.follow().is_empty());
+    assert_eq!(rig.manager.model().active_workspace(), 0);
+}
+
+#[test]
+fn a_preview_the_pointer_leaves_never_activates() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    rig.open(true);
+    let preview = rig.preview_center(rig.target_id);
+    let wait = DND_WINDOW_SWITCH_TIMEOUT.as_millis() as u64;
+    rig.drag_to(preview, 0);
+    rig.drag_to((640.0, 790.0), 700);
+    assert!(rig.poll(wait + 100).is_empty());
+    assert!(rig.overview_open);
+    assert_eq!(rig.manager.model().focused(), Some(rig.dragger_id));
+}
+
+#[test]
+fn the_window_under_a_stationary_drag_takes_it_when_the_overview_closes() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    rig.open(true);
+    let at = rig.center(rig.target_id);
+    rig.drag_to(at, 0);
+    rig.settle();
+    assert!(
+        rig.target.2.drag_enters.is_empty(),
+        "previews are not windows: nothing is entered in the overview"
+    );
+    // The target is raised (a click on its preview), the overview closes,
+    // and the pointer never moves.
+    let id = rig.target_id;
+    rig.manager.focus(&mut rig.comp.state, Some(id));
+    rig.open(false);
+    rig.manager.repick_pointer_window(&mut rig.comp.state);
+    rig.settle();
+    assert_eq!(
+        rig.target.2.drag_enters.last().map(|e| e.0.clone()),
+        rig.target.2.surface.clone(),
+        "the window now beneath the drag is its target"
+    );
+}
+
+#[test]
+fn hovering_a_thumbnail_activates_its_workspace() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    rig.open(true);
+    assert_eq!(rig.layout().thumbnails.len(), 3);
+    // No timer: GNOME switches as the drag enters the thumbnail.
+    let two = rig.thumbnail_corner(2);
+    assert_eq!(rig.drag_to(two, 0), [DndAction::SwitchWorkspace(2)]);
+    assert_eq!(rig.manager.model().active_workspace(), 2);
+    // Still inside it: nothing more. Another thumbnail: that workspace.
+    assert!(rig.drag_to((two.0 + 1.0, two.1), 10).is_empty());
+    let one = rig.thumbnail_corner(1);
+    assert_eq!(rig.drag_to(one, 20), [DndAction::SwitchWorkspace(1)]);
+    assert_eq!(rig.manager.model().active_workspace(), 1);
+}
+
+fn the_end_of_a_drag_returns_to_where_it_began(drop: bool) {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    rig.open(true);
+    let two = rig.thumbnail_corner(2);
+    assert_eq!(rig.drag_to(two, 0), [DndAction::SwitchWorkspace(2)]);
+    assert_eq!(rig.manager.model().active_workspace(), 2);
+    if drop {
+        rig.release();
+    } else {
+        rig.cancel();
+    }
+    assert!(!rig.comp.client_dnd_active());
+    assert_eq!(
+        rig.follow(),
+        [DndAction::SwitchWorkspace(0), DndAction::CloseOverview]
+    );
+    assert_eq!(rig.manager.model().active_workspace(), 0);
+    assert!(!rig.overview_open);
+    assert!(!rig.dnd.active());
+}
+
+#[test]
+fn cancelling_a_drag_returns_to_the_starting_workspace() {
+    the_end_of_a_drag_returns_to_where_it_began(false);
+}
+
+#[test]
+fn dropping_a_drag_returns_to_the_starting_workspace() {
+    the_end_of_a_drag_returns_to_where_it_began(true);
+}
+
+#[test]
+fn a_touch_drag_opens_the_hot_corner_activates_a_preview_and_drops_stationary() {
+    let mut rig = DragRig::new(false);
+    rig.triggers.set_pressure_only(true);
+    // Keep the pointer parked far away so nothing can read pointer_pos.
+    rig.motion((640.0, 790.0));
+    rig.touch_start(0);
+    assert!(rig.comp.state.client_dnd_overview_active());
+    let pos = rig.manager.client_dnd_pos(&rig.comp.state);
+    assert_eq!((pos.x, pos.y), rig.center(rig.dragger_id));
+    // Touching the hot corner with an active touch drag opens the overview.
+    assert_eq!(rig.touch_corner(0, (400.0, 400.0)), TriggerAction::None);
+    assert_eq!(rig.touch_corner(0, (2.0, 3.0)), TriggerAction::Open);
+    rig.open(true);
+    // Resting 750 ms on the target window's preview activates it and closes the overview.
+    let target_id = rig.target_id;
+    let preview = rig.preview_center(target_id);
+    let wait = DND_WINDOW_SWITCH_TIMEOUT.as_millis() as u64;
+    assert!(rig.touch_drag_to(0, preview, 100).is_empty());
+    assert!(rig
+        .touch_drag_to(0, (preview.0 + 1.0, preview.1), 400)
+        .is_empty());
+    assert!(rig.poll(100 + wait - 1).is_empty());
+    assert_eq!(rig.poll(100 + wait), [DndAction::ActivateWindow(target_id)]);
+    assert!(!rig.overview_open);
+    assert_eq!(rig.manager.model().focused(), Some(target_id));
+    // Without moving the finger, repicking enters the uncovered target window.
+    rig.manager.repick_pointer_window(&mut rig.comp.state);
+    rig.settle();
+    let client = &rig.target.2;
+    assert_eq!(
+        client.drag_enters.last().map(|e| e.0.clone()),
+        client.surface.clone(),
+        "the activated window receives the stationary touch drag"
+    );
+    let offer = client.drag_enters.last().unwrap().3.clone().unwrap();
+    offer.accept(client.drag_enter_serial.unwrap(), Some("text/plain".into()));
+    offer.set_actions(
+        wayland_client::protocol::wl_data_device_manager::DndAction::Move,
+        wayland_client::protocol::wl_data_device_manager::DndAction::Move,
+    );
+    rig.settle();
+    rig.touch_up(0);
+    assert_eq!(rig.target.2.drops, 1);
+    assert!(!rig.comp.client_dnd_active());
+}
+
+#[test]
+fn a_touch_drag_toggles_activities_switches_thumbnails_and_returns_on_drop() {
+    let mut rig = DragRig::new(false);
+    rig.motion((640.0, 790.0));
+    rig.touch_start(0);
+    let wait = DND_ACTIVITIES_TIMEOUT.as_millis() as u64;
+    // Resting 250 ms on Activities opens, then leaving and returning closes.
+    assert!(rig.touch_drag_to(0, (40.0, 10.0), 1_000).is_empty());
+    assert!(rig.poll(1_000 + wait - 1).is_empty());
+    assert_eq!(rig.poll(1_000 + wait), [DndAction::OpenOverview]);
+    assert!(rig.overview_open);
+    assert!(rig.touch_drag_to(0, (400.0, 400.0), 2_000).is_empty());
+    assert!(rig.touch_drag_to(0, (40.0, 10.0), 2_100).is_empty());
+    assert_eq!(rig.poll(2_100 + wait), [DndAction::ToggleClose]);
+    assert!(!rig.overview_open);
+    // Reopen, switch workspace via thumbnail, and drop to return to workspace 0.
+    assert!(rig.touch_drag_to(0, (400.0, 400.0), 3_000).is_empty());
+    assert!(rig.touch_drag_to(0, (40.0, 10.0), 3_100).is_empty());
+    assert_eq!(rig.poll(3_100 + wait), [DndAction::OpenOverview]);
+    let two = rig.thumbnail_corner(2);
+    assert_eq!(
+        rig.touch_drag_to(0, two, 3_500),
+        [DndAction::SwitchWorkspace(2)]
+    );
+    assert_eq!(rig.manager.model().active_workspace(), 2);
+    rig.touch_up(0);
+    assert!(!rig.comp.client_dnd_active());
+    assert_eq!(
+        rig.follow(),
+        [DndAction::SwitchWorkspace(0), DndAction::CloseOverview]
+    );
+    assert_eq!(rig.manager.model().active_workspace(), 0);
+    assert!(!rig.overview_open);
+}
+
+#[test]
+fn a_touch_drag_ignores_a_second_fingers_corner_motion() {
+    let mut rig = DragRig::new(false);
+    rig.triggers.set_pressure_only(true);
+    rig.touch_start(0);
+    rig.touch_down(1, (400.0, 400.0));
+    rig.settle();
+    assert_eq!(rig.touch_corner(1, (2.0, 3.0)), TriggerAction::None);
+    assert_eq!(rig.touch_corner(0, (2.0, 3.0)), TriggerAction::Open);
+    rig.touch_up(1);
+    rig.touch_up(0);
 }

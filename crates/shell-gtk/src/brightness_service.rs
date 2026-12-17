@@ -1,12 +1,11 @@
 //! The GNOME 51 brightness contract. Positive capability requires an actual
 //! associated backlight; synthetic test roots are never native qualification.
-use crate::brightness::{self, Device, Model, Policy};
+use crate::brightness::{self, Device, Floor, Model, Policy};
 use gio::prelude::*;
 use glib::variant::ToVariant;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 const NAME: &str = "org.gnome.Shell.Brightness";
 const PATH: &str = "/org/gnome/Shell/Brightness";
@@ -27,7 +26,71 @@ pub struct Controller {
     busy: Cell<bool>,
     available: Cell<bool>,
     idle_requested: Cell<Option<f64>>,
+    /// The latest dimming / auto-brightness policy that arrived while a
+    /// write was in flight; applied when it completes (gsd-power never retries).
+    policy_requested: Cell<Option<(Policy, bool)>>,
     settings: RefCell<Option<gio::Settings>>,
+    /// `org.tuna.shell.brightness` `floor`, the user's setting.
+    floor_setting: Cell<Floor>,
+    /// The session is locked: GNOME's floor applies whatever the setting.
+    locked: Cell<bool>,
+    /// The effective floor changed; applied once no write is in flight.
+    floor_requested: Cell<bool>,
+    floor_settings: RefCell<Option<gio::Settings>>,
+    /// One `actual_brightness` watch per device the model tracks (#1542):
+    /// the kernel's backlight core `sysfs_notify`s that attribute on every
+    /// change, logind's writes and firmware hotkeys alike, so an external
+    /// change is observed without polling. No backlight, no wakeups.
+    watches: RefCell<Vec<Watch>>,
+    /// A refresh is queued on the main loop (coalesces bursts).
+    refresh_queued: Cell<bool>,
+    inventory_error: RefCell<InventoryError>,
+}
+
+/// The inventory's last failure, so each one is logged once. The inventory is
+/// re-read when outputs or a watched backlight change and on every slider poll;
+/// while the panel is powered off (`PowerSaveMode` 3, the connector's `enabled`
+/// is `disabled`) every read fails the same way, and himachal's journal took
+/// two identical lines every half second (under the old 500 ms timer) for the
+/// whole blank (10132 in one boot).
+#[derive(Debug, Default)]
+struct InventoryError(Option<String>);
+
+impl InventoryError {
+    /// The line to log for this read, if it is a new failure.
+    fn note(&mut self, result: Result<(), &str>) -> Option<String> {
+        match result {
+            Ok(()) => {
+                self.0 = None;
+                None
+            }
+            Err(e) if self.0.as_deref() == Some(e) => None,
+            Err(e) => {
+                self.0 = Some(e.to_owned());
+                Some(format!("tuna-shell-gtk: brightness inventory: {e}"))
+            }
+        }
+    }
+}
+
+/// An open `actual_brightness` and its priority-data source.
+struct Watch {
+    path: PathBuf,
+    /// Held so the descriptor outlives its source.
+    _file: Rc<std::fs::File>,
+    source: Option<glib::SourceId>,
+}
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // A source whose descriptor stopped reading already ended itself.
+        if let Some(source) = self
+            .source
+            .take()
+            .and_then(|id| glib::MainContext::default().find_source_by_id(&id))
+        {
+            source.destroy();
+        }
+    }
 }
 impl Controller {
     fn output_inventory(&self) -> Result<Vec<tuna_output::NativeOutputInfo>, String> {
@@ -44,10 +107,19 @@ impl Controller {
             .output_inventory()
             .and_then(|outputs| brightness::inventory(&self.root, &outputs));
         let valid = devices.is_ok();
+        let line = self
+            .inventory_error
+            .borrow_mut()
+            .note(devices.as_ref().map(|_| ()).map_err(String::as_str));
+        if let Some(line) = line {
+            eprintln!("{line}");
+        }
+        if let Ok(devices) = &devices {
+            self.watch(devices.iter().map(|d| d.path.join("actual_brightness")));
+        }
         let changed = match devices {
             Ok(devices) => self.model.borrow_mut().refresh(devices),
-            Err(e) => {
-                eprintln!("tuna-shell-gtk: brightness inventory: {e}");
+            Err(_) => {
                 // Preserve the user baseline across transient read failures.
                 false
             }
@@ -93,6 +165,69 @@ impl Controller {
                     );
                 }
             }
+        }
+    }
+    /// Re-read the inventory on the main loop soon, once however often
+    /// this is called before it runs: the outputs changed, or a watched
+    /// backlight did.
+    pub fn refresh_soon(self: &Rc<Self>) {
+        if self.refresh_queued.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(service) = weak.upgrade() {
+                service.refresh_queued.set(false);
+                service.refresh();
+            }
+        });
+    }
+    /// Keep exactly one watch per `actual_brightness` in `paths`.
+    fn watch(self: &Rc<Self>, paths: impl Iterator<Item = PathBuf>) {
+        let wanted: Vec<PathBuf> = paths.collect();
+        let mut watches = self.watches.borrow_mut();
+        if watches.len() == wanted.len() && watches.iter().zip(&wanted).all(|(w, p)| &w.path == p) {
+            return;
+        }
+        watches.retain(|w| wanted.contains(&w.path));
+        for path in wanted {
+            if watches.iter().any(|w| w.path == path) {
+                continue;
+            }
+            // Opening arms the notification: kernfs reports a change made
+            // after the open as PRI|ERR until the attribute is read again.
+            let Ok(file) = std::fs::File::open(&path) else {
+                continue;
+            };
+            let file = Rc::new(file);
+            use std::os::fd::AsRawFd;
+            let (weak, reader) = (Rc::downgrade(self), file.clone());
+            let source = crate::fd_watch::add_local(
+                file.as_raw_fd(),
+                glib::IOCondition::PRI | glib::IOCondition::ERR,
+                move |_, _| {
+                    // Reading the attribute from its start consumes this
+                    // notification; the inventory read is separate.
+                    use std::os::unix::fs::FileExt;
+                    let readable = reader.read_at(&mut [0u8; 64], 0).is_ok();
+                    let Some(service) = weak.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    service.refresh_soon();
+                    // Unreadable once the device went away: the refresh
+                    // decides what to watch now.
+                    if readable {
+                        glib::ControlFlow::Continue
+                    } else {
+                        glib::ControlFlow::Break
+                    }
+                },
+            );
+            watches.push(Watch {
+                path,
+                _file: file,
+                source: Some(source),
+            });
         }
     }
     pub fn has_output(self: &Rc<Self>, output: Option<&str>) -> bool {
@@ -153,6 +288,121 @@ impl Controller {
         });
         *self.settings.borrow_mut() = Some(settings);
     }
+    /// The floor the controls use now: GNOME's while the session is locked
+    /// (a black lock screen cannot be found again), else the setting.
+    pub fn floor(&self) -> Floor {
+        if self.locked.get() {
+            Floor::Gnome
+        } else {
+            self.floor_setting.get()
+        }
+    }
+    /// Follow `org.tuna.shell.brightness` `floor` live.
+    pub fn floor_settings(self: &Rc<Self>, settings: gio::Settings) {
+        let read = |settings: &gio::Settings| {
+            Floor::from_nick(settings.string("floor").as_str()).unwrap_or_default()
+        };
+        self.floor_setting.set(read(&settings));
+        let weak = Rc::downgrade(self);
+        settings.connect_changed(Some("floor"), move |settings, _| {
+            if let Some(service) = weak.upgrade() {
+                service.floor_setting.set(read(settings));
+                service.floor_changed();
+            }
+        });
+        *self.floor_settings.borrow_mut() = Some(settings);
+        self.floor_changed();
+    }
+    /// The session's lock state. Locking with a floor below GNOME's lifts
+    /// the backlight to GNOME's floor, and it stays there after unlock.
+    /// Deferred to the main loop: the caller holds the shell borrowed, and
+    /// the inventory reads the shell's outputs.
+    pub fn set_locked(self: &Rc<Self>, locked: bool) {
+        if self.locked.replace(locked) == locked {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(service) = weak.upgrade() {
+                service.floor_changed();
+                if locked && service.floor_setting.get() != Floor::Gnome {
+                    // An unassociated (legacy) backlight has no model.
+                    crate::services::raise_legacy_backlight(Floor::Gnome);
+                }
+            }
+        });
+    }
+    fn floor_changed(self: &Rc<Self>) {
+        self.floor_requested.set(true);
+        self.drain_idle();
+    }
+    /// Apply the effective floor to the model, then write what it moved.
+    fn drain_floor(self: &Rc<Self>) {
+        let floor = self.floor();
+        self.model.borrow_mut().set_floor(floor);
+        if !self.available.get() {
+            return;
+        }
+        let targets = self.model.borrow().targets();
+        let pending: Vec<_> = match targets {
+            Ok(targets) => targets
+                .into_iter()
+                .filter(|(d, n)| d.current != *n)
+                .map(|(d, n)| (d, n, None))
+                .collect(),
+            Err(e) => {
+                eprintln!("tuna-shell-gtk: brightness floor: {e}");
+                return;
+            }
+        };
+        if pending.is_empty() {
+            return;
+        }
+        self.apply(
+            pending,
+            false,
+            None,
+            Box::new(|result| {
+                if let Err(e) = result {
+                    eprintln!("tuna-shell-gtk: brightness floor: {e}");
+                }
+            }),
+        );
+    }
+    /// Session end with the backlight below GNOME's floor: lift it
+    /// synchronously, so the greeter (GNOME's floor, no brightness
+    /// control) is not left black. Best effort, one second per device.
+    pub fn restore_gnome_floor_sync(&self) {
+        if self.floor_setting.get() == Floor::Gnome {
+            return;
+        }
+        let Some(conn) = self.system.borrow().clone() else {
+            return;
+        };
+        let devices: Vec<Device> = self.model.borrow().devices();
+        for device in devices {
+            let Ok(actual) = brightness::readback(&device) else {
+                continue;
+            };
+            let min = device.minimum();
+            if actual >= min {
+                continue;
+            }
+            if let Err(e) = conn.call_sync(
+                Some("org.freedesktop.login1"),
+                "/org/freedesktop/login1/session/auto",
+                "org.freedesktop.login1.Session",
+                "SetBrightness",
+                Some(&("backlight", device.name.as_str(), min).to_variant()),
+                None,
+                gio::DBusCallFlags::NONE,
+                1000,
+                gio::Cancellable::NONE,
+            ) {
+                eprintln!("tuna-shell-gtk: brightness floor at exit: {e}");
+            }
+        }
+    }
     /// Live installed idle policy. Coalesce changes during an owned hardware
     /// transaction, then apply the latest value after that actual completion.
     pub fn idle(self: &Rc<Self>, level: f64) {
@@ -165,6 +415,25 @@ impl Controller {
     }
     fn drain_idle(self: &Rc<Self>) {
         if self.busy.get() {
+            return;
+        }
+        if self.floor_requested.take() {
+            self.drain_floor();
+            if self.busy.get() {
+                // Its completion drains the rest.
+                return;
+            }
+        }
+        if let Some((policy, reset)) = self.policy_requested.take() {
+            self.policy(
+                policy,
+                reset,
+                Box::new(|result| {
+                    if let Err(error) = result {
+                        eprintln!("tuna-shell-gtk: deferred brightness policy: {error}");
+                    }
+                }),
+            );
             return;
         }
         let Some(idle) = self.idle_requested.take() else {
@@ -200,6 +469,13 @@ impl Controller {
         self.refresh();
         if !policy.auto.is_finite() {
             done(Err("non-finite automatic brightness target".into()));
+            return;
+        }
+        if self.busy.get() {
+            // Dropping SetDimming(false) here left `dimming` set and every
+            // brightness target clamped to the idle level. Keep the latest.
+            self.policy_requested.set(Some((policy, reset)));
+            done(Ok(0.0));
             return;
         }
         if !self.available.get() {
@@ -367,7 +643,15 @@ pub fn start(
         busy: Cell::new(false),
         available: Cell::new(false),
         idle_requested: Cell::new(None),
+        policy_requested: Cell::new(None),
         settings: RefCell::new(None),
+        floor_setting: Cell::new(Floor::Gnome),
+        locked: Cell::new(false),
+        floor_requested: Cell::new(false),
+        floor_settings: RefCell::new(None),
+        watches: RefCell::new(Vec::new()),
+        refresh_queued: Cell::new(false),
+        inventory_error: RefCell::new(InventoryError::default()),
     });
     let weak = Rc::downgrade(&service);
     gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
@@ -461,13 +745,32 @@ pub fn start(
         |_, _| {},
         |_, _| {},
     );
-    let weak = Rc::downgrade(&service);
-    glib::timeout_add_local(Duration::from_millis(500), move || {
-        let Some(service) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        service.refresh();
-        glib::ControlFlow::Continue
-    });
+    // No timer: the inventory is read again when the outputs change
+    // (`refresh_soon` from the control pump), when a watched backlight
+    // changes, and before every request and property read.
     service
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InventoryError;
+
+    #[test]
+    fn a_repeated_inventory_failure_is_logged_once_per_change() {
+        let mut latch = InventoryError::default();
+        let inactive = "owned connector inactive";
+        assert_eq!(
+            latch.note(Err(inactive)).as_deref(),
+            Some("tuna-shell-gtk: brightness inventory: owned connector inactive")
+        );
+        // The 500 ms timer and the panel slider's poll, for a whole blank.
+        for _ in 0..1000 {
+            assert_eq!(latch.note(Err(inactive)), None);
+        }
+        let other = latch.note(Err("actual owned connector identity changed"));
+        assert!(other.is_some_and(|line| line.ends_with("identity changed")));
+        assert_eq!(latch.note(Ok(())), None);
+        // Blanked again after the panel came back: logged again.
+        assert!(latch.note(Err(inactive)).is_some());
+    }
 }

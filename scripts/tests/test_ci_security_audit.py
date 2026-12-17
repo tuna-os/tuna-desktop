@@ -107,7 +107,7 @@ class WorkflowToolCacheTests(unittest.TestCase):
         for filename in ("ci.yml", "measured-coverage.yml"):
             workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
             for name, job in workflow["jobs"].items():
-                consumers = [s for s in job["steps"]
+                consumers = [s for s in job.get("steps", [])
                              if s.get("uses", "").endswith("/.github/actions/ci-tool")]
                 if not consumers:
                     continue

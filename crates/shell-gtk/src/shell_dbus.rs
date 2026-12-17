@@ -23,6 +23,9 @@ use glib::translate::IntoGlib;
 
 pub const NAME: &str = "org.gnome.Shell";
 pub const PATH: &str = "/org/gnome/Shell";
+/// The GNOME Shell version Tuna Desktop matches: the `ShellVersion`
+/// property, and what the welcome dialog records as shown.
+pub const SHELL_VERSION: &str = "51.0";
 
 /// GNOME's DBusSenderChecker allowlist for these methods.
 pub const ALLOWED_SENDERS: &[&str] = &[
@@ -36,6 +39,8 @@ const XML: &str = r#"<node>
     <method name="ShowOSD"><arg type="a{sv}" direction="in" name="params"/></method>
     <method name="FocusSearch"/>
     <method name="ShowApplications"/>
+    <method name="ShowMonitorLabels"><arg type="a{sv}" direction="in" name="params"/></method>
+    <method name="HideMonitorLabels"/>
     <method name="GrabAccelerator">
       <arg type="s" direction="in" name="accelerator"/>
       <arg type="u" direction="in" name="modeFlags"/>
@@ -74,6 +79,9 @@ pub trait ShellActions {
     fn focus_search(&self);
     fn show_applications(&self);
     fn overview_active(&self) -> bool;
+    /// Show these labels (connector to label) over their monitors,
+    /// replacing whatever was shown; empty hides them all.
+    fn set_monitor_labels(&self, labels: &BTreeMap<String, String>);
     /// Hand the compositor the full set of grabs with their flags: its
     /// connection generation and request id, or `None` if nothing was sent.
     fn set_accelerator_grabs(
@@ -86,6 +94,30 @@ pub trait ShellActions {
 pub struct AcceleratorRequest {
     pub generation: u64,
     pub id: u64,
+}
+
+/// Whether a D-Bus caller may grab this combination. A caller's grab takes
+/// the key from the focused client, or from the lock screen, and reports
+/// every press to the caller, so it must not cover the keys people type
+/// with. Without Ctrl, Alt or Super only keys that produce no text and edit
+/// nothing may be grabbed: media and other XF86 keys, function keys, Print
+/// and the like.
+fn caller_may_grab(keysym: u32, mods: u32) -> bool {
+    use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO};
+    if mods & (MOD_CTRL | MOD_ALT | MOD_LOGO) != 0 {
+        return true;
+    }
+    matches!(
+        keysym,
+        // XF86 keys: media, brightness, launchers.
+        0x1008_1000..=0x1008_1fff | 0x1008_fe00..=0x1008_ffff
+        // F1 to F35.
+        | 0xffbe..=0xffe0
+        // Pause, Scroll_Lock, Sys_Req, Print.
+        | 0xff13..=0xff15 | 0xff61
+        // Menu, Cancel, Help, Break.
+        | 0xff67 | 0xff69..=0xff6b
+    )
 }
 
 /// Parse a GNOME accelerator string (`<Super>p`, `XF86AudioRaiseVolume`)
@@ -163,6 +195,9 @@ impl Grabs {
         let Some((keysym, mods)) = parse_accelerator(accelerator) else {
             return 0;
         };
+        if !caller_may_grab(keysym, mods) {
+            return 0;
+        }
         if self.reserved.contains(&(keysym, mods))
             || self
                 .by_action
@@ -258,6 +293,8 @@ pub struct Service {
     actions: Rc<dyn ShellActions>,
     /// NameOwnerChanged, to drop a departed caller's grabs.
     watch: RefCell<Option<gio::SignalSubscription>>,
+    /// Monitor labels each caller asked for (osdMonitorLabeler's clients).
+    labels: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
     /// External mutations are serialized and committed only on their own
     /// compositor acknowledgement. Later tables never contain a failed call.
     calls: RefCell<VecDeque<GrabCall>>,
@@ -265,6 +302,9 @@ pub struct Service {
     push_deferred: Cell<bool>,
     /// `/org/gnome/Shell/Introspect`, relayed to the compositor.
     introspect: RefCell<Option<crate::introspect_forward::Relay>>,
+    /// Compass's window contract (#1687) and what it acts on.
+    compass_windows: RefCell<Option<crate::compass_windows::Relay>>,
+    windows_backend: Rc<dyn crate::compass_windows::Backend>,
 }
 
 type GrabReply = Box<dyn FnOnce(Result<glib::Variant, ()>)>;
@@ -308,6 +348,14 @@ struct PendingInternal {
 }
 
 impl Service {
+    /// Tell Compass's window contract that the window set may have
+    /// changed; it signals `WindowsChanged` only if it did (#1687).
+    pub fn sync_compass_windows(&self) {
+        if let Some(relay) = self.compass_windows.borrow().as_ref() {
+            relay.sync(self.windows_backend.as_ref());
+        }
+    }
+
     /// Hand the compositor every grab: the shell's own first, then the
     /// callers' (with their GNOME flags), within the protocol's
     /// [`MAX_ACCELERATORS`](tuna_shell_control::MAX_ACCELERATORS). A
@@ -520,7 +568,27 @@ impl Service {
         }
     }
 
+    /// Replace `sender`'s labels (`None` drops them) and show the union.
+    fn set_sender_labels(&self, sender: &str, labels: Option<BTreeMap<String, String>>) {
+        let merged = {
+            let mut all = self.labels.borrow_mut();
+            let changed = match labels {
+                Some(l) => {
+                    all.insert(sender.to_owned(), l);
+                    true
+                }
+                None => all.remove(sender).is_some(),
+            };
+            if !changed {
+                return;
+            }
+            merge_labels(&all)
+        };
+        self.actions.set_monitor_labels(&merged);
+    }
+
     fn forget_sender(&self, sender: &str) {
+        self.set_sender_labels(sender, None);
         let changed = self.grabs.borrow_mut().forget(sender);
         let mut cancelled = false;
         if let Some(call) = self.pending_call.borrow_mut().as_mut() {
@@ -719,6 +787,48 @@ fn accelerator_signal_body(action: u32, time: u32, mode: u32) -> glib::Variant {
     glib::Variant::tuple_from_iter([action.to_variant(), params.end()])
 }
 
+/// The union of every caller's labels; a connector two callers label
+/// shows the one from the first sender in bus-name order.
+fn merge_labels(all: &BTreeMap<String, BTreeMap<String, String>>) -> BTreeMap<String, String> {
+    let mut merged = BTreeMap::new();
+    for labels in all.values() {
+        for (connector, label) in labels {
+            merged
+                .entry(connector.clone())
+                .or_insert_with(|| label.clone());
+        }
+    }
+    merged
+}
+
+/// Unpack ShowMonitorLabels' `a{sv}` (connector to label) as
+/// osdMonitorLabeler.js does: GNOME Settings sends each number as an
+/// int32; a string label is shown as is, other types are skipped.
+pub fn parse_monitor_labels(params: &glib::Variant) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for i in 0..params.n_children() {
+        let entry = params.child_value(i);
+        let Some(key) = entry.child_value(0).str().map(str::to_owned) else {
+            continue;
+        };
+        let value = entry.child_value(1);
+        let value = value.as_variant().unwrap_or(value);
+        let label = if let Some(s) = value.str() {
+            s.to_owned()
+        } else if let Some(n) = value.get::<i32>() {
+            n.to_string()
+        } else if let Some(n) = value.get::<u32>() {
+            n.to_string()
+        } else if let Some(n) = value.get::<i64>() {
+            n.to_string()
+        } else {
+            continue;
+        };
+        out.insert(key, label);
+    }
+    out
+}
+
 /// Unpack ShowOSD's `a{sv}` the way shellDBus.js does.
 pub fn parse_osd(params: &glib::Variant) -> OsdRequest {
     let dict = glib::VariantDict::new(Some(params));
@@ -758,7 +868,10 @@ fn sender_allowed(conn: &gio::DBusConnection, sender: Option<&str>) -> bool {
 
 /// Own `org.gnome.Shell` and serve it for the session. Another owner
 /// (a real GNOME Shell) keeps the name.
-pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
+pub fn start(
+    actions: Rc<dyn ShellActions>,
+    windows_backend: Rc<dyn crate::compass_windows::Backend>,
+) -> Rc<Service> {
     let service = Rc::new(Service {
         conn: RefCell::new(None),
         grabs: RefCell::new(Grabs::default()),
@@ -768,10 +881,13 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
         pending_internal: RefCell::new(VecDeque::new()),
         actions: actions.clone(),
         watch: RefCell::new(None),
+        labels: RefCell::new(BTreeMap::new()),
         calls: RefCell::new(VecDeque::new()),
         pending_call: RefCell::new(None),
         push_deferred: Cell::new(false),
         introspect: RefCell::new(None),
+        compass_windows: RefCell::new(None),
+        windows_backend,
     });
     let node = match gio::DBusNodeInfo::for_xml(XML) {
         Ok(node) => node,
@@ -820,6 +936,18 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
                         }
                         "ShowApplications" => {
                             calls.show_applications();
+                            None
+                        }
+                        "ShowMonitorLabels" => {
+                            let labels = params
+                                .try_child_value(0)
+                                .map(|p| parse_monitor_labels(&p))
+                                .unwrap_or_default();
+                            grabs_svc.set_sender_labels(&sender, Some(labels));
+                            None
+                        }
+                        "HideMonitorLabels" => {
+                            grabs_svc.set_sender_labels(&sender, None);
                             None
                         }
                         "GrabAccelerator" => {
@@ -885,7 +1013,7 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
                 .property(move |_, _, _, _, property| match property {
                     "Mode" => "user".to_variant(),
                     "OverviewActive" => props.overview_active().to_variant(),
-                    "ShellVersion" => "51.0".to_variant(),
+                    "ShellVersion" => SHELL_VERSION.to_variant(),
                     _ => ().to_variant(),
                 })
                 .build();
@@ -918,6 +1046,10 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
                 Ok(relay) => *leave_svc.introspect.borrow_mut() = Some(relay),
                 Err(e) => eprintln!("tuna-shell-gtk: org.gnome.Shell Introspect relay: {e}"),
             }
+            match crate::compass_windows::register(&conn, leave_svc.windows_backend.clone()) {
+                Ok(relay) => *leave_svc.compass_windows.borrow_mut() = Some(relay),
+                Err(e) => eprintln!("tuna-shell-gtk: Compass windows contract: {e}"),
+            }
         },
         |_, _| {},
         |_, _| eprintln!("tuna-shell-gtk: org.gnome.Shell is owned elsewhere"),
@@ -931,6 +1063,40 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_labels_unpack_settings_numbers_and_strings() {
+        let mut dict: BTreeMap<String, glib::Variant> = BTreeMap::new();
+        dict.insert("DP-1".into(), 1i32.to_variant());
+        dict.insert("HDMI-1".into(), "2".to_variant());
+        dict.insert("bad".into(), 1.5f64.to_variant());
+        let params = glib::Variant::array_from_iter_with_type(
+            glib::VariantTy::new("{sv}").unwrap(),
+            dict.iter().map(|(k, v)| {
+                glib::Variant::from_dict_entry(&k.to_variant(), &glib::Variant::from_variant(v))
+            }),
+        );
+        let got = parse_monitor_labels(&params);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["DP-1"], "1");
+        assert_eq!(got["HDMI-1"], "2");
+    }
+
+    #[test]
+    fn monitor_labels_are_per_caller_and_leave_with_them() {
+        let one = |c: &str, l: &str| BTreeMap::from([(c.to_owned(), l.to_owned())]);
+        let mut all = BTreeMap::new();
+        all.insert(":1.5".to_owned(), one("DP-1", "1"));
+        all.insert(":1.9".to_owned(), one("DP-1", "9"));
+        all.insert(":1.2".to_owned(), one("DP-2", "2"));
+        let merged = merge_labels(&all);
+        assert_eq!(merged["DP-1"], "1");
+        assert_eq!(merged["DP-2"], "2");
+        all.remove(":1.5");
+        assert_eq!(merge_labels(&all)["DP-1"], "9");
+        all.clear();
+        assert!(merge_labels(&all).is_empty());
+    }
 
     #[test]
     fn show_osd_params_unpack_like_gnome() {
@@ -1028,6 +1194,7 @@ mod tests {
         fn overview_active(&self) -> bool {
             false
         }
+        fn set_monitor_labels(&self, _: &BTreeMap<String, String>) {}
         fn set_accelerator_grabs(
             &self,
             grabs: Vec<tuna_shell_control::AcceleratorGrab>,
@@ -1054,11 +1221,39 @@ mod tests {
             pending_internal: RefCell::new(VecDeque::new()),
             actions,
             watch: RefCell::new(None),
+            labels: RefCell::new(BTreeMap::new()),
             calls: RefCell::new(VecDeque::new()),
             pending_call: RefCell::new(None),
             push_deferred: Cell::new(false),
             introspect: RefCell::new(None),
+            compass_windows: RefCell::new(None),
+            windows_backend: Rc::new(NoWindows),
         }
+    }
+
+    /// Compass's window contract has nothing to act on in these tests.
+    struct NoWindows;
+
+    impl crate::compass_windows::Backend for NoWindows {
+        fn locked(&self) -> bool {
+            true
+        }
+        fn snapshot(
+            &self,
+        ) -> (
+            Vec<crate::compass_windows::Window>,
+            Vec<crate::compass_windows::Workspace>,
+        ) {
+            (Vec::new(), Vec::new())
+        }
+        fn activate_window(&self, _: u32) {}
+        fn close_window(&self, _: u32) {}
+        fn activate_workspace(&self, _: usize) {}
+        fn grants(&self) -> (Vec<String>, Vec<String>) {
+            (Vec::new(), Vec::new())
+        }
+        fn ask(&self, _: &str) {}
+        fn dismiss_prompt(&self) {}
     }
 
     type CallResult = Rc<RefCell<Option<Result<glib::Variant, ()>>>>;
@@ -1579,7 +1774,13 @@ mod grab_flag_tests {
     #[test]
     fn unsupported_flags_return_zero_without_installing_and_reply_indexes_remain_stable() {
         let mut grabs = Grabs::default();
-        let requests = [("r", 128), ("s", 8), ("t", 16), ("r", 128), ("u", 0)];
+        let requests = [
+            ("<Super>r", 128),
+            ("<Super>s", 8),
+            ("<Super>t", 16),
+            ("<Super>r", 128),
+            ("<Super>u", 0),
+        ];
         let actions: Vec<_> = requests
             .iter()
             .map(|(key, flags)| grabs.grab_with_flags(":1.70", key, 1, *flags))
@@ -1592,7 +1793,7 @@ mod grab_flag_tests {
             .any(|grab| grab.keysym == u32::from(b's')));
         assert_eq!(grabs.by_action[&1].flags, 128);
         for flags in [1, 2, 4, 8, 32, 64, 256, u32::MAX] {
-            assert_eq!(grabs.grab_with_flags(":1.71", "v", 1, flags), 0);
+            assert_eq!(grabs.grab_with_flags(":1.71", "<Super>v", 1, flags), 0);
         }
     }
 
@@ -1602,7 +1803,101 @@ mod grab_flag_tests {
             next: INTERNAL_BASE - 1,
             ..Default::default()
         };
-        assert_eq!(grabs.grab_with_flags(":1.72", "r", 1, 128), 0);
+        assert_eq!(grabs.grab_with_flags(":1.72", "<Super>r", 1, 128), 0);
         assert!(grabs.by_action.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod caller_grab_rule_tests {
+    use super::*;
+
+    #[test]
+    fn typing_keys_need_a_chord() {
+        for typed in [
+            0x61,
+            0x41,
+            0x31,
+            0x20,
+            0x21,
+            0xff0d,
+            0xff08,
+            0xff09,
+            0xff1b,
+            0xffff,
+            0xff51,
+            0xffb1,
+            0xe9,
+            0x0100_20ac,
+            0xfe51,
+        ] {
+            assert!(!caller_may_grab(typed, 0), "{typed:#x}");
+            assert!(
+                !caller_may_grab(typed, tuna_shell_control::MOD_SHIFT),
+                "{typed:#x} with Shift"
+            );
+            assert!(
+                caller_may_grab(typed, tuna_shell_control::MOD_LOGO),
+                "{typed:#x} with Super"
+            );
+        }
+    }
+
+    #[test]
+    fn keys_that_type_nothing_stay_grabbable_alone() {
+        for key in [
+            0x1008_ff13,
+            0x1008_ff14,
+            0x1008_ff02,
+            0xffbe,
+            0xffc9,
+            0xffe0,
+            0xff61,
+            0xff13,
+            0xff67,
+            0x1008_11b8,
+        ] {
+            assert!(caller_may_grab(key, 0), "{key:#x}");
+            assert!(
+                caller_may_grab(key, tuna_shell_control::MOD_SHIFT),
+                "{key:#x} with Shift"
+            );
+        }
+        assert!(!caller_may_grab(0xffe1, 0));
+    }
+
+    #[test]
+    fn callers_cannot_grab_the_keys_people_type_with() {
+        let all = tuna_shell_control::MODE_NORMAL
+            | tuna_shell_control::MODE_OVERVIEW
+            | tuna_shell_control::MODE_LOCK_SCREEN
+            | tuna_shell_control::MODE_UNLOCK_SCREEN;
+        let mut grabs = Grabs::default();
+        for typed in [
+            "a",
+            "<Shift>a",
+            "1",
+            "<Shift>exclam",
+            "space",
+            "Return",
+            "BackSpace",
+            "Tab",
+            "Left",
+            "KP_1",
+        ] {
+            assert_eq!(grabs.grab(":1.5", typed, all), 0, "{typed} in every mode");
+            assert_eq!(grabs.grab(":1.5", typed, 0), 0, "{typed} in the session");
+        }
+        assert!(grabs.by_action.is_empty());
+        for shortcut in [
+            "XF86AudioRaiseVolume",
+            "<Shift>XF86AudioRaiseVolume",
+            "F12",
+            "Print",
+            "<Super>p",
+            "<Control><Alt>a",
+        ] {
+            assert_ne!(grabs.grab(":1.5", shortcut, all), 0, "{shortcut}");
+        }
     }
 }

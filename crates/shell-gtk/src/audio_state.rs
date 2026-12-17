@@ -27,6 +27,9 @@ pub struct Output {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub recording: bool,
+    /// A running video capture stream is linked to a camera node
+    /// (GNOME's `Shell.CameraMonitor`: any app holding a camera).
+    pub camera_in_use: bool,
     pub source: Option<(f64, bool)>,
     pub sink: Option<(f64, bool)>,
     /// None until the default node reports a recognized playback state.
@@ -266,6 +269,12 @@ impl AudioState {
                 })
             {
                 snapshot.recording = true;
+            }
+            if class == "Stream/Input/Video"
+                && object["info"]["state"] == "running"
+                && self.video_stream_captures_camera(id)
+            {
+                snapshot.camera_in_use = true;
             }
             let is_default_sink =
                 props["node.name"].as_str() == default_sink.as_deref() && default_sink.is_some();
@@ -522,6 +531,32 @@ mod tests {
         );
         assert_eq!(s.snapshot().source, a.source);
         assert!(s.snapshot().sink.is_none());
+    }
+
+    #[test]
+    fn camera_in_use_needs_a_running_stream_linked_to_a_camera() {
+        let mut s = privacy_graph();
+        // Stream 61 is running and linked to the v4l2 camera.
+        assert!(s.snapshot().camera_in_use);
+        // A screen-share feed (linked to a non-camera producer) is not.
+        feed(&mut s, json!([{"id":70,"info":null}]));
+        assert!(!s.snapshot().camera_in_use);
+        // Linked but idle: the app holds no frames.
+        feed(
+            &mut s,
+            json!([
+                {"id":61,"info":{"state":"idle","props":{"media.class":"Stream/Input/Video"}}},
+                {"id":70,"info":{"state":"active","output-node-id":60,"input-node-id":61}}
+            ]),
+        );
+        assert!(!s.snapshot().camera_in_use);
+        feed(
+            &mut s,
+            json!([{"id":61,"info":{"state":"running","props":{"media.class":"Stream/Input/Video"}}}]),
+        );
+        assert!(s.snapshot().camera_in_use);
+        feed(&mut s, json!([{"id":61,"info":null}]));
+        assert!(!s.snapshot().camera_in_use);
     }
 
     fn privacy_graph() -> AudioState {

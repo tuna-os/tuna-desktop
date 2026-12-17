@@ -161,11 +161,41 @@ def valid_inventory_error(value):
     if "returncode" in value and (value["exception_type"] != "CalledProcessError"
                                   or type(value["returncode"]) is not int or not -255 <= value["returncode"] <= 255):
         return False
-    frames = value["frames"]
+    return valid_probe_frames(value["frames"])
+
+
+def valid_probe_frames(frames):
+    """A guest helper's own bounded (function, line) frames."""
     return type(frames) is list and len(frames) <= 16 and all(
         type(frame) is list and len(frame) == 2 and type(frame[0]) is str
         and INVENTORY_FRAME_NAME.fullmatch(frame[0]) is not None
         and type(frame[1]) is int and 0 < frame[1] <= 1000000 for frame in frames)
+
+
+def valid_core_apps_error(value):
+    if (type(value) is not dict or not {'domain', 'operation', 'exception_type', 'sites'} <= set(value)
+            or not set(value) <= {'domain', 'operation', 'exception_type', 'sites', 'returncode', 'errno',
+                                  'stderr'}):
+        return False
+    if 'stderr' in value and (type(value['stderr']) is not str or not 0 < len(value['stderr']) <= 2000):
+        return False
+    if (type(value['domain']) is not str
+            or value['domain'] not in {'arguments', 'desktop', 'basic', 'data', 'media', 'system', 'web', 'autotz'}):
+        return False
+    if (type(value['operation']) is not str or re.fullmatch(r'[a-z][a-z0-9-]{0,63}', value['operation']) is None
+            or type(value['exception_type']) is not str
+            or re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}', value['exception_type']) is None
+            or type(value['sites']) is not list or not 1 <= len(value['sites']) <= 4):
+        return False
+    for site in value['sites']:
+        if (type(site) is not dict or set(site) != {'module', 'line', 'function'}
+                or type(site['module']) is not str or re.fullmatch(r'[a-z_]+\.py', site['module']) is None
+                or type(site['line']) is not int or not 0 < site['line'] <= 1000000
+                or type(site['function']) is not str
+                or re.fullmatch(r'[A-Za-z_<][A-Za-z0-9_<>]{0,79}', site['function']) is None):
+            return False
+    return all(type(value[key]) is int and -4095 <= value[key] <= 4095
+               for key in ('returncode', 'errno') if key in value)
 
 
 def valid_tour_public_ui_error(value):
@@ -174,6 +204,31 @@ def valid_tour_public_ui_error(value):
     if type(value) is not dict or value.get("stage") != "unstaged":
         return False
     return valid_inventory_error(value)
+
+
+COLOUR_OS_ERRORS = {"OSError", "FileNotFoundError", "FileExistsError", "PermissionError",
+                    "ProcessLookupError", "NotADirectoryError", "IsADirectoryError",
+                    "BlockingIOError", "TimeoutError", "InterruptedError"}
+
+
+def valid_colour_error(value):
+    """tuna-vm-colour's failure record: fixed operation and exception type,
+    bounded errno and the helper's own (function, line) frames; never
+    exception text, arguments or paths."""
+    types = COLOUR_OS_ERRORS | {"RuntimeError", "ValueError", "TypeError", "KeyError", "IndexError",
+                                "AttributeError", "StopIteration", "JSONDecodeError",
+                                "UnicodeDecodeError", "CalledProcessError", "TimeoutExpired", "OtherError"}
+    operations = {"init", "start", "state", "ack", "finish", "cleanup", "file", "unknown"}
+    base = {"operation", "exception_type", "frames"}
+    if type(value) is not dict or not base <= set(value) or not set(value) <= base | {"errno"}:
+        return False
+    if (type(value["operation"]) is not str or value["operation"] not in operations
+            or type(value["exception_type"]) is not str or value["exception_type"] not in types):
+        return False
+    if "errno" in value and (value["exception_type"] not in COLOUR_OS_ERRORS or type(value["errno"]) is not int
+                             or not 0 <= value["errno"] <= 4095):
+        return False
+    return valid_probe_frames(value["frames"])
 
 
 # Lifecycle actions whose failure prints one bounded, validated record on
@@ -213,11 +268,13 @@ FAILURE_RECORDS = {"orca-read": ("orca_read_error", valid_orca_read_error),
                    "strip-stop": ("strip_stop_error", valid_strip_stop_error),
                    "delayed-auth-state": ("delayed_auth_error", valid_delayed_auth_error),
                    "inventory": ("inventory_error", valid_inventory_error),
+                   "core-apps": ("core_apps_error", valid_core_apps_error),
                    "autotz": ("autotz_error", valid_autotz_error),
-                   "tour-public-ui": ("tour_public_ui_error", valid_tour_public_ui_error)}
+                   "tour-public-ui": ("tour_public_ui_error", valid_tour_public_ui_error),
+                   "colour": ("colour_error", valid_colour_error)}
 # Records that must be the whole output and are logged before raising, so a
 # caller's cleanup failure cannot hide them.
-LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "autotz"}
+LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "core-apps", "autotz", "colour"}
 def speech_failure_diagnostic(encoded):
     if not isinstance(encoded, str) or len(encoded) > 5464:
         return None
@@ -279,14 +336,27 @@ def speech_failure_diagnostic(encoded):
 class GuestAgent:
     """One owned QGA stream; deadline failure poisons it instead of accepting stale replies.
 
-    Transport retirement is not guest-exec child retirement. A timed-out guest PID
-    stays recorded for separate exact-owner cleanup by the installed proof runner.
+    Transport retirement is not guest-exec child retirement. After an operation
+    deadline the timed-out child's status is grace-polled: the operation still
+    fails at its deadline, but a child seen exiting within RETIREMENT_GRACE is
+    confirmed retired. Otherwise its guest PID stays recorded for separate
+    exact-owner cleanup by the installed proof runner.
     """
-    MAX_REPLY = 1024 * 1024
+    # One reply is bounded by what QGA itself can send: guest-exec captures at
+    # most GUEST_EXEC_MAX_OUTPUT (16 MiB, qemu qga/commands.c) per stream and
+    # guest-exec-status returns both streams base64-encoded. A smaller bound
+    # rejects complete in-bound guest output, e.g. an 8192-node AT-SPI tree.
+    GUEST_EXEC_MAX_OUTPUT = 16 * 1024 * 1024
+    MAX_REPLY = 2 * 4 * -(-GUEST_EXEC_MAX_OUTPUT // 3) + 65536
+    # Bounds only the retirement observation after a missed deadline, never an
+    # operation's own budget or verdict (#1013).
+    RETIREMENT_GRACE = 10
 
+    # The consumer's absolute deadline covers acquisition and all nested QGA
+    # operations; reconnecting cannot reset its finite action budget.
     def __init__(self, path, *, deadline=None):
         if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
-            raise ValueError("finite absolute guest-agent deadline required")
+            raise ValueError("finite absolute guest-agent acquisition/command deadline required")
         self._caller_deadline = deadline
         self._path = path
         self.buffer = bytearray()
@@ -354,6 +424,12 @@ class GuestAgent:
                 self._connect(min(deadline, time.monotonic() + attempt))
             except TimeoutError:
                 continue
+            except BlockingIOError:
+                # A full chardev listen backlog (EAGAIN) is transient: QEMU has
+                # not accepted the earlier reopened connections yet. Back off
+                # briefly and reopen instead of failing the whole resync.
+                time.sleep(max(0, min(.05, deadline - time.monotonic())))
+                continue
             return connections
         self._poison()
         raise TimeoutError(f"guest-agent wake resynchronization: no guest-sync reply on "
@@ -417,6 +493,10 @@ class GuestAgent:
         caller_deadline = getattr(self, "_caller_deadline", None)
         if caller_deadline is not None:
             deadline = min(deadline, caller_deadline)
+        return self._exchange(name, deadline, arguments)
+
+    def _exchange(self, name, deadline, arguments):
+        """One correlated request/reply bounded by exactly `deadline`."""
         if getattr(self, "poisoned", False):
             raise RuntimeError("guest-agent transport poisoned")
         try:
@@ -458,7 +538,10 @@ class GuestAgent:
         finally:
             self._poison()
 
-    def run(self, action, *arguments, timeout=30):
+    def run(self, action, *arguments, timeout=30, log_failure=True):
+        # log_failure=False is for polls that retry an expected failure (for
+        # example inventory before the compositor's first state snapshot) and
+        # own the record via the raised message instead.
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("finite positive guest-agent operation timeout required")
         path = "/usr/libexec/tuna-vm-lifecycle"
@@ -507,8 +590,8 @@ class GuestAgent:
                 status = self.command("guest-exec-status", pid=pid, deadline=deadline)
             except TimeoutError as error:
                 self._poison()
-                raise TimeoutError(f"guest lifecycle {action} timed out awaiting guest-exec-status "
-                                   f"for pid {pid}; child retirement unconfirmed ({error})") from error
+                raise self._retire_after_timeout(
+                    action, pid, f"timed out awaiting guest-exec-status for pid {pid}", error) from error
             except BaseException:
                 self._poison()
                 raise
@@ -545,7 +628,7 @@ class GuestAgent:
                         except (binascii.Error, ValueError, UnicodeDecodeError, AttributeError, TypeError):
                             diagnostic = None
                         if valid(diagnostic):
-                            if action in LOGGED_FAILURE_RECORDS:
+                            if action in LOGGED_FAILURE_RECORDS and log_failure:
                                 # Preserve the sanitized reason before a caller's
                                 # cleanup (restore-unlock, Orca reset) can itself fail.
                                 print(f"tuna-vm-lane: {action} failure " + json.dumps(diagnostic), flush=True)
@@ -553,8 +636,39 @@ class GuestAgent:
                     raise RuntimeError(f"guest lifecycle {action} failed (exit={status.get('exitcode')})")
                 return json.loads(base64.b64decode(status.get("out-data", ""), validate=True))
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        raise self._retire_after_timeout(action, pid, "timed out")
+
+    def _retire_after_timeout(self, action, pid, reason, error=None):
+        """Grace-poll a timed-out child's guest-exec-status past the missed
+        deadline and return the TimeoutError the operation fails with.
+
+        The verdict stays a timeout; only a child observed exiting within
+        RETIREMENT_GRACE is cleared to "none" (a late retirement), so a clock
+        expiry no longer leaves the caller holding an unretired child (#1013).
+        A transport that timed out mid-reply is replaced first: the new
+        connection's guest-sync-delimited discards the stale reply.
+        """
+        grace = time.monotonic() + self.RETIREMENT_GRACE
+        cause = f"{reason} ({error})" if error is not None else reason
+        try:
+            if getattr(self, "poisoned", False):
+                self._connect(grace)
+            while True:
+                status = self._exchange("guest-exec-status", grace, {"pid": pid})
+                if not isinstance(status, dict) or type(status.get("exited")) is not bool:
+                    raise RuntimeError("invalid guest-exec status")
+                if status["exited"]:
+                    break
+                time.sleep(min(0.1, self._remaining(grace)))
+        except Exception as failure:
+            self._poison()
+            return TimeoutError(f"guest lifecycle {action} {cause}; child retirement unconfirmed "
+                                f"after {self.RETIREMENT_GRACE}s grace ({type(failure).__name__})")
         self._poison()
-        raise TimeoutError(f"guest lifecycle {action} timed out; child retirement unconfirmed")
+        self.pending_guest_pid = None
+        self.guest_exec_state = "none"
+        return TimeoutError(f"guest lifecycle {action} {cause}; child retired late "
+                            f"(exit={status.get('exitcode')}) within {self.RETIREMENT_GRACE}s grace")
 
     def close(self):
         self._poison()

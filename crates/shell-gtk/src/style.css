@@ -2,6 +2,18 @@
    (docs: parity ledger P-PN-*). Libadwaita supplies the widget look;
    these rules only shape the shell-specific surfaces. */
 
+/* GNOME's stage: St's theme context starts every node from the
+   interface font (org.gnome.desktop.interface font-name, at
+   text-scaling-factor x 96 dpi), and gnome-shell 51's stylesheet sizes
+   text in em of it (its fontsize() mixin: 9pt is 0.818em, 15pt 1.364em
+   at the default 11pt). Every shell window starts there too; build()
+   swaps in the user's font (fonts.rs) and GTK's dpi follows the text
+   scaling factor, so the em sizes below follow both live. */
+window {
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+
 window.tuna-panel {
   background-color: #000000;
   /* GNOME's #panel eases between black and see-through over 250 ms
@@ -93,7 +105,18 @@ window.tuna-panel.overview.shaded {
   background-color: shade(#c01c28, 1.1);
 }
 
-/* #panel .privacy-indicator: the microphone while an app records. */
+/* #panel .screen-sharing-indicator: a filled $privacy_indicator_color
+   ($orange_3 on the dark panel) button, white icons 6px apart. */
+.tuna-panel button.panel-button.screen-sharing-indicator {
+  background-color: #ff7800;
+  color: #ffffff;
+}
+.tuna-panel button.panel-button.screen-sharing-indicator:hover {
+  background-color: shade(#ff7800, 1.1);
+}
+
+/* #panel .privacy-indicator: the microphone while an app records, and
+   the remote access applet's record icon. */
 .tuna-panel .privacy-indicator {
   color: #ff7800;
 }
@@ -129,8 +152,10 @@ popover.tuna-shell-popover > contents {
 }
 
 /* Quick settings, measured against GNOME Shell 51 (.quick-settings):
-   18px padding, 36px corners, a 364px grid of 176x48 toggles 12px
-   apart, 38px round system buttons. */
+   18px padding, 36px corners, a grid of 12em by 48px toggles (364px
+   of 176x48 at 11pt) 12px apart, 38px round system buttons. The
+   toggles' width is in em, as GNOME's `.quick-toggle { min-width: 12em;
+   max-width: 12em }`, so labels fit at large text scaling (#1707). */
 popover.tuna-qs > contents {
   padding: 18px;
   border-radius: 36px;
@@ -170,11 +195,71 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: #525256;
 }
 
-.tuna-qs .qs-toggle {
-  /* GTK's min-width excludes padding: 149 + 15 + 12 = GNOME's 176. */
-  min-width: 149px;
-  min-height: 48px;
+/* GNOME 51 `.keyboard-brightness-level .button:checked` extends
+   %default_button: the checked level is drawn in the accent colour. */
+.tuna-qs .keyboard-brightness-level .qs-round:checked {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+/* The battery pill leading the system row (GNOME 51 .quick-settings-
+   system-item .power-item): a quick toggle's pill, padding and bold
+   title, sized to its content and the row's 38px buttons. */
+.tuna-qs .qs-power-item {
+  min-width: 0;
+  min-height: 38px;
   padding: 0 12px 0 15px;
+  border-radius: 999px;
+  background-color: #48484b;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.tuna-qs .qs-power-item:dir(rtl) {
+  padding: 0 15px 0 12px;
+}
+
+.tuna-qs .qs-power-item:hover {
+  background-color: #525256;
+}
+
+/* `decorate-shell`: a tone and a badge the shell draws on the power
+   pill for an extension. Only these three tones exist. */
+.tuna-qs .qs-power-item.tuna-tone-accent {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+.tuna-qs .qs-power-item.tuna-tone-warning {
+  background-color: @warning_bg_color;
+  color: @warning_fg_color;
+}
+
+.tuna-qs .qs-power-item.tuna-tone-error {
+  background-color: @error_bg_color;
+  color: @error_fg_color;
+}
+
+.tuna-qs .qs-power-item .tuna-badge {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 999px;
+  padding: 0 4px;
+  background-color: currentColor;
+}
+
+.tuna-qs .qs-power-item .tuna-badge-count {
+  font-size: 0.8em;
+  font-weight: bold;
+  background-color: alpha(currentColor, 0.25);
+}
+
+.tuna-qs .qs-toggle {
+  /* GTK's min-width excludes padding, so the pill's 15px and 12px
+     sides are margins on its content and the toggle is GNOME's 12em. */
+  min-width: 12em;
+  min-height: 48px;
+  padding: 0;
   border-radius: 999px;
   background-color: #48484b;
   color: #ffffff;
@@ -194,25 +279,32 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: shade(@accent_bg_color, 1.08);
 }
 
+.tuna-qs .qs-toggle > .qs-toggle-content {
+  margin: 0 12px 0 15px;
+}
+
 .tuna-qs .qs-title {
   font-weight: bold;
 }
 
 .tuna-qs .qs-subtitle {
-  font-size: 9pt;
+  font-size: 0.818em;
   font-weight: normal;
 }
 
 /* A toggle with a menu: the pill splits into the toggle, a 1px
    separator and a 36px arrow. */
 .tuna-qs .qs-toggle-has-menu {
-  min-width: 176px;
+  min-width: 12em;
 }
 
 .tuna-qs .qs-toggle.has-menu {
   min-width: 0;
-  padding-right: 9px;
   border-radius: 999px 0 0 999px;
+}
+
+.tuna-qs .qs-toggle.has-menu > .qs-toggle-content {
+  margin-right: 9px;
 }
 
 .tuna-qs .qs-separator {
@@ -267,7 +359,7 @@ popover.tuna-qs.qs-dimmed > contents {
 }
 
 .tuna-qs .qs-menu-title {
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: bold;
 }
 
@@ -316,7 +408,7 @@ popover.tuna-cal > contents {
 
 .tuna-cal .message-list-placeholder {
   color: rgba(255, 255, 255, 0.45);
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: bold;
 }
 
@@ -401,7 +493,7 @@ popover.tuna-cal > contents {
 }
 
 .tuna-cal .datemenu-today-button .date-label {
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: 800;
 }
 
@@ -436,7 +528,7 @@ popover.tuna-cal > contents {
   min-width: 20px;
   margin: 4px;
   padding: 3px 6px;
-  font-size: 9pt;
+  font-size: 0.818em;
   font-weight: bold;
   color: rgba(255, 255, 255, 0.5);
 }
@@ -447,7 +539,7 @@ popover.tuna-cal > contents {
   margin: 2px;
   padding: 0;
   border-radius: 999px;
-  font-size: 9pt;
+  font-size: 0.818em;
   font-weight: bold;
   font-feature-settings: "tnum";
   background-color: #36363a;
@@ -716,19 +808,24 @@ window.tuna-overview-grid {
 }
 
 .overview-dash .dash-tile .overview-icon {
+  /* No fill of its own (GNOME's .overview-tile): an opaque #38383b box
+     showed as a highlighted square behind every icon once the dash went
+     translucent under the shell blur (#1874). The highlights below are
+     white overlays, so they land on #444447 and #4b4b4f over the opaque
+     dash and stay highlights over the blurred one. */
   padding: 6px;
   border-radius: 16px;
-  background-color: #38383b;
+  background-color: transparent;
   color: #fafafb;
 }
 
 .overview-dash .dash-tile:hover .overview-icon {
-  background-color: #444447;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 .overview-dash .dash-tile:checked .overview-icon {
   /* Show Apps while the app grid is up. */
-  background-color: #4b4b4f;
+  background-color: rgba(255, 255, 255, 0.1);
 }
 
 .overview-dash .app-grid-running-dot {
@@ -767,8 +864,10 @@ popover.dash-label-popover > contents {
 
 /* GNOME 51's app results (.grid-search-results): no card, 145px tiles
    (.grid-search-result: 12px padding, 24px corners, a 96px icon) 30px
-   apart, 21px under the entry; the first, Enter's target, is
-   highlighted (st-lighten(#222226, 8%)). */
+   apart, 21px under the entry. The default result, Enter's target, is
+   :selected (st-lighten(#222226, 8%)) while the entry holds the keys;
+   once the arrows move the focus into the results the focused tile is
+   the one highlighted, as the grid's (.overview-tile:focus) (#1516). */
 .overview-results {
   background: none;
   padding: 0;
@@ -792,6 +891,14 @@ popover.dash-label-popover > contents {
 
 .tuna-overview-search .overview-results .overview-app.selected {
   background-color: #35353b;
+}
+
+/* :focus, not :focus-visible, which GTK drops 3 s after the last key:
+   St's :focus stays while the result holds the keys. */
+.tuna-overview-search .overview-results .overview-app:focus {
+  background-color: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 2px rgba(121, 160, 208, 0.8);
+  outline: none;
 }
 
 .overview-app {
@@ -845,9 +952,12 @@ window.tuna-banners {
 }
 
 .message-header .event-time {
-  font-size: 9pt;
+  font-size: 0.818em;
 }
 
+/* The header's round buttons: expand (banners) and close. Expanded, the
+   expand arrow turns over (messageList.js rotates it 180 degrees). */
+.message-expand-button,
 .message-close-button {
   min-width: 28px;
   min-height: 28px;
@@ -858,8 +968,13 @@ window.tuna-banners {
   box-shadow: none;
 }
 
+.message-expand-button:hover,
 .message-close-button:hover {
   background-color: rgba(255, 255, 255, 0.25);
+}
+
+.message.expanded .message-expand-button image {
+  -gtk-icon-transform: rotate(180deg);
 }
 
 .message-content {
@@ -868,6 +983,20 @@ window.tuna-banners {
 
 .message-title {
   font-weight: bold;
+}
+
+/* A notification's own icon (org.gtk.Notifications' `icon`), GNOME 51's
+   .message-box .message-icon: 48px beside the text, 12px from it; a
+   symbolic one 16px on a round tint. */
+.message-box .message-icon {
+  margin: 6px 0 6px 6px;
+}
+
+.message-box .message-icon.message-themed-icon {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.07);
 }
 
 /* Notification groups, GNOME 51's NotificationMessageGroup: collapsed,
@@ -894,6 +1023,51 @@ window.tuna-banners {
 
 .message-view .message-group.collapsed .message {
   margin-bottom: 0;
+}
+
+/* The calendar's MediaMessages (_message-list.scss `.message-box`,
+   `.media-message`, `.message-media-control`): the cover beside the
+   track, 48px with $base_border_radius corners, the themed fallback a
+   32px icon on a faint 48px tile; flat controls that light up under the
+   pointer (lighten($hover_bg_color, 5%)) and grey out while insensitive
+   (lighten($insensitive_fg_color, 5%)). */
+.message-view .media-message .message-box {
+  padding: 6px;
+}
+
+.message-view .media-message .message-icon {
+  margin-right: 6px;
+  border-radius: 8px;
+}
+
+.message-view .media-message .message-icon.message-themed-icon {
+  min-width: 48px;
+  min-height: 48px;
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.message-view .message-media-control {
+  min-width: 0;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  box-shadow: none;
+  color: #ffffff;
+}
+
+.message-view .message-media-control:hover {
+  background-color: #5c5c61;
+}
+
+.message-view .message-media-control:active {
+  background-color: #616166;
+}
+
+.message-view .message-media-control:disabled {
+  /* GNOME's insensitive colour, without libadwaita's extra fade. */
+  filter: none;
+  color: #a8a8aa;
 }
 
 .message-stack-card {
@@ -949,23 +1123,33 @@ window.tuna-banners {
   min-width: 420px;
 }
 
-.provider-result:hover {
+.provider-result:hover,
+.provider-result.selected {
   background-color: alpha(#ffffff, 0.1);
+}
+
+/* A focused list result or provider icon: the focus ring (#1516). */
+.tuna-overview-search .overview-providers .provider-result:focus,
+.tuna-overview-search .overview-providers .provider-app:focus {
+  background-color: alpha(#ffffff, 0.1);
+  box-shadow: inset 0 0 0 2px rgba(121, 160, 208, 0.8);
+  outline: none;
 }
 
 .provider-result-name {
   font-weight: bold;
 }
 
-/* Alt-Tab, GNOME 51's AppSwitcher (.switcher-list): #2e2e33, 28px
-   corners, 12px padding; 12px between tiles; the selected tile at 20%
-   white, 16px corners. */
+/* Alt-Tab, GNOME 51's AppSwitcher (.switcher-list, %osd_panel): #2e2e33
+   inside a 1px 2% white border, 28px corners, 12px padding; 12px between
+   tiles; the selected tile at 20% white, 16px corners. */
 window.tuna-switcher {
   background: none;
 }
 
 .tuna-switcher .switcher-list {
   padding: 12px 12px 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.02);
   border-radius: 28px;
   background-color: #2e2e33;
   box-shadow: 0 8px 8px 0 rgba(0, 0, 0, 0.2);
@@ -973,6 +1157,29 @@ window.tuna-switcher {
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
   margin: 16px;
+}
+
+/* GNOME 51's WindowSwitcher (altTab.js): square items around a 128px
+   preview and one title under them, the list's bottom padding between,
+   then the padding again. */
+.tuna-switcher .switcher-list.window-switcher {
+  padding: 12px;
+}
+
+.tuna-switcher .window-switcher-title {
+  margin-top: 12px;
+}
+
+/* The same list on the surface over the window images, holding only
+   the app icons: nothing else of it is painted. */
+.tuna-switcher .switcher-list.switcher-icons {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+
+.tuna-switcher .switcher-icons .window-switcher-title {
+  color: transparent;
 }
 
 .tuna-switcher .item-box {
@@ -997,6 +1204,12 @@ window.tuna-switcher {
   min-height: 96px;
 }
 
+/* GNOME 51's CtrlAltTabPopup (ctrlAltTab.js): the switcher list with
+   square items, each group's 96px symbolic icon over its name. */
+.tuna-switcher .ctrl-alt-tab-switcher {
+  padding: 12px;
+}
+
 /* GNOME's ThumbnailSwitcher: the same list, 2px around each frame,
    6px to the title; frames 256px wide with 8px corners. */
 .tuna-switcher .thumbnail-switcher {
@@ -1013,9 +1226,10 @@ window.tuna-switcher {
   border-radius: 8px;
 }
 
+/* GNOME's arrow under an app with several windows: an 8x4 triangle 4px
+   under the tile, in the bottom padding (AppSwitcher vfunc_allocate). */
 .tuna-switcher .switcher-arrow {
-  margin: 4px 0 0 0;
-  min-height: 8px;
+  margin: 4px 0;
 }
 
 /* End-session dialog, GNOME 51's ModalDialog: the screen dimmed with
@@ -1050,7 +1264,7 @@ window.tuna-audio-device-selection {
 .tuna-end-session .message-dialog-title,
 .tuna-audio-device-selection .message-dialog-title,
 .tuna-close-dialog .message-dialog-title {
-  font-size: 15pt;
+  font-size: 1.364em;
   font-weight: 800;
 }
 
@@ -1114,7 +1328,7 @@ window.tuna-close-dialog {
 }
 
 .tuna-end-session .dialog-list-item-description {
-  font-size: 9pt;
+  font-size: 0.818em;
   color: #f2f2f2;
 }
 
@@ -1146,7 +1360,7 @@ window.tuna-close-dialog {
   box-shadow: inset 0 0 0 2px rgba(121, 160, 208, 0.8);
 }
 .tuna-run-dialog .run-dialog-description {
-  font-size: 9pt;
+  font-size: 0.818em;
   color: #c4c4c7;
 }
 
@@ -1254,12 +1468,12 @@ window.tuna-lock .unlock-screen-panel .system-status-icon {
 
 /* .unlock-dialog-clock: spacing 2em between time and date. */
 window.tuna-lock .unlock-dialog-clock-time {
-  font-size: 96px;
+  font-size: 6.546em;
   font-weight: 800;
   font-feature-settings: "tnum";
 }
 window.tuna-lock .unlock-dialog-clock-date {
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 400;
   margin-top: 29px;
 }
@@ -1284,7 +1498,7 @@ window.tuna-lock .user-icon {
   color: #fafafb;
 }
 window.tuna-lock .user-widget-label {
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 400;
   margin-top: 24px;
   margin-bottom: 20px;
@@ -1312,10 +1526,14 @@ window.tuna-lock .login-dialog-prompt-entry-area {
 }
 /* The entry: 12px corners, white at 11% (GNOME's focused mix) under a
    2px ring at 20%; right padding puts the peek icon where St puts it,
-   clear of the Submit arrow. */
+   clear of the Submit arrow. The 17px start inset is the text's margin,
+   not the entry's padding: GTK leaves an entry's start padding out of
+   the AT-SPI extents of its icons, so with padding the peek icon was
+   announced 17px left of where it is drawn and a click at its reported
+   centre landed in the text (V-LOCKDOWN-SHOW-PASSWORD). */
 window.tuna-lock entry.login-dialog-prompt-entry {
   min-height: 45px;
-  padding: 0 46px 0 17px;
+  padding: 0 46px 0 0;
   border-radius: 12px;
   background-color: rgba(250, 250, 251, 0.1);
   color: rgba(250, 250, 251, 0.7);
@@ -1327,6 +1545,9 @@ window.tuna-lock entry.login-dialog-prompt-entry:focus-within {
   color: #fafafb;
   box-shadow: inset 0 0 0 2px rgba(250, 250, 251, 0.2);
   outline: none;
+}
+window.tuna-lock entry.login-dialog-prompt-entry > text {
+  margin-left: 17px;
 }
 window.tuna-lock entry.login-dialog-prompt-entry text placeholder {
   color: rgba(250, 250, 251, 0.7);
@@ -1348,6 +1569,7 @@ window.tuna-lock button.next-button {
   filter: none;
 }
 window.tuna-lock .caps-lock-warning-label {
+  font-size: 0.818em;
   color: #cd9309;
   margin-top: 9px;
   padding-bottom: 8px;
@@ -1397,6 +1619,32 @@ window.tuna-lock .unlock-dialog-notification-count-text {
   background-color: rgba(250, 250, 251, 0.1);
   border-radius: 999px;
 }
+/* Its MediaMessages (_login-lock.scss `.message`, _message-list.scss
+   `.media-message`, `.message-media-control`): the same card, a 48px
+   cover (32px for the themed fallback) with 6px corners, transparent
+   controls dimmed to half while insensitive. */
+window.tuna-lock .unlock-dialog-notifications-container .message {
+  padding: 12px 16px;
+  border-radius: 16px;
+  background-color: rgba(250, 250, 251, 0.1);
+  color: #fafafb;
+}
+window.tuna-lock .unlock-dialog-notifications-container .message .message-header {
+  min-height: 0;
+  color: #fafafb;
+}
+window.tuna-lock .media-message .message-icon {
+  border-radius: 6px;
+}
+window.tuna-lock .message-media-control {
+  padding: 0 18px;
+  border-radius: 6px;
+  background-color: transparent;
+  color: #fafafb;
+}
+window.tuna-lock .message-media-control:disabled {
+  opacity: 0.5;
+}
 
 /* GNOME 51's OSD (.osd-window): a #2e2e33 pill, 12px by 18px of
    padding, a 32px icon, bold label, and a 160px level bar. */
@@ -1421,6 +1669,23 @@ window.tuna-osd .level {
 }
 window.tuna-osd .level.after-label {
   margin-bottom: 4px;
+}
+
+/* GNOME 51's monitor labels (.osd-monitor-label): 3em numbers, 32px
+   of padding, in the top-left corner of the monitor. */
+window.tuna-monitor-label {
+  background: none;
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+window.tuna-monitor-label .osd-monitor-label {
+  color: #ffffff;
+  background-color: rgba(46, 46, 51, 0.9);
+  border-radius: 12px;
+  margin: 32px;
+  padding: 12px 24px;
+  font-size: 3em;
+  font-weight: bold;
 }
 
 /* GNOME 51's pad OSD (_osd.scss `.pad-osd-window`): 32px of padding on
@@ -1496,6 +1761,140 @@ window.tuna-window-menu .popup-separator-menu-item-separator {
   background-color: rgba(255, 255, 255, 0.1);
 }
 
+/* Tray (AppIndicator) menus: GNOME 51's popup menu (_popovers.scss) as
+   the AppIndicator extension builds it (dbusMenu.js). Flat 37px rows
+   (9px 12px padding, 6px spacing) with 12px corners, hovered or focused
+   at #535359; every row keeps the 16px ornament column
+   (.popup-ornamented-menu-item: 6px start padding) so labels line up,
+   submenu rows included; 1px separators in a 19px row; an open submenu
+   sits on #56565c with square inner corners. Without these rules the
+   rows fell back to libadwaita's raised buttons and the separators to
+   zero height (himachal, 2026-12-04). */
+popover.tuna-tray-menu .popup-menu-content {
+  min-width: 210px;
+}
+popover.tuna-tray-menu button.popup-menu-item {
+  min-height: 19px;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
+  color: #ffffff;
+  font-weight: normal;
+  outline: none;
+  transition: background-color 100ms;
+}
+popover.tuna-tray-menu button.popup-menu-item.popup-ornamented-menu-item {
+  padding-left: 6px;
+}
+popover.tuna-tray-menu button.popup-menu-item:hover,
+popover.tuna-tray-menu button.popup-menu-item:focus {
+  background-color: #535359;
+}
+popover.tuna-tray-menu button.popup-menu-item:active {
+  background-color: #58585e;
+}
+popover.tuna-tray-menu button.popup-menu-item:disabled {
+  color: rgba(255, 255, 255, 0.5);
+  background: none;
+  filter: none;
+  opacity: 1;
+}
+popover.tuna-tray-menu button.popup-menu-item:disabled label {
+  color: rgba(255, 255, 255, 0.5);
+}
+popover.tuna-tray-menu .popup-menu-ornament,
+popover.tuna-tray-menu .popup-menu-icon,
+popover.tuna-tray-menu .popup-menu-arrow {
+  min-width: 16px;
+  min-height: 16px;
+  -gtk-icon-size: 16px;
+}
+popover.tuna-tray-menu .popup-separator-menu-item {
+  min-height: 19px;
+  padding: 0 12px;
+}
+popover.tuna-tray-menu .popup-separator-menu-item-separator {
+  min-height: 1px;
+  background-color: rgba(255, 255, 255, 0.1);
+}
+popover.tuna-tray-menu button.popup-submenu-menu-item.open {
+  background-color: #535359;
+  border-radius: 12px 12px 0 0;
+}
+popover.tuna-tray-menu .popup-sub-menu {
+  margin-bottom: 6px;
+  border-radius: 0 0 13px 13px;
+  background-color: #56565c;
+}
+popover.tuna-tray-menu .popup-sub-menu button.popup-menu-item {
+  border-radius: 0;
+}
+popover.tuna-tray-menu .popup-sub-menu button.popup-menu-item:hover,
+popover.tuna-tray-menu .popup-sub-menu button.popup-menu-item:focus {
+  background-color: #67676d;
+}
+popover.tuna-tray-menu .popup-sub-menu > button.popup-menu-item:last-child {
+  border-radius: 0 0 12px 12px;
+}
+popover.tuna-tray-menu .popup-sub-menu .popup-separator-menu-item {
+  margin-right: 2.5em;
+}
+
+/* GNOME 51's app menu (.app-menu, appMenu.js) in the shell's popup-menu
+   style, as the window menu above: 37px items with 12px corners,
+   focused or hovered at #535359, a heading as a labelled separator. */
+popover.tuna-app-menu .popup-menu-content {
+  min-width: 220px;
+}
+popover.tuna-app-menu button.popup-menu-item {
+  min-height: 19px;
+  padding: 9px 12px 9px 12px;
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
+  color: #ffffff;
+  font-weight: normal;
+  outline: none;
+}
+popover.tuna-app-menu button.popup-menu-item:hover,
+popover.tuna-app-menu button.popup-menu-item:focus {
+  background-color: #535359;
+}
+popover.tuna-app-menu button.popup-menu-item:active {
+  background-color: #58585e;
+}
+popover.tuna-app-menu .popup-separator-menu-item {
+  min-height: 19px;
+  padding: 0 12px;
+}
+popover.tuna-app-menu .popup-heading-menu-item label {
+  margin-right: 12px;
+  color: rgba(255, 255, 255, 0.5);
+  font-weight: bold;
+}
+popover.tuna-app-menu .popup-separator-menu-item-separator {
+  min-height: 1px;
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+/* AppIcon.setForcedHighlight: the icon keeps its hover look while its
+   menu is open. */
+.tuna-overview-grid .grid-tile.menu-open {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+.overview-dash .dash-tile.menu-open .overview-icon {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+/* The dash's drag placeholder (_dash.scss `.placeholder`): a faint,
+   rounded slot where the dragged app would pin. */
+.overview-dash .dash-placeholder {
+  border-radius: 8px;
+  background-color: rgba(250, 250, 251, 0.12);
+}
+
 /* GNOME 51's screenshot UI: the panel (#2e2e33, 32px corners, 18px of
    padding, 12px at the bottom), mode buttons (89x76, 14px corners,
    #414148 when chosen), the photo/video switch, the 48px capture ring,
@@ -1521,7 +1920,7 @@ window.tuna-screenshot-ui button.screenshot-ui-type-button {
   color: #ffffff;
 }
 window.tuna-screenshot-ui .screenshot-ui-type-label {
-  font-size: 12px;
+  font-size: 0.818em;
   font-weight: normal;
 }
 window.tuna-screenshot-ui button.screenshot-ui-type-button:hover {
@@ -1671,7 +2070,7 @@ window.tuna-folder-dialog .folder-name-container {
   min-height: 51px;
 }
 window.tuna-folder-dialog .folder-name-label {
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 800;
 }
 window.tuna-folder-dialog entry.folder-name-entry {
@@ -1679,7 +2078,7 @@ window.tuna-folder-dialog entry.folder-name-entry {
   min-height: 33px;
   padding: 9px;
   border-radius: 8px;
-  font-size: 26.66px;
+  font-size: 1.818em;
   font-weight: 800;
   background-color: #404045;
   color: #fafafb;
@@ -1728,6 +2127,10 @@ window.tuna-folder-dialog button.folder-tile:hover {
 .tuna-polkit .polkit-dialog-user-layout {
   margin-bottom: 6px;
 }
+.tuna-polkit .polkit-dialog-user-label,
+.tuna-polkit .polkit-dialog-user-root-label {
+  font-size: 1.182em;
+}
 .tuna-polkit .polkit-dialog-user-root-label {
   color: #cd9309;
 }
@@ -1747,6 +2150,7 @@ window.tuna-folder-dialog button.folder-tile:hover {
 }
 .tuna-polkit .prompt-dialog-error-label,
 .tuna-polkit .prompt-dialog-info-label {
+  font-size: 0.818em;
   padding: 9px;
   border-radius: 8px;
   margin: 4px 0;
@@ -1923,87 +2327,228 @@ window.tuna-launch-zoom {
   background: none;
 }
 
-/* GNOME 51's on-screen keyboard (gnome-shell 51.0
-   data/theme/gnome-shell-sass/widgets/_keyboard.scss, dark variant, #349):
-   #keyboard on $osd_bg_color (#2e2e33) with a 1px inset top edge;
-   .key-container 4px padding; .keyboard-key 16pt bold (11pt + 5pt), 8px
-   corners and a 1px shadow on darken($osd_fg_color, 70%) (#4d4d4d);
-   .default-key (actions and keysyms) on #333333, :latched in the accent;
-   24px key icons; the long-press popup on the OSD colour with 18px
-   corners. */
-window.tuna-osk {
+/* Tuna's built-in Dash to Dock (dock.rs): the dash as a dock flush with
+   its screen edge. The surface touches the edge (its edge strip reveals a
+   hidden dock); the gap is drawn inside it. */
+window.tuna-dock.dock-bottom .overview-dash { margin-bottom: 8px; }
+window.tuna-dock.dock-top .overview-dash { margin-top: 8px; }
+window.tuna-dock.dock-left .overview-dash { margin-left: 8px; }
+window.tuna-dock.dock-right .overview-dash { margin-right: 8px; }
+window.tuna-dock.dock-left .overview-dash,
+window.tuna-dock.dock-right .overview-dash {
+  padding: 10px 12px;
+}
+window.tuna-dock.dock-left .overview-dash .dash-tile,
+window.tuna-dock.dock-right .overview-dash .dash-tile {
+  margin: 2px 0;
+}
+window.tuna-dock .overview-dash .dash-separator {
+  min-height: 0;
+  min-width: 0;
+}
+window.tuna-dock.dock-bottom .overview-dash .dash-separator,
+window.tuna-dock.dock-top .overview-dash .dash-separator {
+  min-width: 1px;
+  margin: 0 4px;
+}
+window.tuna-dock.dock-left .overview-dash .dash-separator,
+window.tuna-dock.dock-right .overview-dash .dash-separator {
+  min-height: 1px;
+  margin: 4px 0;
+}
+/* Panel mode (extend-height): a bar along the whole edge, no gap. */
+window.tuna-dock.dock-extended .overview-dash {
+  margin: 0;
+  border-radius: 0;
+}
+/* A hidden dock's edge strip takes the pointer and draws next to
+   nothing: GTK attaches no buffer to a window that draws nothing at
+   all, and an unmapped strip would take no pointer. */
+window.tuna-dock-edge {
   background: none;
 }
-.tuna-osk #keyboard,
-#keyboard.osk-keyboard {
-  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+window.tuna-dock-edge > box {
+  background-color: rgba(0, 0, 0, 0.004);
+}
+
+/* Bazaar Companion's remove dialog (removeDialog.js, stylesheet.css):
+   the end-session card holding a rounded list of the Keep Data and Delete
+   Data radio rows, and a destructive Uninstall. */
+.tuna-app-remove .message-dialog-description {
   color: #ffffff;
-  background-color: #2e2e33;
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.02);
 }
-#keyboard .key-container {
-  padding: 4px;
+
+.tuna-app-remove .app-remove-list {
+  margin-top: 12px;
+  border-radius: 12px;
+  background-color: rgba(255, 255, 255, 0.08);
+  min-width: 300px;
 }
-#keyboard .keyboard-key,
-popover.keyboard-subkeys .keyboard-key {
-  font-size: 16pt;
+
+.tuna-app-remove .app-remove-list separator {
+  min-height: 1px;
+  background-color: #2d2d31;
+}
+
+.tuna-app-remove checkbutton.app-remove-row {
+  padding: 10px 12px;
+  border-radius: 12px;
+}
+
+.tuna-app-remove checkbutton.app-remove-row:hover {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.tuna-app-remove .app-remove-row-subtitle {
+  font-size: 0.833em;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.tuna-app-remove .modal-dialog-button.destructive-action {
+  color: #ff938c;
+  background-color: rgba(255, 147, 139, 0.15);
+}
+
+.tuna-app-remove .modal-dialog-button.destructive-action:hover {
+  background-color: rgba(255, 147, 139, 0.25);
+}
+
+.tuna-app-remove .modal-dialog-button.destructive-action:focus {
+  box-shadow: inset 0 0 0 2px #ff938c;
+  background-color: rgba(255, 147, 139, 0.2);
+}
+
+/* An app being uninstalled: its icon greyed, as the extension's
+   desaturate effect. */
+button.app-uninstalling {
+  filter: grayscale(1);
+  opacity: 0.7;
+}
+
+/* Dash to Dock's running-indicator-style marks, one per window along the
+   dock's edge, in GNOME's running-dot white. */
+.overview-dash .dock-indicator > box {
+  background-color: #fafafb;
+}
+.overview-dash .dock-indicator > .dock-mark-dot {
+  min-width: 5px;
+  min-height: 5px;
+  border-radius: 999px;
+}
+.overview-dash .dock-indicator > .dock-mark-square {
+  min-width: 5px;
+  min-height: 5px;
+}
+window.tuna-dock.dock-bottom .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-top .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-bottom .dock-indicator > .dock-mark-segment,
+window.tuna-dock.dock-top .dock-indicator > .dock-mark-segment {
+  min-width: 10px;
+  min-height: 3px;
+}
+window.tuna-dock.dock-left .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-right .dock-indicator > .dock-mark-dash,
+window.tuna-dock.dock-left .dock-indicator > .dock-mark-segment,
+window.tuna-dock.dock-right .dock-indicator > .dock-mark-segment {
+  min-width: 3px;
+  min-height: 10px;
+}
+window.tuna-dock.dock-bottom .dock-indicator > .dock-mark-solid,
+window.tuna-dock.dock-top .dock-indicator > .dock-mark-solid {
+  min-width: 32px;
+  min-height: 3px;
+}
+window.tuna-dock.dock-left .dock-indicator > .dock-mark-solid,
+window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
+  min-width: 3px;
+  min-height: 32px;
+}
+/* Unity launcher entries (launcher_entry.rs): Dash to Dock's
+   .notification-badge at the icon's top-right; the font scales with the
+   icon through Pango. The progress bar is drawn in code. Urgent: a ring
+   (Dash to Dock wiggles the icon). */
+.dash-tile .launcher-badge {
+  color: #ffffff;
+  background-color: #ff0000;
+  padding: 0.2em 0.5em;
+  border-radius: 1em;
   font-weight: bold;
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-  border: none;
+  margin: 2px;
+}
+.dash-tile .launcher-entry.launcher-urgent {
   border-radius: 8px;
-  color: #ffffff;
-  background-color: #4d4d4d;
-  background-image: none;
-  box-shadow: 0 1px 0 0 rgba(0, 0, 0, 0.2);
+  box-shadow: 0 0 0 2px rgba(255, 163, 72, 0.9);
 }
-#keyboard .keyboard-key:hover,
-popover.keyboard-subkeys .keyboard-key:hover {
-  background-color: #585858;
+
+/* Clipboard Feedback & History (#1556), after os-mockups `25e84f26`.
+   The indicator is a panel pill like the others; on a new copy it lights
+   up (the open fill) and a $green_3 dot on the icon says where the copy
+   went, both fading out over FLASH_MS. */
+.tuna-panel menubutton.panel-button.clipboard-indicator > button {
+  transition: background-color 600ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
-#keyboard .keyboard-key:active,
-popover.keyboard-subkeys .keyboard-key:active {
-  background-color: #636363;
+.tuna-panel menubutton.panel-button.clipboard-indicator.clipboard-flash > button {
+  background-color: alpha(#ffffff, 0.28);
 }
-#keyboard .keyboard-key.default-key {
-  background-color: #333333;
+.tuna-panel .clipboard-indicator .clipboard-badge {
+  min-width: 6px;
+  min-height: 6px;
+  margin: 0 3px 0 0;
+  border-radius: 999px;
+  background-color: @success_bg_color;
+  opacity: 0;
+  transition: opacity 600ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
-#keyboard .keyboard-key.default-key:hover {
-  background-color: #3e3e3e;
+.tuna-panel .clipboard-indicator.clipboard-flash .clipboard-badge {
+  opacity: 1;
 }
-#keyboard .keyboard-key.default-key:active {
-  background-color: #494949;
-}
-#keyboard .keyboard-key.default-key.latched,
-#keyboard .emoji-panel .keyboard-key.latched {
-  color: @accent_fg_color;
-  background-color: @accent_bg_color;
-}
-#keyboard .emoji-page .keyboard-key {
-  background-color: transparent;
-  box-shadow: none;
-}
-#keyboard .page-indicator {
+/* The history popover: 6px content padding, 12px between a row's icon
+   and its text, 6px between title and subtitle (the spacing scale). */
+popover.tuna-clipboard .clipboard-content {
+  min-width: 320px;
   padding: 6px;
 }
-#keyboard .page-indicator-icon {
-  min-width: 8px;
-  min-height: 8px;
-  -gtk-icon-size: 8px;
+popover.tuna-clipboard .clipboard-heading {
+  margin-top: 6px;
+  padding: 0 6px;
 }
-popover.keyboard-subkeys > contents,
-popover.osk-language-popup > contents {
-  color: #ffffff;
-  background-color: #2e2e33;
-  border: 1px solid #44444a;
-  border-radius: 18px;
-  box-shadow: 0 0 12px 0 rgba(0, 0, 0, 0.1);
+popover.tuna-clipboard .clipboard-edit-page .clipboard-heading {
+  margin-top: 0;
 }
-popover.keyboard-subkeys .key-container {
-  padding: 12px;
-  border-spacing: 8px;
+/* History rows sit on the popover itself, as Current Clipboard does,
+   not on a list's own band. */
+popover.tuna-clipboard list.clipboard-history {
+  background: none;
 }
-popover.keyboard-subkeys .keyboard-key {
-  margin: 0 4px;
+popover.tuna-clipboard list.clipboard-history > row {
+  padding: 0;
+  border-radius: 12px;
+}
+popover.tuna-clipboard .clipboard-item {
+  padding: 6px;
+  border-radius: 12px;
+}
+/* Kind icons sit in a round well the size of a picture thumbnail. */
+popover.tuna-clipboard .clipboard-item-icon {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 999px;
+  background-color: alpha(currentColor, 0.1);
+}
+popover.tuna-clipboard .clipboard-item-thumb {
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.1);
+}
+popover.tuna-clipboard button.clipboard-clear-all {
+  border-radius: 999px;
+  padding: 3px 12px;
+}
+/* Edited in place on the popover, in a larger face, as the mockup draws it. */
+popover.tuna-clipboard textview.clipboard-edit-view,
+popover.tuna-clipboard textview.clipboard-edit-view > text {
+  background-color: transparent;
+}
+popover.tuna-clipboard textview.clipboard-edit-view {
+  font-size: 1.2em;
+  padding: 6px 12px;
 }

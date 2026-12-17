@@ -386,11 +386,11 @@ pub fn start_of_today_in(tz: &jiff::tz::TimeZone, now_secs: i64) -> (i64, i64) {
     let now = jiff::Timestamp::from_second(now_secs).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     let at3 = |day: jiff::civil::Date| {
         day.at(DAY_START_HOUR, 0, 0, 0)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .map(|z| z.timestamp())
             .unwrap_or(now)
     };
-    let mut day = now.to_zoned(tz.clone()).date();
+    let mut day = now.to_zoned_datetime(tz.clone()).date();
     if at3(day) > now {
         day = day.yesterday().unwrap_or(day);
     }
@@ -2225,6 +2225,9 @@ struct Runtime {
     actions: Rc<RefCell<Vec<BreakActionKind>>>,
     sent_effect: Option<EffectState>,
     screen_timer: Option<glib::SourceId>,
+    /// The [`BREAK_POLL`] timer, armed only while break reminders are on:
+    /// with none selected nothing is due, so the shell does not wake.
+    break_timer: Option<glib::SourceId>,
     stopped: bool,
 }
 
@@ -2303,7 +2306,13 @@ fn break_tick(rt: &Rc<RefCell<Runtime>>) {
     let now = wall_now();
     let (hooks, mut effect, mut countdown, mut resident, events) = {
         let mut r = rt.borrow_mut();
-        let idle_secs = idle_time().map(|d| d.as_secs() as i64).unwrap_or(0);
+        // A disabled manager ignores the idle time: no compositor round
+        // trip for it.
+        let idle_secs = if r.breaks.manager.state() == BreakState::Disabled {
+            0
+        } else {
+            idle_time().map(|d| d.as_secs() as i64).unwrap_or(0)
+        };
         let mut events = r.breaks.poll(now, idle_secs);
         // Queued notice actions apply here, on the tick — never inside a
         // hook — so the model mutates under exactly one borrow and a
@@ -2327,15 +2336,48 @@ fn break_tick(rt: &Rc<RefCell<Runtime>>) {
             (hooks.show_countdown)(countdown_text(due_in), countdown_progress(due_in));
         }
     }
+    {
+        let mut r = rt.borrow_mut();
+        maybe_send_effect(&hooks, &mut r.sent_effect, &effect);
+        r.effect = effect;
+        r.countdown = countdown;
+        r.resident = resident;
+    }
+    arm_break_timer(rt);
+}
+
+/// Keep the [`BREAK_POLL`] timer running exactly while break reminders
+/// are on (GNOME's breakManager has no timers while disabled either).
+/// A selection change re-polls through [`break_tick`], which arms it.
+#[cfg(not(test))]
+fn arm_break_timer(rt: &Rc<RefCell<Runtime>>) {
     let mut r = rt.borrow_mut();
-    maybe_send_effect(&hooks, &mut r.sent_effect, &effect);
-    r.effect = effect;
-    r.countdown = countdown;
-    r.resident = resident;
+    let enabled = !r.stopped && r.breaks.manager.state() != BreakState::Disabled;
+    if enabled == r.break_timer.is_some() {
+        return;
+    }
+    if !enabled {
+        if let Some(source) = r.break_timer.take() {
+            source.remove();
+        }
+        return;
+    }
+    let weak = Rc::downgrade(rt);
+    r.break_timer = Some(glib::timeout_add_local(BREAK_POLL, move || {
+        let Some(rt) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        // This source ends here; the tick arms the next one while
+        // reminders stay on, so it never removes a dispatching source.
+        rt.borrow_mut().break_timer = None;
+        break_tick(&rt);
+        glib::ControlFlow::Break
+    }));
 }
 
 /// Start the live runtime: an immediate first poll, then screen-time boundary
-/// timers with a 30 s background cap and the 2 s break timer, live settings watches that re-poll at once (as
+/// timers with a 30 s background cap and, while reminders are on, the 2 s
+/// break timer, live settings watches that re-poll at once (as
 /// GNOME's changed handlers re-evaluate instead of waiting for the next
 /// tick), and a shutdown flush of the closing history edge.
 #[cfg(not(test))]
@@ -2369,18 +2411,12 @@ pub fn start(
         actions,
         sent_effect: None,
         screen_timer: None,
+        break_timer: None,
         stopped: false,
     }));
     // Baseline first: the compositor starts from neutral even if a limit
     // is already reached (the first polls then send the actual pair).
     (rt.borrow().hooks.effect_hook)(false, false);
-    {
-        let rt = rt.clone();
-        glib::timeout_add_local(BREAK_POLL, move || {
-            break_tick(&rt);
-            glib::ControlFlow::Continue
-        });
-    }
     if let Some(settings) = rt.borrow().screen_settings.clone() {
         let rt = rt.clone();
         settings.connect_changed(None, move |settings, _| {
@@ -2434,6 +2470,9 @@ pub fn start(
             let mut r = rt.borrow_mut();
             r.stopped = true;
             if let Some(source) = r.screen_timer.take() {
+                source.remove();
+            }
+            if let Some(source) = r.break_timer.take() {
                 source.remove();
             }
             if let Err(e) = r.tracker.shutdown(wall_now()) {
@@ -2565,20 +2604,20 @@ mod tests {
         // 2026-10-10 02:00 UTC belongs to the day starting 2026-10-09 03:00.
         let early = jiff::civil::date(2026, 10, 10)
             .at(2, 0, 0, 0)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .unwrap()
             .timestamp()
             .as_second();
         let (today, tomorrow) = start_of_today_in(&tz, early);
         let expect_today = jiff::civil::date(2026, 10, 9)
             .at(3, 0, 0, 0)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .unwrap()
             .timestamp()
             .as_second();
         let expect_tomorrow = jiff::civil::date(2026, 10, 10)
             .at(3, 0, 0, 0)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .unwrap()
             .timestamp()
             .as_second();
@@ -2586,11 +2625,36 @@ mod tests {
         // Noon belongs to the same civil day's 03:00 start.
         let noon = jiff::civil::date(2026, 10, 10)
             .at(12, 0, 0, 0)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .unwrap()
             .timestamp()
             .as_second();
         assert_eq!(start_of_today_in(&tz, noon).0, expect_tomorrow);
+    }
+
+    #[test]
+    fn proof_session_zone_keeps_the_day_across_the_utc_3am_boundary() {
+        // PR #1214's gtk-shell job began at 02:34 UTC; in UTC its
+        // both-fade-2000 bracket straddled 03:00 and the day turned inside
+        // it. scripts/lib/proof-session-tz.py runs such a proof in `<-11>11`.
+        let at = |hour, minute, second| {
+            jiff::civil::date(2026, 11, 21)
+                .at(hour, minute, second, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap()
+                .timestamp()
+                .as_second()
+        };
+        let utc = jiff::tz::TimeZone::UTC;
+        assert_ne!(
+            start_of_today_in(&utc, at(2, 59, 59)).0,
+            start_of_today_in(&utc, at(3, 0, 1)).0
+        );
+        let proof = jiff::tz::TimeZone::posix("<-11>11").unwrap();
+        let day = start_of_today_in(&proof, at(2, 34, 0)).0;
+        for t in (at(2, 34, 0)..=at(8, 34, 0)).step_by(60) {
+            assert_eq!(start_of_today_in(&proof, t).0, day);
+        }
     }
 
     #[test]
@@ -3047,6 +3111,90 @@ mod tests {
         assert!(events.contains(&BreakUiEvent::DismissNotice), "{events:?}");
         assert!(
             events.contains(&BreakUiEvent::PlayCompleteSound),
+            "{events:?}"
+        );
+    }
+
+    fn movement_service(now: i64) -> BreakService {
+        let mut service = BreakService::new();
+        service.manager.set_selected(
+            &[(BreakType::Movement, BreakType::Movement.defaults())],
+            now,
+        );
+        service
+    }
+
+    fn first_notice(events: &[BreakUiEvent]) -> &Notice {
+        events
+            .iter()
+            .find_map(|e| match e {
+                BreakUiEvent::Notify(n) => Some(n),
+                _ => None,
+            })
+            .expect("a notice")
+    }
+
+    #[test]
+    fn movement_break_upcoming_then_due_with_gnome_strings() {
+        // Movement defaults: interval 1800 s, upcoming notice on.
+        let mut service = movement_service(T0);
+        let events = service.poll(T0 + 1680, 0);
+        let notice = first_notice(&events);
+        assert_eq!(notice.title, "Movement Break Soon");
+        assert!(notice.allow_delay && notice.allow_skip && !notice.allow_take);
+        let events = service.poll(T0 + 1800, 0);
+        assert_eq!(service.manager.state(), BreakState::BreakDue);
+        let notice = first_notice(&events);
+        assert_eq!(notice.title, "Time for a Movement Break");
+        assert_eq!(
+            notice.body,
+            "Take a break from the device and move around for 5 minutes"
+        );
+        assert!(notice.urgent && notice.allow_delay && !notice.allow_skip && notice.allow_take);
+    }
+
+    #[test]
+    fn movement_break_completes_after_five_minutes_idle() {
+        let mut service = movement_service(T0);
+        // Idle through the due time: the break starts and fades the screen.
+        let events = service.poll(T0 + 1810, 60);
+        assert_eq!(service.manager.state(), BreakState::InBreak);
+        assert!(
+            events.contains(&BreakUiEvent::FadeScreen(true)),
+            "{events:?}"
+        );
+        assert!(
+            has_title(&events, "Movement Break in Progress"),
+            "{events:?}"
+        );
+        // Still idle 40 s in: the break is still in progress.
+        service.poll(T0 + 1840, 90);
+        assert_eq!(service.manager.state(), BreakState::InBreak);
+        // The user returns after the full 300 s: complete, unfade, sound.
+        let events = service.poll(T0 + 2120, 0);
+        assert_eq!(service.manager.state(), BreakState::Active);
+        assert!(
+            events.contains(&BreakUiEvent::FadeScreen(false)),
+            "{events:?}"
+        );
+        assert!(events.contains(&BreakUiEvent::DismissNotice), "{events:?}");
+        assert!(
+            events.contains(&BreakUiEvent::PlayCompleteSound),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn movement_break_cut_short_does_not_count_as_taken() {
+        let mut service = movement_service(T0);
+        service.poll(T0 + 1810, 60);
+        assert_eq!(service.manager.state(), BreakState::InBreak);
+        // The user comes back after about 50 s, far short of 5 minutes (an
+        // eyesight break's 20 s would have counted).
+        let events = service.poll(T0 + 1840, 0);
+        assert_ne!(service.manager.state(), BreakState::Active);
+        assert!(
+            !events.contains(&BreakUiEvent::PlayCompleteSound),
             "{events:?}"
         );
     }

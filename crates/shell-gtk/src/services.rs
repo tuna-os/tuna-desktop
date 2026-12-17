@@ -340,10 +340,20 @@ pub struct Widgets {
     pub panel_power_profile: gtk::Image,
     pub panel_battery: gtk::Box,
     pub battery_icon: gtk::Image,
+    /// The battery gauges (ahead of GNOME, #1724): the panel's and the pill's.
+    pub battery_gauge: Rc<crate::battery_gauge::Gauge>,
+    pub power_item_gauge: Rc<crate::battery_gauge::Gauge>,
     pub battery_percentage: gtk::Label,
-    pub battery_summary: gtk::Label,
+    /// The panel's power icon, shown only without a battery.
+    pub panel_shutdown: gtk::Image,
+    /// Quick settings' battery pill (GNOME's `.power-item`).
+    pub power_item: gtk::Button,
+    pub power_item_icon: gtk::Image,
+    pub power_item_label: gtk::Label,
     /// The microphone: the panel's privacy indicator and the slider row.
     pub panel_mic: gtk::Image,
+    /// The panel's camera-in-use privacy indicator.
+    pub panel_camera: gtk::Image,
     pub mic: gtk::Scale,
     pub mic_mute: gtk::Button,
     pub mic_row: gtk::Box,
@@ -384,6 +394,7 @@ pub fn attach(w: &Rc<Widgets>) {
 }
 
 fn network(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
+    w.wifi_menu.set_panel(w.panel_network.clone());
     let nm = Remote::new(conn, NM_NAME, NM_PATH, NM_NAME);
     let refresh: Rc<dyn Fn()> = {
         let (nm, w) = (nm.clone(), w.clone());
@@ -451,7 +462,7 @@ fn network(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                             w.wwan_menu.attach(&conn);
                             // GNOME's primary network indicator: shown
                             // while the main connection is up.
-                            w.panel_network.set_visible(wired && connected);
+                            w.wifi_menu.set_wired_up(wired && connected);
                         }
                     });
                 }
@@ -471,6 +482,7 @@ fn network(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 w.wifi.present(false);
                 w.wired_menu.detach();
                 w.wwan_menu.detach();
+                w.wifi_menu.set_wired_up(false);
                 w.panel_network.set_visible(false);
             }
         });
@@ -563,16 +575,61 @@ fn bluetooth(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
     });
 }
 
+/// GNOME Shell's `last-selected-power-profile` (powerProfiles.js
+/// `LAST_PROFILE_KEY`): the profile the Power Mode tile returns to from
+/// balanced. Held in memory when the schema is not installed.
+struct LastProfile {
+    settings: Option<gio::Settings>,
+    memory: RefCell<String>,
+}
+
+impl LastProfile {
+    const KEY: &'static str = "last-selected-power-profile";
+
+    fn new() -> Self {
+        let settings = gio::SettingsSchemaSource::default()
+            .and_then(|source| source.lookup(crate::SHELL_SCHEMA, true))
+            .filter(|schema| schema.has_key(Self::KEY))
+            .map(|_| gio::Settings::new(crate::SHELL_SCHEMA));
+        Self {
+            settings,
+            memory: RefCell::new(logic::LAST_SELECTED_DEFAULT.to_owned()),
+        }
+    }
+
+    /// Read live, so an external change (dconf, Settings) is honored.
+    fn get(&self) -> String {
+        match &self.settings {
+            Some(settings) => settings.string(Self::KEY).into(),
+            None => self.memory.borrow().clone(),
+        }
+    }
+
+    fn set(&self, profile: &str) {
+        match &self.settings {
+            Some(settings) => {
+                if settings.string(Self::KEY) != profile {
+                    if let Err(error) = settings.set_string(Self::KEY, profile) {
+                        eprintln!("tuna-shell-gtk: {} not saved: {error}", Self::KEY);
+                    }
+                }
+            }
+            None => *self.memory.borrow_mut() = profile.to_owned(),
+        }
+    }
+}
+
 fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
     let Some(&(name, path, iface)) = PPD.get(which) else {
         return;
     };
     let ppd = Remote::new(conn, name, path, iface);
     let profile = Rc::new(RefCell::new(String::from(logic::BALANCED)));
+    let last = Rc::new(LastProfile::new());
     let refresh: Rc<dyn Fn()> = {
-        let (ppd, w, profile) = (ppd.clone(), w.clone(), profile.clone());
+        let (ppd, w, profile, last) = (ppd.clone(), w.clone(), profile.clone(), last.clone());
         Rc::new(move || {
-            let (w, profile) = (w.clone(), profile.clone());
+            let (w, profile, last) = (w.clone(), profile.clone(), last.clone());
             ppd.get_all(move |props| {
                 let Some(active) = props.and_then(|p| dict_string(&p, "ActiveProfile")) else {
                     return;
@@ -596,6 +653,9 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
                 }
                 for (name, _, ornament) in &w.power_items {
                     ornament.set_visible(*name == active);
+                }
+                if let Some(remembered) = logic::power_mode_remembered(&active) {
+                    last.set(remembered);
                 }
                 *profile.borrow_mut() = active;
             });
@@ -625,13 +685,19 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
         });
     }
     for (name, button, _) in &w.power_items {
-        let (ppd, name) = (ppd.clone(), *name);
-        button.connect_clicked(move |_| ppd.set("ActiveProfile", name.to_variant()));
+        let (ppd, name, last) = (ppd.clone(), *name, last.clone());
+        button.connect_clicked(move |_| {
+            if let Some(remembered) = logic::power_mode_remembered(name) {
+                last.set(remembered);
+            }
+            ppd.set("ActiveProfile", name.to_variant());
+        });
     }
     {
         let ppd = ppd.clone();
+        let last = last.clone();
         w.power_mode.on_user_toggle(move |_| {
-            let next = logic::power_mode_after_click(&profile.borrow());
+            let next = logic::power_mode_after_click(&profile.borrow(), &last.get());
             ppd.set("ActiveProfile", next.to_variant());
         });
     }
@@ -691,6 +757,7 @@ pub enum BrightnessStep {
 pub fn step_brightness_for(
     step: BrightnessStep,
     output: Option<&str>,
+    floor: crate::brightness::Floor,
     done: Box<dyn FnOnce(Result<f64, String>)>,
 ) {
     use std::os::unix::fs::MetadataExt;
@@ -719,6 +786,13 @@ pub fn step_brightness_for(
         done(Err("backlight disappeared".into()));
         return;
     };
+    let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
+        Ok(kind) => kind,
+        Err(error) => {
+            done(Err(error));
+            return;
+        }
+    };
     let current = logic::brightness_percent(now, max);
     let percent = match step {
         BrightnessStep::Up => logic::brightness_step(current, true),
@@ -731,18 +805,13 @@ pub fn step_brightness_for(
             }
         }
     };
-    let value = logic::brightness_value(percent, max);
+    let value =
+        logic::brightness_value(percent, max, tuna_backlight::floor_value(kind, max, floor));
     let device = crate::brightness::Device {
         name,
         output: output.unwrap_or("").into(),
         owner: None,
-        kind: match crate::brightness::BacklightKind::read(&dir.join("type")) {
-            Ok(kind) => kind,
-            Err(error) => {
-                done(Err(error));
-                return;
-            }
-        },
+        kind,
         path: dir,
         max,
         current: now,
@@ -772,6 +841,48 @@ pub fn step_brightness_for(
                     }
                     Ok(logic::brightness_percent(actual, device.max) / 100.0)
                 }));
+            },
+        );
+    });
+}
+
+/// Lift the unassociated (legacy) backlight to `floor` if it is below it:
+/// locking with `org.tuna.shell.brightness` `floor` below GNOME's.
+pub fn raise_legacy_backlight(floor: crate::brightness::Floor) {
+    let Some((name, dir)) = backlight() else {
+        return;
+    };
+    let (Some(max), Some(now)) = (
+        read_u32(&dir.join("max_brightness")),
+        read_u32(&dir.join("brightness")),
+    ) else {
+        return;
+    };
+    let Ok(kind) = crate::brightness::BacklightKind::read(&dir.join("type")) else {
+        return;
+    };
+    let min = tuna_backlight::floor_value(kind, max, floor);
+    if now >= min {
+        return;
+    }
+    gio::bus_get(gio::BusType::System, gio::Cancellable::NONE, move |conn| {
+        let Ok(conn) = conn else {
+            return;
+        };
+        conn.call(
+            Some(LOGIND_NAME),
+            LOGIND_SESSION_PATH,
+            LOGIND_SESSION_IFACE,
+            "SetBrightness",
+            Some(&("backlight", name.as_str(), min).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+            |reply| {
+                if let Err(e) = reply {
+                    eprintln!("tuna-shell-gtk: legacy brightness floor: {e}");
+                }
             },
         );
     });
@@ -808,16 +919,34 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
         })
     };
     read();
-    let mapped = read.clone();
-    w.brightness.connect_map(move |_| mapped());
-    let weak = Rc::downgrade(w);
-    let poll = read.clone();
-    glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
-        if weak.upgrade().is_none() {
-            return glib::ControlFlow::Break;
+    // The slider follows the backlight only while quick settings show it
+    // (#1542): its row's container is mapped. Hidden, nothing reads.
+    let anchor: gtk::Widget = w
+        .brightness_row
+        .parent()
+        .unwrap_or_else(|| w.brightness_row.clone().upcast());
+    let timer: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+    {
+        let (read, timer) = (read.clone(), timer.clone());
+        anchor.connect_map(move |_| {
+            read();
+            if timer.borrow().is_some() {
+                return;
+            }
+            let poll = read.clone();
+            *timer.borrow_mut() = Some(glib::timeout_add_local(
+                std::time::Duration::from_millis(500),
+                move || {
+                    poll();
+                    glib::ControlFlow::Continue
+                },
+            ));
+        });
+    }
+    anchor.connect_unmap(move |_| {
+        if let Some(id) = timer.borrow_mut().take() {
+            id.remove();
         }
-        poll();
-        glib::ControlFlow::Continue
     });
     let conn = conn.clone();
     let controller = w.brightness_controller.clone();
@@ -836,7 +965,15 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 }),
             );
         } else if let Some((name, dir, max)) = legacy.as_ref() {
-            let value = logic::brightness_value(s.value(), *max);
+            let kind = match crate::brightness::BacklightKind::read(&dir.join("type")) {
+                Ok(kind) => kind,
+                Err(error) => {
+                    eprintln!("tuna-shell-gtk: legacy brightness type: {error}");
+                    return;
+                }
+            };
+            let minimum = tuna_backlight::floor_value(kind, *max, controller.floor());
+            let value = logic::brightness_value(s.value(), *max, minimum);
             let Ok(identity) = std::fs::metadata(dir) else {
                 eprintln!("tuna-shell-gtk: legacy brightness device disappeared");
                 return;
@@ -845,13 +982,7 @@ fn brightness(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
                 name: name.clone(),
                 output: String::new(),
                 owner: None,
-                kind: match crate::brightness::BacklightKind::read(&dir.join("type")) {
-                    Ok(kind) => kind,
-                    Err(error) => {
-                        eprintln!("tuna-shell-gtk: legacy brightness type: {error}");
-                        return;
-                    }
-                },
+                kind,
                 path: dir.clone(),
                 max: *max,
                 current: 0,
@@ -927,12 +1058,15 @@ struct AudioUi {
     /// Waits for PipeWire's socket after pw-dump found none.
     socket_watch: RefCell<Option<gio::FileMonitor>>,
     sound: Option<gio::Settings>,
+    /// Hidden and renamed outputs (`org.tuna.shell.audio-devices`).
+    devices: Option<gio::Settings>,
     privacy: Option<gio::Settings>,
     enforcer: RefCell<crate::privacy::Tracker>,
     last_actions: RefCell<Vec<crate::privacy::Action>>,
     last_unclassified_video_sources: RefCell<Vec<u64>>,
     queue: RefCell<crate::privacy::ActionQueue>,
     drain_pending: Cell<bool>,
+    feedback: RefCell<logic::VolumeFeedback>,
 }
 
 /// Where pw-dump finds PipeWire, as libpipewire resolves it:
@@ -1054,6 +1188,24 @@ impl AudioUi {
         self.syncing.set(false);
     }
 
+    /// The output slider's drag ended: GNOME's `_notifyVolumeChange`.
+    fn volume_drag_end(&self) {
+        if self.feedback.borrow_mut().drag_end() {
+            if let Some((_, muted)) = self.last.borrow().sink {
+                crate::sound_feedback::volume(false, true, muted);
+            }
+        }
+    }
+
+    /// One slider write to the sink landed (`muted`: the sink's state read
+    /// back, None when a step failed).
+    fn sink_write_landed(&self, in_drag: bool, changed: bool, muted: Option<bool>) {
+        let play = self.feedback.borrow_mut().write_finished(in_drag, changed);
+        if let (true, Some(muted)) = (play, muted) {
+            crate::sound_feedback::volume(false, true, muted);
+        }
+    }
+
     fn update(self: &Rc<Self>, snapshot: crate::audio_state::Snapshot) {
         crate::sound_feedback::set_sink_running(snapshot.sink_running);
         crate::sound_feedback::set_own_playing(
@@ -1087,6 +1239,7 @@ impl AudioUi {
         let recording = snapshot.recording && snapshot.source.is_some();
         w.mic_row.set_visible(recording);
         w.panel_mic.set_visible(recording);
+        w.panel_camera.set_visible(snapshot.camera_in_use);
         if let Some((percent, muted)) = snapshot.source {
             let icon = logic::mic_icon(percent, muted);
             w.panel_mic.set_icon_name(Some(icon));
@@ -1117,56 +1270,91 @@ impl AudioUi {
         // Keep menu actors alive on volume/recording events; rebuild only
         // when the set or selection of output routes actually changes.
         if snapshot.outputs != self.last.borrow().outputs {
-            while let Some(child) = w.sound_list.first_child() {
-                w.sound_list.remove(&child);
-            }
-            for output in &snapshot.outputs {
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                row.append(&gtk::Image::from_icon_name(logic::sink_icon(&output.name)));
-                let label = gtk::Label::new(Some(&output.name));
-                label.set_xalign(0.0);
-                label.set_hexpand(true);
-                label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                row.append(&label);
-                let check = gtk::Image::from_icon_name("ornament-check-symbolic");
-                check.set_visible(output.selected);
-                row.append(&check);
-                let button = gtk::Button::builder().child(&row).build();
-                button.add_css_class("qs-menu-item");
-                button.update_property(&[gtk::accessible::Property::Label(&output.name)]);
-                let output = output.clone();
-                button.connect_clicked(move |b| {
-                    if let Some(popover) = b
-                        .ancestor(gtk::Popover::static_type())
-                        .and_downcast::<gtk::Popover>()
-                    {
-                        popover.popdown();
-                    }
-                    let sink = output.sink.to_string();
-                    if let (Some(device), Some((index, profile_device))) =
-                        (output.device, output.route)
-                    {
-                        // Route is a device parameter, while wpctl's default
-                        // is a node. Set the physical port before the default.
-                        let params =
-                            format!("{{ index: {index}, device: {profile_device}, save: true }}");
-                        audio_command(
-                            &["pw-cli", "set-param", &device.to_string(), "Route", &params],
-                            move |ok| {
-                                if ok {
-                                    wpctl(&["set-default", &sink], |_| {});
-                                }
-                            },
-                        );
-                    } else {
-                        wpctl(&["set-default", &sink], |_| {});
-                    }
-                });
-                w.sound_list.append(&button);
-            }
-            w.sound_arrow.set_visible(snapshot.outputs.len() > 1);
+            self.rebuild_outputs(&snapshot.outputs);
+            self.publish_available_outputs(&snapshot.outputs);
         }
         *self.last.borrow_mut() = snapshot;
+    }
+
+    /// Fill the sound output menu: the outputs the user has not hidden
+    /// (the one in use always stays), under their custom names
+    /// (`audio_devices`). GNOME offers the menu with more than one row.
+    fn rebuild_outputs(&self, outputs: &[crate::audio_state::Output]) {
+        let w = &self.widgets;
+        let prefs = self
+            .devices
+            .as_ref()
+            .map(crate::audio_devices::Prefs::read)
+            .unwrap_or_default();
+        let rows = crate::audio_devices::present(outputs, &prefs);
+        while let Some(child) = w.sound_list.first_child() {
+            w.sound_list.remove(&child);
+        }
+        for shown in &rows {
+            let output = &shown.output;
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.append(&gtk::Image::from_icon_name(logic::sink_icon(&output.name)));
+            let label = gtk::Label::new(Some(&shown.label));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&label);
+            let check = gtk::Image::from_icon_name("ornament-check-symbolic");
+            check.set_visible(output.selected);
+            row.append(&check);
+            let button = gtk::Button::builder().child(&row).build();
+            button.add_css_class("qs-menu-item");
+            button.update_property(&[gtk::accessible::Property::Label(&shown.label)]);
+            let output = output.clone();
+            button.connect_clicked(move |b| {
+                if let Some(popover) = b
+                    .ancestor(gtk::Popover::static_type())
+                    .and_downcast::<gtk::Popover>()
+                {
+                    popover.popdown();
+                }
+                let sink = output.sink.to_string();
+                if let (Some(device), Some((index, profile_device))) = (output.device, output.route)
+                {
+                    // Route is a device parameter, while wpctl's default
+                    // is a node. Set the physical port before the default.
+                    let params =
+                        format!("{{ index: {index}, device: {profile_device}, save: true }}");
+                    audio_command(
+                        &["pw-cli", "set-param", &device.to_string(), "Route", &params],
+                        move |ok| {
+                            if ok {
+                                wpctl(&["set-default", &sink], |_| {});
+                            }
+                        },
+                    );
+                } else {
+                    wpctl(&["set-default", &sink], |_| {});
+                }
+            });
+            w.sound_list.append(&button);
+        }
+        w.sound_arrow.set_visible(rows.len() > 1);
+    }
+
+    /// Keep `available-output-names` listing the outputs' original
+    /// names, for the user to copy into the hide and rename keys.
+    fn publish_available_outputs(&self, outputs: &[crate::audio_state::Output]) {
+        let Some(devices) = self.devices.as_ref() else {
+            return;
+        };
+        let names = crate::audio_devices::available_names(outputs);
+        if names.is_empty() {
+            return;
+        }
+        let stored: Vec<String> = devices
+            .strv("available-output-names")
+            .into_iter()
+            .map(String::from)
+            .collect();
+        if stored != names {
+            let _ = devices.set_strv("available-output-names", names);
+        }
     }
 
     /// Enforce the privacy kill-switches against the latest graph:
@@ -1399,6 +1587,7 @@ fn audio(w: &Rc<Widgets>) {
     w.panel_volume.set_visible(false);
     w.mic_row.set_visible(false);
     w.panel_mic.set_visible(false);
+    w.panel_camera.set_visible(false);
     w.sound_arrow.set_visible(false);
     let ui = Rc::new(AudioUi {
         widgets: w.clone(),
@@ -1409,18 +1598,41 @@ fn audio(w: &Rc<Widgets>) {
         stopping: Cell::new(false),
         socket_watch: RefCell::new(None),
         sound: crate::media_keys::sound_settings(),
+        devices: crate::app_integration::settings_with_keys(
+            crate::audio_devices::SCHEMA,
+            &[
+                "excluded-output-names",
+                "available-output-names",
+                "output-names-map",
+                "migrated",
+            ],
+        ),
         privacy: privacy_settings(),
         enforcer: RefCell::default(),
         last_actions: RefCell::default(),
         last_unclassified_video_sources: RefCell::default(),
         queue: RefCell::default(),
         drain_pending: Cell::new(false),
+        feedback: RefCell::default(),
     });
     if let Some(privacy) = ui.privacy.as_ref() {
         let weak = Rc::downgrade(&ui);
         privacy.connect_changed(None::<&str>, move |_, _| {
             if let Some(ui) = weak.upgrade() {
                 ui.enforce_privacy();
+            }
+        });
+    }
+    if let Some(devices) = ui.devices.as_ref() {
+        crate::audio_devices::migrate(devices);
+        let weak = Rc::downgrade(&ui);
+        devices.connect_changed(None, move |_, key| {
+            if key == "available-output-names" {
+                return;
+            }
+            if let Some(ui) = weak.upgrade() {
+                let outputs = ui.last.borrow().outputs.clone();
+                ui.rebuild_outputs(&outputs);
             }
         });
     }
@@ -1444,6 +1656,8 @@ fn audio(w: &Rc<Widgets>) {
                     .sink
                     .is_some_and(|(old, _)| (old - value).abs() > 0.01);
                 let muted = value <= 0.0;
+                let in_drag = (node == SINK).then(|| ui.feedback.borrow_mut().write_started());
+                let ui = ui.clone();
                 crate::media_keys::wpctl(
                     &[
                         "set-volume",
@@ -1458,30 +1672,67 @@ fn audio(w: &Rc<Widgets>) {
                         },
                     ],
                     move |result| {
-                        if node == SINK && result.is_some() {
-                            crate::media_keys::wpctl(
-                                &["set-mute", SINK, if muted { "1" } else { "0" }],
-                                move |result| {
-                                    if result.is_some() {
-                                        crate::media_keys::wpctl(
-                                            &["get-volume", SINK],
-                                            move |result| {
-                                                if let Some((_, muted)) = result
-                                                    .as_deref()
-                                                    .and_then(crate::media_keys::parse_volume)
-                                                {
-                                                    crate::sound_feedback::volume(
-                                                        false, changed, muted,
-                                                    );
-                                                }
-                                            },
-                                        );
-                                    }
-                                },
-                            );
+                        let Some(in_drag) = in_drag else {
+                            return;
+                        };
+                        let landed = move |muted: Option<bool>| {
+                            ui.sink_write_landed(in_drag, changed, muted);
+                        };
+                        if result.is_none() {
+                            landed(None);
+                            return;
                         }
+                        crate::media_keys::wpctl(
+                            &["set-mute", SINK, if muted { "1" } else { "0" }],
+                            move |result| {
+                                if result.is_none() {
+                                    landed(None);
+                                    return;
+                                }
+                                crate::media_keys::wpctl(&["get-volume", SINK], move |result| {
+                                    landed(
+                                        result
+                                            .as_deref()
+                                            .and_then(crate::media_keys::parse_volume)
+                                            .map(|(_, muted)| muted),
+                                    );
+                                });
+                            },
+                        );
                     },
                 );
+            }
+        });
+    }
+    // GNOME's slider emits drag-begin when the press is recognised, before
+    // the handle moves (js/ui/slider.js `_onPanBegin`); GtkRange moves the
+    // value from its own click gesture first, so the press is seen here in
+    // the capture phase.
+    {
+        let drag = gtk::EventControllerLegacy::new();
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&ui);
+        drag.connect_event(move |_, event| {
+            if let Some(ui) = weak.upgrade() {
+                match event.event_type() {
+                    gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin => {
+                        ui.feedback.borrow_mut().drag_begin();
+                    }
+                    gtk::gdk::EventType::ButtonRelease
+                    | gtk::gdk::EventType::TouchEnd
+                    | gtk::gdk::EventType::TouchCancel => ui.volume_drag_end(),
+                    _ => {}
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        w.volume.add_controller(drag);
+        // A drag the menu's closing cuts short still ends (slider.js ends
+        // its pan on a broken grab too).
+        let weak = Rc::downgrade(&ui);
+        w.volume.connect_unmap(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.volume_drag_end();
             }
         });
     }
@@ -1541,7 +1792,8 @@ mod monitor_backlight_tests {
     }
 }
 
-/// UPower's aggregate display device describes all laptop batteries together.
+/// UPower's aggregate display device describes all laptop batteries
+/// together (GNOME 51 `status/system.js` `PowerToggle` and `Indicator`).
 fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
     const NAME: &str = "org.freedesktop.UPower";
     let remote = Remote::new(
@@ -1555,54 +1807,76 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
             .settings_schema()
             .is_some_and(|schema| schema.has_key("show-battery-percentage"))
     });
+    let gauge_settings = crate::settings(crate::battery_gauge::SCHEMA);
     let refresh: Rc<dyn Fn()> = {
         let (remote, w, settings) = (remote.clone(), w.clone(), settings.clone());
+        let gauge_settings = gauge_settings.clone();
         Rc::new(move || {
             let (w, settings) = (w.clone(), settings.clone());
+            let gauge = gauge_settings
+                .as_ref()
+                .is_some_and(|s| s.boolean(crate::battery_gauge::KEY));
             remote.get_all(move |props| {
+                // A battery or a UPS (`Type` 2 or 3), as GNOME's "Do we
+                // have batteries or a UPS?".
                 let present = props.as_ref().is_some_and(|p| {
                     dict_bool(p, "IsPresent").unwrap_or(false)
-                        && p.lookup_value("Type", None).and_then(|v| v.get::<u32>()) == Some(2)
+                        && matches!(
+                            p.lookup_value("Type", None).and_then(|v| v.get::<u32>()),
+                            Some(2 | 3)
+                        )
                 });
                 w.panel_battery.set_visible(present);
-                w.battery_summary.set_visible(present);
+                w.power_item.set_visible(present);
+                // Without a battery the panel shows the power icon instead.
+                w.panel_shutdown.set_visible(!present);
                 let Some(props) = props.filter(|_| present) else {
                     return;
                 };
-                let percent = props
-                    .lookup_value("Percentage", None)
-                    .and_then(|v| v.get::<f64>())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 100.0)
-                    .round() as u32;
-                let state = props
-                    .lookup_value("State", None)
-                    .and_then(|v| v.get::<u32>())
-                    .unwrap_or(0);
-                w.battery_icon
-                    .set_icon_name(Some(&battery_icon(percent, state)));
-                w.battery_percentage.set_text(&format!("{percent}%"));
+                let number = |key: &str| props.lookup_value(key, None);
+                let battery = crate::battery::Battery {
+                    percentage: number("Percentage")
+                        .and_then(|v| v.get::<f64>())
+                        .unwrap_or(0.0),
+                    state: number("State").and_then(|v| v.get::<u32>()).unwrap_or(0),
+                    time_to_empty: number("TimeToEmpty")
+                        .and_then(|v| v.get::<i64>())
+                        .unwrap_or(0),
+                    time_to_full: number("TimeToFull")
+                        .and_then(|v| v.get::<i64>())
+                        .unwrap_or(0),
+                    charge_threshold: dict_bool(&props, "ChargeThresholdEnabled").unwrap_or(false),
+                };
+                // GNOME falls back to UPower's own IconName, never to
+                // GThemedIcon's dash-stripped default fallbacks.
+                let icon_name = battery.icon();
+                let fallback = props
+                    .lookup_value("IconName", None)
+                    .and_then(|v| v.get::<String>())
+                    .filter(|name| !name.is_empty());
+                let mut names = vec![icon_name.as_str()];
+                names.extend(fallback.as_deref());
+                let icon = gio::ThemedIcon::from_names(&names);
+                let title = battery.title();
+                w.battery_icon.set_from_gicon(&icon);
+                w.battery_percentage.set_text(&title);
                 w.battery_percentage.set_visible(
                     settings
                         .as_ref()
                         .is_some_and(|s| s.boolean("show-battery-percentage")),
                 );
-                let seconds = props
-                    .lookup_value(
-                        if state == 1 {
-                            "TimeToFull"
-                        } else {
-                            "TimeToEmpty"
-                        },
-                        None,
-                    )
-                    .and_then(|v| v.get::<i64>())
-                    .unwrap_or(0);
-                let summary = battery_summary(percent, state, seconds);
-                w.battery_summary.set_text(&summary);
+                // GNOME shows the state and time left nowhere in the shell;
+                // the panel's battery keeps them as its tooltip and name.
+                let summary = battery.summary();
                 w.panel_battery.set_tooltip_text(Some(&summary));
                 w.battery_icon
                     .update_property(&[gtk::accessible::Property::Label(&summary)]);
+                w.power_item_icon.set_from_gicon(&icon);
+                w.power_item_label.set_text(&title);
+                w.power_item
+                    .update_property(&[gtk::accessible::Property::Label(&title)]);
+                w.battery_gauge.show(&battery, gauge, &summary);
+                w.power_item_gauge.show(&battery, gauge, &title);
             });
         })
     };
@@ -1614,69 +1888,13 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
         let refresh = refresh.clone();
         settings.connect_changed(Some("show-battery-percentage"), move |_, _| refresh());
     }
+    if let Some(gauge_settings) = gauge_settings {
+        let refresh = refresh.clone();
+        gauge_settings.connect_changed(Some(crate::battery_gauge::KEY), move |_, _| refresh());
+        std::mem::forget(gauge_settings);
+    }
+    // UPower gone answers no properties: no battery, the power icon.
     watch_name(conn, NAME, move |_| refresh());
-}
-
-fn battery_icon(percent: u32, state: u32) -> String {
-    if state == 3 {
-        return "battery-empty-symbolic".into();
-    }
-    if state == 4 {
-        return "battery-level-100-charged-symbolic".into();
-    }
-    let level = percent.min(100) / 10 * 10;
-    format!(
-        "battery-level-{level}{}-symbolic",
-        if matches!(state, 1 | 5) {
-            "-charging"
-        } else {
-            ""
-        }
-    )
-}
-
-fn battery_summary(percent: u32, state: u32, seconds: i64) -> String {
-    let status = match state {
-        1 | 5 => "Charging",
-        3 => "Empty",
-        4 => "Fully charged",
-        _ => "Discharging",
-    };
-    if seconds > 0 && matches!(state, 1 | 2) {
-        let minutes = seconds / 60;
-        format!(
-            "{percent}% · {status} · {}∶{:02} {}",
-            minutes / 60,
-            minutes % 60,
-            if state == 1 {
-                "until full"
-            } else {
-                "remaining"
-            }
-        )
-    } else {
-        format!("{percent}% · {status}")
-    }
-}
-
-#[cfg(test)]
-mod battery_tests {
-    use super::*;
-    #[test]
-    fn upower_battery_states_choose_icons_and_remaining_time() {
-        assert_eq!(battery_icon(37, 2), "battery-level-30-symbolic");
-        assert_eq!(battery_icon(37, 1), "battery-level-30-charging-symbolic");
-        assert_eq!(battery_icon(0, 3), "battery-empty-symbolic");
-        assert_eq!(battery_icon(100, 4), "battery-level-100-charged-symbolic");
-        assert_eq!(
-            battery_summary(37, 2, 5400),
-            "37% · Discharging · 1∶30 remaining"
-        );
-        assert_eq!(
-            battery_summary(82, 1, 1800),
-            "82% · Charging · 0∶30 until full"
-        );
-    }
 }
 
 #[cfg(test)]

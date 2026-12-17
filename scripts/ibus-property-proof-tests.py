@@ -6,6 +6,17 @@ import sys
 import unittest
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
+
+def proof_text():
+    # tuna-gtk-shell-proof is split into parts it sources in place; read
+    # the whole logical script.
+    return ''.join((ROOT / p).read_text() for p in (
+        'scripts/tuna-gtk-shell-proof',
+        'scripts/lib/tuna-gtk-shell-proof-part-1.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-2.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-3.sh',
+        'scripts/lib/tuna-gtk-shell-proof-part-4.sh'))
+
 SOURCE = ROOT / "scripts/lib/tuna-ibus-properties-proof.py"
 module = ast.parse(SOURCE.read_text(), filename=str(SOURCE))
 selected = [n for n in module.body if (isinstance(n, ast.FunctionDef)
@@ -202,11 +213,11 @@ class Controls(unittest.TestCase):
         self.assertNotIn('press("中")', helper)
         # Open-only: the lifecycle's final close is real Escape in the harness.
         self.assertEqual(helper.count('press(*INDICATOR)'), 2)
-        harness = (ROOT / "scripts/tuna-gtk-shell-proof").read_text()
+        harness = proof_text()
         self.assertIn('fail G-IME-PROPERTIES-LIFECYCLE "Escape did not close the property menu"', harness)
 
     def test_harness_has_external_blocking_call_bound_and_expected_executable(self):
-        harness = (ROOT / "scripts/tuna-gtk-shell-proof").read_text()
+        harness = proof_text()
         self.assertIn('timeout --kill-after=2s 40s', harness)
         self.assertIn('"$privacy_expected_shell" "${IME_PIDS%% *}"', harness)
         self.assertIn('fail G-IME-PROPERTIES "live properties proof failed"', harness)
@@ -230,7 +241,7 @@ class Controls(unittest.TestCase):
 
     def test_production_callback_keeps_epoch_and_peer_lock_guards(self):
         gtk = (ROOT / "crates/shell-gtk/src/ibus_property_menu.rs").read_text()
-        host = (ROOT / "crates/shell-host/src/ibus_properties.rs").read_text()
+        host = (ROOT / "crates/ibus/src/ibus_properties.rs").read_text()
         self.assertIn('let token = self.model.borrow().token(&p.key);', gtk)
         self.assertIn('menu.activate(&token)', gtk)
         self.assertIn('token.epoch != self.epoch', host)
@@ -251,7 +262,7 @@ class Controls(unittest.TestCase):
     def test_property_activate_state_is_unsigned(self):
         # ibus-daemon reads PropertyActivate as (&su); an (si) body reaches
         # the engine as a NULL key (journey 38726161191).
-        host = (ROOT / "crates/shell-host/src/ibus_properties.rs").read_text()
+        host = (ROOT / "crates/ibus/src/ibus_properties.rs").read_text()
         panel = (ROOT / "crates/shell-gtk/src/ibus_panel.rs").read_text()
         self.assertIn('pub fn activate(&mut self, token: &Token) -> Vec<(String, u32)>', host)
         self.assertIn('<signal name="PropertyActivate"><arg type="s"/><arg type="u"/></signal>', panel)

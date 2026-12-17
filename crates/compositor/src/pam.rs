@@ -28,6 +28,10 @@ pub const SERVICE_ENV: &str = "TUNA_PAM_SERVICE";
 pub const DEFAULT_FINGERPRINT_SERVICE: &str = "tuna-lock-fingerprint";
 /// Environment override for the fingerprint service name.
 pub const FINGERPRINT_SERVICE_ENV: &str = "TUNA_PAM_FINGERPRINT_SERVICE";
+/// PAM service the lock screen's smart-card conversation runs.
+pub const DEFAULT_SMARTCARD_SERVICE: &str = "tuna-lock-smartcard";
+/// Environment override for the smart-card service name.
+pub const SMARTCARD_SERVICE_ENV: &str = "TUNA_PAM_SMARTCARD_SERVICE";
 /// Longest the compositor waits for one PAM transaction.
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -260,6 +264,12 @@ pub fn service() -> String {
 /// [`DEFAULT_FINGERPRINT_SERVICE`].
 pub fn fingerprint_service() -> String {
     service_from(FINGERPRINT_SERVICE_ENV, DEFAULT_FINGERPRINT_SERVICE)
+}
+
+/// The smart-card service: [`SMARTCARD_SERVICE_ENV`] when set, else
+/// [`DEFAULT_SMARTCARD_SERVICE`].
+pub fn smartcard_service() -> String {
+    service_from(SMARTCARD_SERVICE_ENV, DEFAULT_SMARTCARD_SERVICE)
 }
 
 fn service_from(variable: &str, default: &str) -> String {

@@ -76,8 +76,8 @@ input, focus, and frame paths never wait on it.
 ### Reading `nested.log`
 
 The compositor and its shell child both write to `nested.log`. Compositor
-lines start with `tuna-compositor:`; the default shell's fatal errors
-start with `tuna-shell-host:`. The lines that matter most:
+lines start with `tuna-compositor:`; the shell's fatal errors
+start with `tuna-shell-gtk:`. The lines that matter most:
 
 | Line | Meaning |
 |---|---|
@@ -159,13 +159,12 @@ just before them. A shell started on a compositor without
 rather than drawing a misplaced surface. After `BudgetExhausted` the
 session stays up without a shell until you press R.
 
-`scripts/tuna-nested run` starts `tuna-shell-host`. To run the GTK shell
-([ADR 0006](adr/0006-gtk4-libadwaita-shell.md)) instead, build it and pass
-it explicitly:
+`scripts/tuna-nested run` builds and starts `tuna-shell-gtk`
+([ADR 0006](adr/0006-gtk4-libadwaita-shell.md)). Pass `--shell-bin` to
+launch a different binary explicitly:
 
 ```sh
-cargo build -p tuna-shell-gtk
-scripts/tuna-nested run --shell-bin target/debug/tuna-shell-gtk
+scripts/tuna-nested run --shell-bin /path/to/tuna-shell-gtk
 ```
 
 ### Filing a bug

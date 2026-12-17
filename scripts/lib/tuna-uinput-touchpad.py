@@ -9,9 +9,9 @@ orientation and tool type, the legacy ABS_X/ABS_Y/ABS_PRESSURE pointer,
 BTN_TOUCH, BTN_TOOL_FINGER..QUINTTAP and the single BTN_LEFT under the
 pad. Positions resolve at 20 units/mm (97 x 53 mm). udev marks it
 ID_INPUT_TOUCHPAD and libinput drives it as a clickpad, so it produces
-real pointer motion, two-finger scrolling, taps and
-LIBINPUT_EVENT_GESTURE_SWIPE_* for three or more fingers, timed by the
-kernel as the fingers move.
+real pointer motion, two-finger scrolling, taps,
+LIBINPUT_EVENT_GESTURE_SWIPE_* for three or more fingers, pinches and
+holds, timed by the kernel as the fingers move.
 
 Usable two ways:
 
@@ -24,10 +24,16 @@ Usable two ways:
     down N [X Y]                N fingers touch (1..5)
     move DX DY MS               the touching fingers travel DX, DY mm
                                 (right, down positive) over MS ms
+    spread D MS                 the outermost fingers draw D mm apart
+                                (negative: together) over MS ms, each
+                                finger in proportion to its distance
+                                from the centre of the hand
     hold MS                     the fingers rest for MS ms
     up                          every finger lifts
     swipe N DX DY MS [PAUSE]    down N, move, hold PAUSE ms, up
     scroll DX DY MS             a two-finger swipe (libinput scrolls)
+    pinch N D MS                down N, spread D over MS ms, up
+                                (libinput pinches, N >= 2)
     tap [N]                     N fingers (default 1) touch for 40 ms
     click                       press and release the pad's button
     unplug / plug               remove / recreate the device
@@ -36,8 +42,8 @@ Usable two ways:
 * Imported (`importlib.util.spec_from_file_location`, the file name has
   dashes): `create_touchpad(name=NAME)` returns the bare evdev UInput
   device for callers that drive it themselves; `Touchpad(name=NAME)`
-  wraps one with `down`, `move`, `hold`, `up`, `swipe`, `scroll`, `tap`
-  and `click` methods (the commands above) and `close()` removes it.
+  wraps one with `down`, `move`, `spread`, `hold`, `up`, `swipe`,
+  `scroll`, `pinch`, `tap` and `click` methods (the commands above) and `close()` removes it.
 """
 
 import sys
@@ -174,6 +180,25 @@ class Touchpad:
         if not self.fingers:
             raise ValueError("no finger down")
         dx, dy = float(dx) * RES, float(dy) * RES
+        self.travel({slot: (dx, dy) for slot in self.fingers}, ms)
+
+    def spread(self, distance, ms):
+        """The outermost fingers draw `distance` mm apart (together when
+        negative) along their row over `ms`; the others move in
+        proportion to their offset from the hand's centre."""
+        if len(self.fingers) < 2:
+            raise ValueError("a spread needs two fingers")
+        xs = [x for x, _ in self.fingers.values()]
+        centre, half = (min(xs) + max(xs)) / 2, (max(xs) - min(xs)) / 2
+        if half <= 0:
+            raise ValueError("fingers on top of each other")
+        reach = float(distance) * RES / 2
+        paths = {slot: ((x - centre) / half * reach, 0.0) for slot, (x, _) in self.fingers.items()}
+        self.travel(paths, ms)
+
+    def travel(self, paths, ms):
+        """Each finger in `paths` travels its (dx, dy) device units in
+        steps of one report interval, at a constant speed over `ms`."""
         steps = max(1, round(float(ms) / 1000 / REPORT_INTERVAL))
         start = dict(self.fingers)
         began = time.monotonic()
@@ -185,6 +210,7 @@ class Touchpad:
                 time.sleep(delay)
             events = []
             for slot, (x, y) in start.items():
+                dx, dy = paths[slot]
                 fx = round(x + dx * step / steps)
                 fy = round(y + dy * step / steps)
                 if not (0 <= fx <= MAX_X and 0 <= fy <= MAX_Y):
@@ -228,6 +254,12 @@ class Touchpad:
     def scroll(self, dx, dy, ms):
         self.swipe(2, dx, dy, ms)
 
+    def pinch(self, count, distance, ms):
+        self.down(count)
+        self.hold(30)
+        self.spread(distance, ms)
+        self.up()
+
     def tap(self, count=1):
         self.down(count)
         self.hold(40)
@@ -242,10 +274,12 @@ class Touchpad:
         commands = {
             "down": self.down,
             "move": self.move,
+            "spread": self.spread,
             "hold": self.hold,
             "up": self.up,
             "swipe": self.swipe,
             "scroll": self.scroll,
+            "pinch": self.pinch,
             "tap": self.tap,
             "click": self.click,
             "unplug": self.unplug,

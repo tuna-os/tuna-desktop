@@ -14,19 +14,24 @@
 //! [`ProtocolVersion`]; the rules for changing it are in
 //! `docs/api-stability.md` in the repository.
 
-pub mod background;
+pub mod app_grid;
+pub mod framing;
 pub mod gl;
+#[cfg(feature = "gio")]
+pub mod gsettings;
 pub mod introspect;
 pub mod motion;
 pub use motion::{MotionLevel, MotionPolicy};
 
 use serde::{Deserialize, Serialize};
 
+use framing::FrameError;
 /// Maximum accepted frame body size in bytes (1 MiB, per ADR 0002).
 ///
-/// Enforced in [`decode_frame`] before postcard decoding, so a hostile or
-/// buggy peer cannot force a large allocation.
-pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+/// Defined by the message-agnostic [`framing`] codec and enforced in
+/// [`decode_frame`] before postcard decoding, so a hostile or buggy peer
+/// cannot force a large allocation.
+pub use framing::MAX_FRAME_BYTES;
 
 /// Maximum window title length in bytes.
 ///
@@ -36,13 +41,15 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, DISPLAY_CHANGE_NAMESPACE,
-    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
-    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE,
-    NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE,
-    PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE,
-    SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE, SWITCHER_NAMESPACE,
-    SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
+    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE,
+    DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE,
+    END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
+    IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE,
+    MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
+    OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
+    SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
+    WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
 /// Panel height in pixels (compositor ↔ shell contract).
@@ -51,6 +58,30 @@ pub use layer_namespaces::{
 /// the work area and position the Activities trigger strip. Must stay in sync
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
+
+/// The shell's exit status asking the compositor to start it again at
+/// once: GNOME's Alt+F2 `r` / `restart`. The compositor respawns it with
+/// no backoff and without spending the crash budget, so windows and the
+/// session stay up while the panel, dock and overlays come back fresh.
+/// `EX_TEMPFAIL` ("try again"), which no crash produces.
+pub const SHELL_RESTART_EXIT_CODE: i32 = 75;
+
+/// Set for the supervised shell when the session starts in the overview
+/// (`--startup-overview`, as a real login does). It is absent when the
+/// session starts on the desktop, so GNOME's one-shot login startup
+/// animation (`runStartupAnimation`) is not replayed on the first overview
+/// the user opens by hand.
+pub const STARTUP_OVERVIEW_ENV: &str = "TUNA_STARTUP_OVERVIEW";
+/// The only value [`STARTUP_OVERVIEW_ENV`] carries when the session starts
+/// in the overview. Absent otherwise: inherited values cannot enable the
+/// login animation in a desktop-first session.
+pub const STARTUP_OVERVIEW_ENV_VALUE: &str = "1";
+
+/// How close, in logical pixels, a window's top edge may come to the
+/// bottom of the top bar before [`Message::WindowNearPanel`] holds: Blur
+/// my Shell's `5 * scale_factor` margin (`window_proximity.js`), in
+/// logical pixels.
+pub const PANEL_PROXIMITY_MARGIN: i32 = 5;
 
 /// Opaque window identifier minted by the compositor.
 ///
@@ -232,9 +263,104 @@ impl ProtocolVersion {
     /// the shell reports the screen saver active only then, because
     /// gnome-settings-daemon blanks the screen on `ActiveChanged(true)`.
     /// Positional postcard peers must ship together.
+    /// `0.52` appends the shell-to-compositor `DeclareBusName` command: the
+    /// supervised shell names its session-bus connection over this
+    /// pidfd-pinned socket, and the compositor recognises the shell on
+    /// D-Bus by that unique name only (ADR 0010). Positional postcard peers
+    /// must ship together.
+    /// `0.53` appends mutter's `auto-maximize` and `overlay-key` to
+    /// InputSettings and the shell-to-compositor `BeginStartupSequence`
+    /// (an app launch's startup sequence: the busy cursor until its window
+    /// maps). Positional postcard peers must ship together.
+    /// `0.54` appends the active remote access grants (GNOME 51
+    /// `status/remoteAccess.js` over mutter's `MetaRemoteAccessHandle`s):
+    /// compositor-to-shell `RemoteAccess` and the shell-to-compositor
+    /// `StopRemoteAccess` (#1162 F2). Positional postcard peers must ship together.
+    /// `0.55` appends the shell-to-compositor `WakeUpScreen` command (a
+    /// notification wakes the locked, blanked screen, #348). Positional
+    /// postcard peers must ship together.
+    /// `0.56` appends GNOME's per-class `custom-accel-config` curves and the
+    /// touchpad `disable-while-typing-timeout` to InputSettings (#343).
+    /// `0.61` (provisional: 0.57-0.60 are reserved for other open
+    /// changes) appends GNOME's bottom-edge OSK drag: compositor-to-shell
+    /// `OskGesture` (`ShellEdgeDragGesture` progress, activate, cancel).
+    /// Positional postcard peers must ship together.
+    /// `0.62` appends text-input-v3 version 2's input-panel OFF request:
+    /// compositor-to-shell `HideInputPanel`, sent after the
+    /// `OnScreenKeyboard` update it belongs to. Positional postcard peers
+    /// must ship together.
+    /// `0.63` appends compositor-to-shell `WindowNearPanel`: whether a
+    /// window reaches the GTK shell's top bar, which the opt-in shell
+    /// blur makes opaque again (Blur my Shell's window proximity).
+    /// Positional postcard peers must ship together.
+    /// `0.64` appends compositor-to-shell `WindowAttention`: a window's
+    /// mutter `demands-attention` and `urgent` flags, for gnome-shell's
+    /// "“%s” is ready" notification (`windowAttentionHandler.js`).
+    /// Positional postcard peers must ship together.
+    /// `0.65` appends `xkb_model` (`org.gnome.desktop.input-sources
+    /// xkb-model`) to InputSettings (#346). Positional postcard peers must
+    /// ship together.
+    /// `0.66` appends the `Smartcard` lock-screen authentication service
+    /// (GDM's `gdm-smartcard`, #366): a new `AuthService` variant.
+    /// Positional postcard peers must ship together.
+    /// `0.67` appends compositor-to-shell `OverviewWindowDrag`: whether a
+    /// window preview is being dragged in the overview, for the dash's
+    /// drag fade (#499). Positional postcard peers must ship together.
+    /// `0.68` appends GNOME's on-screen keyboard surrounding-text features
+    /// (#1201): compositor-to-shell `OskAutoShift` (the Shift decision of
+    /// `_updateLevelFromHints` for an auto-capitalised field, never the
+    /// text) and the `OskInput::Delete` variant (`toggleDelete`: the
+    /// compositor deletes character by character, then word by word).
+    /// Positional postcard peers must ship together.
+    /// `0.69` appends GNOME's
+    /// remaining window-manager key actions to `WindowAction`
+    /// (`ToggleFullscreen`, `Raise`, `Lower`, `RaiseOrLower`,
+    /// `MaximizeVertically`, `MaximizeHorizontally`, `MoveToMonitor`,
+    /// `MoveTo` and `ToggleShowDesktop`). Positional postcard peers must
+    /// ship together.
+    /// `0.70` appends compositor-to-shell `DockOverlap`: which windows reach the
+    /// shell's dock on one output, for Dash to Dock's intellihide.
+    /// Positional postcard peers must ship together.
+    /// `0.71` appends the shell-to-compositor `SetBlurWindows` command:
+    /// the windows blurred behind as a whole (Blur my Shell's
+    /// applications). Positional postcard peers must ship together.
+    /// `0.72` appends `SetBlurStyle` (Blur my Shell's sigma and
+    /// brightness). Positional postcard peers must ship together.
+    /// `0.73` appends `SetDockPressure` and compositor-to-shell
+    /// `DockPressure` (Dash to Dock's pressure reveal). Positional
+    /// postcard peers must ship together.
+    /// `0.74` appends `color_filter` to InputSettings: Tuna's colour-vision
+    /// filter (`org.tuna.shell.color-filter`, #1643). Positional postcard
+    /// peers must ship together.
+    /// `0.75` appends `SetClipboardHistory` and `ClipboardHistory`
+    /// commands and the compositor-to-shell `ClipboardHistory` and
+    /// `ClipboardRevealed` messages (clipboard history, #1556). Positional postcard peers must ship
+    /// together.
+    /// `0.76` appends `shake_to_find` to InputSettings: Tuna's shake to
+    /// find the pointer (`org.tuna.shell.pointer shake-to-find`, #1647).
+    /// Positional postcard peers must ship together.
+    /// `0.77` appends GNOME's switch-monitor popup (#1195): the
+    /// shell-to-compositor `SwitchMonitor` command and the
+    /// compositor-to-shell `MonitorSwitch` state (can switch, built-in
+    /// panel present, switch configuration in effect). Positional
+    /// postcard peers must ship together.
+    /// `0.78` appends `SetActivitiesBounds`: where the shell drew
+    /// Activities, so the compositor's Activities press follows it when an
+    /// extension's menu sits ahead of it. Positional postcard peers must
+    /// ship together.
+    /// `0.79` appends `CommandKind::RotateMonitor`: Mutter's `rotate-monitor`
+    /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
+    /// transform as a temporary display configuration. Positional postcard
+    /// peers must ship together.
+    /// `0.80` appends `ClipboardHistoryAction::PrepareEdit`,
+    /// `ClipboardHistoryAction::Edit`, and `ClipItem::thumbnail`
+    /// (`Option<ClipThumbnail>`, <= 96x96 RGBA8) and raises
+    /// `MAX_CLIP_REVEAL` to 64 KiB so the Edit sub-view can load and
+    /// save full text (#1556). Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 51,
+        minor: 80,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -525,7 +651,332 @@ pub enum CommandKind {
         window: WindowId,
         response: CloseDialogResponse,
     },
+    /// Since 0.52: the unique name (`:1.N`) of the shell's session-bus
+    /// connection. The compositor admits D-Bus calls as the shell only
+    /// from the names its supervised, pidfd-pinned control session
+    /// declared, and forgets them when that session or process ends. A
+    /// session that is not the supervised shell is denied. A later
+    /// declaration replaces the earlier one.
+    DeclareBusName { unique_name: String },
+    /// Since 0.53: the shell launched an app (mutter's `MetaLaunchContext`
+    /// startup sequence, `meta-launch-context.c:129-189`). The compositor
+    /// shows the busy cursor until a window of `app_id` (the desktop id
+    /// without `.desktop`) or of `wm_class` (its `StartupWMClass`) maps, or
+    /// the sequence times out (`STARTUP_TIMEOUT_MS`, 15 s). Both strings are
+    /// at most [`MAX_TITLE_LEN`] bytes; longer ones are denied.
+    BeginStartupSequence {
+        app_id: String,
+        wm_class: Option<String>,
+    },
+    /// Since 0.54: the user stopped this remote access grant
+    /// (`meta_remote_access_handle_stop`, from GNOME 51
+    /// `ScreenSharingIndicator._stopSharing`). The compositor revokes the
+    /// grant permanently: its owner can use it no further and must ask
+    /// anew. Denied for a grant the compositor does not publish (already
+    /// gone, or never active).
+    StopRemoteAccess { kind: RemoteAccessKind, id: u64 },
+    /// Since 0.55: a notification reached the lock screen's list
+    /// (unlockDialog.js `_wakeUpScreenForSource`): undo the idle shield's
+    /// fade as screenShield.js `_wakeUpScreen` turns its lightbox off,
+    /// without counting as user activity and without unlocking. Denied
+    /// while the session is unlocked (`_wakeUpScreen` returns unless the
+    /// shield is active).
+    WakeUpScreen,
+    /// Since 0.71: which windows the compositor blurs behind as a whole,
+    /// though their clients ask for no blur region (Blur my Shell's
+    /// `applications` component): windows whose app id is in `apps`, or
+    /// every window with `all`, but never one in `except`. Matching is
+    /// case-insensitive on the whole app id or its last dot-separated
+    /// part. A window with its own ext-background-effect region keeps it.
+    /// Empty `apps` without `all` blurs no window. At most
+    /// [`MAX_BLUR_APPS`] names each.
+    SetBlurWindows {
+        apps: Vec<String>,
+        all: bool,
+        except: Vec<String>,
+    },
+    /// Since 0.72: Blur my Shell's `sigma` (logical pixels; the blur
+    /// radius is twice it, clamped to 200) and `brightness` (thousandths,
+    /// clamped to 2000) for the shell's own surfaces and the windows of
+    /// `SetBlurWindows`; other clients' blur regions keep Mutter's look.
+    SetBlurStyle { sigma: u32, brightness_milli: u32 },
+    /// Since 0.73: Dash to Dock's `require-pressure-to-show`: a hidden
+    /// dock's edge strip (the `tuna-shell-dock-edge` layer surface) is a
+    /// pointer barrier that reveals the dock once the pointer pushes this
+    /// many logical pixels past it within a second (GNOME's
+    /// `PressureBarrier`, 1000 ms); 0 turns the barrier off. A backend
+    /// without relative pointer motion (nested) reports the push at once.
+    SetDockPressure { threshold: u32 },
+    /// Since 0.75: `org.tuna.shell.clipboard`: keep a history of the
+    /// clipboard's text in the compositor's memory, at most `max_items`
+    /// entries (clamped to [`MAX_CLIP_ITEMS`]), each dropped
+    /// `max_age_secs` after it was copied (0: kept until pushed out), a
+    /// sensitive one after `sensitive_max_age_secs` (at least 1 s).
+    /// Turning it off drops every entry at once.
+    SetClipboardHistory {
+        enabled: bool,
+        max_items: u32,
+        max_age_secs: u32,
+        sensitive_max_age_secs: u32,
+    },
+    /// Since 0.75: act on the clipboard history.
+    ClipboardHistory { action: ClipboardHistoryAction },
+    /// Since 0.77: the switch-monitor popup's choice
+    /// (`MonitorManager.switch_config`, gnome-shell 51
+    /// `switchMonitor.js _finish`): the compositor builds and applies
+    /// mutter's layout for it as a temporary display configuration.
+    /// Denied while locked or when the monitors cannot be switched.
+    SwitchMonitor { config: MonitorSwitchConfig },
+    /// Since 0.78: where the primary panel's Activities button is, in
+    /// logical pixels from the panel's leading edge (left, or right in
+    /// right-to-left): `start` and `width`. Presses there toggle the
+    /// overview and a drag held there opens it (panel.js
+    /// `ActivitiesButton`); elsewhere on the bar they belong to the shell.
+    /// Until a shell sends it the compositor uses the strip's left end.
+    SetActivitiesBounds { start: u32, width: u32 },
+    /// Since 0.79: Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536):
+    /// step the built-in panel to its next transform as a temporary display
+    /// configuration. Denied while locked.
+    RotateMonitor,
 }
+
+/// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonitorSwitchConfig {
+    /// `ALL_MIRROR`: every monitor shows the same picture.
+    AllMirror,
+    /// `ALL_LINEAR`: every monitor side by side.
+    AllLinear,
+    /// `EXTERNAL`: only the external monitors, side by side.
+    External,
+    /// `BUILTIN`: only the built-in panel.
+    Builtin,
+}
+
+/// Since 0.75: what [`CommandKind::ClipboardHistory`] does. Its `Debug`
+/// shows the edited text's length, never its text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipboardHistoryAction {
+    /// Make the entry the clipboard again.
+    Activate { id: u64 },
+    /// Drop one entry.
+    Remove { id: u64 },
+    /// Drop every entry; the clipboard itself is kept.
+    Clear,
+    /// Empty the clipboard itself.
+    ClearCurrent,
+    /// Show a sensitive entry's text once: the compositor answers with
+    /// [`Message::ClipboardRevealed`].
+    Reveal { id: u64 },
+    /// Since 0.80: ask for a non-sensitive text entry's full text to
+    /// open the Edit sub-view (#1556); the compositor answers with
+    /// [`Message::ClipboardRevealed`].
+    PrepareEdit { id: u64 },
+    /// Since 0.80: replace an entry's text from the Edit sub-view
+    /// (#1556); if it is the current clipboard, the compositor re-sets
+    /// the selection.
+    Edit { id: u64, text: String },
+}
+
+impl std::fmt::Debug for ClipboardHistoryAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Activate { id } => f.debug_struct("Activate").field("id", id).finish(),
+            Self::Remove { id } => f.debug_struct("Remove").field("id", id).finish(),
+            Self::Clear => f.write_str("Clear"),
+            Self::ClearCurrent => f.write_str("ClearCurrent"),
+            Self::Reveal { id } => f.debug_struct("Reveal").field("id", id).finish(),
+            Self::PrepareEdit { id } => f.debug_struct("PrepareEdit").field("id", id).finish(),
+            Self::Edit { id, text } => f
+                .debug_struct("Edit")
+                .field("id", id)
+                .field("text_len", &text.len())
+                .finish(),
+        }
+    }
+}
+
+/// Since 0.75: what a clipboard item holds, as far as the shell may know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipKind {
+    /// Text; `preview` holds its start.
+    Text,
+    /// An image; `thumbnail` holds a small RGBA preview when decoded.
+    Image,
+    /// Content its app marked sensitive (a password manager's hint): no
+    /// preview is ever sent; the history keeps it masked for a few
+    /// minutes, and only [`ClipboardHistoryAction::Reveal`] shows it.
+    Sensitive,
+    /// Content of a type the history does not keep.
+    Other,
+}
+
+/// Since 0.80: an image clipboard entry's decoded thumbnail, up to
+/// [`MAX_CLIP_THUMB_SIDE`] x [`MAX_CLIP_THUMB_SIDE`] straight RGBA8.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipThumbnail {
+    pub width: u16,
+    pub height: u16,
+    pub rgba: Vec<u8>,
+}
+
+impl ClipThumbnail {
+    /// Build a thumbnail when `width`, `height` and `rgba` fit the
+    /// protocol bounds and dimensions match `width * height * 4`.
+    pub fn new(width: u16, height: u16, rgba: Vec<u8>) -> Option<Self> {
+        let thumb = Self {
+            width,
+            height,
+            rgba,
+        };
+        thumb.is_valid().then_some(thumb)
+    }
+
+    /// Whether dimensions are non-zero, within [`MAX_CLIP_THUMB_SIDE`],
+    /// and match `rgba.len() == width * height * 4`.
+    pub fn is_valid(&self) -> bool {
+        self.width >= 1
+            && self.height >= 1
+            && self.width <= MAX_CLIP_THUMB_SIDE
+            && self.height <= MAX_CLIP_THUMB_SIDE
+            && usize::from(self.width)
+                .checked_mul(usize::from(self.height))
+                .and_then(|pixels| pixels.checked_mul(4))
+                == Some(self.rgba.len())
+    }
+}
+
+impl std::fmt::Debug for ClipThumbnail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipThumbnail")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("rgba_len", &self.rgba.len())
+            .finish()
+    }
+}
+
+/// Since 0.75: one clipboard item as the shell shows it. Its `Debug`
+/// shows the preview's length, never its text, so no log line carries
+/// clipboard content.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipItem {
+    /// The history entry's id; 0 for a current clipboard that is not in
+    /// the history.
+    pub id: u64,
+    pub kind: ClipKind,
+    /// The start of the text, at most [`MAX_CLIP_PREVIEW`] bytes, cut at
+    /// a character boundary; empty unless `kind` is `Text`.
+    pub preview: String,
+    /// When it was copied, in seconds since the Unix epoch.
+    pub copied_at: i64,
+    /// Since 0.80: thumbnail for [`ClipKind::Image`] entries, at most
+    /// [`MAX_CLIP_THUMB_SIDE`] pixels per side.
+    pub thumbnail: Option<ClipThumbnail>,
+}
+
+impl std::fmt::Debug for ClipItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipItem")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("preview_len", &self.preview.len())
+            .field("copied_at", &self.copied_at)
+            .field(
+                "thumbnail",
+                &self.thumbnail.as_ref().map(|t| (t.width, t.height)),
+            )
+            .finish()
+    }
+}
+
+/// The most entries a [`Message::ClipboardHistory`] carries.
+pub const MAX_CLIP_ITEMS: usize = 100;
+/// The longest [`ClipItem::preview`], in bytes.
+pub const MAX_CLIP_PREVIEW: usize = 1024;
+/// The longest [`Message::ClipboardRevealed`] text, in bytes.
+pub const MAX_CLIP_REVEAL: usize = 64 * 1024;
+/// The longest [`ClipboardHistoryAction::Edit`] text, in bytes.
+pub const MAX_CLIP_EDIT: usize = MAX_CLIP_REVEAL;
+/// The largest side of a [`ClipThumbnail`], in pixels.
+pub const MAX_CLIP_THUMB_SIDE: u16 = 96;
+/// Total thumbnail bytes a single [`Message::ClipboardHistory`] carries
+/// so a full list stays safely below [`MAX_FRAME_BYTES`].
+pub const MAX_CLIP_FRAME_THUMB_BYTES: usize = 768 * 1024;
+
+/// The longest [`CommandKind::SetBlurWindows`] lists.
+pub const MAX_BLUR_APPS: usize = 64;
+
+/// Since 0.54: what a remote access grant is: the subclass of mutter 51's
+/// `MetaRemoteAccessHandle` its session announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RemoteAccessKind {
+    /// `MetaScreenCastSessionHandle`: a started ScreenCast session, plain
+    /// or linked to a RemoteDesktop session.
+    ScreenCast,
+    /// `MetaRemoteDesktopSessionHandle`: a started RemoteDesktop session
+    /// (keyboard and pointer input).
+    RemoteDesktop,
+    /// `MetaInputCaptureSessionHandle`: an InputCapture session while it
+    /// captures the seat's input.
+    InputCapture,
+}
+
+/// Since 0.54: the authenticated desktop service holding a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteAccessOwner {
+    /// The supervised shell (GNOME Shell's in-process screen recorder).
+    Shell,
+    /// The installed xdg-desktop-portal-gnome backend, for an app the
+    /// user consented to.
+    Portal,
+    /// The installed gnome-remote-desktop daemon.
+    RemoteDesktopDaemon,
+}
+
+/// Since 0.54: what a grant reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteAccessTarget {
+    /// A whole monitor's stream.
+    Monitor { connector: String },
+    /// One window's stream (the compositor's window id).
+    Window { window: WindowId },
+    /// Part of the screen, in global logical pixels.
+    Area {
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    },
+    /// The seat's input: a RemoteDesktop session's keyboard and pointer,
+    /// or the input an InputCapture session captures.
+    Input,
+}
+
+/// Since 0.54: one active remote access grant (mutter 51's
+/// `MetaRemoteAccessHandle`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteAccessHandle {
+    pub kind: RemoteAccessKind,
+    /// The session's id, unique within `kind`; `StopRemoteAccess` names
+    /// the grant by both.
+    pub id: u64,
+    pub owner: RemoteAccessOwner,
+    /// The owner's unique D-Bus name.
+    pub owner_name: String,
+    /// The handle's `is-recording`: every stream of the ScreenCast
+    /// session was recorded with `is-recording` (screen recordings, which
+    /// GNOME shows with its record icon rather than the sharing button).
+    pub recording: bool,
+    /// At most [`MAX_REMOTE_ACCESS_TARGETS`].
+    pub targets: Vec<RemoteAccessTarget>,
+}
+
+/// Most handles one [`Message::RemoteAccess`] carries.
+pub const MAX_REMOTE_ACCESS_HANDLES: usize = 1024;
+/// Most targets one [`RemoteAccessHandle`] carries (mutter's per-session
+/// stream bound).
+pub const MAX_REMOTE_ACCESS_TARGETS: usize = 64;
 
 /// mutter 51 `MetaCloseDialogResponse`: what the user chose in the dialog
 /// shown for a window that stopped answering pings.
@@ -554,6 +1005,13 @@ pub enum OskInput {
     /// `keyvalPress` / `keyvalRelease`: one keysym (Return, BackSpace)
     /// pressed or released through the active layout.
     Keyval { keysym: u32, pressed: bool },
+    /// Since 0.68: `toggleDelete(enabled)`, the delete key going down
+    /// (`true`) or up. The compositor deletes from the focused field's
+    /// surrounding text as GNOME does: one character, and while held one
+    /// more after each text update and a 50 ms pause, then whole words
+    /// after 50 deletions. Without input-method focus, during preedit,
+    /// in a terminal or without surrounding text it holds BackSpace.
+    Delete { enabled: bool },
 }
 
 /// Bytes one [`OskInput::Commit`] may carry (an emoji ZWJ sequence fits).
@@ -581,6 +1039,11 @@ pub enum AuthService {
     Password,
     /// fprintd verification of an enrolled print.
     Fingerprint,
+    /// Since 0.66: smart-card login (`pam_sss`, GDM's `gdm-smartcard`): the
+    /// card's PIN, asked by the PAM conversation. Shares the password
+    /// conversation's relay and its Slot, so it excludes the password
+    /// service while it runs.
+    Smartcard,
 }
 
 /// Longest PAM prompt, message or answer text on the wire.
@@ -822,6 +1285,59 @@ pub enum WindowAction {
     ToggleTiledLeft,
     /// Tile the right half, or untile (`toggle-tiled-right`).
     ToggleTiledRight,
+    /// Fullscreen, or leave fullscreen (`toggle-fullscreen`).
+    ToggleFullscreen,
+    /// Raise above the other windows (`raise`).
+    Raise,
+    /// Lower below the other windows (`lower`).
+    Lower,
+    /// Lower when nothing overlapping is above it, else raise
+    /// (`raise-or-lower`).
+    RaiseOrLower,
+    /// Fill the work area's height, or go back (`maximize-vertically`).
+    MaximizeVertically,
+    /// Fill the work area's width, or go back (`maximize-horizontally`).
+    MaximizeHorizontally,
+    /// Move to the neighbouring monitor that way (`move-to-monitor-*`).
+    MoveToMonitor {
+        /// Which way.
+        direction: Direction,
+    },
+    /// Move to a corner, side or the centre of the work area
+    /// (`move-to-corner-*`, `move-to-side-*`, `move-to-center`).
+    MoveTo {
+        /// Where.
+        place: WindowPlace,
+    },
+    /// Show the desktop, or bring back what that hid (`show-desktop`).
+    /// Not per window: the window id is ignored, and it applies with no
+    /// window at all.
+    ToggleShowDesktop,
+}
+
+/// A direction on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Where `move-to-corner-*`, `move-to-side-*` and `move-to-center` put a
+/// window in its work area (mutter's `handle_move_to_corner_*`,
+/// `handle_move_to_side_*` and `handle_move_to_center`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowPlace {
+    NorthWest,
+    NorthEast,
+    SouthWest,
+    SouthEast,
+    North,
+    South,
+    East,
+    West,
+    Center,
 }
 
 /// Grabbed accelerators held at once.
@@ -1097,8 +1613,9 @@ pub enum Message {
     /// Since 0.43: what GNOME's on-screen keyboard follows (#349).
     /// `focus` is the enabled text input of the client holding keyboard
     /// focus (none while locked); `show` marks an update carrying the
-    /// input-panel ON request (a focused text input enabled again, GTK's
-    /// click into its field, as mutter treats text-input-v3 version 1);
+    /// input-panel ON request (a focused version-1 text input enabled
+    /// again, GTK's click into its field, or version 2's
+    /// `show_input_panel`, as mutter's text_input_commit_state);
     /// `touch_auto` is `KeyboardManager`'s auto-enable: seat touch-mode
     /// with a touchscreen as the last pointing device. Sent on change and
     /// after each handshake snapshot, only to peers advertising minor >= 43.
@@ -1197,6 +1714,115 @@ pub enum Message {
     /// each handshake snapshot while shown, only to peers advertising
     /// minor >= 51.
     LockScreenShown { shown: bool },
+    /// Since 0.54: every active remote access grant, whole, whenever the
+    /// set changes (mutter 51's remote access controller `new-handle` and
+    /// each handle's `stopped`); an empty list says none is left. Sent in
+    /// each handshake while any is active, only to peers advertising
+    /// minor >= 54. At most [`MAX_REMOTE_ACCESS_HANDLES`].
+    RemoteAccess { handles: Vec<RemoteAccessHandle> },
+    /// Since 0.61: the touchscreen bottom-edge drag (gnome-shell's
+    /// `KeyboardManager` bottom drag gesture) progressed, completed or
+    /// was cancelled. Sent only to peers advertising minor >= 61.
+    OskGesture { phase: OskGesturePhase },
+    /// Since 0.62: the focused text input asked to hide the input panel
+    /// (text-input-v3 version 2 `hide_input_panel`; mutter's
+    /// `clutter_input_focus_set_input_panel_state (OFF)`). Follows the
+    /// `OnScreenKeyboard` update it belongs to; GNOME's keyboard closes at
+    /// once (`_onKeyboardStateChanged`). Sent only to peers advertising
+    /// minor >= 62.
+    HideInputPanel,
+    /// Since 0.63: whether a normal window or dialog shown on the active
+    /// workspace reaches the GTK shell's top bar: its frame's top edge
+    /// comes within [`PANEL_PROXIMITY_MARGIN`] logical pixels of the
+    /// bar's bottom edge on the bar's output (a maximized window always
+    /// does). Blur my Shell's `window_proximity.js` rule; the shell's
+    /// opt-in blur turns the bar opaque while it holds. Sent on change
+    /// and in each handshake while set, only to peers advertising
+    /// minor >= 63.
+    WindowNearPanel { near: bool },
+    /// Since 0.64: `window`'s attention flags changed: mutter 51's
+    /// `demands-attention` (`wm_state_demands_attention`: an activation
+    /// it refused, `meta-wayland-activation.c` `maybe_activate`, or an
+    /// X11 client's `_NET_WM_STATE_DEMANDS_ATTENTION`; cleared when the
+    /// window takes focus) and `urgent` (the X11 `WM_HINTS` urgency
+    /// hint). The shell posts gnome-shell's "“%s” is ready" notification
+    /// when either turns on for an unfocused window
+    /// (`windowAttentionHandler.js`) and withdraws it when both are off.
+    /// Windows the taskbar skips (`meta_window_is_skip_taskbar`) are not
+    /// reported. Sent on change and in each handshake for every flagged
+    /// window, only to peers advertising minor >= 64.
+    WindowAttention {
+        window: WindowId,
+        demands_attention: bool,
+        urgent: bool,
+    },
+    /// Since 0.67: whether a window preview is being dragged in the
+    /// overview (the press has moved past the drag threshold and the
+    /// button is still down). gnome-shell's dash fades to opacity 128
+    /// while a window drag runs and back to 255 when it ends or is
+    /// cancelled (`dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`, 125 ms
+    /// ease-out-quad). Sent on change, and in a handshake only while a
+    /// drag is running, to peers advertising minor >= 67.
+    OverviewWindowDrag { dragging: bool },
+    /// Since 0.68: the shift level GNOME's on-screen keyboard picks from
+    /// the focused field's surrounding text (`_updateLevelFromHints`,
+    /// #1201): `Some(true)` at the start of a sentence (or of a word in a
+    /// `titlecase` field), `Some(false)` elsewhere, `None` when the field
+    /// does not ask for `auto_capitalization` or `titlecase`, or is a
+    /// password, PIN, email, URL or terminal field. Only the decision
+    /// leaves the compositor, never the text. Sent after each change to
+    /// the field (text, cursor or content type), so the keyboard looks
+    /// again as GNOME's does when the cursor moves; follows the
+    /// `OnScreenKeyboard` update it belongs to. Sent only to peers
+    /// advertising minor >= 68.
+    OskAutoShift { shift: Option<bool> },
+    /// Since 0.70: which windows reach the shell's dock (the dash layer
+    /// surface while it stays out of the overview, Dash to Dock) on
+    /// `output`: normal windows and dialogs shown on the active workspace
+    /// whose frames intersect the dock surface's rectangle. `any` counts
+    /// every such window, `focused_app` only the focused window's app
+    /// (Dash to Dock's `FOCUS_APPLICATION_WINDOWS`), `maximized` only
+    /// maximized or fullscreen ones (`MAXIMIZED_WINDOWS`), and
+    /// `fullscreen` whether a fullscreen window is shown on the output.
+    /// Sent on change and in each handshake for every dock surface,
+    /// only to peers advertising minor >= 70.
+    DockOverlap {
+        output: String,
+        any: bool,
+        focused_app: bool,
+        maximized: bool,
+        fullscreen: bool,
+    },
+    /// Since 0.73: the pointer pushed past the hidden dock's edge strip on
+    /// `output` by the `SetDockPressure` threshold: the dock shows. Sent
+    /// once per push, only to peers advertising minor >= 73.
+    DockPressure { output: String },
+    /// Since 0.75 (extended in 0.80 with [`ClipItem::thumbnail`]): the
+    /// clipboard and its history, newest first, sent whole on every
+    /// change and in each handshake, only to peers advertising minor >=
+    /// 80. `current` is `None` when the clipboard is empty; `items` is
+    /// empty while the history is off. At most [`MAX_CLIP_ITEMS`] items.
+    ClipboardHistory {
+        current: Option<ClipItem>,
+        items: Vec<ClipItem>,
+    },
+    /// Since 0.75: a sensitive entry's text, answering
+    /// [`ClipboardHistoryAction::Reveal`]; at most [`MAX_CLIP_REVEAL`]
+    /// bytes, cut at a character boundary. Its `Debug` never shows it.
+    ClipboardRevealed { id: u64, text: Secret },
+    /// Since 0.77: what GNOME's switch-monitor popup (`switchMonitor.js`)
+    /// reads from mutter's monitor manager: `can_switch`
+    /// (`meta_monitor_manager_can_switch_config`: more than one available
+    /// monitor), `has_builtin` (`has_builtin_panel`, which adds External
+    /// Only and Built-in Only) and `current` (`get_switch_config`: the
+    /// switch configuration in effect, `None` for any other). Sent on
+    /// connect and whenever it changes, only to peers advertising minor
+    /// >= 77.
+    MonitorSwitch {
+        can_switch: bool,
+        has_builtin: bool,
+        current: Option<MonitorSwitchConfig>,
+    },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -1215,6 +1841,21 @@ pub const MAX_OVERVIEW_STATE: u32 = 2 * OVERVIEW_STATE_SCALE;
 /// The longest [`Message::OverviewSwipe`] settle: a minute, far past
 /// GNOME's swipe ceiling times any sane slow-down factor.
 pub const MAX_OVERVIEW_SETTLE_US: u32 = 60_000_000;
+
+/// A phase of the bottom-edge OSK drag (`ShellEdgeDragGesture`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum OskGesturePhase {
+    /// `progress`: vertical distance in logical pixels from the begin point.
+    Progress { distance: f64 },
+    /// `end`: dragged past the threshold; open the keyboard.
+    Activate,
+    /// `cancel`: the drag ended early.
+    Cancel,
+}
+
+// `Message` is `Eq`; decoding rejects a non-finite `distance` as
+// malformed, so reflexivity holds for every decoded message.
+impl Eq for OskGesturePhase {}
 
 /// The click a hover (dwell) makes: GNOME's dwell click types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1271,6 +1912,25 @@ pub struct PreviewInfo {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+}
+
+/// The hovered preview's close button (windowPreview.js `.window-close`,
+/// 32px), centred on the preview's top-right corner.
+pub const PREVIEW_CLOSE_SIZE: i32 = 32;
+
+impl PreviewInfo {
+    /// Where the shell's preview chrome puts this preview's close button,
+    /// `(x, y, width, height)`. The compositor keeps the preview hovered
+    /// while the pointer is on it, as GNOME's close button is a child of
+    /// the preview it closes.
+    pub fn close_button(&self) -> (i32, i32, i32, i32) {
+        (
+            self.x + self.width - PREVIEW_CLOSE_SIZE / 2,
+            self.y - PREVIEW_CLOSE_SIZE / 2,
+            PREVIEW_CLOSE_SIZE,
+            PREVIEW_CLOSE_SIZE,
+        )
+    }
 }
 
 /// GNOME sound and window-manager bell preferences, consumed by the compositor.
@@ -1399,6 +2059,103 @@ pub struct InputSettings {
     /// placement, else mutter's first-fit from the work area's corner.
     #[serde(default = "default_center_new_windows")]
     pub center_new_windows: bool,
+    /// `org.gnome.mutter auto-maximize` (0.53): a window first mapping
+    /// larger than 80% of the work area opens maximized.
+    #[serde(default = "default_auto_maximize")]
+    pub auto_maximize: bool,
+    /// `org.gnome.mutter overlay-key` (0.53): the lone key that toggles the
+    /// overview, as mutter parses it (`Super` means `Super_L` and
+    /// `Super_R`; empty disables it).
+    #[serde(default = "default_overlay_key")]
+    pub overlay_key: String,
+    /// Since 0.56: each pointer class's `custom-accel-config`, used when
+    /// that class's `accel-profile` is `custom`.
+    #[serde(default)]
+    pub custom_accel: CustomAccelConfigs,
+    /// Since 0.56: touchpad `disable-while-typing-timeout`, milliseconds.
+    #[serde(default = "default_disable_while_typing_timeout_ms")]
+    pub disable_while_typing_timeout_ms: u32,
+    /// Since 0.65: `org.gnome.desktop.input-sources xkb-model`, the keyboard
+    /// model gnome-shell passes into the keymap; empty keeps xkbcommon's
+    /// default.
+    #[serde(default)]
+    pub xkb_model: String,
+    /// Since 0.74: Tuna's colour-vision filter (`org.tuna.shell.color-filter`,
+    /// #1643), a screen-wide colour transform the compositor applies. GNOME
+    /// 51 has none; `None` (the default) reproduces it.
+    #[serde(default)]
+    pub color_filter: ColorFilter,
+    /// Since 0.76: Tuna's shake to find the pointer (`org.tuna.shell.pointer
+    /// shake-to-find`, #1647): a quick back-and-forth shake briefly enlarges
+    /// the cursor. GNOME 51 has none; off (the default) reproduces it.
+    #[serde(default)]
+    pub shake_to_find: bool,
+}
+
+/// Tuna's colour-vision filters (#1643): `org.tuna.shell.color-filter`'s
+/// `filter` nicks while its `enabled` key is on, else [`ColorFilter::None`].
+/// A Tuna extension beyond GNOME 51, which has no such filter
+/// (gnome-shell#6569 and gnome-control-center#2416 are requests only).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ColorFilter {
+    /// No filter: GNOME 51's picture.
+    #[default]
+    None,
+    /// Daltonize for protanopia (missing L cones).
+    ProtanopiaCorrection,
+    /// Daltonize for deuteranopia (missing M cones).
+    DeuteranopiaCorrection,
+    /// Daltonize for tritanopia (missing S cones).
+    TritanopiaCorrection,
+    /// Show what someone with protanopia sees.
+    ProtanopiaSimulation,
+    /// Show what someone with deuteranopia sees.
+    DeuteranopiaSimulation,
+    /// Show what someone with tritanopia sees.
+    TritanopiaSimulation,
+    /// Luminance only.
+    Grayscale,
+}
+
+impl ColorFilter {
+    /// Every filter, in the schema's enum order (`None` first).
+    pub const ALL: [ColorFilter; 8] = [
+        ColorFilter::None,
+        ColorFilter::ProtanopiaCorrection,
+        ColorFilter::DeuteranopiaCorrection,
+        ColorFilter::TritanopiaCorrection,
+        ColorFilter::ProtanopiaSimulation,
+        ColorFilter::DeuteranopiaSimulation,
+        ColorFilter::TritanopiaSimulation,
+        ColorFilter::Grayscale,
+    ];
+
+    /// The `org.tuna.shell.ColorFilter` nick (`None` has none: it is
+    /// the `enabled` key turned off).
+    pub fn nick(self) -> &'static str {
+        match self {
+            ColorFilter::None => "none",
+            ColorFilter::ProtanopiaCorrection => "protanopia-correction",
+            ColorFilter::DeuteranopiaCorrection => "deuteranopia-correction",
+            ColorFilter::TritanopiaCorrection => "tritanopia-correction",
+            ColorFilter::ProtanopiaSimulation => "protanopia-simulation",
+            ColorFilter::DeuteranopiaSimulation => "deuteranopia-simulation",
+            ColorFilter::TritanopiaSimulation => "tritanopia-simulation",
+            ColorFilter::Grayscale => "grayscale",
+        }
+    }
+
+    /// `enabled` and `filter` as read from `org.tuna.shell.color-filter`.
+    /// Off, or an unknown nick, is no filter.
+    pub fn from_gsettings(enabled: bool, filter: &str) -> Self {
+        if !enabled {
+            return ColorFilter::None;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|f| *f != ColorFilter::None && f.nick() == filter)
+            .unwrap_or(ColorFilter::None)
+    }
 }
 
 /// GNOME's `GDesktopPointerAccelProfile`, shared by the mouse, touchpad,
@@ -1409,8 +2166,66 @@ pub enum PointerAccelProfile {
     Default,
     Flat,
     Adaptive,
-    /// Custom curves are not supported by the current libinput bindings.
+    /// The class's [`CustomAccelCurve`].
     Custom,
+}
+
+/// One GNOME `custom-accel-config` (`a{sv}`): its `pointer-step` (`d`) and
+/// `pointer-speeds` (`ad`) as read. A missing or mistyped entry arrives as
+/// step 0 with no speeds, which [`CustomAccelCurve::or_mutter_fallback`]
+/// replaces like any other invalid curve. Doubles compare by bit pattern,
+/// so the settings stay `Eq`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomAccelCurve {
+    pub step: f64,
+    pub speeds: Vec<f64>,
+}
+
+impl CustomAccelCurve {
+    /// Mutter 51 `update_pointer_accel_profile`: a step that is not above
+    /// zero or fewer than two speeds fall back to step 1.0 and speeds
+    /// `[0.0, 1.0]`; anything else goes to libinput as is.
+    pub fn or_mutter_fallback(&self) -> Self {
+        if self.step <= 0.0 || self.speeds.len() < 2 {
+            Self::default()
+        } else {
+            self.clone()
+        }
+    }
+}
+
+impl Default for CustomAccelCurve {
+    /// GNOME 51's `custom-accel-config` default (and Mutter's fallback).
+    fn default() -> Self {
+        Self {
+            step: 1.0,
+            speeds: vec![0.0, 1.0],
+        }
+    }
+}
+
+impl PartialEq for CustomAccelCurve {
+    fn eq(&self, other: &Self) -> bool {
+        self.step.to_bits() == other.step.to_bits()
+            && self.speeds.len() == other.speeds.len()
+            && self
+                .speeds
+                .iter()
+                .zip(&other.speeds)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    }
+}
+
+impl Eq for CustomAccelCurve {}
+
+/// `custom-accel-config` of the mouse, touchpad, trackball and
+/// pointing-stick schemas.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomAccelConfigs {
+    pub mouse: CustomAccelCurve,
+    pub touchpad: CustomAccelCurve,
+    pub trackball: CustomAccelCurve,
+    pub pointing_stick: CustomAccelCurve,
 }
 
 impl PointerAccelProfile {
@@ -1692,6 +2507,21 @@ fn default_center_new_windows() -> bool {
     true
 }
 
+/// Mutter 51's `auto-maximize` default.
+fn default_auto_maximize() -> bool {
+    true
+}
+
+/// Mutter 51's `overlay-key` default.
+fn default_overlay_key() -> String {
+    "Super".into()
+}
+
+/// GNOME 51's touchpad `disable-while-typing-timeout` default.
+fn default_disable_while_typing_timeout_ms() -> u32 {
+    500
+}
+
 impl Default for InputSettings {
     /// GNOME 51's defaults.
     fn default() -> Self {
@@ -1699,6 +2529,9 @@ impl Default for InputSettings {
             xkb_layout: "us".into(),
             xkb_variant: String::new(),
             xkb_options: String::new(),
+            xkb_model: String::new(),
+            color_filter: ColorFilter::None,
+            shake_to_find: false,
             repeat: true,
             repeat_delay_ms: 500,
             repeat_interval_ms: 30,
@@ -1732,6 +2565,10 @@ impl Default for InputSettings {
             trackball: TrackballSettings::default(),
             pointing_stick: PointingStickSettings::default(),
             center_new_windows: true,
+            auto_maximize: true,
+            overlay_key: default_overlay_key(),
+            custom_accel: CustomAccelConfigs::default(),
+            disable_while_typing_timeout_ms: default_disable_while_typing_timeout_ms(),
         }
     }
 }
@@ -1962,6 +2799,16 @@ impl From<postcard::Error> for DecodeError {
     }
 }
 
+impl From<FrameError> for DecodeError {
+    fn from(e: FrameError) -> Self {
+        match e {
+            FrameError::Truncated { expected, actual } => Self::Truncated { expected, actual },
+            FrameError::Oversize { len, max } => Self::Oversize { len, max },
+            FrameError::Malformed(e) => Self::Malformed(e),
+        }
+    }
+}
+
 /// Encode one message as a length-prefixed frame: u32-LE body length
 /// followed by the postcard body.
 ///
@@ -1969,30 +2816,7 @@ impl From<postcard::Error> for DecodeError {
 /// [`MAX_FRAME_BYTES`]; both indicate a local programming error, since the
 /// cap bounds every message this crate can legally emit.
 pub fn encode_frame(msg: &Message) -> Vec<u8> {
-    // Grow-on-demand so small control messages avoid the 1 MiB buffer.
-    // postcard::to_slice reports SerializeBufferFull when the buffer is
-    // too small; that is the only recoverable encode error here.
-    let mut cap = 1024usize;
-    loop {
-        let mut buf = vec![0u8; cap];
-        match postcard::to_slice(msg, &mut buf) {
-            Ok(used) => {
-                let body_len = used.len();
-                let mut frame = Vec::with_capacity(4 + body_len);
-                frame.extend_from_slice(&(body_len as u32).to_le_bytes());
-                frame.extend_from_slice(used);
-                return frame;
-            }
-            Err(postcard::Error::SerializeBufferFull) => {
-                cap *= 4;
-                assert!(
-                    cap <= MAX_FRAME_BYTES,
-                    "encoded message exceeds {MAX_FRAME_BYTES}-byte frame cap"
-                );
-            }
-            Err(e) => panic!("shell control encode failed: {e}"),
-        }
-    }
+    framing::encode(msg)
 }
 
 /// Owned credential frame. Drop wipes this encoder's sole allocation; this is
@@ -2113,39 +2937,7 @@ pub fn encode_answer_frame(
 /// well-formed with no trailing bytes, titles within [`MAX_TITLE_LEN`],
 /// and `Hello` major matching [`CURRENT_VERSION`].major.
 pub fn decode_frame(bytes: &[u8]) -> Result<Message, DecodeError> {
-    if bytes.len() < 4 {
-        return Err(DecodeError::Truncated {
-            expected: 4,
-            actual: bytes.len(),
-        });
-    }
-    let mut prefix = [0u8; 4];
-    prefix.copy_from_slice(&bytes[..4]);
-    let len = u32::from_le_bytes(prefix) as usize;
-    if len > MAX_FRAME_BYTES {
-        return Err(DecodeError::Oversize {
-            len,
-            max: MAX_FRAME_BYTES,
-        });
-    }
-    let body = &bytes[4..];
-    if body.len() < len {
-        return Err(DecodeError::Truncated {
-            expected: len,
-            actual: body.len(),
-        });
-    }
-    if body.len() > len {
-        return Err(DecodeError::Malformed(
-            postcard::Error::DeserializeBadEncoding,
-        ));
-    }
-    let (msg, trailing): (Message, &[u8]) = postcard::take_from_bytes(&body[..len])?;
-    if !trailing.is_empty() {
-        return Err(DecodeError::Malformed(
-            postcard::Error::DeserializeBadEncoding,
-        ));
-    }
+    let msg: Message = framing::decode(bytes)?;
     validate_titles(&msg)?;
     if let Message::Hello { version } = &msg {
         if version.major != CURRENT_VERSION.major {
@@ -2231,6 +3023,7 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             check_title(&settings.xkb_layout)?;
             check_title(&settings.xkb_variant)?;
             check_title(&settings.xkb_options)?;
+            check_title(&settings.xkb_model)?;
             check_title(&settings.cursor_theme)?;
             check_title(&settings.locate_pointer_key)?;
         }
@@ -2250,6 +3043,22 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             return Err(DecodeError::Malformed(
                 postcard::Error::DeserializeBadEncoding,
             ));
+        }
+        Message::Command {
+            kind: CommandKind::SetBlurWindows { apps, except, .. },
+            ..
+        } => {
+            for list in [apps, except] {
+                if list.len() > MAX_BLUR_APPS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: list.len(),
+                        max: MAX_BLUR_APPS,
+                    });
+                }
+                for name in list {
+                    check_title(name)?;
+                }
+            }
         }
         Message::Command {
             kind: CommandKind::SetSwitcherThumbnails { thumbnails },
@@ -2326,6 +3135,17 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 },
             ..
         } => check_title(node)?,
+        Message::Command {
+            kind:
+                CommandKind::ClipboardHistory {
+                    action: ClipboardHistoryAction::Edit { text, .. },
+                },
+            ..
+        } if text.len() > MAX_CLIP_EDIT => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::Hello { .. }
         | Message::AcceleratorActivated { .. }
         | Message::AcceleratorDeactivated { .. }
@@ -2338,6 +3158,11 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         | Message::DwellClickType { .. }
         | Message::PointerTimeout { .. }
         | Message::OnScreenKeyboard { .. }
+        | Message::HideInputPanel
+        | Message::OskAutoShift { .. }
+        | Message::WindowNearPanel { .. }
+        | Message::WindowAttention { .. }
+        | Message::OverviewWindowDrag { .. }
         | Message::ShortcutConsent { .. }
         | Message::Command { .. }
         | Message::CommandResult { .. }
@@ -2357,6 +3182,35 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             for output in outputs {
                 check_title(&output.name)?;
                 check_title(&output.connector_sysfs)?;
+            }
+        }
+        Message::DockOverlap { output, .. } | Message::DockPressure { output } => {
+            check_title(output)?
+        }
+        Message::ClipboardHistory { current, items } => {
+            if items.len() > MAX_CLIP_ITEMS {
+                return Err(DecodeError::CollectionTooLong {
+                    len: items.len(),
+                    max: MAX_CLIP_ITEMS,
+                });
+            }
+            if current.iter().chain(items).any(|item| {
+                item.preview.len() > MAX_CLIP_PREVIEW
+                    || item
+                        .thumbnail
+                        .as_ref()
+                        .is_some_and(|thumb| !thumb.is_valid())
+            }) {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
+            }
+        }
+        Message::ClipboardRevealed { text, .. } => {
+            if text.0.len() > MAX_CLIP_REVEAL {
+                return Err(DecodeError::Malformed(
+                    postcard::Error::DeserializeBadEncoding,
+                ));
             }
         }
         // Names and values share the title bound: short by nature.
@@ -2435,6 +3289,35 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::HideCloseDialog { .. } | Message::LockScreenShown { .. } => {}
+        Message::RemoteAccess { handles } => {
+            if handles.len() > MAX_REMOTE_ACCESS_HANDLES {
+                return Err(DecodeError::CollectionTooLong {
+                    len: handles.len(),
+                    max: MAX_REMOTE_ACCESS_HANDLES,
+                });
+            }
+            for handle in handles {
+                check_title(&handle.owner_name)?;
+                if handle.targets.len() > MAX_REMOTE_ACCESS_TARGETS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: handle.targets.len(),
+                        max: MAX_REMOTE_ACCESS_TARGETS,
+                    });
+                }
+                for target in &handle.targets {
+                    if let RemoteAccessTarget::Monitor { connector } = target {
+                        check_title(connector)?;
+                    }
+                }
+            }
+        }
+        Message::OskGesture {
+            phase: OskGesturePhase::Progress { distance },
+        } if !distance.is_finite() => {
+            return Err(DecodeError::Malformed(postcard::Error::SerdeDeCustom));
+        }
+        Message::OskGesture { .. } => {}
+        Message::MonitorSwitch { .. } => {}
     }
     Ok(())
 }
@@ -2642,6 +3525,88 @@ mod tests {
         }
         assert!(InputSettings::default().center_new_windows);
     }
+
+    /// mutter 51 `prefs.c:380,423`: `auto-maximize` defaults on and
+    /// `overlay-key` to `Super`; both survive the positional wire, and the
+    /// startup-sequence command round-trips.
+    #[test]
+    fn auto_maximize_overlay_key_and_startup_sequence_survive_the_wire() {
+        let defaults = InputSettings::default();
+        assert!(defaults.auto_maximize);
+        assert_eq!(defaults.overlay_key, "Super");
+        for (auto_maximize, overlay_key) in [(false, "Super_R"), (true, "")] {
+            let settings = InputSettings {
+                auto_maximize,
+                overlay_key: overlay_key.into(),
+                ..Default::default()
+            };
+            let mut buffer = [0u8; 512];
+            let body = postcard::to_slice(&settings, &mut buffer).unwrap();
+            let decoded: InputSettings = postcard::from_bytes(body).unwrap();
+            assert_eq!(decoded, settings);
+        }
+        let kind = CommandKind::BeginStartupSequence {
+            app_id: "org.gnome.TextEditor".into(),
+            wm_class: Some("gnome-text-editor".into()),
+        };
+        let mut buffer = [0u8; 256];
+        let body = postcard::to_slice(&kind, &mut buffer).unwrap();
+        assert_eq!(postcard::from_bytes::<CommandKind>(body).unwrap(), kind);
+    }
+
+    #[test]
+    fn custom_accel_curves_and_dwt_timeout_survive_positional_control_wire() {
+        let curve = |step: f64, speeds: &[f64]| CustomAccelCurve {
+            step,
+            speeds: speeds.to_vec(),
+        };
+        let settings = InputSettings {
+            custom_accel: CustomAccelConfigs {
+                mouse: curve(0.5, &[0.0, 0.25, 1.5]),
+                touchpad: curve(2.0, &[0.0, 3.0]),
+                trackball: curve(0.0, &[]),
+                pointing_stick: curve(f64::NAN, &[1.0, f64::INFINITY]),
+            },
+            disable_while_typing_timeout_ms: 1700,
+            ..Default::default()
+        };
+        let mut buffer = [0u8; 1024];
+        let body = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let decoded: InputSettings = postcard::from_bytes(body).unwrap();
+        assert_eq!(decoded, settings);
+        assert_eq!(decoded.disable_while_typing_timeout_ms, 1700);
+        assert_ne!(
+            decoded.custom_accel.mouse,
+            curve(0.5, &[0.0, 0.25, 1.25]),
+            "every speed takes part in equality"
+        );
+        // GNOME 51's defaults.
+        let defaults = InputSettings::default();
+        assert_eq!(defaults.disable_while_typing_timeout_ms, 500);
+        assert_eq!(defaults.custom_accel.touchpad, curve(1.0, &[0.0, 1.0]));
+    }
+
+    #[test]
+    fn custom_accel_falls_back_like_mutter_51() {
+        let curve = |step: f64, speeds: &[f64]| CustomAccelCurve {
+            step,
+            speeds: speeds.to_vec(),
+        };
+        let fallback = curve(1.0, &[0.0, 1.0]);
+        // `pointer-step` must be above zero and `pointer-speeds` needs two points.
+        for invalid in [
+            curve(0.0, &[0.0, 1.0, 2.0]),
+            curve(-1.0, &[0.0, 1.0]),
+            curve(0.5, &[3.0]),
+            curve(0.0, &[]),
+        ] {
+            assert_eq!(invalid.or_mutter_fallback(), fallback, "{invalid:?}");
+        }
+        // Anything else is passed through for libinput to judge.
+        for valid in [curve(0.5, &[0.0, 0.5]), curve(f64::NAN, &[0.0, 1.0])] {
+            assert_eq!(valid.or_mutter_fallback(), valid);
+        }
+    }
     #[test]
     fn secrets_never_reach_debug_output() {
         let kind = CommandKind::Unlock {
@@ -2653,11 +3618,177 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_51() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 51));
-        // A 0.50 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 50).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 52).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_80() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
+        // A 0.79 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
+    }
+
+    #[test]
+    fn color_filter_reads_tuna_keys_and_defaults_off() {
+        assert_eq!(InputSettings::default().color_filter, ColorFilter::None);
+        for filter in ColorFilter::ALL {
+            assert_eq!(
+                ColorFilter::from_gsettings(false, filter.nick()),
+                ColorFilter::None
+            );
+            assert_eq!(ColorFilter::from_gsettings(true, filter.nick()), filter);
+        }
+        assert_eq!(
+            ColorFilter::from_gsettings(true, "bogus"),
+            ColorFilter::None
+        );
+        let settings = InputSettings {
+            color_filter: ColorFilter::TritanopiaSimulation,
+            ..InputSettings::default()
+        };
+        let mut buffer = [0u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    #[test]
+    fn shake_to_find_defaults_off_and_round_trips() {
+        assert!(!InputSettings::default().shake_to_find);
+        let settings = InputSettings {
+            shake_to_find: true,
+            ..InputSettings::default()
+        };
+        let mut buffer = [0u8; 4096];
+        let bytes = postcard::to_slice(&settings, &mut buffer).unwrap();
+        let back: InputSettings = postcard::from_bytes(bytes).unwrap();
+        assert_eq!(back, settings);
+    }
+
+    fn remote_access_handle(targets: Vec<RemoteAccessTarget>) -> RemoteAccessHandle {
+        RemoteAccessHandle {
+            kind: RemoteAccessKind::ScreenCast,
+            id: 4,
+            owner: RemoteAccessOwner::Portal,
+            owner_name: ":1.42".into(),
+            recording: false,
+            targets,
+        }
+    }
+
+    #[test]
+    fn remote_access_follows_lock_screen_shown_and_is_bounded() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 512];
+        let lock = tag(
+            postcard::to_slice(&Message::LockScreenShown { shown: true }, &mut buffer).unwrap(),
+        );
+        let message = Message::RemoteAccess {
+            handles: vec![
+                remote_access_handle(vec![
+                    RemoteAccessTarget::Monitor {
+                        connector: "Virtual-1".into(),
+                    },
+                    RemoteAccessTarget::Window { window: 9 },
+                    RemoteAccessTarget::Area {
+                        x: 1,
+                        y: 2,
+                        width: 3,
+                        height: 4,
+                    },
+                ]),
+                RemoteAccessHandle {
+                    kind: RemoteAccessKind::RemoteDesktop,
+                    owner: RemoteAccessOwner::RemoteDesktopDaemon,
+                    targets: vec![RemoteAccessTarget::Input],
+                    ..remote_access_handle(Vec::new())
+                },
+            ],
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&message, &mut buffer).unwrap()),
+            lock + 1
+        );
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let empty = Message::RemoteAccess {
+            handles: Vec::new(),
+        };
+        assert_eq!(decode_frame(&encode_frame(&empty)).unwrap(), empty);
+        let too_many = Message::RemoteAccess {
+            handles: vec![remote_access_handle(Vec::new()); MAX_REMOTE_ACCESS_HANDLES + 1],
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&too_many)),
+            Err(DecodeError::CollectionTooLong { .. })
+        ));
+        let streams = Message::RemoteAccess {
+            handles: vec![remote_access_handle(vec![
+                RemoteAccessTarget::Input;
+                MAX_REMOTE_ACCESS_TARGETS + 1
+            ])],
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&streams)),
+            Err(DecodeError::CollectionTooLong { .. })
+        ));
+        for long in [
+            RemoteAccessHandle {
+                owner_name: "n".repeat(MAX_TITLE_LEN + 1),
+                ..remote_access_handle(Vec::new())
+            },
+            remote_access_handle(vec![RemoteAccessTarget::Monitor {
+                connector: "c".repeat(MAX_TITLE_LEN + 1),
+            }]),
+        ] {
+            let message = Message::RemoteAccess {
+                handles: vec![long],
+            };
+            assert!(matches!(
+                decode_frame(&encode_frame(&message)),
+                Err(DecodeError::TitleTooLong { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn stop_remote_access_follows_begin_startup_sequence() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        let respond = tag(postcard::to_slice(
+            &CommandKind::RespondCloseDialog {
+                window: 3,
+                response: CloseDialogResponse::Wait,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let declare = tag(postcard::to_slice(
+            &CommandKind::DeclareBusName {
+                unique_name: ":1.2".into(),
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        assert_eq!(declare, respond + 1);
+        let startup = tag(postcard::to_slice(
+            &CommandKind::BeginStartupSequence {
+                app_id: "org.gnome.TextEditor".into(),
+                wm_class: None,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        assert_eq!(startup, declare + 1);
+        for kind in [
+            RemoteAccessKind::ScreenCast,
+            RemoteAccessKind::RemoteDesktop,
+            RemoteAccessKind::InputCapture,
+        ] {
+            let stop = CommandKind::StopRemoteAccess { kind, id: 12 };
+            assert_eq!(
+                tag(postcard::to_slice(&stop, &mut buffer).unwrap()),
+                startup + 1
+            );
+            let command = Message::Command { id: 5, kind: stop };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
     }
 
     #[test]
@@ -3765,6 +4896,34 @@ mod on_screen_keyboard_wire_tests {
     }
 
     #[test]
+    fn osk_gesture_roundtrips_and_sits_last() {
+        for phase in [
+            OskGesturePhase::Progress { distance: 42.5 },
+            OskGesturePhase::Activate,
+            OskGesturePhase::Cancel,
+        ] {
+            let message = Message::OskGesture { phase };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+        let nan = Message::OskGesture {
+            phase: OskGesturePhase::Progress { distance: f64::NAN },
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&nan)),
+            Err(DecodeError::Malformed(_))
+        ));
+        let index = |message: &Message| encode_frame(message)[4];
+        assert_eq!(
+            index(&Message::OskGesture {
+                phase: OskGesturePhase::Cancel,
+            }),
+            index(&Message::RemoteAccess {
+                handles: Vec::new(),
+            }) + 1
+        );
+    }
+
+    #[test]
     fn osk_commit_decode_rejects_oversized_text_and_modifiers() {
         for input in [
             OskInput::Commit {
@@ -3798,6 +4957,18 @@ mod on_screen_keyboard_wire_tests {
 #[cfg(test)]
 mod auth_conversation_wire_tests {
     use super::*;
+
+    #[test]
+    fn smartcard_service_is_appended_after_fingerprint() {
+        // 0.66 appends the variant: the older two keep their wire index.
+        let index = |service: AuthService| {
+            let mut buffer = [0_u8; 8];
+            postcard::to_slice(&service, &mut buffer).unwrap()[0]
+        };
+        assert_eq!(index(AuthService::Password), 0);
+        assert_eq!(index(AuthService::Fingerprint), 1);
+        assert_eq!(index(AuthService::Smartcard), 2);
+    }
 
     #[test]
     fn auth_conversation_is_appended_and_round_trips() {
@@ -4008,6 +5179,24 @@ mod tablet_osd_wire_order_tests {
         );
         let bytes = postcard::to_slice(&touch, &mut buffer).unwrap();
         assert_eq!(postcard::from_bytes::<Message>(bytes).unwrap(), touch);
+    }
+
+    #[test]
+    fn wake_up_screen_follows_the_0_54_stop_remote_access() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        let stop = tag(postcard::to_slice(
+            &CommandKind::StopRemoteAccess {
+                kind: RemoteAccessKind::ScreenCast,
+                id: 12,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let wake = postcard::to_slice(&CommandKind::WakeUpScreen, &mut buffer).unwrap();
+        assert_eq!(wake, [stop + 1]);
+        let back: CommandKind = postcard::from_bytes(&[stop + 1]).unwrap();
+        assert_eq!(back, CommandKind::WakeUpScreen);
     }
 }
 
@@ -4234,6 +5423,522 @@ mod close_dialog_wire_tests {
                 tag(postcard::to_slice(&message, &mut buffer).unwrap()),
                 hide + 1
             );
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn declare_bus_name_follows_respond_close_dialog() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        let respond = tag(postcard::to_slice(
+            &CommandKind::RespondCloseDialog {
+                window: 3,
+                response: CloseDialogResponse::Wait,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let kind = CommandKind::DeclareBusName {
+            unique_name: ":1.42".into(),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&kind, &mut buffer).unwrap()),
+            respond + 1
+        );
+        let command = Message::Command { id: 12, kind };
+        assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+    }
+
+    #[test]
+    fn begin_startup_sequence_follows_declare_bus_name() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        let declare = tag(postcard::to_slice(
+            &CommandKind::DeclareBusName {
+                unique_name: ":1.42".into(),
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        for wm_class in [None, Some("gnome-text-editor".to_owned())] {
+            let kind = CommandKind::BeginStartupSequence {
+                app_id: "org.gnome.TextEditor".into(),
+                wm_class,
+            };
+            assert_eq!(
+                tag(postcard::to_slice(&kind, &mut buffer).unwrap()),
+                declare + 1
+            );
+            let command = Message::Command { id: 13, kind };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
+    }
+}
+
+#[cfg(test)]
+mod input_panel_wire_tests {
+    use super::*;
+
+    #[test]
+    fn hide_input_panel_follows_the_0_61_osk_gesture_and_round_trips() {
+        let gesture = encode_frame(&Message::OskGesture {
+            phase: OskGesturePhase::Cancel,
+        })[4];
+        let frame = encode_frame(&Message::HideInputPanel);
+        // A bare variant tag after the length prefix: nothing else rides.
+        assert_eq!(&frame[4..], &[gesture + 1]);
+        assert_eq!(decode_frame(&frame).unwrap(), Message::HideInputPanel);
+        // The 0.43 update keeps its positional shape for older shells.
+        let update = Message::OnScreenKeyboard {
+            focus: Some(TextFieldFocus {
+                purpose: 8,
+                hints: 0x400,
+            }),
+            show: false,
+            touch_auto: true,
+        };
+        assert_eq!(decode_frame(&encode_frame(&update)).unwrap(), update);
+    }
+
+    #[test]
+    fn window_near_panel_follows_the_0_62_hide_input_panel_and_round_trips() {
+        let hide = encode_frame(&Message::HideInputPanel)[4];
+        for near in [false, true] {
+            let message = Message::WindowNearPanel { near };
+            let frame = encode_frame(&message);
+            // The variant tag, then the flag: nothing else rides.
+            assert_eq!(&frame[4..], &[hide + 1, u8::from(near)]);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn window_attention_follows_the_0_63_window_near_panel_and_round_trips() {
+        let near = encode_frame(&Message::WindowNearPanel { near: false })[4];
+        let message = Message::WindowAttention {
+            window: 300,
+            demands_attention: true,
+            urgent: false,
+        };
+        let frame = encode_frame(&message);
+        // The variant tag, the varint window id, then both flags.
+        assert_eq!(&frame[4..], &[near + 1, 0xac, 0x02, 1, 0]);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+    }
+
+    #[test]
+    fn overview_window_drag_follows_window_attention_and_round_trips() {
+        let attention = encode_frame(&Message::WindowAttention {
+            window: 0,
+            demands_attention: false,
+            urgent: false,
+        })[4];
+        let message = Message::OverviewWindowDrag { dragging: true };
+        let frame = encode_frame(&message);
+        // The variant tag, then the flag: nothing else rides.
+        assert_eq!(&frame[4..], &[attention + 1, 1]);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+    }
+
+    #[test]
+    fn osk_auto_shift_and_delete_follow_0_67_and_round_trip() {
+        let drag = encode_frame(&Message::OverviewWindowDrag { dragging: false })[4];
+        for (shift, body) in [
+            (None, vec![0]),
+            (Some(false), vec![1, 0]),
+            (Some(true), vec![1, 1]),
+        ] {
+            let message = Message::OskAutoShift { shift };
+            let frame = encode_frame(&message);
+            // The variant tag, then the option: never any text.
+            let mut expected = vec![drag + 1];
+            expected.extend(body);
+            assert_eq!(&frame[4..], &expected[..]);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+        // `Delete` is OskInput's third variant, after `Keyval`.
+        let mut buffer = [0_u8; 16];
+        let keyval = postcard::to_slice(
+            &OskInput::Keyval {
+                keysym: 0,
+                pressed: false,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        for enabled in [true, false] {
+            let input = OskInput::Delete { enabled };
+            let bytes = postcard::to_slice(&input, &mut buffer).unwrap().to_vec();
+            assert_eq!(bytes, vec![keyval + 1, u8::from(enabled)]);
+            let command = Message::Command {
+                id: 9,
+                kind: CommandKind::OskInput { input },
+            };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
+    }
+
+    #[test]
+    fn dock_overlap_follows_the_osk_auto_shift_and_round_trips() {
+        let previous = encode_frame(&Message::OskAutoShift { shift: None })[4];
+        let message = Message::DockOverlap {
+            output: "eDP-1".into(),
+            any: true,
+            focused_app: false,
+            maximized: true,
+            fullscreen: false,
+        };
+        let frame = encode_frame(&message);
+        // The variant tag, the name, then the four flags.
+        assert_eq!(frame[4], previous + 1);
+        assert_eq!(&frame[5..11], &[5, b'e', b'D', b'P', b'-', b'1']);
+        assert_eq!(&frame[11..], &[1, 0, 1, 0]);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+    }
+
+    #[test]
+    fn dock_overlap_names_are_bounded_like_titles() {
+        let message = Message::DockOverlap {
+            output: "x".repeat(MAX_TITLE_LEN + 1),
+            any: false,
+            focused_app: false,
+            maximized: false,
+            fullscreen: false,
+        };
+        assert!(decode_frame(&encode_frame(&message)).is_err());
+    }
+
+    #[test]
+    fn set_blur_windows_follows_wake_up_screen_and_is_bounded() {
+        let mut buffer = [0u8; 256];
+        let wake = postcard::to_slice(&CommandKind::WakeUpScreen, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetBlurWindows {
+            apps: vec!["org.tunaos.blueshell".into()],
+            all: false,
+            except: vec!["Plank".into()],
+        };
+        let mut buffer = [0u8; 256];
+        let bytes = postcard::to_slice(&kind, &mut buffer).unwrap();
+        assert_eq!(bytes[0], wake + 1);
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        let too_many = Message::Command {
+            id: 4,
+            kind: CommandKind::SetBlurWindows {
+                apps: vec!["a".into(); MAX_BLUR_APPS + 1],
+                all: false,
+                except: Vec::new(),
+            },
+        };
+        assert!(decode_frame(&encode_frame(&too_many)).is_err());
+    }
+
+    #[test]
+    fn set_blur_style_follows_set_blur_windows() {
+        let mut buffer = [0u8; 256];
+        let windows = postcard::to_slice(
+            &CommandKind::SetBlurWindows {
+                apps: Vec::new(),
+                all: false,
+                except: Vec::new(),
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetBlurStyle {
+            sigma: 30,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 256];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            windows + 1
+        );
+        let message = Message::Command { id: 9, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn dock_pressure_follows_dock_overlap_and_set_dock_pressure_set_blur_style() {
+        let overlap = encode_frame(&Message::DockOverlap {
+            output: String::new(),
+            any: false,
+            focused_app: false,
+            maximized: false,
+            fullscreen: false,
+        })[4];
+        let message = Message::DockPressure {
+            output: "DP-1".into(),
+        };
+        let frame = encode_frame(&message);
+        assert_eq!(frame[4], overlap + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+        let mut buffer = [0u8; 64];
+        let style = postcard::to_slice(
+            &CommandKind::SetBlurStyle {
+                sigma: 0,
+                brightness_milli: 0,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let mut buffer = [0u8; 64];
+        let kind = CommandKind::SetDockPressure { threshold: 100 };
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            style + 1
+        );
+    }
+
+    fn clip(id: u64, preview: &str) -> ClipItem {
+        ClipItem {
+            id,
+            kind: ClipKind::Text,
+            preview: preview.into(),
+            copied_at: 1_765_000_000,
+            thumbnail: None,
+        }
+    }
+
+    #[test]
+    fn clipboard_history_follows_dock_pressure_and_round_trips() {
+        let pressure = encode_frame(&Message::DockPressure {
+            output: String::new(),
+        })[4];
+        let message = Message::ClipboardHistory {
+            current: Some(clip(3, "gamma")),
+            items: vec![clip(3, "gamma"), clip(1, "alpha")],
+        };
+        let frame = encode_frame(&message);
+        assert_eq!(frame[4], pressure + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), message);
+
+        let mut buffer = [0u8; 64];
+        let dock = postcard::to_slice(&CommandKind::SetDockPressure { threshold: 0 }, &mut buffer)
+            .unwrap()[0];
+        let set = CommandKind::SetClipboardHistory {
+            enabled: true,
+            max_items: 25,
+            max_age_secs: 3 * 3600,
+            sensitive_max_age_secs: 300,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&set, &mut buffer).unwrap()[0], dock + 1);
+        let act = CommandKind::ClipboardHistory {
+            action: ClipboardHistoryAction::Activate { id: 7 },
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&act, &mut buffer).unwrap()[0], dock + 2);
+        for kind in [set, act] {
+            let message = Message::Command { id: 5, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn clipboard_item_debug_never_shows_the_text() {
+        let shown = format!(
+            "{:?}",
+            Message::ClipboardHistory {
+                current: Some(clip(1, "hunter2")),
+                items: vec![clip(1, "hunter2")],
+            }
+        );
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("preview_len: 7"), "{shown}");
+        let revealed = Message::ClipboardRevealed {
+            id: 1,
+            text: Secret("hunter2".into()),
+        };
+        assert!(!format!("{revealed:?}").contains("hunter2"));
+        let history = encode_frame(&Message::ClipboardHistory {
+            current: None,
+            items: Vec::new(),
+        })[4];
+        let frame = encode_frame(&revealed);
+        assert_eq!(frame[4], history + 1);
+        assert_eq!(decode_frame(&frame).unwrap(), revealed);
+        let too_long = Message::ClipboardRevealed {
+            id: 1,
+            text: Secret("x".repeat(MAX_CLIP_REVEAL + 1)),
+        };
+        assert!(decode_frame(&encode_frame(&too_long)).is_err());
+    }
+
+    #[test]
+    fn clipboard_history_is_bounded() {
+        let too_many = Message::ClipboardHistory {
+            current: None,
+            items: (0..=MAX_CLIP_ITEMS as u64)
+                .map(|id| clip(id, "x"))
+                .collect(),
+        };
+        assert!(decode_frame(&encode_frame(&too_many)).is_err());
+        let long = "x".repeat(MAX_CLIP_PREVIEW + 1);
+        let too_long = Message::ClipboardHistory {
+            current: Some(clip(1, &long)),
+            items: Vec::new(),
+        };
+        assert!(decode_frame(&encode_frame(&too_long)).is_err());
+        let full = Message::ClipboardHistory {
+            current: None,
+            items: (0..MAX_CLIP_ITEMS as u64)
+                .map(|id| clip(id, &"x".repeat(MAX_CLIP_PREVIEW)))
+                .collect(),
+        };
+        assert_eq!(decode_frame(&encode_frame(&full)).unwrap(), full);
+
+        let edit = Message::Command {
+            id: 9,
+            kind: CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Edit {
+                    id: 7,
+                    text: "edited".into(),
+                },
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&edit)).unwrap(), edit);
+        assert!(!format!("{edit:?}").contains("edited"));
+        let too_long_edit = Message::Command {
+            id: 10,
+            kind: CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Edit {
+                    id: 7,
+                    text: "x".repeat(MAX_CLIP_EDIT + 1),
+                },
+            },
+        };
+        assert!(decode_frame(&encode_frame(&too_long_edit)).is_err());
+
+        let thumb = ClipThumbnail::new(2, 2, vec![255; 16]).unwrap();
+        let with_thumb = Message::ClipboardHistory {
+            current: Some(ClipItem {
+                id: 4,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: 1_765_000_000,
+                thumbnail: Some(thumb),
+            }),
+            items: Vec::new(),
+        };
+        assert_eq!(
+            decode_frame(&encode_frame(&with_thumb)).unwrap(),
+            with_thumb
+        );
+        let bad_thumb = Message::ClipboardHistory {
+            current: Some(ClipItem {
+                id: 5,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: 1_765_000_000,
+                thumbnail: Some(ClipThumbnail {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![0; 12],
+                }),
+            }),
+            items: Vec::new(),
+        };
+        assert!(decode_frame(&encode_frame(&bad_thumb)).is_err());
+        assert!(ClipThumbnail::new(MAX_CLIP_THUMB_SIDE + 1, 1, vec![0; 400]).is_none());
+    }
+
+    #[test]
+    fn set_activities_bounds_follows_switch_monitor() {
+        let mut buffer = [0u8; 64];
+        let act = postcard::to_slice(
+            &CommandKind::SwitchMonitor {
+                config: MonitorSwitchConfig::AllLinear,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetActivitiesBounds {
+            start: 40,
+            width: 90,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn rotate_monitor_follows_set_activities_bounds_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let act = postcard::to_slice(
+            &CommandKind::SetActivitiesBounds {
+                start: 40,
+                width: 90,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::RotateMonitor;
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
+        let message = Message::Command { id: 4, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+}
+
+#[cfg(test)]
+mod monitor_switch_wire_tests {
+    use super::*;
+
+    #[test]
+    fn monitor_switch_follows_the_0_75_clipboard_and_roundtrips() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        // 0.77 appends after 0.75's ClipboardHistory and
+        // ClipboardRevealed messages.
+        let clipboard = tag(postcard::to_slice(
+            &Message::ClipboardHistory {
+                current: None,
+                items: Vec::new(),
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let state = Message::MonitorSwitch {
+            can_switch: true,
+            has_builtin: true,
+            current: Some(MonitorSwitchConfig::External),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&state, &mut buffer).unwrap()),
+            clipboard + 2
+        );
+        let wake = tag(postcard::to_slice(
+            &CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Clear,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        for config in [
+            MonitorSwitchConfig::AllMirror,
+            MonitorSwitchConfig::AllLinear,
+            MonitorSwitchConfig::External,
+            MonitorSwitchConfig::Builtin,
+        ] {
+            let kind = CommandKind::SwitchMonitor { config };
+            assert_eq!(
+                tag(postcard::to_slice(&kind, &mut buffer).unwrap()),
+                wake + 1
+            );
+            let command = Message::Command { id: 3, kind };
+            assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
+        }
+        for message in [
+            state,
+            Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+        ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
     }

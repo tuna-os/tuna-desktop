@@ -154,9 +154,9 @@ for kind,href,expected in [
     raw=frame.get_buf_bytes().get_data();stride=frame.get_stride()
     reference=[list(raw[y*stride+x*4:y*stride+x*4+4]) for y in range(2) for x in range(2)]
     result=subprocess.run([str(HELPER)],input=source,capture_output=True,timeout=6,check=True,cwd=OUT)
-    if len(result.stdout)!=32 or result.stdout[:8]!=b'RSVG0001' or struct.unpack('<II',result.stdout[8:16])!=(2,2):
+    if len(result.stdout)!=40 or result.stdout[:8]!=b'RSVG0002' or struct.unpack('<IIII',result.stdout[8:24])!=(2,2,2,2):
         raise RuntimeError('actual candidate no-base SVG transport is invalid')
-    candidate=[list(result.stdout[i:i+4]) for i in range(16,32,4)]
+    candidate=[list(result.stdout[i:i+4]) for i in range(24,40,4)]
     record={'kind':kind,'source_sha256':hashlib.sha256(source).hexdigest(),
             'raster_sha256':hashlib.sha256(raster.read_bytes()).hexdigest(),
             'reference':reference,'candidate':candidate,'expected':expected,

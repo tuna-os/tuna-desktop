@@ -51,6 +51,9 @@ pub struct AppEntry {
     pub categories: Vec<String>,
     /// What the desktop file says about opening another window.
     pub new_window: NewWindow,
+    /// `Terminal=true`: the `Exec` line (and its actions) runs inside a
+    /// terminal emulator, as GLib's `prepend_terminal_to_vector` does.
+    pub terminal: bool,
 }
 
 /// What gnome-shell 51's `shell_app_can_open_new_window` and
@@ -155,6 +158,73 @@ pub fn desktop_file_exists(id: &str) -> bool {
     default_app_dirs()
         .iter()
         .any(|dir| dir.join(&file).is_file())
+}
+
+/// One `[Desktop Action]` of a desktop file: what the app menu lists
+/// (`g_desktop_app_info_list_actions`, `get_action_name`) and what
+/// `launch_action` runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesktopAction {
+    pub id: String,
+    /// Localized `Name`.
+    pub name: String,
+    /// The action's `Exec`, field codes dropped.
+    pub argv: Vec<OsString>,
+    /// The entry's `Terminal=true`; GLib wraps actions like the entry.
+    pub terminal: bool,
+}
+
+/// What the app menu reads from an app's desktop file beyond its entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DesktopMenu {
+    /// The `Actions` the file lists, in order, that have a name and a
+    /// runnable `Exec`.
+    pub actions: Vec<DesktopAction>,
+    /// `PrefersNonDefaultGPU`.
+    pub prefers_non_default_gpu: bool,
+}
+
+/// The menu hints of the desktop file `<app_id>.desktop`, found as
+/// [`default_app_dirs`] order resolves it; none for an app without one.
+pub fn desktop_menu(app_id: &str) -> DesktopMenu {
+    let file = format!("{}.desktop", app_id.trim_end_matches(".desktop"));
+    default_app_dirs()
+        .into_iter()
+        .map(|dir| dir.join(&file))
+        .find(|path| path.is_file())
+        .map(|path| desktop_menu_from_file(&path))
+        .unwrap_or_default()
+}
+
+fn desktop_menu_from_file(path: &std::path::Path) -> DesktopMenu {
+    let locales: Vec<String> = LOCALES.iter().map(|s| s.to_string()).collect();
+    let Ok(entry) = CrateEntry::from_path(path, Some(&locales)) else {
+        return DesktopMenu::default();
+    };
+    let terminal = entry.terminal();
+    let actions = entry
+        .actions()
+        .unwrap_or_default()
+        .into_iter()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .filter_map(|id| {
+            let name = entry.action_name(id, &locales)?.into_owned();
+            let argv = exec_argv(&entry, entry.action_exec(id)?)?;
+            (!name.is_empty()).then(|| DesktopAction {
+                id: id.to_owned(),
+                name,
+                argv,
+                terminal,
+            })
+        })
+        .collect();
+    DesktopMenu {
+        actions,
+        prefers_non_default_gpu: entry
+            .desktop_entry("PrefersNonDefaultGPU")
+            .is_some_and(glib_bool),
+    }
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -312,6 +382,7 @@ fn from_crate_entry_for_launch(entry: &CrateEntry, allow_no_display: bool) -> Op
         argv,
         icon: entry.icon().map(str::to_owned),
         new_window: new_window_hints(entry),
+        terminal: entry.terminal(),
     })
 }
 
@@ -404,12 +475,6 @@ pub enum LaunchState {
     },
 }
 
-/// Spawn `entry` detached from the shell's stdio and track it.
-///
-/// Direct `argv` execution — no shell, so `Exec` field codes parsed
-/// by the crate cannot smuggle redirections or substitutions. The
-/// child is an orphan on purpose: shell restarts (001 supervision)
-/// must not take launched apps down.
 /// Session variables every launched app inherits on top of the shell's
 /// own environment (#59: `DISPLAY` once XWayland is up). Set from the
 /// compositor's `Environment` message.
@@ -474,8 +539,30 @@ pub fn application_launch_context() -> gio::AppLaunchContext {
     context
 }
 
-pub fn launch(entry: &AppEntry) -> io::Result<Launched> {
-    spawn(&entry.app_id, &entry.argv)
+/// Spawn `entry` detached from the shell's stdio, returning its pid.
+///
+/// Direct `argv` execution — no shell, so `Exec` field codes parsed
+/// by the crate cannot smuggle redirections or substitutions. The
+/// child stays the shell's (no double fork, as in GNOME) and the GLib
+/// main loop reaps it when it exits ([`Launched::reap_on_exit`]); shell
+/// restarts (001 supervision) do not take launched apps down.
+pub fn launch(entry: &AppEntry) -> io::Result<u32> {
+    spawn(&entry.app_id, &entry.argv, entry.terminal, &[]).map(Launched::reap_on_exit)
+}
+
+/// [`launch`] with `environment` added to the child's, as GNOME's
+/// discrete-GPU launch sets the variables switcheroo-control names
+/// (`apply_discrete_gpu_env`).
+pub fn launch_with_environment(
+    entry: &AppEntry,
+    environment: &[(String, String)],
+) -> io::Result<u32> {
+    spawn(&entry.app_id, &entry.argv, entry.terminal, environment).map(Launched::reap_on_exit)
+}
+
+/// Run a [`DesktopAction`] of `app_id` (`launch_action`).
+pub fn launch_action(app_id: &str, action: &DesktopAction) -> io::Result<u32> {
+    spawn(app_id, &action.argv, action.terminal, &[]).map(Launched::reap_on_exit)
 }
 
 /// `shell_app_open_new_window` (gnome-shell 51 src/shell-app.c:574-623):
@@ -484,19 +571,83 @@ pub fn launch(entry: &AppEntry) -> io::Result<Launched> {
 /// window). GNOME's middle step, a running app's exported
 /// `app.new-window` action, needs the app's D-Bus action group, which
 /// the shell does not track.
-pub fn open_new_window(entry: &AppEntry) -> io::Result<Launched> {
+pub fn open_new_window(entry: &AppEntry) -> io::Result<u32> {
     match &entry.new_window.action_argv {
-        Some(argv) => spawn(&entry.app_id, argv),
+        Some(argv) => spawn(&entry.app_id, argv, entry.terminal, &[]).map(Launched::reap_on_exit),
         None => launch(entry),
     }
 }
 
-fn spawn(app_id: &str, argv: &[OsString]) -> io::Result<Launched> {
+/// Terminal emulators GLib tries for `Terminal=true`, in its order
+/// (`prepend_terminal_to_vector`, gio/gdesktopappinfo.c), each with the
+/// argument that introduces the command.
+const TERMINALS: &[(&str, Option<&str>)] = &[
+    ("xdg-terminal-exec", None),
+    ("kgx", Some("-e")),
+    ("gnome-terminal", Some("--")),
+    ("mate-terminal", Some("-x")),
+    ("xfce4-terminal", Some("-x")),
+    ("tilix", Some("-e")),
+    ("konsole", Some("-e")),
+    ("nxterm", Some("-e")),
+    ("color-xterm", Some("-e")),
+    ("rxvt", Some("-e")),
+    ("dtterm", Some("-e")),
+    ("xterm", Some("-e")),
+];
+
+fn on_path(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_some_and(|path| {
+        std::env::split_paths(path)
+            .map(|dir| dir.join(program))
+            .any(|candidate| {
+                candidate
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+    })
+}
+
+/// `prepend_terminal_to_vector`: the first terminal of [`TERMINALS`] on
+/// `path` goes in front of `argv`. With none, the launch fails as GLib's
+/// does ("Unable to find terminal required for application").
+fn wrap_in_terminal(
+    argv: &[OsString],
+    path: Option<&std::ffi::OsStr>,
+) -> io::Result<Vec<OsString>> {
+    let Some((program, flag)) = TERMINALS.iter().find(|(program, _)| on_path(program, path)) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Unable to find terminal required for application",
+        ));
+    };
+    let mut wrapped = Vec::with_capacity(argv.len() + 2);
+    wrapped.push(OsString::from(*program));
+    wrapped.extend(flag.map(OsString::from));
+    wrapped.extend(argv.iter().cloned());
+    Ok(wrapped)
+}
+
+fn spawn(
+    app_id: &str,
+    argv: &[OsString],
+    terminal: bool,
+    environment: &[(String, String)],
+) -> io::Result<Launched> {
+    let wrapped;
+    let argv = if terminal {
+        wrapped = wrap_in_terminal(argv, std::env::var_os("PATH").as_deref())?;
+        &wrapped[..]
+    } else {
+        argv
+    };
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty Exec argv"))?;
     let child = application_command(program)
         .args(args)
+        .envs(environment.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -510,6 +661,21 @@ fn spawn(app_id: &str, argv: &[OsString]) -> io::Result<Launched> {
 }
 
 impl Launched {
+    /// Hand the child to the GLib main loop to reap when it exits, its
+    /// pid returned: gnome-shell launches with `G_SPAWN_DO_NOT_REAP_CHILD`
+    /// and `wait_pid` adds a `g_child_watch_add` that closes the pid
+    /// (gnome-shell 51 src/shell-app.c:1286-1292, :1427-1441). A launch
+    /// nobody tracks would otherwise stay a zombie of the shell after it
+    /// exits, its pid never freed.
+    pub fn reap_on_exit(mut self) -> u32 {
+        if self.child.take().is_some() {
+            if let Ok(pid) = i32::try_from(self.pid) {
+                gio::glib::child_watch_add(gio::glib::Pid(pid), |_, _| {});
+            }
+        }
+        self.pid
+    }
+
     /// Poll the child without blocking: reaps on exit.
     pub fn state(&mut self) -> LaunchState {
         let running = match self.child.as_mut().and_then(|c| c.try_wait().ok()) {
@@ -547,7 +713,7 @@ impl LaunchTracker {
 
     /// Spawn `entry` and track it for feedback.
     pub fn launch(&mut self, entry: &AppEntry) -> io::Result<u32> {
-        let launched = launch(entry)?;
+        let launched = spawn(&entry.app_id, &entry.argv, entry.terminal, &[])?;
         let pid = launched.pid;
         let queue = self.launches.entry(entry.app_id.clone()).or_default();
         queue.push(launched);
@@ -846,6 +1012,72 @@ Type=Application
         assert!(exited, "/bin/true launch reports Exited(0)");
     }
 
+    fn fake_terminals(names: &[&str]) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in names {
+            let path = dir.path().join(name);
+            fs::write(&path, "#!/bin/sh\n").expect("write fake terminal");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        dir
+    }
+
+    #[test]
+    fn terminal_entries_are_wrapped_like_glib() {
+        let argv = vec![OsString::from("htop"), OsString::from("-d")];
+        let cases: [(&[&str], &[&str]); 4] = [
+            (&["xterm", "konsole"], &["konsole", "-e", "htop", "-d"]),
+            (&["gnome-terminal", "kgx"], &["kgx", "-e", "htop", "-d"]),
+            (
+                &["xterm", "xdg-terminal-exec", "kgx"],
+                &["xdg-terminal-exec", "htop", "-d"],
+            ),
+            (
+                &["xterm", "gnome-terminal"],
+                &["gnome-terminal", "--", "htop", "-d"],
+            ),
+        ];
+        for (installed, expected) in cases {
+            let dir = fake_terminals(installed);
+            let got = wrap_in_terminal(&argv, Some(dir.path().as_os_str())).expect("wrapped");
+            let expected: Vec<OsString> = expected.iter().map(OsString::from).collect();
+            assert_eq!(got, expected, "installed {installed:?}");
+        }
+    }
+
+    #[test]
+    fn terminal_entry_without_a_terminal_fails_the_launch() {
+        let dir = fake_terminals(&["not-a-terminal"]);
+        let err = wrap_in_terminal(&[OsString::from("htop")], Some(dir.path().as_os_str()))
+            .expect_err("no terminal on PATH");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("Unable to find terminal"));
+        let err = wrap_in_terminal(&[OsString::from("htop")], None).expect_err("no PATH");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn terminal_key_reaches_the_entry_and_its_actions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_entry(
+            dir.path(),
+            "htop.desktop",
+            "[Desktop Entry]\nName=Htop\nExec=htop\nTerminal=true\nType=Application\nActions=sort;\n\n[Desktop Action sort]\nName=Sort\nExec=htop -s CPU\n",
+        );
+        write_entry(
+            dir.path(),
+            "plain.desktop",
+            "[Desktop Entry]\nName=Plain\nExec=plain\nTerminal=false\nType=Application\n",
+        );
+        let apps = discover(&[dir.path().to_owned()]);
+        let by_id = |id: &str| apps.iter().find(|a| a.app_id == id).expect("entry");
+        assert!(by_id("htop").terminal);
+        assert!(!by_id("plain").terminal);
+        let menu = desktop_menu_from_file(&dir.path().join("htop.desktop"));
+        assert!(!menu.actions.is_empty() && menu.actions.iter().all(|a| a.terminal));
+    }
+
     #[test]
     fn launch_missing_binary_fails_closed() {
         let entry = AppEntry {
@@ -857,6 +1089,7 @@ Type=Application
             icon: None,
             categories: Vec::new(),
             new_window: Default::default(),
+            terminal: false,
         };
         let mut tracker = LaunchTracker::new();
         assert!(tracker.launch(&entry).is_err());
@@ -954,5 +1187,89 @@ Type=Application
         relaunch.argv = vec![OsString::from("touch"), main.clone().into_os_string()];
         open_new_window(&relaunch).expect("launch again");
         assert!(wait(&main), "without an action the app launches again");
+    }
+
+    #[test]
+    fn the_menu_reads_actions_and_the_gpu_preference() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("org.example.Menu.desktop");
+        std::fs::write(
+            &path,
+            "[Desktop Entry]\nType=Application\nName=Menu\nExec=menu\nPrefersNonDefaultGPU=true\n\
+             Actions=new-window;private;nameless;broken;\n\n\
+             [Desktop Action new-window]\nName=New Window\nExec=menu --new-window %U\n\n\
+             [Desktop Action private]\nName=New Private Window\nName[de]=Neues privates Fenster\nExec=menu --private\n\n\
+             [Desktop Action nameless]\nExec=menu --nameless\n\n\
+             [Desktop Action broken]\nName=Broken\n",
+        )
+        .expect("write");
+        let menu = desktop_menu_from_file(&path);
+        assert!(menu.prefers_non_default_gpu);
+        // Only the actions with a name and an Exec, in the file's order.
+        let listed: Vec<(&str, &str)> = menu
+            .actions
+            .iter()
+            .map(|a| (a.id.as_str(), a.name.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("new-window", "New Window"),
+                ("private", "New Private Window")
+            ]
+        );
+        assert_eq!(
+            menu.actions[0].argv,
+            [OsString::from("menu"), OsString::from("--new-window")]
+        );
+        let plain = dir.path().join("plain.desktop");
+        std::fs::write(
+            &plain,
+            "[Desktop Entry]\nType=Application\nName=P\nExec=p\n",
+        )
+        .expect("write");
+        assert_eq!(desktop_menu_from_file(&plain), DesktopMenu::default());
+        assert_eq!(
+            desktop_menu_from_file(&dir.path().join("missing.desktop")),
+            DesktopMenu::default()
+        );
+    }
+
+    #[test]
+    fn a_launch_carries_its_environment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("env");
+        let mut entry = new_window_entry("");
+        entry.argv = vec![
+            OsString::from("sh"),
+            OsString::from("-c"),
+            OsString::from(format!("printf %s \"$DRI_PRIME\" >{}", out.display())),
+        ];
+        launch_with_environment(&entry, &[("DRI_PRIME".to_owned(), "1".to_owned())])
+            .expect("launch");
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(20)
+            && std::fs::read_to_string(&out).unwrap_or_default().is_empty()
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(std::fs::read_to_string(&out).expect("read"), "1");
+    }
+
+    #[test]
+    fn an_exited_launch_is_reaped() {
+        let mut entry = new_window_entry("");
+        entry.argv = vec![OsString::from("true")];
+        let pid = launch(&entry).expect("launch");
+        // gnome-shell's child watch: the exited app leaves no zombie
+        // behind once the shell's main loop runs.
+        let context = gio::glib::MainContext::default();
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(20) && proc.exists() {
+            context.iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!proc.exists(), "launched pid {pid} was never reaped");
     }
 }

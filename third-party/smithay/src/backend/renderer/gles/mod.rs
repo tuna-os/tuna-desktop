@@ -301,6 +301,8 @@ pub struct GlesRenderer {
     // caches
     buffers: Vec<GlesBuffer>,
     dmabuf_cache: HashMap<WeakDmabuf, GlesTexture>,
+    /// The YCbCr conversion each cached dmabuf was imported with, when set.
+    dmabuf_conversions: HashMap<WeakDmabuf, crate::backend::egl::YuvConversion>,
     vbos: [ffi::types::GLuint; 2],
     vertices: Vec<f32>,
     non_opaque_damage: Vec<Rectangle<i32, Physical>>,
@@ -635,6 +637,7 @@ impl GlesRenderer {
 
             buffers: Vec::new(),
             dmabuf_cache: std::collections::HashMap::new(),
+            dmabuf_conversions: std::collections::HashMap::new(),
             vertices: Vec::with_capacity(6 * 16),
             non_opaque_damage: Vec::with_capacity(16),
             opaque_damage: Vec::with_capacity(16),
@@ -709,6 +712,7 @@ impl GlesRenderer {
     #[profiling::function]
     fn cleanup(&mut self) {
         self.dmabuf_cache.retain(|entry, _tex| !entry.is_gone());
+        self.dmabuf_conversions.retain(|entry, _| !entry.is_gone());
         // Free outdated buffer resources
         // TODO: Replace with `drain_filter` once it lands
         let mut i = 0;
@@ -867,6 +871,7 @@ impl ImportMemWl for GlesRenderer {
                             y_inverted: false,
                             size: (width, height).into(),
                             egl_images: None,
+                            mipmapped: Default::default(),
                             destruction_callback_sender: self.destruction_callback_sender.clone(),
                         });
                         if let Some(cache) = surface_lock.as_mut() {
@@ -1037,6 +1042,7 @@ impl ImportMem for GlesRenderer {
                 y_inverted: flipped,
                 size,
                 egl_images: None,
+                mipmapped: Default::default(),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }
         }));
@@ -1183,6 +1189,7 @@ impl ImportEgl for GlesRenderer {
             y_inverted: egl.y_inverted,
             size: egl.size,
             egl_images: Some(egl.into_images()),
+            mipmapped: Default::default(),
             destruction_callback_sender: self.destruction_callback_sender.clone(),
         }));
 
@@ -1198,6 +1205,113 @@ impl ImportDma for GlesRenderer {
         buffer: &Dmabuf,
         _damage: Option<&[Rectangle<i32, BufferCoord>]>,
     ) -> Result<GlesTexture, GlesError> {
+        self.import_dmabuf_converted(buffer, None)
+    }
+
+    fn dmabuf_formats(&self) -> FormatSet {
+        self.egl.dmabuf_texture_formats().clone()
+    }
+
+    fn has_dmabuf_format(&self, format: Format) -> bool {
+        self.egl.dmabuf_texture_formats().contains(&format)
+    }
+}
+
+impl GlesRenderer {
+    /// Import a single-plane RGB component view without YUV conversion.
+    ///
+    /// The caller must describe the actual component layout, not a YUV format.
+    /// Only formats advertised for non-external sampling are accepted. In
+    /// particular this never falls back to a driver's YUV conversion.
+    pub fn import_dmabuf_raw(&mut self, buffer: &Dmabuf) -> Result<GlesTexture, GlesError> {
+        use crate::backend::allocator::{Buffer, Fourcc};
+        if buffer.num_planes() != 1
+            || !matches!(
+                buffer.format().code,
+                Fourcc::R8
+                    | Fourcc::R16
+                    | Fourcc::Gr88
+                    | Fourcc::Gr1616
+                    | Fourcc::Argb8888
+                    | Fourcc::Abgr8888
+            )
+            || !self.egl.dmabuf_render_formats().contains(&buffer.format())
+        {
+            return Err(GlesError::UnsupportedPixelFormat(buffer.format().code));
+        }
+        if !self.extensions.iter().any(|ext| ext == "GL_OES_EGL_image") {
+            return Err(GlesError::GLExtensionNotSupported(&["GL_OES_EGL_image"]));
+        }
+        unsafe {
+            self.egl.make_current()?;
+            while self.gl.GetError() != ffi::NO_ERROR {}
+        }
+        let image = self
+            .egl
+            .display()
+            .create_image_from_dmabuf(buffer)
+            .map_err(GlesError::BindBufferEGLError)?;
+        let texture = match self.import_egl_image(image, false, None) {
+            Ok(texture) => texture,
+            Err(error) => {
+                let _ = self
+                    .destruction_callback_sender
+                    .send(CleanupResource::EGLImage(image));
+                return Err(error);
+            }
+        };
+        if unsafe { self.gl.GetError() } != ffi::NO_ERROR {
+            let _ = self
+                .destruction_callback_sender
+                .send(CleanupResource::Texture(texture));
+            let _ = self
+                .destruction_callback_sender
+                .send(CleanupResource::EGLImage(image));
+            return Err(GlesError::UnsupportedPixelFormat(buffer.format().code));
+        }
+        Ok(GlesTexture(Arc::new(GlesTextureInternal {
+            texture,
+            sync: RwLock::default(),
+            read_sync: ReadSync::default(),
+            // Component views are sampled by a custom shader, without the
+            // regular memory-import shader's format swizzles.
+            format: Some(ffi::RGBA8),
+            has_alpha: true,
+            is_external: false,
+            y_inverted: buffer.y_inverted(),
+            size: buffer.size(),
+            egl_images: Some(vec![image]),
+            destruction_callback_sender: self.destruction_callback_sender.clone(),
+            mipmapped: Default::default(),
+        })))
+    }
+
+    /// Import a dmabuf as [`ImportDma::import_dmabuf`] does, sampling
+    /// external (YCbCr) formats with `conversion`. A buffer imported
+    /// before with another conversion is imported anew.
+    #[instrument(level = "trace", parent = &self.span, skip(self))]
+    #[profiling::function]
+    pub fn import_dmabuf_with_conversion(
+        &mut self,
+        buffer: &Dmabuf,
+        conversion: Option<crate::backend::egl::YuvConversion>,
+    ) -> Result<GlesTexture, GlesError> {
+        let weak = buffer.weak();
+        if self.dmabuf_conversions.get(&weak).copied() != conversion {
+            self.dmabuf_cache.remove(&weak);
+            match conversion {
+                Some(conversion) => self.dmabuf_conversions.insert(weak, conversion),
+                None => self.dmabuf_conversions.remove(&weak),
+            };
+        }
+        self.import_dmabuf_converted(buffer, conversion)
+    }
+
+    fn import_dmabuf_converted(
+        &mut self,
+        buffer: &Dmabuf,
+        conversion: Option<crate::backend::egl::YuvConversion>,
+    ) -> Result<GlesTexture, GlesError> {
         use crate::backend::allocator::Buffer;
         if !self.extensions.iter().any(|ext| ext == "GL_OES_EGL_image") {
             return Err(GlesError::GLExtensionNotSupported(&["GL_OES_EGL_image"]));
@@ -1208,7 +1322,7 @@ impl ImportDma for GlesRenderer {
             let image = self
                 .egl
                 .display()
-                .create_image_from_dmabuf(buffer)
+                .create_image_from_dmabuf_with_conversion(buffer, conversion.filter(|_| is_external))
                 .map_err(GlesError::BindBufferEGLError)?;
 
             let tex = self.import_egl_image(image, is_external, None)?;
@@ -1226,24 +1340,31 @@ impl ImportDma for GlesRenderer {
                 y_inverted: buffer.y_inverted(),
                 size: buffer.size(),
                 egl_images: Some(vec![image]),
+                mipmapped: Default::default(),
                 destruction_callback_sender: self.destruction_callback_sender.clone(),
             }));
             self.dmabuf_cache.insert(buffer.weak(), texture.clone());
             Ok(texture)
         })
     }
-
-    fn dmabuf_formats(&self) -> FormatSet {
-        self.egl.dmabuf_texture_formats().clone()
-    }
-
-    fn has_dmabuf_format(&self, format: Format) -> bool {
-        self.egl.dmabuf_texture_formats().contains(&format)
-    }
 }
 
 #[cfg(feature = "wayland_frontend")]
-impl ImportDmaWl for GlesRenderer {}
+impl ImportDmaWl for GlesRenderer {
+    fn import_dma_buffer(
+        &mut self,
+        buffer: &wayland_server::protocol::wl_buffer::WlBuffer,
+        surface: Option<&crate::wayland::compositor::SurfaceData>,
+        _damage: &[Rectangle<i32, BufferCoord>],
+    ) -> Result<GlesTexture, GlesError> {
+        let dmabuf = crate::wayland::dmabuf::get_dmabuf(buffer)
+            .expect("import_dma_buffer without checking buffer type?");
+        let conversion = surface
+            .and_then(|states| states.data_map.get::<crate::backend::egl::YuvConversionHint>())
+            .and_then(|hint| *hint.0.lock().unwrap());
+        self.import_dmabuf_with_conversion(dmabuf, conversion)
+    }
+}
 
 impl GlesRenderer {
     #[profiling::function]
@@ -1844,6 +1965,37 @@ impl GlesRenderer {
         Ok(func(&self.gl))
     }
 
+    /// Build the mipmap chain of `texture` from its level 0 (`glGenerateMipmap`).
+    ///
+    /// From then on, [`GlesFrame::render_texture_from_to`] draws a minified texture from the
+    /// level Mutter's sampler takes: `GL_LINEAR_MIPMAP_NEAREST` with Cogl's −0.5 LOD bias
+    /// (`_cogl_texture_min_filter_get_lod_bias`), so the level below the one GL would round
+    /// to. OpenGL ES has no LOD bias without `GL_EXT_texture_lod_bias`, which Mesa does not
+    /// expose there, so the draw pins that level with `GL_TEXTURE_BASE_LEVEL` and samples it
+    /// linearly; for the axis-aligned draws a frame makes, λ is constant over the quad and the
+    /// picture is the same. Call again after changing level 0. Needs OpenGL ES 3.0; external
+    /// textures have no mipmaps.
+    #[instrument(level = "trace", parent = &self.span, skip_all)]
+    pub fn generate_mipmaps(&mut self, texture: &GlesTexture) -> Result<(), GlesError> {
+        if texture.0.is_external {
+            return Err(GlesError::UnsupportedPixelLayout);
+        }
+        if self.gl_version < version::GLES_3_0 {
+            return Err(GlesError::GLVersionNotSupported(version::GLES_3_0));
+        }
+        unsafe {
+            self.egl.make_current()?;
+            self.gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+            self.gl.GenerateMipmap(ffi::TEXTURE_2D);
+            self.gl.BindTexture(ffi::TEXTURE_2D, 0);
+        }
+        texture
+            .0
+            .mipmapped
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+
     /// Compile a custom pixel shader for rendering with [`GlesFrame::render_pixel_shader_to`].
     ///
     /// Pixel shaders can be used for completely shader-driven drawing into a given region.
@@ -2015,6 +2167,65 @@ impl GlesRenderer {
 }
 
 impl GlesFrame<'_, '_> {
+    /// Sample additional 2D textures during `draw`, retaining their read locks
+    /// and applying the same upload waits and read fences as normal draws.
+    ///
+    /// Units must be distinct, nonzero and within the GL implementation's
+    /// texture-unit limit. The caller owns these bindings; they are cleared on
+    /// return, including when `draw` returns an error.
+    pub fn with_texture_bindings<R, const N: usize>(
+        &mut self,
+        textures: &[(u32, &GlesTexture); N],
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let locks = textures.each_ref().map(|(_, t)| t.0.sync.read().unwrap());
+        for ((unit, texture), lock) in textures.iter().zip(&locks) {
+            assert!(*unit > 0 && !texture.0.is_external);
+            unsafe {
+                let gl = &self.renderer.gl;
+                lock.wait_for_upload(gl);
+                gl.ActiveTexture(ffi::TEXTURE0 + unit);
+                gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+            }
+        }
+        unsafe {
+            self.renderer.gl.ActiveTexture(ffi::TEXTURE0);
+        }
+        let result = draw(self);
+        let fencing = self.renderer.capabilities.contains(&Capability::Fencing);
+        let shared = self.renderer.egl.is_shared();
+        for (unit, texture) in textures {
+            unsafe {
+                let gl = &self.renderer.gl;
+                gl.ActiveTexture(ffi::TEXTURE0 + unit);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+                if fencing && shared {
+                    texture
+                        .0
+                        .read_sync
+                        .update(gl, texture.0.destruction_callback_sender.clone());
+                } else if shared {
+                    gl.Finish();
+                }
+            }
+            if fencing && !shared {
+                let reads = &mut self.renderer.frame_reads;
+                if !reads.iter().any(|(read, _)| Arc::ptr_eq(&read.0, &texture.0)) {
+                    reads.push(((*texture).clone(), None));
+                }
+            }
+        }
+        unsafe {
+            self.renderer.gl.ActiveTexture(ffi::TEXTURE0);
+        }
+        drop(locks);
+        result
+    }
+
     /// Run custom code in the GL context owned by this renderer.
     ///
     /// The OpenGL state of the renderer is considered an implementation detail
@@ -2177,13 +2388,22 @@ impl Renderer for GlesRenderer {
     }
 }
 
-/// Vertices for instanced rendering.
-static INSTANCED_VERTS: [ffi::types::GLfloat; 8] = [
-    1.0, 0.0, // top right
+/// Vertices for instanced rendering: each instance's rectangle as two triangles that share its
+/// top-left to bottom-right diagonal, the same corners as [`TRIANGLE_VERTS`]. A software
+/// rasterizer recognises such a pair as one axis-aligned rectangle (llvmpipe's `lp_setup_rect`,
+/// which a triangle strip never reaches with GL's last-vertex convention) and shades it whole
+/// tile by tile, instead of testing every pixel along the diagonal against two triangle edges.
+static INSTANCED_VERTS: [ffi::types::GLfloat; 12] = [
+    0.0, 0.0, // top left
+    0.0, 1.0, // bottom left
+    1.0, 1.0, // bottom right
     0.0, 0.0, // top left
     1.0, 1.0, // bottom right
-    0.0, 1.0, // bottom left
+    1.0, 0.0, // top right
 ];
+
+/// Vertices per instance in [`INSTANCED_VERTS`].
+const INSTANCED_VERT_COUNT: i32 = INSTANCED_VERTS.len() as i32 / 2;
 
 /// Vertices for rendering individual triangles.
 const MAX_RECTS_PER_DRAW: usize = 10;
@@ -2494,7 +2714,7 @@ impl GlesFrame<'_, '_> {
 
                 gl.VertexAttribDivisor(self.renderer.solid_program.attrib_position as u32, 1);
 
-                gl.DrawArraysInstanced(ffi::TRIANGLE_STRIP, 0, 4, damage_len);
+                gl.DrawArraysInstanced(ffi::TRIANGLES, 0, INSTANCED_VERT_COUNT, damage_len);
             } else {
                 let count = damage_len * 6;
                 gl.DrawArrays(ffi::TRIANGLES, 0, count);
@@ -2557,6 +2777,23 @@ impl GlesFrame<'_, '_> {
         {
             self.renderer.min_filter = TextureFilter::Nearest;
             self.renderer.max_filter = TextureFilter::Nearest;
+        }
+        if texture.0.mipmapped.load(std::sync::atomic::Ordering::Acquire) {
+            let level = match self.renderer.min_filter {
+                TextureFilter::Linear => mip_level(
+                    (unscaled.w / f64::from(dest.size.w.max(1)))
+                        .max(unscaled.h / f64::from(dest.size.h.max(1))),
+                    texture.0.size,
+                ),
+                TextureFilter::Nearest => 0,
+            };
+            unsafe {
+                let gl = &self.renderer.gl;
+                gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_BASE_LEVEL, level);
+                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAX_LEVEL, level);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            }
         }
 
         let render_texture = |renderer: &mut Self, damage: &[Rectangle<i32, Physical>]| {
@@ -2820,7 +3057,7 @@ impl GlesFrame<'_, '_> {
                 gl.VertexAttribDivisor(program.attrib_vert as u32, 0);
                 gl.VertexAttribDivisor(program.attrib_vert_position as u32, 1);
 
-                gl.DrawArraysInstanced(ffi::TRIANGLE_STRIP, 0, 4, damage_len as i32);
+                gl.DrawArraysInstanced(ffi::TRIANGLES, 0, INSTANCED_VERT_COUNT, damage_len as i32);
             } else {
                 let count = damage_len * 6;
                 gl.DrawArrays(ffi::TRIANGLES, 0, count as i32);
@@ -2989,7 +3226,7 @@ impl GlesFrame<'_, '_> {
                 gl.VertexAttribDivisor(program.attrib_vert as u32, 0);
                 gl.VertexAttribDivisor(program.attrib_position as u32, 1);
 
-                gl.DrawArraysInstanced(ffi::TRIANGLE_STRIP, 0, 4, damage_len);
+                gl.DrawArraysInstanced(ffi::TRIANGLES, 0, INSTANCED_VERT_COUNT, damage_len);
             } else {
                 let count = damage_len * 6;
                 gl.DrawArrays(ffi::TRIANGLES, 0, count);
@@ -3596,4 +3833,234 @@ mod unscaled_nearest_tests {
         let (_, filters) = draw(&mut renderer, &texture, whole, (8, 6).into(), Transform::_90);
         assert_eq!(filters, LINEAR);
     }
+}
+
+#[cfg(test)]
+mod instanced_rect_tests {
+    use super::*;
+    use crate::backend::egl::{native::EGLSurfacelessDisplay, EGLDisplay};
+
+    fn renderer() -> GlesRenderer {
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.expect("surfaceless EGL display");
+        let context = EGLContext::new(&display).expect("EGL context");
+        unsafe { GlesRenderer::new(context) }.expect("GLES renderer")
+    }
+
+    #[test]
+    fn instanced_rectangles_are_two_triangles_sharing_a_diagonal() {
+        assert_eq!(INSTANCED_VERT_COUNT, 6);
+        // The same corners as one rectangle of the non-instanced path.
+        assert_eq!(INSTANCED_VERTS[..], TRIANGLE_VERTS[..12]);
+        let corner = |i: usize| (INSTANCED_VERTS[2 * i], INSTANCED_VERTS[2 * i + 1]);
+        let twice_area = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
+            (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1)
+        };
+        let first = twice_area(corner(0), corner(1), corner(2));
+        let second = twice_area(corner(3), corner(4), corner(5));
+        // Each half the unit square, wound alike, and together all of it.
+        assert_eq!((first.abs(), second.abs()), (1.0, 1.0));
+        assert_eq!(first.signum(), second.signum());
+        let shared: Vec<_> = (0..3)
+            .map(corner)
+            .filter(|v| (3..6).map(corner).any(|w| w == *v))
+            .collect();
+        assert_eq!(shared, vec![(0.0, 0.0), (1.0, 1.0)]);
+    }
+
+    /// Translucent rectangles drawn as instances over black cover their pixels exactly once:
+    /// a pixel along the shared diagonal blended twice, or skipped, would show.
+    #[test]
+    fn instanced_rectangles_cover_each_pixel_once() {
+        let mut renderer = renderer();
+        let size = Size::<i32, Physical>::from((48, 40));
+        let mut target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())
+            .expect("render target");
+        let rects = [
+            Rectangle::<i32, Physical>::new((0, 0).into(), (48, 40).into()),
+            Rectangle::new((3, 5).into(), (29, 17).into()),
+            Rectangle::new((31, 1).into(), (7, 33).into()),
+        ];
+        {
+            let mut framebuffer = renderer.bind(&mut target).unwrap();
+            let mut frame = renderer
+                .render(&mut framebuffer, size, Transform::Normal)
+                .unwrap();
+            frame
+                .clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[Rectangle::from_size(size)])
+                .unwrap();
+            // One instanced draw per rectangle, the first under the others.
+            for rect in rects {
+                frame
+                    .draw_solid(
+                        rect,
+                        &[Rectangle::from_size(rect.size)],
+                        Color32F::new(0.5, 0.0, 0.0, 0.5),
+                    )
+                    .unwrap();
+            }
+            frame.finish().unwrap().wait().unwrap();
+        }
+        let framebuffer = renderer.bind(&mut target).expect("bind");
+        let mapping = renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size((size.w, size.h).into()),
+                Fourcc::Abgr8888,
+            )
+            .expect("read back");
+        let pixels = renderer.map_texture(&mapping).expect("map");
+        let mut expected = vec![0.0f32; (size.w * size.h) as usize];
+        for rect in rects {
+            for y in rect.loc.y..rect.loc.y + rect.size.h {
+                for x in rect.loc.x..rect.loc.x + rect.size.w {
+                    let v = &mut expected[(y * size.w + x) as usize];
+                    *v = 0.5 + *v * 0.5;
+                }
+            }
+        }
+        for (i, (pixel, want)) in pixels.chunks_exact(4).zip(&expected).enumerate() {
+            let want = (want * 255.0).round() as i32;
+            assert!(
+                (i32::from(pixel[0]) - want).abs() <= 1,
+                "pixel {} {}: red {} for {want}",
+                i as i32 % size.w,
+                i as i32 / size.w,
+                pixel[0]
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod mipmap_tests {
+    use super::*;
+    use crate::backend::egl::{native::EGLSurfacelessDisplay, EGLDisplay};
+
+    fn renderer() -> GlesRenderer {
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.expect("surfaceless EGL display");
+        let context = EGLContext::new(&display).expect("EGL context");
+        unsafe { GlesRenderer::new(context) }.expect("GLES renderer")
+    }
+
+    /// 64x64 white texels, the fourth column of every 16 black: shrunk to 4x4, a linear
+    /// sample at each pixel centre reads columns 7 and 8 (23 and 24, ...) and never a line.
+    fn lines(renderer: &mut GlesRenderer) -> GlesTexture {
+        let data: Vec<u8> = (0..64)
+            .flat_map(|_| (0..64).map(|x| if x % 16 == 3 { 0 } else { 255 }))
+            .flat_map(|v| [v, v, v, 255])
+            .collect();
+        renderer
+            .import_memory(&data, Fourcc::Abgr8888, (64, 64).into(), false)
+            .expect("texture upload")
+    }
+
+    /// Draws all of `texture` into a `size` square; returns the red channel, and the
+    /// minification filter and base level the draw left on the texture.
+    fn draw(renderer: &mut GlesRenderer, texture: &GlesTexture, size: i32) -> (Vec<u8>, [u32; 2]) {
+        let mut target: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (size, size).into())
+            .expect("render target");
+        let mut state = [0i32; 2];
+        {
+            let mut framebuffer = renderer.bind(&mut target).unwrap();
+            let area = Rectangle::from_size((size, size).into());
+            let mut frame = renderer
+                .render(&mut framebuffer, area.size, Transform::Normal)
+                .unwrap();
+            let src = Rectangle::from_size((64.0, 64.0).into());
+            Frame::render_texture_from_to(
+                &mut frame,
+                texture,
+                src,
+                area,
+                &[area],
+                &[],
+                Transform::Normal,
+                1.0,
+            )
+            .expect("draw");
+            unsafe {
+                let gl = &frame.renderer.gl;
+                gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+                gl.GetTexParameteriv(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, &mut state[0]);
+                gl.GetTexParameteriv(ffi::TEXTURE_2D, ffi::TEXTURE_BASE_LEVEL, &mut state[1]);
+                gl.BindTexture(ffi::TEXTURE_2D, 0);
+            }
+            frame.finish().unwrap().wait().unwrap();
+        }
+        let framebuffer = renderer.bind(&mut target).expect("bind");
+        let mapping = renderer
+            .copy_framebuffer(
+                &framebuffer,
+                Rectangle::from_size((size, size).into()),
+                Fourcc::Abgr8888,
+            )
+            .expect("read back");
+        let pixels = renderer.map_texture(&mapping).expect("map");
+        (
+            pixels.chunks_exact(4).map(|p| p[0]).collect(),
+            state.map(|v| v as u32),
+        )
+    }
+
+    #[test]
+    fn a_mipmapped_texture_minifies_from_its_chain() {
+        let mut renderer = renderer();
+        let texture = lines(&mut renderer);
+        // Plain linear filtering skips the lines: the picture comes out white.
+        let (red, state) = draw(&mut renderer, &texture, 4);
+        assert_eq!(state, [ffi::LINEAR, 0]);
+        assert!(red.iter().all(|v| *v == 255), "{red:?}");
+        renderer.generate_mipmaps(&texture).expect("mipmaps");
+        // λ = 4 less Cogl's half: level 3, 8x8, each texel the mean of 8 columns, every
+        // other one with a line; each pixel the mean of two texels.
+        let (red, state) = draw(&mut renderer, &texture, 4);
+        assert_eq!(state, [ffi::LINEAR, 3]);
+        assert!(red.iter().all(|v| (237..=241).contains(v)), "{red:?}");
+    }
+
+    #[test]
+    fn the_level_is_the_one_cogls_biased_sampler_takes() {
+        let size = (1024, 1024).into();
+        // GL rounds λ to the nearest level; Cogl's −0.5 bias takes the one below.
+        assert_eq!(mip_level(2f64.powf(3.9), size), 3);
+        assert_eq!(mip_level(2f64.powf(3.4), size), 3);
+        assert_eq!(mip_level(2f64.powf(3.1), size), 3);
+        assert_eq!(mip_level(2f64.powf(2.9), size), 2);
+        // Magnified or barely shrunk: level 0; never past the last level.
+        assert_eq!(mip_level(0.5, size), 0);
+        assert_eq!(mip_level(1.9, size), 0);
+        assert_eq!(mip_level(1e6, size), 10);
+    }
+
+    #[test]
+    fn a_mipmapped_texture_drawn_texel_for_pixel_stays_exact() {
+        let mut renderer = renderer();
+        let texture = lines(&mut renderer);
+        renderer.generate_mipmaps(&texture).expect("mipmaps");
+        // A shrunk draw first, so the texel-for-pixel one has a level to reset.
+        let _ = draw(&mut renderer, &texture, 4);
+        let (red, state) = draw(&mut renderer, &texture, 64);
+        assert_eq!(state, [ffi::NEAREST, 0]);
+        for row in red.chunks_exact(64) {
+            for (x, v) in row.iter().enumerate() {
+                assert_eq!(*v, if x % 16 == 3 { 0 } else { 255 });
+            }
+        }
+    }
+}
+
+/// The mip level `GL_LINEAR_MIPMAP_NEAREST` samples, under Cogl's −0.5 LOD bias, for a draw
+/// that shrinks a texture of `size` by `rho` texels per pixel along its more shrunk axis
+/// (OpenGL ES 3.2 §8.14.3: λ′ = log2 ρ − 0.5; level 0 for λ′ ≤ ½, else ⌈λ′ + ½⌉ − 1).
+fn mip_level(rho: f64, size: Size<i32, BufferCoord>) -> i32 {
+    let lambda = rho.log2() - 0.5;
+    let level = if lambda <= 0.5 {
+        0
+    } else {
+        (lambda + 0.5).ceil() as i32 - 1
+    };
+    let last = f64::from(size.w.max(size.h).max(1)).log2().floor() as i32;
+    level.clamp(0, last)
 }

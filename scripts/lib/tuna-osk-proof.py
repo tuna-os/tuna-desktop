@@ -28,7 +28,16 @@
       FROM); otherwise print the first gap and exit 1.
   tuna-osk-proof.py never WATCH FROM TO
       Exit 0 when no change in [FROM, TO] maps the keyboard layer.
+  tuna-osk-proof.py word-delete PROBE FIELD FROM TO
+      Check the probe's entry FIELD through a delete key held from FROM
+      to TO (#1201) against gnome-shell 51 `KeyboardController.toggleDelete`:
+      every change shortens the text from the end, the first
+      BACKSPACE_WORD_DELETE_THRESHOLD (50) by one character and the next
+      by `_previousWordPosition`'s word, each after the last at least
+      KEY_RELEASE_TIMEOUT (50 ms, with 5 ms of slack) later, and nothing
+      changes after TO. Prints a summary; exit 1 on the first mismatch.
 """
+import itertools
 import json
 import sys
 import time
@@ -151,10 +160,77 @@ def never(path, start, end):
     return 0
 
 
+# keyboard.js 51.0: BACKSPACE_WORD_DELETE_THRESHOLD, KEY_RELEASE_TIMEOUT.
+WORD_DELETE_THRESHOLD = 50
+KEY_RELEASE_TIMEOUT = 0.050
+# JavaScript's \s (ECMA-262 WhiteSpace and LineTerminator).
+JS_SPACE = set("\t\n\v\f\r \u00a0\u1680\u2028\u2029\u202f\u205f\u3000\ufeff"
+               + "".join(chr(c) for c in range(0x2000, 0x200b)))
+
+
+def previous_word_position(before):
+    r"""`_previousWordPosition`: upToCursor.search(/\s+\S+\s*$/), or 0."""
+    end = len(before)
+    while end and before[end - 1] in JS_SPACE:
+        end -= 1
+    word = end
+    while word and before[word - 1] not in JS_SPACE:
+        word -= 1
+    if word in (0, end):
+        return 0
+    start = word
+    while start and before[start - 1] in JS_SPACE:
+        start -= 1
+    return start
+
+
+def word_delete(probe, field, start, end):
+    start, end = float(start), float(end)
+    texts = [(r["t"], r["text"][field]) for r in changes(probe) if "text" in r]
+    before = [text for t, text in texts if t < start]
+    if not before:
+        print("no text before the hold")
+        return 1
+    last, last_t = before[-1], None
+    steps = []
+    for t, text in texts:
+        if t < start or text == last:
+            continue
+        if t > end + 0.5:
+            print(f"text changed {t - end:.3f}s after the release: {text!r}")
+            return 1
+        n = len(steps) + 1
+        if not last.startswith(text) or len(text) >= len(last):
+            print(f"deletion {n} is no deletion from the end: {last!r} -> {text!r}")
+            return 1
+        want = 1 if len(steps) < WORD_DELETE_THRESHOLD else \
+            len(last) - previous_word_position(last)
+        if len(last) - len(text) != want:
+            print(f"deletion {n} removed {last[len(text):]!r}, GNOME removes "
+                  f"{last[len(last) - want:]!r} from {last!r}")
+            return 1
+        if last_t is not None and t - last_t < KEY_RELEASE_TIMEOUT - 0.005:
+            print(f"deletion {n} came {t - last_t:.3f}s after the last, before "
+                  f"KEY_RELEASE_TIMEOUT")
+            return 1
+        steps.append((t, len(last) - len(text)))
+        last, last_t = text, t
+    words = len(steps) - WORD_DELETE_THRESHOLD
+    if words < 2:
+        print(f"{len(steps)} deletions while held: no word-wise deletions to compare")
+        return 1
+    gaps = [b[0] - a[0] for a, b in itertools.pairwise(steps)]
+    print(f"{WORD_DELETE_THRESHOLD} single characters then {words} words "
+          f"({[n for _, n in steps[WORD_DELETE_THRESHOLD:]]} characters), "
+          f"shortest pause {min(gaps):.3f}s; left {last!r}")
+    return 0
+
+
 def main(argv):
     commands = {"watch": (watch, 2), "key": (key, 5), "first": (first, 3),
                 "lock-times": (lock_times, 2), "unlock-time": (unlock_time, 2),
-                "steady": (steady, 3), "never": (never, 3)}
+                "steady": (steady, 3), "never": (never, 3),
+                "word-delete": (word_delete, 4)}
     if len(argv) < 2 or argv[1] not in commands or len(argv) - 2 != commands[argv[1]][1]:
         print(__doc__, file=sys.stderr)
         return 2

@@ -12,6 +12,14 @@ on:
   schedule:
     - cron: "7 2 * * *"
   workflow_dispatch:
+  # Merge queue: GitHub builds a temporary branch holding main plus the
+  # queued pull requests ahead of an entry and requires this workflow's
+  # ci-gate on it. Without this trigger the required check never reports
+  # and a queued pull request waits forever. A merge group is not a
+  # pull_request: it runs a fixed fast battery (scripts/ci-select-lanes),
+  # check and the gtk-shell-smoke session, on the repository's own runners.
+  # The full battery runs on the push to main that the group becomes.
+  merge_group:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -37,14 +45,22 @@ env:
 jobs:
   select-lanes:
     timeout-minutes: 10
-    # Runner choice (docs/ci-runners.md): this repository's own pushes,
-    # schedules, dispatches and branch pull requests run on the self-hosted
-    # karnataka scale sets; fork pull requests, and every job while the
-    # CI_RUNNERS repository variable is `hosted`, use GitHub-hosted runners.
-    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-latest' }}
+    # Runner routing lives in one place: this anchor (&runner-24) and
+    # &runner-26 on the 26.04 lanes. Every job that can run on the karnataka
+    # scale sets uses one of them, so CI_RUNNERS (repository variable) moves
+    # them together; merge groups stay hosted. Only jobs that need something
+    # the runner pods lack stay pinned to a hosted label: /dev/kvm or
+    # /dev/dri (drm-smoke, hotplug, colour-native, gdm51-native-package,
+    # marlin-vm), a job container (arch-package) or a large image build
+    # (marlin-image). See check's comment below for the routing rules.
+    # select-lanes is seconds of Python and git, but every job waits on it:
+    # pinned to hosted it sat behind org-wide hosted queues for hours (Dec 2026).
+    runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     outputs:
       lanes: ${{ steps.lanes.outputs.lanes }}
       vm_matrix: ${{ steps.lanes.outputs.vm_matrix }}
+      core_apps: ${{ steps.lanes.outputs.core_apps }}
+      workflows: ${{ steps.workflows.outputs.workflows }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -54,16 +70,25 @@ jobs:
           # the pull request's base below.
           fetch-depth: 0
       # Which proof lanes this run executes (scripts/ci-select-lanes):
-      # every lane on main, nightly and dispatch; on a pull request only
-      # what the change can affect, with a rotating slice of the
-      # end-to-end lanes for code changes (repo variable
-      # CI_ROUND_ROBIN_SIZE, default 2).
+      # every lane on main, nightly and dispatch; the gtk-shell smoke alone
+      # in a merge group; on a pull request only what the change can
+      # affect, with a rotating slice of the end-to-end lanes for code
+      # changes (repo variable CI_ROUND_ROBIN_SIZE, default 2).
       - name: Select proof lanes
         id: lanes
         env:
           CI_ROUND_ROBIN_SIZE: ${{ vars.CI_ROUND_ROBIN_SIZE }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          # Set only for a pull request in a GitHub stack (docs/ci-runners.md).
+          STACK_POSITION: ${{ github.event.pull_request.stack.position }}
+          STACK_SIZE: ${{ github.event.pull_request.stack.size }}
+          STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
+          # Where the proof lanes run (repository variable, docs/ci-runners.md):
+          # unset or `pull_request` keeps them on every pull request push;
+          # `merge_group` runs them once per queued pull request instead.
+          PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -77,27 +102,93 @@ jobs:
           if [ "$DRAFT" = true ]; then
             DRAFT=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .draft) || DRAFT=true
           fi
+          # A pull request in a GitHub stack: only the top one, which holds
+          # every change below it, runs proof lanes, chosen from the diff
+          # against the stack's base (main), not against the branch below.
+          # The others run check alone, as a draft does: merging a stack
+          # needs each pull request's ci-gate, and the merge queue and the
+          # push to main still prove what lands.
+          if [ -n "$STACK_SIZE" ]; then
+            if [ "$STACK_POSITION" -lt "$STACK_SIZE" ]; then
+              echo "Stacked pull request $STACK_POSITION of $STACK_SIZE: proof lanes run on the top one" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              DRAFT=true
+            fi
+            BASE_SHA=$STACK_BASE_SHA
+          fi
+          # CI_PROOF_LANES_AT=merge_group: a ready pull request runs the
+          # merge queue's fast battery (check and gtk-shell-smoke), and the
+          # merge group runs the proof lanes that its diff against main
+          # selects, as a pull request would. A pull request is pushed about
+          # four times (Dec 2026: 708 ci runs for 176 branches, half of them
+          # cancelled by the next push after ~95 runner-minutes); the queue
+          # builds each pull request once. The push to main still runs every
+          # lane.
+          if [ "$PROOF_LANES_AT" = merge_group ]; then
+            if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
+              echo "CI_PROOF_LANES_AT=merge_group: the merge queue's battery here; proof lanes run in the merge group" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+              scripts/ci-select-lanes --event merge_group >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+              git fetch --no-tags --quiet origin "$MERGE_GROUP_BASE_SHA"
+              git diff --name-only "$MERGE_GROUP_BASE_SHA...HEAD" | scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          # The selector also prints the marlin-vm legs (vm_matrix): a pull
+          # request runs the primary lifecycle leg (whose assertions carry the
+          # V-ORCA-* gates, on the image's own Arch Orca 51), the required
+          # native automatic-timezone leg and the required native DEV virgl
+          # colour leg (one boot, no tour each); the paired GNOME/Tuna
+          # references run on main, schedule and dispatch (each leg rebuilds
+          # the image and boots a VM for ~30 hosted minutes). The native Core
+          # consumer is not a member of this matrix: the selector emits
+          # core_apps for its image job, parallel legs and join
+          # (core-apps-image, core-apps-leg, native-core-apps), on a pull
+          # request only when the change touches its source, guest observers
+          # or image transport.
           if [ "$DRAFT" = true ]; then
-            echo 'lanes=[]' >> "$GITHUB_OUTPUT"
+            scripts/ci-select-lanes --draft >> "$GITHUB_OUTPUT"
           elif [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --quiet origin "$BASE_SHA"
             git diff --name-only "$BASE_SHA...HEAD" | scripts/ci-select-lanes --changed - --base "$BASE_SHA" >> "$GITHUB_OUTPUT"
           else
             scripts/ci-select-lanes >> "$GITHUB_OUTPUT"
           fi
-          # marlin-vm legs: a pull request runs the primary lifecycle leg and
-          # the required native automatic-timezone leg (one boot, no tour);
-          # the Orca 51 leg and the paired GNOME/Tuna references run on
-          # main, schedule and dispatch (each leg rebuilds the image and boots
-          # a VM for ~30 hosted minutes).
-          primary='{"profile":"lifecycle","orca":"distribution","artifact":"marlin-vm"},{"profile":"autotz","orca":"distribution","artifact":"marlin-vm-autotz"}'
-          extra='{"profile":"lifecycle","orca":"upstream51","artifact":"marlin-vm-orca51"},{"profile":"gnome-reference","session":"gnome","orca":"distribution","artifact":"native-gnome51-reference"},{"profile":"tuna-reference","session":"tuna","orca":"distribution","artifact":"native-tuna-reference"}'
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then legs="$primary"; else legs="$primary,$extra"; fi
-          echo "vm_matrix={\"include\":[$legs]}" >> "$GITHUB_OUTPUT"
+      # Which reusable workflows a pull request runs
+      # (scripts/ci-select-workflows): the jobs before ci-gate that call
+      # them. Other events run none here; those workflows trigger on push,
+      # schedule and dispatch themselves.
+      - name: Select reusable workflows
+        id: workflows
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --quiet origin "$BASE_SHA"
+            git diff --name-only "$BASE_SHA...HEAD" | scripts/ci-select-workflows >> "$GITHUB_OUTPUT"
+          else
+            echo 'workflows=[]' >> "$GITHUB_OUTPUT"
+          fi
 
   check:
     # Typically 10 min, slowest seen 16; a hung test must not hold a runner 6 h.
     timeout-minutes: 45
+    # Runner choice (docs/ci-runners.md): GitHub-hosted ubuntu-24.04 by
+    # default, the OS of tuna-ci-24.04 (ubuntu-latest became 26.04, where
+    # pinned 24.04 dependencies such as the GTK AT-SPI regression build
+    # refuse to run). The repository is public, so hosted minutes are free,
+    # and on 2026-12-06 most of the karnataka pool stopped taking jobs and
+    # held every run queued for hours. The self-hosted karnataka scale sets
+    # are opt-in: a same-repository pull request with the `self-hosted`
+    # label, or every push, schedule, dispatch and ready, non-bot pull
+    # request while the CI_RUNNERS repository variable is `karnataka`
+    # (a value of `self-hosted`, the old opt-in, no longer selects the pool).
+    # Fork pull requests never reach the pool, CI_RUNNERS=hosted keeps
+    # everything hosted (label included), and a merge group's two jobs
+    # (check, gtk-shell-smoke) always run hosted so the queue never waits
+    # for a self-hosted slot. The draft flag and labels are the event's: a
+    # label takes effect from the next push.
     runs-on: *runner-24
     permissions:
       contents: read
@@ -140,9 +231,13 @@ jobs:
             . -> target
             third-party/reis -> target
             third-party/smithay -> target
+      # Workspace crate layering (#784, .crate-boundaries.toml): reads
+      # `cargo metadata`, builds nothing, takes about a second.
+      - run: scripts/tuna-crate-boundaries
       # smithay links system libxkbcommon via the xkbcommon crate;
-      # the GTK shell needs GTK4/libadwaita dev files.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil
+      # the GTK shell needs GTK4/libadwaita dev files; the Xwayland
+      # keyboard grab test spawns a real Xwayland.
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil xwayland
       # The GTK shell (ADR 0006) links gtk4-layer-shell, which Ubuntu
       # 24.04 does not package.
       - run: sudo apt-get install -y meson ninja-build libwayland-dev wayland-protocols
@@ -164,12 +259,22 @@ jobs:
       - uses: $/.github/actions/ci-tool
         with:
           tool: gtk4-layer-shell
-          version: 4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - run: scripts/tuna-a11y-baseline check
       # The rename to Tuna Desktop (#505): the script's self-test, and
       # a guard that no branch brings the old name back.
       - run: python3 scripts/lib/rename-to-tuna-tests.py
       - run: scripts/rename-to-tuna --check --no-cargo
+      # The crate layering checker's self-test (its run is above, #784).
+      - run: python3 scripts/tests/test_crate_boundaries.py
+      # The locked wayland-protocols XML stager's integrity checks (#1744).
+      - run: python3 scripts/tests/test_protocol_xml_stage.py
+      # Relative links and repo paths in the Markdown this change edits
+      # resolve (#1219); a schedule run has no base and checks against main.
+      - run: python3 scripts/lib/tuna-doc-refs-tests.py
+      - env:
+          DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: scripts/tuna-doc-refs --base "$DOC_REFS_BASE"
       - run: python3 scripts/lib/tuna-soak-tests.py
       - run: python3 scripts/lib/tuna-resource-sample-tests.py
       - run: python3 scripts/lib/vm-boot-tests.py
@@ -178,8 +283,32 @@ jobs:
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       - run: python3 scripts/tests/test_vm_guest_agent_deadline.py
+      - run: python3 scripts/tests/test_vm_native_await.py
+      # The native Core-app host driver and guest observers (#1004). The
+      # desktop and media payload tests need the system PIL and PyYAML.
+      - run: /usr/bin/python3 scripts/tests/test_core_apps_desktop.py
+      - run: /usr/bin/python3 scripts/tests/test_core_apps_media_payloads.py
+      - run: python3 scripts/tests/test_core_apps_basic.py
+      - run: python3 scripts/tests/test_core_apps_data.py
+      - run: python3 scripts/tests/test_core_apps_discover.py
+      - run: python3 scripts/tests/test_core_apps_system.py
+      - run: python3 scripts/tests/test_core_apps_web.py
+      - run: python3 scripts/tests/test_core_apps_autotz.py
+      - run: python3 scripts/tests/test_core_apps_legs.py
+      - run: python3 scripts/tests/test_geoclue_agent_policy.py
+      # The native-desktop driver's readiness verdict and late child
+      # retirement under a fake guest and clock (#1013).
+      - run: python3 scripts/tests/test_vm_native_desktop.py
       - run: python3 scripts/tests/test_vm_reference_login.py
+      # The gdm51 overlay may update only gdm.service in the shipped-payload receipt.
+      - run: python3 scripts/tests/test_gdm51_payload_reconcile.py
+      # The GeoClue agent hook's image-build path for images without a
+      # package database (#1498); the pacman controls skip without root.
+      - run: python3 scripts/tests/test_geoclue_agent_policy.py
+      - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
+      - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
       - run: python3 scripts/tests/test_overview_recording.py
       - run: python3 scripts/lib/maintained-media-tests.py
@@ -189,22 +318,48 @@ jobs:
       - name: Reject stale proposed canonical media against actual main source inputs
         env:
           GH_TOKEN: ${{ github.token }}
-          MEDIA_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MEDIA_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: python3 scripts/tuna-maintained-media-refresh --verify-if-changed "$MEDIA_BASE_SHA"
       - run: python3 scripts/tests/test_disk_guard.py
       - run: python3 scripts/tests/test_reaper.py
+      # Nested proofs end every process they start, on pass, fail and signal (#1082).
+      - run: python3 scripts/tests/test_proof_session.py
       - run: python3 scripts/tests/test_process_metrics.py
       - run: python3 scripts/tests/test_local_timeout.py
       - run: /usr/bin/python3 scripts/tests/test_vm_strip_acceptance.py
       - run: python3 scripts/tests/test_vm_strip_fixture_owner.py
       - run: python3 scripts/tests/test_vm_strip_image.py
       - run: python3 scripts/tests/test_vm_strip_stationary_edge.py
+      - run: python3 scripts/tests/test_vm_desktop_gates.py
+      - run: python3 scripts/tests/test_vm_wm_gates.py
+      - run: python3 scripts/tests/test_vm_shell_gates.py
+      - run: python3 scripts/tests/test_vm_lockdown_gates.py
+      # The service-identity probe must compile under the strict -std=c11
+      # -Werror flags the image build uses (#1793 merge groups).
+      - run: python3 scripts/tests/test_vm_identity_probe_build.py
+      # The image policy is checked with sudo's own visudo and cvtsudoers,
+      # as on the Fedora image. Ubuntu 26.04 (hosted runners for fork pull
+      # requests) defaults to sudo-rs, which has no cvtsudoers and owns the
+      # visudo alternative; sudo's tools there are the *.ws binaries.
+      - name: Use sudo's own sudoers tools
+        run: |
+          if ! command -v cvtsudoers >/dev/null; then
+            [ -x /usr/bin/cvtsudoers.ws ] || sudo apt-get install -y sudo
+            tools="$RUNNER_TEMP/sudoers-tools"
+            mkdir -p "$tools"
+            ln -sf /usr/bin/cvtsudoers.ws "$tools/cvtsudoers"
+            ln -sf /usr/sbin/visudo.ws "$tools/visudo"
+            echo "$tools" >> "$GITHUB_PATH"
+          fi
       - run: python3 scripts/tests/test_fresh_accounts.py
       - run: python3 scripts/tests/test_try_tuna_signature_gate.py
       - run: python3 scripts/lib/keyring-owner-proof-tests.py
       - run: python3 scripts/lib/tray-absence-proof-tests.py
+      - run: python3 scripts/lib/proof-session-tz-tests.py
       - run: python3 scripts/lib/ledger-tests.py
+      - run: python3 scripts/lib/tuna-beta-plan-tests.py
       - run: python3 scripts/lib/ci-select-lanes-tests.py
+      - run: python3 scripts/lib/ci-select-workflows-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
@@ -252,6 +407,7 @@ jobs:
           /usr/bin/python3 scripts/lib/tuna-corral-ssh-export-tests.py
       - run: python3 scripts/lib/tuna-perf-repeatability-tests.py
       - run: python3 scripts/lib/tuna-perf-gate-tests.py
+      - run: python3 scripts/lib/tuna-perf-tests.py
       - run: python3 scripts/lib/perf-operation-budget-tests.py
       # Performance budgets only ratchet tighter; any change cites a run and
       # loosening needs an ADR (docs/perf/README.md, roadmap change control).
@@ -297,12 +453,14 @@ jobs:
         run: |
           cargo fmt --manifest-path third-party/reis/Cargo.toml --all -- --check
           cargo test --manifest-path third-party/reis/Cargo.toml --lib roost_transport_bounds
-      - run: rustfmt --edition 2021 --check third-party/smithay/src/xwayland/xserver.rs third-party/smithay/src/backend/drm/surface/gbm.rs third-party/smithay/src/wayland/selection/data_device/dnd_grab.rs third-party/smithay/src/wayland/selection/data_device/mod.rs third-party/smithay/src/backend/renderer/gles/mod.rs third-party/smithay/src/backend/renderer/gles/texture.rs
+      - run: rustfmt --edition 2021 --check third-party/smithay/src/xwayland/xserver.rs third-party/smithay/src/backend/drm/surface/gbm.rs third-party/smithay/src/wayland/selection/data_device/dnd_grab.rs third-party/smithay/src/wayland/selection/data_device/mod.rs third-party/smithay/src/backend/renderer/gles/mod.rs third-party/smithay/src/backend/renderer/gles/texture.rs third-party/smithay/src/backend/allocator/gbm.rs
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features xwayland,wayland_frontend prepared_socket
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features xwayland,wayland_frontend --lib cancellation_tests
       # GL tests on surfaceless Mesa (llvmpipe); libegl1/libgl1-mesa-dri above.
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features renderer_gl --lib per_frame_read_fence
       - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features renderer_gl --lib unscaled_nearest
+      - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features renderer_gl --lib instanced_rect
+      - run: cargo test --locked --manifest-path third-party/smithay/Cargo.toml --no-default-features --features renderer_gl --lib mipmap_tests
       - name: Check nested compositor without default features
         run: cargo check --locked -p tuna-compositor --no-default-features
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -334,6 +492,9 @@ jobs:
           TUNA_REQUIRE_PAM_WRAPPER: "1"
           # The lockdown round trip (#357) needs the installed schema.
           TUNA_REQUIRE_LOCKDOWN_SCHEMA: "1"
+          # Colour output proof must render/read real EGL pixels, never
+          # silently pass by skipping missing emulated GPU support.
+          TUNA_REQUIRE_COLOR_GL: "1"
       - name: Prove private PAM helper conversations and retirement
         id: private-pam-helper-proof
         run: |
@@ -385,11 +546,15 @@ jobs:
           retention-days: 14
 
   journey:
-    # Same choice as select-lanes' runs-on, on the Ubuntu 26.04 runners.
-    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
-    needs: [select-lanes, check]
+    # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
+    runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
+    # Runs beside check: runner minutes are free here, and a red check still
+    # fails ci-gate. (fprint-phase-proof, desktop-proofs and gtk-shell stay
+    # behind check: they check out its tested_sha output.)
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey')
-    timeout-minutes: 60
+    # Main runs took up to 51 min before the installed greeter proof (~2 min).
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -415,8 +580,11 @@ jobs:
       # The shell's gio settings read needs glib dev files at build
       # time (check gets them transitively via GTK).
       # Genuine Ubuntu26.04 distro packages, not /usr/local source libraries.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils
-      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && pkg-config --atleast-version=4.14 gtk4 && pkg-config --atleast-version=1.0 libadwaita-1 && pkg-config --atleast-version=4.4 gweather4
+      # gettext (msgfmt) and locales for the installed greeter proof's
+      # G-GREETER-I18N.
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk libgtk4-layer-shell-dev dpkg-dev gsettings-desktop-schemas build-essential desktop-file-utils gettext locales
+
+      - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && pkg-config --atleast-version=4.14 gtk4 && pkg-config --atleast-version=1.4 libadwaita-1 && pkg-config --atleast-version=4.4 gweather4
       - run: shellcheck -x scripts/tuna-journey scripts/tuna-nested scripts/tuna-release scripts/check-release-package scripts/check-deb-clean-install scripts/lib/tuna-introspect.sh scripts/lib/tuna-proof-session-launch scripts/ci-prepare-artifacts
       - run: python3 scripts/lib/installed-deb-proof-tests.py
       - run: python3 scripts/lib/release-deb-ownership-tests.py
@@ -465,19 +633,20 @@ jobs:
       - name: Install exact Debian-format candidate and isolated companion fixtures
         run: |
           sudo apt-get install -y --no-install-recommends ./package-artifacts/*.deb
-          cargo build --locked --release -p tuna-compositor --example icon-probe --example shortcut-inhibit-client
+          cargo build --locked --release -p tuna-compositor --example icon-probe --example shortcut-inhibit-client --example tuna-bell-client
           mkdir -p package-artifacts/installed
           cp /etc/os-release package-artifacts/installed/os-release
           dpkg-query -W > package-artifacts/installed/dpkg-versions.txt
           apt-cache policy libgtk4-layer-shell0 libgtk-4-1 libadwaita-1-0 > package-artifacts/installed/apt-policy.txt
           sha256sum package-artifacts/*.deb > package-artifacts/installed/package.sha256
           sudo install -d -m0755 /usr/libexec/tuna-deb-proof
-          sudo install -m0755 target/release/examples/icon-probe target/release/examples/shortcut-inhibit-client /usr/libexec/tuna-deb-proof/
+          sudo install -m0755 target/release/examples/icon-probe target/release/examples/shortcut-inhibit-client target/release/examples/tuna-bell-client /usr/libexec/tuna-deb-proof/
           python3 - <<'PY'
-          import hashlib, json, os
+          import hashlib, json, os, subprocess
           from pathlib import Path
           root = Path('target/release/examples')
-          value = {'commit': os.environ['GITHUB_SHA'], 'files': {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in ('icon-probe', 'shortcut-inhibit-client')}}
+          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          value = {'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(), 'pr_head': event.get('pull_request', {}).get('head', {}).get('sha'), 'files': {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in ('icon-probe', 'shortcut-inhibit-client', 'tuna-bell-client')}}
           Path('package-artifacts/installed/companions.json').write_text(json.dumps(value) + '\n')
           PY
           sudo install -m0644 package-artifacts/installed/companions.json /usr/libexec/tuna-deb-proof/provenance.json
@@ -493,10 +662,33 @@ jobs:
           TUNA_REQUIRE_PAM_WRAPPER: "1"
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
+      # The login screen (#1164, P-LK-03) from the installed package's own
+      # binaries: /usr/bin/tuna-compositor --greeter supervises the
+      # /usr/bin/tuna-greeter beside it against the GDM 51 mock. Independent
+      # of the installed GTK session above, so it runs (and gates) even when
+      # that one already failed the job.
+      - name: Prove the installed Tuna greeter on GDM's greeter API
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          dpkg-query -S /usr/bin/tuna-compositor /usr/bin/tuna-greeter
+          scripts/tuna-greeter-proof --artifacts journey-artifacts/greeter
+        env:
+          TUNA_PROOF_BIN_DIR: /usr/bin
       # FIFOs and sockets left by the proofs make the zipper warn
       # ENTRYNOTSUPPORTED and drop them (#484); list and remove them first.
       - if: always()
-        run: scripts/ci-prepare-artifacts journey-artifacts package-artifacts/installed
+        run: |
+          scripts/ci-prepare-artifacts journey-artifacts package-artifacts/installed
+          # The installed GTK proof is separate from tuna-journey. Keep its
+          # raw animation trace and matcher output in journey-shots as well,
+          # even if the proof failed before reaching its final assertions.
+          if [ -d package-artifacts/installed/controls ]; then
+            mkdir -p journey-artifacts/installed-controls
+            for diagnostic in package-artifacts/installed/controls/nested.log package-artifacts/installed/controls/grid-anim-samples-*.txt; do
+              [ ! -f "$diagnostic" ] || cp "$diagnostic" journey-artifacts/installed-controls/
+            done
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -511,83 +703,14 @@ jobs:
           path: package-artifacts/installed/
           retention-days: 90
 
-  app-content:
-    runs-on: *runner-24
-    needs: [select-lanes, check]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'app-content')
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - name: Identify native cache platform
-        id: cache-platform
-        run: |
-          . /etc/os-release
-          echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          key: ${{ steps.cache-platform.outputs.distro }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      # Headed Chromium as a Wayland client of the nested session, via
-      # Playwright. The script asserts our compositor shows app content
-      # (baseline-vs-app diff plus app-color pixel count), humans review
-      # the uploaded frames. Playwright installs its own venv, browser,
-      # and browser system libraries on the runner.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool x11-apps scrot shellcheck python3-venv libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev
-      - run: shellcheck scripts/tuna-app-content scripts/tuna-nested
-      - run: scripts/tuna-app-content --artifacts app-content-artifacts
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: app-content-shots
-          path: app-content-artifacts/
-          retention-days: 14
-
-  scroll-proof:
-    runs-on: *runner-24
-    needs: [select-lanes, check]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'scroll-proof')
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-      - name: Identify native cache platform
-        id: cache-platform
-        run: |
-          . /etc/os-release
-          echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          key: ${{ steps.cache-platform.outputs.distro }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      # Scroll-mode strip proof: three headed-Chromium windows via
-      # Playwright, Super+Shift+T toggle, Super+R preset cycling, and
-      # wheel scrolling, with gap-geometry pixel asserts. Humans review
-      # the uploaded frames.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool x11-apps scrot shellcheck python3-venv libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev
-      - run: shellcheck scripts/tuna-scroll-proof scripts/tuna-nested
-      - run: scripts/tuna-scroll-proof --artifacts scroll-proof-artifacts
-      - uses: actions/upload-artifact@v7.0.2
-        if: always()
-        with:
-          name: scroll-proof-shots
-          path: scroll-proof-artifacts/
-          retention-days: 14
-
   drm-smoke:
     # Hardware session (#52) on vkms, the kernel's virtual KMS device:
     # libseat (seatd), GBM/EGL scanout, page-flip pacing, shell attach.
     # Needs headroom: the DRM/apt install (including any missing vkms
     # modules for the running kernel) can take ~20 min on a cold cache.
-    runs-on: ubuntu-latest
+    # Pinned to the 26.04 image: its 7.0 kernel has vkms configfs (Linux
+    # 6.19+), which the two-output leg (scripts/tuna-drm-dual) needs.
+    runs-on: ubuntu-26.04
     needs: [select-lanes, check]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke')
     timeout-minutes: 40
@@ -617,23 +740,114 @@ jobs:
               sudo sed -i 's|https\?://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$source"
             fi
           done
-      # D-TABLET and D-TOUCHPAD-SWIPE: python3-evdev drives the uinput
-      # tablet and clickpad, the GTK 4 clients need PyGObject, the GTK
-      # shell links gtk4-layer-shell, and gsettings-desktop-schemas holds
-      # GNOME's touchpad and interface settings.
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd jq ffmpeg shellcheck kmod dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi gir1.2-gtk-4.0 python3-evdev libwacom-common meson ninja-build colord gsettings-desktop-schemas
+      # D-TABLET, D-TOUCHPAD-SWIPE and G-SCROLL-PARITY: python3-evdev
+      # drives the uinput devices, libinput-tools' debug-events records what
+      # libinput itself reported for G-SCROLL-PARITY's scrolls, the GTK 4
+      # clients need PyGObject, the GTK shell links gtk4-layer-shell, and
+      # gsettings-desktop-schemas holds
+      # GNOME's touchpad and interface settings (the hot-corner policy
+      # among them).
+      # D-HOT-CORNER-RTL: the he_IL.UTF-8 locale and GTK 4's Hebrew
+      # translations (which give GTK its right-to-left default direction).
+      # D-TOUCH/G-AUTOROTATE: the shell's Auto Rotate toggle is driven over
+      # AT-SPI (at-spi2-core's bus launcher, pyatspi).
+      # D-LEASE: acl grants the card's seat ACL (setfacl). gdb reads the
+      # backtrace of a core tuna-drm-dual collects. python3-gi-cairo lets
+      # tuna-drm-dual's clients paint (D-SCREENSHOT-KEYS-MULTI's magenta
+      # marker): without it every draw raises TypeError and paints nothing.
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd jq ffmpeg shellcheck kmod dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi python3-gi-cairo gir1.2-gtk-4.0 python3-evdev libinput-tools libwacom-common meson ninja-build colord language-pack-he-base language-pack-gnome-he-base gsettings-desktop-schemas at-spi2-core python3-pyatspi acl gdb
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
       - uses: $/.github/actions/ci-tool
         with:
           tool: gtk4-layer-shell
-          version: 4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      - name: Install real colour capture consumers
+        run: sudo apt-get install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
+      - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
+      - run: python3 scripts/tests/test_drm_dual.py
+      - run: python3 scripts/tests/test_drm_input_startup.py
       - run: scripts/ci-install-vkms
+      # Installer/helper qualification above deliberately uses the merge ref.
+      # Pixel receipts below must instead name the exact candidate commit.
+      - name: Freeze exact candidate source for native colour pixel consumers
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          clean: false
       - run: scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts
+      # D-IDLE-WAKEUPS (#1542): an idle DRM session with the GTK shell,
+      # every thread's wakeups counted over 60 s against a budget; the line
+      # joins drm-smoke's assertions.txt.
+      - run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt
+      # G-SCROLL-PARITY: himachal's touchpad and two wheel mice (uinput,
+      # real libinput) on the vkms card; what a client window is sent
+      # against Mutter 51's capture (tests/gnome-reference/scroll-reference.json).
+      - run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity --assertions drm-smoke-artifacts/assertions.txt
+      # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
+      # D-WORKSPACE-SLIDE-MULTI, D-SCALE-MIXED, D-SCREENSHOT-KEYS-MULTI,
+      # D-LID-DOCKED:
+      # two connectors of a vkms configfs device; the lines join drm-smoke's
+      # assertions.txt, the parity ledger's input.
+      - run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt
+      # D-COLOR-YUV, D-COLOR-YUV-CAPTURE (P-DS-03): actual system DMA-heap
+      # buffers, foreign to every GPU, imported by this runner's llvmpipe
+      # (no render node, so Mesa maps the dma-buf itself) in the all-format
+      # unit and the NV12/P010 live screenshot/PipeWire matrix. virtio-gpu
+      # with virgl 3D cannot import them (virtgpu_prime.c), so native-colour
+      # proves its virgl GL and capture claims without them.
+      - run: scripts/tuna-color-yuv-proof --artifacts drm-smoke-artifacts/colour-yuv --assertions drm-smoke-artifacts/assertions.txt
+      # OV-SWIPE-STACK (#1512): a held three-finger overview swipe keeps the
+      # focused window, a fullscreen client committing NV12 DMA-heap buffers,
+      # drawn over a later GTK window at progress 0, 0.1, 0.2 and 0.5, and a
+      # slow release restores the desktop. Here rather than in gtk-shell:
+      # this hosted runner has /dev/dma_heap/system (D-COLOR-YUV above uses
+      # it); the self-hosted gtk-shell containers have no DMA heap.
+      - name: Held overview swipe keeps a dmabuf window on top
+        run: |
+          set -euo pipefail
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk
+          cargo build --locked -p tuna-compositor --example tuna-color-yuv-client
+          target="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug"
+          dbus-run-session -- /usr/bin/python3 scripts/tuna-overview-swipe-stack-proof --bin-dir "$target" --yuv-client "$target/examples/tuna-color-yuv-client" --artifacts drm-smoke-artifacts/overview-swipe-stack
+          cat drm-smoke-artifacts/overview-swipe-stack/assertions.txt >> drm-smoke-artifacts/assertions.txt
+      - name: Classify independent native R8 DMA-BUF sampling
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          art=drm-smoke-artifacts
+          IFS= read -r card < "$art/color-drm-device.txt"
+          cp tests/color-dmabuf/r8-import.c "$art/r8-import.c"
+          cp LICENSE "$art/r8-import.LICENSE"
+          cc -std=c11 -Wall -Wextra -Werror -O0 -g "$art/r8-import.c" \
+            -o "$art/r8-import" $(pkg-config --cflags --libs gbm egl glesv2 libdrm)
+          {
+            git rev-parse HEAD
+            uname -a
+            cat /etc/os-release
+            cc --version
+            pkg-config --modversion gbm egl glesv2 libdrm
+            dpkg-query -W libgbm1 libegl-mesa0 libgl1-mesa-dri libgles2 linux-libc-dev
+            sha256sum "$art/r8-import.c" "$art/r8-import" "$art/r8-import.LICENSE"
+          } > "$art/r8-import-identity.txt"
+          timeout --signal=TERM --kill-after=5s 60s \
+            sudo env -u DISPLAY -u WAYLAND_DISPLAY prlimit --core=0:0 -- \
+            gdb --batch --return-child-result -ex 'set pagination off' \
+            -ex 'set print elements 16' -ex 'set print max-depth 3' \
+            -ex run -ex 'thread apply all bt full 32' -ex 'info sharedlibrary' \
+            --args "$art/r8-import" --device "$card" --dma-heap /dev/dma_heap/system \
+            > "$art/r8-import.log" 2>&1
+      - name: Retain privileged colour failure artifacts as runner-owned files
+        if: always()
+        run: |
+          if [ -d drm-smoke-artifacts ]; then
+            sudo chown -R "$(id -u):$(id -g)" drm-smoke-artifacts
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -641,7 +855,209 @@ jobs:
           path: drm-smoke-artifacts/
           retention-days: 14
 
-  grid-cancel-comparison:
+  colour-native:
+    # P-DS-03: actual emulated HDR KMS and independently signed native
+    # Marlin GNOME comparison. No physical HDR claim or host-kernel changes.
+    # Executables also run inside the pinned Noble guest: build against its
+    # glibc/system-library baseline, not a migrating newer ubuntu-latest ABI.
+    runs-on: ubuntu-24.04
+    needs: [select-lanes]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke')
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      # Guest-only extra dependency; part of the guest package cache key.
+      COLOUR_GUEST_PREPARE: sudo apt-get install -y python3-pil
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: sigstore/cosign-installer@v4.1.4
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: colour-native-ubuntu24
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      - name: Install native colour proof prerequisites
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils ovmf gnupg podman skopeo python3-pil libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libpipewire-0.3-dev libclang-dev pkg-config libegl1 libgl1-mesa-dri libfontconfig1-dev librsvg2-common
+      - name: Freeze exact colour executables and source payload
+        id: colour_build
+        run: |
+          cargo build --locked -p tuna-compositor --bin tuna-compositor --example tuna-color-pixel-client --example tuna-color-yuv-client --example tuna-color-cast-client --message-format=json > "$RUNNER_TEMP/colour-build.json"
+          payload="$RUNNER_TEMP/colour-payload"
+          mkdir -p "$payload" colour-native-artifacts
+          git archive HEAD | tar -xf - -C "$payload"
+          mkdir -p "$payload/target/debug/examples"
+          cp target/debug/tuna-compositor "$payload/target/debug/"
+          cp target/debug/examples/tuna-color-pixel-client target/debug/examples/tuna-color-yuv-client target/debug/examples/tuna-color-cast-client "$payload/target/debug/examples/"
+          PAYLOAD="$payload" python3 - <<'PY'
+          import hashlib, json, os, pathlib, subprocess
+          root = pathlib.Path.cwd()
+          payload = pathlib.Path(os.environ["PAYLOAD"])
+          paths = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          paths = [p for p in paths if p and (p.startswith(("crates/compositor/", "third-party/smithay/", "scripts/tuna-color-", "scripts/lib/tuna-color-")) or p in ("Cargo.toml", "Cargo.lock"))]
+          paths += ["target/debug/tuna-compositor", *[f"target/debug/examples/{name}" for name in ("tuna-color-pixel-client", "tuna-color-yuv-client", "tuna-color-cast-client")]]
+          receipt = {
+              "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "worktree_status": subprocess.check_output(["git", "status", "--porcelain=v1"], text=True),
+              "files": {p: hashlib.sha256((payload / p).read_bytes()).hexdigest() for p in paths if (payload / p).is_file()},
+          }
+          (payload / "source.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          pathlib.Path("colour-native-artifacts/source.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          PY
+          cp "$RUNNER_TEMP/colour-build.json" colour-native-artifacts/
+          tar -cf "$RUNNER_TEMP/colour-payload.tar" -C "$payload" .
+      # The HDR guest falls back to TCG when /dev/kvm is not runner-accessible;
+      # under TCG llvmpipe FP16 composition and the vkms vblank timer run so
+      # slowly that no client accrues 500 ms of presented frames (run
+      # 44851956404). Grant access and require KVM so it cannot fall back.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+      # The guest's packages come from the pinned immutable Ubuntu snapshot
+      # through a host relay with a byte-exact file cache, so a slow or
+      # 503ing snapshot.ubuntu.com (47249060890: 37 kB/s, 1200 s timeout)
+      # no longer fails every run. The key covers the snapshot pin, image
+      # and guest package set; older same-pin caches are valid bytes and
+      # restore by prefix. The guest's APT still verifies everything.
+      - name: Key the pinned-snapshot guest package cache
+        id: apt-cache-key
+        run: python3 scripts/ci-hdr-vkms-guest --print-apt-cache-key --prepare-command "$COLOUR_GUEST_PREPARE" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/colour-apt-cache
+          key: ${{ steps.apt-cache-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.apt-cache-key.outputs.key }}-
+            ${{ steps.apt-cache-key.outputs.family }}
+      - name: Prove admitted HDR scanout signaling and negotiated capture on an emulated KMS sink
+        id: hdr-guest
+        run: |
+          mkdir -p "$RUNNER_TEMP/colour-apt-cache"
+          python3 scripts/ci-hdr-vkms-guest --work-dir "$RUNNER_TEMP/colour-hdr-vm" --artifacts "$(pwd)/colour-native-artifacts/hdr" --payload-tar "$RUNNER_TEMP/colour-payload.tar" --accel kvm --apt-cache "$RUNNER_TEMP/colour-apt-cache" --prepare-command "$COLOUR_GUEST_PREPARE" --guest-command 'python3 scripts/tuna-color-capture-proof --backend drm --hdr --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-hdr"' --negative-command 'python3 scripts/tuna-color-capture-proof --backend drm --expect-unsupported-hdr --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-unsupported"'
+      # Save whatever this run newly fetched, even when a later guest phase
+      # failed: files are written only complete and size/by-hash checked,
+      # so a slow-snapshot miss still makes the next run's progress stick.
+      # A run served entirely from cache saves nothing.
+      - name: Check for newly fetched snapshot files
+        id: apt-cache-new
+        if: ${{ !cancelled() && steps.apt-cache-key.outcome == 'success' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, pathlib
+          path = pathlib.Path("colour-native-artifacts/hdr/apt-relay.json")
+          relay = json.loads(path.read_text()) if path.is_file() else {}
+          print(f"fetched={relay.get('fetched_from_snapshot', 0)}")
+          print(f"cached={relay.get('served_from_cache', 0)}")
+          PY
+          cat "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v6.1.0
+        if: ${{ !cancelled() && steps.apt-cache-new.outputs.fetched != '' && steps.apt-cache-new.outputs.fetched != '0' }}
+        with:
+          path: ${{ runner.temp }}/colour-apt-cache
+          key: ${{ steps.apt-cache-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Retain only bounded known guest assertion files
+        run: |
+          python3 - <<'PY'
+          import pathlib, tarfile
+          root = pathlib.Path("colour-native-artifacts/hdr")
+          with tarfile.open(root / "guest-artifacts.tar.gz") as archive:
+              for name, target in [("artifacts/colour-hdr/assertions.txt", "capture-assertions.txt"), ("artifacts/colour-unsupported/assertions.txt", "unsupported-assertions.txt")]:
+                  member = archive.getmember(name)
+                  assert member.isfile() and member.size <= 1048576, name
+                  (root / target).write_bytes(archive.extractfile(member).read())
+          PY
+      - name: Compare real GNOME 51 native colour pixels from the independently verified Marlin image
+        if: ${{ !cancelled() && steps.colour_build.outcome == 'success' }}
+        run: sudo env PATH="$PATH" scripts/tuna-color-gnome-reference-ci --color-client "$(pwd)/target/debug/examples/tuna-color-pixel-client" --artifacts "$(pwd)/colour-native-artifacts/gnome"
+      - name: Restore ownership of this job's proof artifacts
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" colour-native-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: colour-native
+          path: colour-native-artifacts/
+  hotplug:
+    # Output hotplug on real DRM (#203): scripts/tuna-hotplug-stress plugs
+    # and unplugs the connectors of a vkms configfs instance under a
+    # hardware session with the GTK shell and real GTK clients. vkms
+    # configfs needs Linux 6.19+ (the hosted 26.04 image's 7.0 kernel) and
+    # loads a module, so the lane stays GitHub-hosted like drm-smoke. Its
+    # H-* assertions feed the parity ledger; the nested stress workflow runs
+    # the same storm nightly at 30 rounds. See docs/testing.md.
+    runs-on: ubuntu-26.04
+    needs: [select-lanes, check]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'hotplug')
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - name: Identify native cache platform
+        id: cache-platform
+        run: |
+          . /etc/os-release
+          echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: ${{ steps.cache-platform.outputs.distro }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+      # libpam-wrapper: H-LOCK-HOTPLUG unlocks through a real PAM stack.
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd kmod libpam-wrapper dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi gir1.2-gtk-4.0 python3-evdev fonts-cantarell meson ninja-build
+      # H-COLORD: the real colord, started by the harness on a private
+      # system bus (as drm-smoke's D-COLORD does).
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y colord
+      - name: PipeWire and the GNOME portal backend for H-CAST-REMOVED
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome
+      - name: Check out workflow-owned CI tooling
+        uses: actions/checkout@v7.0.1
+        with: *ci-tool-checkout
+      - uses: $/.github/actions/ci-tool
+        with:
+          tool: gtk4-layer-shell
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
+      - run: python3 scripts/tests/test_display_state_watch.py
+      - run: scripts/ci-install-vkms
+      - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
+      - name: Plug and unplug outputs under a hardware session; gate outputs, windows, lock, colord, casts and growth
+        run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts
+      # Tuna's built-in Dash to Dock on real DRM outputs
+      # (docs/dock-and-blur.md): the dock on the primary, on the preferred
+      # connector, on every output with multi-monitor across plugs, and
+      # the pressure barrier on its edge fed by a uinput relative mouse.
+      - name: Dash to Dock on several outputs and its pressure barrier
+        if: ${{ !cancelled() }}
+        run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: hotplug
+          path: hotplug-artifacts/
+          retention-days: 14
+
+  desktop-proofs:
+    # Three short nested-session proofs on one runner, checkout, toolchain
+    # and cache: as jobs of their own each spent most of its 2-20 min on
+    # that setup. The real headed old/fixed grid drag-cancel comparison runs
+    # first, on the clean checkout it admits; app content in a nested
+    # Chromium (tuna-app-content) and the scroll-mode strip
+    # (tuna-scroll-proof) then reuse its fixed build (target/ci-grid/fixed)
+    # and run even when an earlier proof failed. Each keeps its own step,
+    # assertions and artifact; any failing proof fails the job.
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid
@@ -649,14 +1065,14 @@ jobs:
       CARGO_INCREMENTAL: "0"
       TUNA_CI_CHECKED_SHA: ${{ needs.check.outputs.tested_sha }}
       TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-    # Source-only real headed old/fixed comparison; the full GTK journey stays required.
     runs-on: *runner-24
     needs: [select-lanes, check]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'grid-cancel-comparison')
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs')
     permissions:
       actions: read
       contents: read
-    timeout-minutes: 60
+    # The comparison's own bound was 60 min; the other two had 25 each.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -687,13 +1103,19 @@ jobs:
             fi
           done
       - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libsecret-tools gnome-keyring fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+      # The Playwright venv tuna-app-content and tuna-scroll-proof drive
+      # headed Chromium from; Playwright installs the browser and its
+      # system libraries itself. Both proofs run once this setup passed.
+      - name: Install the Playwright venv's Python
+        id: desktop-deps
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y python3-venv
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
       - uses: $/.github/actions/ci-tool
         with:
           tool: gtk4-layer-shell
-          version: 4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install controlled GTK build and private proof dependencies
         run: sudo apt-get install -y --no-install-recommends quilt gettext sassc libvulkan-dev glslc libtiff-dev libjpeg-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev python3-gi gir1.2-gtk-4.0 dbus-x11 xauth
       - uses: $/.github/actions/ci-tool
@@ -725,6 +1147,42 @@ jobs:
             ${{ runner.temp }}/gtk-atspi-root-proof/
             ${{ runner.temp }}/ci-tool-gtk4-atspi-root/usr/local/share/doc/tuna-ci-gtk4-atspi-root/
           retention-days: 14
+      # Headed Chromium as a Wayland client of the nested session, via
+      # Playwright. The script asserts our compositor shows app content
+      # (baseline-vs-app diff plus app-color pixel count), humans review
+      # the uploaded frames.
+      - name: App content in a nested Chromium
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          shellcheck scripts/tuna-app-content scripts/tuna-nested
+          scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: app-content-shots
+          path: ${{ runner.temp }}/app-content-artifacts/
+          retention-days: 14
+      # Scroll-mode strip proof: three headed-Chromium windows via
+      # Playwright, Super+Shift+T toggle, Super+R preset cycling, and
+      # wheel scrolling, with gap-geometry pixel asserts. Humans review
+      # the uploaded frames.
+      - name: Scroll-mode strip in a nested Chromium
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          shellcheck scripts/tuna-scroll-proof scripts/tuna-nested
+          scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: scroll-proof-shots
+          path: ${{ runner.temp }}/scroll-proof-artifacts/
+          retention-days: 14
 
   gtk-shell:
     permissions:
@@ -735,7 +1193,17 @@ jobs:
     # GTK4/libadwaita shell (ADR 0006) in the nested session: panel,
     # calendar and quick-settings popovers (xdg popups on a layer
     # surface), and the AT-SPI tree a screen reader sees (#71).
-    runs-on: *runner-24
+    # This job does not use the *runner-24 anchor: it always runs on the
+    # karnataka pool. Its shellcheck of the 15,305-line
+    # scripts/tuna-gtk-shell-proof peaks near 14 GiB even in the light
+    # `-S warning` form, and on 2026-12-08 that starved the GitHub-hosted
+    # runner agent until it died, in every hosted attempt, before any
+    # proof ran; the pool is the documented home of the full `-x` check.
+    # The anchor's safeguards stay: fork pull requests never reach the
+    # pool, merge groups stay hosted (this lane is skipped there anyway),
+    # and CI_RUNNERS=hosted still keeps the job hosted, so the rollback
+    # switch in docs/ci-runners.md covers this job too.
+    runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
     # Authentication callback admission requires this run's successful check.
     needs: [select-lanes, check]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
@@ -743,8 +1211,15 @@ jobs:
     # 55 min under load on 2026-11-19, so the job deadline cancelled the
     # bounded (10 min) gtk-shell-binaries upload after every proof had
     # passed (jobs 135256429116, 135256345607, 135256405746, 135256365256).
-    # Leave room for both uploads' own step timeouts.
-    timeout-minutes: 80
+    # Leave room for both uploads' own step timeouts. By 2026-12-02 green
+    # main runs took 77 min (run 46802984341), and the Initial Setup proof
+    # (#1431) pushed main past 80 min in the overview journey step (run
+    # 46903265797). Merge-group runs skip this lane, so the queue missed it.
+    # By 2026-12-17 green runs took 96-99 min (runs 49968129234,
+    # 49930322152, 49875431512), so main's run 49970109342 and #1997's
+    # 50051904481 were cancelled in the greeter proof after every earlier
+    # gate passed.
+    timeout-minutes: 130
     env:
       TUNA_CI_CHECKED_SHA: ${{ needs.check.outputs.tested_sha }}
       TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -767,22 +1242,38 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       # Avoid pulling an entire GNOME/GDM session through portal recommendations.
       # IBus GTK modules are explicit because the live IME proofs require them.
-      - name: Use the Ubuntu archive for GTK dependencies
+      - &gtk-ubuntu-archive
+        name: Use the Ubuntu archive for GTK dependencies
         run: |
           for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
             if [[ -f "$source" ]]; then
               sudo sed -i 's|https\?://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$source"
             fi
           done
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+      # gettext (msgfmt) and locales (localedef's sources) for the greeter
+      # proof's G-GREETER-I18N catalog and de_DE.UTF-8 locale; bubblewrap
+      # and flatpak (whose AppArmor profile may create user namespaces) for
+      # the sandboxed app of G-GTK-NOTIFY-PORTAL.
+      - &gtk-shell-apt
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak fonts-noto-cjk ibus-libpinyin gettext locales
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
       - uses: $/.github/actions/ci-tool
         with:
           tool: gtk4-layer-shell
-          version: 4867d7b85cdf1e829fc1fd6f1d5f04c42cc99389
-      - run: shellcheck -x scripts/tuna-gtk-shell-proof scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/lib/tuna-fade-match
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      # `shellcheck -x scripts/tuna-gtk-shell-proof` (14,800 lines with the
+      # parts it sources) starved GitHub's 16 GB runners until they lost
+      # communication, and on the karnataka scale set it grew past 24 GB and
+      # was OOM-killed at the pod's 24 GiB limit, taking the runner with it
+      # (Dec 2026). Every pool gives that script the check desktop-proofs
+      # already gives it (`-S warning`, without following sources, which
+      # passes in under a minute).
+      - name: Shellcheck the gtk-shell proof scripts
+        run: |
+          shellcheck -S warning scripts/tuna-gtk-shell-proof
+          shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/lib/tuna-fade-match
       # docs/walkthrough.md must match its manifest (docs/walkthrough.tsv).
       - run: scripts/tuna-walkthrough check
       - name: Prove password origin and epoch ownership in the actual nested runtime
@@ -811,8 +1302,15 @@ jobs:
       - name: Prove source-matched native minimize and restore in LTR and RTL
         id: native_minimize
         run: scripts/tuna-minimize-ci-proof "$RUNNER_TEMP/native-minimize"
+      # The large raw evidence uploads (here, native-wellbeing-proof,
+      # window-motion-proofs, gtk-shell-binaries: ~1.4 GB together) run when
+      # the job failed, and always on push, schedule and dispatch. A passing
+      # pull request keeps only the gtk-shell artifact (assertions and
+      # manifests the parity ledger reads); no job downloads these. Uploaded
+      # from karnataka at ~0.5 MB/s they took 30+ minutes and pushed
+      # gtk-shell past its timeout (run 46062401641, 27 Nov 2026).
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ failure() || github.event_name != 'pull_request' }}
         with:
           name: native-minimize-proof
           path: ${{ runner.temp }}/native-minimize/
@@ -835,17 +1333,102 @@ jobs:
           /usr/bin/python3 scripts/tests/test_wellbeing_bundle.py
           /usr/bin/python3 scripts/tests/test_wellbeing_bytecode_contract.py
       - name: Prove live wellbeing framebuffer and screenshot pixels
-        run: dbus-run-session -- /usr/bin/python3 scripts/tuna-wellbeing-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --build-receipt "$RUNNER_TEMP/native-minimize/build.json" --artifacts "$RUNNER_TEMP/native-wellbeing" --display :111
+        run: /usr/bin/python3 scripts/tuna-wellbeing-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --build-receipt "$RUNNER_TEMP/native-minimize/build.json" --artifacts "$RUNNER_TEMP/native-wellbeing" --display :111
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ failure() || github.event_name != 'pull_request' }}
         with:
           name: native-wellbeing-proof
           path: ${{ runner.temp }}/native-wellbeing/
+          retention-days: 14
+      # Window motion paired with GNOME 51 (#493 #494 #495 #496 #498): the
+      # same clients and actions as tests/gnome-reference/motion.js, sampled
+      # on the frozen clock at GNOME's capture delays and compared with
+      # tests/gnome-reference/motion-reference.json. The modal-dim proof
+      # covers overlap, live settings and parent death; the window-lifecycle
+      # proof the retained close frame of a CSD GTK window; the X11 proof
+      # minimize toward _NET_WM_ICON_GEOMETRY on the session's XWayland.
+      - name: Prove window motion against the paired GNOME 51 capture
+        run: |
+          dbus-run-session -- /usr/bin/python3 scripts/tuna-motion-pairing-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/motion-pairing" --display :112 --require-clean
+          dbus-run-session -- /usr/bin/python3 scripts/tuna-modal-dim-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/modal-dim" --display :114
+          dbus-run-session -- /usr/bin/python3 scripts/tuna-window-lifecycle-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/window-lifecycle" --display :115
+          dbus-run-session -- /usr/bin/python3 scripts/tuna-x11-icon-geometry-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/x11-icon-geometry" --display :116
+          # Mosaic (experiment): GTK windows of different sizes tile disjoint.
+          /usr/bin/python3 scripts/tuna-mosaic-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/mosaic" --display :117
+          for proof in motion-pairing modal-dim window-lifecycle x11-icon-geometry mosaic; do
+            mkdir -p "gtk-shell-artifacts/$proof"
+            cp "$RUNNER_TEMP/$proof/assertions.txt" "$RUNNER_TEMP/$proof/manifest.json" "gtk-shell-artifacts/$proof/"
+          done
+          cp "$RUNNER_TEMP/motion-pairing/comparison.json" gtk-shell-artifacts/motion-pairing/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: window-motion-proofs
+          path: |
+            ${{ runner.temp }}/motion-pairing/
+            ${{ runner.temp }}/modal-dim/
+            ${{ runner.temp }}/window-lifecycle/
+            ${{ runner.temp }}/x11-icon-geometry/
+            ${{ runner.temp }}/mosaic/
           retention-days: 14
       - name: Bound native privacy executor proof
         run: cargo test -p tuna-shell-gtk --bin tuna-shell-gtk privacy::tests::live_pw::live_native_executor_mutes_restores_and_refuses_wrong_identity -- --exact --nocapture
         env:
           TUNA_REQUIRE_NATIVE_PRIVACY: "1"
+      # Ahead of GNOME (#1723, gnome-shell!4461): the Automatic Screen
+      # Brightness switch in Quick Settings, off by default, against the
+      # mock iio-sensor-proxy on a private system bus.
+      - name: Prove the automatic brightness switch
+        run: |
+          /usr/bin/python3 scripts/tuna-auto-brightness-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/auto-brightness" --display :118
+          mkdir -p gtk-shell-artifacts/auto-brightness
+          cp "$RUNNER_TEMP/auto-brightness/assertions.txt" "$RUNNER_TEMP/auto-brightness/manifest.json" gtk-shell-artifacts/auto-brightness/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: auto-brightness-proof
+          path: ${{ runner.temp }}/auto-brightness/
+      # Ahead of GNOME (#1727, gnome-shell!4353): Super+Shift+scroll zooms
+      # the magnifier, off by default; the shell stores the factor from
+      # the compositor's zoom request file.
+      - name: Prove magnifier scroll zoom
+        run: |
+          /usr/bin/python3 scripts/tuna-magnifier-scroll-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/magnifier-scroll" --display :120
+          mkdir -p gtk-shell-artifacts/magnifier-scroll
+          cp "$RUNNER_TEMP/magnifier-scroll/assertions.txt" "$RUNNER_TEMP/magnifier-scroll/manifest.json" gtk-shell-artifacts/magnifier-scroll/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: magnifier-scroll-proof
+          path: ${{ runner.temp }}/magnifier-scroll/
+      # Ahead of GNOME (#1724, os-mockups battery-status): the battery
+      # gauge in the top bar and the quick-settings pill, off by default,
+      # against the UPower stub on a private system bus.
+      - name: Prove the battery gauge
+        run: |
+          /usr/bin/python3 scripts/tuna-battery-gauge-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/battery-gauge" --display :119
+          mkdir -p gtk-shell-artifacts/battery-gauge
+          cp "$RUNNER_TEMP/battery-gauge/assertions.txt" "$RUNNER_TEMP/battery-gauge/manifest.json" gtk-shell-artifacts/battery-gauge/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: battery-gauge-proof
+          path: ${{ runner.temp }}/battery-gauge/
+          retention-days: 14
+      # GNOME 51 runStartupAnimation (#1452, overviewControls.js:798-860):
+      # search falls and controls fade over 500 ms, then dash rises over
+      # 500 ms (ease-out-quad), sampled on the frozen clock by pixels.
+      - name: Prove overview startup animation
+        run: |
+          /usr/bin/python3 scripts/tuna-startup-animation-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/startup-animation" --display :121
+          mkdir -p gtk-shell-artifacts/startup-animation
+          cp "$RUNNER_TEMP/startup-animation/assertions.txt" "$RUNNER_TEMP/startup-animation/manifest.json" gtk-shell-artifacts/startup-animation/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: startup-animation-proof
+          path: ${{ runner.temp }}/startup-animation/
+          retention-days: 14
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
       # installed schema.
@@ -855,6 +1438,21 @@ jobs:
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 cargo test --locked -p tuna-shell-gtk --test lockdown -- --include-ignored --test-threads=1
         env:
           TUNA_REQUIRE_LOCKDOWN_SCHEMA: "1"
+      # Extensions window settings (#1573): built-in switches and settings
+      # rows, the sound output list and Custom Command Menu's command list
+      # write the keys the shell and the extension watch, on real GTK
+      # widgets over the repository's own schemas.
+      - name: Prove the Extensions window's settings rows write their keys
+        run: |
+          cargo test --locked -p tuna-shell-gtk --test extension_settings --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test extension_settings -- --test-threads=1 --nocapture
+      # Shell text sizes (#1481): every surface's computed font against
+      # GNOME Shell 51's em sizes, at the default font and at a larger
+      # font with a 1.25 text scale, on real GTK widgets.
+      - name: Prove shell text sizes against GNOME Shell 51
+        run: |
+          cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
       - name: Prove live accessibility widgets and focus timers
         run: |
           cargo test -p tuna-shell-gtk --bin tuna-shell-gtk --no-run --message-format=json > "$RUNNER_TEMP/tuna-gtk-a11y-build.json"
@@ -948,7 +1546,9 @@ jobs:
           if exit_status != 0 or not unchanged or '1 passed; 0 failed; 0 ignored' not in text or 'COUNTDOWN-OSD pass ' not in text:
               raise RuntimeError('actual admitted countdown OSD test did not pass')
           PY
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501) and lock curtain (#502)
+      # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
+      # the parity ledger reads lock-idle-frames' (#1122).
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), remote access indicator (#1162 F2) and quick-settings dimming (#1615)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -964,11 +1564,18 @@ jobs:
               ('menu-motion', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_menus_close_at_once_and_switch_fade_only', 'MENU-MOTION pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('popup-submenu', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed', 'POPUP-SUBMENU pass ', 'actual GTK widgets, frame clock and GLib timers under private X11 (PopupSubMenu height and arrow, #501); the NetworkManager and IBus menus holding them are not driven by a proof'),
               ('lock-curtain', 'TUNA_REQUIRE_LOCK_CURTAIN=1', 'lock_curtain::gtk_curtain_tests::actual_gtk_curtain_pages_follow_progress_and_policy', 'LOCK-CURTAIN pass ', 'actual GTK widget allocation, focus and frame clock under private X11; the session-lock surface, real input and frozen-clock frames are proven by G-LOCK-CURTAIN-CLOCK, G-LOCK-CURTAIN-POLICY and G-LOCK-CURTAIN-DRAG'),
+              ('grid-zoom', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_zoom_applies_all_properties_including_terminal_frame', 'GRID-ZOOM pass ', 'actual GTK Zoom setters apply translation, scale and opacity together, including a delayed terminal frame and drag scale/fade restoration; native folder drag is G-FOLDER-DND'),
+              ('grid-page-dots', 'TUNA_REQUIRE_GRID_ZOOM=1', 'overview::gtk_page_dot_tests::actual_gtk_page_dot_samples_observe_stored_look', 'GRID-PAGE-DOTS pass ', 'actual GTK page indicator samples read stored Zoom scale/opacity after simultaneous updates, including hover and pressed looks; callback coverage is G-GRID-PAGE-ANIM'),
+              ('grid-tick-trace', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_page_tick_trace_records_real_clock_and_thread_scheduler', 'GRID-TICK-TRACE pass ', 'actual GTK frame-clock ticks log monotonic and populated, monotonic Linux main-thread CPU/runqueue/timeslice counters; scheduling attribution uses nested traces'),
+              ('lock-idle-frames', 'TUNA_REQUIRE_LOCK_IDLE_FRAMES=1', 'lock::auth_transport_ui_tests::actual_gtk_settled_lock_screen_requests_no_frames', 'LOCK-IDLE-FRAMES pass ', 'actual GTK lock window, frame clock and layout under private X11; the session-lock surface and compositor-side frame callbacks are measured on the vkms replica (#1122)'),
+              ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
+              ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
+              ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
           ]
           for name, admit, test, marker, scope in proofs:
               artifacts = pathlib.Path('gtk-shell-artifacts') / name
               artifacts.mkdir(parents=True, exist_ok=False)
-              argv = ['env', '-u', 'WAYLAND_DISPLAY', '-u', 'WAYLAND_SOCKET', 'dbus-run-session', '--', 'xvfb-run', '-a', 'env', 'GDK_BACKEND=x11', admit, str(binary), test, '--exact', '--ignored', '--test-threads=1', '--nocapture']
+              argv = ['env', '-u', 'WAYLAND_DISPLAY', '-u', 'WAYLAND_SOCKET', 'dbus-run-session', '--', 'xvfb-run', '-a', 'env', 'GDK_BACKEND=x11', admit, str(binary), test, '--exact', '--include-ignored', '--test-threads=1', '--nocapture']
               with (artifacts / 'output.txt').open('w') as output:
                   child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
                   try:
@@ -987,6 +1594,9 @@ jobs:
               (artifacts / 'receipt.json').write_text(json.dumps({'build_admission': admission, 'argv': argv, 'exit_status': exit_status, 'executable_unchanged_after': unchanged, 'output_sha256': hashlib.sha256((artifacts / 'output.txt').read_bytes()).hexdigest(), 'scope': scope}, indent=2) + '\n')
               if exit_status != 0 or not unchanged or '1 passed; 0 failed; 0 ignored' not in text or marker not in text:
                   raise RuntimeError(f'actual admitted {name} test did not pass')
+              if name == 'grid-tick-trace' and any(required not in text for required in ('grid-anim page-switch tick ', 'schedstat=available', 'grid-anim page-clock phase=before-paint ', 'grid-anim page-clock phase=after-paint ')):
+                  raise RuntimeError('grid tick/paint observer did not emit actual clock and populated scheduler observations')
+              (artifacts / 'assertions.txt').write_text(text[text.index(marker):].splitlines()[0] + '\n')
           PY
       - name: Prove real MediaKeys callback completion and forced clamp interleave
         run: |
@@ -995,43 +1605,274 @@ jobs:
       # G-WAYLAND-INFO; all required so no stage can silently skip.
       - run: python3 scripts/lib/cursor-proof-theme-tests.py
       - run: python3 scripts/lib/cursor-pixels-tests.py
+      - run: /usr/bin/python3 scripts/lib/cursor-gnome51-tests.py
       - run: /usr/bin/python3 scripts/lib/wellbeing-pixels-tests.py
+      - run: /usr/bin/python3 scripts/lib/panel-dash-check-tests.py
       - run: /usr/bin/python3 scripts/lib/gtk-folder-watch-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/lock-curtain-proof-tests.py
+      - run: /usr/bin/python3 scripts/lib/lock-fade-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/ws-anim-proof-tests.py
+      - run: /usr/bin/python3 scripts/lib/startup-anim-proof-tests.py
       - run: /usr/bin/python3 scripts/lib/gsd-media-keys-bus-tests.py
+      # The binaries the proof builds, in a step of their own: the slices
+      # below run whenever the job is not cancelled and use target/debug,
+      # so they need this commit's shell even when an unrelated earlier step
+      # failed and the full proof was skipped. Without it every slice failed
+      # A11Y-PANEL with no shell binary (jobs 136589617134, 136611210918,
+      # 136757959409). The full proof's own build is then a no-op.
+      # protocol-probe belongs here for the same reason: the protocols slice
+      # drives every gate through it, and when the full proof was skipped it
+      # died at G-XDG-WM-BASE-7 with the client binary missing (jobs
+      # 147147637176, 147189224391).
+      - name: Build the nested proof binaries
+        id: proof-binaries
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-extension -p tuna-extension-ports
+          cargo build --locked -p tuna-compositor --example icon-probe --example shortcut-inhibit-client --example protocol-probe
+      # Qualify sound gates before unrelated full-shell stages can stop them.
+      - name: Prove visual bells and output-slider feedback independently
+        run: scripts/tuna-gtk-shell-proof --sound-alerts-only --artifacts gtk-shell-artifacts/sound-alerts
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+          TUNA_REQUIRE_IBUS: "1"
+          TUNA_REQUIRE_WAYLAND_INFO: "1"
+          TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
       - run: scripts/tuna-gtk-shell-proof --artifacts gtk-shell-artifacts
         env:
           TUNA_REQUIRE_PAM_WRAPPER: "1"
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
           TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
+      # G-INITIAL-SETUP (#1430, #1442, #1503): tuna-compositor --initial-setup
+      # hosts GNOME Initial Setup's session with only GNOME's initial-setup
+      # panel (tuna-greeter): its accessibility menu and effects,
+      # Super+Alt+S, the session on-screen keyboard typing into the
+      # client (G-INITIAL-SETUP-OSK), and nothing that launches a program. Its own
+      # assertions file: the walkthrough's assertions.txt is sealed by hash.
+      - name: Prove GNOME Initial Setup's restricted session
+        run: /usr/bin/python3 scripts/tuna-initial-setup-proof --artifacts gtk-shell-artifacts/initial-setup
+      - name: Prove real colour screenshot and PipeWire consumers
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get install -y gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
+          cargo build --locked -p tuna-compositor --bin tuna-compositor --example tuna-color-pixel-client --example tuna-color-cast-client
+          /usr/bin/python3 scripts/tuna-color-capture-proof --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --artifacts gtk-shell-artifacts/colour
+      # D-COLOR-ICC / D-COLOR-FEEDBACK: an ICC matrix-shaper description and
+      # the surface feedback's preferred description, from a real client.
+      - name: Prove ICC descriptions and surface feedback on real capture consumers
+        if: ${{ !cancelled() }}
+        run: /usr/bin/python3 scripts/tuna-color-capture-proof --mode icc --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --artifacts gtk-shell-artifacts/colour-icc
       # Closed windows must free their surfaces and textures (#1088): 100
       # libadwaita windows leave the compositor within a fixed bound.
       - name: Closed windows leave no memory behind
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 8
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --window-leak-only --artifacts gtk-shell-artifacts/window-leak
+      # GNOME 51's window attention (#1185): a window refused focus
+      # demands it and gets "“%s” is ready", which focuses it.
+      - name: Window attention notification
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --window-attention-only --artifacts gtk-shell-artifacts/window-attention
+      # Clipboard history (#1556): off by default as GNOME 51 has none; on,
+      # GTK copies are listed, searched and picked, and a concealed copy
+      # is never shown. Then G-CLIPBOARD-PERSIST (#1207): real GTK apps
+      # copy text and an image, quit, and another app pastes both.
+      - name: Clipboard history and persistence
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --clipboard-only --artifacts gtk-shell-artifacts/clipboard
+      # GNOME 51's GtkNotificationDaemon (#1531): org.gtk.Notifications from
+      # a host GApplication, a sandboxed app through the installed
+      # Notification portal, and what xdg-desktop-portal-gnome 51 forwards.
+      - name: GTK notifications through GLib and the Notification portal
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --gtk-notifications-only --artifacts gtk-shell-artifacts/gtk-notifications
+      # The app-icon menu and dash favorites (#1182, #1183).
+      - name: App menu and dash favorites
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --app-menu-only --artifacts gtk-shell-artifacts/app-menu
+      # Tuna's Super+? keyboard shortcuts overlay: real keys open it, it
+      # lists the live bindings (a rebind shows at once), search, close.
+      - name: Keyboard shortcuts overlay
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --shortcuts-overlay-only --artifacts gtk-shell-artifacts/shortcuts-overlay
+      # A client's drag through the overview (#1189): real GTK drags open it
+      # from the hot corner and the Activities button, activate a window
+      # preview after 750 ms, and return to the starting workspace.
+      - name: Client drags through the overview
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --dnd-overview-only --artifacts gtk-shell-artifacts/dnd-overview
+      # The Inhibit portal (#1532): an app's logout and suspend inhibit
+      # through the installed xdg-desktop-portal-gtk holds, shows in the
+      # end-session dialogs, takes logind's weak inhibitor and is released.
+      - name: Inhibit portal logout and suspend
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --inhibit-portal-only --artifacts gtk-shell-artifacts/inhibit-portal
+      # The overview's window preview close button (#1530): a real click on
+      # the hovered preview's X closes a Wayland and an XWayland window and
+      # honours a save-changes dialog, as GNOME 51's windowPreview.js does.
+      - name: Overview preview close button
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --preview-close-only --artifacts gtk-shell-artifacts/preview-close
       # Initial DnD target focus must not wait for another physical motion.
       # Run the unchanged shared hover/reorder assertions independently of
       # unrelated full-suite assertions, using this job's just-built binaries.
       - name: Stationary-start native DnD grid hover
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 5
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --grid-hover-only --artifacts gtk-shell-artifacts/grid-hover
+      # Server-side frames for X11 windows (P-WM-10): the handshake with
+      # tuna-x11-frames, real pointer input on the title bar, undecorated
+      # windows left alone and recovery from a dead frames client. The same
+      # gates as in the full proof, independently of its earlier stages.
+      - name: X11 window frames
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --x11-frames-only --artifacts gtk-shell-artifacts/x11-frames
+      # GNOME's welcome dialog (#1196) shows only on a fresh session; every
+      # other slice starts as if it had been shown, so its gates run here.
+      - name: Welcome dialog on a fresh session
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --welcome-only --artifacts gtk-shell-artifacts/welcome
       # Searches with results must hand their shm buffers back (#1084):
       # the shell's GDK mappings and both processes' descriptors stay put.
       - name: Overview searches leave no shm buffers behind
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 8
         env:
           TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
         run: scripts/tuna-gtk-shell-proof --search-leak-only --artifacts gtk-shell-artifacts/search-leak
-      # Native/X11 geometry and physical input at all required virtual scales.
+      # GNOME 51's search keyboard navigation (#1516): the first result
+      # alone selected while typing, the arrows moving the focus and its
+      # one highlight through the results, Enter launching the focused
+      # result, Escape clearing then closing.
+      - name: Overview search keyboard navigation
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --search-keynav-only --artifacts gtk-shell-artifacts/search-keynav
+      # GNOME 51's top bar and dash (#1198, #1199): Activities at the
+      # leading edge, the clock centred and the system menu at the trailing
+      # edge, and the dash's favourites, running app and running dots, at
+      # 100%, at 125% and right to left (Hebrew).
+      - name: Top bar layout and dash at 100%, 125% and right to left
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: |
+          locale -a | grep -qix 'he_IL.utf8' || sudo locale-gen he_IL.UTF-8
+          scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts gtk-shell-artifacts/panel-dash/scale-1
+          TUNA_SCALE=1.25 scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts gtk-shell-artifacts/panel-dash/scale-1.25
+          LANG=he_IL.UTF-8 LC_ALL=he_IL.UTF-8 scripts/tuna-gtk-shell-proof --panel-dash-only --artifacts gtk-shell-artifacts/panel-dash/rtl
+          cat gtk-shell-artifacts/panel-dash/*/assertions.txt > gtk-shell-artifacts/panel-dash/assertions.txt
+      # Tuna's built-in Dash to Dock (docs/dock-and-blur.md): enabled
+      # live, the dash stays outside the overview as a dock that dodges
+      # the focused app's maximized window, reveals at its edge, reserves
+      # a strut when fixed, moves to each edge and follows its icon size.
+      - name: Dash to Dock dock
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --dock-only --artifacts gtk-shell-artifacts/dock
+      # Blur my Shell's applications blur (docs/dock-and-blur.md): with the
+      # shell blur on, the compositor blurs behind the whole window of a
+      # whitelisted app (Blueshell) that asks for no blur region itself.
+      - name: Blur behind application windows
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --blur-apps-only --artifacts gtk-shell-artifacts/blur-apps
+      # Tuna's colour-vision filters (#1643, docs/color-filters.md): the
+      # Accessibility menu turns the filter on, every filter's matrix draws
+      # the probe window's bands as the reference predicts, a screenshot
+      # carries it, and off restores GNOME 51's picture.
+      - name: Colour-vision filters
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --color-filter-only --artifacts gtk-shell-artifacts/color-filter
+      # Tuna's shake to find the pointer (#1647, docs/shake-to-find.md): off
+      # by default; enabled, a quick shake grows the proof cursor to 3x in
+      # actual pixels and back, not while dragging, and at once with
+      # animations off.
+      - name: Shake to find the pointer
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --shake-only --artifacts gtk-shell-artifacts/shake
+      # GNOME 51's Airplane Mode and keyboard backlight tiles (P-PN-05,
+      # #1038), emulated: real clicks against a gsd-rfkill and gsd-power
+      # stand-in over UPower's KbdBacklight, each write read back from the
+      # daemon with the shell as its writer.
+      - name: Airplane Mode and keyboard backlight tiles
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts gtk-shell-artifacts/airplane-kbd
+      # Mutter 51's protocols (#364, #588), each answering a real client:
+      # xdg_wm_base 7 edge states, xdg-foreign v1, wl_fixes, the
+      # background blur drawn behind a clear window and an X11 client's
+      # keyboard grab under Mutter's Xwayland access rules.
+      - name: Mutter 51 protocols answer a real client
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 6
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+          TUNA_REQUIRE_WAYLAND_INFO: "1"
+        run: scripts/tuna-gtk-shell-proof --protocols-only --artifacts gtk-shell-artifacts/protocols
+      # A window's subsurfaces stack where its client placed them, above
+      # and below it, on the desktop, in the overview and in the window's
+      # screenshot (G-SUBSURFACE-STACKING).
+      - name: Subsurfaces stack above and below their window
+        if: ${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}
+        timeout-minutes: 8
+        env:
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: |
+          cargo build --locked -p tuna-compositor --example tuna-subsurface-client
+          scripts/tuna-gtk-shell-proof --subsurface-only --artifacts gtk-shell-artifacts/subsurface
+      # Native/X11 geometry and physical input at all required virtual scales;
+      # at 1 and 2 also GNOME 51's own cursor pixels (S-CURSOR-GNOME51, #1523).
       - run: |
           for scale in 1 1.25 1.5 2; do
             scripts/tuna-scale-proof --scale "$scale" --artifacts "gtk-shell-artifacts/scale-$scale"
@@ -1041,6 +1882,10 @@ jobs:
       # dbus-daemon semantics: portal activation hangs instead of failing
       # fast, and the shell must still own org.gnome.Shell promptly.
       - run: scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal
+      # One owner for the session's ibus-daemon (#1014): the bridge's own
+      # supervised child, or the session's unit, never both; session end
+      # leaves no ibus-* process of the display behind.
+      - run: scripts/tuna-ibus-owner-proof gtk-shell-artifacts/ibus-owner
       # Screen magnifier (#349): real GSettings writes, magnified pixels
       # in shell screenshot captures and live output frames. Independent
       # of the shell proof above, so it runs (and gates) even when that
@@ -1055,16 +1900,55 @@ jobs:
       # On-screen keyboard (#349): real clicks into a GTK entry and on the
       # shell's keys (found in its AT-SPI tree), the client's text read
       # back, and the lock screen's own keyboard unlocking through PAM.
+      # G-OSK-AUTOCAP and G-OSK-WORD-DELETE (#1201) type into a GTK entry
+      # that asks for sentence capitals and hold its Backspace key.
       # Independent of the proofs above, so it runs (and gates) even when
       # one of them already failed the job.
       - if: ${{ !cancelled() }}
         run: shellcheck -x scripts/tuna-osk-proof && scripts/tuna-osk-proof --artifacts gtk-shell-artifacts/osk
+      # The login screen (#1164, P-LK-03): tuna-compositor --greeter and
+      # tuna-greeter against a GDM 51 and AccountsService mock on a private
+      # system bus, driven through real X11 input and checked through
+      # AT-SPI, then once more in de_DE.UTF-8 for its translations
+      # (G-GREETER-I18N). Independent of the proofs above, like the OSK
+      # proof. It skips G-GREETER-ORCA, which needs Orca 50: the
+      # orca-speech job runs it (--orca-only). The conflicting-session
+      # dialog's 60 s timeout is waited out (about 9.5 minutes on a loaded
+      # workstation; 15 keeps half again as headroom).
+      - name: Prove the Tuna greeter on GDM's greeter API
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: shellcheck -x scripts/tuna-greeter-proof && scripts/tuna-greeter-proof --artifacts gtk-shell-artifacts/greeter
       # Keep runnable binaries even when a later live proof assertion fails.
+      # #1124: tuna-wallpaper-svg is built only by scripts/tuna-gtk-shell-proof
+      # and the layer-shell library is installed by the ci-tool step. After an
+      # earlier failure this copies what exists, so that earlier step stays the
+      # job's reported failure; with no earlier failure a missing file fails here.
       - if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
         run: |
-          mkdir -p gtk-shell-artifacts/bin
-          cp target/debug/tuna-compositor target/debug/tuna-shell-gtk target/debug/tuna-wallpaper-svg gtk-shell-artifacts/bin/
-          cp /usr/local/lib/*/libgtk4-layer-shell.so* gtk-shell-artifacts/bin/ 2>/dev/null || cp /usr/local/lib/libgtk4-layer-shell.so* gtk-shell-artifacts/bin/
+          mkdir -p gtk-shell-artifacts/bin/examples
+          shopt -s nullglob
+          layer_shell=(/usr/local/lib/*/libgtk4-layer-shell.so*)
+          [ ${#layer_shell[@]} -gt 0 ] || layer_shell=(/usr/local/lib/libgtk4-layer-shell.so*)
+          [ ${#layer_shell[@]} -gt 0 ] || layer_shell=(/usr/local/lib/libgtk4-layer-shell.so)
+          missing=0
+          for file in target/debug/tuna-compositor target/debug/tuna-shell-gtk target/debug/tuna-wallpaper-svg target/debug/tuna-x11-frames "${layer_shell[@]}"; do
+            if [ -e "$file" ]; then
+              cp "$file" gtk-shell-artifacts/bin/
+            else
+              echo "::warning::not collected, never built or installed: $file"
+              missing=1
+            fi
+          done
+          if [ -e target/debug/examples/tuna-bell-client ]; then
+            cp target/debug/examples/tuna-bell-client gtk-shell-artifacts/bin/examples/
+          else
+            echo "::warning::not collected, never built or installed: target/debug/examples/tuna-bell-client"
+            missing=1
+          fi
+          if [ "$missing" = 1 ] && [ "$JOB_STATUS" = success ]; then exit 1; fi
       # G-WS-INSERT publishes the targeted insertion frame/state. Full
       # parity captures need native fonts, wallpapers and installed apps;
       # use the binaries uploaded as gtk-shell-binaries with that reference
@@ -1124,12 +2008,69 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ failure() || github.event_name != 'pull_request' }}
         timeout-minutes: 10
         with:
           name: gtk-shell-binaries
           path: gtk-shell-binaries/
           if-no-files-found: error
+          retention-days: 14
+
+  gtk-shell-smoke:
+    # The merge queue's desktop proof: scripts/ci-select-lanes selects it,
+    # beside check, for a merge group and for no push, schedule or
+    # dispatch, whose full gtk-shell job proves all of it. One nested
+    # session (scripts/tuna-gtk-shell-proof --smoke-only): the session
+    # starts, the bar maps, apps show windows, the overview opens and picks
+    # one, and the session locks over the bar's menus and unlocks through
+    # PAM. gtk-shell's packages, apt steps and cargo cache, none of its
+    # other proofs.
+    runs-on: *runner-24
+    # Beside check, like journey: it builds its own binaries from the
+    # group's head and reads nothing check produces.
+    needs: [select-lanes]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell-smoke')
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - name: Identify native cache platform
+        id: cache-platform
+        run: |
+          . /etc/os-release
+          echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      # gtk-shell's cache, restored only: rust-cache keys a job's cache as
+      # `<key>-<job id>`, which this shared key spells out. main's push run
+      # saves it.
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          shared-key: ${{ steps.cache-platform.outputs.distro }}-gtk-shell
+          save-if: "false"
+      - *gtk-ubuntu-archive
+      - *gtk-shell-apt
+      - name: Check out workflow-owned CI tooling
+        uses: actions/checkout@v7.0.1
+        with: *ci-tool-checkout
+      - uses: $/.github/actions/ci-tool
+        with:
+          tool: gtk4-layer-shell
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      - name: Session, bar, app windows, overview, lock and unlock
+        timeout-minutes: 20
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+        run: scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts
+      - if: always()
+        run: scripts/ci-prepare-artifacts gtk-shell-smoke-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gtk-shell-smoke
+          path: gtk-shell-smoke-artifacts/
           retention-days: 14
 
   orca-speech:
@@ -1138,7 +2079,7 @@ jobs:
     # against the nested session that owns the screen reader. Ubuntu
     # 24.04's Orca 46 predates GNOME's KeyboardMonitor.
     runs-on: *runner-26
-    needs: [select-lanes, check]
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech')
     timeout-minutes: 45
     steps:
@@ -1158,7 +2099,15 @@ jobs:
         with:
           key: ${{ steps.cache-platform.outputs.distro }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool jq dbus dbus-x11 libglib2.0-bin xwayland at-spi2-core python3-gi python3-yaml gir1.2-gtk-4.0 libnotify-bin fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev libgtk4-layer-shell-dev gsettings-desktop-schemas libclang-dev speech-dispatcher
+      # speech-dispatcher 0.12 always loads its espeak-ng fallback module, and
+      # ignores SIGPIPE only after module init: a missing sd_espeak-ng that
+      # exits before speechd writes INIT kills the autospawned server, so
+      # Orca starts without speech (runs 46100729124, 46118847699).
+      # python3-pil: the greeter proof run below (scripts/tuna-greeter-proof
+      # --orca-only) draws its avatar fixture with PIL and fails SETUP with
+      # ModuleNotFoundError without it.
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool jq dbus dbus-x11 libglib2.0-bin xwayland at-spi2-core python3-gi python3-pyatspi python3-pil python3-yaml gir1.2-gtk-4.0 libnotify-bin fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev libgtk4-layer-shell-dev gsettings-desktop-schemas libclang-dev speech-dispatcher speech-dispatcher-espeak-ng
+
       - name: Build and install pinned native Orca
         shell: bash
         run: |
@@ -1207,6 +2156,22 @@ jobs:
       - run: pkg-config --atleast-version=1.1 gtk4-layer-shell-0 && dpkg-query -W orca speech-dispatcher
       - run: shellcheck -x scripts/tuna-orca-speech-proof
       - run: scripts/tuna-orca-speech-proof --artifacts orca-speech-artifacts
+      # The login screen's Screen Reader (#1164, G-GREETER-ORCA): the
+      # greeter's toggle starts the compositor's Orca, which speaks through
+      # the same speech-dispatcher capture on this job's Orca 50 (the
+      # gtk-shell job's Orca 46 dies without DISPLAY). Independent of the
+      # shell's speech proof above.
+      - name: Prove the Tuna greeter's screen reader on Orca 50
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: shellcheck -x scripts/tuna-greeter-proof && scripts/tuna-greeter-proof --orca-only --artifacts orca-speech-artifacts/greeter
+      # GNOME Initial Setup's Screen Reader (#1442, G-INITIAL-SETUP-ORCA):
+      # the initial-setup panel's toggle and Super+Alt+S start and stop the
+      # compositor's Orca on this job's Orca 50.
+      - name: Prove GNOME Initial Setup's screen reader on Orca 50
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: /usr/bin/python3 scripts/tuna-initial-setup-proof --orca-only --artifacts orca-speech-artifacts/initial-setup
       - if: always()
         run: scripts/ci-prepare-artifacts orca-speech-artifacts
       - uses: actions/upload-artifact@v7.0.2
@@ -1312,6 +2277,92 @@ jobs:
           path: niri-parity-artifacts/
           retention-days: 90
 
+  # GNOME 51's rounded background blur (P-SY-09): GNOME Shell 51 headless
+  # and the packaged compositor nested on Xvfb, in one Fedora 45 container,
+  # each blur behind the same GTK 4.24 client's CSS backdrop-filter box
+  # with border-radius at 100%, 125% and 150%: the rounded region GTK
+  # sends, exactly the pixels Mutter's quads cover, and GNOME's own pixels
+  # (G-BACKGROUND-BLUR-ROUNDED*). The gtk-shell lane's GTK 4.14 sends no
+  # ext-background-effect region.
+  blur-parity:
+    runs-on: *runner-26
+    needs: [select-lanes, arch-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity')
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: blur-package
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/no-shell.sh
+      - run: |
+          mkdir -p blur-candidate
+          tar --zstd -xf blur-package/tuna-desktop-*.pkg.tar.zst -C blur-candidate
+          scripts/tuna-blur-parity --candidate blur-candidate --out blur-parity-artifacts
+          printf '%s\n' "$GITHUB_SHA" >blur-parity-artifacts/candidate-revision.txt
+      - if: always()
+        run: scripts/ci-prepare-artifacts blur-parity-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: blur-parity
+          path: blur-parity-artifacts/
+          retention-days: 90
+
+  # Window session restore with a real GTK app (P-SY-08, #1631). GNOME
+  # 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped the
+  # public API until GTK 4.26), so the gate builds GTK 4.23.2, pinned by
+  # tag commit and tarball SHA-256 (tests/session-restore-gtk/build-gtk.sh),
+  # in a Fedora 45 container, about 3 to 8 minutes cold. The build is
+  # cached under the hash of its script and image recipe; only main saves
+  # the cache, as the ci-tool action does, so a pull request never seeds
+  # it. The candidate package's compositor then restores a GTK 4.23.2
+  # app's windows after a SIGTERM and after the app quits, and places the
+  # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
+  # (G-SESSION-RESTORE-GTK*).
+  session-restore-gtk:
+    runs-on: *runner-26
+    needs: [select-lanes, arch-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: session-restore-package
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      - run: shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
+      - uses: actions/cache/restore@v6.1.0
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - run: |
+          mkdir -p session-restore-candidate
+          tar --zstd -xf session-restore-package/tuna-desktop-*.pkg.tar.zst -C session-restore-candidate
+          scripts/tuna-session-restore-gtk-proof --candidate session-restore-candidate \
+            --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
+          printf '%s\n' "$GITHUB_SHA" >session-restore-gtk-artifacts/candidate-revision.txt
+      - uses: actions/cache/save@v6.1.0
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          path: ${{ runner.temp }}/tuna-gtk-4.23.2
+          key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
+      - if: always()
+        run: scripts/ci-prepare-artifacts session-restore-gtk-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: session-restore-gtk
+          path: session-restore-gtk-artifacts/
+          retention-days: 90
+
   arch-package:
     # TunaOS Marlin is Arch-based: build, check, and install the Arch
     # package in a clean archlinux container (#69).
@@ -1323,7 +2374,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel git rust pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts namcap
+      - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts namcap
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -1345,16 +2396,27 @@ jobs:
           workspaces: . -> target/ci-arch
           cache-bin: "false"
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      - run: |
+      - env:
+          NATIVE_COLOUR_OVERLAY: ${{ contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+        run: |
           useradd -m builder
           chown -R builder "$GITHUB_WORKSPACE" "$CARGO_HOME"
-          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' makepkg -f --noconfirm"
+          colour_out=""
+          if [[ "$NATIVE_COLOUR_OVERLAY" == true ]]; then
+            colour_out="$GITHUB_WORKSPACE/native-colour-overlay"
+          fi
+          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' TUNA_NATIVE_COLOUR_OUT='$colour_out' makepkg -f --noconfirm"
       - run: |
           pkg=$(ls packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst)
           namcap "$pkg" || true
           pacman -U --noconfirm "$pkg"
-          for bin in tuna-compositor tuna-session tuna-shell-host tuna-wallpaper-svg; do "$bin" --version; done
+          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
+          # The login screen ships inactive: its unit and the drop-in an
+          # image copies over GDM's, never a file at GDM's own path.
+          test -f /usr/lib/systemd/user/tuna-greeter.service
+          test -f /usr/share/tuna-desktop/greeter/gnome-login.session.conf
+          test ! -e /etc/systemd/user/gnome-session@gnome-login.target.d
           # Exact temporary bridge: installed-layout proof, not an upgrade test.
           for path in /usr/share/wayland-sessions/roost.desktop /etc/pam.d/roost-lock; do  # tuna-rename: keep
             test -f "$path" && test ! -L "$path"
@@ -1368,6 +2430,18 @@ jobs:
           name: tuna-arch
           path: arch-artifacts/
           retention-days: 14
+      # Artifact zips drop file modes; the colour image admits the overlay's
+      # executables as built (test -x), so carry the makepkg output as a tar.
+      - name: Archive the native colour overlay with its modes
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        run: tar -C native-colour-overlay -cf native-colour-overlay.tar .
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        with:
+          name: native-colour-overlay
+          path: native-colour-overlay.tar
+          if-no-files-found: error
+          retention-days: 14
 
   marlin-image:
     # Tuna Desktop layered on ghcr.io/tuna-os/marlin:gnome (GNOME 51 baseline
@@ -1376,7 +2450,7 @@ jobs:
     runs-on: ubuntu-latest
     # Do not publish a package image before the workspace check succeeds.
     needs: [select-lanes, check, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request'
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     timeout-minutes: 40
     permissions:
       contents: read
@@ -1669,29 +2743,46 @@ jobs:
           name: tuna-arch
           path: arch-artifacts
       - uses: actions/download-artifact@v8.0.2
+        if: matrix.profile == 'colour'
+        with:
+          name: native-colour-overlay
+          path: native-colour-overlay-artifact
+      - name: Unpack the native colour overlay with its built modes
+        if: matrix.profile == 'colour'
+        run: mkdir native-colour-overlay && tar -C native-colour-overlay -xf native-colour-overlay-artifact/native-colour-overlay.tar
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: gdm51-native-package
           path: gdm51-artifacts
+      # The `&vm-…` run blocks below are reused verbatim by the native Core
+      # jobs (core-apps-image, core-apps-leg), so the image every Core leg
+      # boots is built, admitted and installed exactly as this lane's is.
       - name: Enable KVM
-        run: |
+        run: &vm-enable-kvm |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           ls -la /dev/kvm
       - name: Free disk for the image and the raw disk
-        run: |
+        run: &vm-free-disk |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
           sudo mkdir -p /mnt/vm && sudo chown "$(id -u):$(id -g)" /mnt/vm
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
       # which the app-integration boot uses for virtio-gpu output hotplug.
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin
-      - uses: sigstore/cosign-installer@v4.1.3
+      - name: Install the owned virgl DEV launcher
+        if: matrix.profile == 'colour'
+        # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
+        # loads libglvnd's libEGL.so.1 through libepoxy, which aborts without it.
+        # xdotool sizes QEMU's full-screen window to the WM-less Xvfb screen.
+        run: sudo apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
+      - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.4
+          cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz'
-        run: |
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        run: &vm-native-base |
           sudo apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/native-base
           skopeo inspect --raw docker://ghcr.io/tuna-os/marlin:gnome > vm-lane-artifacts/native-base/index.json
@@ -1710,7 +2801,7 @@ jobs:
           python3 scripts/lib/vm_gnome_reference.py verify-platform \
             --platform-digest "$(cat /mnt/vm/base-digest)" --out vm-lane-artifacts/native-base
       - name: Test actual immutable OCI export and load identity
-        if: matrix.profile == 'lifecycle' && matrix.orca == 'distribution'
+        if: matrix.profile == 'lifecycle'
         env:
           TUNA_NATIVE_PRODUCT_PODMAN_CONTROL: '1'
         run: python3 scripts/tests/test_native_product.py
@@ -1719,7 +2810,7 @@ jobs:
         if: matrix.profile == 'lifecycle'
         env:
           GH_TOKEN: ${{ github.token }}
-          PRODUCT_PROFILE: ${{ matrix.orca }}
+          PRODUCT_PROFILE: distribution
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -1729,12 +2820,12 @@ jobs:
             --expected-base-index "$(cat /mnt/vm/base-index-digest)" \
             --expected-base-platform "$(cat /mnt/vm/base-digest)" \
             --base-evidence vm-lane-artifacts/native-base --github-output "$GITHUB_OUTPUT"
-      # The automatic-timezone fixture image is never a retained product: its
-      # admission binds the extra installed observers, so it is always built
-      # fresh from this run's package and checkout.
-      - name: Use this run's package for the fresh automatic-timezone image
-        id: autotz-product
-        if: matrix.profile == 'autotz'
+      # The automatic-timezone and colour fixture images are never a retained
+      # product: their admission binds the extra installed observers, so they
+      # are always built fresh from this run's package and checkout.
+      - name: Use this run's package for the fresh automatic-timezone or colour image
+        id: fresh-product
+        if: matrix.profile == 'autotz' || matrix.profile == 'colour'
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -1742,7 +2833,7 @@ jobs:
           echo "package_path=${packages[0]}" >> "$GITHUB_OUTPUT"
           echo "product_commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Verify the original paired reference base before building or booting
-        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz'
+        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz' && matrix.profile != 'colour'
         run: |
           sudo apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/reference-base
@@ -1764,7 +2855,7 @@ jobs:
           python3 scripts/lib/vm_gnome_reference.py verify-base --out vm-lane-artifacts/reference-base
           sudo podman pull --platform linux/amd64 "$platform"
       - name: Build the paired native reference fixture
-        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz'
+        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz' && matrix.profile != 'colour'
         env:
           REFERENCE_SESSION: ${{ matrix.session }}
         run: |
@@ -1777,13 +2868,17 @@ jobs:
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz'
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour'
         env:
-          PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.autotz-product.outputs.package_path }}
-          MATRIX_ORCA: ${{ matrix.orca }}
-        run: |
+          PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
+          MATRIX_PROFILE: ${{ matrix.profile }}
+        run: &vm-build-fixture |
           sudo podman pull --platform linux/amd64 "ghcr.io/tuna-os/marlin@$(cat /mnt/vm/base-digest)"
-          cp "$PRODUCT_PACKAGE" ./tuna.pkg.tar.zst
+          if [[ -n "$PRODUCT_PACKAGE" ]]; then
+            cp "$PRODUCT_PACKAGE" ./tuna.pkg.tar.zst
+          else
+            cp arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst ./tuna.pkg.tar.zst
+          fi
           sudo podman build -f packaging/marlin/Containerfile \
             --build-arg "BASE_IMAGE=ghcr.io/tuna-os/marlin@$(cat /mnt/vm/base-digest)" \
             --build-arg TUNA_PKG=tuna.pkg.tar.zst \
@@ -1791,18 +2886,16 @@ jobs:
             -t localhost/marlin-tuna-preview:ci .
           sudo podman build -f packaging/marlin/vm-lane/Containerfile \
             -t localhost/marlin-tuna-vm:ci .
-          if [[ "$MATRIX_ORCA" == upstream51 ]]; then
-            sudo podman build -f packaging/marlin/vm-lane/orca51/Containerfile \
-              -t localhost/marlin-tuna-vm-orca51:ci .
-            sudo podman tag localhost/marlin-tuna-vm-orca51:ci localhost/marlin-tuna-vm:ci
-            mkdir -p orca51-package-provenance
-            probe_container=$(sudo podman create localhost/marlin-tuna-vm:ci /usr/bin/true)
-            sudo podman cp "$probe_container:/usr/share/tuna-vm-orca51/." orca51-package-provenance/
-            sudo podman rm "$probe_container"
-            sudo chown -R "$(id -u):$(id -g)" orca51-package-provenance
+          if [[ "$MATRIX_PROFILE" == colour ]]; then
+            sudo podman build -f packaging/marlin/vm-lane/Containerfile.colour \
+              -t localhost/marlin-tuna-vm-colour:ci .
+            sudo podman tag localhost/marlin-tuna-vm-colour:ci localhost/marlin-tuna-vm:ci
           fi
-          # Final overlay is deliberately after BOTH branches and every Syu.
-          # FROM receives an immutable prior image ID, never a mutable tag.
+      # Final overlay follows the colour layer and every Syu.
+      # FROM receives an immutable prior image ID, never a mutable tag.
+      - name: Overlay the reference GDM 51 on the final fixture image
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        run: &vm-build-gdm51 |
           mkdir -p vm-lane-artifacts/gdm51
           cp gdm51-artifacts/manifest.json gdm51-artifacts/build-provenance.json vm-lane-artifacts/gdm51/
           prior_image=$(sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}')
@@ -1821,8 +2914,8 @@ jobs:
           trap - EXIT
           sudo chown -R "$(id -u):$(id -g)" vm-lane-artifacts/gdm51
       - name: Inspect the actual final native image without rebuilding it
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz'
-        run: |
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        run: &vm-inspect-image |
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id-observed
           scripts/tuna-vm-strip-image --canonical-image-id "$(cat /mnt/vm/image-id-observed)" | tee /mnt/vm/image-id
           mkdir -p vm-lane-artifacts/image-kernels
@@ -1834,22 +2927,23 @@ jobs:
           sudo podman run --rm localhost/marlin-tuna-vm:ci sh -c 'bootc --version; ls -ld /home; ls /usr/lib/bootc/install/ && cat /usr/lib/bootc/install/*' || true
           df -h / /mnt
       - name: Bind installed acceptance to the original package and immutable final image
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
         env:
-          PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.autotz-product.outputs.package_path }}
-          PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit || steps.autotz-product.outputs.product_commit }}
+          IMAGE_FIXTURE: ${{ matrix.profile }}
+          PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
+          PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit || steps.fresh-product.outputs.product_commit }}
           PRODUCT_ORIGIN: ${{ steps.native-product.outputs.product_origin_path }}
-          MATRIX_PROFILE: ${{ matrix.profile }}
-        run: |
+        run: &vm-bind-image |
           image_id=$(cat /mnt/vm/image-id)
           owned_container="tuna-strip-inspect-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'sudo podman rm -f "$owned_container" >/dev/null 2>&1 || true' EXIT
-          scripts/tuna-vm-strip-image --fixture "$MATRIX_PROFILE" --inspection-program > /mnt/vm/strip-inspect.py
+          scripts/tuna-vm-strip-image --fixture "$IMAGE_FIXTURE" --inspection-program > /mnt/vm/strip-inspect.py
           timeout --kill-after=5s 60s sudo podman run --rm --name "$owned_container" -i \
             --entrypoint /usr/bin/python3 "$image_id" - "$image_id" \
             < /mnt/vm/strip-inspect.py > /mnt/vm/strip-image-observed.json
-          scripts/tuna-vm-strip-image --fixture "$MATRIX_PROFILE" --package "$PRODUCT_PACKAGE" \
-            --observed /mnt/vm/strip-image-observed.json --commit "$PRODUCT_COMMIT" \
+          scripts/tuna-vm-strip-image --fixture "$IMAGE_FIXTURE" \
+            --package "${PRODUCT_PACKAGE:-tuna.pkg.tar.zst}" \
+            --observed /mnt/vm/strip-image-observed.json --commit "${PRODUCT_COMMIT:-$GITHUB_SHA}" \
             --capture-commit "$(git rev-parse HEAD)" --product-origin "$PRODUCT_ORIGIN" \
             --image-id "$image_id" \
             --base-image "ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)" \
@@ -1858,7 +2952,7 @@ jobs:
       - name: Retain the exact final native product before deleting image storage
         if: matrix.profile == 'lifecycle' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'tuna-os/tuna-desktop'
         env:
-          PRODUCT_PROFILE: ${{ matrix.orca }}
+          PRODUCT_PROFILE: distribution
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path }}
           PRODUCT_PACKAGE_BASENAME: ${{ steps.native-product.outputs.package_basename }}
           PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit }}
@@ -1868,7 +2962,7 @@ jobs:
             --package-basename "$PRODUCT_PACKAGE_BASENAME" --product-commit "$PRODUCT_COMMIT" \
             --out /mnt/vm/native-product
       - name: Install the image to a raw disk with bootc
-        run: |
+        run: &vm-bootc-install |
           # Marlin boots with systemd-boot, not bootupd, so it installs
           # on bootc's composefs backend; a sealed composefs root needs
           # fs-verity, which the image's default xfs lacks. Probed from
@@ -1898,9 +2992,8 @@ jobs:
         env:
           PRODUCT_PACKAGE_BASENAME: ${{ steps.native-product.outputs.package_basename }}
           PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit }}
-          MATRIX_ORCA: ${{ matrix.orca }}
         run: >-
-          scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out vm-lane-artifacts --boots 5 --tour --orca-contract "$MATRIX_ORCA"
+          scripts/tuna-vm-lane --profile lifecycle --disk /mnt/vm/disk.raw --out vm-lane-artifacts --boots 5 --tour
           --strip-image vm-lane-artifacts/strip-image.json --strip-edge
           --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
@@ -1922,7 +3015,7 @@ jobs:
       - name: Required independent native automatic timezone
         if: matrix.profile == 'autotz'
         env:
-          PRODUCT_COMMIT: ${{ steps.autotz-product.outputs.product_commit }}
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
         run: >-
           scripts/tuna-vm-lane --profile autotz --require-kvm --boots 1
           --disk /mnt/vm/disk.raw --out vm-lane-artifacts
@@ -1931,7 +3024,7 @@ jobs:
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
       - name: Observe the actual paired native switcher member
-        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz'
+        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz' && matrix.profile != 'colour'
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
         run: >-
@@ -1943,6 +3036,22 @@ jobs:
           --meta "tuna_package=$(basename arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)"
           --meta "commit=${{ github.sha }}"
           --meta "run_id=${{ github.run_id }}"
+      # QMP screendump cannot read a virgl (GL texture) scanout; the lane sizes
+      # QEMU's full-screen gtk window to this Xvfb screen, which the guest then
+      # drives as its mode, and reads the screen instead. The screen must be
+      # the lane's 1280x800 (tuna-vm-lane grab_x11_scanout refuses any other).
+      - name: Prove all native colour DMA and production capture consumers
+        if: matrix.profile == 'colour'
+        env:
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
+        run: >-
+          xvfb-run -a -s '-screen 0 1280x800x24'
+          env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+          scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out vm-lane-artifacts
+          --profile colour --require-kvm --strip-image vm-lane-artifacts/strip-image.json
+          --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "commit=$PRODUCT_COMMIT"
       # tunaOS#4092: record-free standard/admin accounts (useradd at boot, no
       # AccountsService record, no Session preselection, no autologin) through
       # first GDM login, logout, login, reboot and login. Separate from the
@@ -1960,21 +3069,22 @@ jobs:
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
           --meta "capture_commit=$(git rev-parse HEAD)"
-      # V-PICKER / V-INTROSPECT on their own two-head boot of the same disk:
-      # Nautilus file chooser parenting from real X11 and Wayland GTK callers,
-      # Introspect ScreenSize across virtio-gpu hotplug/rotation/unplug, and
-      # Flatpak sandbox identity through xdg-desktop-portal-gnome.
+      # V-XWAYLAND / V-PICKER / V-INTROSPECT / V-MULTI-OUTPUT on their own
+      # two-head boot of the same disk: Xwayland's on-demand start for a real
+      # X11 GTK client, Nautilus file chooser parenting from real X11 and
+      # Wayland GTK callers, Introspect ScreenSize and the top bar across
+      # virtio-gpu hotplug/rotation/unplug with a window on the unplugged
+      # output, Flatpak sandbox identity through xdg-desktop-portal-gnome, and
+      # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
-        if: matrix.profile == 'lifecycle' && matrix.orca == 'distribution'
+        if: matrix.profile == 'lifecycle'
         # Picker (2 roles x 4 cases), Flatpak install (400 s cap) and the
         # hotplug/rotate/unplug waits fit well inside this bound.
         timeout-minutes: 30
         env:
           PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit }}
-          MATRIX_ORCA: ${{ matrix.orca }}
         run: >-
           scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out vm-lane-artifacts/app-integration --app-integration
-          --orca-contract "$MATRIX_ORCA"
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
           --meta "capture_commit=$(git rev-parse HEAD)"
@@ -1989,18 +3099,10 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always() && matrix.profile == 'lifecycle'
         with:
-          name: ${{ matrix.orca == 'distribution' && 'tuna-tour' || 'tuna-tour-orca51' }}
+          name: tuna-tour
           path: vm-lane-artifacts/tour/
           if-no-files-found: ignore
           retention-days: 30
-
-      - uses: actions/upload-artifact@v7.0.2
-        if: always() && matrix.profile == 'lifecycle' && matrix.orca == 'upstream51'
-        with:
-          name: orca51-package-provenance
-          path: orca51-package-provenance/
-          if-no-files-found: error
-          retention-days: 14
       # Retention is not publication: only fully qualified trusted Main data is
       # uploaded, and readers also require success of the entire original run.
       - name: Retain the qualified native product data
@@ -2008,7 +3110,7 @@ jobs:
         if: success() && matrix.profile == 'lifecycle' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'tuna-os/tuna-desktop'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: native-product-DATA-${{ matrix.orca }}
+          name: native-product-DATA-distribution
           path: |
             /mnt/vm/native-product/product-image.oci.tar
             /mnt/vm/native-product/tuna.pkg.tar.zst
@@ -2016,7 +3118,6 @@ jobs:
             /mnt/vm/native-product/strip-image.json
             /mnt/vm/native-product/native-base/
             /mnt/vm/native-product/gdm51/
-            /mnt/vm/native-product/orca51-package-provenance/
           if-no-files-found: error
           retention-days: 90
           compression-level: 0
@@ -2032,19 +3133,226 @@ jobs:
         if: success() && matrix.profile == 'lifecycle' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'tuna-os/tuna-desktop'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: native-product-${{ matrix.orca }}
+          name: native-product-distribution
           path: /mnt/vm/native-product/product-identity.json
           if-no-files-found: error
           retention-days: 90
 
+  # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
+  # drive all 28 applications inside a 60-minute job, so the consumer is one
+  # image job, one parallel boot per leg (scripts/lib/core_apps_legs.py) and
+  # a join. Every leg loads the single image built here, so "same source,
+  # package and image" is observed per leg and compared by the join.
+  core-apps-image:
+    name: native-core-apps-image
+    runs-on: ubuntu-26.04
+    needs: [select-lanes, arch-package, gdm51-native-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true'
+    timeout-minutes: 45
+    outputs:
+      image_id: ${{ steps.image.outputs.image_id }}
+      package_sha256: ${{ steps.image.outputs.package_sha256 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: arch-artifacts
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: gdm51-native-package
+          path: gdm51-artifacts
+      - name: Free disk for the image and its archive
+        run: *vm-free-disk
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends zstd
+      - uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Resolve and verify the current native media base
+        run: *vm-native-base
+      - name: Build the Marlin Tuna Desktop image and the VM test layer
+        run: *vm-build-fixture
+      # Only this layer installs the 28 applications and their domain
+      # dependencies; the lifecycle rows never receive it.
+      - name: Add the native Core application layer
+        run: |
+          sudo podman build -f packaging/marlin/vm-lane/Containerfile.core-apps \
+            --build-arg CORE_APPS=1 --build-arg "CORE_APPS_SOURCE_COMMIT=$GITHUB_SHA" \
+            -t localhost/marlin-tuna-vm-core-apps:ci .
+          sudo podman tag localhost/marlin-tuna-vm-core-apps:ci localhost/marlin-tuna-vm:ci
+      - name: Overlay the reference GDM 51 on the final fixture image
+        run: *vm-build-gdm51
+      - name: Inspect the actual final native image without rebuilding it
+        run: *vm-inspect-image
+      # Admitted here first, so a wrong image fails before any leg boots;
+      # every leg repeats this admission on the image it actually loaded.
+      - name: Bind installed acceptance to the original package and immutable final image
+        env:
+          IMAGE_FIXTURE: core-apps
+        run: *vm-bind-image
+      - name: Export the one admitted image for every leg
+        id: image
+        run: |
+          image_id=$(cat /mnt/vm/image-id)
+          mkdir /mnt/vm/core-image
+          sudo podman save --format oci-archive --output /mnt/vm/core-image/image.oci.tar "$image_id"
+          sudo chown "$(id -u):$(id -g)" /mnt/vm/core-image/image.oci.tar
+          cp /mnt/vm/image-id /mnt/vm/base-digest /mnt/vm/core-image/
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          receipt = json.load(open('vm-lane-artifacts/strip-image.json'))
+          print('image_id=' + receipt['image_id'])
+          print('package_sha256=' + receipt['package_sha256'])
+          PY
+          ls -l /mnt/vm/core-image
+          df -h / /mnt
+      # Transport only: the legs of this run load it within the hour.
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-core-apps-image
+          path: /mnt/vm/core-image/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-core-apps-image-evidence
+          path: vm-lane-artifacts/
+          retention-days: 14
+
+  core-apps-leg:
+    # One installed-session boot per leg, each running only its own domains
+    # with every per-application requirement unchanged. Measured in run
+    # 42395487640: about 12 minutes to a logged-in session, then 86-173 s per
+    # application; the largest leg (web: 7 applications and automatic
+    # timezone) needs about 31 of its 60 minutes. A leg states nothing about
+    # the matrix: it uploads a receipt and native-core-apps joins them.
+    name: native-core-apps-${{ matrix.leg }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # scripts/lib/core_apps_legs.py LEGS; the join fails on any difference.
+        leg: [basic, data, media, system, web]
+    runs-on: ubuntu-26.04
+    needs: [select-lanes, core-apps-image]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true'
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: tuna-arch
+          path: arch-artifacts
+      - name: Enable KVM
+        run: *vm-enable-kvm
+      - name: Free disk for the image and the raw disk
+        run: *vm-free-disk
+      # tesseract: Desktop.ime() reads the rendered preedit on the host.
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd tesseract-ocr tesseract-ocr-chi-sim
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: native-core-apps-image
+          path: /mnt/vm/core-image
+      - name: Load the one admitted image and require its exact identity
+        run: |
+          expected=$(cat /mnt/vm/core-image/image-id)
+          sudo podman load --input /mnt/vm/core-image/image.oci.tar
+          loaded=$(sudo podman image inspect "$expected" --format '{{.Id}}')
+          test "$(scripts/tuna-vm-strip-image --canonical-image-id "$loaded")" = "$expected"
+          sudo podman tag "$expected" localhost/marlin-tuna-vm:ci
+          rm /mnt/vm/core-image/image.oci.tar
+          cp /mnt/vm/core-image/base-digest /mnt/vm/base-digest
+          cp arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst ./tuna.pkg.tar.zst
+      - name: Inspect the actual loaded native image
+        run: *vm-inspect-image
+      - name: Bind installed acceptance to the original package and immutable final image
+        env:
+          IMAGE_FIXTURE: core-apps
+        run: *vm-bind-image
+      - name: Install the image to a raw disk with bootc
+        run: *vm-bootc-install
+      - name: Complete this leg's original native Core applications
+        env:
+          CORE_LEG: ${{ matrix.leg }}
+        run: >-
+          scripts/tuna-vm-lane --profile core-apps --core-leg "$CORE_LEG" --require-kvm --boots 1
+          --disk /mnt/vm/disk.raw --out vm-lane-artifacts
+          --strip-image vm-lane-artifacts/strip-image.json
+          --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "tuna_package=$(basename arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)"
+          --meta "commit=$GITHUB_SHA"
+      # The receipt alone is what the join reads; a leg that never wrote one
+      # is a missing leg there.
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-core-apps-receipt-${{ matrix.leg }}
+          path: vm-lane-artifacts/core-apps-leg.json
+          retention-days: 14
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-core-apps-${{ matrix.leg }}
+          path: vm-lane-artifacts/
+          retention-days: 14
+
+  native-core-apps:
+    # The only place V-CORE-APPS is stated. Runs whenever the consumer was
+    # selected, whatever happened to the image job and the legs, and passes
+    # only when every declared leg left a passing receipt from this run, all
+    # receipts name this run's source, package and image and one installed
+    # inventory, and the legs' completed applications are that inventory
+    # exactly. An absent, skipped, cancelled or failed leg fails it.
+    timeout-minutes: 10
+    runs-on: *runner-24
+    needs: [select-lanes, core-apps-image, core-apps-leg]
+    if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: native-core-apps-receipt-*
+          path: native-core-apps/legs
+      - name: Join every leg into the complete native Core verdict
+        if: always()
+        env:
+          IMAGE_ID: ${{ needs.core-apps-image.outputs.image_id }}
+          PACKAGE_SHA256: ${{ needs.core-apps-image.outputs.package_sha256 }}
+          IMAGE_RESULT: ${{ needs.core-apps-image.result }}
+          LEGS_RESULT: ${{ needs.core-apps-leg.result }}
+        run: >-
+          python3 scripts/lib/core_apps_legs.py join
+          --receipts native-core-apps/legs --out native-core-apps
+          --commit "$GITHUB_SHA" --image-id "$IMAGE_ID" --package-sha256 "$PACKAGE_SHA256"
+          --run-id "$GITHUB_RUN_ID"
+          --job "core-apps-image=$IMAGE_RESULT" --job "core-apps-leg=$LEGS_RESULT"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-core-apps
+          path: native-core-apps/
+          if-no-files-found: error
+          retention-days: 14
+
   native-reference-context:
     # Artifact-only consumer of the two DEV members, not another VM producer.
     timeout-minutes: 10
+    # Artifact-only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
     needs: [select-lanes, marlin-vm]
     # The two reference members it downloads are not built on pull requests
     # (select-lanes' vm_matrix).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -2075,10 +3383,26 @@ jobs:
     timeout-minutes: 15
     # GNOME 51 parity ledger gate (#66): every row marked pass must cite
     # tests, and every cited cargo test / journey assertion must have
-    # passed in this run.
+    # passed in this run. `needs: marlin-vm` waits for every leg of its
+    # matrix, including the primary lifecycle leg whose assertions carry the
+    # V-ORCA-* gates the ledger cites.
+    # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, marlin-vm]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
+    needs: [select-lanes, check, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity, session-restore-gtk, native-core-apps]
+    # Every producer must have passed, as before. The native Core join is
+    # skipped only when its consumer was not selected (select-lanes'
+    # core_apps); selected, it must have passed like the others. The explicit
+    # results replace the implicit success(), which a skipped need fails.
+    if: >-
+      ${{ !cancelled()
+      && needs.select-lanes.result == 'success' && needs.check.result == 'success'
+      && needs.journey.result == 'success' && needs.gtk-shell.result == 'success'
+      && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
+      && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
+      && needs.marlin-vm.result == 'success' && needs.remote-security.result == 'success'
+      && needs.blur-parity.result == 'success' && needs.session-restore-gtk.result == 'success'
+      && needs.native-core-apps.result == (needs.select-lanes.outputs.core_apps == 'true' && 'success' || 'skipped')
+      && contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -2109,27 +3433,119 @@ jobs:
           path: ledger-in/drm-smoke
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: hotplug
+          path: ledger-in/hotplug
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: marlin-vm
           path: ledger-in/marlin-vm
-      - run: >-
-          scripts/tuna-ledger check --tests ledger-in/test-list.txt
-          --assertions ledger-in/journey/assertions.txt
-          --assertions ledger-in/gtk-shell/assertions.txt
-          --assertions ledger-in/gtk-shell/a11y/assertions.txt
-          --assertions ledger-in/gtk-shell/scale/assertions.txt
-          --assertions ledger-in/gtk-shell/magnifier/assertions.txt
-          --assertions ledger-in/gtk-shell/session-restore/assertions.txt
-          --assertions ledger-in/gtk-shell/osk/assertions.txt
-          --assertions ledger-in/gtk-shell/lock-auth/assertions.txt
-          --assertions ledger-in/orca-speech/assertions.txt
-          --assertions ledger-in/drm-smoke/assertions.txt
-          --assertions ledger-in/marlin-vm/assertions.txt
-          --assertions ledger-in/marlin-vm/app-integration/assertions.txt
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: colour-native
+          path: ledger-in/colour-native
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: native-colour
+          path: ledger-in/native-colour
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: marlin-vm-autotz
+          path: ledger-in/marlin-vm-autotz
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: remote-security
+          path: ledger-in/remote-security
+      # V-CORE-APPS and its per-leg ids exist only in the join's assertions
+      # file, written as pass only when the whole native Core matrix passed.
+      - uses: actions/download-artifact@v8.0.2
+        if: needs.select-lanes.outputs.core_apps == 'true'
+        with:
+          name: native-core-apps
+          path: ledger-in/native-core-apps
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: blur-parity
+          path: ledger-in/blur-parity
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: session-restore-gtk
+          path: ledger-in/session-restore-gtk
+
+      - env:
+          CORE_APPS: ${{ needs.select-lanes.outputs.core_apps }}
+        run: |
+          core=()
+          if [ "$CORE_APPS" = true ]; then
+            core=(--assertions ledger-in/native-core-apps/assertions.txt)
+          fi
+          scripts/tuna-ledger check --tests ledger-in/test-list.txt \
+            --assertions ledger-in/journey/assertions.txt \
+            --assertions ledger-in/gtk-shell/assertions.txt \
+            --assertions ledger-in/gtk-shell/a11y/assertions.txt \
+            --assertions ledger-in/gtk-shell/scale/assertions.txt \
+            --assertions ledger-in/gtk-shell/shortcuts-overlay/assertions.txt \
+            --assertions ledger-in/gtk-shell/magnifier/assertions.txt \
+            --assertions ledger-in/gtk-shell/magnifier-scroll/assertions.txt \
+            --assertions ledger-in/gtk-shell/session-restore/assertions.txt \
+            --assertions ledger-in/gtk-shell/motion-pairing/assertions.txt \
+            --assertions ledger-in/gtk-shell/modal-dim/assertions.txt \
+            --assertions ledger-in/gtk-shell/window-lifecycle/assertions.txt \
+            --assertions ledger-in/gtk-shell/initial-setup/assertions.txt \
+            --assertions ledger-in/gtk-shell/x11-icon-geometry/assertions.txt \
+            --assertions ledger-in/gtk-shell/mosaic/assertions.txt \
+            --assertions ledger-in/gtk-shell/osk/assertions.txt \
+            --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
+            --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
+            --assertions ledger-in/gtk-shell/subsurface/assertions.txt \
+            --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt \
+            --assertions ledger-in/gtk-shell/lock-auth/assertions.txt \
+            --assertions ledger-in/gtk-shell/colour/assertions.txt \
+            --assertions ledger-in/gtk-shell/colour-icc/assertions.txt \
+            --assertions ledger-in/gtk-shell/panel-dash/assertions.txt \
+            --assertions ledger-in/gtk-shell/dock/assertions.txt \
+            --assertions ledger-in/gtk-shell/blur-apps/assertions.txt \
+            --assertions ledger-in/gtk-shell/color-filter/assertions.txt \
+            --assertions ledger-in/gtk-shell/shake/assertions.txt \
+            --assertions ledger-in/gtk-shell/airplane-kbd/assertions.txt \
+            --assertions ledger-in/gtk-shell/app-menu/assertions.txt \
+            --assertions ledger-in/gtk-shell/window-attention/assertions.txt \
+            --assertions ledger-in/gtk-shell/clipboard/assertions.txt \
+            --assertions ledger-in/gtk-shell/gtk-notifications/assertions.txt \
+            --assertions ledger-in/gtk-shell/inhibit-portal/assertions.txt \
+            --assertions ledger-in/gtk-shell/preview-close/assertions.txt \
+            --assertions ledger-in/gtk-shell/protocols/assertions.txt \
+            --assertions ledger-in/gtk-shell/greeter/assertions.txt \
+            --assertions ledger-in/gtk-shell/ibus-owner/assertions.txt \
+            --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
+            --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
+            --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
+            --assertions ledger-in/journey/greeter/assertions.txt \
+            --assertions ledger-in/gtk-shell/welcome/assertions.txt \
+            --assertions ledger-in/orca-speech/assertions.txt \
+            --assertions ledger-in/orca-speech/greeter/assertions.txt \
+            --assertions ledger-in/orca-speech/initial-setup/assertions.txt \
+            --assertions ledger-in/drm-smoke/assertions.txt \
+            --assertions ledger-in/hotplug/assertions.txt \
+            --assertions ledger-in/hotplug/dock-monitors/assertions.txt \
+            --assertions ledger-in/marlin-vm/assertions.txt \
+            --assertions ledger-in/colour-native/hdr/assertions.txt \
+            --assertions ledger-in/colour-native/hdr/capture-assertions.txt \
+            --assertions ledger-in/colour-native/hdr/unsupported-assertions.txt \
+            --assertions ledger-in/colour-native/gnome/assertions.txt \
+            --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
+            --assertions ledger-in/marlin-vm/app-integration/assertions.txt \
+            --assertions ledger-in/marlin-vm-autotz/assertions.txt \
+            --assertions ledger-in/remote-security/assertions.txt \
+            --assertions ledger-in/blur-parity/assertions.txt \
+            --assertions ledger-in/session-restore-gtk/assertions.txt \
+            "${core[@]}"
+
 
   docs-shots:
     timeout-minutes: 20
+    # Artifact and shellcheck only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, journey, app-content, scroll-proof]
+    needs: [select-lanes, journey, desktop-proofs]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'docs-shots')
     steps:
       - uses: actions/checkout@v7.0.1
@@ -2161,16 +3577,111 @@ jobs:
           path: /tmp/tuna-docs/shots/
           retention-days: 90
 
+  # Reusable workflows a pull request runs behind ci-gate, one job each,
+  # picked by scripts/ci-select-workflows from the changed paths. Each was a
+  # separate pull_request workflow outside the gate. Push, schedule and
+  # dispatch still start the workflow files directly. A called workflow's
+  # permissions can only narrow its caller's, so each caller grants what
+  # the called jobs declare; the jobs that write (deploys, signing,
+  # publishing) skip pull requests.
+  actions-security:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/actions-security.yml
+
+  ratchet:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/ratchet.yml
+
+  coverage:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/measured-coverage.yml
+
+  visual-capture:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/visual-capture.yml
+
+  site:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'site') }}
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    uses: $/.github/workflows/pages.yml
+
+  vm-release:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'vm-release') }}
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    uses: $/.github/workflows/vm-release.yml
+
+  perf-baseline:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'perf-baseline') }}
+    permissions:
+      actions: read
+      contents: read
+    uses: $/.github/workflows/performance-baseline.yml
+
+  stress:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'stress') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/stress.yml
+
+  fuzz:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'fuzz') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/fuzz.yml
+
+  bench:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'bench') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/bench-vs-gnome.yml
+
+  corral-tools:
+    needs: select-lanes
+    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'corral-tools') }}
+    permissions:
+      contents: read
+    uses: $/.github/workflows/corral-visual-tools.yml
+
   ci-gate:
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
-    # skipped, any failed or cancelled job fails the gate.
-    if: always()
-    needs: [select-lanes, check, journey, app-content, scroll-proof, drm-smoke, grid-cancel-comparison, gtk-shell, orca-speech, portal-security, remote-security, niri-parity, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots]
+    # skipped, any failed or cancelled job fails the gate. The native Core
+    # join may be skipped only when its consumer was not selected. A
+    # superseded run (cancel-in-progress) needs no gate. Routed with
+    # &runner-24 (see select-lanes): in a merge group it stays hosted;
+    # pinned to hosted on pull requests it waited hours behind org-wide
+    # hosted queues (Dec 2026).
+    if: ${{ !cancelled() }}
+    needs: [select-lanes, check, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-24
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null

@@ -151,11 +151,13 @@ class InstalledPolicy(unittest.TestCase):
             if args[0].startswith('/usr/bin/tuna-'):
                 return Path(args[0]).name + ' 0.1.0'
             return '0.1.0'
-        with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': '0.1.0'}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value={'commit': 'b' * 40, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64}}):
+        with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': '0.1.0'}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value={'commit': 'b' * 40, 'pr_head': 'c' * 40, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64, 'tuna-bell-client': '0' * 64}}):
             with self.assertRaisesRegex(ValueError, 'companion-source-contract'):
                 M.preflight()
 
-    def _preflight_with(self, deb_version, reported):
+    def _preflight_with(self, deb_version, reported, companion=None):
+        if companion is None:
+            companion = {'commit': 'b' * 40, 'pr_head': None, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64, 'tuna-bell-client': '0' * 64}}
         def command(args):
             if args == ['dpkg', '--verify', 'tuna-desktop']:
                 return ''
@@ -164,8 +166,21 @@ class InstalledPolicy(unittest.TestCase):
             if args[0].startswith('/usr/bin/tuna-'):
                 return Path(args[0]).name + ' ' + reported
             return deb_version
-        with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': deb_version}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value={'commit': 'b' * 40, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64}}):
-            M.preflight()
+        with patch.object(os, 'getuid', return_value=1000), patch.dict(os.environ, {}, clear=True), patch.object(Path, 'read_text', return_value='ID=ubuntu\nVERSION_ID="26.04"\n'), patch.object(M, 'run', side_effect=command), patch.object(M, 'owner', return_value={'name': 'tuna-desktop', 'version': deb_version}), patch.object(M, 'digest', return_value={'sha256': '0' * 64}), patch.object(M, 'bounded_json', return_value=companion):
+            return M.preflight()
+
+    def test_companion_merge_source_and_pr_head_are_retained_separately(self):
+        for pr_head in (None, 'b' * 40):
+            companion = {'commit': 'a' * 40, 'pr_head': pr_head, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64, 'tuna-bell-client': '0' * 64}}
+            with self.subTest(pr_head=pr_head):
+                result = self._preflight_with('0.1.0', '0.1.0', companion)
+                self.assertEqual(result['companions'], companion)
+
+    def test_companion_missing_or_malformed_pr_head_is_refused(self):
+        base = {'commit': 'a' * 40, 'files': {'icon-probe': '0' * 64, 'shortcut-inhibit-client': '0' * 64, 'tuna-bell-client': '0' * 64}}
+        for companion in [base] + [dict(base, pr_head=head) for head in ('', 'z' * 40, 'a' * 39, 123, True)]:
+            with self.subTest(companion=companion), self.assertRaisesRegex(ValueError, 'companion-source-contract'):
+                self._preflight_with('0.1.0', '0.1.0', companion)
 
     def test_prerelease_package_accepts_semver_binaries(self):
         # 1.0.0~beta.1 is the Debian form of the binaries' 1.0.0-beta.1; the
@@ -231,6 +246,15 @@ class PackagePolicy(unittest.TestCase):
                 ('usr/share/wayland-sessions/tuna.desktop', 'share/wayland-sessions/tuna.desktop'),
                 ('usr/share/wayland-sessions/roost.desktop', 'share/compat/wayland-sessions/roost.desktop'),
                 ('usr/lib/systemd/user/tuna-session.target', 'share/systemd/user/tuna-session.target'),
+                ('usr/lib/systemd/user/tuna-greeter.service', 'share/systemd/user/tuna-greeter.service'),
+                ('usr/share/tuna-desktop/greeter/gnome-login.session.conf', 'share/greeter/gnome-login.session.conf'),
+                ('usr/lib/systemd/user/tuna-initial-setup.service', 'share/systemd/user/tuna-initial-setup.service'),
+                ('usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf',
+                 'share/initial-setup/gnome-initial-setup.conf'),
+                ('usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml',
+                 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
+                ('usr/share/gnome-control-center/keybindings/50-tuna-shell.xml',
+                 'share/gnome-control-center/keybindings/50-tuna-shell.xml'),
                 ('etc/pam.d/tuna-lock', 'share/pam.d/tuna-lock'),
                 ('etc/pam.d/tuna-lock-fingerprint', 'share/pam.d/tuna-lock-fingerprint'),
                 ('etc/pam.d/roost-lock', 'share/compat/pam.d/roost-lock')):
@@ -252,7 +276,7 @@ class PackagePolicy(unittest.TestCase):
         self.env = dict(os.environ, PATH=str(self.tools) + ':' + os.environ['PATH'], FIXTURE=str(self.stage))
         self.tool('dpkg-deb', '''case "$1" in
 -c) find "$FIXTURE" -type f | while read -r path; do echo "-rwxr-xr-x $path"; done ;;
--f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.0), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, python3' ;; Recommends) echo 'geoclue-2.0, ibus' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
+-f) case "$3" in Version) echo 0.1.0 ;; Depends) echo 'libgtk4-layer-shell0 (>= 1.1), libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.0), libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4), libpam0g, gsettings-desktop-schemas, gnome-settings-daemon-common, python3, colord, gnome-color-manager' ;; Recommends) echo 'geoclue-2.0, ibus' ;; Replaces|Conflicts|Provides) echo roost ;; esac ;;  # tuna-rename: keep
 -x) cp -pR "$FIXTURE/." "$3/" ;;
 --ctrl-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./conffiles ;;
 --fsys-tarfile) tar --owner=0 --group=0 -C "$FIXTURE" -cf - ./usr ./etc ;;
@@ -362,6 +386,14 @@ esac''')
         path.write_text(path.read_text().replace(', gnome-settings-daemon-common', ''))
         self.assertNotEqual(self.check(), 0)
 
+    def test_missing_native_colour_runtime_dependency_rejected(self):
+        path = self.tools / 'dpkg-deb'
+        original = path.read_text()
+        for dependency in ('colord', 'gnome-color-manager'):
+            with self.subTest(dependency=dependency):
+                path.write_text(original.replace(', ' + dependency, ''))
+                self.assertNotEqual(self.check(), 0)
+
     def test_stale_gtk_floor_rejected(self):
         path = self.tools / 'dpkg-deb'
         path.write_text(path.read_text().replace('libgtk-4-1 (>= 4.14)', 'libgtk-4-1 (>= 4.12)'))
@@ -404,7 +436,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host"')
+            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -430,17 +462,24 @@ done
 for hook in preinst postinst prerm postrm config triggers; do test ! -e "$3/DEBIAN/$hook"; done
 cp "$3/DEBIAN/control" "$OUTPUT"''')
             # tuna-rename: keep-end
-            for name in M.BINS:
+            # tuna-extensions (the Extensions window) is built with
+            # tuna-shell-gtk and reports no version of its own.
+            for name in (*M.BINS, 'tuna-extensions'):
                 path = root / 'target/release' / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'packaging/marlin/tuna-portals.conf', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-control-center/keybindings/50-tuna-shell.xml'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)
                 path.chmod(0o644)
             copy_shipped_icons(root / 'share/tuna-desktop/icons')
+            # tuna-release stages the Extensions manifests, schemas and
+            # icons wholesale (incl. the extensions' own icon theme);
+            # the fixture tree needs them too.
+            shutil.copytree(ROOT / 'share/tuna/extensions',
+                            root / 'share/tuna/extensions', symlinks=True)
             checker = root / 'scripts/tuna-cursor-assets-check'
             checker.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / 'scripts/tuna-cursor-assets-check', checker)
@@ -456,7 +495,7 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                                         f"stderr:\n{result.stderr.decode(errors='replace')}")
             return result.returncode, output.read_text() if output.exists() else None
 
-    def test_real_release_delegates_locked_all_six_and_abi_closure(self):
+    def test_real_release_delegates_locked_all_seven_and_abi_closure(self):
         status, control = self.run_release()
         self.assertEqual(status, 0, self.release_diagnostics)
         self.assertIn('libc6 (>= 2.36)', control)

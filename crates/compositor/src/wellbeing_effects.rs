@@ -1,27 +1,36 @@
 //! GNOME 51 uiGroup wellbeing color effects, before output temperature.
 //! Linear transforms preserve premultiplied alpha and source-over compositing.
+//! Tuna's colour-vision filter (#1643, [`crate::color_filter`]) rides in the
+//! same sample and programs: brightness, then the filter, then GNOME's
+//! desaturation and fade, then Night Light.
 use smithay::backend::renderer::{
     gles::{GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType},
     Color32F,
 };
 use std::time::Duration;
-use tuna_shell_control::MotionPolicy;
+use tuna_shell_control::{ColorFilter, MotionPolicy};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
     pub desaturation: f32,
     pub brightness: f32,
+    /// Tuna's colour-vision filter (#1643); applied before desaturation.
+    pub filter: ColorFilter,
 }
 impl Default for Sample {
     fn default() -> Self {
         Self {
             desaturation: 0.0,
             brightness: 1.0,
+            filter: ColorFilter::None,
         }
     }
 }
 impl Sample {
     pub fn color(self, color: Color32F) -> Color32F {
+        let [r, g, b, a] =
+            crate::color_filter::apply(self.filter, [color.r(), color.g(), color.b(), color.a()]);
+        let color = Color32F::new(r, g, b, a);
         let gray = color.r() * 0.299 + color.g() * 0.587 + color.b() * 0.114;
         let convert = |v| (v + (gray - v) * self.desaturation) * self.brightness;
         Color32F::new(
@@ -34,8 +43,12 @@ impl Sample {
     pub fn active(self) -> bool {
         self != Self::default()
     }
-    pub fn bits(self) -> [u32; 2] {
-        [self.desaturation.to_bits(), self.brightness.to_bits()]
+    pub fn bits(self) -> [u32; 3] {
+        [
+            self.desaturation.to_bits(),
+            self.brightness.to_bits(),
+            self.filter as u32,
+        ]
     }
 }
 #[derive(Debug, Default)]
@@ -46,8 +59,17 @@ pub struct Effects {
     fade_start: Option<Duration>,
     gray_duration: Duration,
     fade_duration: Duration,
+    filter: ColorFilter,
 }
 impl Effects {
+    /// Tuna's colour-vision filter (#1643): applied at once, without a
+    /// transition, so reduced motion needs nothing more.
+    pub fn set_filter(&mut self, filter: ColorFilter) {
+        self.filter = filter;
+    }
+    pub fn filter(&self) -> ColorFilter {
+        self.filter
+    }
     pub fn set(&mut self, grayscale: bool, fade: bool, now: Duration, motion: MotionPolicy) {
         let duration = Duration::from_secs_f64(motion.adjust_ms(3000.0) / 1000.0);
         if grayscale != self.grayscale {
@@ -91,6 +113,7 @@ impl Effects {
             } else {
                 1.0
             },
+            filter: self.filter,
         }
     }
     pub fn animating(&self, now: Duration) -> bool {
@@ -136,7 +159,10 @@ impl FrameColor {
                         UniformName::new("nl_gains", UniformType::_3f),
                         UniformName::new("desaturation", UniformType::_1f),
                         UniformName::new("wellbeing_brightness", UniformType::_1f),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(crate::color_filter::uniform_names())
+                    .collect::<Vec<_>>(),
                 )
                 .map_err(|error| {
                     eprintln!("tuna-compositor: wellbeing color shader unavailable: {error}")
@@ -156,12 +182,14 @@ impl FrameColor {
         })
     }
     pub fn uniforms(&self, brightness: f32) -> Vec<Uniform<'static>> {
-        vec![
+        let mut uniforms = vec![
             Uniform::new("brightness", brightness),
             Uniform::new("nl_gains", self.uniform),
             Uniform::new("desaturation", self.wellbeing.desaturation),
             Uniform::new("wellbeing_brightness", self.wellbeing.brightness),
-        ]
+        ];
+        uniforms.extend(crate::color_filter::uniforms(self.wellbeing.filter));
+        uniforms
     }
     pub fn color(&self, color: Color32F) -> Color32F {
         let color = self.wellbeing.color(color);
@@ -171,7 +199,8 @@ impl FrameColor {
     }
 }
 
-const SHADER: &str = r#"#version 100
+pub(crate) const SHADER: &str = concat!(
+    r#"#version 100
 //_DEFINES_
 #if defined(EXTERNAL)
 #extension GL_OES_EGL_image_external : require
@@ -191,6 +220,9 @@ varying vec2 v_coords;
 #if defined(DEBUG_FLAGS)
 uniform float tint;
 #endif
+"#,
+    crate::color_filter::filter_glsl!(),
+    r#"
 void main() {
     vec4 color = texture2D(tex, v_coords);
 #if defined(NO_ALPHA)
@@ -199,6 +231,7 @@ void main() {
     color = color * alpha;
 #endif
     color.rgb *= brightness;
+    color = tuna_color_filter(color);
     float gray = dot(color.rgb, vec3(0.299, 0.587, 0.114));
     color.rgb = mix(color.rgb, vec3(gray), desaturation) * wellbeing_brightness;
     color.rgb *= nl_gains;
@@ -206,7 +239,8 @@ void main() {
     if (tint == 1.0) color = vec4(0.0,0.2,0.0,0.2) + color * 0.8;
 #endif
     gl_FragColor = color;
-}"#;
+}"#
+);
 
 #[cfg(test)]
 mod tests {
@@ -245,6 +279,7 @@ mod tests {
         let effect = Sample {
             desaturation: 0.75,
             brightness: 0.7,
+            filter: ColorFilter::None,
         };
         let foreground = Color32F::new(0.2, 0.1, 0.05, 0.25);
         let background = Color32F::new(0.1, 0.3, 0.5, 0.75);
@@ -294,6 +329,7 @@ mod tests {
         let gray = Sample {
             desaturation: 1.0,
             brightness: 0.6,
+            filter: ColorFilter::None,
         }
         .color(c);
         assert_eq!(gray.a(), c.a());

@@ -1,6 +1,7 @@
 # ADR 0006: The shell is drawn with GTK4 and libadwaita
 
-- Status: Decided (spike landed as `tuna-shell-gtk`; migration tracked per surface)
+- Status: Decided (spike landed as `tuna-shell-gtk`; migration tracked per surface);
+  amended 2026-11-20: the `tuna-shell-host` fallback shell is retired
 - Date: 2026-10-01
 - Owner: project
 - Dependent issues: #53 (decision), #54 overview, #55 panel and quick settings,
@@ -9,7 +10,7 @@
 ## Context
 
 Roadmap gate 2 asked for a toolkit spike before lock-in. It never happened:
-`tuna-shell-host` grew a hand-written shm painter (8.5k lines in `panel.rs`)
+`tuna-shell-host` grew a hand-written shm painter (about 8.5k lines in panel.rs)
 with a 37-glyph, 5-pixel bitmap font. It has no text shaping, no theming, and
 no AT-SPI tree, so it cannot look like GNOME 51 and a screen reader cannot use
 it. The parity baseline (GNOME 51 in `ghcr.io/tuna-os/marlin:gnome`) is drawn
@@ -41,6 +42,23 @@ session and through the accessibility bus.
   (GTK4 dropped every click), scroll never delivered outside strip mode, and a
   top-strip rule that toggled the overview on any panel click.
 
+## Amendment 2026-11-20: no fallback shell
+
+The owner decided on #534 to retire the legacy painter instead of
+decomposing it. `tuna-shell-gtk` is the only shell. The `tuna-shell-host`
+binary and its hand-written painter (panel.rs) are
+removed, and the compositor resolver, packaging and proof lanes stop
+offering a fallback. Removal is tracked in #1261 and has these rules:
+
+- The toolkit-free modules of the `tuna-shell-host` crate (control client,
+  search, tiles, notifications, model, IBus bridge) stay while
+  `tuna-shell-gtk` and `tuna-ibus-bridge` use them; the IBus protocol
+  extraction is #751.
+- Every gate that runs only against the legacy shell gets an equivalent
+  gate on `tuna-shell-gtk` before the painter is deleted.
+- Parity-ledger rows that cite legacy-shell evidence are re-pointed at
+  `tuna-shell-gtk` evidence in the same change that removes the lane.
+
 ## Alternatives considered
 
 - **Keep the custom painter, add cosmic-text and an AccessKit bridge.** Rejected:
@@ -60,12 +78,8 @@ session and through the accessibility bus.
   overview with previews and app grid (#54), dock, banners, lock. The
   toolkit-free cores in `tuna-shell-host` (control client, search, tiles,
   notifications center, model) are reused, not rewritten.
-- Current installed-session default (verified 2026-10-19): the compositor
-  resolver prefers `tuna-shell-gtk`, with `tuna-shell-host` as the compatibility
-  fallback. `TUNA_SHELL_BIN=tuna-shell-host` explicitly selects that fallback;
-  an explicit `--shell-bin` takes precedence. See
-  [runtime selection](../../crates/compositor/src/runtime.rs) and
-  [packaging](../../packaging/README.md). The development helper
-  `scripts/tuna-nested` explicitly supplies its legacy shell unless given
-  `--shell-bin`; that helper override is separate from the installed default.
+- Installed-session default (#1261): `tuna-shell-gtk` is the only shell
+  (`SHELL_BINARIES` in [runtime selection](../../crates/compositor/src/runtime.rs)
+  and [packaging](../../packaging/README.md)). `TUNA_SHELL_BIN` or `--shell-bin`
+  can still override it for testing.
 - The accessibility tree is now testable in CI (#71).

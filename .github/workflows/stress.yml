@@ -20,24 +20,19 @@ on:
         required: false
         type: boolean
         default: false
-  pull_request:
-    # Draft pull requests skip the stress jobs; marking one ready starts them.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'scripts/tuna-stress'
-      - 'scripts/tuna-hotplug-stress'
-      - 'scripts/tuna-wayland-adversary-build'
-      - 'scripts/lib/tuna-wayland-adversary.c'
-      - 'scripts/lib/tuna-service-stubs.py'
-      - 'scripts/lib/tuna_process_metrics.py'
-      - '.github/workflows/stress.yml'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  workflow_call:
 
 permissions:
   contents: read
 
+# Only a pull request's run is superseded by a newer push to it. The group was
+# shared by the schedule and a dispatch on main with unconditional cancelling,
+# so one cancelled the other (the iso-builder#185 / branding#45 pattern).
 concurrency:
-  group: nested-stress-${{ github.ref }}
-  cancel-in-progress: true
+  group: nested-stress-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   churn:
@@ -62,7 +57,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper ibus gir1.2-ibus-1.0 wayland-utils
       - run: scripts/ci-install-gtk4-layer-shell
-      - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host
+      - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames
       - name: Churn, floods, protocol fuzz, service and shell faults, input and lock; gate input and growth
         env:
           ROUNDS: ${{ inputs.churn_rounds || (github.event_name == 'schedule' && '300' || '10') }}
@@ -102,11 +97,17 @@ jobs:
         with:
           key: ${{ steps.cache-platform.outputs.distro }}
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd kmod dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi gir1.2-gtk-4.0 python3-evdev fonts-cantarell meson ninja-build
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libwayland-dev wayland-protocols seatd kmod libpam-wrapper dbus libglib2.0-bin libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev python3-gi gir1.2-gtk-4.0 python3-evdev fonts-cantarell meson ninja-build
+      # H-COLORD: the real colord, started by the harness on a private
+      # system bus (as the drm job's tuna-drm-smoke D-COLORD does).
+      - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y colord
+      - name: PipeWire and the GNOME portal backend for H-CAST-REMOVED
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools xdg-desktop-portal-gnome
       - run: scripts/ci-install-gtk4-layer-shell
-      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/lib/tuna_process_metrics.py
+      - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py
+      - run: python3 scripts/tests/test_display_state_watch.py
       - run: scripts/ci-install-vkms
-      - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
+      - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-x11-frames
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, clients, input and growth
         env:
           ROUNDS: ${{ inputs.hotplug_rounds || (github.event_name == 'schedule' && '30' || '4') }}

@@ -1,0 +1,330 @@
+#!/usr/bin/python3
+"""tuna-auto-brightness-proof — the Automatic Screen Brightness switch in
+Quick Settings (ahead of GNOME, #1723; gnome-shell!4461) in the nested
+session.
+
+Usage: scripts/tuna-auto-brightness-proof --bin-dir TARGET/debug --artifacts DIR [--display :N]
+
+Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
+there). Starts a private Xvfb, settings (keyfile backend), a private
+system bus with the mock iio-sensor-proxy (scripts/lib/
+tuna-mock-sensor-proxy.py) reporting a light sensor, a sysfs backlight
+fixture so the brightness slider shows, then the nested compositor with
+tuna-shell-gtk. It reads Quick Settings through AT-SPI
+(scripts/lib/tuna-a11y-dump.py).
+
+Gates (assertions.txt):
+  G-AUTOBRIGHT-OFF     with org.tuna.shell.quick-settings auto-brightness at
+                       its default (false), the brightness slider shows and
+                       has no menu arrow: GNOME 51
+  G-AUTOBRIGHT-SWITCH  with the key on, the arrow opens a menu whose
+                       Automatic Screen Brightness switch writes
+                       org.gnome.settings-daemon.plugins.power
+                       ambient-enabled, and follows an outside write
+  G-AUTOBRIGHT-SENSOR  when the light sensor goes away the arrow hides (and
+                       its menu closes); when it returns the arrow is back
+Exits nonzero on any failure. Screenshots land in the artifacts dir.
+"""
+import argparse
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    # One owned session on a private bus: nothing this run starts outlives it (#1082).
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(session, [session, "--bus", "--", sys.executable, *sys.argv],
+              os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"})
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--bin-dir", type=Path, required=True)
+p.add_argument("--artifacts", type=Path, required=True)
+p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
+a = p.parse_args()
+root = Path(__file__).resolve().parent.parent
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+state.unlink(missing_ok=True)
+(art / "assertions.txt").unlink(missing_ok=True)
+SOCKET = "auto-brightness-proof"
+WIDTH, HEIGHT = 1280, 800
+SWITCH = "Automatic Screen Brightness"
+ARROW = "Open brightness menu"
+POWER = "org.gnome.settings-daemon.plugins.power"
+bin_dir = a.bin_dir.resolve()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+manifest = {
+    "source_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+    "source_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()),
+    "binaries": {name: {"path": str(bin_dir / name), "sha256": digest(bin_dir / name)}
+                 for name in ("tuna-compositor", "tuna-shell-gtk")},
+    "proof_sha256": digest(Path(__file__).resolve()),
+    "backend": "winit/Xvfb/llvmpipe", "gnome_comparison": False,
+    "sensor": "mock iio-sensor-proxy (scripts/lib/tuna-mock-sensor-proxy.py)",
+}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+# A sysfs backlight fixture: the slider shows only with a backlight.
+backlight = art / "backlight"
+(backlight / "tuna-bl").mkdir(parents=True, exist_ok=True)
+(backlight / "tuna-bl/max_brightness").write_text("1000\n")
+(backlight / "tuna-bl/brightness").write_text("500\n")
+(backlight / "tuna-bl/type").write_text("platform\n")
+(art / "connectors.json").write_text("[]\n")
+
+env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(art / "config"),
+           XDG_DATA_HOME=str(art / "data"), XDG_STATE_HOME=str(art / "state"),
+           GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(state), TUNA_XWAYLAND="0",
+           LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo",
+           TUNA_BACKLIGHT_ROOT=str(backlight), TUNA_BACKLIGHT_TEST_CONNECTORS=str(art / "connectors.json"))
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+
+processes = []
+logs = []
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(args, env=env | (extra or {}), stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True, **kw)
+    processes.append(proc)
+    return proc
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def wait_state(check, label, timeout=30):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            data = json.loads(state.read_text())
+            if check(data):
+                return data
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(.05)
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+def screenshot(name):
+    subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
+
+
+def dump(label, press=None):
+    """The shell's accessible tree (after pressing `press`, if given)."""
+    out = art / f"a11y-{label}.json"
+    args = ["/usr/bin/python3", str(root / "scripts/lib/tuna-a11y-dump.py"), "tuna-shell-gtk", str(out), "20"]
+    if press:
+        args += ["--press", press]
+    subprocess.run(args, env=env, check=True, capture_output=True, timeout=60)
+    return json.loads(out.read_text())
+
+
+def showing(tree, name):
+    return [n for n in tree if n.get("name") == name and n.get("showing")]
+
+
+def until(label, check, press=None, timeout=10):
+    """Dump until `check(tree)` holds; press once, on the first dump only."""
+    end = time.monotonic() + timeout
+    tree = dump(label, press)
+    while not check(tree):
+        if time.monotonic() > end:
+            raise AssertionError(f"{label}: condition never held; see {art / f'a11y-{label}.json'}")
+        time.sleep(.5)
+        tree = dump(label)
+    return tree
+
+
+def ambient():
+    out = subprocess.run(["gsettings", "get", POWER, "ambient-enabled"], env=env,
+                         capture_output=True, text=True, check=True).stdout.strip()
+    return out == "true"
+
+
+def checked(tree, name):
+    """The control named `name` is checked (its label shares the name)."""
+    nodes = [n for n in showing(tree, name) if n.get("role") != "label"]
+    return bool(nodes) and bool(nodes[0].get("checked"))
+
+
+success = False
+results = []
+sensor = None
+try:
+    if a.display:
+        if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
+            raise RuntimeError("display already in use; choose a private unused display")
+        spawn(["Xvfb", a.display, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb")
+        env["DISPLAY"] = a.display
+    else:
+        # tuna-xvfb picks a free display and locks it, so concurrent proofs never collide.
+        r, w = os.pipe()
+        spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0",
+               f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"], "xvfb", pass_fds=(w,))
+        os.close(w)
+        number, deadline = b"", time.monotonic() + 30
+        while not number.endswith(b"\n"):
+            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+            chunk = os.read(r, 32)
+            assert chunk, "Xvfb exited before choosing a display"
+            number += chunk
+        os.close(r)
+        env["DISPLAY"] = ":" + number.decode().strip()
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(.05)
+
+    # Tuna's schemas beside the system's. gsd-power's schema comes from
+    # the system when installed; otherwise a fixture with the one key.
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    keys = subprocess.run(["gsettings", "list-keys", POWER], env=env, capture_output=True, text=True)
+    manifest["gsd_power_schema"] = "installed" if "ambient-enabled" in keys.stdout.split() else "fixture"
+    if manifest["gsd_power_schema"] == "fixture":
+        (schemas / f"{POWER}.gschema.xml").write_text(
+            f'<schemalist><schema id="{POWER}" path="/org/gnome/settings-daemon/plugins/power/">'
+            '<key name="ambient-enabled" type="b"><default>true</default></key>'
+            "</schema></schemalist>\n")
+    (art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
+    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+    subprocess.run(["gsettings", "set", POWER, "ambient-enabled", "false"], env=env, check=True)
+
+    # A private system bus with iio-sensor-proxy's mock: a light sensor.
+    info = subprocess.check_output(["dbus-daemon", "--session", "--fork", "--print-address=1",
+                                    "--print-pid=1"], env=env, text=True).split()
+    env["DBUS_SYSTEM_BUS_ADDRESS"] = info[0]
+    system_bus_pid = int(info[1])
+    sensor = subprocess.Popen(["/usr/bin/python3", str(root / "scripts/lib/tuna-mock-sensor-proxy.py")],
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              start_new_session=True)
+    processes.append(sensor)
+    assert sensor.stdout.readline().strip() == "ready", "mock sensor proxy did not start"
+
+    def sensor_cmd(line):
+        sensor.stdin.write(line + "\n")
+        sensor.stdin.flush()
+        # Claims and releases (the compositor's orientation) interleave.
+        reply = sensor.stdout.readline().strip()
+        while reply.startswith(("claim ", "release ")):
+            reply = sensor.stdout.readline().strip()
+        assert reply == "ok", f"mock sensor: {line}: {reply}"
+
+    sensor_cmd("light 1")
+
+    spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
+           "--shell-bin", str(bin_dir / "tuna-shell-gtk")], "compositor")
+    wait_state(lambda d: d["rendered_frames"] >= 5, "ready", timeout=60)
+    time.sleep(3)
+    wid = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
+                         capture_output=True, text=True).stdout.split()[0]
+
+    subprocess.run(["xdotool", "windowfocus", "--sync", wid], env=env, check=False)
+
+    def open_qs():
+        # The top bar's System button, as a screen-reader user opens it.
+        until("system", lambda t: showing(t, "System"), timeout=30)
+        dump("open-qs", press="System")
+        time.sleep(2)
+
+    def close_qs():
+        subprocess.run(["xdotool", "key", "Escape"], env=env, check=True)
+        time.sleep(1)
+
+    # Off by default: GNOME 51's slider, no arrow.
+    open_qs()
+    tree = until("off", lambda t: showing(t, "Brightness"))
+    screenshot("01-off")
+    assert not showing(tree, ARROW), "the brightness menu arrow shows with the key at its default"
+    results.append("G-AUTOBRIGHT-OFF pass key default false: Brightness slider showing, no menu arrow")
+    close_qs()
+
+    # On: the arrow, its menu, the switch both ways.
+    subprocess.run(["gsettings", "set", "org.tuna.shell.quick-settings", "auto-brightness", "true"],
+                   env=env, check=True)
+    open_qs()
+    until("on", lambda t: showing(t, ARROW))
+    tree = until("menu", lambda t: showing(t, SWITCH), press=ARROW)
+    time.sleep(1)
+    screenshot("02-menu")
+    assert not checked(tree, SWITCH), "the switch is on while ambient-enabled is false"
+    dump("press-switch", press=SWITCH)
+    end = time.monotonic() + 10
+    while not ambient():
+        assert time.monotonic() < end, "pressing the switch did not set ambient-enabled"
+        time.sleep(.2)
+    until("switch-on", lambda t: checked(t, SWITCH))
+    screenshot("03-switch-on")
+    subprocess.run(["gsettings", "set", POWER, "ambient-enabled", "false"], env=env, check=True)
+    until("switch-follows", lambda t: showing(t, SWITCH) and not checked(t, SWITCH))
+    results.append("G-AUTOBRIGHT-SWITCH pass arrow opens the menu; the switch sets ambient-enabled "
+                   "true and follows an outside write back to false")
+
+    # The sensor leaves: the arrow hides and the menu closes; it returns.
+    sensor_cmd("light 0")
+    until("no-sensor", lambda t: not showing(t, ARROW) and not showing(t, SWITCH))
+    screenshot("04-no-sensor")
+    sensor_cmd("light 1")
+    until("sensor-back", lambda t: showing(t, ARROW))
+    results.append("G-AUTOBRIGHT-SENSOR pass HasAmbientLight false hides the arrow and closes the menu; "
+                   "true shows the arrow again")
+    close_qs()
+
+    log = (art / "compositor.log").read_text(errors="replace")
+    assert "panicked" not in log, "compositor or shell panicked"
+    success = True
+finally:
+    if sensor is not None and sensor.poll() is None:
+        try:
+            sensor.stdin.write("quit\n")
+            sensor.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            pass
+    for proc in reversed(processes):
+        stop(proc)
+    for log in logs:
+        log.close()
+    if "system_bus_pid" in globals():
+        try:
+            os.kill(system_bus_pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text("\n".join(results) + "\n")
+    print("\n".join(results))
+    print(f"auto-brightness proof passed: {art}")

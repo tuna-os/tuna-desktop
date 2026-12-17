@@ -13,27 +13,19 @@ on:
         description: 'Comma-separated stages to capture (default: all)'
         required: false
         default: ''
-  pull_request:
-    # Draft pull requests skip the capture; marking one ready starts it.
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'scripts/tuna-visual-capture*'
-      - 'scripts/lib/tuna-visual-*'
-      - 'docs/visual-capture-*'
-      - '.github/workflows/visual-capture.yml'
-  push:
-    branches: [w3-visual-capture]
-    paths:
-      - 'scripts/tuna-visual-capture*'
-      - 'scripts/lib/tuna-visual-*'
-      - 'docs/visual-capture-*'
-      - '.github/workflows/visual-capture.yml'
+  # Pull requests: ci.yml calls this workflow behind ci-gate when the
+  # change touches the paths scripts/ci-select-workflows lists for it.
+  # No `push` trigger: it listed only the w3-visual-capture feature branch
+  # (last commit 2026-10-12), where a push ran this beside the pull_request
+  # run for the same head. Pull requests and dispatch cover it.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A literal prefix: called from ci.yml, github.workflow is the caller's.
+  group: visual-capture-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -76,10 +68,10 @@ jobs:
       - run: python3 scripts/lib/tuna-visual-provenance-tests.py
       - run: python3 scripts/lib/tuna-visual-walkthrough-map-tests.py
       - run: /usr/bin/python3 scripts/lib/tuna-scale-frame-tests.py
-      - run: cargo build --manifest-path Cargo.toml -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host
+      - run: cargo build --manifest-path Cargo.toml -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames
       - run: |
           mkdir -p visual-bin
-          cp target/debug/tuna-compositor target/debug/tuna-shell-gtk target/debug/tuna-ibus-bridge visual-bin/
+          cp target/debug/tuna-compositor target/debug/tuna-shell-gtk target/debug/tuna-ibus-bridge target/debug/tuna-x11-frames visual-bin/
           cp /usr/local/lib/*/libgtk4-layer-shell.so* visual-bin/ 2>/dev/null || cp /usr/local/lib/libgtk4-layer-shell.so* visual-bin/
           sha256sum visual-bin/* > visual-bin/sha256sums.txt
       - uses: actions/upload-artifact@v7.0.2
@@ -91,7 +83,10 @@ jobs:
   capture:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 14 legs share the runner's mirrors: apt-get install has taken over
+    # 24 minutes under load (run 47910952651 cancelled the input leg before
+    # it captured), so keep room for install, CJK fonts and the capture.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -116,7 +111,7 @@ jobs:
             fi
           done
       - run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils at-spi2-core python3-pyatspi python3-pil fonts-cantarell libglib2.0-dev libgtk-4-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libwayland-dev wayland-protocols libpam-wrapper ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0
-      - run: chmod +x visual-bin/tuna-compositor visual-bin/tuna-shell-gtk visual-bin/tuna-ibus-bridge && sha256sum -c visual-bin/sha256sums.txt
+      - run: chmod +x visual-bin/tuna-compositor visual-bin/tuna-shell-gtk visual-bin/tuna-ibus-bridge visual-bin/tuna-x11-frames && sha256sum -c visual-bin/sha256sums.txt
       - name: Install and verify CJK glyphs for the visual IME fixture
         if: ${{ matrix.stage == 'input' && (inputs.stages == '' || contains(format(',{0},', inputs.stages), ',input,')) }}
         run: |
@@ -143,7 +138,9 @@ jobs:
 
   manifest:
     needs: capture
-    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    # !cancelled(), not always(): called from ci.yml, a superseded run
+    # must not wait on this job before the next run in its group starts.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -97,6 +97,15 @@ impl TouchpadSwipe {
         self.state != State::Idle
     }
 
+    /// How many fingers the held swipe has (zero when none is held).
+    pub fn fingers(&self) -> u32 {
+        if self.active() {
+            self.fingers
+        } else {
+            0
+        }
+    }
+
     /// The axis the held swipe committed to.
     pub fn orientation(&self) -> Option<Orientation> {
         match self.state {

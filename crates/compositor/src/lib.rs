@@ -85,13 +85,23 @@ pub mod a11y_keyboard;
 mod a11y_shadow;
 pub mod animation;
 pub mod animation_clock;
+pub mod app_restore;
 mod auth_owner;
+mod background_blur;
+pub mod background_effect;
 mod bell;
 pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
+pub mod clipboard_history;
 pub mod clipboard_manager;
+pub mod color_filter;
+pub mod color_management;
 pub mod color_manager;
+#[cfg(feature = "drm")]
+pub(crate) mod color_output;
+pub(crate) mod color_render;
+pub mod color_state;
 mod constraint_motion;
 pub mod control;
 mod control_readiness;
@@ -100,23 +110,36 @@ pub mod cursor;
 mod cursor_svg;
 mod dbus_signals;
 pub mod display_config;
+pub mod dnd_overview;
+pub mod dock_pressure;
 #[cfg(feature = "drm")]
 pub mod drm;
+pub mod edge_resistance;
 pub mod edid;
+#[cfg(feature = "drm")]
+pub mod explicit_sync;
 pub(crate) mod focus_caret;
 pub mod focus_policy;
+mod focus_selection;
 pub mod fprintd;
 pub mod frame_timing;
+pub mod gdm_reauth;
+mod grid_trace;
 pub mod icc;
 pub mod idle_monitor;
 mod idle_notify;
 pub mod ime;
+mod ime_returns;
 pub mod input_aids;
+pub mod input_mapper;
 pub mod introspect;
+pub mod keyboard_leds;
 pub mod layer;
 pub mod lock;
 pub mod lockdown;
 pub(crate) mod lockdown_settings;
+mod login_screen_saver;
+pub mod login_services;
 mod logind_session;
 pub mod magnifier;
 pub mod malloc;
@@ -124,11 +147,13 @@ pub mod menu_close;
 pub mod minimize;
 pub mod modal_dim;
 pub mod monitors;
+pub mod mosaic_layout;
 pub mod motion_coalesce;
 pub mod mutter;
 pub mod native_output;
 mod native_repaint;
 pub mod night_light;
+pub(crate) mod night_light_geoclue;
 pub(crate) mod night_light_settings;
 pub mod nofile;
 pub mod numlock;
@@ -136,6 +161,10 @@ mod occlusion;
 pub mod orca;
 pub mod orientation;
 pub mod osk;
+mod osk_ime;
+#[cfg(test)]
+mod osk_ime_tests;
+pub mod osk_text;
 mod output_constraints;
 pub mod overlay;
 pub mod overview;
@@ -156,6 +185,7 @@ pub mod protocols;
 pub mod runtime;
 mod runtime_signal;
 mod sandbox_identity;
+mod scaled_surface;
 pub mod screencast;
 pub mod screenshot;
 pub mod screenshot_flash;
@@ -163,18 +193,26 @@ pub mod security_listener;
 pub mod session_lock;
 pub mod session_manager;
 pub mod session_services;
+pub mod session_system_inhibitor;
+pub mod shake;
 pub mod size_change;
 #[cfg(feature = "drm")]
 pub mod sleep;
 pub mod slideshow;
 pub mod spring;
+mod st_corner;
+pub mod startup;
 pub mod state;
 mod state_snapshot;
+pub mod strip_swipe;
 pub mod supervise;
 mod suspend;
 pub mod tablet;
 pub mod tablet_actions;
 pub(crate) mod tablet_settings;
+pub(crate) mod toplevel_drag;
+pub mod touch_gesture;
+mod touch_grab;
 pub mod touchpad_swipe;
 mod transient_family;
 pub mod transitions;
@@ -192,11 +230,15 @@ pub mod workspace_policy;
 pub mod workspace_slide;
 pub mod workspace_tracker;
 #[cfg(feature = "xwayland")]
+pub mod x11_frames;
+#[cfg(feature = "xwayland")]
 mod x11_icons;
 #[cfg(feature = "xwayland")]
 pub mod x11_interop;
 pub mod xdg_session;
 pub mod xwayland;
+#[cfg(feature = "xwayland")]
+pub mod xwayland_grab;
 
 /// One compositor-tracked output: protocol handle plus geometry.
 /// The first entry is the primary output; single-output sessions hold
@@ -248,6 +290,9 @@ pub struct State {
     /// The icon a client's drag-and-drop carries, drawn at the pointer
     /// until the drop.
     dnd_icon: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+    /// Whether the drag in progress is the supervised shell's own (its
+    /// dash and app grid), not an application's (#1189).
+    client_dnd_shell: bool,
     /// What the client under the pointer asked the cursor to be: a
     /// `wp_cursor_shape_v1` shape, its own surface, or hidden (#342).
     pub(crate) cursor_image: smithay::input::pointer::CursorImageStatus,
@@ -275,7 +320,12 @@ pub struct State {
     /// The saved copy of the clipboard, served once its owner is gone
     /// (mutter's MetaClipboardManager).
     pub(crate) clipboard_manager: clipboard_manager::ClipboardManager,
+    /// The clipboard history (#1556); off until the shell turns it on.
+    pub(crate) clipboard_history: clipboard_history::ClipboardHistory,
     pub(crate) panel_surfaces: Vec<layer::PanelSurface>,
+    /// Outputs a fullscreen window covers: their top bar is not drawn or
+    /// hit (#1894, [`State::set_fullscreen_outputs`]).
+    pub(crate) fullscreen_outputs: Vec<String>,
     /// Ids of `wl_surface`s whose layer-shell role was destroyed.
     /// Smithay 0.7 keeps validating them on commit against reset
     /// (unanchored, zero size) state and kills the client; see
@@ -291,9 +341,18 @@ pub struct State {
     /// Popups holding an explicit grab, oldest first: an outside click
     /// dismisses all of them; keyboard focus sits on the newest.
     pub(crate) popup_grab: Vec<PopupSurface>,
+    /// The surface holding keyboard focus for the lock, recorded by
+    /// `hold_lock_focus` and cleared at unlock: while locked, keys the
+    /// IBus bridge returns go only there.
+    pub(crate) lock_focus_surface: Option<wl_surface::WlSurface>,
     /// Set when the last grabbed popup went away, so the manager hands
     /// keyboard focus back to the focused window on its next reconcile.
     pub(crate) popup_refocus: bool,
+    /// Touch points delivered to a client and still down, by slot: the
+    /// `wl_touch.down` serial, its surface and where it touched, so a
+    /// header-bar drag begun by touch can start a move (Mutter's
+    /// `meta_wayland_seat_get_grab_info` takes touch sequences too).
+    pub(crate) touch_presses: std::collections::HashMap<u32, TouchPress>,
     /// Global origin of each mapped toplevel's surface, published by the
     /// window manager every reconcile, so popups can be constrained to
     /// the output under their parent before their first configure.
@@ -318,6 +377,8 @@ pub struct State {
     /// Serial of the latest pointer button press sent to a client: Mutter's
     /// `grab_serial`, which xdg_toplevel.show_window_menu must name.
     pub(crate) pointer_press_serial: Option<Serial>,
+    /// Pending app launches' startup sequences: the busy cursor (#1193).
+    pub startup: startup::StartupNotification,
     /// Exact native parent at role destruction, consumed on the next reconcile.
     /// Smithay clears role data immediately after `toplevel_destroyed` returns.
     pub(crate) closed_toplevel_parents:
@@ -357,7 +418,8 @@ pub(crate) struct ClientState {
     /// IBus does not take).
     pub(crate) ime_bridge: bool,
     /// The supervised shell's own connection: the one client offered
-    /// `zwlr_layer_shell_v1` (#1048). Set at accept time only when the
+    /// `zwlr_layer_shell_v1` (#1048) and the only one whose session lock
+    /// is considered. Set at accept time only when the `SO_PEERPIDFD`-pinned
     /// peer is the shell child the runtime holds (`layer::is_shell_peer`).
     pub(crate) supervised_shell: bool,
     /// Optional tag applied to windows of a D-Bus-created ordinary client.
@@ -408,26 +470,40 @@ impl ClientState {
             ..Self::default()
         }
     }
-    /// State for the supervised shell's connection (layer-shell admitted).
-    pub(crate) fn supervised_shell() -> Self {
+    /// State for the supervised shell's connection (layer-shell admitted),
+    /// pinned to the process at the other end of `socket`.
+    pub(crate) fn supervised_shell(socket: &UnixStream) -> Self {
         Self {
             supervised_shell: true,
+            original_credentials: crate::capture_security::socket_credentials(socket),
             ..Self::default()
         }
     }
-    /// Admit an accepted native connection to layer-shell when its peer is
-    /// the shell child `shell_pid` the runtime still holds. The peer is the
-    /// pinned original process when the kernel supplied a pidfd (no identity
-    /// once it exited), else its `SO_PEERCRED` pid, as the session lock's
-    /// shell check reads it.
-    pub(crate) fn admit_supervised_shell(&mut self, socket: &UnixStream, shell_pid: Option<u32>) {
-        let peer = match &self.original_credentials {
-            Some(credentials) => crate::capture_security::pinned_process_id(credentials),
-            None => rustix::net::sockopt::socket_peercred(socket)
-                .ok()
-                .and_then(|peer| u32::try_from(peer.pid.as_raw_pid()).ok()),
-        };
+    /// Admit an accepted native connection as the supervised shell when its
+    /// peer, pinned by `SO_PEERPIDFD` at accept, is the shell child
+    /// `shell_pid` the runtime still holds. Without a pin (a kernel before
+    /// 6.5, or a peer that already exited) there is no identity and the
+    /// connection stays ordinary: a numeric `SO_PEERCRED` PID was recorded
+    /// at connect time and may since have been recycled onto the shell.
+    pub(crate) fn admit_supervised_shell(&mut self, shell_pid: Option<u32>) {
+        let peer = self
+            .original_credentials
+            .as_deref()
+            .and_then(crate::capture_security::pinned_process_id);
         self.supervised_shell = crate::layer::is_shell_peer(peer, shell_pid);
+    }
+    /// The live pinned PID of `client` when it holds the supervised-shell
+    /// flag outside any security context; `None` for every other client,
+    /// and for the shell's connection once the process that opened it exited.
+    pub(crate) fn pinned_shell_pid(client: &Client) -> Option<u32> {
+        client.get_data::<ClientState>()?.shell_pid()
+    }
+    /// [`ClientState::pinned_shell_pid`] of this client's state.
+    pub(crate) fn shell_pid(&self) -> Option<u32> {
+        if !self.supervised_shell || self.security_context.is_some() {
+            return None;
+        }
+        crate::capture_security::pinned_process_id(self.original_credentials.as_deref()?)
     }
     /// State for a client accepted on a security-context listener: an
     /// ordinary native connection (peer credentials, sandbox discovery)
@@ -440,6 +516,13 @@ impl ClientState {
             security_context: Some(context),
             ..Self::native_connection(socket)
         }
+    }
+    /// The `wp_security_context_v1` context `client` connected through,
+    /// if any.
+    pub(crate) fn security_context_of(
+        client: &Client,
+    ) -> Option<smithay::wayland::security_context::SecurityContext> {
+        client.get_data::<ClientState>()?.security_context.clone()
     }
     /// Whether `client` connected through a `wp_security_context_v1`
     /// listener.
@@ -464,14 +547,15 @@ impl ClientState {
 /// manager drains and applies them once per tick in `reconcile`, so
 /// protocol input and scene mutation stay on one call path for live
 /// events and tests.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum WindowRequest {
     /// Client asked to be maximized.
     Maximize,
     /// Client asked to leave maximized.
     Unmaximize,
-    /// Client asked to cover the output.
-    Fullscreen,
+    /// Client asked to cover an output: the named one it passed to
+    /// `xdg_toplevel.set_fullscreen`, else the one it is on.
+    Fullscreen(Option<String>),
     /// Client asked to leave fullscreen.
     Unfullscreen,
     /// Client started an interactive move (header-bar drag, #58).
@@ -484,6 +568,9 @@ pub(crate) enum WindowRequest {
     ),
     /// A valid xdg-activation request: focus and raise (#89).
     Activate,
+    /// An xdg-activation request with a token that may not activate:
+    /// demand attention instead (mutter's `maybe_activate`).
+    DemandAttention,
     /// Client asked to be minimized (GNOME's Hide).
     Minimize,
     /// Client asked for the window menu at this point of its window
@@ -540,9 +627,11 @@ impl State {
         self.authenticated_client_pid(surface)
     }
 
-    /// A CSD move/resize must use this seat's live press on this surface.
-    /// Preserve its coordinates through the request queue: client dispatch
-    /// can happen after later pointer motion (GNOME 51 grab semantics).
+    /// A CSD move/resize must use this seat's live press on this surface:
+    /// the pointer's implicit grab, or a touch point still down on it
+    /// (`meta_wayland_seat_get_grab_info`). Preserve its coordinates
+    /// through the request queue: client dispatch can happen after later
+    /// motion (GNOME 51 grab semantics).
     fn interactive_press(
         &self,
         surface: &wl_surface::WlSurface,
@@ -552,14 +641,89 @@ impl State {
         if !self.seat.owns(seat) {
             return None;
         }
+        if let Some(press) = self.touch_press(serial) {
+            return (press.surface == *surface).then_some(press.location);
+        }
         let pointer = self.seat.get_pointer()?;
         if !pointer.has_grab(serial) {
             return None;
         }
         let start = pointer.grab_start_data()?;
-        let (focus, _) = start.focus?;
-        (focus == *surface).then_some(start.location)
+        let (mut focus, _) = start.focus?;
+        // The press may have landed on one of the toplevel's subsurfaces,
+        // which take pointer input of their own (Mutter checks the focus
+        // surface's toplevel, meta_wayland_seat_get_grab_info).
+        while focus != *surface {
+            focus = smithay::wayland::compositor::get_parent(&focus)?;
+        }
+        Some(start.location)
     }
+
+    /// The touch point still down whose `wl_touch.down` carried `serial`.
+    pub(crate) fn touch_press(&self, serial: Serial) -> Option<&TouchPress> {
+        self.touch_presses
+            .values()
+            .find(|press| press.serial == serial)
+    }
+
+    /// Whether `client` earned a popup grab carrying `serial`: it owns
+    /// the keyboard focus (a menu opened from the keyboard, or a nested
+    /// popup of a chain already holding the grab), or the serial is the
+    /// seat's latest pointer press with the pointer on its surface, or
+    /// a touch point still down on its surface.
+    fn grab_earned(
+        &self,
+        surface: &wl_surface::WlSurface,
+        client: Option<&smithay::reexports::wayland_server::backend::ClientId>,
+        serial: Serial,
+    ) -> bool {
+        // The supervised shell opens its menus from compositor
+        // shortcuts (Super+V) with no input of its own; it is trusted.
+        if surface
+            .client()
+            .is_some_and(|c| ClientState::privileged(&c, |data| data.supervised_shell))
+        {
+            return true;
+        }
+        let owns = |surface: Option<wl_surface::WlSurface>| {
+            client.is_some() && surface.and_then(|s| s.client()).map(|c| c.id()).as_ref() == client
+        };
+        if owns(self.seat.get_keyboard().and_then(|k| k.current_focus())) {
+            return true;
+        }
+        if self
+            .popup_grab
+            .iter()
+            .any(|p| owns(Some(p.wl_surface().clone())))
+        {
+            return true;
+        }
+        if self.pointer_press_serial == Some(serial) {
+            let pointer = self.seat.get_pointer();
+            if owns(pointer.as_ref().and_then(|p| p.current_focus()))
+                || owns(
+                    pointer
+                        .and_then(|p| p.grab_start_data())
+                        .and_then(|start| start.focus)
+                        .map(|(surface, _)| surface),
+                )
+            {
+                return true;
+            }
+        }
+        self.touch_press(serial)
+            .is_some_and(|press| owns(Some(press.surface.clone())))
+    }
+}
+
+/// A touch point delivered to a client, while it is down.
+#[derive(Debug, Clone)]
+pub(crate) struct TouchPress {
+    pub slot: u32,
+    pub serial: Serial,
+    pub surface: wl_surface::WlSurface,
+    /// Where it touched down, in global logical coordinates.
+    pub location: smithay::utils::Point<f64, smithay::utils::Logical>,
 }
 
 impl XdgShellHandler for State {
@@ -572,6 +736,7 @@ impl XdgShellHandler for State {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.window_sessions.toplevel_closed(surface.wl_surface());
         let parent = smithay::wayland::compositor::with_states(surface.wl_surface(), |states| {
             states
                 .data_map
@@ -610,7 +775,23 @@ impl XdgShellHandler for State {
 
     /// Explicit grab (menus): keyboard focus moves to the popup and an
     /// outside click dismisses the whole grabbed chain.
-    fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+    fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        // A grab the seat did not earn is dismissed, never focused, as
+        // in Mutter (`meta_wayland_seat_can_popup`): while locked only
+        // the lock client's own popups may grab (GNOME's modal stage
+        // grab keeps menus behind the lock closed); unlocked, the
+        // requesting client must hold input focus or present the
+        // serial of a press delivered to it.
+        let client = surface.wl_surface().client().map(|c| c.id());
+        let admitted = if self.protocols.shortcut_locked {
+            client.is_some() && client == self.lock_protocol.owner
+        } else {
+            self.seat.owns(&seat) && self.grab_earned(surface.wl_surface(), client.as_ref(), serial)
+        };
+        if !admitted {
+            surface.send_popup_done();
+            return;
+        }
         let target = surface.wl_surface().clone();
         self.popup_grab.push(surface);
         // A new grab supersedes a pending hand-back from a popup that
@@ -688,14 +869,21 @@ impl XdgShellHandler for State {
             .push((surface.wl_surface().clone(), WindowRequest::Unmaximize));
     }
 
-    /// Queue a client fullscreen request for the manager drain.
+    /// Queue a client fullscreen request, with the output it named, for
+    /// the manager drain.
     fn fullscreen_request(
         &mut self,
         surface: ToplevelSurface,
-        _output: Option<wl_output::WlOutput>,
+        output: Option<wl_output::WlOutput>,
     ) {
-        self.window_requests
-            .push((surface.wl_surface().clone(), WindowRequest::Fullscreen));
+        let output = output
+            .as_ref()
+            .and_then(Output::from_resource)
+            .map(|output| output.name());
+        self.window_requests.push((
+            surface.wl_surface().clone(),
+            WindowRequest::Fullscreen(output),
+        ));
     }
 
     /// Queue a client unfullscreen request for the manager drain.
@@ -765,6 +953,7 @@ impl CompositorHandler for State {
         self.pointer_scene_dirty = true;
         self.initial_outputs.remove(surface);
         self.window_icons.remove(surface);
+        self.protocols.color.surface_destroyed(surface);
     }
 
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -796,10 +985,15 @@ impl CompositorHandler for State {
     /// is created, so it runs before Smithay's: for a surface whose layer
     /// role is gone it marks the meaningless pending state as anchored on
     /// every edge, which the validator accepts.
+    ///
+    /// The same hook holds a commit until its explicit-sync acquire point
+    /// signals ([`explicit_sync`]).
     fn new_surface(&mut self, surface: &wl_surface::WlSurface) {
+        self.protocols.color.track(surface);
         smithay::wayland::compositor::add_pre_commit_hook::<State, _>(
             surface,
             |state, _dh, surface| {
+                crate::grid_trace::commit(state, surface, true);
                 if state.dead_layer_surfaces.contains(&surface.id()) {
                     smithay::wayland::compositor::with_states(surface, |states| {
                         let mut cached = states
@@ -808,14 +1002,19 @@ impl CompositorHandler for State {
                         cached.pending().anchor = smithay::wayland::shell::wlr_layer::Anchor::all();
                     });
                 }
+                #[cfg(feature = "drm")]
+                explicit_sync::hold_until_acquired(state, surface);
             },
         );
     }
 
     fn commit(&mut self, surface: &wl_surface::WlSurface) {
+        crate::grid_trace::commit(self, surface, false);
         self.pointer_scene_dirty = true;
         self.commit_count = self.commit_count.wrapping_add(1);
         on_commit_buffer_handler::<State>(surface);
+        crate::color_management::damage_changed(surface);
+        self.check_color_representation_tree(surface);
         self.committed.push(surface);
         self.window_icons.commit(surface);
         self.popups.commit(surface);
@@ -861,7 +1060,15 @@ impl SelectionHandler for State {
                 self.remote_clipboard
                     .client_selection(Some(source.mime_types()));
             }
+            let offered = source.as_ref().map(|source| source.mime_types());
             self.clipboard_manager.client_selection(source);
+            // A cleared clipboard reaches the history from
+            // `retain_clipboard` too: the retained copy may take over.
+            if let Some(offered) = offered {
+                let generation = self.clipboard_manager.generation();
+                self.clipboard_history
+                    .client_selection(generation, Some(&offered));
+            }
         }
     }
 
@@ -886,6 +1093,9 @@ impl SelectionHandler for State {
             clipboard_manager::CompositorSelection::Retained(generation) => {
                 self.clipboard_manager.serve(generation, &mime_type, fd);
             }
+            clipboard_manager::CompositorSelection::History(id) => {
+                self.serve_clipboard_history(id, &mime_type, fd);
+            }
         }
     }
 }
@@ -893,11 +1103,30 @@ impl SelectionHandler for State {
 impl ClientDndGrabHandler for State {
     fn started(
         &mut self,
-        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
         icon: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
-        _seat: Seat<Self>,
+        seat: Seat<Self>,
     ) {
+        use smithay::reexports::wayland_server::Resource;
         self.dnd_icon = icon;
+        let source_id = source.as_ref().map(|s| s.id());
+        self.protocols.toplevel_drag.drag_started(source);
+        // The surface the drag was pressed on belongs to the client that
+        // started it; the grab is not installed yet, the press's is.
+        let starter_id = source_id.or_else(|| {
+            seat.get_pointer()
+                .and_then(|pointer| pointer.grab_start_data())
+                .and_then(|start| start.focus)
+                .or_else(|| {
+                    seat.get_touch()
+                        .and_then(|touch| touch.grab_start_data())
+                        .and_then(|start| start.focus)
+                })
+                .map(|(surface, _)| surface.id())
+        });
+        self.client_dnd_shell = starter_id
+            .and_then(|id| self.dh.get_client(id).ok())
+            .is_some_and(|client| ClientState::privileged(&client, |data| data.supervised_shell));
     }
 
     fn dropped(
@@ -907,6 +1136,16 @@ impl ClientDndGrabHandler for State {
         _seat: Seat<Self>,
     ) {
         self.dnd_icon = None;
+        self.client_dnd_shell = false;
+        self.protocols.toplevel_drag.drag_ended();
+    }
+
+    fn drop_performed_without_target(
+        &mut self,
+        source: &smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource,
+        _seat: Seat<Self>,
+    ) -> bool {
+        self.protocols.toplevel_drag.performs_drop(source)
     }
 }
 
@@ -917,6 +1156,13 @@ impl State {
     ) -> Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
         use smithay::reexports::wayland_server::Resource;
         self.dnd_icon.clone().filter(|s| s.is_alive())
+    }
+
+    /// Whether a drag a client started is under way that the overview
+    /// answers (#1189): not the supervised shell's own, whose dash and
+    /// app-grid drags happen inside the overview and are the shell's.
+    pub fn client_dnd_overview_active(&self) -> bool {
+        !self.client_dnd_shell && self.client_dnd_active()
     }
 }
 impl ServerDndGrabHandler for State {}
@@ -1060,16 +1306,29 @@ impl State {
         true
     }
 
-    /// The session locks: GNOME's lock closes every open menu with its
-    /// grab, so `popup_done` goes to each grabbed popup (a GTK popover
-    /// holding its toolkit grab would otherwise keep the lock screen's
-    /// keys in the same client). Nothing is handed the keyboard back:
-    /// it is the lock's until `unlock_input`. Returns whether a
-    /// grab was dismissed.
-    pub fn dismiss_popup_grab_for_lock(&mut self) -> bool {
-        let dismissed = self.dismiss_popup_grab();
+    /// The session locks: GNOME closes its own shell menus (the date
+    /// menu, quick settings), so `popup_done` goes to each grabbed popup
+    /// of the supervised shell, newest first (a GTK popover holding its
+    /// toolkit grab would otherwise keep the lock screen's keys in the
+    /// same client). An application's grab is kept: GNOME's modal stage
+    /// grab revokes Mutter's Wayland popup grab without dismissing it,
+    /// so the lock holds the keyboard meanwhile and `unlock_input`
+    /// hands it back to that popup. Nothing is handed the keyboard back
+    /// here. Returns whether a shell grab was dismissed.
+    pub fn dismiss_shell_popup_grab_for_lock(&mut self) -> bool {
+        let (shell, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.popup_grab)
+            .into_iter()
+            .partition(|popup| {
+                popup.wl_surface().client().is_some_and(|client| {
+                    ClientState::privileged(&client, |data| data.supervised_shell)
+                })
+            });
+        self.popup_grab = kept;
+        for popup in shell.iter().rev() {
+            popup.send_popup_done();
+        }
         self.popup_refocus = false;
-        dismissed
+        !shell.is_empty()
     }
 
     /// Take the "hand keyboard focus back" flag (see `popup_refocus`).
@@ -1097,9 +1356,34 @@ impl State {
         self.popup_grab.last().map(|popup| popup.wl_surface())
     }
 
+    /// The toplevel or layer surface the explicit grab's popup chain
+    /// hangs off, if a grab is active and its root is still alive.
+    pub(crate) fn popup_grab_root(&self) -> Option<wl_surface::WlSurface> {
+        let popup = self.popup_grab.first()?;
+        smithay::desktop::find_popup_root_surface(&smithay::desktop::PopupKind::Xdg(popup.clone()))
+            .ok()
+    }
+
     /// Whether `surface` is a popup holding (part of) the explicit grab.
     pub(crate) fn popup_grabbed(&self, surface: &wl_surface::WlSurface) -> bool {
         self.popup_grab.iter().any(|p| p.wl_surface() == surface)
+    }
+
+    /// The window-level surface holding the keyboard: the focused
+    /// surface, or for a popup (a grabbed menu, a GtkPopover's entry)
+    /// the toplevel or layer surface its chain hangs off. Mutter's popup
+    /// grab steers wl_keyboard to the topmost popup
+    /// (meta-wayland-popup.c popup_grab_get_focus_surface) while the
+    /// focus window, the one meta_window_has_focus names and the
+    /// activated toplevel, stays the popup's parent.
+    pub(crate) fn keyboard_focus_root(&self) -> Option<wl_surface::WlSurface> {
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        Some(
+            self.popups
+                .find_popup(&focus)
+                .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
+                .unwrap_or(focus),
+        )
     }
 
     /// Number of physically held keys, without exposing their identities.
@@ -1122,14 +1406,49 @@ impl State {
         smithay::wayland::selection::data_device::client_dnd_active(&self.seat)
     }
 
+    /// Whether a client pointer drag owns the seat's pointer grab.
+    pub fn client_dnd_pointer(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| {
+            pointer
+                .with_grab(|_, grab| {
+                    grab.is::<smithay::wayland::selection::data_device::DnDGrab<Self>>()
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    /// If a client touch drag owns the seat's touch grab, return its slot
+    /// and starting location.
+    pub fn client_dnd_touch(
+        &self,
+    ) -> Option<(
+        smithay::backend::input::TouchSlot,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )> {
+        let touch = self.seat.get_touch()?;
+        let is_dnd = touch
+            .with_grab(|_, grab| {
+                grab.is::<smithay::wayland::selection::data_device::DnDGrab<Self>>()
+            })
+            .unwrap_or(false);
+        is_dnd
+            .then(|| touch.grab_start_data())
+            .flatten()
+            .map(|start| (start.slot, start.location))
+    }
+
     pub(crate) fn cancel_client_dnd(&mut self, time: u32) -> bool {
         let seat = self.seat.clone();
-        smithay::wayland::selection::data_device::cancel_client_dnd(
+        // Mutter's Escape: the toplevel drag's window returns to its start.
+        self.protocols.toplevel_drag.set_cancelling(true);
+        let cancelled = smithay::wayland::selection::data_device::cancel_client_dnd(
             &seat,
             self,
             smithay::utils::SERIAL_COUNTER.next_serial(),
             time,
-        )
+        );
+        self.protocols.toplevel_drag.set_cancelling(false);
+        cancelled
     }
 
     /// Seat for capability attachment and input routing.
@@ -1240,6 +1559,7 @@ impl State {
             }),
             data_device_state: DataDeviceState::new::<State>(dh),
             dnd_icon: None,
+            client_dnd_shell: false,
             cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
             tablet_cursor: None,
             tablet_cursor_images: std::collections::HashMap::new(),
@@ -1247,12 +1567,16 @@ impl State {
             primary_selection_state: PrimarySelectionState::new::<State>(dh),
             remote_clipboard: Default::default(),
             clipboard_manager: Default::default(),
+            clipboard_history: Default::default(),
             panel_surfaces: Vec::new(),
+            fullscreen_outputs: Vec::new(),
             dead_layer_surfaces: std::collections::HashSet::new(),
             committed: Default::default(),
             popups: smithay::desktop::PopupManager::default(),
             popup_grab: Vec::new(),
+            lock_focus_surface: None,
             popup_refocus: false,
+            touch_presses: std::collections::HashMap::new(),
             window_origins: std::collections::HashMap::new(),
             pointer_scene_dirty: true,
             commit_count: 0,
@@ -1261,6 +1585,7 @@ impl State {
             retired_output_globals: Vec::new(),
             window_requests: Vec::new(),
             pointer_press_serial: None,
+            startup: startup::StartupNotification::default(),
             closed_toplevel_parents: std::collections::HashMap::new(),
             pongs: Vec::new(),
             protocols: protocols::Protocols::new(dh),
@@ -1353,7 +1678,9 @@ impl State {
     /// removal live; it stays bindable until the runtime destroys it
     /// ([`take_retired_output_globals`](Self::take_retired_output_globals)),
     /// so a client binding it as it goes is not disconnected. Virtual
-    /// entries just drop. Returns whether an entry was removed.
+    /// entries just drop. A lock surface on the output goes with it: the
+    /// output that next takes the name waits for one of its own.
+    /// Returns whether an entry was removed.
     pub fn remove_output(&mut self, name: &str) -> bool {
         let Some(index) = self.outputs.iter().position(|entry| entry.name == name) else {
             return false;
@@ -1364,6 +1691,8 @@ impl State {
             self.retired_output_globals.push(id);
         }
         self.outputs.remove(index);
+        self.protocols.color.output_removed(name);
+        self.forget_output_lock_surface(name);
         if was_primary {
             if let Some(first) = self.outputs.first_mut() {
                 first.primary = true;
@@ -1444,9 +1773,7 @@ impl State {
     pub(crate) fn new_window_output(&self) -> Option<&OutputEntry> {
         let pointer = self.seat.get_pointer().map(|p| p.current_location());
         let focused = self
-            .seat
-            .get_keyboard()
-            .and_then(|k| k.current_focus())
+            .keyboard_focus_root()
             .and_then(|s| self.window_origins.get(&s).copied());
         self.outputs
             .iter()
@@ -1571,6 +1898,8 @@ impl State {
 
     /// Overview input uses the compositor's current logical output geometry,
     /// including primary changes, negative origins, scale changes and hotplug.
+    /// A client's drag-and-drop in progress lets the hot corner answer hover
+    /// (see [`State::client_dnd_overview_active`]).
     pub fn overview_trigger_action(
         &self,
         triggers: &mut crate::windows::TriggerState,
@@ -1578,9 +1907,38 @@ impl State {
         overview_open: bool,
         pointer: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> crate::windows::TriggerAction {
+        let client_drag = self.client_dnd_overview_active()
+            && match input {
+                crate::windows::ManagerInput::TouchMotion { slot, .. } => {
+                    self.client_dnd_touch().is_some_and(|(drag_slot, _)| {
+                        drag_slot == smithay::backend::input::TouchSlot::from(Some(*slot))
+                    })
+                }
+                crate::windows::ManagerInput::Motion { .. }
+                | crate::windows::ManagerInput::CornerPressure { .. } => self.client_dnd_pointer(),
+                _ => true,
+            };
+        triggers.set_client_drag(client_drag);
         triggers.feed_on_outputs(
             input,
             overview_open,
+            pointer,
+            self.outputs.iter().map(|entry| {
+                (
+                    smithay::utils::Rectangle::new(entry.loc.into(), entry.size),
+                    entry.primary,
+                )
+            }),
+        )
+    }
+
+    /// Whether `pointer` is on the primary output's Activities control.
+    pub fn overview_activities_at(
+        &self,
+        triggers: &crate::windows::TriggerState,
+        pointer: smithay::utils::Point<f64, smithay::utils::Logical>,
+    ) -> bool {
+        triggers.activities_at(
             pointer,
             self.outputs.iter().map(|entry| {
                 (
@@ -1636,6 +1994,28 @@ impl State {
             .find(|entry| entry.primary)
             .and_then(|entry| entry.output.clone())
     }
+
+    /// What the shell's on-screen keyboard follows (#349): the text field
+    /// holding input-method focus and the input-panel request its client
+    /// committed since the last call, taken. While `locked` neither leaves
+    /// the session, so nothing about it reaches the lock screen.
+    pub fn on_screen_keyboard(
+        &mut self,
+        locked: bool,
+    ) -> (
+        Option<tuna_shell_control::TextFieldFocus>,
+        Option<osk::InputPanel>,
+    ) {
+        let focus = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let inputs = &mut self.protocols.text_inputs;
+        let panel = inputs.take_panel(focus.as_ref()).filter(|_| !locked);
+        let field = if locked {
+            None
+        } else {
+            inputs.focus(focus.as_ref())
+        };
+        (field, panel)
+    }
 }
 
 impl TestCompositor {
@@ -1673,13 +2053,15 @@ impl TestCompositor {
     }
 
     /// Attach the supervised shell's connection in native protocol
-    /// fixtures: the one client offered layer-shell. The runtime grants
-    /// this only to the shell child's own pid; public clients use
-    /// `add_client`.
+    /// fixtures: the one client offered layer-shell, pinned like the
+    /// runtime's to the process at the other end (this test process). The
+    /// runtime grants this only to the shell child's own pinned pid; public
+    /// clients use `add_client`.
     pub fn add_shell_client(&mut self, stream: UnixStream) -> Client {
+        let data = ClientState::supervised_shell(&stream);
         self.display
             .handle()
-            .insert_client(stream, Arc::new(ClientState::supervised_shell()))
+            .insert_client(stream, Arc::new(data))
             .unwrap()
     }
 
@@ -1690,6 +2072,7 @@ impl TestCompositor {
     /// blocking on either side.
     pub fn pump(&mut self) {
         self.display.dispatch_clients(&mut self.state).unwrap();
+        self.state.send_color_information();
         self.state.retain_clipboard();
         let listeners = self.security_listeners.handle();
         for (source, context) in self.state.take_security_contexts() {
@@ -1726,6 +2109,39 @@ impl TestCompositor {
     /// for the copy thread instead of racing it).
     pub fn clipboard_copy_saved(&self) -> bool {
         self.state.clipboard_manager.finished().is_some()
+    }
+
+    /// Turn the clipboard history on or off, as the shell's
+    /// `SetClipboardHistory` does (#1556).
+    pub fn set_clipboard_history(&mut self, enabled: bool, max_items: u32, max_age_secs: u32) {
+        self.state.clipboard_history.set_settings(
+            clipboard_history::Settings::from_wire(enabled, max_items, max_age_secs, 300),
+            std::time::Instant::now(),
+        );
+    }
+
+    /// Act on the clipboard history, as the shell's `ClipboardHistory`
+    /// command does.
+    pub fn clipboard_history_action(&mut self, action: tuna_shell_control::ClipboardHistoryAction) {
+        self.state.clipboard_history_action(action);
+    }
+
+    /// The clipboard and its history, as the shell is sent them.
+    pub fn clipboard_history(
+        &self,
+    ) -> (
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    ) {
+        (
+            self.state.clipboard_history.current_item(),
+            self.state.clipboard_history.items(),
+        )
+    }
+
+    /// Pending `ClipboardRevealed` entries queued by `Reveal` / `PrepareEdit`.
+    pub fn clipboard_history_reveals(&mut self) -> Vec<(u64, String)> {
+        self.state.clipboard_history.take_reveals()
     }
 
     /// The security context each client accepted on a

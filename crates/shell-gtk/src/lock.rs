@@ -7,7 +7,7 @@
 //! in once the session is idle) and the unlock prompt, moved between on
 //! GNOME's transition by keys, clicks, drags and touchpad swipes and
 //! scrolls (`lock_curtain.rs`), and drives GNOME's `AuthPrompt` flow over the
-//! control protocol (`lock_auth.rs`): password and fingerprint side by
+//! control protocol (`tuna-auth-prompt`, shared with the greeter): password and fingerprint side by
 //! side, each PAM question in turn, GNOME's messages and Back. When the
 //! password conversation is unavailable it falls back to one redacted
 //! `Unlock` command. It releases its lock surfaces once the compositor's
@@ -23,11 +23,12 @@ use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_session_lock as session_lock;
+use tuna_auth_prompt::entry::PromptEntry;
+use tuna_auth_prompt::{AuthMachine, Effect, Host, MessageKind, View};
 use tuna_shell_control::{AuthEvent, AuthService};
 
-use crate::lock_auth::{AuthMachine, Effect, Host, MessageKind, View};
 use crate::lock_curtain::{self, Curtain, Page, Source};
-use crate::lock_notifications::{LockEntry, NotificationsBox};
+use crate::lock_notifications::{LockEntry, MediaActions, MediaEntry, NotificationsBox};
 use crate::lock_wiggle::Wiggle;
 use crate::logic;
 
@@ -41,6 +42,8 @@ fn touchpad_settings() -> Option<gio::Settings> {
 }
 /// What the lock screen's notifications show now.
 pub type LockNotifications = Rc<dyn Fn() -> Vec<LockEntry>>;
+/// The media players the lock screen shows now.
+pub type LockMedia = Rc<dyn Fn() -> Vec<MediaEntry>>;
 
 /// Sends a password with the single-password `Unlock`; returns the
 /// request id.
@@ -78,124 +81,14 @@ impl Host for AuthPort {
     fn wiggle_ms(&self) -> u64 {
         crate::lock_wiggle::duration_ms()
     }
+    fn stall_reset_ms(&self) -> Option<u64> {
+        Some(tuna_auth_prompt::LOCK_STALL_RESET_MS)
+    }
 }
 
 fn trace(line: &str) {
     if std::env::var_os("TUNA_LOCK_TRACE").is_some() {
         eprintln!("tuna-shell-gtk: {line}");
-    }
-}
-
-/// GNOME's two prompt entries (authPrompt.js `_passwordEntry`,
-/// `_textEntry`): one at a time in the entry area, swapped with the text
-/// kept when a question changes between hidden and visible input
-/// (`updateEntry`).
-struct PromptEntry {
-    area: gtk::Overlay,
-    password: gtk::PasswordEntry,
-    text: gtk::Entry,
-    secret: Cell<bool>,
-}
-
-impl PromptEntry {
-    fn current(&self) -> gtk::Widget {
-        if self.secret.get() {
-            self.password.clone().upcast()
-        } else {
-            self.text.clone().upcast()
-        }
-    }
-
-    fn editable(&self) -> gtk::Editable {
-        if self.secret.get() {
-            self.password.clone().upcast()
-        } else {
-            self.text.clone().upcast()
-        }
-    }
-
-    fn has_focus(&self) -> bool {
-        let current = self.current();
-        current
-            .root()
-            .and_then(|root| root.focus())
-            .is_some_and(|focus| focus == current || focus.is_ancestor(&current))
-    }
-
-    /// Swap to the hidden or the visible entry (authPrompt.js
-    /// `updateEntry`). Visible text moves into the hidden entry with its
-    /// cursor and selection; hidden text is never revealed: going visible
-    /// empties both.
-    fn set_secret(&self, secret: bool) {
-        if self.secret.get() == secret {
-            return;
-        }
-        let (old, focused) = (self.editable(), self.has_focus());
-        let carried = secret.then(|| (old.text(), old.position(), old.selection_bounds()));
-        self.secret.set(secret);
-        let new = self.editable();
-        self.area.set_child(Some(&self.current()));
-        match carried {
-            Some((text, position, selection)) => {
-                new.set_text(&text);
-                new.set_position(position);
-                if let Some((start, end)) = selection {
-                    new.select_region(start, end);
-                }
-            }
-            None => new.set_text(""),
-        }
-        // The inactive entry keeps no copy of what was typed.
-        old.set_text("");
-        if focused {
-            self.focus();
-        }
-    }
-
-    /// Give the shown entry the keyboard focus without selecting what is
-    /// typed (Clutter's `grab_key_focus`). GtkText's `grab_focus` selects
-    /// all whenever the focus was not inside it, including when it was
-    /// the text itself, so a re-focus while typing would have the next
-    /// key replace the start of the answer (the wake character).
-    fn focus(&self) {
-        match self
-            .editable()
-            .delegate()
-            .and_then(|d| d.downcast::<gtk::Text>().ok())
-        {
-            Some(text) => {
-                text.grab_focus_without_selecting();
-            }
-            None => {
-                self.current().grab_focus();
-            }
-        }
-    }
-
-    /// The question as the hint and accessible label of both entries;
-    /// unchanged, nothing is touched (no accessibility churn).
-    fn set_hint(&self, hint: &str) {
-        let current = self.password.property::<Option<String>>("placeholder-text");
-        if current.as_deref() == Some(hint) && self.text.placeholder_text().as_deref() == Some(hint)
-        {
-            return;
-        }
-        self.password.set_property("placeholder-text", hint);
-        self.text.set_placeholder_text(Some(hint));
-        self.password
-            .update_property(&[gtk::accessible::Property::Label(hint)]);
-        self.text
-            .update_property(&[gtk::accessible::Property::Label(hint)]);
-    }
-
-    fn set_sensitive(&self, sensitive: bool) {
-        self.password.set_sensitive(sensitive);
-        self.text.set_sensitive(sensitive);
-    }
-
-    fn clear(&self) {
-        self.password.set_text("");
-        self.text.set_text("");
     }
 }
 
@@ -205,6 +98,9 @@ struct Screen {
     /// application would otherwise keep it, and with it a stale prompt in
     /// the accessibility tree.
     window: gtk::Window,
+    /// The monitor the window covers (`None` only for unassigned test
+    /// windows).
+    monitor: Option<gtk::gdk::Monitor>,
     curtain: Curtain,
     clock: gtk::Label,
     date: gtk::Label,
@@ -215,12 +111,14 @@ struct Screen {
     caps: gtk::Label,
     message: gtk::Label,
     /// GNOME's on-screen keyboard for this prompt (#349), when enabled.
-    _keyboard: Option<Rc<crate::osk::LockKeyboard>>,
+    _keyboard: Option<Rc<tuna_osk::prompt::PromptKeyboard>>,
     message_wiggle: Wiggle,
     /// The clock's hint; the [`lock_curtain::HintWatch`] holds it weakly.
     _hint: Rc<lock_curtain::Hint>,
     /// The unseen notifications (unlockDialog.js `NotificationsBox`).
     notifications: NotificationsBox,
+    /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
+    other_user: gtk::Button,
 }
 
 impl Screen {
@@ -290,6 +188,13 @@ pub struct LockUi {
     screens: RefCell<Vec<Screen>>,
     /// A lock was asked of the compositor and not yet released.
     requested: Cell<bool>,
+    /// The compositor's lock flag as last synced: a refused lock request
+    /// is retried only while it still says locked.
+    wants_lock: Cell<bool>,
+    /// Refused lock requests since the last granted one, for the backoff.
+    lock_attempts: Cell<u32>,
+    /// A retry is scheduled.
+    retry_pending: Cell<bool>,
     connection_generation: Cell<Option<u64>>,
     clock_format: Box<dyn Fn() -> logic::ClockFormat>,
     /// Wakes the clock on the minute while the lock screens are up.
@@ -299,8 +204,25 @@ pub struct LockUi {
     osk: RefCell<Option<Rc<crate::osk::Osk>>>,
     /// What the clocks' hints follow (idle time, power save, touch-mode).
     hints: Rc<lock_curtain::HintWatch>,
+    /// The display's monitor list while the lock screens are up, with
+    /// the `items-changed` handler that keeps one screen per monitor.
+    monitors_watch: RefCell<Option<(gtk::gio::ListModel, glib::SignalHandlerId)>>,
+    /// A [`LockUi::follow_monitors`] pass is under way, and the monitor
+    /// list changed again during it.
+    following: Cell<bool>,
+    refollow: Cell<bool>,
     /// Where the notifications box reads what to show (#348).
     notifications: RefCell<Option<LockNotifications>>,
+    /// What the lock screens list now; `None` until the first fill.
+    shown_entries: RefCell<Option<Vec<LockEntry>>>,
+    /// Wakes the blanked screen for a notification (#348).
+    wake: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Where the notifications box reads its media players, and how its
+    /// controls reach them (#348).
+    media: RefCell<Option<(LockMedia, MediaActions)>>,
+    /// AccountsService and seat facts for the other-user button; none in
+    /// a nested session, which has no GDM to switch to.
+    user_switch: Option<Rc<crate::user_switch::Availability>>,
 }
 
 impl LockUi {
@@ -309,7 +231,7 @@ impl LockUi {
         port: AuthPort,
         clock_format: Box<dyn Fn() -> logic::ClockFormat>,
     ) -> Rc<Self> {
-        let multiplier = crate::lock_auth::parse_message_multiplier(
+        let multiplier = tuna_auth_prompt::parse_message_multiplier(
             std::env::var("GDM_MESSAGE_TIME_MULTIPLIER").ok().as_deref(),
         );
         let ui = Rc::new(Self {
@@ -320,19 +242,78 @@ impl LockUi {
             applying: Cell::new(false),
             screens: RefCell::new(Vec::new()),
             requested: Cell::new(false),
+            wants_lock: Cell::new(false),
+            lock_attempts: Cell::new(0),
+            retry_pending: Cell::new(false),
             connection_generation: Cell::new(None),
             clock_format,
             wall_clock: RefCell::new(None),
             osk: RefCell::new(None),
             hints: lock_curtain::HintWatch::new(),
+            monitors_watch: RefCell::new(None),
+            following: Cell::new(false),
+            refollow: Cell::new(false),
             notifications: RefCell::new(None),
+            shown_entries: RefCell::new(None),
+            wake: RefCell::new(None),
+            media: RefCell::new(None),
+            user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
         });
+        if let Some(availability) = &ui.user_switch {
+            use gio::prelude::SettingsExt;
+            let weak = Rc::downgrade(&ui);
+            availability.connect_changed(Rc::new(move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.sync_other_user();
+                }
+            }));
+            availability.start();
+            // Follow `disable-user-switching` and `user-switch-enabled` live
+            // while locked (unlockDialog.js `_updateUserSwitchVisibility`).
+            if let Some(lockdown) = crate::lockdown::settings() {
+                let weak = Rc::downgrade(&ui);
+                lockdown.connect_changed(
+                    Some(crate::lockdown::KEY_DISABLE_USER_SWITCHING),
+                    move |_, _| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.sync_other_user();
+                        }
+                    },
+                );
+                std::mem::forget(lockdown);
+            }
+            if let Some(screensaver) = crate::user_switch::screensaver_settings() {
+                let weak = Rc::downgrade(&ui);
+                screensaver.connect_changed(
+                    Some(crate::user_switch::KEY_USER_SWITCH_ENABLED),
+                    move |_, _| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.sync_other_user();
+                        }
+                    },
+                );
+                std::mem::forget(screensaver);
+            }
+        }
         {
+            // A refused request (ext_session_lock_v1.finished) leaves the
+            // session locked without a prompt unless the shell asks again:
+            // retry with backoff while the compositor still says locked.
             let weak = Rc::downgrade(&ui);
             ui.instance.connect_failed(move |_| {
                 eprintln!("tuna-shell-gtk: the compositor refused the session lock");
                 if let Some(ui) = weak.upgrade() {
                     ui.release_screens();
+                    ui.requested.set(false);
+                    ui.retry_lock();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&ui);
+            ui.instance.connect_locked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.lock_attempts.set(0);
                 }
             });
         }
@@ -378,6 +359,49 @@ impl LockUi {
         for screen in screens.iter() {
             screen.notifications.show(&entries);
         }
+        drop(screens);
+        // The fill as the lock screen comes up wakes nothing (GNOME's
+        // `initial` sources); later arrivals and count changes do.
+        let wakes = self
+            .shown_entries
+            .borrow()
+            .as_deref()
+            .is_some_and(|previous| crate::lock_notifications::wakes_screen(previous, &entries));
+        *self.shown_entries.borrow_mut() = Some(entries);
+        if wakes {
+            let wake = self.wake.borrow().clone();
+            if let Some(wake) = wake {
+                wake();
+            }
+        }
+    }
+
+    /// Call `wake` when a notification should wake the locked screen
+    /// (unlockDialog.js `_wakeUpScreenForSource`, #348).
+    pub fn set_wake(&self, wake: Rc<dyn Fn()>) {
+        *self.wake.borrow_mut() = Some(wake);
+    }
+
+    /// Read the lock screen's media players from `source`; `act` drives
+    /// one by its bus name.
+    pub fn set_media(&self, source: LockMedia, act: MediaActions) {
+        *self.media.borrow_mut() = Some((source, act));
+    }
+
+    /// Bring every lock screen's media players up to date (GNOME's
+    /// `MediaMessage` follows its player and its policy live).
+    pub fn refresh_media(&self) {
+        let screens = self.screens.borrow();
+        if screens.is_empty() {
+            return;
+        }
+        let Some((source, act)) = self.media.borrow().clone() else {
+            return;
+        };
+        let players = source();
+        for screen in screens.iter() {
+            screen.notifications.show_media(&players, &act);
+        }
     }
 
     /// Drop every lock window. Their entries are wiped at once, which is
@@ -387,6 +411,9 @@ impl LockUi {
     /// (`gtk_session_lock_instance_unlock`), so destroying them here would
     /// tear the lock surfaces down while the session is still locked.
     fn release_screens(&self) {
+        if let Some((monitors, handler)) = self.monitors_watch.take() {
+            monitors.disconnect(handler);
+        }
         let screens = std::mem::take(&mut *self.screens.borrow_mut());
         let windows: Vec<gtk::Window> = screens.iter().map(|s| s.window.clone()).collect();
         let was_applying = self.applying.replace(true);
@@ -394,6 +421,7 @@ impl LockUi {
         self.applying.set(was_applying);
         self.wall_clock.take();
         self.hints.disarm();
+        self.shown_entries.take();
         glib::idle_add_local_once(move || {
             for window in windows {
                 window.destroy();
@@ -404,6 +432,10 @@ impl LockUi {
     /// Follow the compositor's lock flag: lock when it says locked,
     /// release when it says unlocked.
     pub fn sync(self: &Rc<Self>, locked: bool) {
+        self.wants_lock.set(locked);
+        if !locked {
+            self.lock_attempts.set(0);
+        }
         if locked && !self.requested.get() {
             self.requested.set(true);
             if !self.instance.lock() {
@@ -411,25 +443,26 @@ impl LockUi {
                 return;
             }
             // One lock window per monitor, assigned right after lock()
-            // (gtk4-layer-shell 1.1's contract).
+            // (gtk4-layer-shell 1.1's contract), and for each monitor
+            // plugged in while locked: GNOME's unlock dialog follows
+            // `monitors-changed` (unlockDialog.js `_updateBackgrounds`),
+            // and ext-session-lock-v1 wants a lock surface on every output.
             let Some(display) = gtk::gdk::Display::default() else {
                 return;
             };
             let monitors = display.monitors();
-            for i in 0..monitors.n_items() {
-                let Some(monitor) = monitors
-                    .item(i)
-                    .and_then(|m| m.downcast::<gtk::gdk::Monitor>().ok())
-                else {
-                    continue;
-                };
-                let window = self.screen(Some(&self.app.clone()));
-                self.instance.assign_window_to_monitor(&window, &monitor);
-                window.present();
-            }
+            let weak = Rc::downgrade(self);
+            let handler = monitors.connect_items_changed(move |_, _, _, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.follow_monitors();
+                }
+            });
+            *self.monitors_watch.borrow_mut() = Some((monitors, handler));
+            self.follow_monitors();
             self.refresh_clock();
             self.hints.arm();
             self.refresh_notifications();
+            self.refresh_media();
             let weak = Rc::downgrade(self);
             *self.wall_clock.borrow_mut() =
                 Some(crate::wall_clock::WallClock::new(false, move || {
@@ -441,6 +474,118 @@ impl LockUi {
             self.requested.set(false);
             self.instance.unlock();
         }
+    }
+
+    /// One lock window per monitor in the display's list: a window for
+    /// each monitor without one, and the window of each monitor gone
+    /// dropped (its lock surface with it), the way GNOME's unlock dialog
+    /// rebuilds its per-monitor backgrounds on `monitors-changed`
+    /// (unlockDialog.js `_updateBackgrounds`). Windows whose monitor
+    /// stays are left alone, so the prompt being answered keeps its text
+    /// and focus.
+    fn follow_monitors(self: &Rc<Self>) {
+        // Mapping a lock window round-trips the display
+        // (gtk4-layer-shell's `lock_surface_map`), which can add or remove
+        // a monitor under us: that change is followed once this pass ends,
+        // never by a nested pass that would cover a monitor twice.
+        if self.following.replace(true) {
+            self.refollow.set(true);
+            return;
+        }
+        loop {
+            self.refollow.set(false);
+            self.follow_monitors_once();
+            if !self.refollow.get() {
+                break;
+            }
+        }
+        self.following.set(false);
+    }
+
+    fn follow_monitors_once(self: &Rc<Self>) {
+        // Released (the lock failed or ended) since the change came in.
+        let released = || self.monitors_watch.borrow().is_none();
+        let Some(display) = gtk::gdk::Display::default().filter(|_| !released()) else {
+            return;
+        };
+        let list = display.monitors();
+        let monitors: Vec<gtk::gdk::Monitor> = (0..list.n_items())
+            .filter_map(|i| list.item(i).and_then(|m| m.downcast().ok()))
+            .collect();
+        let covered: Vec<Option<gtk::gdk::Monitor>> = self
+            .screens
+            .borrow()
+            .iter()
+            .map(|s| s.monitor.clone())
+            .collect();
+        let (gone, added) = logic::lock_monitors_changed(&covered, &monitors);
+        if !gone.is_empty() {
+            let dropped: Vec<Screen> = {
+                let mut screens = self.screens.borrow_mut();
+                gone.iter().rev().map(|&i| screens.remove(i)).collect()
+            };
+            let windows: Vec<gtk::Window> = dropped.iter().map(|s| s.window.clone()).collect();
+            let was_applying = self.applying.replace(true);
+            drop(dropped);
+            self.applying.set(was_applying);
+            // Out of the display's own signal emission.
+            glib::idle_add_local_once(move || {
+                for window in windows {
+                    window.destroy();
+                }
+            });
+        }
+        for monitor in &added {
+            if released() {
+                return;
+            }
+            // Unplugged while an earlier window of this pass mapped.
+            if !monitor.is_valid() {
+                continue;
+            }
+            let window = self.screen(Some(&self.app.clone()), Some(monitor));
+            self.instance.assign_window_to_monitor(&window, monitor);
+            window.present();
+        }
+        if !added.is_empty() {
+            self.refresh_clock();
+        }
+        if !gone.is_empty() || !added.is_empty() {
+            let connectors = |list: &[gtk::gdk::Monitor]| {
+                list.iter()
+                    .map(|m| {
+                        m.connector()
+                            .map_or_else(|| "?".to_owned(), |c| c.to_string())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            trace(&format!(
+                "lock screens follow monitors: added [{}], removed {}, now {}",
+                connectors(&added),
+                gone.len(),
+                self.screens.borrow().len()
+            ));
+        }
+    }
+
+    /// Ask for the lock again after a refusal, once the backoff for this
+    /// attempt has passed, if the compositor still says locked by then.
+    fn retry_lock(self: &Rc<Self>) {
+        if self.retry_pending.replace(true) {
+            return;
+        }
+        let attempt = self.lock_attempts.get();
+        self.lock_attempts.set(attempt.saturating_add(1));
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(lock_retry_delay(attempt), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.retry_pending.set(false);
+                if ui.wants_lock.get() {
+                    ui.sync(true);
+                }
+            }
+        });
     }
 
     /// A transport generation change aborts local entry only. It never releases
@@ -553,9 +698,11 @@ impl LockUi {
                             .find(|s| s.curtain.active() == Page::Prompt)
                             .or_else(|| screens.first());
                         if let Some(screen) = screen {
-                            screen
-                                .message
-                                .announce(&text, gtk::AccessibleAnnouncementPriority::High);
+                            crate::accessibility::announce_at(
+                                &screen.message,
+                                &text,
+                                gtk::AccessibleAnnouncementPriority::High,
+                            );
                         }
                     }
                     Effect::ShowPrompt => {
@@ -564,10 +711,45 @@ impl LockUi {
                         }
                     }
                     Effect::Trace(line) => trace(&line),
+                    // The unlock dialog always retries (`can_retry`'s
+                    // default), so it is never done trying.
+                    Effect::GiveUp => {}
                 }
             }
         }
         self.applying.set(was_applying);
+    }
+
+    /// unlockDialog.js `_updateUserSwitchVisibility`, on every screen.
+    fn other_user_visible(&self) -> bool {
+        self.user_switch.as_ref().is_some_and(|availability| {
+            crate::user_switch::other_user_visible(
+                crate::lockdown::read().entry_visibility().user_switch,
+                &availability.facts(),
+                crate::user_switch::screensaver_user_switch_enabled(),
+            )
+        })
+    }
+
+    fn sync_other_user(&self) {
+        let visible = self.other_user_visible();
+        for screen in self.screens.borrow().iter() {
+            screen.other_user.set_visible(visible);
+        }
+    }
+
+    /// unlockDialog.js `_otherUserClicked`: libgdm's
+    /// `goto_login_session_sync`, then the prompt is cancelled. The rule
+    /// is re-read first, so a stale button cannot bypass it. The session
+    /// stays locked.
+    fn other_user_clicked(self: &Rc<Self>) {
+        if !self.other_user_visible() {
+            eprintln!("tuna-shell-gtk: switch user is not available");
+            self.sync_other_user();
+            return;
+        }
+        crate::user_switch::goto_login_session();
+        self.cancel_prompt();
     }
 
     fn prompt_up(&self) -> bool {
@@ -611,7 +793,11 @@ impl LockUi {
 
     /// Build one monitor's lock window: GNOME's unlock-screen top bar
     /// over the clock curtain and the prompt.
-    fn screen(self: &Rc<Self>, app: Option<&gtk::Application>) -> gtk::Window {
+    fn screen(
+        self: &Rc<Self>,
+        app: Option<&gtk::Application>,
+        monitor: Option<&gtk::gdk::Monitor>,
+    ) -> gtk::Window {
         let window = gtk::Window::new();
         if let Some(app) = app {
             window.set_application(Some(app));
@@ -704,7 +890,7 @@ impl LockUi {
             }
             widget.add_controller(submit_keys);
         }
-        entry.set_hint(crate::lock_auth::DEFAULT_QUESTION);
+        entry.set_hint(tuna_auth_prompt::DEFAULT_QUESTION);
         // The Submit arrow sits inside the entry's right end.
         let next = gtk::Button::from_icon_name("go-next-symbolic");
         next.add_css_class("next-button");
@@ -767,8 +953,50 @@ impl LockUi {
         overlay.set_child(Some(&curtain));
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
+        // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
+        // RTL), one button's size in from both edges (UnlockDialogLayout),
+        // faded with the prompt and reachable only while the prompt is the
+        // page shown.
+        let other_user = gtk::Button::from_icon_name(crate::user_switch::OTHER_USER_ICON);
+        other_user.add_css_class("login-dialog-button");
+        other_user.add_css_class("switch-user-button");
+        other_user.update_property(&[gtk::accessible::Property::Label(
+            crate::user_switch::OTHER_USER_LABEL,
+        )]);
+        other_user.set_tooltip_text(Some(crate::user_switch::OTHER_USER_LABEL));
+        other_user.set_halign(gtk::Align::End);
+        other_user.set_valign(gtk::Align::End);
+        other_user.set_visible(self.other_user_visible());
+        other_user.set_opacity(0.0);
+        other_user.set_can_target(false);
+        other_user.set_can_focus(false);
+        {
+            let (_, natural) = other_user.preferred_size();
+            other_user.set_margin_end(natural.width());
+            other_user.set_margin_bottom(natural.height());
+        }
+        {
+            let (button, curtain) = (other_user.downgrade(), curtain.clone());
+            prompt.connect_opacity_notify(move |prompt| {
+                if let Some(button) = button.upgrade() {
+                    let shown = curtain.active() == Page::Prompt && prompt.opacity() > 0.0;
+                    button.set_opacity(prompt.opacity());
+                    button.set_can_target(shown);
+                    button.set_can_focus(shown);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            other_user.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.other_user_clicked();
+                }
+            });
+        }
+        overlay.add_overlay(&other_user);
         // GNOME's NotificationsBox: the bottom of the column under the
-        // clock and the prompt.
+        // clock and the prompt, raising them when it is taller.
         let notifications = NotificationsBox::new();
         overlay.add_overlay(notifications.widget());
         // GNOME's keyboard box sits over the lock screen too: it opens
@@ -809,28 +1037,60 @@ impl LockUi {
         // Vertical placement: GNOME puts the stack a third of the way
         // down (UnlockDialogLayout), which lands the 1280x800 clock at
         // y 275 and the prompt at y 205. The notifications take the
-        // bottom, never reaching up into the clock.
+        // bottom; taller than the room below the stack, they raise the
+        // stack up to a tenth of the height from the top, and only the
+        // rest of them scrolls. Followed on every surface layout, never
+        // on a tick callback: one that never ends keeps the frame clock
+        // (and the session's frame callbacks) running at the refresh
+        // rate for as long as the lock screen is up, blanked or not
+        // (#1122). GTK's own layout handler, connected while the window
+        // realizes, runs first, so the window is already allocated; a
+        // widget queueing a resize (the clock's text) lays the surface
+        // out again.
         {
             let (clock_box, prompt) = (clock_box.clone(), prompt.clone());
             let scroller = notifications.widget().clone();
-            let last = Cell::new(-1);
-            window.add_tick_callback(move |w, _| {
-                let height = w.height();
-                let (clock_top, prompt_top) = logic::lock_offsets(height);
-                if height != last.get() {
-                    last.set(height);
-                    clock_box.set_margin_top(clock_top);
-                    prompt.set_margin_top(prompt_top);
-                }
-                // The measure includes margins, and may still hold the old
-                // ones for a frame: take the clock's own height.
-                let (_, natural, _, _) = clock_box.measure(gtk::Orientation::Vertical, -1);
-                let clock = natural - clock_box.margin_top() - clock_box.margin_bottom();
-                let room = (height - clock_top - clock).max(0);
-                if scroller.max_content_height() != room {
-                    scroller.set_max_content_height(room);
-                }
-                glib::ControlFlow::Continue
+            let notes_height = Rc::new(notifications.natural_height());
+            let last = Rc::new(Cell::new((-1, -1)));
+            window.connect_realize(move |w| {
+                let Some(surface) = w.surface() else {
+                    return;
+                };
+                let (window, clock_box, prompt, scroller, last) = (
+                    w.downgrade(),
+                    clock_box.clone(),
+                    prompt.clone(),
+                    scroller.clone(),
+                    last.clone(),
+                );
+                let notes_height = notes_height.clone();
+                surface.connect_layout(move |_, _, _| {
+                    let Some(height) = window.upgrade().map(|w| w.height()) else {
+                        return;
+                    };
+                    let (clock_top, prompt_top) = logic::lock_offsets(height);
+                    let stack_top = clock_top - logic::LOCK_CLOCK_MARGIN;
+                    // GNOME's stack is as tall as the taller of the clock
+                    // (with its top margin) and the prompt. Measures
+                    // include margins, and may still hold the old ones
+                    // for a layout: take each one's own height.
+                    let own = |w: &gtk::Box| {
+                        let (_, natural, _, _) = w.measure(gtk::Orientation::Vertical, -1);
+                        natural - w.margin_top() - w.margin_bottom()
+                    };
+                    let stack = (logic::LOCK_CLOCK_MARGIN + own(&clock_box))
+                        .max(prompt_top - stack_top + own(&prompt));
+                    let (rise, shown) =
+                        logic::lock_notifications_layout(height, stack_top, stack, notes_height());
+                    if (height, rise) != last.get() {
+                        last.set((height, rise));
+                        clock_box.set_margin_top(clock_top - rise);
+                        prompt.set_margin_top(prompt_top - rise);
+                    }
+                    if scroller.max_content_height() != shown {
+                        scroller.set_max_content_height(shown);
+                    }
+                });
             });
         }
 
@@ -858,7 +1118,7 @@ impl LockUi {
                 entry.clone(),
                 show_prompt.clone(),
             );
-            keys.connect_key_pressed(move |_, key, _, _| {
+            keys.connect_key_pressed(move |controller, key, _, _| {
                 if key == gtk::gdk::Key::Escape && curtain.active() == Page::Prompt {
                     if let Some(ui) = weak.upgrade() {
                         ui.cancel_prompt();
@@ -871,14 +1131,43 @@ impl LockUi {
                     if key == gtk::gdk::Key::Escape {
                         return glib::Propagation::Stop;
                     }
-                    if matches!(
+                    let enter = matches!(
                         key,
                         gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::ISO_Enter
-                    ) {
+                    );
+                    if enter {
                         trace(&format!(
                             "lock Return received sensitive={}",
                             entry.current().is_sensitive()
                         ));
+                    }
+                    // GNOME's prompt keeps the key focus while its entry
+                    // takes input; a window whose focus went nowhere (the
+                    // entry was shut and its focus dropped) would swallow
+                    // the answer. Give the open entry its focus back and
+                    // this key with it.
+                    let typing = enter
+                        || key == gtk::gdk::Key::BackSpace
+                        || key.to_unicode().is_some_and(|c| !c.is_control());
+                    let lost = entry
+                        .current()
+                        .root()
+                        .is_some_and(|root| root.focus().is_none());
+                    if typing
+                        && lost
+                        && curtain.active() == Page::Prompt
+                        && entry.current().is_sensitive()
+                    {
+                        trace("lock prompt focus restored for typing");
+                        entry.focus();
+                        // The text widget inside the entry takes keys.
+                        let target = entry
+                            .editable()
+                            .delegate()
+                            .map_or_else(|| entry.current(), |text| text.upcast());
+                        if controller.forward(&target) {
+                            return glib::Propagation::Stop;
+                        }
                     }
                     return glib::Propagation::Proceed;
                 }
@@ -1120,6 +1409,18 @@ impl LockUi {
             let lock_keyboard = keyboard.as_ref().map(Rc::downgrade);
             curtain.connect_settled(move |page| {
                 if page != Page::Clock {
+                    // The prompt arrived without a user lift
+                    // (auth-driven show): a sensitive entry takes the
+                    // focus, as on every lift path, so keyboard users
+                    // can type immediately. Already-focused entries
+                    // are unaffected.
+                    if page == Page::Prompt {
+                        if let Some(entry) = entry.upgrade() {
+                            if entry.current().is_sensitive() {
+                                entry.focus();
+                            }
+                        }
+                    }
                     return;
                 }
                 // The prompt is gone: so is its keyboard.
@@ -1193,6 +1494,7 @@ impl LockUi {
 
         let screen = Screen {
             window: window.clone(),
+            monitor: monitor.cloned(),
             curtain,
             clock,
             date,
@@ -1206,6 +1508,7 @@ impl LockUi {
             message_wiggle,
             _hint: hint_fade,
             notifications,
+            other_user,
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);
@@ -1218,6 +1521,14 @@ impl Drop for Screen {
         // Never leave typed text behind in a dead window.
         self.entry.clear();
     }
+}
+
+/// The wait before lock request `attempt` (0 = first retry) after a
+/// refusal: 100 ms, doubling, at most 5 s.
+fn lock_retry_delay(attempt: u32) -> std::time::Duration {
+    const FIRST_MS: u64 = 100;
+    const MAX_MS: u64 = 5_000;
+    std::time::Duration::from_millis(FIRST_MS.saturating_mul(1 << attempt.min(16)).min(MAX_MS))
 }
 
 fn generation_changed(current: &Cell<Option<u64>>, next: Option<u64>) -> bool {
@@ -1288,7 +1599,7 @@ mod auth_transport_ui_tests {
             Box::new(|| logic::ClockFormat::TwentyFourHour),
         );
         ui.sync_connection_generation(Some(0));
-        let window = ui.screen(None);
+        let window = ui.screen(None, None);
         window.present();
         (ui, window)
     }
@@ -1600,5 +1911,132 @@ mod auth_transport_ui_tests {
             "the lock window is destroyed"
         );
         assert_eq!(entry.text.text(), "", "nothing typed survives");
+    }
+
+    fn by_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+        if root.has_css_class(class) {
+            return Some(root.clone());
+        }
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = by_class(&widget, class) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// #1122: a settled lock screen asks its frame clock for nothing, so
+    /// the session owes it no frame callbacks while it sits (blanked or
+    /// not), and the clock and prompt still sit a third of the way down.
+    #[test]
+    #[ignore = "requires owned Xvfb/private D-Bus and explicit lock idle-frames admission"]
+    fn actual_gtk_settled_lock_screen_requests_no_frames() {
+        assert_eq!(
+            std::env::var("TUNA_REQUIRE_LOCK_IDLE_FRAMES").as_deref(),
+            Ok("1")
+        );
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let calls = Rc::new(Calls::default());
+        let app = gtk::Application::new(None::<&str>, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        let ui = LockUi::new(
+            &app,
+            port(&calls),
+            Box::new(|| logic::ClockFormat::TwentyFourHour),
+        );
+        ui.sync_connection_generation(Some(0));
+        let window = ui.screen(None, None);
+        window.set_default_size(1280, 800);
+        window.present();
+        assert!(pump_until(Duration::from_secs(5), || window.is_mapped()
+            && window.height() > 0));
+        // Whatever the first frames ease settles well within this.
+        pump_until(Duration::from_secs(2), || false);
+        let (clock_top, prompt_top) = logic::lock_offsets(window.height());
+        let clock_box = by_class(window.upcast_ref(), "unlock-dialog-clock").unwrap();
+        let prompt = by_class(window.upcast_ref(), "login-dialog-prompt-layout").unwrap();
+        // Not the unallocated window's: the placement followed the layout.
+        assert_ne!(clock_top, logic::lock_offsets(0).0);
+        assert_eq!(clock_box.margin_top(), clock_top);
+        assert_eq!(prompt.margin_top(), prompt_top);
+
+        let clock = window
+            .frame_clock()
+            .expect("a realized window has a frame clock");
+        let frames = Rc::new(Cell::new(0u32));
+        let counter = {
+            let frames = frames.clone();
+            clock.connect_after_paint(move |_| frames.set(frames.get() + 1))
+        };
+        pump_until(Duration::from_millis(1500), || false);
+        assert_eq!(frames.get(), 0, "a settled lock screen runs no frames");
+        // The counter sees a frame the window does ask for.
+        window.queue_draw();
+        assert!(pump_until(Duration::from_secs(2), || frames.get() > 0));
+        pump_until(Duration::from_millis(500), || false);
+        let drawn = frames.get();
+        pump_until(Duration::from_millis(1000), || false);
+        assert_eq!(frames.get(), drawn, "and stops again after it");
+        clock.disconnect(counter);
+        println!(
+            "LOCK-IDLE-FRAMES pass a settled lock screen runs no frame clock; clock and prompt at GNOME's offsets"
+        );
+    }
+}
+
+#[cfg(test)]
+mod lock_retry_tests {
+    use super::lock_retry_delay;
+    use std::time::Duration;
+
+    #[test]
+    fn refused_locks_are_retried_with_a_bounded_backoff() {
+        let delays: Vec<_> = (0..8).map(lock_retry_delay).collect();
+        assert_eq!(
+            delays,
+            [100, 200, 400, 800, 1600, 3200, 5000, 5000].map(Duration::from_millis)
+        );
+        assert_eq!(lock_retry_delay(u32::MAX), Duration::from_secs(5));
+    }
+
+    /// The prompt entry's start inset lives on its text, never on the
+    /// entry's padding. GTK leaves an entry's start padding out of the
+    /// AT-SPI extents it reports for the entry's icons, so a padded entry
+    /// announced the peek icon 17px left of where it is drawn: a click at
+    /// the reported centre landed in the text and never revealed the
+    /// password (V-LOCKDOWN-SHOW-PASSWORD on the installed image, and the
+    /// nested G-LOCKDOWN-SHOW-PASSWORD that clicks the same extents).
+    #[test]
+    fn prompt_entry_keeps_icon_extents_true_by_insetting_the_text() {
+        let css = include_str!("style.css");
+        let rule = |selector: &str| {
+            let start = css
+                .find(&format!("{selector} {{"))
+                .unwrap_or_else(|| panic!("no rule for {selector}"));
+            let body = &css[start..];
+            body[..body.find('}').expect("rule closes")].to_owned()
+        };
+        let entry = rule("window.tuna-lock entry.login-dialog-prompt-entry");
+        assert!(
+            entry.contains("padding: 0 46px 0 0;"),
+            "the entry must have no start padding: {entry}"
+        );
+        assert!(
+            rule("window.tuna-lock entry.login-dialog-prompt-entry > text")
+                .contains("margin-left: 17px;"),
+            "the text carries GNOME's 17px start inset"
+        );
+        for selector in [
+            "window.tuna-lock entry.login-dialog-prompt-entry:focus-within",
+            "window.tuna-lock entry.login-dialog-prompt-entry image",
+        ] {
+            let body = rule(selector);
+            assert!(
+                !body.contains("padding"),
+                "{selector} must not pad the entry"
+            );
+        }
     }
 }

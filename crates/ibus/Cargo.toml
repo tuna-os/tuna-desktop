@@ -1,0 +1,9 @@
+[package]
+name = "tuna-ibus"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "IBus wire values, bus discovery and engine property model shared by Tuna Desktop's input bridge and GTK shell panel"
+
+[dependencies]
+gio.workspace = true

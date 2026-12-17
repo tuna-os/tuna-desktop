@@ -7,11 +7,14 @@
 //! gio) against the compositor's actual Introspect service and capture
 //! `Authority` on a private dbus-daemon.
 //!
-//! The admitted caller is the supervised shell's own process (this test
-//! process is published as the shell): the installed-portal identity needs
-//! a root-owned `/usr/libexec/xdg-desktop-portal-gnome` and is qualified in
-//! the VM. The impostor is a separate process that owns the portal's bus
-//! name without being the installed binary.
+//! The admitted callers are the supervised shell's own connections: the
+//! fixture declares their unique names as the shell's, as the shell does
+//! over its pidfd-pinned control session. The installed-portal identity
+//! needs a root-owned `/usr/libexec/xdg-desktop-portal-gnome` and is
+//! qualified in the VM. The impostor is a separate process that owns the
+//! portal's bus name without being the installed binary; another
+//! connection of this very process (the shell's PID) is not the shell
+//! either.
 
 #[path = "../../shell-gtk/src/introspect_forward.rs"]
 mod introspect_forward;
@@ -28,7 +31,8 @@ use tuna_compositor::capture_security::Authority;
 use tuna_compositor::introspect;
 use tuna_compositor::mutter::WindowSnapshot;
 use tuna_shell_control::introspect::{
-    FORWARDED_INTERFACE, GET_RUNNING_APPLICATIONS_FOR, GET_WINDOWS_FOR, INTERFACE, PATH,
+    CALLER_APP_ID_FOR, FORWARDED_INTERFACE, GET_RUNNING_APPLICATIONS_FOR, GET_WINDOWS_FOR,
+    INTERFACE, PATH,
 };
 use zbus::OwnedVariant;
 
@@ -62,6 +66,8 @@ fn window(id: u64, app: &str, sandboxed: Option<&str>, focused: bool) -> WindowS
 /// sets it up.
 struct Shell {
     main_loop: glib::MainLoop,
+    /// The relay connection's unique name.
+    name: String,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -97,17 +103,19 @@ impl Shell {
                         .expect("shell requests its name");
                     assert_eq!(reply.get::<(u32,)>(), Some((1,)), "primary owner");
                     let main_loop = glib::MainLoop::new(Some(&context), false);
-                    ready.send(main_loop.clone()).unwrap();
+                    let name = connection.unique_name().expect("unique name").to_string();
+                    ready.send((main_loop.clone(), name)).unwrap();
                     main_loop.run();
                     drop(relay);
                 })
                 .unwrap();
         });
-        let main_loop = started
+        let (main_loop, name) = started
             .recv_timeout(Duration::from_secs(10))
             .expect("shell owns org.gnome.Shell");
         Self {
             main_loop,
+            name,
             thread: Some(thread),
         }
     }
@@ -128,6 +136,8 @@ struct Session {
     address: String,
     handle: introspect::Handle,
     authority: Authority,
+    /// The unique names declared as the shell's.
+    shell_names: [String; 2],
     shell: Option<Shell>,
     client: zbus::Connection,
 }
@@ -161,18 +171,23 @@ fn session(windows: Vec<WindowSnapshot>) -> Session {
         .unwrap();
     let address = address.trim().to_owned();
     let authority = Authority::default();
-    authority.publish(false, Some(std::process::id()));
     let handle = introspect::Handle::default();
     handle.publish(windows);
     let builder = zbus::connection::Builder::address(address.as_str());
     assert!(introspect::serve(builder, &handle, authority.clone()).unwrap());
     let shell = Shell::start(&address);
     let client = connect(&address);
+    let shell_names = [
+        shell.name.clone(),
+        client.unique_name().unwrap().to_string(),
+    ];
+    authority.publish(false, shell_names.iter().map(String::as_str));
     Session {
         daemon,
         address,
         handle,
         authority,
+        shell_names,
         shell: Some(shell),
         client,
     }
@@ -246,6 +261,47 @@ fn an_admitted_caller_reads_sandboxed_apps_and_windows_through_org_gnome_shell()
     assert!(all.contains_key("ScreenSize"));
     let version = zbus::block_on(properties.get(interface, "version")).unwrap();
     assert_eq!(u32::try_from(version).unwrap(), 3);
+}
+
+#[test]
+fn transient_only_apps_are_not_running_but_their_dialogs_stay_selectable_through_org_gnome_shell() {
+    // A file picker whose only windows are transient (a provider for another
+    // client's dialog) is not a running app; a dialog focused for a
+    // standalone app is attributed to that app; both stay in GetWindows.
+    let editor = window(
+        1,
+        "org.gnome.TextEditor",
+        Some("org.gnome.TextEditor"),
+        false,
+    );
+    let mut dialog = window(2, "org.gnome.TextEditor", None, true);
+    dialog.standalone = false;
+    let mut picker = window(3, "org.gnome.Nautilus", None, false);
+    picker.standalone = false;
+    let session = session(vec![editor, dialog, picker]);
+
+    let apps: Apps = call_shell(&session.client, "GetRunningApplications")
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+    assert_eq!(apps.len(), 1, "{apps:?}");
+    assert!(!apps.contains_key("org.gnome.Nautilus.desktop"));
+    assert_eq!(
+        Vec::<String>::try_from(apps["org.gnome.TextEditor.desktop"]["active-on-seats"].clone())
+            .unwrap(),
+        vec!["seat0"],
+        "the focused dialog activates its standalone app"
+    );
+
+    let windows: WindowList = call_shell(&session.client, "GetWindows")
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+    let mut ids: Vec<u64> = windows.keys().copied().collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 3], "transient windows remain selectable");
 }
 
 #[test]
@@ -323,7 +379,9 @@ fn a_locked_session_denies_the_list_through_org_gnome_shell() {
         Some("org.gnome.TextEditor"),
         true,
     )]);
-    session.authority.publish(true, Some(std::process::id()));
+    session
+        .authority
+        .publish(true, session.shell_names.iter().map(String::as_str));
     for method in ["GetRunningApplications", "GetWindows"] {
         assert_eq!(
             error_name(call_shell(&session.client, method)),
@@ -331,7 +389,44 @@ fn a_locked_session_denies_the_list_through_org_gnome_shell() {
             "{method}"
         );
     }
-    session.authority.publish(false, Some(std::process::id()));
+    session
+        .authority
+        .publish(false, session.shell_names.iter().map(String::as_str));
+    assert!(call_shell(&session.client, "GetRunningApplications").is_ok());
+}
+
+/// PID reuse, as the bus sees it: another connection with the very PID the
+/// shell runs as (this process) but a unique name the shell never declared
+/// is no shell, through the relay or directly. Before the shell was
+/// recognised by name, a PID match admitted it.
+#[test]
+fn a_caller_with_the_shell_pid_but_an_undeclared_name_is_denied() {
+    let session = session(vec![window(
+        1,
+        "org.gnome.TextEditor",
+        Some("org.gnome.TextEditor"),
+        true,
+    )]);
+    let same_pid = connect(&session.address);
+    for method in ["GetRunningApplications", "GetWindows"] {
+        assert_eq!(
+            error_name(call_shell(&same_pid, method)),
+            ACCESS_DENIED,
+            "relayed {method}"
+        );
+        assert_eq!(
+            error_name(zbus::block_on(same_pid.call_method(
+                Some(tuna_shell_control::introspect::NAME),
+                PATH,
+                Some(INTERFACE),
+                method,
+                &(),
+            ))),
+            ACCESS_DENIED,
+            "direct {method}"
+        );
+    }
+    // The declared names are still the shell.
     assert!(call_shell(&session.client, "GetRunningApplications").is_ok());
 }
 
@@ -392,4 +487,30 @@ fn compositor_change_signals_reach_subscribers_on_org_gnome_shell() {
     }
     members.sort();
     assert_eq!(members, ["RunningApplicationsChanged", "WindowsChanged"]);
+}
+
+/// #1687: the caller identity behind Compass's window contract. Only the
+/// supervised shell may ask who a caller is, and never while locked.
+#[test]
+fn only_the_shell_asks_a_callers_app_id_and_never_while_locked() {
+    let session = session(Vec::new());
+    let other = connect(&session.address);
+    let ask = |asker: &zbus::Connection| {
+        zbus::block_on(asker.call_method(
+            Some(tuna_shell_control::introspect::NAME),
+            PATH,
+            Some(FORWARDED_INTERFACE),
+            CALLER_APP_ID_FOR,
+            &(other.unique_name().unwrap().as_str(),),
+        ))
+    };
+    // A declared shell name gets an answer: this test process has no
+    // Flatpak metadata, and an app scope only when run from one.
+    let id: String = ask(&session.client).unwrap().body().deserialize().unwrap();
+    assert!(!id.contains('/'), "{id}");
+    assert_eq!(error_name(ask(&other)), ACCESS_DENIED, "not the shell");
+    session
+        .authority
+        .publish(true, session.shell_names.iter().map(String::as_str));
+    assert_eq!(error_name(ask(&session.client)), ACCESS_DENIED, "locked");
 }

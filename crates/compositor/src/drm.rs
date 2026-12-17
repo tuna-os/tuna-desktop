@@ -12,7 +12,8 @@
 //! - **Outputs**: every connected connector with its preferred mode and
 //!   a free CRTC, tiled left to right in the same order the output
 //!   inventory uses. Each output renders when its previous page flip
-//!   completed (vblank), so frames are paced by the display.
+//!   completed (vblank), so frames are paced by the display. Connectors
+//!   for lease (non-desktop ones, [`lease`]) stay off the desktop.
 //! - **Input**: libinput on the session's seat. Relative pointer motion
 //!   is accumulated here and clamped to the output union, so the window
 //!   manager keeps receiving absolute positions like the nested backend.
@@ -34,11 +35,11 @@ use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface}
 use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::session::libseat::{LibSeatSession, LibSeatSessionNotifier};
 use smithay::backend::session::{Event as SessionEvent, Session};
-use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::drm::control::{
     self, connector, crtc, Device as ControlDevice, ModeTypeFlags,
 };
+use smithay::reexports::input::event::touch::TouchEventSlot;
 use smithay::reexports::input::event::TabletToolEvent;
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
@@ -47,22 +48,27 @@ use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
 use crate::windows::ManagerInput;
 
 pub mod color;
+pub mod input_drain;
+pub mod lease;
 pub mod libinput;
 pub mod libwacom;
 pub mod privacy;
 pub mod tablet;
+pub mod touch;
 
 /// Scanout surface type: GBM buffers on the DRM device, each queued
-/// frame carrying the presentation feedback of what it drew (#89).
-pub type ScanoutSurface = GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, OutputPresentationFeedback>;
+/// frame carrying the presentation feedback and frame callbacks of what
+/// it drew (#89, #1843).
+pub type ScanoutSurface =
+    GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, crate::frame_timing::QueuedFlip>;
 
 /// A completed page flip: the frame is on the screen.
 pub struct PageFlip {
     /// The flip was the primary output's (it paces fifo and commit
     /// timers, as one output's frame clock does in Mutter).
     pub primary: bool,
-    /// Feedback of the surfaces the frame drew.
-    pub feedback: Option<OutputPresentationFeedback>,
+    /// Presentation feedback and frame callbacks of the surfaces the frame drew.
+    pub flip: Option<crate::frame_timing::QueuedFlip>,
     /// Kernel vblank timestamp on CLOCK_MONOTONIC, when it gave one.
     pub time: Option<std::time::Duration>,
     /// Kernel vblank sequence.
@@ -106,6 +112,8 @@ pub struct DrmOutput {
     /// The mode a just-applied mode change replaced, until its first
     /// commit succeeds: a refused commit returns to it.
     rollback_mode: Option<control::Mode>,
+    rollback_color_mode: Option<crate::display_config::ColorMode>,
+    awaiting_configuration_commit: bool,
     /// A refused commit restored the previous mode since the runtime
     /// last looked ([`DrmBackend::take_mode_reverted`]).
     mode_reverted: bool,
@@ -114,6 +122,19 @@ pub struct DrmOutput {
     pub(crate) scanout_lock: crate::sleep::Scanout,
     /// A frame is queued and its page flip has not completed yet.
     pub pending: bool,
+    /// When the frame now in flight (or last flipped) started rendering.
+    pub render_started: Option<std::time::Instant>,
+    /// When its last page flip completed.
+    flipped_at: Option<std::time::Instant>,
+    /// Kernel vblank timestamp of its last completed page flip.
+    kernel_flipped_at: Option<std::time::Duration>,
+    /// Its flips complete without waiting for a vblank.
+    flips_at_once: bool,
+    pacing_logged: bool,
+    /// The next frame may not start before this: the refresh-rate cap
+    /// for a device that flips at once
+    /// ([`crate::frame_timing::pace_early_flip`], #1542).
+    pub paced_until: Option<std::time::Instant>,
     pub(crate) last_frame: Option<crate::native_repaint::FrameSignature>,
     pub(crate) damage_tracker: Option<smithay::backend::renderer::damage::OutputDamageTracker>,
     wake_trace: bool,
@@ -121,6 +142,9 @@ pub struct DrmOutput {
     color: color::CrtcColor,
     /// The connector's EDID blob, read at discovery.
     edid: Option<Vec<u8>>,
+    connector_color: color::ConnectorColor,
+    pub color_mode: crate::display_config::ColorMode,
+    pub(crate) hdr_buffer: Option<crate::color_output::HdrBuffer>,
     /// The white point programmed on the CRTC.
     white_point: crate::color_manager::WhitePoint,
     /// The connector's privacy screen (#356).
@@ -149,6 +173,32 @@ pub fn mode_spec(mode: &control::Mode) -> crate::display_config::ModeSpec {
 }
 
 impl DrmOutput {
+    pub fn supported_color_modes(&self) -> &'static [crate::display_config::ColorMode] {
+        use crate::display_config::ColorMode;
+        if self.connector_color.caps.supports_bt2100()
+            && is_ten_bit(self.surface.format())
+            && self.hdr_buffer.is_some()
+        {
+            &[ColorMode::Default, ColorMode::Bt2100]
+        } else {
+            &[ColorMode::Default]
+        }
+    }
+    fn stage_color_mode(&mut self, mode: crate::display_config::ColorMode) -> Result<(), String> {
+        if self.surface.surface().is_legacy() {
+            return if mode == crate::display_config::ColorMode::Default {
+                Ok(())
+            } else {
+                Err("HDR requires atomic KMS".into())
+            };
+        }
+        let color = self.connector_color.state(mode)?;
+        self.surface
+            .surface()
+            .set_connector_color(vec![color])
+            .map_err(|error| error.to_string())
+    }
+
     pub fn trace_wake_submission(&mut self) {
         if !std::mem::take(&mut self.wake_trace) {
             return;
@@ -208,14 +258,21 @@ impl DrmOutput {
         }
     }
 
+    fn reset_pacing(&mut self) {
+        self.render_started = None;
+        self.flipped_at = None;
+        self.kernel_flipped_at = None;
+        self.paced_until = None;
+    }
+
     /// Turn the CRTC off (GNOME Settings disabled the monitor): queued
     /// frames are dropped, never presented.
     fn switch_off(&mut self) {
         if !self.enabled {
             return;
         }
-        for mut feedback in self.surface.discard_pending_frames() {
-            feedback.discarded();
+        for flip in self.surface.discard_pending_frames() {
+            flip.discarded();
         }
         if let Err(error) = self.surface.surface().clear() {
             eprintln!("tuna-compositor: drm: {} off: {error}", self.name);
@@ -224,7 +281,10 @@ impl DrmOutput {
         self.enabled = false;
         self.mirror_of = None;
         self.rollback_mode = None;
+        self.rollback_color_mode = None;
+        self.awaiting_configuration_commit = false;
         self.pending = false;
+        self.reset_pacing();
         self.scanout_lock.reset();
         self.last_frame = None;
         self.damage_tracker = None;
@@ -233,15 +293,32 @@ impl DrmOutput {
     /// A frame in a new mode reached the hardware: the mode stays.
     pub fn mode_committed(&mut self) {
         self.rollback_mode = None;
+        self.rollback_color_mode = None;
+        self.awaiting_configuration_commit = false;
     }
 
     /// The first commit in a new mode failed although the atomic test
     /// passed: return to the mode it replaced (Mutter falls back the
     /// same way when a modeset fails). Returns whether it did.
     pub fn revert_failed_mode(&mut self) -> bool {
-        let Some(old) = self.rollback_mode.take() else {
+        let old_color = self.rollback_color_mode.take();
+        let old_mode = self.rollback_mode.take();
+        if old_color.is_none() && old_mode.is_none() {
             return false;
-        };
+        }
+        self.mode_reverted = true;
+        let old = old_mode.unwrap_or_else(|| self.surface.pending_mode());
+        if let Some(mode) = old_color {
+            if let Err(error) = self.stage_color_mode(mode) {
+                eprintln!(
+                    "tuna-compositor: drm: {}: restoring connector encoding failed: {error}",
+                    self.name
+                );
+                return false;
+            }
+            self.color_mode = mode;
+        }
+        self.awaiting_configuration_commit = false;
         let failed = mode_spec(&self.surface.pending_mode()).id();
         if let Err(error) = self.surface.use_mode(old) {
             eprintln!(
@@ -257,7 +334,6 @@ impl DrmOutput {
         self.advertise_mode(old);
         self.last_frame = None;
         self.damage_tracker = None;
-        self.mode_reverted = true;
         eprintln!(
             "tuna-compositor: drm: {}: commit of {failed} failed; back to {}",
             self.name,
@@ -265,6 +341,231 @@ impl DrmOutput {
         );
         true
     }
+}
+
+fn is_ten_bit(format: Fourcc) -> bool {
+    matches!(
+        format,
+        Fourcc::Argb2101010 | Fourcc::Xrgb2101010 | Fourcc::Abgr2101010 | Fourcc::Xbgr2101010
+    )
+}
+
+/// A candidate is usable only after allocation, KMS testing and renderer
+/// binding succeed. The factory drops a failed candidate before retrying, so
+/// its DRM surface releases the CRTC/plane claim before the SDR replacement.
+fn negotiate_renderable_scanout<T>(
+    prefer_ten_bit: bool,
+    mut create_and_probe: impl FnMut(bool) -> Result<T, String>,
+) -> Result<T, String> {
+    if prefer_ten_bit {
+        match create_and_probe(true) {
+            Ok(surface) => return Ok(surface),
+            Err(error) => {
+                eprintln!("tuna-compositor: drm: ten-bit target unavailable; trying SDR: {error}")
+            }
+        }
+    }
+    create_and_probe(false)
+}
+
+/// Shared startup/hotplug discovery. High precision is negotiated once:
+/// capable outputs retain their ten-bit swapchain even in SDR mode.
+/// `keep_mapped` is [`scanout_keep_mapped`] for this device's renderer.
+fn discover_output(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    renderer: &mut GlesRenderer,
+    resources: &control::ResourceHandles,
+    info: &connector::Info,
+    used: &[crtc::Handle],
+    keep_mapped: bool,
+) -> Result<Option<DrmOutput>, String> {
+    use std::os::fd::AsFd;
+    let handle = info.handle();
+    let name = lease::connector_name(info);
+    let crtc_modes: Vec<_> = info
+        .modes()
+        .iter()
+        .map(|mode| crate::display_config::CrtcMode {
+            spec: mode_spec(mode),
+            flags: mode.flags().bits(),
+        })
+        .collect();
+    let preferred = info
+        .modes()
+        .iter()
+        .position(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED));
+    let Some(listed) = crate::display_config::monitor_modes(&crtc_modes, preferred) else {
+        return Ok(None);
+    };
+    let modes: Vec<_> = listed
+        .modes
+        .iter()
+        .map(|&i| (crtc_modes[i].spec, info.modes()[i]))
+        .collect();
+    let mode = modes[listed.preferred].1;
+    let Some(crtc) = info
+        .encoders()
+        .iter()
+        .filter_map(|encoder| drm.get_encoder(*encoder).ok())
+        .flat_map(|encoder| resources.filter_crtcs(encoder.possible_crtcs()))
+        .find(|crtc| !used.contains(crtc))
+    else {
+        return Ok(None);
+    };
+    let edid = color::connector_edid(drm, handle);
+    let mut connector_color = color::ConnectorColor::discover(drm, handle, edid.as_deref());
+    let mut surface =
+        negotiate_renderable_scanout(connector_color.caps.supports_bt2100(), |ten_bit| {
+            use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
+            let surface = drm
+                .create_surface(crtc, mode, &[handle])
+                .map_err(|e| e.to_string())?;
+            // Clear inherited signaling with this session's first framebuffer.
+            // Calibration remains in the separate CRTC path below.
+            if drm.is_atomic() {
+                surface
+                    .set_connector_color(vec![
+                        connector_color.state(crate::display_config::ColorMode::Default)?
+                    ])
+                    .map_err(|e| e.to_string())?;
+            }
+            let formats: &[Fourcc] = if ten_bit {
+                &[
+                    Fourcc::Argb2101010,
+                    Fourcc::Abgr2101010,
+                    Fourcc::Xrgb2101010,
+                    Fourcc::Xbgr2101010,
+                ]
+            } else {
+                &[Fourcc::Argb8888, Fourcc::Xrgb8888]
+            };
+            let mut surface = GbmBufferedSurface::new(
+                surface,
+                GbmAllocator::new(
+                    gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                )
+                .keep_mapped(keep_mapped),
+                formats,
+                renderer
+                    .egl_context()
+                    .dmabuf_render_formats()
+                    .iter()
+                    .copied(),
+            )
+            .map_err(|e| e.to_string())?;
+            // GbmBufferedSurface tests KMS support, not EGL renderability. Probe
+            // every negotiated target independently of FP16/HDR shader support,
+            // including the SDR replacement, before retaining the surface.
+            let (mut dmabuf, _) = surface.next_buffer().map_err(|error| error.to_string())?;
+            let mut target = renderer
+                .bind(&mut dmabuf)
+                .map_err(|error| error.to_string())?;
+            let (w, h) = mode.size();
+            let size = (i32::from(w), i32::from(h)).into();
+            let mut frame = renderer
+                .render(&mut target, size, smithay::utils::Transform::Normal)
+                .map_err(|error| error.to_string())?;
+            frame
+                .clear(
+                    Color32F::new(0.0, 0.0, 0.0, 1.0),
+                    &[Rectangle::from_size(size)],
+                )
+                .map_err(|error| error.to_string())?;
+            frame
+                .finish()
+                .map_err(|error| error.to_string())?
+                .wait()
+                .map_err(|_| "scanout renderability probe was interrupted".to_owned())?;
+            Ok(surface)
+        })?;
+    let (w, h) = mode.size();
+    let size = (i32::from(w), i32::from(h)).into();
+    let hdr_buffer = if connector_color.caps.supports_bt2100() && is_ten_bit(surface.format()) {
+        let probe = crate::color_output::HdrBuffer::new(renderer, size).and_then(|buffer| {
+            let (mut dmabuf, _) = surface.next_buffer().map_err(|error| error.to_string())?;
+            buffer.probe_scanout(renderer, &mut dmabuf)?;
+            Ok(buffer)
+        });
+        match probe {
+            Ok(buffer) => Some(buffer),
+            Err(error) => {
+                eprintln!("tuna-compositor: drm: HDR unavailable: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut color = color::CrtcColor::new(drm, crtc);
+    color.reset(drm);
+    let privacy = privacy::discover(drm, handle);
+    let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
+    let output = Output::new(
+        name.clone(),
+        PhysicalProperties {
+            size: (mm_w as i32, mm_h as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".to_owned(),
+            model: name.clone(),
+        },
+    );
+    let out_mode = Mode::from(mode);
+    output.change_current_state(Some(out_mode), None, None, None);
+    output.set_preferred(out_mode);
+    let native_owner = crate::native_output::device(drm.device_fd().as_fd())
+        .ok()
+        .filter(|device| *device == drm.device_id())
+        .and_then(|device| {
+            crate::native_output::resolve(
+                std::path::Path::new("/sys"),
+                device,
+                &name,
+                u32::from(handle),
+            )
+            .ok()
+        });
+    Ok(Some(DrmOutput {
+        name,
+        crtc,
+        connector: handle,
+        native_owner,
+        surface,
+        output,
+        modes,
+        preferred_mode: listed.preferred,
+        size_mm: (mm_w as i32, mm_h as i32),
+        size,
+        loc: (0, 0),
+        scale: 1.0,
+        transform: 0,
+        enabled: true,
+        mirror_of: None,
+        rollback_mode: None,
+        rollback_color_mode: None,
+        awaiting_configuration_commit: false,
+        mode_reverted: false,
+        pending: false,
+        render_started: None,
+        flipped_at: None,
+        kernel_flipped_at: None,
+        flips_at_once: false,
+        pacing_logged: false,
+        paced_until: None,
+        scanout_lock: Default::default(),
+        last_frame: None,
+        damage_tracker: None,
+        wake_trace: false,
+        color,
+        edid,
+        connector_color,
+        color_mode: crate::display_config::ColorMode::Default,
+        hdr_buffer,
+        white_point: Default::default(),
+        privacy,
+        tint_fallback: false,
+    }))
 }
 
 /// Hardware session state.
@@ -275,10 +576,14 @@ pub struct DrmBackend {
     pub drm: DrmDevice,
     /// GLES renderer on the device's EGL display.
     pub renderer: GlesRenderer,
+    gbm: GbmDevice<DrmDeviceFd>,
     /// Lit outputs, primary first.
     pub outputs: Vec<DrmOutput>,
     /// libinput context, suspended while the session is paused.
     pub libinput: Libinput,
+    /// Drains libinput's queue on the next dispatch: what `resume` queued
+    /// (the devices present again) does not make its fd readable.
+    input_drain: calloop::ping::Ping,
     /// Whether the session currently owns the VT.
     pub active: bool,
     sleep_reset_pending: bool,
@@ -290,31 +595,47 @@ pub struct DrmBackend {
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
     corner_pressure: crate::corner_pressure::CornerPressure,
+    /// Dash to Dock's pressure barriers, and the outputs whose hidden
+    /// dock a push revealed since the runtime last looked.
+    dock_pressure: crate::dock_pressure::DockPressure,
+    dock_revealed: Vec<String>,
     hot_corner_active: bool,
     relative_motion_events: u64,
-    ctrl: bool,
-    alt: bool,
+    /// Ctrl+Alt+F<n> VT switching (Mutter's `switch-to-session-<n>`).
+    vt_chord: VtChord,
     /// libinput devices, for GNOME's touchpad and mouse settings (#60).
     devices: Vec<smithay::reexports::input::Device>,
+    /// Caps/Num/Scroll Lock LEDs on every keyboard, from the seat's XKB
+    /// state (Mutter's `meta_seat_impl_sync_leds_in_impl`).
+    keyboard_leds: crate::keyboard_leds::KeyboardLeds,
     /// Mutter's seat touch-mode and the last pointing device, for the
     /// on-screen keyboard's auto-show (#349).
     touch_mode: crate::osk::TouchMode,
     input_settings: tuna_shell_control::InputSettings,
     /// Drawing tablets and pads (P-IN-05).
     tablets: tablet::Tablets,
+    /// Touchscreens and the monitor each drives (P-DS-04).
+    touchscreens: touch::Touchscreens,
     /// Bumped by every applied layout, reverted mode or connector
     /// hotplug (#340).
     layout_generation: u64,
+    rollback_layout: Option<Vec<crate::display_config::OutputLayout>>,
+    connectors_changed: bool,
+    /// The lid switches (by libinput sysname) that last reported the lid
+    /// closed. A switch re-added after a VT switch or suspend counts as
+    /// open until libinput reports its initial closed state, which it
+    /// does in the same dispatch.
+    closed_lids: Vec<String>,
     /// Mutter's privacy screen policy (#356).
     privacy: crate::privacy_screen::PrivacyScreens,
     /// A setting read that arrived off-seat, applied on activation.
     privacy_read_pending: Option<bool>,
     /// A setting write the runtime owes GSettings (the hotkey).
     privacy_write: Option<bool>,
-    /// What lighting a newly connected connector needs (hotplug).
-    gbm: GbmDevice<DrmDeviceFd>,
-    render_formats: smithay::backend::allocator::format::FormatSet,
-    native_device: Option<u64>,
+    /// Scanout buffers stay mapped for their life: OpenGL is software.
+    keep_scanout_mapped: bool,
+    /// Connectors `TUNA_DEBUG_LEASE_CONNECTORS` keeps off the desktop for lease.
+    lease_names: Vec<String>,
 }
 
 /// Connectors a hotplug rescan found connected or gone, by name.
@@ -336,8 +657,9 @@ pub struct DrmSources {
     pub session: LibSeatSessionNotifier,
     /// VBlank and device errors.
     pub drm: DrmDeviceNotifier,
-    /// Input events.
-    pub input: LibinputInputBackend,
+    /// Input events; drains what libinput queued for the devices already
+    /// present on the loop's first dispatch.
+    pub input: input_drain::Draining<input_drain::LibinputSource>,
     /// DRM device `change` uevents (privacy screen hw-state, #356);
     /// `None` when udev cannot be monitored.
     pub udev: Option<smithay::backend::udev::UdevBackend>,
@@ -378,6 +700,84 @@ pub fn vt_for_key(keycode: u32) -> Option<i32> {
     }
 }
 
+/// What the backend does with one key for Ctrl+Alt+F<n> VT switching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VtKey {
+    /// The chord: switch to this VT and deliver the key to nobody.
+    Switch(i32),
+    /// The release of a function key whose press switched VT.
+    Swallow,
+    /// Not the chord: the key goes on to the seat.
+    Forward,
+}
+
+/// Ctrl+Alt+F1..F12, Mutter 51's non-maskable `switch-to-session-<n>`
+/// bindings: it works locked, in the overview and under a client's
+/// shortcut inhibitor. It tracks each physical Ctrl and Alt key, so
+/// releasing one of two held Ctrl keys keeps the chord armed, and it
+/// swallows the release of a function key whose press switched VT, as a
+/// Mutter binding consumes its release; the focused client never gets an
+/// unpaired release.
+#[derive(Debug, Default)]
+pub struct VtChord {
+    /// Bit 0 left, bit 1 right.
+    ctrl: u8,
+    alt: u8,
+    /// Function keys pressed as a chord whose release is still due.
+    switched: Vec<u32>,
+}
+
+impl VtChord {
+    /// One evdev key event.
+    pub fn key(&mut self, code: u32, pressed: bool) -> VtKey {
+        let set = |mask: &mut u8, bit: u8| {
+            if pressed {
+                *mask |= bit;
+            } else {
+                *mask &= !bit;
+            }
+        };
+        match code {
+            KEY_LEFTCTRL => set(&mut self.ctrl, 1),
+            KEY_RIGHTCTRL => set(&mut self.ctrl, 2),
+            KEY_LEFTALT => set(&mut self.alt, 1),
+            KEY_RIGHTALT => set(&mut self.alt, 2),
+            _ => {}
+        }
+        if pressed {
+            if self.ctrl != 0 && self.alt != 0 {
+                if let Some(vt) = vt_for_key(code) {
+                    if !self.switched.contains(&code) {
+                        self.switched.push(code);
+                    }
+                    return VtKey::Switch(vt);
+                }
+            }
+            // A plain press of a key whose chord release never came: its
+            // own release belongs to the client again.
+            self.switched.retain(|&k| k != code);
+            return VtKey::Forward;
+        }
+        match self.switched.iter().position(|&k| k == code) {
+            Some(i) => {
+                self.switched.swap_remove(i);
+                VtKey::Swallow
+            }
+            None => VtKey::Forward,
+        }
+    }
+
+    /// The session paused: Ctrl and Alt are released on the other VT,
+    /// out of our sight, and a resumed device reports no key held when it
+    /// came back, so no modifier stays armed for the next F-key. A
+    /// switching key's release is still swallowed: libinput reports it as
+    /// the revoked device goes away, before or after the pause.
+    pub fn session_paused(&mut self) {
+        self.ctrl = 0;
+        self.alt = 0;
+    }
+}
+
 /// Clamp a pointer position into the union of output rectangles.
 pub fn clamp_to_outputs(
     pos: Point<f64, Logical>,
@@ -410,6 +810,7 @@ fn startup_connectors(outputs: &[DrmOutput]) -> Vec<crate::display_config::Start
             name: o.name.clone(),
             modes: o.modes.iter().map(|(spec, _)| *spec).collect(),
             preferred: o.preferred_mode,
+            supported_color_modes: o.supported_color_modes().to_vec(),
         })
         .collect()
 }
@@ -424,143 +825,13 @@ pub fn fallback_scale() -> f64 {
         .unwrap_or(1.0)
 }
 
-/// What lighting a connector needs from the device: at startup and on
-/// hotplug.
-struct Lighting<'a> {
-    gbm: &'a GbmDevice<DrmDeviceFd>,
-    render_formats: &'a smithay::backend::allocator::format::FormatSet,
-    native_device: Option<u64>,
-    resources: &'a control::ResourceHandles,
-}
-
-impl Lighting<'_> {
-    /// Light one connected connector at its preferred mode on a CRTC
-    /// not in `used`: Mutter's monitor modes, a GBM swapchain and the
-    /// wl_output it will be advertised as. `None` when it cannot be lit
-    /// (the reason is logged).
-    fn open(
-        &self,
-        drm: &mut DrmDevice,
-        handle: connector::Handle,
-        info: &connector::Info,
-        used: &[crtc::Handle],
-    ) -> Option<DrmOutput> {
-        // Mutter's monitor modes (#340): every connector mode,
-        // deduplicated and sorted; the output starts in the preferred
-        // one.
-        let crtc_modes: Vec<crate::display_config::CrtcMode> = info
-            .modes()
-            .iter()
-            .map(|m| crate::display_config::CrtcMode {
-                spec: mode_spec(m),
-                flags: m.flags().bits(),
-            })
-            .collect();
-        let kernel_preferred = info
-            .modes()
-            .iter()
-            .position(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED));
-        let listed = crate::display_config::monitor_modes(&crtc_modes, kernel_preferred)?;
-        let modes: Vec<(crate::display_config::ModeSpec, control::Mode)> = listed
-            .modes
-            .iter()
-            .map(|&i| (crtc_modes[i].spec, info.modes()[i]))
-            .collect();
-        let preferred_mode = listed.preferred;
-        let mode = modes[preferred_mode].1;
-        let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
-        let Some(crtc) = info
-            .encoders()
-            .iter()
-            .filter_map(|enc| drm.get_encoder(*enc).ok())
-            .flat_map(|enc| self.resources.filter_crtcs(enc.possible_crtcs()))
-            .find(|crtc| !used.contains(crtc))
-        else {
-            eprintln!("tuna-compositor: drm: skip connector {name}: no free CRTC");
-            return None;
-        };
-        let surface = match drm.create_surface(crtc, mode, &[handle]) {
-            Ok(surface) => surface,
-            Err(e) => {
-                eprintln!("tuna-compositor: drm: skip connector {name}: {e}");
-                return None;
-            }
-        };
-        let allocator = GbmAllocator::new(
-            self.gbm.clone(),
-            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-        );
-        let surface = match GbmBufferedSurface::new(
-            surface,
-            allocator,
-            &[Fourcc::Argb8888, Fourcc::Xrgb8888],
-            self.render_formats.iter().copied(),
-        ) {
-            Ok(surface) => surface,
-            Err(e) => {
-                eprintln!("tuna-compositor: drm: skip connector {name}: {e}");
-                return None;
-            }
-        };
-        // A ramp or matrix a previous owner left must not stay.
-        let mut color = color::CrtcColor::new(drm, crtc);
-        color.reset(drm);
-        let edid = color::connector_edid(drm, handle);
-        let privacy = privacy::discover(drm, handle);
-        let (w, h) = mode.size();
-        let size: Size<i32, Physical> = (i32::from(w), i32::from(h)).into();
-        let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
-        let output = Output::new(
-            name.clone(),
-            PhysicalProperties {
-                size: (mm_w as i32, mm_h as i32).into(),
-                subpixel: Subpixel::Unknown,
-                make: "Tuna Desktop".to_owned(),
-                model: name.clone(),
-            },
-        );
-        let out_mode = Mode::from(mode);
-        output.change_current_state(Some(out_mode), None, None, None);
-        output.set_preferred(out_mode);
-        let native_owner = self.native_device.and_then(|device| {
-            crate::native_output::resolve(
-                std::path::Path::new("/sys"),
-                device,
-                &name,
-                u32::from(handle),
-            )
-            .ok()
-        });
-        Some(DrmOutput {
-            name,
-            crtc,
-            connector: handle,
-            native_owner,
-            surface,
-            output,
-            modes,
-            preferred_mode,
-            size_mm: (mm_w as i32, mm_h as i32),
-            size,
-            loc: (0, 0),
-            scale: 1.0,
-            transform: 0,
-            enabled: true,
-            mirror_of: None,
-            rollback_mode: None,
-            mode_reverted: false,
-            pending: false,
-            scanout_lock: Default::default(),
-            last_frame: None,
-            damage_tracker: None,
-            wake_trace: false,
-            color,
-            edid,
-            white_point: Default::default(),
-            privacy,
-            tint_fallback: false,
-        })
-    }
+/// Whether scanout buffers stay mapped for their life
+/// ([`GbmAllocator::keep_mapped`]): only when OpenGL (`GL_RENDERER`) is
+/// Mesa's software rasterizer. On KMS that is kms_swrast, which otherwise
+/// maps and unmaps the target for every frame it draws, faulting its pages
+/// in again each time (#503). A hardware driver may copy a buffer to map it.
+fn scanout_keep_mapped(gl_renderer: Option<&str>) -> bool {
+    gl_renderer.is_some_and(tuna_shell_control::gl::is_software_renderer)
 }
 
 impl DrmBackend {
@@ -583,6 +854,32 @@ impl DrmBackend {
             .filter(|owner| owner.drm_device == device)
             .cloned()
             .collect()
+    }
+
+    /// The CRTCs and primary planes the desktop outputs own, which the
+    /// lease device never leases.
+    pub fn desktop_resources(&self) -> (Vec<crtc::Handle>, Vec<control::plane::Handle>) {
+        (
+            self.outputs.iter().map(|o| o.crtc).collect(),
+            self.outputs.iter().map(|o| o.surface.plane()).collect(),
+        )
+    }
+
+    /// The `wp_drm_lease_device_v1` global for this device (Mutter's
+    /// native backend only); it never leases the desktop's CRTCs and
+    /// primary planes.
+    pub fn lease_device(
+        &self,
+        dh: &smithay::reexports::wayland_server::DisplayHandle,
+    ) -> Result<lease::LeaseDevice, String> {
+        let (crtcs, planes) = self.desktop_resources();
+        lease::LeaseDevice::new(
+            dh,
+            &self.drm,
+            crtcs,
+            planes,
+            lease::debug_lease_connectors(),
+        )
     }
 
     /// Open the seat, the primary GPU, every connected output, and
@@ -619,38 +916,62 @@ impl DrmBackend {
         let egl = unsafe { EGLDisplay::new(gbm.clone()) }
             .map_err(|e| err("egl display")(e.to_string()))?;
         let context = EGLContext::new(&egl).map_err(|e| err("egl context")(e.to_string()))?;
-        let render_formats = context.dmabuf_render_formats().clone();
         // SAFETY: the context is current on this thread only.
-        let renderer =
+        let mut renderer =
             unsafe { GlesRenderer::new(context) }.map_err(|e| err("gles")(e.to_string()))?;
+        let keep_scanout_mapped =
+            scanout_keep_mapped(crate::runtime::gl_renderer_name(&mut renderer).as_deref());
+        if keep_scanout_mapped {
+            eprintln!("tuna-compositor: drm: software rendering; scanout buffers stay mapped");
+        }
 
         let resources = drm
             .resource_handles()
             .map_err(|e| err("drm resources")(e.to_string()))?;
-        use std::os::fd::AsFd;
-        let native_device = crate::native_output::device(drm.device_fd().as_fd())
-            .ok()
-            .filter(|device| *device == drm.device_id());
-        let mut outputs: Vec<DrmOutput> = Vec::new();
+        let mut used: Vec<crtc::Handle> = Vec::new();
+        let mut outputs = Vec::new();
+        let lease_names = lease::debug_lease_connectors();
+        let mut for_lease = 0usize;
         for handle in resources.connectors() {
-            let Ok(info) = drm.get_connector(*handle, false) else {
-                continue;
+            let info = match drm.get_connector(*handle, true) {
+                Ok(info) => info,
+                Err(error) => {
+                    eprintln!("tuna-compositor: drm: skip connector: {error}");
+                    continue;
+                }
             };
             if info.state() != connector::State::Connected {
                 continue;
             }
-            let used: Vec<crtc::Handle> = outputs.iter().map(|o| o.crtc).collect();
-            let lighting = Lighting {
-                gbm: &gbm,
-                render_formats: &render_formats,
-                native_device,
-                resources: &resources,
-            };
-            if let Some(out) = lighting.open(&mut drm, *handle, &info, &used) {
-                outputs.push(out);
+            let name = lease::connector_name(&info);
+            // Connectors for lease never join the desktop (Mutter's
+            // meta_gpu_kms_read_current skips non-desktop ones).
+            if lease::is_for_lease(&name, lease::non_desktop(&drm, *handle), &lease_names) {
+                eprintln!("tuna-compositor: drm: connector {name} is for lease, not the desktop");
+                for_lease += 1;
+                continue;
+            }
+            match discover_output(
+                &mut drm,
+                &gbm,
+                &mut renderer,
+                &resources,
+                &info,
+                &used,
+                keep_scanout_mapped,
+            ) {
+                Ok(Some(output)) => {
+                    used.push(output.crtc);
+                    outputs.push(output);
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("tuna-compositor: drm: skip connector: {error}"),
             }
         }
-        if outputs.is_empty() {
+        // Mutter runs with no monitor at all; a device whose connected
+        // connectors are all for lease (a headset alone) still starts, so
+        // the lease device can offer them. Nothing connected stays an error.
+        if outputs.is_empty() && for_lease == 0 {
             return Err(DrmInitError(format!(
                 "no connected output on {}",
                 path.display()
@@ -670,13 +991,21 @@ impl DrmBackend {
         libinput
             .udev_assign_seat(&seat)
             .map_err(|()| DrmInitError(format!("libinput: cannot assign seat {seat}")))?;
-        let input = LibinputInputBackend::new(libinput.clone());
+        // The devices already present are queued now, without making the
+        // fd readable: the draining source hands them over on the loop's
+        // first dispatch instead of at the first later input (Mutter's
+        // seat processes its events right after assigning it).
+        let (input, input_drain) =
+            input_drain::Draining::new(input_drain::LibinputSource::new(libinput.clone()))
+                .map_err(|e| DrmInitError(format!("libinput: drain ping: {e}")))?;
         let mut backend = Self {
             session,
             drm,
             renderer,
+            gbm,
             outputs,
             libinput,
+            input_drain,
             active: true,
             sleep_reset_pending: false,
             powered_off: false,
@@ -684,24 +1013,32 @@ impl DrmBackend {
             wake_scanout_blocked: false,
             wake_event_traces: 0,
             pointer: (0.0, 0.0).into(),
-            ctrl: false,
-            alt: false,
+            vt_chord: VtChord::default(),
             devices: Vec::new(),
+            keyboard_leds: Default::default(),
             touch_mode: Default::default(),
             input_settings: Default::default(),
             tablets: Default::default(),
+            touchscreens: Default::default(),
             corner_pressure: Default::default(),
+            dock_pressure: Default::default(),
+            dock_revealed: Vec::new(),
             hot_corner_active: true,
             relative_motion_events: 0,
             layout_generation: 0,
+            rollback_layout: None,
+            connectors_changed: false,
+            closed_lids: Vec::new(),
             privacy: Default::default(),
             privacy_read_pending: None,
             privacy_write: None,
-            gbm,
-            render_formats,
-            native_device,
+            keep_scanout_mapped,
+            lease_names,
         };
-        if let Err(error) = backend.apply_layout(&layouts) {
+        // With every connector for lease there is no layout to apply.
+        if backend.outputs.is_empty() {
+            eprintln!("tuna-compositor: drm: no desktop output; every connector is for lease");
+        } else if let Err(error) = backend.apply_layout(&layouts) {
             // A stored mode the kernel refused: Mutter falls back to its
             // default configuration the same way.
             eprintln!("tuna-compositor: drm: stored display configuration not applied: {error}");
@@ -711,13 +1048,14 @@ impl DrmBackend {
                 .map_err(|e| DrmInitError(format!("output layout: {e}")))?;
         }
         backend.log_outputs();
-        let (first_w, first_h) = backend.outputs[0].logical_size();
-        let first_loc = backend.outputs[0].loc;
-        backend.pointer = (
-            f64::from(first_loc.0) + f64::from(first_w) / 2.0,
-            f64::from(first_loc.1) + f64::from(first_h) / 2.0,
-        )
-            .into();
+        if let Some(first) = backend.outputs.first() {
+            let (first_w, first_h) = first.logical_size();
+            backend.pointer = (
+                f64::from(first.loc.0) + f64::from(first_w) / 2.0,
+                f64::from(first.loc.1) + f64::from(first_h) / 2.0,
+            )
+                .into();
+        }
         // Connector hotplug arrives as a udev change of the DRM device,
         // as Mutter's MetaUdev reports it (`hotplug` signal).
         let udev = match smithay::backend::udev::UdevBackend::new(&seat) {
@@ -782,14 +1120,12 @@ impl DrmBackend {
         startup_connectors(&self.outputs)
     }
 
-    /// Connector hotplug (Mutter's `meta_kms_update_states_sync` after
-    /// udev's change event): every connector is probed again; outputs
-    /// whose connector went away are dropped (queued frames discarded,
-    /// their CRTC switched off and free again) and newly connected
-    /// connectors are lit at their preferred mode. The runtime then
-    /// configures the new monitor set. Nothing is probed off-seat:
-    /// activation rescans.
-    pub fn rescan_connectors(&mut self) -> ConnectorChanges {
+    /// Reprobe every connector on-seat, using the same EDID, format and
+    /// renderer admission as startup. Replaced sinks cannot retain a cached
+    /// HDR capability. Connectors now for lease leave the desktop; new ones
+    /// are lit on a CRTC neither the desktop nor a lease (`leased_crtcs`)
+    /// holds. Runtime owns the stored/current/previous layout policy.
+    pub fn rescan_connectors(&mut self, leased_crtcs: &[crtc::Handle]) -> ConnectorChanges {
         let mut changes = ConnectorChanges::default();
         if !self.active || !self.drm.is_active() {
             return changes;
@@ -801,45 +1137,93 @@ impl DrmBackend {
                 return changes;
             }
         };
-        let mut index = 0;
-        while index < self.outputs.len() {
+        let mut protocol_outputs = Vec::new();
+        self.outputs.retain_mut(|out| {
             let connected = self
                 .drm
-                .get_connector(self.outputs[index].connector, true)
-                .is_ok_and(|info| info.state() == connector::State::Connected);
-            if connected {
-                index += 1;
-                continue;
+                .get_connector(out.connector, true)
+                .is_ok_and(|info| {
+                    info.state() == connector::State::Connected
+                        && !lease::is_for_lease(
+                            &out.name,
+                            lease::non_desktop(&self.drm, out.connector),
+                            &self.lease_names,
+                        )
+                });
+            let edid = connected
+                .then(|| color::connector_edid(&self.drm, out.connector))
+                .flatten();
+            let caps =
+                color::ConnectorColor::discover(&self.drm, out.connector, edid.as_deref()).caps;
+            if !connected || out.edid != edid || out.connector_color.caps != caps {
+                if connected {
+                    protocol_outputs.push((out.connector, out.output.clone()));
+                }
+                for flip in out.surface.discard_pending_frames() {
+                    flip.discarded();
+                }
+                out.switch_off();
+                changes.removed.push(out.name.clone());
+                false
+            } else {
+                true
             }
-            let mut gone = self.outputs.remove(index);
-            for mut feedback in gone.surface.discard_pending_frames() {
-                feedback.discarded();
-            }
-            changes.removed.push(gone.name.clone());
-        }
+        });
+        let mut used: Vec<crtc::Handle> = self
+            .outputs
+            .iter()
+            .map(|out| out.crtc)
+            .chain(leased_crtcs.iter().copied())
+            .collect();
         for handle in resources.connectors() {
-            if self.outputs.iter().any(|o| o.connector == *handle) {
+            if self.outputs.iter().any(|out| out.connector == *handle) {
                 continue;
             }
-            let Ok(info) = self.drm.get_connector(*handle, true) else {
-                continue;
+            let info = match self.drm.get_connector(*handle, true) {
+                Ok(info) => info,
+                Err(error) => {
+                    eprintln!("tuna-compositor: drm: hotplug connector: {error}");
+                    continue;
+                }
             };
             if info.state() != connector::State::Connected {
                 continue;
             }
-            let used: Vec<crtc::Handle> = self.outputs.iter().map(|o| o.crtc).collect();
-            let lighting = Lighting {
-                gbm: &self.gbm,
-                render_formats: &self.render_formats,
-                native_device: self.native_device,
-                resources: &resources,
-            };
-            if let Some(out) = lighting.open(&mut self.drm, *handle, &info, &used) {
-                changes.added.push(out.name.clone());
-                self.outputs.push(out);
+            let name = lease::connector_name(&info);
+            if lease::is_for_lease(
+                &name,
+                lease::non_desktop(&self.drm, *handle),
+                &self.lease_names,
+            ) {
+                continue;
+            }
+            match discover_output(
+                &mut self.drm,
+                &self.gbm,
+                &mut self.renderer,
+                &resources,
+                &info,
+                &used,
+                self.keep_scanout_mapped,
+            ) {
+                Ok(Some(mut output)) => {
+                    if let Some((_, protocol)) = protocol_outputs
+                        .iter()
+                        .find(|(connector, _)| connector == handle)
+                    {
+                        output.output = protocol.clone();
+                    }
+                    used.push(output.crtc);
+                    changes.added.push(output.name.clone());
+                    self.outputs.push(output);
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("tuna-compositor: drm: hotplug connector: {error}"),
             }
         }
         if !changes.is_empty() {
+            self.rollback_layout = None;
+            self.connectors_changed = true;
             self.layout_generation += 1;
         }
         changes
@@ -859,6 +1243,7 @@ impl DrmBackend {
         layouts: &[crate::display_config::OutputLayout],
     ) -> Result<(), String> {
         let mut plan = Vec::with_capacity(layouts.len());
+        let mut prepared_hdr = Vec::new();
         for layout in layouts {
             let index = self
                 .outputs
@@ -869,6 +1254,12 @@ impl DrmBackend {
                 None => None,
                 Some(enabled) => {
                     let out = &self.outputs[index];
+                    if !out.supported_color_modes().contains(&enabled.color_mode) {
+                        return Err(format!(
+                            "{}: color mode {} is unsupported by the native pipeline",
+                            out.name, enabled.color_mode as u32
+                        ));
+                    }
                     let mode = match enabled.mode {
                         None => out.surface.pending_mode(),
                         Some(spec) => out
@@ -880,6 +1271,19 @@ impl DrmBackend {
                                 format!("mode {} not available on {}", spec.id(), out.name)
                             })?,
                     };
+                    let (w, h) = mode.size();
+                    let size = (i32::from(w), i32::from(h)).into();
+                    if enabled.color_mode == crate::display_config::ColorMode::Bt2100
+                        && !out
+                            .hdr_buffer
+                            .as_ref()
+                            .is_some_and(|buffer| buffer.fits(size))
+                    {
+                        prepared_hdr.push((
+                            index,
+                            crate::color_output::HdrBuffer::new(&mut self.renderer, size)?,
+                        ));
+                    }
                     Some((enabled, mode))
                 }
             };
@@ -888,35 +1292,54 @@ impl DrmBackend {
         if plan.iter().all(|(_, target)| target.is_none()) {
             return Err("at least one output must stay on".into());
         }
-        // Test phase: nothing visible changes yet.
-        let mut tested: Vec<(usize, control::Mode)> = Vec::new();
+        let previous = crate::display_config::output_layouts(&self.display_state().live_config());
+        // Nothing visible changes during preflight. Test connector metadata,
+        // colorspace, bit depth, mode and the real negotiated framebuffer in
+        // one atomic request, then undo every staged change on any refusal.
+        let mut tested = Vec::new();
         for (index, target) in &plan {
-            let Some((_, mode)) = target else {
+            let Some((enabled, mode)) = target else {
                 continue;
             };
-            let result = {
-                let out = &mut self.outputs[*index];
-                let old = out.surface.pending_mode();
-                if old == *mode && out.enabled {
-                    continue;
-                }
-                out.surface.use_mode(*mode).map(|()| old).map_err(|error| {
-                    format!(
-                        "{}: the kernel refused {}: {error}",
-                        out.name,
-                        mode_spec(mode).id()
-                    )
+            let out = &mut self.outputs[*index];
+            let old = out.surface.pending_mode();
+            let old_color = out.color_mode;
+            tested.push((*index, old, old_color));
+            let result = out
+                .stage_color_mode(enabled.color_mode)
+                .and_then(|()| {
+                    out.surface
+                        .use_mode(*mode)
+                        .map_err(|error| error.to_string())
                 })
-            };
-            match result {
-                Ok(old) => tested.push((*index, old)),
-                Err(message) => {
-                    for (index, old) in tested.into_iter().rev() {
-                        let _ = self.outputs[index].surface.use_mode(old);
+                .and_then(|()| {
+                    out.surface
+                        .test_next_buffer()
+                        .map_err(|error| error.to_string())
+                });
+            if let Err(error) = result {
+                for (index, old, old_color) in tested.into_iter().rev() {
+                    let output = &mut self.outputs[index];
+                    if let Err(rollback_error) = output.stage_color_mode(old_color).and_then(|()| {
+                        output
+                            .surface
+                            .use_mode(old)
+                            .map_err(|error| error.to_string())
+                    }) {
+                        eprintln!("tuna-compositor: drm: {}: rolling back tested configuration failed: {rollback_error}", output.name);
                     }
-                    return Err(message);
                 }
+                return Err(format!(
+                    "{}: native configuration refused: {error}",
+                    self.outputs[*index].name
+                ));
             }
+        }
+        if self.rollback_layout.is_none() {
+            self.rollback_layout = Some(previous);
+        }
+        for (index, buffer) in prepared_hdr {
+            self.outputs[index].hdr_buffer = Some(buffer);
         }
         // Commit phase.
         for (index, target) in plan {
@@ -925,18 +1348,17 @@ impl DrmBackend {
                 out.switch_off();
                 continue;
             };
-            let replaced = tested
-                .iter()
-                .find(|(i, _)| *i == index)
-                .map(|(_, old)| *old);
+            let replaced = tested.iter().find(|(i, _, _)| *i == index);
+            out.rollback_mode = replaced.map(|(_, mode, _)| *mode);
+            out.rollback_color_mode = replaced.map(|(_, _, color)| *color);
+            out.awaiting_configuration_commit = true;
             if !out.enabled {
                 out.surface.reset_buffers();
                 out.pending = false;
                 out.scanout_lock.reset();
-                out.rollback_mode = None;
-            } else if replaced.is_some() {
-                out.rollback_mode = replaced;
             }
+            out.reset_pacing();
+            out.color_mode = layout.color_mode;
             out.enabled = true;
             out.mirror_of = layout.mirror_of.clone();
             let (w, h) = mode.size();
@@ -996,9 +1418,49 @@ impl DrmBackend {
             reverted |= std::mem::take(&mut out.mode_reverted);
         }
         if reverted {
+            if let Some(previous) = self.rollback_layout.take() {
+                if let Err(error) = self.apply_layout(&previous) {
+                    eprintln!(
+                        "tuna-compositor: drm: restoring display configuration failed: {error}"
+                    );
+                }
+                self.rollback_layout = None;
+            }
             self.layout_generation += 1;
+        } else if self
+            .outputs
+            .iter()
+            .all(|out| !out.awaiting_configuration_commit)
+        {
+            self.rollback_layout = None;
         }
         reverted
+    }
+
+    /// The earliest refresh-rate cap on an enabled output, if any
+    /// ([`DrmOutput::paced_until`]).
+    pub fn paced_until(&self) -> Option<std::time::Instant> {
+        self.outputs
+            .iter()
+            .filter(|out| out.enabled)
+            .filter_map(|out| out.paced_until)
+            .min()
+    }
+
+    pub fn configuration_pending(&self) -> bool {
+        self.outputs
+            .iter()
+            .any(|out| out.awaiting_configuration_commit || out.mode_reverted)
+    }
+
+    /// Whether a laptop lid is closed (Mutter's `lid-is-closed`), from
+    /// libinput's lid switches.
+    pub fn lid_closed(&self) -> bool {
+        !self.closed_lids.is_empty()
+    }
+
+    pub fn take_connectors_changed(&mut self) -> bool {
+        std::mem::take(&mut self.connectors_changed)
     }
 
     /// Whether KMS properties can be programmed now (on-seat).
@@ -1125,6 +1587,8 @@ impl DrmBackend {
                     modes: out.modes.iter().map(|(spec, _)| *spec).collect(),
                     preferred: out.preferred_mode,
                     current: out.enabled.then(|| out.current_mode_index()).flatten(),
+                    color_mode: out.color_mode,
+                    supported_color_modes: out.supported_color_modes().to_vec(),
                     privacy_screen: out.privacy.state(),
                 }
             })
@@ -1160,18 +1624,24 @@ impl DrmBackend {
     }
 
     /// The monitors Mutter's colour manager registers with colord: every
-    /// connector with its EDID identity and CRTC gamma size; the first
-    /// output is primary.
+    /// connector with its EDID identity and CRTC gamma size. The primary
+    /// is the primary leader (`meta_monitor_is_primary`), the first lit
+    /// leader as in [`Self::display_state`], not whichever output is
+    /// first: a switched-off or mirroring output is never primary.
     pub fn colord_monitors(&self) -> Vec<crate::color_manager::ColordMonitor> {
         let atomic = self.drm.is_atomic();
+        let primary = self
+            .outputs
+            .iter()
+            .find(|o| o.is_leader())
+            .map(|o| o.name.as_str());
         self.outputs
             .iter()
-            .enumerate()
-            .map(|(i, out)| crate::color_manager::ColordMonitor {
+            .map(|out| crate::color_manager::ColordMonitor {
                 identity: crate::edid::MonitorIdentity::new(
                     &out.name,
                     out.edid.as_deref(),
-                    i == 0,
+                    primary == Some(out.name.as_str()),
                     out.size_mm,
                     color::pnp_vendor_name,
                 ),
@@ -1237,6 +1707,23 @@ impl DrmBackend {
             .any(|o| o.name == output && o.tint_fallback)
     }
 
+    /// Only admitted native output encodings, for protocol descriptions.
+    pub fn output_colour_states(&self) -> Vec<(String, crate::color_state::Params)> {
+        self.outputs
+            .iter()
+            .map(|out| {
+                (
+                    out.name.clone(),
+                    if out.color_mode == crate::display_config::ColorMode::Bt2100 {
+                        crate::color_state::hdr_output_params()
+                    } else {
+                        crate::color_state::output_params()
+                    },
+                )
+            })
+            .collect()
+    }
+
     /// The CRTC colour state as the kernel reports it, for the state
     /// file the DRM smoke proof reads (GAMMA_LUT readback).
     pub fn color_state(&self) -> Vec<serde_json::Value> {
@@ -1252,6 +1739,14 @@ impl DrmBackend {
                     "ctm": caps.ctm,
                     "edid_md5": out.edid.as_deref().map(crate::edid::md5_hex),
                     "tint_fallback": out.tint_fallback,
+                    "color_mode": out.color_mode as u32,
+                    "supported_color_modes": out.supported_color_modes().iter().map(|mode| *mode as u32).collect::<Vec<_>>(),
+                    "scanout_format": format!("{:?}", out.surface.format()),
+                    "fp16_composition": out.color_mode == crate::display_config::ColorMode::Bt2100 && out.hdr_buffer.is_some(),
+                    "connector_encoding": out.connector_color.readback(&self.drm),
+                    "sink_bt2020_rgb": out.connector_color.caps.edid.bt2020_rgb,
+                    "sink_pq": out.connector_color.caps.edid.pq,
+                    "sink_static_metadata_type1": out.connector_color.caps.edid.static_metadata_type1,
                     "gamma_lut": lut.map(|l| serde_json::json!({
                         "red": l.red, "green": l.green, "blue": l.blue,
                     })),
@@ -1288,6 +1783,21 @@ impl DrmBackend {
     }
 
     /// Current pointer position (global logical space).
+    /// The hidden docks' edge strips as pointer barriers, and Dash to
+    /// Dock's pressure threshold (0: off).
+    pub fn set_dock_barriers(
+        &mut self,
+        barriers: Vec<crate::dock_pressure::Barrier>,
+        threshold: u32,
+    ) {
+        self.dock_pressure.set(barriers, threshold);
+    }
+
+    /// The outputs whose hidden dock a push revealed.
+    pub fn take_dock_pressure(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dock_revealed)
+    }
+
     pub fn pointer(&self) -> Point<f64, Logical> {
         self.pointer
     }
@@ -1299,6 +1809,8 @@ impl DrmBackend {
             SessionEvent::PauseSession => {
                 eprintln!("tuna-compositor: drm: session paused");
                 self.active = false;
+                // Ctrl and Alt go up on the other VT, out of our sight.
+                self.vt_chord.session_paused();
                 self.libinput.suspend();
                 self.drm.pause();
                 // Another VT owns the screen now.
@@ -1311,14 +1823,29 @@ impl DrmBackend {
                 if self.libinput.resume().is_err() {
                     eprintln!("tuna-compositor: drm: libinput resume failed");
                 }
+                // resume re-adds every device without making the fd
+                // readable; take them on the next dispatch.
+                self.input_drain.ping();
                 // Display power saving (#355) keeps every CRTC off across
                 // a VT switch: the next owner may have lit them.
                 if let Err(e) = self.drm.activate(self.outputs_disabled) {
                     eprintln!("tuna-compositor: drm: activate failed: {e}");
                 }
                 for out in &mut self.outputs {
+                    // Another VT owner may have changed connector encoding
+                    // without changing EDID/capabilities. Re-read current KMS
+                    // state so the retained pending HDR properties are dirty
+                    // and are committed again with the next framebuffer.
+                    if let Err(error) = out.surface.surface().reset_state() {
+                        eprintln!(
+                            "tuna-compositor: drm: {}: restoring scanout state failed: {error}",
+                            out.name
+                        );
+                        self.wake_scanout_blocked = true;
+                    }
                     out.surface.reset_buffers();
                     out.pending = false;
+                    out.reset_pacing();
                     out.scanout_lock.reset();
                     out.last_frame = None;
                     out.damage_tracker = None;
@@ -1377,11 +1904,12 @@ impl DrmBackend {
         // submitting an old queued scene or claiming presentation. Ordinary
         // frame_submitted() would submit queued_fb as a side effect.
         for out in &mut self.outputs {
-            for mut feedback in out.surface.discard_pending_frames() {
-                feedback.discarded();
+            for flip in out.surface.discard_pending_frames() {
+                flip.discarded();
             }
             out.surface.reset_buffers();
             out.pending = false;
+            out.reset_pacing();
             out.scanout_lock.reset();
             out.last_frame = None;
             out.damage_tracker = None;
@@ -1475,15 +2003,14 @@ impl DrmBackend {
                 }
                 let index = self.outputs.iter().position(|o| o.crtc == crtc)?;
                 let out = &mut self.outputs[index];
-                let feedback = match out.surface.frame_submitted() {
-                    Ok(feedback) => feedback,
+                let flip = match out.surface.frame_submitted() {
+                    Ok(flip) => flip,
                     Err(e) => {
                         eprintln!("tuna-compositor: drm: frame_submitted: {e}");
                         None
                     }
                 };
                 out.pending = false;
-                out.scanout_lock.flipped();
                 let (time, sequence) = match metadata.as_ref() {
                     Some(meta) => (
                         match meta.time {
@@ -1494,12 +2021,42 @@ impl DrmBackend {
                     ),
                     None => (None, 0),
                 };
+                let refresh = crate::frame_timing::refresh_of(&out.output);
+                let flipped = std::time::Instant::now();
+                let prev_instant = out.flipped_at.replace(flipped);
+                let prev_kernel = match time {
+                    Some(t) => out.kernel_flipped_at.replace(t),
+                    None => {
+                        out.kernel_flipped_at = None;
+                        None
+                    }
+                };
+                let interval = match (prev_kernel, time) {
+                    (Some(prev), Some(curr)) => curr.checked_sub(prev),
+                    _ => prev_instant.and_then(|prev| flipped.checked_duration_since(prev)),
+                };
+                (out.flips_at_once, out.paced_until) =
+                    crate::frame_timing::pace_early_flip_interval(
+                        interval,
+                        flipped,
+                        out.render_started,
+                        refresh,
+                        out.flips_at_once,
+                    );
+                if out.flips_at_once && out.paced_until.is_some() && !out.pacing_logged {
+                    out.pacing_logged = true;
+                    eprintln!(
+                        "tuna-compositor: drm: {} flips without waiting for vblank; frames capped at the refresh rate",
+                        out.name
+                    );
+                }
+                out.scanout_lock.flipped();
                 Some(PageFlip {
                     primary: index == 0,
-                    feedback,
+                    flip,
                     time,
                     sequence,
-                    refresh: crate::frame_timing::refresh_of(&out.output),
+                    refresh,
                 })
             }
             DrmEvent::Error(e) => {
@@ -1522,6 +2079,12 @@ impl DrmBackend {
             InputEvent::PointerMotion { event } => {
                 self.relative_motion_events = self.relative_motion_events.saturating_add(1);
                 let delta = event.delta();
+                if let Some(output) =
+                    self.dock_pressure
+                        .motion(self.pointer, delta, event.time() / 1000)
+                {
+                    self.dock_revealed.push(output);
+                }
                 let rects = self.output_rects();
                 let (attempt, corner) = self.corner_pressure.motion(
                     self.pointer,
@@ -1531,7 +2094,11 @@ impl DrmBackend {
                     self.input_settings.right_to_left,
                     self.active && self.hot_corner_active && self.input_settings.hot_corners,
                 );
-                self.pointer = clamp_to_outputs(attempt, &rects);
+                // No output to move on: the pointer stays where it was
+                // instead of wandering off into space no output covers.
+                if !rects.is_empty() {
+                    self.pointer = clamp_to_outputs(attempt, &rects);
+                }
                 let mut inputs = vec![
                     ManagerInput::Motion {
                         pos: self.pointer,
@@ -1553,16 +2120,36 @@ impl DrmBackend {
                 inputs
             }
             InputEvent::DeviceAdded { device } => {
+                // A lid switch reports its initial state only when closed.
+                {
+                    use smithay::reexports::input::{
+                        event::switch::Switch as LibinputSwitch, DeviceCapability,
+                    };
+                    if device.has_capability(DeviceCapability::Switch)
+                        && device.switch_has_switch(LibinputSwitch::Lid) == Ok(true)
+                    {
+                        let name = device.sysname().to_owned();
+                        self.closed_lids.retain(|lid| *lid != name);
+                    }
+                }
                 // Mutter counts a two-finger touchpad before applying its settings.
                 self.devices.push(device);
+                // A keyboard relights the seat's lock LEDs at once, on
+                // every keyboard: on hotplug (the kernel's console handler
+                // has just reset them all) and when libinput re-adds every
+                // device after a VT switch back.
+                self.keyboard_leds.device_added(&mut self.devices);
                 let two_finger = self.two_finger_available();
                 if let Some(device) = self.devices.last_mut() {
                     libinput::apply(&self.input_settings, device, two_finger);
                 }
                 if let Some(device) = self.devices.last() {
-                    let monitors = self.tablet_monitors();
+                    let monitors = self.mapped_monitors();
                     self.tablets.set_monitors(monitors);
                     self.tablets.device_added(device);
+                    let device = device.clone();
+                    self.sync_touch_monitors();
+                    self.touchscreens.device_added(&device);
                 }
                 self.recount_touch_devices();
                 Vec::new()
@@ -1572,6 +2159,7 @@ impl DrmBackend {
                 let had_two_finger = self.two_finger_available();
                 self.devices.retain(|d| *d != device);
                 self.tablets.device_removed(&device);
+                self.touchscreens.device_removed(&device);
                 // Mutter reapplies every setting once the last touchpad that
                 // scrolls with two fingers leaves (edge scrolling may return).
                 if had_two_finger && !self.two_finger_available() {
@@ -1605,6 +2193,46 @@ impl DrmBackend {
                     time: (event.time() / 1000) as u32,
                 }]
             }
+            // Touchpad pinches and holds (P-IN-02): GNOME 51's shell
+            // takes none of them, so every finger count reaches the
+            // client under the pointer (meta-wayland-pointer.c:999-1005).
+            InputEvent::GesturePinchBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent;
+                vec![ManagerInput::PinchBegin {
+                    fingers: event.fingers(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GesturePinchUpdate { event } => {
+                use smithay::backend::input::GesturePinchUpdateEvent;
+                vec![ManagerInput::PinchUpdate {
+                    delta: event.delta(),
+                    scale: event.scale(),
+                    rotation: event.rotation(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GesturePinchEnd { event } => {
+                use smithay::backend::input::GestureEndEvent;
+                vec![ManagerInput::PinchEnd {
+                    cancelled: event.cancelled(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GestureHoldBegin { event } => {
+                use smithay::backend::input::GestureBeginEvent;
+                vec![ManagerInput::HoldBegin {
+                    fingers: event.fingers(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
+            InputEvent::GestureHoldEnd { event } => {
+                use smithay::backend::input::GestureEndEvent;
+                vec![ManagerInput::HoldEnd {
+                    cancelled: event.cancelled(),
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
             // Drawing tablets (P-IN-05): queued for the window manager.
             // Wrap the event, never `into_tablet_tool_event`: input 0.9
             // builds the enum from the raw pointer and then drops (and
@@ -1632,58 +2260,134 @@ impl DrmBackend {
             InputEvent::Keyboard { event } => {
                 let code = u32::from(event.key_code()).saturating_sub(XKB_OFFSET);
                 let pressed = event.state() == KeyState::Pressed;
-                match code {
-                    KEY_LEFTCTRL | KEY_RIGHTCTRL => self.ctrl = pressed,
-                    KEY_LEFTALT | KEY_RIGHTALT => self.alt = pressed,
-                    _ => {}
-                }
-                if pressed && self.ctrl && self.alt {
-                    if let Some(vt) = vt_for_key(code) {
+                match self.vt_chord.key(code, pressed) {
+                    VtKey::Switch(vt) => {
+                        eprintln!("tuna-compositor: drm: switching to VT {vt}");
                         if let Err(e) = self.session.change_vt(vt) {
                             eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
                         }
                         return Vec::new();
                     }
+                    VtKey::Swallow => return Vec::new(),
+                    VtKey::Forward => {}
                 }
                 crate::windows::translate_input::<LibinputInputBackend>(
                     InputEvent::Keyboard { event },
                     self.primary_size(),
                 )
             }
+            // Touchscreens (#345): each contact through its device's
+            // monitor mapping (meta-seat-impl.c TOUCH_DOWN/TOUCH_MOTION),
+            // as touch: Mutter moves no pointer for a touch. The seat
+            // slot is unique across touchscreens, as Clutter's sequence.
+            InputEvent::TouchDown { event } => {
+                let time = (event.time() / 1000) as u32;
+                let pos = self.touch_position(&event);
+                vec![ManagerInput::TouchDown {
+                    slot: TouchEventSlot::seat_slot(&event),
+                    pos,
+                    time,
+                }]
+            }
+            InputEvent::TouchMotion { event } => {
+                let time = (event.time() / 1000) as u32;
+                let pos = self.touch_position(&event);
+                vec![ManagerInput::TouchMotion {
+                    slot: TouchEventSlot::seat_slot(&event),
+                    pos,
+                    time,
+                }]
+            }
+            InputEvent::TouchUp { event } => vec![ManagerInput::TouchUp {
+                slot: TouchEventSlot::seat_slot(&event),
+                time: (event.time() / 1000) as u32,
+            }],
+            InputEvent::TouchFrame { event } => vec![ManagerInput::TouchFrame {
+                time: (event.time() / 1000) as u32,
+            }],
+            InputEvent::TouchCancel { event } => vec![ManagerInput::TouchCancel {
+                time: (event.time() / 1000) as u32,
+            }],
+            // Absolute pointers span the whole desktop, unrotated: Mutter
+            // maps no pointer device to a monitor (meta-seat-impl.c
+            // POINTER_MOTION_ABSOLUTE).
+            InputEvent::PointerMotionAbsolute { event } => {
+                use smithay::backend::input::AbsolutePositionEvent;
+                let (w, h) = self.stage_extents();
+                let pos: Point<f64, Logical> = (
+                    event.x_transformed(w.round() as i32),
+                    event.y_transformed(h.round() as i32),
+                )
+                    .into();
+                // With no output lit there is nowhere to point: the pointer
+                // holds, as for relative motion.
+                if self.output_rects().is_empty() {
+                    return Vec::new();
+                }
+                self.observe_motion(pos);
+                vec![ManagerInput::Motion {
+                    pos,
+                    time: (event.time() / 1000) as u32,
+                }]
+            }
             other => {
                 let mut inputs = crate::windows::translate_input(other, self.primary_size());
-                // Rotation (#345): absolute devices report panel-native
-                // pixels; remap them into the rotated logical frame the
-                // manager works in. Touch and absolute pointers arrive
-                // as Motion here; relative motion has its own arm.
-                if let Some(primary) = self.outputs.first() {
-                    if primary.transform != 0 {
-                        let (w, h) = (primary.size.w, primary.size.h);
-                        let transform = primary.transform;
-                        for input in &mut inputs {
-                            if let ManagerInput::Motion { pos, .. } = input {
-                                let (x, y) = crate::orientation::touch_point(
-                                    w,
-                                    h,
-                                    transform,
-                                    pos.x.round() as i32,
-                                    pos.y.round() as i32,
-                                );
-                                pos.x = f64::from(x);
-                                pos.y = f64::from(y);
-                            }
-                        }
-                    }
+                // An absolute device (a tablet in mouse mode) maps onto an
+                // output: with none lit there is nowhere to point, so the
+                // pointer holds as for relative motion.
+                if self.output_rects().is_empty() {
+                    inputs.retain(|input| !matches!(input, ManagerInput::Motion { .. }));
                 }
                 for input in &inputs {
                     if let ManagerInput::Motion { pos, .. } = input {
-                        self.corner_pressure.observe_position(*pos);
-                        self.pointer = *pos;
+                        self.observe_motion(*pos);
                     }
                 }
                 inputs
             }
         }
+    }
+
+    /// An absolute position the pointer moved to (touch or absolute
+    /// pointer): hot-corner pressure and the drawn cursor follow it.
+    fn observe_motion(&mut self, pos: Point<f64, Logical>) {
+        self.corner_pressure.observe_position(pos);
+        self.pointer = pos;
+    }
+
+    /// The touchscreens' monitors, retaken when the layout moved.
+    fn sync_touch_monitors(&mut self) {
+        let generation = self.layout_generation;
+        if !self.touchscreens.monitors_current(generation) {
+            let monitors = self.mapped_monitors();
+            self.touchscreens.set_monitors(generation, monitors);
+        }
+    }
+
+    /// Mutter's stage extents (`meta_viewport_info_get_extents`).
+    fn stage_extents(&mut self) -> (f64, f64) {
+        self.sync_touch_monitors();
+        self.touchscreens.stage()
+    }
+
+    /// Where a touch contact lands: its touchscreen's mapping, or the
+    /// whole desktop for a device the mapper does not know.
+    fn touch_position<E>(&mut self, event: &E) -> Point<f64, Logical>
+    where
+        E: smithay::backend::input::AbsolutePositionEvent<LibinputInputBackend>,
+    {
+        let (w, h) = self.stage_extents();
+        if w <= 0.0 || h <= 0.0 {
+            return self.pointer;
+        }
+        let norm = (
+            event.x_transformed(w.round() as i32) / w,
+            event.y_transformed(h.round() as i32) / h,
+        );
+        let device = smithay::backend::input::Event::device(event);
+        self.touchscreens
+            .position(&device, norm)
+            .unwrap_or_else(|| (norm.0 * w, norm.1 * h).into())
     }
 
     /// GNOME's touchpad and mouse settings on every device, now and as
@@ -1731,9 +2435,17 @@ impl DrmBackend {
         use smithay::reexports::input::DeviceCapability;
         let device = match event {
             InputEvent::SwitchToggle { event } => {
-                if SwitchToggleEvent::switch(event) == Some(Switch::TabletMode) {
-                    self.touch_mode.tablet_mode =
-                        SwitchToggleEvent::state(event) == SwitchState::On;
+                let on = SwitchToggleEvent::state(event) == SwitchState::On;
+                match SwitchToggleEvent::switch(event) {
+                    Some(Switch::TabletMode) => self.touch_mode.tablet_mode = on,
+                    Some(Switch::Lid) => {
+                        let name = Event::device(event).sysname().to_owned();
+                        self.closed_lids.retain(|lid| *lid != name);
+                        if on {
+                            self.closed_lids.push(name);
+                        }
+                    }
+                    _ => {}
                 }
                 None
             }
@@ -1776,21 +2488,28 @@ impl DrmBackend {
 
     /// Live libinput state for every tracked device (#343), see
     /// [`libinput::device_state`].
+    /// The seat keyboard's LED state now: lit on every keyboard when it
+    /// changed.
+    pub fn sync_keyboard_leds(&mut self, state: Option<smithay::input::keyboard::LedState>) {
+        self.keyboard_leds.update(state, self.devices.iter_mut());
+    }
+
     pub fn input_device_states(&self) -> Vec<serde_json::Value> {
         self.devices.iter().map(libinput::device_state).collect()
     }
 
-    /// The lit logical monitors as the tablet mapper matches them: the
+    /// The lit logical monitors as the input mapper matches them: the
     /// DisplayConfig identity (vendor, product, the connector as serial),
-    /// physical size, desktop rectangle, transform and mode size.
-    fn tablet_monitors(&self) -> Vec<crate::tablet::Monitor> {
+    /// physical size, desktop rectangle, transform, mode size and
+    /// whether it is the built-in panel.
+    fn mapped_monitors(&self) -> Vec<crate::input_mapper::Monitor> {
         self.outputs
             .iter()
             .filter(|out| out.is_leader())
             .map(|out| {
                 let properties = out.output.physical_properties();
                 let (w, h) = out.logical_size();
-                crate::tablet::Monitor {
+                crate::input_mapper::Monitor {
                     connector: out.name.clone(),
                     vendor: properties.make,
                     product: properties.model,
@@ -1800,13 +2519,14 @@ impl DrmBackend {
                     rect: Rectangle::new(out.loc.into(), (w, h).into()),
                     transform: out.transform,
                     mode: (out.size.w, out.size.h),
+                    builtin: crate::orientation::is_builtin_panel(&out.name),
                 }
             })
             .collect()
     }
 
     fn tablet_tool(&mut self, event: smithay::reexports::input::event::TabletToolEvent) {
-        let monitors = self.tablet_monitors();
+        let monitors = self.mapped_monitors();
         self.tablets.set_monitors(monitors);
         self.tablets.tool_event(event);
     }
@@ -1821,18 +2541,31 @@ impl DrmBackend {
         &mut self.tablets
     }
 
-    /// The tablet and stylus settings paths to read.
-    pub(crate) fn tablet_settings_wanted(
+    /// The tablet, stylus, pad and touchscreen settings paths to read.
+    pub(crate) fn peripheral_settings_wanted(
         &self,
     ) -> std::collections::BTreeSet<(crate::tablet_settings::Kind, String)> {
-        self.tablets.wanted()
+        let mut wanted = self.tablets.wanted();
+        wanted.extend(self.touchscreens.wanted());
+        wanted
     }
 
-    /// Apply a completed tablet settings read.
-    pub(crate) fn set_tablet_settings(&mut self, snapshot: crate::tablet_settings::Snapshot) {
-        let monitors = self.tablet_monitors();
+    /// Apply a completed tablet and touchscreen settings read.
+    pub(crate) fn set_peripheral_settings(
+        &mut self,
+        mut snapshot: crate::tablet_settings::Snapshot,
+    ) {
+        self.sync_touch_monitors();
+        self.touchscreens
+            .set_outputs(std::mem::take(&mut snapshot.touchscreens));
+        let monitors = self.mapped_monitors();
         self.tablets.set_monitors(monitors);
         self.tablets.set_settings(snapshot);
+    }
+
+    /// Touchscreens for the compositor state file.
+    pub fn touchscreens_introspect(&self) -> serde_json::Value {
+        self.touchscreens.introspect()
     }
 
     /// Tablets and pads for the compositor state file.
@@ -1925,6 +2658,96 @@ mod tests {
         assert_eq!(vt_for_key(30), None);
     }
 
+    const KEY_F2: u32 = KEY_F1 + 1;
+    const KEY_F3: u32 = KEY_F1 + 2;
+
+    #[test]
+    fn ctrl_alt_function_key_switches_and_swallows_its_release() {
+        let mut chord = VtChord::default();
+        assert_eq!(chord.key(KEY_LEFTCTRL, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_LEFTALT, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+        // The client saw no press, so it gets no release either.
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Swallow);
+        assert_eq!(chord.key(KEY_LEFTALT, false), VtKey::Forward);
+        assert_eq!(chord.key(KEY_LEFTCTRL, false), VtKey::Forward);
+        // A plain F3 afterwards is the client's, press and release.
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Forward);
+    }
+
+    #[test]
+    fn the_chord_needs_both_ctrl_and_alt() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_RIGHTCTRL, true);
+        assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F2, false), VtKey::Forward);
+        chord.key(KEY_RIGHTCTRL, false);
+        chord.key(KEY_RIGHTALT, true);
+        assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+        chord.key(KEY_RIGHTCTRL, true);
+        // Right-hand modifiers count as GNOME's <Primary><Alt>.
+        assert_eq!(chord.key(KEY_F12, true), VtKey::Switch(12));
+        // Not a function key: no VT, the key goes on.
+        assert_eq!(chord.key(30, true), VtKey::Forward);
+    }
+
+    #[test]
+    fn releasing_one_of_two_ctrl_keys_keeps_the_chord() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_LEFTCTRL, true);
+        chord.key(KEY_RIGHTCTRL, true);
+        chord.key(KEY_LEFTALT, true);
+        chord.key(KEY_LEFTCTRL, false);
+        assert_eq!(chord.key(KEY_F1, true), VtKey::Switch(1));
+    }
+
+    #[test]
+    fn a_pause_drops_the_modifiers_released_on_the_other_vt() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_LEFTCTRL, true);
+        chord.key(KEY_LEFTALT, true);
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+        // logind pauses us; Ctrl and Alt go up on VT 3.
+        chord.session_paused();
+        // Back on our VT: a plain F-key is not the chord.
+        assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F2, false), VtKey::Forward);
+        // libinput's late release of the switching key is still swallowed.
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Swallow);
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Forward);
+    }
+
+    #[test]
+    fn a_fresh_press_reclaims_a_switching_key_whose_release_was_lost() {
+        let mut chord = VtChord::default();
+        chord.key(KEY_LEFTCTRL, true);
+        chord.key(KEY_LEFTALT, true);
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+        chord.session_paused();
+        // The release never came (the device went away first). The next
+        // plain F3 and its release are the client's, never half-swallowed.
+        assert_eq!(chord.key(KEY_F3, true), VtKey::Forward);
+        assert_eq!(chord.key(KEY_F3, false), VtKey::Forward);
+    }
+
+    #[test]
+    fn repeated_round_trips_never_latch_the_chord() {
+        let mut chord = VtChord::default();
+        for _ in 0..5 {
+            chord.key(KEY_LEFTCTRL, true);
+            chord.key(KEY_LEFTALT, true);
+            assert_eq!(chord.key(KEY_F3, true), VtKey::Switch(3));
+            chord.session_paused();
+            // Back again: libinput's suspend releases arrive late.
+            assert_eq!(chord.key(KEY_F3, false), VtKey::Swallow);
+            chord.key(KEY_LEFTALT, false);
+            chord.key(KEY_LEFTCTRL, false);
+            assert_eq!(chord.key(KEY_F2, true), VtKey::Forward);
+            assert_eq!(chord.key(KEY_F2, false), VtKey::Forward);
+        }
+    }
+
     #[test]
     fn pointer_clamps_into_the_output_union() {
         let outputs = [
@@ -1939,5 +2762,80 @@ mod tests {
         // Far left: onto the left edge of the first output.
         let left = clamp_to_outputs((-50.0, 10.0).into(), &outputs);
         assert_eq!(left, (0.0, 10.0).into());
+    }
+    #[test]
+    fn unusable_ten_bit_candidate_is_released_before_sdr_replacement() {
+        use std::cell::Cell;
+        struct Target<'a>(&'a Cell<usize>, bool);
+        impl Drop for Target<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let dropped = Cell::new(0);
+        let mut attempts = Vec::new();
+        let target = negotiate_renderable_scanout(true, |ten_bit| {
+            attempts.push(ten_bit);
+            if !ten_bit {
+                assert_eq!(
+                    dropped.get(),
+                    1,
+                    "old CRTC/plane claim must already be released"
+                );
+            }
+            let candidate = Target(&dropped, ten_bit);
+            if ten_bit {
+                Err("negotiated framebuffer cannot be rendered".to_owned())
+            } else {
+                Ok(candidate)
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, [true, false]);
+        assert!(
+            !target.1,
+            "the returned surface must actually be the SDR replacement"
+        );
+        drop(target);
+        assert_eq!(dropped.get(), 2);
+    }
+
+    #[test]
+    fn renderable_ten_bit_needs_no_fallback_and_failed_sdr_is_not_admitted() {
+        let mut attempts = Vec::new();
+        let target = negotiate_renderable_scanout(true, |ten_bit| {
+            attempts.push(ten_bit);
+            Ok(ten_bit)
+        })
+        .unwrap();
+        assert!(target);
+        assert_eq!(attempts, [true]);
+        let mut attempts = Vec::new();
+        let result = negotiate_renderable_scanout::<()>(true, |ten_bit| {
+            attempts.push(ten_bit);
+            Err(if ten_bit {
+                "ten-bit probe"
+            } else {
+                "SDR probe"
+            }
+            .to_owned())
+        });
+        assert_eq!(result, Err("SDR probe".to_owned()));
+        assert_eq!(attempts, [true, false]);
+    }
+
+    #[test]
+    fn only_software_gl_keeps_scanout_buffers_mapped() {
+        assert!(scanout_keep_mapped(Some(
+            "llvmpipe (LLVM 20.1.2, 256 bits)"
+        )));
+        assert!(scanout_keep_mapped(Some("softpipe")));
+        assert!(!scanout_keep_mapped(Some(
+            "AMD Radeon Graphics (radeonsi, renoir, LLVM 20.1.2, DRM 3.61)"
+        )));
+        assert!(!scanout_keep_mapped(Some(
+            "Mesa Intel(R) Graphics (ADL GT2)"
+        )));
+        assert!(!scanout_keep_mapped(None));
     }
 }

@@ -1,0 +1,240 @@
+# Workspace crate layering, checked by scripts/tuna-crate-boundaries in
+# ci.yml's check job (#784). docs/architecture.md#crate-layers explains the
+# layers and how to change a rule.
+#
+# A rule names workspace crates, the packages they must not reach through
+# normal or build dependencies (`forbid`: package-name globs or @family),
+# globs carved back out of `forbid` (`allow`), the features the crate is
+# resolved with (`features`: "all", the default, includes every opt-in
+# adapter feature; "default" is the crate as a dependent gets it without
+# asking for features) and the reason a failure prints. Every workspace
+# member must be in at least one rule. Vendored third-party crates are
+# dependencies, never rule subjects.
+
+[families]
+# Wayland protocol stacks, client or server.
+wayland = ["wayland-*", "smithay", "smithay-*", "calloop-wayland-source"]
+# The compositor's server side.
+compositor-stack = ["smithay", "wayland-server"]
+# The GTK toolkit and its Wayland/X11 shims.
+gtk = ["gtk4", "gtk4-*", "gdk4", "gdk4-*", "gsk4", "gsk4-*", "libadwaita", "libadwaita-*"]
+# GLib and GIO (GSettings, GIO's D-Bus).
+glib = ["glib", "glib-sys", "glib-macros", "gio", "gio-sys", "gobject-sys"]
+# GLib's image, text and drawing loaders.
+pixbuf = ["gdk-pixbuf", "gdk-pixbuf-sys", "pango", "pango-sys", "cairo-rs", "cairo-sys-rs"]
+# The pure-Rust D-Bus stack.
+dbus = ["zbus", "zbus_*", "zvariant", "zvariant_*", "dbus", "dbus-*"]
+# The compositor<->shell control protocol and its framing (ADR 0002).
+wire = ["tuna-shell-control", "postcard"]
+# PipeWire (screencast, audio).
+media = ["pipewire", "pipewire-sys", "libspa", "libspa-sys"]
+# KMS, GBM, libinput, libseat and udev.
+kms = ["drm", "drm-*", "gbm", "gbm-*", "input", "input-sys", "libseat", "libseat-sys", "udev", "libudev-sys"]
+# X11 client libraries.
+x11 = ["x11", "x11-*", "x11rb", "x11rb-*", "xcb", "xcb-*", "as-raw-xcb-connection"]
+# Every workspace crate (a crate never matches itself).
+workspace = ["tuna-*"]
+# Binaries other crates must not link: they run as their own processes.
+processes = ["tuna-compositor", "tuna-shell-gtk", "tuna-greeter", "tuna-x11-frames", "tuna-wallpaper-svg",
+             "tuna-identityd"]
+
+# --- Domain records --------------------------------------------------------
+
+[[rule]]
+name = "domain-record"
+crates = ["tuna-output"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """NativeOutputInfo is a hardware fact shared by the compositor, both shells and the
+backlight reader (#784); it stays serde-only so none of them carries Wayland, GTK, GLib, IPC or
+framing to name an output."""
+
+[[rule]]
+name = "domain-record-background"
+crates = ["tuna-background"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """GNOME's background placement, shading and colors travel from the shell to the
+compositor in the wallpaper drop's JSON, not the control protocol, and the in-process decoder
+composes them (#1366); the record stays serde-only so the decoder carries no toolkit, IPC or
+framing."""
+
+[[rule]]
+name = "shared-settings-model"
+crates = ["tuna-magnifier"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The magnifier settings are a session JSON file shared by the shell and the compositor
+instead of the control channel (#349); the model carries no toolkit, protocol or IPC stack."""
+
+[[rule]]
+name = "shared-settings-model-default"
+crates = ["tuna-magnifier"]
+features = "default"
+forbid = ["@glib"]
+reason = """GSettings reading is the opt-in `gio` feature for the GTK frontends; the compositor
+reads the session file without GIO."""
+
+# --- Wire protocol ----------------------------------------------------------
+
+[[rule]]
+name = "wire-protocol"
+crates = ["tuna-shell-control"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@media", "@kms", "@x11"]
+allow = ["tuna-output"]
+reason = """The control schema is the private compositor<->shell wire format (ADR 0002): serde and
+postcard over domain records, decodable by either side and the fuzzer without a toolkit,
+display server or other IPC stack."""
+
+[[rule]]
+name = "wire-protocol-default"
+crates = ["tuna-shell-control"]
+features = "default"
+forbid = ["@glib"]
+reason = """The GSettings readers are the opt-in `gio` feature of the GTK clients; the compositor
+and the fuzzer decode the schema without GIO."""
+
+[[rule]]
+name = "auth-state-machine"
+crates = ["tuna-auth-prompt"]
+forbid = ["@workspace", "@wayland", "@dbus", "@media", "@kms", "@x11"]
+allow = ["tuna-shell-control", "tuna-output"]
+reason = """GNOME's AuthPrompt flow over the control protocol's AuthEvent/AuthService, shared by the
+lock screen and the greeter; GDM, PAM and the display server stay with its callers."""
+
+[[rule]]
+name = "auth-state-machine-default"
+crates = ["tuna-auth-prompt"]
+features = "default"
+forbid = ["@gtk", "@glib", "@pixbuf"]
+reason = """The state machine is GTK-free; GTK glue is the opt-in `gtk` feature."""
+
+# --- Hardware and system readers ---------------------------------------------
+
+[[rule]]
+name = "hardware-reader"
+crates = ["tuna-backlight"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@x11"]
+allow = ["tuna-output"]
+reason = """A bounded sysfs backlight reader shared by the shell and the compositor: it names outputs
+through tuna-output, never the shell-control wire schema (#784), and links no toolkit or IPC
+stack."""
+
+[[rule]]
+name = "service-client"
+crates = ["tuna-gdm"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
+reason = """GDM's private D-Bus channel through GIO, as libgdm speaks it, shared by the greeter and
+the lock screen; it knows nothing of the display server, the toolkit or the control protocol."""
+
+[[rule]]
+name = "ibus-wire"
+crates = ["tuna-ibus"]
+forbid = ["@workspace", "@wayland", "@gtk", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """IBus's GVariant wire values, bus discovery and engine property model, shared by the input
+bridge and the GTK shell's panel (#751); it links GIO for the wire types and no display server,
+toolkit, shell or control protocol, so neither consumer reaches IBus through the legacy shell
+host."""
+
+# --- Decoders ----------------------------------------------------------------
+
+[[rule]]
+name = "in-process-decoder"
+crates = ["tuna-wallpaper"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+allow = ["tuna-background"]
+reason = """Wallpaper decoding runs inside the compositor: pure-Rust decoders only. GLib loaders
+stay in the isolated tuna-wallpaper-svg process, and the decoder needs no wire protocol: it reads
+placement and shading from tuna-background (#1366)."""
+
+[[rule]]
+name = "isolated-decoder"
+crates = ["tuna-wallpaper-svg"]
+forbid = ["@workspace", "@wayland", "@gtk", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The single-use SVG decoder process owns GdkPixbuf and librsvg so the compositor never
+initializes them; it reads a stream and writes pixels, with no display, toolkit or IPC
+stack."""
+
+# --- Compositor ----------------------------------------------------------------
+
+[[rule]]
+name = "compositor"
+crates = ["tuna-compositor"]
+forbid = ["@gtk", "@pixbuf", "tuna-shell-host", "tuna-auth-prompt", "tuna-osk", "@processes"]
+reason = """The compositor stays authoritative while the shell is slow or gone (ADR 0003): shells,
+the greeter and the frames client are separate processes reached over the control protocol,
+and GTK, GdkPixbuf and Pango never load in it (ADR 0006)."""
+
+# --- Extension API ------------------------------------------------------------
+
+[[rule]]
+name = "extension-api"
+crates = ["tuna-extension"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@dbus", "@wire", "@media", "@kms", "@x11"]
+reason = """The extension API (manifest, capabilities, broker, supervisor policy and SDK) is linked
+by the shell and by every extension (docs/extensions.md). It stays toolkit-free and never names
+the shell-control wire, so an extension can link it without reaching the compositor's protocol,
+a display server or the shell's toolkit."""
+
+[[rule]]
+name = "extension-ports"
+crates = ["tuna-extension-ports"]
+forbid = ["@wayland", "@gtk", "@pixbuf", "@wire", "@media", "@kms", "@x11", "@processes",
+          "tuna-shell-host", "tuna-auth-prompt", "tuna-osk"]
+reason = """Ported extensions are ordinary extension processes: they reach the shell only through
+the extension API, and their own services through GIO (GSettings, D-Bus) or local sockets. No
+display connection, toolkit or shell-control wire."""
+
+# --- Clients ----------------------------------------------------------------------
+
+[[rule]]
+name = "shell-client"
+crates = ["tuna-shell-host", "tuna-shell-gtk", "tuna-greeter"]
+forbid = ["@compositor-stack", "@processes"]
+reason = """Shells and the greeter are Wayland clients of the compositor: they reach it only through
+the control protocol and Wayland, never by linking the compositor or its server stack."""
+
+[[rule]]
+name = "toolkit-widget"
+crates = ["tuna-osk"]
+forbid = ["@workspace", "@compositor-stack", "@wire", "@dbus", "@media", "@kms"]
+allow = ["tuna-shell-control", "tuna-output", "postcard"]
+reason = """The on-screen keyboard widget is shared by the shell and the greeter. The session
+keyboard (session.rs) types into other clients through the compositor, and the greeter shows it
+in GNOME Initial Setup's session, so the crate may link the control schema (tuna-shell-control)
+and what the schema itself carries (tuna-output, postcard), nothing else from the workspace,
+and not the compositor's server stack, D-Bus, media or KMS."""
+
+[[rule]]
+name = "x11-frames-client"
+crates = ["tuna-x11-frames"]
+forbid = ["@workspace", "@compositor-stack", "@wire", "@dbus", "@media", "@kms"]
+reason = """The frames client speaks only Mutter's X11 frames protocol to Xwayland; it has no
+control channel to the compositor."""
+
+# --- Session services -------------------------------------------------------------
+
+[[rule]]
+name = "identity-service"
+crates = ["tuna-identityd"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
+reason = """The identity service (#1547) is a session D-Bus service that holds the person's p2panda
+key and the Matrix identity device's keys: it speaks only D-Bus (Online Accounts, the Secret Service,
+org.tunaos.Identity1) and the Matrix client-server API (HTTPS to the account's homeserver), and links
+no display server, toolkit, GLib, control protocol or other workspace crate, so a shell or compositor
+change never reaches the process that holds the keys."""
+
+# --- Processes are leaves -----------------------------------------------------------
+
+[[rule]]
+name = "processes-are-leaves"
+crates = ["tuna-output", "tuna-background", "tuna-magnifier", "tuna-shell-control",
+          "tuna-auth-prompt", "tuna-backlight", "tuna-gdm", "tuna-ibus", "tuna-wallpaper",
+          "tuna-wallpaper-svg", "tuna-compositor", "tuna-shell-host", "tuna-shell-gtk",
+          "tuna-greeter", "tuna-osk", "tuna-x11-frames", "tuna-extension", "tuna-extension-ports",
+          "tuna-identityd"]
+forbid = ["@processes"]
+reason = """The compositor, the shells, the greeter, the frames client and the SVG decoder run as
+their own processes (ADR 0003, ADR 0006); no crate links another's binary crate."""
+
+# --- Known violations ------------------------------------------------------------------
+# Each needs the crate, the first forbidden dependency the checker reports,
+# the date it was recorded, the tracking issue and a reason. The checker
+# fails when an exception no longer matches, so the fix deletes it.

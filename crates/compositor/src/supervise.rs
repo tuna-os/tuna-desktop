@@ -109,6 +109,12 @@ impl RestartPolicy {
     }
 }
 
+/// How long a shell must have run for an exit with
+/// [`tuna_shell_control::SHELL_RESTART_EXIT_CODE`] to count as a
+/// requested restart. A shell that asks sooner is treated as crashing,
+/// so a bug that keeps asking cannot respawn it without backoff forever.
+pub const REQUESTED_RESTART_MIN_UPTIME_MS: u64 = 10_000;
+
 impl Default for RestartPolicy {
     fn default() -> Self {
         Self::new(5, 250, 5_000)
@@ -178,6 +184,10 @@ pub struct Supervisor {
     last_exit: Option<Option<i32>>,
     /// Never reset with restart budget: even failed spawn admissions consume it.
     child_generation: Option<u64>,
+    /// When the held child was spawned by `poll` (`None`: by `spawn`).
+    spawned_ms: Option<u64>,
+    /// The last exit asked for a restart: respawn now, budget untouched.
+    requested: bool,
 }
 
 impl Supervisor {
@@ -191,6 +201,8 @@ impl Supervisor {
             next_allowed_ms: 0,
             last_exit: None,
             child_generation: Some(0),
+            spawned_ms: None,
+            requested: false,
         }
     }
 
@@ -203,6 +215,8 @@ impl Supervisor {
         self.kill_child();
         self.child = Some(command.spawn()?);
         self.started = true;
+        self.spawned_ms = None;
+        self.requested = false;
         self.next_allowed_ms = 0;
         Ok(())
     }
@@ -224,14 +238,21 @@ impl Supervisor {
                     self.child = None;
                     let code = status.code();
                     self.last_exit = Some(code);
-                    self.next_allowed_ms =
-                        now_ms.saturating_add(self.policy.next_delay(self.restarts_used));
+                    self.requested = code == Some(tuna_shell_control::SHELL_RESTART_EXIT_CODE)
+                        && self.spawned_ms.is_none_or(|spawned| {
+                            now_ms.saturating_sub(spawned) >= REQUESTED_RESTART_MIN_UPTIME_MS
+                        });
+                    self.next_allowed_ms = if self.requested {
+                        now_ms
+                    } else {
+                        now_ms.saturating_add(self.policy.next_delay(self.restarts_used))
+                    };
                     return Ok(ChildEvent::Exited(code));
                 }
             }
         }
 
-        if self.started && self.restarts_used >= self.policy.max_attempts {
+        if self.started && !self.requested && self.restarts_used >= self.policy.max_attempts {
             return Err(SuperviseError::BudgetExhausted);
         }
         if now_ms < self.next_allowed_ms {
@@ -242,10 +263,12 @@ impl Supervisor {
         match remake().spawn() {
             Ok(child) => {
                 self.child = Some(child);
-                if self.started {
+                if self.started && !self.requested {
                     self.restarts_used = self.restarts_used.saturating_add(1);
                 }
                 self.started = true;
+                self.requested = false;
+                self.spawned_ms = Some(now_ms);
                 Ok(ChildEvent::Running)
             }
             Err(e) => {
@@ -351,6 +374,9 @@ pub enum SupervisorEvent {
     /// The restart budget is spent; the shell stays down until an
     /// operator-requested relaunch.
     BudgetExhausted,
+    /// The shell could not be started (a missing or non-executable
+    /// `--shell-bin`, for one); a retry is armed. Only the error kind.
+    SpawnFailed { kind: io::ErrorKind },
 }
 
 /// What [`ShellDriver::poll`] found this tick.
@@ -462,6 +488,19 @@ impl ShellDriver {
                     self.reported_exhausted = true;
                 }
                 ShellStatus::Exhausted
+            }
+            Err(SuperviseError::SpawnFailed(e)) => {
+                // Once per absence, and not as a `ShellExited`: no shell
+                // ever ran, so the backoff repeats below stay silent too.
+                if !self.reported_down {
+                    self.events
+                        .push(SupervisorEvent::SpawnFailed { kind: e.kind() });
+                    let delay_ms = supervisor.backoff_remaining_ms(now_ms);
+                    self.events
+                        .push(SupervisorEvent::RestartScheduled { delay_ms });
+                    self.reported_down = true;
+                }
+                ShellStatus::Fault(e.to_string())
             }
             Err(e) => ShellStatus::Fault(e.to_string()),
         }
@@ -612,6 +651,74 @@ mod tests {
             Err(SuperviseError::SpawnFailed(_))
         ));
     }
+    /// Poll until the held child has exited (wall-clock bounded).
+    fn reap(
+        supervisor: &mut Supervisor,
+        remake: &mut dyn FnMut() -> Command,
+        now: u64,
+    ) -> ChildEvent {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let event = supervisor.poll(remake, now).unwrap();
+            if event != ChildEvent::Running || std::time::Instant::now() > deadline {
+                return event;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_requested_restart_respawns_at_once_without_spending_the_budget() {
+        let code = tuna_shell_control::SHELL_RESTART_EXIT_CODE;
+        let mut remake = || {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("exit {code}")]);
+            command
+        };
+        let mut supervisor = Supervisor::new(RestartPolicy::new(1, 60_000, 60_000));
+        assert_eq!(
+            supervisor.poll(&mut remake, 0).unwrap(),
+            ChildEvent::Running
+        );
+        // Asked after running long enough: no backoff, no budget spent,
+        // even with a budget of one.
+        let mut now = REQUESTED_RESTART_MIN_UPTIME_MS;
+        for _ in 0..3 {
+            assert_eq!(
+                reap(&mut supervisor, &mut remake, now),
+                ChildEvent::Exited(Some(code))
+            );
+            assert_eq!(supervisor.backoff_remaining_ms(now), 0);
+            assert_eq!(
+                supervisor.poll(&mut remake, now).unwrap(),
+                ChildEvent::Running
+            );
+            assert_eq!(supervisor.restarts_used(), 0);
+            now += REQUESTED_RESTART_MIN_UPTIME_MS;
+        }
+        // Asked too soon after starting: a crash, with backoff and budget.
+        let soon = now - REQUESTED_RESTART_MIN_UPTIME_MS + 1;
+        assert_eq!(
+            reap(&mut supervisor, &mut remake, soon),
+            ChildEvent::Exited(Some(code))
+        );
+        assert_eq!(supervisor.backoff_remaining_ms(soon), 60_000);
+        assert_eq!(
+            supervisor.poll(&mut remake, soon + 60_000).unwrap(),
+            ChildEvent::Running
+        );
+        assert_eq!(supervisor.restarts_used(), 1);
+        // Any other exit code is a crash too.
+        let mut crash = || Command::new("/bin/false");
+        let mut supervisor = Supervisor::new(RestartPolicy::new(1, 60_000, 60_000));
+        assert_eq!(supervisor.poll(&mut crash, 0).unwrap(), ChildEvent::Running);
+        assert_eq!(
+            reap(&mut supervisor, &mut crash, 20_000),
+            ChildEvent::Exited(Some(1))
+        );
+        assert_eq!(supervisor.backoff_remaining_ms(20_000), 60_000);
+    }
+
     #[test]
     fn driver_spawns_shell_with_session_env_and_reports_running() {
         let dir = tempfile::tempdir().unwrap();
@@ -638,12 +745,25 @@ mod tests {
             dir.path().join("control.sock"),
         );
         assert!(matches!(driver.poll(0), ShellStatus::Fault(_)));
+        // The missing binary is named once, never as a shell that ran
+        // and exited (CI's A11Y-PANEL cascade logged only that).
+        assert_eq!(
+            driver.drain_events(),
+            vec![
+                SupervisorEvent::SpawnFailed {
+                    kind: io::ErrorKind::NotFound
+                },
+                SupervisorEvent::RestartScheduled { delay_ms: 1_000 },
+            ]
+        );
         // Spawn failure arms the backoff: same tick reports waiting,
-        // never a hot respawn loop.
+        // never a hot respawn loop, and the repeats stay silent.
         assert!(matches!(
             driver.poll(0),
             ShellStatus::Waiting { .. } | ShellStatus::Fault(_)
         ));
+        assert!(matches!(driver.poll(1_000), ShellStatus::Fault(_)));
+        assert!(driver.drain_events().is_empty());
     }
 
     #[test]
@@ -789,6 +909,12 @@ mod tests {
             format!("{:?}", SupervisorEvent::ShellExited { code: Some(1) }),
             format!("{:?}", SupervisorEvent::RestartScheduled { delay_ms: 250 }),
             format!("{:?}", SupervisorEvent::BudgetExhausted),
+            format!(
+                "{:?}",
+                SupervisorEvent::SpawnFailed {
+                    kind: io::ErrorKind::NotFound
+                }
+            ),
             format!("{:?}", ShellStatus::Running),
             format!("{:?}", ShellStatus::Waiting { delay_ms: 250 }),
             format!("{:?}", ShellStatus::Exhausted),
@@ -799,9 +925,10 @@ mod tests {
         assert_eq!(rendered[0], "ShellExited { code: Some(1) }");
         assert_eq!(rendered[1], "RestartScheduled { delay_ms: 250 }");
         assert_eq!(rendered[2], "BudgetExhausted");
-        assert_eq!(rendered[3], "Running");
-        assert_eq!(rendered[4], "Waiting { delay_ms: 250 }");
-        assert_eq!(rendered[5], "Exhausted");
+        assert_eq!(rendered[3], "SpawnFailed { kind: NotFound }");
+        assert_eq!(rendered[4], "Running");
+        assert_eq!(rendered[5], "Waiting { delay_ms: 250 }");
+        assert_eq!(rendered[6], "Exhausted");
         for event in &rendered {
             assert!(!event.contains(title), "diagnostic leaked: {event}");
             assert!(!event.contains(token), "diagnostic leaked: {event}");

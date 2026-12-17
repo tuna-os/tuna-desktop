@@ -37,10 +37,15 @@ for stage, width in [('01-strip-rest', 616), ('02-strip-preset', 826),
     report['endpoints'][stage] = {'focused_rect': focused['rect'], 'niri_size': focused_ref['layout']['window_size'], 'content_off_percent': off * 100}
 for name, directory in [('niri', reference), ('tuna', candidate)]:
     samples = json.loads((directory / 'view-timing.json').read_text())
-    assert samples[0]['green_right'] == 422 and samples[-1]['green_right'] == 632, samples
+    # niri's reference runs prefer-no-csd: square columns whose green edge
+    # is at 422 then 632. Since #1497 Tuna's strip columns keep libadwaita's
+    # rounded corners and shadow, which puts the last pure-green pixel a
+    # few px inside that edge. The endpoints above still check geometry.
+    start, end = samples[0]['green_right'], samples[-1]['green_right']
+    assert abs(start - 422) <= 4 and abs(end - 632) <= 4, samples
     # Bound the sampling delay; report both ends of the interval, never relabel late frames.
     assert all(s['capture_started_ms'] - s['requested_ms'] < 100 for s in samples), samples
-    settled = next((s['requested_ms'] for s in samples[1:] if abs(s['green_right'] - 632) <= 1), None)
+    settled = next((s['requested_ms'] for s in samples[1:] if abs(s['green_right'] - end) <= 1), None)
     assert settled is not None and settled <= 800, samples
     report['timing'][name] = {'sampled_settle_ms': settled, 'samples': samples}
 print(json.dumps(report, indent=2))

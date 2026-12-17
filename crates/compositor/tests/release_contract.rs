@@ -2,7 +2,7 @@
 //! package tooling.
 //!
 //! `scripts/tuna-release` must stay an executable fail-fast script that
-//! stamps `TUNA_VERSION`, stages the six binaries plus the session entry,
+//! stamps `TUNA_VERSION`, stages the seven binaries plus the session entry,
 //! generates the control metadata from the stamp, and builds via
 //! `dpkg-deb`. `docs/release.md` must keep the checklist and the
 //! notes-template sections; `docs/install.md` must keep the package-install
@@ -56,8 +56,8 @@ fn release_script_stages_layout_and_metadata_from_the_stamp() {
         "tuna-compositor",
         "tuna-session",
         "tuna-shell-gtk",
-        "tuna-shell-host",
         "tuna-ibus-bridge",
+        "tuna-x11-frames",
         "tuna.desktop",
         "pam.d/tuna-lock",
         "share/pam.d/tuna-lock-fingerprint",
@@ -111,6 +111,39 @@ fn both_lock_pam_services_ship_as_preserved_configuration() {
             "{service} is an Arch backup file"
         );
     }
+}
+
+#[test]
+fn smartcard_lock_pam_service_ships_in_the_arch_package() {
+    // #366: smart-card unlock runs its own `tuna-lock-smartcard` service
+    // (pam_sss, as GDM's gdm-smartcard), shipped like the other lock
+    // services as an Arch backup file. The Debian package does not carry it
+    // yet: its conffile list is pinned by the transition policy.
+    let pkgbuild = read_workspace("packaging/arch/PKGBUILD");
+    let backup = pkgbuild
+        .lines()
+        .find(|line| line.starts_with("backup=("))
+        .expect("PKGBUILD declares backup files");
+    assert!(backup.contains("'etc/pam.d/tuna-lock-smartcard'"));
+    assert!(pkgbuild.contains(
+        "install -Dm0644 \"$root/share/pam.d/tuna-lock-smartcard\" \"$pkgdir/etc/pam.d/tuna-lock-smartcard\""
+    ));
+    let service = read_workspace("share/pam.d/tuna-lock-smartcard");
+    let rules: Vec<Vec<&str>> = service
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        rules,
+        vec![
+            vec!["auth", "required", "pam_sss.so", "require_cert_auth"],
+            vec!["account", "include", "login"]
+        ],
+        "smart-card PAM: pam_sss may only complete on a card (#1655), \
+         login's account stack still applies"
+    );
 }
 
 #[test]
@@ -211,9 +244,9 @@ fn arch_package_stamps_and_checks_the_version() {
         "TUNA_VERSION",
         "tuna-compositor",
         "tuna-session",
-        "tuna-shell-host",
         "tuna-shell-gtk",
         "tuna-ibus-bridge",
+        "tuna-x11-frames",
         "gtk4-layer-shell",
         "pam.d/tuna-lock",
         "pam.d/tuna-lock-fingerprint",
@@ -237,4 +270,70 @@ fn arch_package_stamps_and_checks_the_version() {
     assert!(containerfile.contains("command -v \"$bin\" && test -f \"/usr/bin/$bin\""));
     assert!(containerfile.contains("test -x \"/usr/bin/$bin\""));
     assert!(containerfile.contains("\"$bin\" --version || exit 1;"));
+}
+
+/// #1164: both package formats ship the login screen, inactive. The unit
+/// replaces GNOME Shell's greeter unit; the drop-in that selects it is data
+/// an image copies over GDM's own drop-in, never a file at GDM's path.
+#[test]
+fn packages_ship_the_login_screen_inactive() {
+    for (path, unit, drop_in) in [
+        (
+            "scripts/tuna-release",
+            "\"$STAGE/usr/lib/systemd/user/tuna-greeter.service\"",
+            "\"$STAGE/usr/share/tuna-desktop/greeter/gnome-login.session.conf\"",
+        ),
+        (
+            "packaging/arch/PKGBUILD",
+            "\"$pkgdir/usr/lib/systemd/user/tuna-greeter.service\"",
+            "\"$pkgdir/usr/share/tuna-desktop/greeter/gnome-login.session.conf\"",
+        ),
+    ] {
+        let body = read_workspace(path);
+        for token in [
+            "-p tuna-greeter",
+            "tuna-x11-frames tuna-greeter; do",
+            "share/systemd/user/tuna-greeter.service",
+            "share/greeter/gnome-login.session.conf",
+            unit,
+            drop_in,
+        ] {
+            assert!(body.contains(token), "{path} ships the greeter ({token})");
+        }
+        assert!(
+            !body.contains("gnome-session@gnome-login.target.d/"),
+            "{path} must not enable the login screen by itself"
+        );
+    }
+    let unit = read_workspace("share/systemd/user/tuna-greeter.service");
+    for line in [
+        "ExecStart=/usr/bin/tuna-compositor --greeter",
+        "Type=simple",
+        "OnFailure=gnome-session-shutdown.target",
+        "CollectMode=inactive-or-failed",
+        "Requisite=gnome-session-initialized.target",
+        "PartOf=gnome-session-initialized.target",
+        "Before=gnome-session-initialized.target",
+        "Restart=no",
+    ] {
+        assert!(
+            unit.lines().any(|l| l == line),
+            "tuna-greeter.service: {line}"
+        );
+    }
+    let drop_in = read_workspace("share/greeter/gnome-login.session.conf");
+    let requires: Vec<&str> = drop_in
+        .lines()
+        .filter(|l| l.starts_with("Requires="))
+        .collect();
+    assert_eq!(
+        requires,
+        [
+            "Requires=gnome-session-basic-services.target",
+            "Requires=tuna-greeter.service"
+        ]
+    );
+    let containerfile = read_workspace("packaging/marlin/Containerfile");
+    assert!(containerfile.contains("tuna-greeter --version"));
+    assert!(containerfile.contains("test -f /usr/lib/systemd/user/tuna-greeter.service"));
 }

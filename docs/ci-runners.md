@@ -14,7 +14,7 @@ v4), `gh` logged in as an org admin, and `ssh karnataka` with sudo.
 | Piece | Where | What |
 | --- | --- | --- |
 | ARC controller | namespace `arc-systems`, Helm release `arc` | `gha-runner-scale-set-controller` chart; watches only `tuna-ci` |
-| Scale set `tuna-ci-24.04` | namespace `tuna-ci`, release `tuna-ci-24-04` | [values](../.github/runners/values-24.04.yaml); jobs that use `ubuntu-latest` on GitHub |
+| Scale set `tuna-ci-24.04` | namespace `tuna-ci`, release `tuna-ci-24-04` | [values](../.github/runners/values-24.04.yaml); jobs that use `ubuntu-24.04` on GitHub |
 | Scale set `tuna-ci-26.04` | namespace `tuna-ci`, release `tuna-ci-26-04` | [values](../.github/runners/values-26.04.yaml); jobs that use `ubuntu-26.04` on GitHub |
 | Runner image | node-local containerd, `localhost/tuna-ci-runner:<ubuntu>-<runner>-<stamp>` | [Containerfile](../.github/runners/image/Containerfile), built by [build-image](../.github/runners/build-image) |
 | Guard rails | [cluster.yaml](../.github/runners/cluster.yaml) | namespace, admission policy, NetworkPolicy, quota, priority class |
@@ -27,17 +27,67 @@ Both chart releases use the same chart version (0.15.1 at install).
 ## What runs where
 
 The `runs-on` of a moved job is a YAML alias (`*runner-24` / `*runner-26`)
-of the expressions anchored on `select-lanes` and `orca-speech` in
-`.github/workflows/ci.yml`. They pick the self-hosted scale set when the
-repository variable `CI_RUNNERS` is not `hosted` **and** the event is a push,
-schedule, dispatch or a pull request whose head repository is
-`tuna-os/tuna-desktop`; otherwise the original GitHub-hosted label.
+of the expressions anchored on `check` and `journey` in
+`.github/workflows/ci.yml`. Since 2026-12-06 they pick the original
+GitHub-hosted label (`ubuntu-24.04` / `ubuntu-26.04`) by default, and the
+self-hosted karnataka scale sets only when asked. That day most of the pool
+stopped taking jobs and held every pull request's run queued for hours; the
+repository is public, so hosted minutes cost nothing, and every moved lane
+already ran hosted for drafts, bots and forks.
 
-| Runner | Lanes |
+The pool is opt-in two ways, and `CI_RUNNERS=hosted` overrides both:
+
+- the repository variable `CI_RUNNERS` set to `karnataka` sends pushes,
+  schedules, dispatches and eligible pull requests to the pool, as before
+  2026-12-06 (`gh variable set CI_RUNNERS -b karnataka -R tuna-os/tuna-desktop`).
+  The old value `self-hosted` no longer selects the pool, so a variable left
+  over from before cannot hold runs;
+- the `self-hosted` label sends one same-repository pull request to the pool,
+  whatever the variable (unless it is `hosted`).
+
+A pull request is eligible when its head repository is `tuna-os/tuna-desktop`
+and either it carries the `self-hosted` label, or `CI_RUNNERS` is
+`karnataka`, it is ready for review (not a draft) and its author is not
+one of the bots `renovate[bot]`, `dependabot[bot]`,
+`hanthor-hive-agent[bot]` or `tuna-reef-hive[bot]`. Fork pull requests
+never reach the pool, label or not. A merge group's `*runner-24` jobs always
+use GitHub-hosted `ubuntu-24.04` ([below](#what-a-merge-group-runs)).
+
+One job does not wait to be asked: `gtk-shell` always runs on the
+`tuna-ci-24.04` pool, under the same safeguards (no fork pull requests, no
+merge groups, `CI_RUNNERS=hosted` still keeps it hosted). Its shellcheck of
+the 15,305-line `scripts/tuna-gtk-shell-proof` peaks near 14 GiB even in the
+light `-S warning` form, and on 2026-12-08 that starved the GitHub-hosted
+runner agent until it died, in every hosted attempt, before any proof ran.
+The pool is the documented home of the full `-x` check, so the job goes
+there unconditionally; the matrix below still describes every other lane.
+
+| Pull request | `CI_RUNNERS` unset | `CI_RUNNERS=karnataka` |
+| --- | --- | --- |
+| Ready for review, human author | GitHub-hosted | self-hosted |
+| Draft | GitHub-hosted (and only `check` runs) | GitHub-hosted |
+| Opened by one of the bots above | GitHub-hosted | GitHub-hosted |
+| Any, with the `self-hosted` label | self-hosted | self-hosted |
+| From a fork | GitHub-hosted | GitHub-hosted |
+
+The seven karnataka runners are shared with tunaOS, iso-builder and icefish,
+on a host that also runs the org's hive agents. In the 7 days to 2026-12-04
+`ci` ran 728 times at about 3 job-hours each (1,600-2,100 job-hours a week),
+and 23 of 146 sampled runs were re-runs. Bots opened 22 of the 97 pull
+requests created that week (18 of them Renovate); neither their runs nor
+drafts need the pool's lower queue time
+([tuna-os/hive#248](https://github.com/tuna-os/hive/issues/248)).
+
+The draft flag and labels come from the event that started the run, and a
+re-run keeps them. Adding the `self-hosted` label takes effect from the next
+push (or close and reopen the pull request); adding a label does not start a
+run by itself, so labelling never cancels a run in progress.
+
+| Runner (when opted in) | Lanes |
 | --- | --- |
-| `tuna-ci-24.04` | select-lanes, check, app-content, scroll-proof, grid-cancel-comparison, gtk-shell, native-reference-context, parity-ledger, docs-shots, ci-gate |
-| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity |
-| GitHub-hosted, always | arch-package, drm-smoke, marlin-vm (pull requests: the primary lifecycle leg only; push, schedule and dispatch add the Orca 51 leg and both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package |
+| `tuna-ci-24.04` | select-lanes, check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger, docs-shots and ci-gate |
+| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
+| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -47,6 +97,8 @@ Why the always-hosted lanes stay hosted:
   runner's kernel. On karnataka that is the shared host kernel under punjab
   and KubeVirt, a Fedora kernel the Ubuntu module install cannot target, and
   the module would expose a DRM device to the whole node.
+- **hotplug** loads `vkms` the same way and needs vkms configfs (Linux
+  6.19+), so it runs on the hosted `ubuntu-26.04` image's 7.0 kernel.
 - **marlin-vm** needs more than `/dev/kvm`: it runs
   `podman run --privileged --pid=host -v /dev:/dev … bootc install to-disk
   --via-loopback`, i.e. loop devices and a privileged container, which is
@@ -56,6 +108,16 @@ Why the always-hosted lanes stay hosted:
   with a `packages: write` token. Publishing stays on GitHub's ephemeral VMs
   so a compromised long-lived node (or its shared image store) can never
   sign or push a release image.
+- **select-lanes, native-reference-context, parity-ledger, docs-shots and
+  ci-gate** run for seconds to a few minutes (git, Python, artifacts,
+  shellcheck, jq). On 26-27 Nov 2026, on the old fixed pool, they waited 35
+  to 131 minutes for a self-hosted slot, so they were pinned to GitHub-hosted
+  runners. In December 2026 the hosted side became the bottleneck instead:
+  org-wide hosted queues of several hundred runs held select-lanes and
+  ci-gate for hours while the autoscaling karnataka scale set sat idle. They
+  now follow `&runner-24` like check (merge groups stay hosted), so the
+  routing for every movable job lives in one expression (select-lanes holds
+  the anchor).
 
 The required `gdm51-native-package` factory remains GitHub-hosted and feeds
 only the ordinary lifecycle images' final GDM overlay and fresh-account
@@ -74,8 +136,9 @@ runners; the same aliases can move them.
 
 ## Private GTK AT-SPI comparison dependency
 
-`grid-cancel-comparison` stages Ubuntu GTK `4.14.5+ds-0ubuntu0.10` with
-upstream commit `21d3eb76b68d6758122eddaf00b5823f9b2d7f34` using the existing
+The grid-cancel comparison in `desktop-proofs` stages Ubuntu GTK
+`4.14.5+ds-0ubuntu0.10` with upstream commit
+`21d3eb76b68d6758122eddaf00b5823f9b2d7f34` using the existing
 workflow-owned `ci-tool` action. The installer checks both Ubuntu source
 archive hashes and the patch hash; it retains the license, Ubuntu patch
 series, build options, compiler identity and runtime ELF hash/build ID.
@@ -168,8 +231,8 @@ authenticate the exact uploaded source-artifact bytes before replaying
 receipts against proposed canonical media; dependency auditing remains
 tokenless and fatal. Its real recording tests require FFmpeg (including
 `ffprobe`) and Pillow in the check job, not just in a capture producer.
-The GDM 51 final overlay belongs to the lifecycle images after the
-distribution/Orca branches. The paired GNOME/Tuna reference rows retain
+The GDM 51 final overlay belongs to the lifecycle images after every
+`pacman -Syu`. The paired GNOME/Tuna reference rows retain
 their separately admitted immutable base, while lifecycle image receipts
 retain the verified native platform digest rather than rereading a mutable
 tag after the build. These are source and admission contracts, not a claim
@@ -181,30 +244,82 @@ Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
 - `select-lanes` and `check` always run; a **draft** pull request runs nothing
-  else (marking it ready for review starts the proof lanes).
-- Every proof lane waits for `check` (`needs: check`, directly or through
-  `arch-package`), so a red `check` does not also burn the lanes.
+  else (marking it ready for review starts the proof lanes), and its `check`
+  runs GitHub-hosted ([What runs where](#what-runs-where)).
+- The GitHub-hosted lanes (`arch-package`, `drm-smoke`,
+  `gdm51-native-package`, and through them `marlin-vm`, `marlin-image` and
+  the `arch-package` consumers) wait for `check`, so a red `check` does not
+  also burn hosted minutes. `check` takes about 10 minutes (run
+  42332450103: `cargo test` 194 s, `maintained-media-tests` 69 s, apt 52 s).
+  The self-hosted `journey` and `orca-speech` run beside it; `ci-gate` still
+  fails when `check` does. `fprint-phase-proof`, `desktop-proofs` and
+  `gtk-shell` wait for `check`: they check out its `tested_sha` output.
+  `desktop-proofs` is one job for three short nested-session proofs that
+  share a build: the grid-cancel comparison, then `tuna-app-content` and
+  `tuna-scroll-proof` on the comparison's fixed build. Each keeps its own
+  step and artifact (`grid-cancel-comparison`, `app-content-shots`,
+  `scroll-proof-shots`), and the last two run even when an earlier proof
+  failed.
 - `scripts/ci-select-lanes` picks the lanes: docs, other non-runtime files and
   the tooling of other workflows (its `NO_LANE` list) pick none, a lane's own
-  proof script picks that lane, an edit confined to some lane jobs of `ci.yml`
-  picks those lanes, and any other code picks `gtk-shell` plus a rotating
-  slice. Shared CI inputs still pick every lane.
+  proof script picks that lane, an edit confined to some jobs of `ci.yml`
+  picks those jobs' lanes plus every job that downloads their artifacts
+  (derived from `needs:` and `download-artifact` in `ci.yml`: an
+  `arch-package` edit also picks its package consumers, a `check` edit picks
+  `parity-ledger`), and any other code picks `gtk-shell` and
+  `desktop-proofs` plus a rotating slice. Shared CI inputs still pick every
+  lane, `gtk-shell-smoke` included.
 - A newer push supersedes the older run (`concurrency` with
-  `cancel-in-progress`, except for `main`).
+  `cancel-in-progress`, except for `main`). The superseded run queues no
+  `ci-gate` ([below](#queue-supersession-and-closed-pull-requests)).
 - `marlin-tuna-nightly` qualifies the published image on schedule and
   dispatch only; dispatch it on a branch to test a change to it.
 
+## What a merge group runs
+
+The merge queue requires `ci-gate` on each merge group (ruleset 28229332).
+A group runs a fixed fast battery, not every lane: `select-lanes`, `check`
+and `gtk-shell-smoke`, which runs beside `check`. Both run on GitHub-hosted
+`ubuntu-24.04`, not the self-hosted pool: pull request runs kept every
+self-hosted slot busy, and a group's `check` waited over 40 minutes for one
+(27 Nov 2026). The
+smoke is one nested GTK session, `scripts/tuna-gtk-shell-proof
+--smoke-only`: the session starts, the bar maps (`G-PANEL`, `A11Y-PANEL`),
+three app windows map (`G-WINDOWS`), the overview opens and picks one
+(`G-OV-OPEN`, `G-OV-PICK`), and the session locks over the open date menu
+and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
+then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
+uses its apt steps (YAML anchors), so it builds only the workspace crates.
+
+A group therefore takes about as long as `check` (10 to 20 minutes) and
+holds no self-hosted slot instead of about twenty jobs. Every other lane
+runs on the push to `main` the group becomes, and nightly; push, schedule
+and dispatch never select `gtk-shell-smoke`, since their full `gtk-shell`
+job proves every gate it does. A pull request runs it when it runs every
+lane (a shared CI input) or edits its job.
+
 ## Queue supersession and closed pull requests
 
-Every PR-triggered workflow already has native workflow/ref (or PR-number)
-`concurrency`: a new push supersedes the older run for that PR without
-requiring an Actions write token in PR jobs. Keep those groups separate
-between workflows. The `ci` and measured-coverage workflows deliberately do
+`ci` is the only workflow a pull request triggers; it calls the other
+PR-time workflows as jobs (see [testing.md](testing.md#workflows-ci-calls-on-a-pull-request)).
+Each workflow has native workflow/ref (or PR-number) `concurrency`: a new
+push supersedes the older run for that PR without requiring an Actions write
+token in PR jobs. Keep those groups separate between workflows; a called
+workflow names its group with a literal prefix, since `github.workflow` is
+the caller's name there. The `ci` and measured-coverage workflows deliberately do
 not cancel an in-progress `main` run: successful main CI supplies the
 performance baseline. Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
 finishing in order. Existing schedule, manual and performance concurrency
 policies remain unchanged.
+
+`ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run (superseded, or
+cancelled by hand) skips it instead of queueing it. With `if: always()` the
+superseded run's gate still waited for a `tuna-ci-24.04` slot, and its
+replacement in the same concurrency group stayed `pending` until that slot
+came, for hours while the queue was full (#1258). In a run that is not
+cancelled the gate still runs and still fails when a selected job failed,
+timed out or was cancelled on its own.
 
 Closing a PR does not create a newer run in its concurrency group, so native
 supersession cannot retire its queued work. The repository-owned
@@ -268,8 +383,14 @@ code as root inside its pod.
      (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, baked into the image, out of reach
      of workflows). It fails the job before checkout unless the repository
      is `tuna-os/tuna-desktop` and the event is `push`,
-     `workflow_dispatch`, `schedule`, or `pull_request` whose head
-     repository is `tuna-os/tuna-desktop`.
+     `workflow_dispatch`, `schedule`, `pull_request` whose head
+     repository is `tuna-os/tuna-desktop`, or `merge_group` whose head ref
+     is a merge queue branch (`refs/heads/gh-readonly-queue/*`). GitHub
+     creates that ref in this repository only for a pull request a
+     maintainer put in the queue, so the code it runs has the trust of a
+     merge; a fork's pull request still never runs here on its own.
+     Changing the hook needs the image rebuilt and rolled out
+     (see the rollout steps below).
    - GitHub: the runner group `tuna-desktop-karnataka` has a single selected
      repository, and the repository requires maintainer approval before
      workflows run for **all** outside contributors' pull requests
@@ -301,10 +422,13 @@ code as root inside its pod.
    address), the kubelet, other namespaces' pods and Services (corral-web,
    punjab, KubeVirt) and link-local metadata are unreachable.
 5. **Headroom.** ResourceQuota `runner-ceiling` caps the namespace at 14 pods,
-   56 CPU / 196 GiB limits, 28 CPU / 82 GiB requests: up to 14 runners
-   run at once (karnataka: 28 CPU / 125 GiB allocatable; punjab is sized at
-   12 cores / 24 GiB). Each runner asks for
-   1.5 CPU / 5 GiB and is limited to 4 CPU / 14 GiB. The 45 GiB
+   56 CPU / 276 GiB limits, 28 CPU / 82 GiB requests (karnataka: 28 CPU /
+   125 GiB allocatable; punjab is sized at 12 cores / 24 GiB). Each runner
+   asks for 1.5 CPU / 5 GiB and is limited to 4 CPU / 24 GiB (shellcheck on
+   `scripts/tuna-gtk-shell-proof` peaks near 14 GiB). The limit quota fits
+   every configured runner at its own limit: 8 tuna-desktop runners at 24 GiB
+   and 3 iso-gpu runners at 28 GiB; when it does not, ARC logs "exceeded
+   quota", creates no pod, and jobs queue behind idle slots. The 45 GiB
    ephemeral-storage limit covers the container writable layer/logs, **not**
    the separate scratch PVCs (see below). Runner pods use PriorityClass
    `tuna-ci-runner` (-100, never preempts): new VMs and cluster services
@@ -325,7 +449,8 @@ pods never mount it and cannot reach the API to read it.
 `/home/runner/work` (including Cargo targets and rust-cache restore),
 `/var/lib/containers`, and `/home/runner/.local/share/containers` are three
 fresh generic ephemeral volumes per runner, requesting 40 / 10 / 10 GiB.
-`/dev/shm` remains a 2 GiB memory emptyDir. All 14 runners request 840 GiB
+`/dev/shm` remains a 2 GiB memory emptyDir. At `maxRunners` (6 + 2) the
+8 runners request 480 GiB
 on the 900 GiB ext4 LV `vg1/tuna_ci_scratch`, mounted at
 `/var/lib/tuna-ci-scratch` on nvme1n1; nvme0n1 still holds the unchanged
 kubelet/containerd roots and unrelated workloads.
@@ -578,8 +703,9 @@ page), then run `.github/runners/deploy`: it upgrades the controller first.
 ## Scale
 
 `minRunners` (idle, pre-registered pods) and `maxRunners` live in the values
-files: 24.04 is 1–10, 26.04 is 0–4. Keep `maxRunners` of both sets within the
-quota's 14 pods; the scheduler can still withhold slots for VM reservations.
+files: 24.04 is 1–6, 26.04 is 0–2. Keep `maxRunners` of both sets within the
+quota's 14 pods and the limit quota's 276 GiB (each runner at its 24 GiB
+limit); the scheduler can still withhold slots for VM reservations.
 Change the quota in `cluster.yaml` only after checking punjab and KubeVirt
 (`kubectl describe node karnataka`). Apply guard rails with
 `kubectl --context karnataka-k3s apply -f .github/runners/cluster.yaml`, then
@@ -592,14 +718,17 @@ without editing files applies the same `--set` to both sets:
 
 ## Drain (maintenance on karnataka)
 
-1. Send new jobs to GitHub: `gh variable set CI_RUNNERS -b hosted -R tuna-os/tuna-desktop`.
+1. Send new jobs to GitHub: `gh variable set CI_RUNNERS -b hosted -R tuna-os/tuna-desktop`
+   (this also overrides the `self-hosted` label).
 2. Stop creating runners:
    `.github/runners/deploy --sets-only -- --set minRunners=0 --set maxRunners=0`.
    Running jobs finish; idle runners are removed.
 3. Wait for `kubectl --context karnataka-k3s -n tuna-ci get pods` to be
    empty (or cancel the remaining runs).
 4. Undo in reverse order: `.github/runners/deploy --sets-only`, then
-   `gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop`.
+   `gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop` (hosted by
+   default, label opt-in) or `gh variable set CI_RUNNERS -b karnataka …`
+   (the pool for every eligible run).
 
 Jobs already queued for a `tuna-ci-*` label when you flip the variable keep
 waiting for that label: re-run them (`gh run rerun <id> --failed` after
@@ -614,9 +743,10 @@ gh variable set CI_RUNNERS -b hosted -R tuna-os/tuna-desktop
 ```
 
 Every job evaluated afterwards uses its original GitHub-hosted label
-(`ubuntu-latest` / `ubuntu-26.04`); assertions are identical on both.
+(`ubuntu-24.04` / `ubuntu-26.04`); assertions are identical on both.
 Re-run queued runs as in [Drain](#drain-maintenance-on-karnataka).
-`gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop` switches back.
+`gh variable delete CI_RUNNERS -R tuna-os/tuna-desktop` returns to the
+default (hosted, with the `self-hosted` label as the opt-in).
 
 On 2026-11-02, the five `tuna-ci-26.04` jobs in PR #985's run
 `41274593021` remained queued without an assigned runner. Read-only ARC
@@ -645,7 +775,7 @@ ssh karnataka 'sudo k3s ctr -n k8s.io images ls -q | grep tuna-ci-runner | xargs
 ```
 
 and replace the `*runner-24` / `*runner-26` aliases and anchors in `ci.yml`
-with `ubuntu-latest` / `ubuntu-26.04`.
+with `ubuntu-24.04` / `ubuntu-26.04`.
 
 ## Caches
 
@@ -662,10 +792,122 @@ and a shared volume would break "nothing persists between jobs". sccache has
 no per-entry integrity check that would make a shared writable cache safe
 across branches.
 
+## Node disk pressure (nvme0n1 `/var`)
+
+karnataka has two NVMe disks, and runner jobs depend on the one they do not
+write to.
+
+| Disk | Mount | Holds |
+| --- | --- | --- |
+| nvme0n1 (912G ext4) | `/var` (ostree) | k3s containerd images (`/var/lib/rancher/k3s/agent/containerd`), corral VM disks under `/var/lib/rancher/k3s/storage` (punjab-root about 451G, messages), `/var/tmp`, home directories, the journal |
+| nvme1n1, LV `vg1/tuna_ci_scratch` (916G ext4) | `/var/lib/tuna-ci-scratch` | runner scratch pool slots, new local-path volumes, the lemonade model cache, `archived-pvcs/` |
+
+`/var/lib/kubelet/pods/*` also shows punjab's 451G, because the kubelet bind-mounts
+the same PVC there. It is not a second copy, and `du` over `/var/lib` counts it
+twice.
+
+### Symptom
+
+Every `tuna-ci-*` job stays queued for hours. The node carries
+`node.kubernetes.io/disk-pressure:NoSchedule`. The ARC controller
+(`arc-systems/arc-gha-rs-controller-*`) sits Pending and
+`tuna-ci-storage/tuna-ci-scratch-provisioner-*` loops through Evicted. A
+smaller version of the same failure is a job that ends with "The self-hosted
+runner lost communication with the server" while other jobs fail at the same
+minute: the kubelet evicted every runner at once.
+
+```
+ssh karnataka 'sudo k3s kubectl get node karnataka -o jsonpath="{.spec.taints}"; df -h /var /var/lib/tuna-ci-scratch'
+ssh karnataka 'sudo k3s kubectl get events -n tuna-ci --sort-by=.lastTimestamp | grep -i evict'
+```
+
+### Thresholds
+
+`/etc/rancher/k3s/config.yaml` sets `eviction-hard` at 8% for nodefs and
+imagefs (about 73G of `/var`), lowered from the 15% default on 2026-11-25. k3s also writes
+`evictionMinimumReclaim` of 10% into its generated kubelet defaults. With that
+default the kubelet keeps evicting until 18% (about 164G) is free once
+pressure trips, which `/var` does not reach in normal use: every runner is
+evicted and the taint stays. Since 2026-12-01 the config sets
+`eviction-minimum-reclaim=nodefs.available=1%,imagefs.available=1%`. Check the
+live values with:
+
+```
+ssh karnataka 'sudo k3s kubectl get --raw /api/v1/nodes/karnataka/proxy/configz' | jq '.kubeletconfig | {evictionHard, evictionMinimumReclaim}'
+```
+
+Do not lower the 8% line. Free space instead.
+
+### What fills `/var`
+
+Measured on 2026-12-01:
+
+- Runner pods themselves use about 1G of rootfs each. Their work directory
+  and both container stores are `tuna-ci-scratch` volumes on nvme1n1.
+- Runner images in containerd grow with every new image tag (about 27G).
+  `sudo k3s crictl rmi --prune` reclaims unused ones.
+- Corral VM disks are the bulk. Check that a PVC is still referenced by a VM
+  (`kubectl get vm -n corral-vms -o yaml`) before touching it.
+- Ad-hoc E2E work in `/var/tmp` can grow by about 25G every half hour. The
+  wootc Windows E2E in the `shoot` podman container reached 81G. Find large
+  writers with
+  `sudo find /var/tmp -xdev -type f -mmin -10 -size +1G`.
+- `journalctl --vacuum-size` frees nothing here. The journal holds about
+  1000 active per-UID 8M files from user-namespaced containers, and vacuum
+  only removes archived files.
+
+### Freeing space safely
+
+1. Prune unused containerd images, and remove exited podman containers and
+   dangling images by name. A blanket `podman system prune -a` also drops
+   locally built images that cannot be pulled again.
+2. Move cold data to nvme1n1 and leave a symlink or bind mount at the old
+   path. On 2026-12-01 the unreferenced `macos-beeper*` PVC directories moved
+   to `/var/lib/tuna-ci-scratch/archived-pvcs/` this way. That directory's
+   `README` explains how to restore them.
+3. After the taint clears, delete Failed pods in `tuna-ci-storage`, `kubevirt`
+   and `arc-systems` so their controllers recreate them. A burst of
+   `ErrImagePull: pull QPS exceeded` right after recovery is the kubelet's
+   pull rate limit and clears with backoff.
+
+### Moving VM disks or containerd between disks
+
+Moving punjab's disk or containerd needs the VMs stopped and k3s down. Plan
+that window with the owner first, for these reasons:
+
+- **The VMs cannot be stopped through KubeVirt.** The ValidatingAdmissionPolicy
+  `corral-never-shutdown` rejects any `runStrategy` other than `Always` for VMs
+  labelled `corral.dev/never-shutdown`, which includes punjab and messages. A
+  guest powered off from inside comes straight back.
+- **punjab hosts agent sessions,** including the Claude contributor quadlets
+  and interactive sessions that drive this maintenance. Powering punjab off,
+  or stopping k3s on karnataka, kills those sessions mid-task. On 2026-12-01
+  an attempt to stop punjab from inside the guest rebooted it under three
+  running sessions. Run such a move from a machine other than punjab, for
+  example spindle or bihar.
+- **There is no `k3s-killall.sh` on karnataka.** `KillMode=process` leaves
+  pods running after `systemctl stop k3s`, so their shims and mounts must be
+  stopped by hand.
+- **Bind mounts need guards.** Give `k3s.service` a drop-in with
+  `RequiresMountsFor=` and `AssertPathIsMountPoint=` for each one. Without it,
+  k3s starts on an empty directory on `/var` if a mount is missing.
+- **Copies must keep metadata.** Copy containerd with
+  `rsync -aHAXS --numeric-ids` (it relies on overlay xattrs and hard links).
+  Compare `ls -lZn` before and after, and `cmp` a VM disk image before its
+  first boot from the new location.
+
+Drain runners first (see [Drain](#drain-maintenance-on-karnataka)) and
+restore the scale sets afterwards. On 2026-12-01 they were capped at 24.04 1–4,
+26.04 0–4 and `tuna-iso-gpu` 0–3, set live with `kubectl patch`, which differs
+from the values files' 1–6 and 0–2. The next
+`.github/runners/deploy --sets-only` resets them to the values files.
+
 ## Troubleshooting
 
 | Symptom | Look at |
 | --- | --- |
+| Every `tuna-ci-*` job queued for hours, ARC controller Pending | node `disk-pressure` taint: see [Node disk pressure](#node-disk-pressure-nvme0n1-var) |
+| Many jobs end at once with "runner lost communication" | runner pods evicted for `ephemeral-storage`: see [Node disk pressure](#node-disk-pressure-nvme0n1-var) |
 | Jobs stay queued on a `tuna-ci-*` label | `kubectl -n arc-systems logs -l app.kubernetes.io/component=runner-scale-set-listener`; `kubectl -n tuna-ci get ephemeralrunners`; `kubectl -n tuna-ci describe resourcequota` |
 | Pod rejected | `kubectl -n tuna-ci get events` (admission policy message names the rule) |
 | `refused this job` in "Set up job" | the job-started hook: fork, foreign repository or disallowed event |
@@ -673,3 +915,48 @@ across branches.
 | Nested podman/docker errors | needs `/dev/net/tun` (tun resource), the ephemeral scratch storage mounts and `SYS_ADMIN`, all in the values files |
 | Controller cannot get a registration token | credential expired or lacks org runner permission; replace the secret |
 | Scratch PVC stays Pending | `kubectl -n tuna-ci-storage logs daemonset/tuna-ci-scratch-provisioner`; check pool service/mounts, Available PV count and free space; do not fall back to the OS disk |
+
+## Stacked pull requests
+
+A pull request in a GitHub stack (each one targets the branch of the one
+below it, and the bottom one targets `main`) carries
+`github.event.pull_request.stack`. `select-lanes` runs proof lanes only on
+the top pull request of a stack, which holds every change below it, and
+picks them from the diff against the stack's base, not against the branch
+below. The lower pull requests run `check` alone, as a draft does. A stack
+merges through the merge queue as one group, so the queue's battery and the
+push to `main` still prove what lands. Auto-merge does not apply to stacked
+pull requests; a stack is merged with the asynchronous merge endpoint
+(`PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` with
+`merge_action=merge_queue`) or the Merge button on its top pull request.
+
+## Proof lanes in the merge group (`CI_PROOF_LANES_AT`)
+
+By default a ready pull request runs the proof lanes that its diff selects,
+on every push. The repository variable `CI_PROOF_LANES_AT` moves them:
+
+| Value | Pull request (ready) | Merge group | Push to `main` |
+|---|---|---|---|
+| unset or `pull_request` | `check` + selected proof lanes | `check` + `gtk-shell-smoke` | every lane |
+| `merge_group` | `check` + `gtk-shell-smoke` | `check` + the lanes the group's diff against `main` selects | every lane |
+
+Drafts and lower pull requests in a stack run `check` alone in both modes.
+
+Why: in the week to 2026-12-09, 176 pull request branches started 708 `ci`
+runs (four per branch). A sample of 40 averaged 117 runner-minutes; half
+were cancelled by the next push after about 95 runner-minutes. The queue
+builds each pull request once. Expected effect with the queue's current
+volume (120 merge groups a week): pull request `ci` falls from about 79,000
+to about 14,000 runner-minutes, and merge groups rise from about 2,900 to
+about 24,000 (more if failed groups rebuild the entries behind them), so
+about 40,000 runner-minutes and 2,000 jobs a week fewer.
+
+What it costs: a failing proof lane is found in the queue, not on the pull
+request, and removes the pull request from the queue; the entries behind it
+build again. A queue entry waits for the slowest selected lane (about two
+hours for `journey` with `marlin-vm`), so keep the queue's check timeout
+(5 h) and build concurrency (4). Set the variable back to `pull_request` to
+return to per-push proof lanes; no workflow change is needed.
+
+Turn it on with `gh variable set CI_PROOF_LANES_AT --body merge_group`.
+Off: `gh variable delete CI_PROOF_LANES_AT`.

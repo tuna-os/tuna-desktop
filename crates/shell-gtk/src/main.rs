@@ -10,8 +10,8 @@
 //! readers. Compositor state arrives over the same versioned control
 //! socket the current shell uses (`TUNA_CONTROL_SOCKET`).
 //!
-//! The compositor runs one supervised shell; select this one with
-//! `TUNA_SHELL_BIN=tuna-shell-gtk` while it grows to parity.
+//! The compositor runs one supervised shell (`tuna-shell-gtk`, ADR 0006);
+//! `TUNA_SHELL_BIN` or `--shell-bin` can still override it for testing.
 
 /// Writes a complete, newline-terminated stderr record with one `write_all`
 /// (see `tuna_compositor::stderr_record`).
@@ -98,26 +98,45 @@ pub(crate) fn test_dispatch_guard() -> TestDispatchGuard {
 
 mod accessibility;
 mod anim_clock;
+mod app_favorites;
 mod app_integration;
+mod app_menu;
+mod app_remove;
+mod audio_devices;
 mod audio_selection;
 mod audio_state;
+mod auto_brightness;
 mod background_settings;
+mod battery;
+mod battery_gauge;
+mod blur;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
+mod caffeine;
 mod calendar;
 mod captive_portal;
+mod cli;
+mod clipboard;
 mod close_dialog;
+mod compass_windows;
+mod ctrl_alt_tab;
 mod dash_motion;
 mod display_change;
+mod dock;
 mod events;
+mod extension_restore;
+mod extensions;
 mod fd_watch;
 mod folder_dialog;
 mod folders;
+mod fonts;
+mod gradia;
 mod grid_animation;
 mod grid_pager;
 mod group_animation;
 mod hotplug_sniffer;
+mod i18n;
 mod ibus_panel;
 mod ibus_property_menu;
 mod input_sources;
@@ -125,10 +144,10 @@ mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
+mod launcher_entry;
 mod live_apps;
 mod location;
 mod lock;
-mod lock_auth;
 mod lock_curtain;
 mod lock_notifications;
 mod lock_wiggle;
@@ -136,16 +155,18 @@ mod lockdown;
 mod logic;
 mod magnifier_sync;
 mod media_keys;
+mod monitor_labels;
+mod monitor_switch;
 mod motion;
+mod mount_handler;
 mod mount_operation;
+mod mpris;
 mod network_agent;
 mod network_secrets;
 mod notify;
 mod orca;
 mod osd;
 mod osk;
-mod osk_layout;
-mod osk_model;
 mod overview;
 mod pad_osd;
 mod pad_osd_dbus;
@@ -160,31 +181,42 @@ mod privacy;
 mod privacy_portal;
 mod providers;
 mod public_search_diagnostic;
+mod remote_access;
 mod removable_media;
 mod renderer;
 mod rfkill;
 mod run_dialog;
 mod screencast;
 mod screensaver;
+mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
+mod search_nav;
 mod services;
 mod shell_dbus;
 mod shortcut_consent;
+mod shortcuts_overlay;
 mod sound_feedback;
+mod startup_animation;
 mod switcher;
+mod switcheroo;
 #[cfg(test)]
 mod test_settings;
 mod thunderbolt;
 mod transient;
 mod tray;
+mod tray_switch;
+mod updates;
 mod user_switch;
 mod wall_clock;
 mod weather;
 mod weather_section;
+mod welcome;
 mod wellbeing;
 mod wifi;
+mod window_attention;
 mod window_menu;
+mod windows_consent;
 mod wired;
 mod world_clocks;
 mod ws_dots;
@@ -200,16 +232,19 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
+use tuna_shell_control::gsettings::TOUCHSCREEN_SCHEMA;
 use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 
 use logic::ClockFormat;
 
+pub(crate) const SHELL_SCHEMA: &str = "org.gnome.shell";
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
+/// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`).
+const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const A11Y_INTERFACE_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const NOTIFICATIONS_SCHEMA: &str = "org.gnome.desktop.notifications";
 const COLOR_SCHEMA: &str = "org.gnome.settings-daemon.plugins.color";
 const SESSION_SCHEMA: &str = "org.gnome.desktop.session";
-const SHELL_SCHEMA: &str = "org.gnome.shell";
 const SCREENSAVER_SCHEMA: &str = "org.gnome.desktop.screensaver";
 
 fn release_version() -> &'static str {
@@ -265,13 +300,56 @@ struct Drained {
     dwell_click: Option<tuna_shell_control::DwellClick>,
     /// Pointer accessibility timeouts for the pie timer, in order.
     pointer_timeouts: Vec<PointerTimeout>,
-    /// The compositor's on-screen keyboard updates, in order: focus, the
-    /// input-panel request, touch-mode auto-show.
-    osk: Vec<(Option<tuna_shell_control::TextFieldFocus>, bool, bool)>,
+    /// The compositor's on-screen keyboard messages, in order.
+    osk: Vec<OskUpdate>,
+    /// The compositor's bottom-edge OSK drag phases, in order (wire 0.61).
+    osk_gestures: Vec<tuna_shell_control::OskGesturePhase>,
     /// Drawing-tablet OSD messages, in arrival order.
     tablet: Vec<TabletUi>,
     /// Mutter's seat touch-mode, when the compositor changed it.
     touch_mode: Option<bool>,
+    /// Whether a window reaches the bar, when the compositor changed it
+    /// (wire 0.63; the opt-in shell blur follows it).
+    window_near_panel: Option<bool>,
+    /// An overview window drag started or ended (wire 0.67).
+    overview_window_drag: Option<bool>,
+    /// Windows' attention flags `(window, demands_attention, urgent)`, in
+    /// order (wire 0.64; GNOME's "“%s” is ready" notification).
+    window_attention: Vec<(u64, bool, bool)>,
+    /// Which windows reach the dock, per output, in order (wire 0.70;
+    /// Dash to Dock's intellihide).
+    dock_overlaps: Vec<(String, dock::Overlap)>,
+    /// Pushes past a hidden dock's edge, by output (wire 0.73).
+    dock_pressures: Vec<String>,
+    /// The clipboard and its history, when the compositor sent them
+    /// (wire 0.75, #1556).
+    clipboard: Option<(
+        Option<tuna_shell_control::ClipItem>,
+        Vec<tuna_shell_control::ClipItem>,
+    )>,
+    /// Sensitive clipboard entries' texts the user asked to see.
+    clipboard_reveals: Vec<(u64, tuna_shell_control::Secret)>,
+    /// The latest active remote access grants, when the compositor sent
+    /// them (#1162 F2).
+    remote_access: Option<Vec<tuna_shell_control::RemoteAccessHandle>>,
+    /// The output inventory changed: backlight capability follows it.
+    outputs_changed: bool,
+    /// What the switch-monitor popup reads, when the compositor changed it.
+    monitor_switch: Option<(bool, bool, Option<tuna_shell_control::MonitorSwitchConfig>)>,
+}
+
+/// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
+/// items, max age and sensitive max age in seconds (#1556).
+type ClipboardWire = (bool, u32, u32, u32);
+
+/// One compositor message for the on-screen keyboard.
+enum OskUpdate {
+    /// Focus, the input-panel ON request, touch-mode auto-show (0.43).
+    State(Option<tuna_shell_control::TextFieldFocus>, bool, bool),
+    /// The input-panel OFF request (0.62).
+    HidePanel,
+    /// The shift level from the field's surrounding text (0.68).
+    AutoShift(Option<bool>),
 }
 
 /// One compositor request for the tablet OSDs (wire 0.45).
@@ -378,7 +456,10 @@ fn drain(
                 focus,
                 show,
                 touch_auto,
-            } => out.osk.push((focus, show, touch_auto)),
+            } => out.osk.push(OskUpdate::State(focus, show, touch_auto)),
+            Handled::HideInputPanel => out.osk.push(OskUpdate::HidePanel),
+            Handled::OskAutoShift(shift) => out.osk.push(OskUpdate::AutoShift(shift)),
+            Handled::OskGesture(phase) => out.osk_gestures.push(phase),
             Handled::PointerTimeout {
                 kind,
                 duration_ms,
@@ -420,9 +501,43 @@ fn drain(
             }
             Handled::ClosePadOsd { pad } => out.tablet.push(TabletUi::Close(pad)),
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
+            Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
+            Handled::DockPressure { output } => out.dock_pressures.push(output),
+            Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
+            Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),
+            Handled::DockOverlap {
+                output,
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            } => out.dock_overlaps.push((
+                output,
+                dock::Overlap {
+                    any,
+                    focused_app,
+                    maximized,
+                    fullscreen,
+                },
+            )),
+            Handled::OverviewWindowDrag(dragging) => out.overview_window_drag = Some(dragging),
+            Handled::WindowAttention {
+                window,
+                demands_attention,
+                urgent,
+            } => out
+                .window_attention
+                .push((window, demands_attention, urgent)),
             // Read back through `lock_screen_shown`; a frame was handled,
             // so the screen saver syncs after this drain.
             Handled::LockScreenShown(_) => {}
+            Handled::RemoteAccess(handles) => out.remote_access = Some(handles),
+            Handled::Outputs { .. } => out.outputs_changed = true,
+            Handled::MonitorSwitch {
+                can_switch,
+                has_builtin,
+                current,
+            } => out.monitor_switch = Some((can_switch, has_builtin, current)),
             Handled::CommandResult { id, status } => out.results.push((
                 id,
                 matches!(status, tuna_shell_control::CommandStatus::Applied),
@@ -475,6 +590,12 @@ struct Shell {
     pill_state: Vec<bool>,
 }
 
+/// The blur style last sent: connection generation, sigma, brightness.
+type SentBlurStyle = (u64, (u32, u32));
+
+/// The Activities span last sent: connection generation, start, width.
+type SentActivitiesBounds = (u64, (u32, u32));
+
 /// Overview actions routed through the control socket.
 struct ShellActions(Rc<RefCell<Shell>>);
 
@@ -507,6 +628,12 @@ impl overview::OverviewActions for ShellActions {
         }
     }
 
+    fn launch_started(&self, app_id: &str) {
+        if let Some(control) = self.0.borrow_mut().control.as_mut() {
+            let _ = control.begin_startup_sequence(app_id);
+        }
+    }
+
     fn window_icon(&self, id: u64) -> Option<String> {
         self.0
             .borrow()
@@ -536,6 +663,27 @@ impl overview::OverviewActions for ShellActions {
             .unwrap_or_default()
     }
 
+    fn window_title(&self, id: u64) -> String {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .and_then(|c| {
+                c.model()
+                    .windows()
+                    .iter()
+                    .find(|w| w.id == id)
+                    .map(|w| w.title.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    fn close_window(&self, id: u64) {
+        if let Some(control) = self.0.borrow_mut().control.as_mut() {
+            let _ = control.close_window(id);
+        }
+    }
+
     fn set_app_grid(&self, active: bool) {
         if let Some(control) = self.0.borrow_mut().control.as_mut() {
             let _ = control.set_overview_app_grid(active);
@@ -555,11 +703,140 @@ impl overview::OverviewActions for ShellActions {
             }
         }
     }
+
+    fn focused_window(&self) -> Option<u64> {
+        let shell = self.0.borrow();
+        let control = shell.control.as_ref()?;
+        control
+            .model()
+            .windows()
+            .iter()
+            .find(|w| w.active)
+            .map(|w| w.id)
+    }
+
+    fn mru(&self) -> Vec<u64> {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .map(|c| c.model().mru_order().to_vec())
+            .unwrap_or_default()
+    }
+
+    fn minimize_window(&self, id: u64) {
+        if let Some(control) = self.0.borrow_mut().control.as_mut() {
+            let _ = control.window_action(id, tuna_shell_control::WindowAction::Minimize);
+        }
+    }
+
+    fn outputs(&self) -> Vec<(String, bool)> {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .map(|c| {
+                c.outputs()
+                    .iter()
+                    .map(|o| (o.name.clone(), o.primary))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn switch_workspace(&self, step: i32) {
+        let mut shell = self.0.borrow_mut();
+        let Some(control) = shell.control.as_mut() else {
+            return;
+        };
+        let workspaces = control.model().workspaces().to_vec();
+        let active = control.model().active_workspace();
+        let Some(at) = workspaces.iter().position(|w| *w == active) else {
+            return;
+        };
+        let to = at as i64 + i64::from(step);
+        if let Some(target) = usize::try_from(to).ok().and_then(|to| workspaces.get(to)) {
+            let _ = control.focus_workspace(*target);
+        }
+    }
+}
+
+/// Compass's window contract (#1687) on the shell's control session: the
+/// dock's window list, activation, close and workspace paths.
+struct CompassWindows {
+    shell: Rc<RefCell<Shell>>,
+    consent: Rc<windows_consent::Consent>,
+}
+
+impl compass_windows::Backend for CompassWindows {
+    fn locked(&self) -> bool {
+        self.shell.try_borrow().map_or(true, |shell| {
+            shell.control.as_ref().is_none_or(|c| c.locked())
+        })
+    }
+
+    fn snapshot(
+        &self,
+    ) -> (
+        Vec<compass_windows::Window>,
+        Vec<compass_windows::Workspace>,
+    ) {
+        let Ok(shell) = self.shell.try_borrow() else {
+            return (Vec::new(), Vec::new());
+        };
+        match shell.control.as_ref() {
+            Some(control) => {
+                compass_windows::from_model(control.model(), control.workspace_infos())
+            }
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    fn activate_window(&self, id: u32) {
+        if let Some(control) = self.shell.borrow_mut().control.as_mut() {
+            let _ = control.activate_window(u64::from(id));
+        }
+    }
+
+    fn close_window(&self, id: u32) {
+        let mut shell = self.shell.borrow_mut();
+        if let Some(control) = shell.control.as_mut() {
+            if control
+                .model()
+                .windows()
+                .iter()
+                .any(|w| w.id == u64::from(id))
+            {
+                let _ = control.close_window(u64::from(id));
+            }
+        }
+    }
+
+    fn activate_workspace(&self, index: usize) {
+        if let Some(control) = self.shell.borrow_mut().control.as_mut() {
+            if let Some(workspace) = control.model().workspaces().get(index).copied() {
+                let _ = control.focus_workspace(workspace);
+            }
+        }
+    }
+
+    fn grants(&self) -> (Vec<String>, Vec<String>) {
+        self.consent.clients()
+    }
+
+    fn ask(&self, app_id: &str) {
+        self.consent.ask(app_id);
+    }
+
+    fn dismiss_prompt(&self) {
+        self.consent.dismiss();
+    }
 }
 
 /// org.gnome.Shell's methods, routed to the OSD and the overview.
 struct GnomeShellDbus {
     osd: Rc<osd::OsdUi>,
+    monitor_labels: monitor_labels::MonitorLabels,
     overview: Rc<RefCell<overview::OverviewUi>>,
     shell: Rc<RefCell<Shell>>,
 }
@@ -567,6 +844,10 @@ struct GnomeShellDbus {
 impl shell_dbus::ShellActions for GnomeShellDbus {
     fn show_osd(&self, request: &osd::OsdRequest) {
         self.osd.show(request);
+    }
+
+    fn set_monitor_labels(&self, labels: &std::collections::BTreeMap<String, String>) {
+        self.monitor_labels.set(labels);
     }
 
     fn focus_search(&self) {
@@ -778,22 +1059,69 @@ fn assert_panel_hold(window: &gtk::ApplicationWindow, held: &Rc<Cell<bool>>) {
     held.set(true);
 }
 
-/// Ctrl+Alt+Tab (`switch-panels`): the panel takes exclusive keyboard
-/// and the first (forward) or last (backward) control takes GTK focus.
+/// `.panel-button`'s CSS margin (style.css): GNOME's 3px transparent
+/// border, which is part of the button there.
+const PANEL_BUTTON_MARGIN_PX: f64 = 3.0;
+
+/// Where Activities is drawn: `(start, width)` in logical pixels from
+/// the panel's leading edge, its margin included. First in its box, it
+/// reaches the screen edge, as GNOME's button does.
+fn activities_span(activities: &gtk::Button) -> Option<(u32, u32)> {
+    let root = activities.root()?;
+    let bounds = activities.compute_bounds(&root)?;
+    let panel = f64::from(root.width());
+    if !activities.is_mapped() || panel <= 0.0 || bounds.width() <= 0.0 {
+        return None;
+    }
+    let (x, w) = (f64::from(bounds.x()), f64::from(bounds.width()));
+    let lead = if activities.direction() == gtk::TextDirection::Rtl {
+        panel - (x + w)
+    } else {
+        x
+    };
+    let first = activities.prev_sibling().is_none();
+    let start = if first {
+        0.0
+    } else {
+        (lead - PANEL_BUTTON_MARGIN_PX).max(0.0)
+    };
+    let end = lead + w + PANEL_BUTTON_MARGIN_PX;
+    Some((start.round() as u32, (end - start).round() as u32))
+}
+
+/// Tell the compositor where Activities is (control 0.78) when it moved
+/// or the connection is new.
+fn send_activities_bounds(
+    control: &mut ControlClient,
+    activities: &gtk::Button,
+    sent: &Cell<Option<SentActivitiesBounds>>,
+) {
+    let Some(span) = activities_span(activities) else {
+        return;
+    };
+    let key = (control.connection_generation(), span);
+    if sent.get() != Some(key) && control.set_activities_bounds(span.0, span.1).is_ok() {
+        sent.set(Some(key));
+    }
+}
+
+/// Ctrl+Alt+Tab's Top Bar group (`switch-panels`): the panel takes
+/// exclusive keyboard and its first control takes GTK focus, in either
+/// direction (ctrlAltTab.js `focusGroup` navigates TAB_FORWARD). That is
+/// Activities unless an extension put a menu ahead of it.
 fn focus_panel(
     window: &gtk::ApplicationWindow,
+    left: &gtk::Box,
     activities: &gtk::Button,
-    system: &gtk::MenuButton,
     held: &Rc<Cell<bool>>,
-    backward: bool,
 ) {
     assert_panel_hold(window, held);
     window.present();
     window.set_focus_visible(true);
-    match panel_focus::focus_end(backward) {
-        panel_focus::FocusEnd::First => activities.grab_focus(),
-        panel_focus::FocusEnd::Last => system.grab_focus(),
-    };
+    let first = left.first_child();
+    if !first.is_some_and(|w| w.is_visible() && w.grab_focus()) {
+        activities.grab_focus();
+    }
 }
 
 fn render_pills(shell: &mut Shell) {
@@ -880,10 +1208,41 @@ fn calendar_popover(
     (popover, cal)
 }
 
+/// `Shell.App.activate()` for a media player's app (mpris.js `raise`):
+/// raise the app's newest window when it runs, else launch it.
+fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry) {
+    let app_id = entry
+        .app_id
+        .strip_suffix(".desktop")
+        .unwrap_or(&entry.app_id);
+    let mut shell = shell.borrow_mut();
+    let window = shell.control.as_ref().and_then(|control| {
+        control
+            .model()
+            .windows()
+            .iter()
+            .rev()
+            .find(|w| w.app_id.as_deref() == Some(app_id))
+            .map(|w| w.id)
+    });
+    match (window, shell.control.as_mut()) {
+        (Some(id), Some(control)) => {
+            let _ = control.activate_window(id);
+        }
+        _ => {
+            let _ = tuna_shell_host::apps::launch(entry);
+        }
+    }
+}
+
 /// One GNOME 51 quick toggle (`.quick-toggle`): icon, bold title and an
-/// optional subtitle in a 176x48 pill.
+/// optional subtitle in a 12em by 48px pill (176x48 at 11pt), so it
+/// grows with the text scaling factor as GNOME's does (#1707).
 fn qs_tile(icon: &str, title: &str, subtitle: Option<&str>) -> services::Tile {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    // The pill's inner padding lives on its content, so the toggle's
+    // own min-width is GNOME's whole 12em.
+    content.add_css_class("qs-toggle-content");
     let image = gtk::Image::from_icon_name(icon);
     image.set_valign(gtk::Align::Center);
     image.add_css_class("qs-icon");
@@ -1046,32 +1405,56 @@ impl QsMenu {
     }
 }
 
-/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 176px
-/// columns, 12px apart; hidden toggles leave no gap; an open toggle
+/// The class every part of the quick-settings panel that dims under an
+/// open toggle menu carries (style.css `.qs-dimmed .qs-dimmable`).
+const QS_DIMMABLE: &str = "qs-dimmable";
+/// The panel's class while a toggle menu is open in it.
+const QS_DIMMED: &str = "qs-dimmed";
+
+/// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
+/// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
+///
+/// The grid also owns GNOME's dimming (quickSettings.js `_setDimmed`):
+/// while any of its menus is open the whole grid dims but the menu, so
+/// every toggle added here dims, the built-in ones and extensions'
+/// alike, and every menu added here dims the panel and closes with it.
 struct QsGrid {
     grid: gtk::Grid,
     /// Each toggle (whose visibility decides placement), the wrapper
     /// the grid holds, and its menu.
     items: RefCell<Vec<(gtk::Widget, gtk::Box, Option<gtk::Box>)>>,
+    /// The quick-settings panel the grid sits in, dimmed while a menu
+    /// is open.
+    panel: glib::WeakRef<gtk::Popover>,
 }
 
 impl QsGrid {
-    fn new() -> Rc<Self> {
+    fn new(panel: &gtk::Popover) -> Rc<Self> {
         let grid = gtk::Grid::builder()
             .row_spacing(12)
             .column_spacing(12)
             .column_homogeneous(true)
             .build();
         grid.add_css_class("qs-grid");
-        Rc::new(Self {
+        let this = Rc::new(Self {
             grid,
             items: RefCell::new(Vec::new()),
-        })
+            panel: panel.downgrade(),
+        });
+        // Closing the panel closes whichever menu was open in it.
+        let weak = Rc::downgrade(&this);
+        panel.connect_closed(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.close_menus();
+            }
+        });
+        this
     }
 
     fn add(self: &Rc<Self>, tile: &services::Tile, menu: Option<&QsMenu>) {
         let menu = menu.map(|m| m.revealer.clone());
+        tile.outer.add_css_class(QS_DIMMABLE);
         // GtkGrid lines toggles up by baseline, and a toggle with a
         // subtitle has a different one: the row grows 2px past GNOME's
         // 48. A vertical box reports no baseline.
@@ -1083,13 +1466,56 @@ impl QsGrid {
         // A strong reference: the grid lives as long as its tiles do
         // (the quick-settings popover, for the whole session).
         let this = self.clone();
-        let relayout = move || this.relayout();
-        let r = relayout.clone();
-        tile.outer.connect_visible_notify(move |_| r());
+        tile.outer.connect_visible_notify(move |_| this.relayout());
         if let Some(menu) = menu {
-            menu.connect_visible_notify(move |_| relayout());
+            let this = self.clone();
+            menu.connect_visible_notify(move |_| {
+                this.relayout();
+                this.sync_dimmed();
+            });
         }
         self.relayout();
+    }
+
+    /// Take a toggle (by its `outer` widget) and its menu out again
+    /// (an extension's toggle that went away).
+    fn remove(&self, outer: &gtk::Widget) {
+        self.items.borrow_mut().retain(|(w, _, _)| w != outer);
+        self.relayout();
+        self.sync_dimmed();
+    }
+
+    /// Whether one of the grid's menus is open.
+    fn menu_open(&self) -> bool {
+        self.items
+            .borrow()
+            .iter()
+            .any(|(_, _, menu)| menu.as_ref().is_some_and(|menu| menu.is_visible()))
+    }
+
+    /// Dim the panel while one of the grid's menus is open.
+    fn sync_dimmed(&self) {
+        let Some(panel) = self.panel.upgrade() else {
+            return;
+        };
+        if self.menu_open() {
+            panel.add_css_class(QS_DIMMED);
+        } else {
+            panel.remove_css_class(QS_DIMMED);
+        }
+    }
+
+    fn close_menus(&self) {
+        // Collected first, so no borrow is held while handlers run.
+        let menus: Vec<gtk::Box> = self
+            .items
+            .borrow()
+            .iter()
+            .filter_map(|(_, _, menu)| menu.clone())
+            .collect();
+        for menu in menus {
+            menu.set_visible(false);
+        }
     }
 
     fn relayout(&self) {
@@ -1124,15 +1550,21 @@ fn qs_round(icon: &str, label: &str) -> gtk::Button {
 /// The panel's status icons that quick-settings services drive.
 struct PanelIcons {
     mic: gtk::Image,
+    camera: gtk::Image,
     network: gtk::Image,
     location: gtk::Image,
     dnd: gtk::Image,
     airplane: gtk::Image,
+    caffeine: gtk::Image,
+    /// The update indicator (updates.rs).
+    updates: gtk::Image,
     volume: gtk::Image,
     power_profile: gtk::Image,
     battery: gtk::Box,
     battery_icon: gtk::Image,
+    battery_gauge: Rc<battery_gauge::Gauge>,
     battery_percentage: gtk::Label,
+    shutdown: gtk::Image,
 }
 
 fn quick_settings_popover(
@@ -1142,6 +1574,7 @@ fn quick_settings_popover(
     power_ui: &Rc<power::PowerUi>,
     brightness_controller: &Rc<brightness_service::Controller>,
     icons: PanelIcons,
+    extension_host: &Rc<extensions::Host>,
 ) -> gtk::Popover {
     let popover = transient::MenuPopover::new_popover();
     popover.add_css_class("tuna-shell-popover");
@@ -1149,8 +1582,38 @@ fn quick_settings_popover(
     popover.set_has_arrow(false);
     let col = gtk::Box::new(gtk::Orientation::Vertical, 12);
 
-    // Top row: screenshot and settings left, lock and power right.
+    // Top row (GNOME 51 `SystemItem`): with a battery, its pill leads and
+    // the rest sit at the end; without one, screenshot and settings left,
+    // lock and power right.
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let power_item_icon = gtk::Image::from_icon_name("battery-level-100-symbolic");
+    // The pill is named by its title; its label is not read again (and is
+    // not mistaken for the panel's percentage).
+    let power_item_label = glib::Object::builder::<gtk::Label>()
+        .property("accessible-role", gtk::AccessibleRole::Presentation)
+        .build();
+    power_item_label.add_css_class("qs-title");
+    let power_item_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+    power_item_box.append(&power_item_icon);
+    power_item_box.append(&power_item_label);
+    // Where an extension's badge shows (`decorate-shell`): shell-owned,
+    // hidden until the host decorates the button.
+    let power_item_badge = gtk::Label::new(None);
+    power_item_badge.set_visible(false);
+    power_item_badge.set_valign(gtk::Align::Center);
+    power_item_box.append(&power_item_badge);
+    // Ahead of GNOME (#1724), off by default: the mockup's gauge.
+    let power_item_gauge = battery_gauge::Gauge::beside(&power_item_box, &power_item_icon);
+    let power_item = gtk::Button::new();
+    power_item.set_child(Some(&power_item_box));
+    power_item.add_css_class("qs-power-item");
+    power_item.set_visible(false);
+    let laptop_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    laptop_spacer.set_hexpand(true);
+    power_item
+        .bind_property("visible", &laptop_spacer, "visible")
+        .sync_create()
+        .build();
     let screenshot = qs_round("screenshooter-symbolic", "Take Screenshot");
     // GNOME shows the Settings app's own icon, in its symbolic form.
     let settings_btn = qs_round("emblem-system-symbolic", "Settings");
@@ -1159,8 +1622,20 @@ fn quick_settings_popover(
     ))));
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
+    power_item
+        .bind_property("visible", &spacer, "visible")
+        .sync_create()
+        .invert_boolean()
+        .build();
+    extension_host.attach_decoration_target(extensions::DecorationTarget {
+        anchor: tuna_extension::decoration::Anchor::QuickSettingsPower,
+        control: power_item.clone().upcast(),
+        badge: power_item_badge,
+    });
     let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
     let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
+    top.append(&power_item);
+    top.append(&laptop_spacer);
     top.append(&screenshot);
     top.append(&settings_btn);
     top.append(&spacer);
@@ -1173,6 +1648,14 @@ fn quick_settings_popover(
         screenshot.connect_clicked(move |_| {
             popover.popdown();
             take_screenshot(false, notify.clone());
+        });
+    }
+    {
+        // GNOME opens Settings' Power panel (gnome-power-panel.desktop).
+        let popover = popover.clone();
+        power_item.connect_clicked(move |_| {
+            popover.popdown();
+            open_settings_panel("power");
         });
     }
     settings_btn.connect_clicked(|_| {
@@ -1293,9 +1776,9 @@ fn quick_settings_popover(
         let popover = popover.clone();
         power_menu.connect_visible_notify(move |menu| {
             if menu.is_visible() {
-                popover.add_css_class("qs-dimmed");
+                popover.add_css_class(QS_DIMMED);
             } else {
-                popover.remove_css_class("qs-dimmed");
+                popover.remove_css_class(QS_DIMMED);
             }
         });
     }
@@ -1436,11 +1919,15 @@ fn quick_settings_popover(
     brightness.set_hexpand(true);
     brightness.update_property(&[gtk::accessible::Property::Label("Brightness")]);
     brightness_row.append(&brightness);
+    // Ahead of GNOME (#1723, gnome-shell!4461), off by default: the
+    // slider's menu with the Automatic Screen Brightness switch.
+    let brightness_menu_ui = QsMenu::new("display-brightness-symbolic", "Brightness");
+    auto_brightness::install(&brightness_row, &brightness_menu_ui);
 
     // Toggle grid, two columns, GNOME 51 order (panel.js
     // `_setupIndicators`). Tiles whose service is absent hide, and the
     // grid closes the gap.
-    let grid = QsGrid::new();
+    let grid = QsGrid::new(&popover);
     // GNOME's Wi-Fi menu: the networks, then All Networks (Settings).
     let wifi_menu_ui = QsMenu::new("network-wireless-symbolic", "Wi\u{2013}Fi");
     let wifi_menu = wifi::WifiMenu::new(wifi_menu_ui.list());
@@ -1572,6 +2059,10 @@ fn quick_settings_popover(
     let night = qs_tile("night-light-symbolic", "Night Light", None);
     let dark = qs_tile("dark-mode-symbolic", "Dark Style", None);
     let dnd_tile = qs_tile("notifications-disabled-symbolic", "Do Not Disturb", None);
+    let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
+    // Tuna Desktop's scrolling layout (#1497): niri's strip of columns,
+    // `org.tuna.shell.strip enabled`, which the compositor follows live.
+    let scrolling = qs_tile("view-dual-symbolic", "Scrolling", None);
     // GNOME 51's Keyboard toggle (status/backlight.js): its menu sets no
     // header and holds only the brightness slider or the level buttons.
     let kbd_menu_ui = QsMenu::new(kbd_backlight::ICON, kbd_backlight::TITLE);
@@ -1595,6 +2086,14 @@ fn quick_settings_popover(
     // indicator.
     let airplane_tile = qs_tile(rfkill::ICON, rfkill::TITLE, None);
     let airplane = rfkill::Airplane::new(airplane_tile.clone(), icons.airplane);
+    // Caffeine, built in for Dakota's default extension (caffeine.rs).
+    let caffeine_menu_ui = QsMenu::new(caffeine::ICON_ON, caffeine::MENU_TITLE);
+    let caffeine_tile = qs_menu_tile(caffeine::ICON_OFF, caffeine::TITLE, None, &caffeine_menu_ui);
+    let caffeine = caffeine::Caffeine::new(
+        caffeine_tile.clone(),
+        icons.caffeine,
+        caffeine_menu_ui.section.clone(),
+    );
     // Location services: the GeoClue2 agent behind the panel's in-use
     // indicator. GNOME puts the master switch in Settings, not quick
     // settings, so there is no tile: Settings (and the proof) writes
@@ -1621,38 +2120,37 @@ fn quick_settings_popover(
     // `_rfkill` after Do Not Disturb.
     grid.add(&kbd_tile, Some(&kbd_menu_ui));
     grid.add(&airplane_tile, None);
-    let (
-        wifi_outer,
-        wired_outer,
-        bluetooth_outer,
-        power_outer,
-        night_outer,
-        dark_outer,
-        dnd_outer,
-        wwan_outer,
-    ) = (
-        wifi.outer.clone(),
-        wired.outer.clone(),
-        bluetooth.outer.clone(),
-        power_mode.outer.clone(),
-        night.outer.clone(),
-        dark.outer.clone(),
-        dnd_tile.outer.clone(),
-        wwan.outer.clone(),
-    );
-    // While a toggle menu is open GNOME dims everything else in the
-    // panel (brightness -0.4); selecting an item closes the panel, as
-    // PopupMenu activation does.
-    {
+    // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
+    grid.add(&auto_rotate, None);
+    // Tuna's own toggle after GNOME's.
+    grid.add(&scrolling, None);
+    grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
+    // The update indicator's tile: present only while updates wait, and
+    // pressing it opens the store (updates.rs).
+    let updates_tile = qs_tile(updates::ICON, updates::TITLE, None);
+    updates_tile.present(false);
+    grid.add(&updates_tile, None);
+    let updates = {
         let popover = popover.clone();
-        power_menu_ui.revealer.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
-                popover.add_css_class("qs-dimmed");
-            } else {
-                popover.remove_css_class("qs-dimmed");
-            }
+        updates::Updates::start(
+            icons.updates,
+            updates_tile,
+            Rc::new(move || popover.popdown()),
+        )
+    };
+    // Extension toggles follow the built-in ones, as GNOME's
+    // `addExternalIndicator` items do.
+    {
+        let (add, remove) = (grid.clone(), grid.clone());
+        extension_host.attach_quick_settings(extensions::QsHooks {
+            add: Rc::new(move |tile, menu| add.add(tile, menu)),
+            remove: Rc::new(move |outer| remove.remove(outer)),
         });
     }
+    // While a toggle menu is open GNOME dims everything else in the
+    // panel (brightness -0.4): the grid dims for its own menus and
+    // closes them with the panel (`QsGrid`). Selecting an item closes
+    // the panel, as PopupMenu activation does.
     for (_, button, _) in &power_items {
         let popover = popover.clone();
         button.connect_clicked(move |_| popover.popdown());
@@ -1661,31 +2159,20 @@ fn quick_settings_popover(
         let popover = popover.clone();
         power_settings.connect_clicked(move |_| popover.popdown());
     }
+    // The sound output menu hangs off the volume slider, not the grid,
+    // and dims the panel and resets on close the same way.
     {
-        let menu = power_menu_ui.revealer.clone();
-        popover.connect_closed(move |_| menu.set_visible(false));
+        let popover = popover.clone();
+        sound_menu_ui.revealer.connect_visible_notify(move |menu| {
+            if menu.is_visible() {
+                popover.add_css_class(QS_DIMMED);
+            } else {
+                popover.remove_css_class(QS_DIMMED);
+            }
+        });
     }
-    // The Wi-Fi and Bluetooth menus dim the panel and reset on close the
-    // same way; their rows close the panel themselves.
-    for menu in [
-        &wifi_menu_ui.revealer,
-        &wired_menu_ui.revealer,
-        &bt_menu_ui.revealer,
-        &wwan_menu_ui.revealer,
-        &kbd_menu_ui.revealer,
-        &sound_menu_ui.revealer,
-    ] {
-        {
-            let popover = popover.clone();
-            menu.connect_visible_notify(move |menu| {
-                if menu.is_visible() {
-                    popover.add_css_class("qs-dimmed");
-                } else {
-                    popover.remove_css_class("qs-dimmed");
-                }
-            });
-        }
-        let menu = menu.clone();
+    {
+        let menu = sound_menu_ui.revealer.clone();
         popover.connect_closed(move |_| menu.set_visible(false));
     }
     for settings in [
@@ -1697,24 +2184,6 @@ fn quick_settings_popover(
     ] {
         let popover = popover.clone();
         settings.connect_clicked(move |_| popover.popdown());
-    }
-    // The printers menu dims and resets like the other toggle menus;
-    // kept as its own block so the printers wiring stays additive.
-    {
-        let popover = popover.clone();
-        printers_menu_ui
-            .revealer
-            .connect_visible_notify(move |menu| {
-                if menu.is_visible() {
-                    popover.add_css_class("qs-dimmed");
-                } else {
-                    popover.remove_css_class("qs-dimmed");
-                }
-            });
-    }
-    {
-        let menu = printers_menu_ui.revealer.clone();
-        popover.connect_closed(move |_| menu.set_visible(false));
     }
     let dnd = dnd_tile.button.clone();
 
@@ -1735,6 +2204,25 @@ fn quick_settings_popover(
             }
         });
     }
+    // The Scrolling tile follows its key whoever changes it (Super+Shift+T
+    // in the compositor, gsettings), like Dark Style.
+    match settings(STRIP_SCHEMA) {
+        Some(strip) => {
+            scrolling.button.set_active(strip.boolean("enabled"));
+            {
+                let button = scrolling.button.clone();
+                strip.connect_changed(Some("enabled"), move |s, key| {
+                    button.set_active(s.boolean(key));
+                });
+            }
+            scrolling.button.connect_toggled(move |t| {
+                if strip.boolean("enabled") != t.is_active() {
+                    let _ = strip.set_boolean("enabled", t.is_active());
+                }
+            });
+        }
+        None => scrolling.present(false),
+    }
     match settings(COLOR_SCHEMA) {
         Some(color) => {
             night
@@ -1754,9 +2242,75 @@ fn quick_settings_popover(
         }
         None => night.present(false),
     }
-    let battery_summary = gtk::Label::new(None);
-    battery_summary.set_xalign(0.0);
-    battery_summary.set_visible(false);
+    // GNOME 51 autoRotate.js + systemActions.js: shown only while Mutter's
+    // DisplayConfig manages the panel orientation; checked is the inverse
+    // of the touchscreen orientation-lock key, icon follows the lock.
+    auto_rotate.present(false);
+    if let Some(touch) = settings(TOUCHSCREEN_SCHEMA) {
+        let sync = {
+            let tile = auto_rotate.clone();
+            move |locked: bool| {
+                tile.icon.set_icon_name(Some(if locked {
+                    "rotation-locked-symbolic"
+                } else {
+                    "rotation-allowed-symbolic"
+                }));
+                if tile.button.is_active() == locked {
+                    tile.button.set_active(!locked);
+                }
+            }
+        };
+        sync(touch.boolean("orientation-lock"));
+        touch.connect_changed(Some("orientation-lock"), move |s, key| sync(s.boolean(key)));
+        let managed = Rc::new(Cell::new(false));
+        {
+            let (touch, managed) = (touch.clone(), managed.clone());
+            auto_rotate.button.connect_toggled(move |t| {
+                // activateLockOrientation throws while unmanaged: no write.
+                let locked = !t.is_active();
+                if managed.get() && touch.boolean("orientation-lock") != locked {
+                    let _ = touch.set_boolean("orientation-lock", locked);
+                }
+            });
+        }
+        let tile = auto_rotate.clone();
+        // Asynchronous, never auto-started: DisplayConfig may appear after
+        // the shell; the proxy follows its name owner.
+        gio::DBusProxy::for_bus(
+            gio::BusType::Session,
+            gio::DBusProxyFlags::DO_NOT_AUTO_START,
+            None,
+            "org.gnome.Mutter.DisplayConfig",
+            "/org/gnome/Mutter/DisplayConfig",
+            "org.gnome.Mutter.DisplayConfig",
+            gio::Cancellable::NONE,
+            move |proxy| {
+                let Ok(proxy) = proxy else { return };
+                let update = Rc::new(move |proxy: &gio::DBusProxy| {
+                    let on = proxy.name_owner().is_some()
+                        && proxy
+                            .cached_property("PanelOrientationManaged")
+                            .and_then(|v| v.get::<bool>())
+                            .unwrap_or(false);
+                    managed.set(on);
+                    tile.present(on);
+                });
+                update(&proxy);
+                {
+                    let update = update.clone();
+                    proxy.connect_local("g-properties-changed", false, move |args| {
+                        if let Ok(proxy) = args[0].get::<gio::DBusProxy>() {
+                            update(&proxy);
+                        }
+                        None
+                    });
+                }
+                proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| update(proxy));
+                // The handlers live as long as the proxy; keep it for the session.
+                std::mem::forget(proxy);
+            },
+        );
+    }
     services::attach(&Rc::new(services::Widgets {
         wifi,
         wifi_menu,
@@ -1771,6 +2325,7 @@ fn quick_settings_popover(
         power_header: power_menu_ui.header_icon.clone(),
         power_items,
         panel_mic: icons.mic,
+        panel_camera: icons.camera,
         mic,
         mic_mute,
         mic_row: mic_row.clone(),
@@ -1779,8 +2334,13 @@ fn quick_settings_popover(
         panel_power_profile: icons.power_profile,
         panel_battery: icons.battery,
         battery_icon: icons.battery_icon,
+        battery_gauge: icons.battery_gauge,
+        power_item_gauge,
         battery_percentage: icons.battery_percentage,
-        battery_summary: battery_summary.clone(),
+        panel_shutdown: icons.shutdown,
+        power_item,
+        power_item_icon,
+        power_item_label,
         volume: slider,
         mute,
         brightness_row: brightness_row.clone(),
@@ -1791,6 +2351,9 @@ fn quick_settings_popover(
     }));
     keyboard.attach();
     airplane.attach();
+    // The toggle and its settings live for the session.
+    std::mem::forget(caffeine);
+    std::mem::forget(updates);
     // Do Not Disturb drives the shell's notification store (banners
     // held back) and mirrors GNOME's show-banners key.
     let notes_settings = settings(NOTIFICATIONS_SCHEMA).filter(|notes| {
@@ -1837,35 +2400,22 @@ fn quick_settings_popover(
     }
 
     col.append(&top);
-    col.append(&battery_summary);
     col.append(&power_menu);
     col.append(&volume_row);
     col.append(&sound_menu_ui.revealer);
     col.append(&mic_row);
     col.append(&brightness_row);
+    col.append(&brightness_menu_ui.revealer);
     col.append(&grid.grid);
     // Everything but an open toggle menu dims with the panel.
+    // The toggles dim with the grid that holds them (`QsGrid::add`).
     for widget in [
         top.upcast_ref::<gtk::Widget>(),
         volume_row.upcast_ref(),
         mic_row.upcast_ref(),
         brightness_row.upcast_ref(),
     ] {
-        widget.add_css_class("qs-dimmable");
-    }
-    for tile in [
-        &wifi_outer,
-        &wired_outer,
-        &bluetooth_outer,
-        &wwan_outer,
-        &power_outer,
-        &night_outer,
-        &dark_outer,
-        &dnd_outer,
-        &kbd_tile.outer,
-        &airplane_tile.outer,
-    ] {
-        tile.add_css_class("qs-dimmable");
+        widget.add_css_class(QS_DIMMABLE);
     }
     // Service-backed tiles may add rows while an inline submenu is open.
     // Keep the popup on its monitor instead of letting GTK dismiss an
@@ -1986,15 +2536,17 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
                                 );
                                 return;
                             }
-                            let name = std::path::Path::new(&path)
+                            let file = std::path::Path::new(&path);
+                            let name = file
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or(path);
-                            notify.post(
-                                "Screenshot",
-                                "screenshot-recorded-symbolic",
+                                .unwrap_or_else(|| path.clone());
+                            // Gradia's hand-off when it is installed.
+                            gradia::post_saved(
+                                &notify,
                                 "Screenshot captured",
                                 &name,
+                                (!path.is_empty()).then_some(file),
                             );
                         }
                         Err(e) => eprintln!("tuna-shell-gtk: screenshot failed: {e}"),
@@ -2005,62 +2557,40 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>) {
     });
 }
 
+/// org.gnome.mutter `auto-maximize` and `overlay-key` (mutter 51
+/// prefs.c:380,423; #1190, #1191) into `out`. A schema without a key
+/// leaves `out`'s value, GNOME 51's default.
+fn read_auto_maximize_and_overlay_key(
+    mutter: &gio::Settings,
+    out: &mut tuna_shell_control::InputSettings,
+) {
+    let Some(schema) = mutter.settings_schema() else {
+        return;
+    };
+    if schema.has_key("auto-maximize") {
+        out.auto_maximize = mutter.boolean("auto-maximize");
+    }
+    if schema.has_key("overlay-key") {
+        out.overlay_key = mutter.string("overlay-key").to_string();
+    }
+}
+
 fn build(app: &adw::Application) {
     accessibility::start_focus_policy();
     magnifier_sync::start_sync();
+    // Ahead of GNOME (#1727): store the factor scroll zoom asks for.
+    magnifier_sync::start_zoom_requests();
     let provider = gtk::CssProvider::new();
-    // Shell CSS has GNOME's baseline face/size, but follows the user's font live.
+    // Shell CSS starts from the user's interface font, as St's theme
+    // context does, and sizes text in GNOME 51's em of it (fonts.rs).
     let apply_font = {
         let provider = provider.clone();
         move |iface: Option<&gio::Settings>| {
             let name = iface
                 .filter(|i| i.settings_schema().is_some_and(|s| s.has_key("font-name")))
                 .map(|i| i.string("font-name").to_string())
-                .unwrap_or_else(|| "Adwaita Sans 11".into());
-            let font = gtk::pango::FontDescription::from_string(&name);
-            let family = font
-                .family()
-                .unwrap_or_else(|| "Adwaita Sans".into())
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"");
-            let size = if font.size() > 0 {
-                f64::from(font.size()) / f64::from(gtk::pango::SCALE)
-            } else {
-                11.0
-            };
-            let unit = if font.is_size_absolute() { "px" } else { "pt" };
-            let weight = gtk::glib::translate::IntoGlib::into_glib(font.weight());
-            let style = match font.style() {
-                gtk::pango::Style::Italic => "italic",
-                gtk::pango::Style::Oblique => "oblique",
-                _ => "normal",
-            };
-            let stretch = match font.stretch() {
-                gtk::pango::Stretch::UltraCondensed => "ultra-condensed",
-                gtk::pango::Stretch::ExtraCondensed => "extra-condensed",
-                gtk::pango::Stretch::Condensed => "condensed",
-                gtk::pango::Stretch::SemiCondensed => "semi-condensed",
-                gtk::pango::Stretch::SemiExpanded => "semi-expanded",
-                gtk::pango::Stretch::Expanded => "expanded",
-                gtk::pango::Stretch::ExtraExpanded => "extra-expanded",
-                gtk::pango::Stretch::UltraExpanded => "ultra-expanded",
-                _ => "normal",
-            };
-            let css = include_str!("style.css")
-                .replace(
-                    "font-family: \"Adwaita Sans\", \"Cantarell\", sans-serif;",
-                    &format!(
-                        "font-family: \"{family}\", sans-serif; font-weight: {weight}; font-style: {style}; font-stretch: {stretch};"
-                    ),
-                )
-                .replace("font-size: 11pt;", &format!("font-size: {size}{unit};"))
-                .replace("font-weight: normal;", &format!("font-weight: {weight};"))
-                .replace("font-weight: 400;", &format!("font-weight: {weight};"))
-                // Preserve semantic emphasis without weakening a heavy user font.
-                .replace("font-weight: bold;", &format!("font-weight: {};", weight.max(700)))
-                .replace("font-weight: 700;", &format!("font-weight: {};", weight.max(700)))
-                .replace("font-weight: 800;", &format!("font-weight: {};", weight.max(800)));
-            provider.load_from_string(&css);
+                .unwrap_or_else(|| fonts::DEFAULT_FONT.into());
+            provider.load_from_string(&fonts::shell_css(&name));
         }
     };
     let iface = settings(INTERFACE_SCHEMA);
@@ -2081,7 +2611,7 @@ fn build(app: &adw::Application) {
         gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Shell/icons");
     }
     // GNOME Shell's on-screen keyboard layouts and emoji list.
-    register_resource(bundled_resource!("osk-layouts.gresource")).ok();
+    tuna_osk::register_layouts();
     // GNOME's icon theme key, applied the way gnome-settings-daemon's
     // xsettings plugin applies it to GTK.
     if let (Some(gtk_settings), Some(iface)) =
@@ -2094,33 +2624,71 @@ fn build(app: &adw::Application) {
         // Keep the live subscription for the shell process lifetime.
         std::mem::forget(iface);
     }
-    // Text renders with GNOME's font hinting and antialiasing keys
-    // (slight, grayscale by default), mapped the way
-    // gnome-settings-daemon's xsettings plugin maps them for GTK.
+    // Text renders as Clutter renders GNOME Shell's: the font hinting,
+    // antialiasing and subpixel-order keys (mutter 51
+    // clutter/clutter/clutter-settings.c
+    // `clutter_settings_update_font_options`) with hinted metrics and
+    // rounded glyph positions (clutter-backend.c sets
+    // CAIRO_HINT_METRICS_ON; Pango rounds positions by default). GTK
+    // only reads its xft settings under the "manual" font rendering;
+    // its automatic mode (the default since 4.16) draws unhinted
+    // metrics in grayscale whatever the keys say, which made shell text
+    // narrower and lighter than GNOME's (#1481). The text scaling
+    // factor is Mutter's font dpi, 96 x the factor, which CSS points
+    // and the em sizes built on them resolve at.
     if let Some(gtk_settings) = gtk::Settings::default() {
         let apply = {
             let gtk_settings = gtk_settings.clone();
             move |iface: Option<&gio::Settings>| {
-                let (hinting, antialias) = iface
-                    .map(|i| {
-                        (
-                            i.string("font-hinting").to_string(),
-                            i.string("font-antialiasing").to_string(),
-                        )
-                    })
-                    .unwrap_or_else(|| ("slight".into(), "grayscale".into()));
-                let (hint, style, aa, rgba) = logic::font_rendering(&hinting, &antialias);
+                // Re-asserted on every font key: GDK's Wayland settings
+                // also map org.gnome.desktop.interface font-rendering,
+                // which is for apps; GNOME Shell never reads it.
+                if let Some(rendering) = gtk_settings
+                    .find_property("gtk-font-rendering")
+                    .and_then(|p| glib::EnumClass::with_type(p.value_type()))
+                    .and_then(|class| class.to_value_by_nick("manual"))
+                {
+                    gtk_settings.set_property_from_value("gtk-font-rendering", &rendering);
+                }
+                if gtk_settings
+                    .find_property("gtk-hint-font-metrics")
+                    .is_some()
+                {
+                    gtk_settings.set_property("gtk-hint-font-metrics", true);
+                }
+                let key = |name: &str, default: &str| {
+                    iface
+                        .filter(|i| i.settings_schema().is_some_and(|s| s.has_key(name)))
+                        .map(|i| i.string(name).to_string())
+                        .unwrap_or_else(|| default.to_owned())
+                };
+                let (hint, style, aa, rgba) = logic::font_rendering(
+                    &key("font-hinting", "slight"),
+                    &key("font-antialiasing", "grayscale"),
+                    &key("font-rgba-order", "rgb"),
+                );
                 gtk_settings.set_property("gtk-xft-hinting", hint);
                 gtk_settings.set_property("gtk-xft-hintstyle", style);
                 gtk_settings.set_property("gtk-xft-antialias", aa);
                 gtk_settings.set_property("gtk-xft-rgba", rgba);
+                let scale = iface
+                    .filter(|i| {
+                        i.settings_schema()
+                            .is_some_and(|s| s.has_key("text-scaling-factor"))
+                    })
+                    .map(|i| i.double("text-scaling-factor"))
+                    .unwrap_or(1.0);
+                let dpi = fonts::xft_dpi(scale);
+                if gtk_settings.gtk_xft_dpi() != dpi {
+                    gtk_settings.set_gtk_xft_dpi(dpi);
+                }
             }
         };
         let iface = settings(INTERFACE_SCHEMA);
         apply(iface.as_ref());
         if let Some(iface) = iface {
             iface.connect_changed(None, move |i, key| {
-                if key.starts_with("font-") {
+                if key.starts_with("font-") || key == "text-scaling-factor" {
                     apply(Some(i));
                 }
             });
@@ -2167,6 +2735,28 @@ fn build(app: &adw::Application) {
     }));
     render_pills(&mut shell.borrow_mut());
     orca::start(shell.clone());
+    // The compositor knows the shell on the session bus only by the unique
+    // name of GIO's shared session connection (the one every shell D-Bus
+    // call and the org.gnome.Shell name use), declared over the pinned
+    // control socket and again after every redial (ADR 0010).
+    {
+        let shell = shell.clone();
+        gio::bus_get(
+            gio::BusType::Session,
+            None::<&gio::Cancellable>,
+            move |conn| {
+                let Some(name) = conn.ok().and_then(|conn| conn.unique_name()) else {
+                    eprintln!("tuna-shell-gtk: no session bus name to declare");
+                    return;
+                };
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    if let Err(e) = control.declare_bus_name(name.to_string()) {
+                        eprintln!("tuna-shell-gtk: declaring the session bus name failed: {e}");
+                    }
+                }
+            },
+        );
+    }
 
     // The compositor toggles the overview on presses over the
     // Activities control (ACTIVITIES_WIDTH_PX); sending a toggle here
@@ -2197,6 +2787,11 @@ fn build(app: &adw::Application) {
     }
     clock.add_css_class("clock-display");
 
+    // Out-of-process extensions (docs/extensions.md): their toggles go
+    // into the grid, their panel indicators left of the tray, and their
+    // Quick Settings indicators among the system indicators below.
+    let extension_host = extensions::Host::new(notify.clone());
+
     // System indicators in GNOME's order (panel.js `_indicators`): each
     // shows only while it means something; the power icon always does.
     let indicators = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2208,19 +2803,42 @@ fn build(app: &adw::Application) {
         indicators.append(&image);
         image
     };
-    // Privacy indicators lead (the microphone in use, orange unless
-    // muted).
+    // Privacy indicators lead: GNOME's remote access applet (an active
+    // screen recording other than ours), then the microphone in use
+    // (orange unless muted).
+    let remote_access = {
+        let shell = shell.clone();
+        Rc::new(remote_access::RemoteAccessUi::new(Rc::new(
+            move |kind, id| {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    let _ = control.stop_remote_access(kind, id);
+                }
+            },
+        )))
+    };
+    indicators.append(&remote_access.recording);
     let panel_mic = status_icon("microphone-sensitivity-medium-symbolic", false);
     panel_mic.update_property(&[gtk::accessible::Property::Label("Microphone in use")]);
+    // GNOME 51 status/camera.js: shown while an app holds a camera.
+    let panel_camera = status_icon("camera-web-symbolic", false);
+    panel_camera.update_property(&[gtk::accessible::Property::Label("Camera in use")]);
+    panel_camera.add_css_class("privacy-indicator");
     let panel_network = status_icon("network-wired-symbolic", false);
     let panel_location = status_icon("location-services-active-symbolic", false);
     panel_location.update_property(&[gtk::accessible::Property::Label("Location in use")]);
+    // Extensions' system indicators (tailscale-gnome-qs's): GNOME's
+    // `addExternalIndicator` puts them after the privacy indicators,
+    // before brightness, which shows no icon here.
+    indicators.append(&extension_host.system_indicators());
     // GNOME's Thunderbolt indicator: shown while boltd probes.
     let panel_thunderbolt = status_icon(thunderbolt::ICON, false);
     let panel_dnd = status_icon("notifications-disabled-symbolic", false);
     // GNOME 51 rfkill.js `Indicator`: shown while Airplane Mode is on.
     let panel_airplane = status_icon(rfkill::ICON, false);
     panel_airplane.update_property(&[gtk::accessible::Property::Label(rfkill::TITLE)]);
+    let panel_caffeine = status_icon(caffeine::ICON_ON, false);
+    // Tuna's update indicator (#1713): shown while updates wait.
+    let panel_updates = status_icon(updates::ICON, false);
     let panel_volume = status_icon("audio-volume-high-symbolic", false);
     let panel_power_profile = status_icon("power-profile-balanced-symbolic", false);
     let panel_battery = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -2229,9 +2847,11 @@ fn build(app: &adw::Application) {
     let battery_percentage = gtk::Label::new(None);
     panel_battery.append(&battery_icon);
     panel_battery.append(&battery_percentage);
+    let battery_gauge = battery_gauge::Gauge::beside(&panel_battery, &battery_icon);
     panel_battery.set_visible(false);
     indicators.append(&panel_battery);
-    status_icon("system-shutdown-symbolic", true);
+    // GNOME's system indicator: the battery, or this without one.
+    let panel_shutdown = status_icon("system-shutdown-symbolic", true);
     let power_ui = {
         let shell = shell.clone();
         power::PowerUi::new(
@@ -2248,6 +2868,8 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // Apps' mount prompts (gvfs) come to the shell's dialogs.
+    mount_handler::start(app.upcast_ref());
     // gsd-media-keys asks which device an ambiguous jack plug is.
     audio_selection::start(app.upcast_ref(), {
         let shell = shell.clone();
@@ -2342,6 +2964,67 @@ fn build(app: &adw::Application) {
             }
         });
     }
+    // org.gtk.Notifications (notificationDaemon.js, #1531): a notification
+    // without a default action opens its app (`source.open()`, which is
+    // `Shell.App.activate()`), and every activation hides the overview and
+    // closes the calendar.
+    {
+        let (shell, popover) = (shell.clone(), cal_popover.downgrade());
+        notify.on_gtk_activated(Rc::new(move |app_id: &str, open_app: bool| {
+            if open_app {
+                if let Some(entry) = notify::desktop_app(app_id) {
+                    activate_app(&shell, &entry);
+                }
+            }
+            overview::OverviewActions::close_overview(&ShellActions(shell.clone()));
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        }));
+    }
+    // GNOME 51's media players, one MediaMessage each (js/ui/mpris.js):
+    // above the calendar's notifications (messageList.js
+    // `MessageView._setupMpris`, #1037) and on the lock screen
+    // (unlockDialog.js `_addPlayer`, #348), from one MPRIS client.
+    {
+        let mpris = mpris::Mpris::start();
+        let (source, act) = (mpris.clone(), mpris.clone());
+        lock_ui.set_media(
+            Rc::new(move || source.lock_entries()),
+            Rc::new(move |bus_name, action| act.act(bus_name, action)),
+        );
+        let (source, act, raiser) = (mpris.clone(), mpris.clone(), mpris.clone());
+        let (shell, popover) = (shell.clone(), cal_popover.downgrade());
+        notify.set_media(
+            Rc::new(move || {
+                source
+                    .players()
+                    .into_iter()
+                    .map(|player| {
+                        let visible = mpris::media_visible(&player.policy, false);
+                        (player.entry, visible)
+                    })
+                    .collect::<Vec<_>>()
+            }),
+            Rc::new(move |bus_name: &str, action| act.act(bus_name, action)),
+            Rc::new(move |bus_name: &str| {
+                raiser.raise(bus_name, &|app| activate_app(&shell, app));
+                // `Main.panel.closeCalendar()`.
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+            }),
+        );
+        let (lock_ui, notify) = (Rc::downgrade(&lock_ui), Rc::downgrade(&notify));
+        mpris.connect_changed(move || {
+            if let Some(lock_ui) = lock_ui.upgrade() {
+                lock_ui.refresh_media();
+            }
+            if let Some(notify) = notify.upgrade() {
+                notify.refresh_media();
+            }
+        });
+    }
     let brightness_policy_settings =
         settings("org.gnome.settings-daemon.plugins.power").filter(|s| {
             s.settings_schema()
@@ -2367,6 +3050,19 @@ fn build(app: &adw::Application) {
     if let Some(settings) = brightness_policy_settings {
         brightness_controller.settings(settings);
     }
+    // Tuna's opt-in lower floor (GNOME's by default).
+    if let Some(settings) = settings("org.tuna.shell.brightness") {
+        brightness_controller.floor_settings(settings);
+    }
+    {
+        // Leave GNOME's floor behind for the greeter at a clean exit.
+        let controller = Rc::downgrade(&brightness_controller);
+        app.connect_shutdown(move |_| {
+            if let Some(controller) = controller.upgrade() {
+                controller.restore_gnome_floor_sync();
+            }
+        });
+    }
     let qs = quick_settings_popover(
         app,
         &shell,
@@ -2375,16 +3071,22 @@ fn build(app: &adw::Application) {
         &brightness_controller,
         PanelIcons {
             mic: panel_mic,
+            camera: panel_camera,
             network: panel_network,
             location: panel_location,
             dnd: panel_dnd,
             airplane: panel_airplane,
+            caffeine: panel_caffeine,
+            updates: panel_updates,
             volume: panel_volume,
             power_profile: panel_power_profile,
             battery: panel_battery,
             battery_icon,
+            battery_gauge,
             battery_percentage,
+            shutdown: panel_shutdown,
         },
+        &extension_host,
     );
     let system = panel_menu_button(&indicators, "System", &qs);
 
@@ -2406,6 +3108,21 @@ fn build(app: &adw::Application) {
     let panel_escape_guard: Rc<Cell<panel_focus::EscapeGuard>> = Rc::default();
     // GNOME's hover-click chooser (dwellClick.js), before the system
     // indicators.
+    // The clipboard history (#1556): the compositor keeps it, the panel
+    // shows it while org.tuna.shell.clipboard is on.
+    let clipboard_settings = clipboard::settings();
+    let clipboard_ui = {
+        let shell = shell.clone();
+        clipboard::Clipboard::new(Rc::new(move |action| {
+            if let Some(control) = shell.borrow_mut().control.as_mut() {
+                let _ = control.clipboard_history(action);
+            }
+        }))
+    };
+    clipboard_ui.set_enabled(clipboard::wire_settings(clipboard_settings.as_ref()).0);
+    if let Some(interface) = settings(INTERFACE_SCHEMA) {
+        clipboard_ui.set_clock(ClockFormat::from_setting(&interface.string("clock-format")));
+    }
     let dwell_chooser = {
         let shell = shell.clone();
         pointer_a11y::DwellChooser::new(Rc::new(move |click| {
@@ -2414,9 +3131,16 @@ fn build(app: &adw::Application) {
             }
         }))
     };
+    // GNOME's three panel boxes (panel.js `_leftBox`, `_centerBox`,
+    // `_rightBox`): extensions may add their menus into any of them
+    // (`addToStatusArea`).
     let bar = gtk::CenterBox::new();
-    bar.set_start_widget(Some(&activities));
-    bar.set_center_widget(Some(&clock));
+    let panel_left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    panel_left.append(&activities);
+    bar.set_start_widget(Some(&panel_left));
+    let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    panel_center.append(&clock);
+    bar.set_center_widget(Some(&panel_center));
     // AppIndicator items sit left of the system indicators.
     let end = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     end.append(&screencast::indicator(&recorder));
@@ -2495,14 +3219,32 @@ fn build(app: &adw::Application) {
         )
     };
     // AppIndicator items sit right after the screen-recording indicator
-    // (`addToStatusArea(id, icon, 1)` in the extension), ahead of the
-    // dwell-click chooser.
-    end.append(&tray_box);
+    // (`addToStatusArea(id, icon, 1)` in the extension), ahead of GNOME's
+    // screen-sharing indicator and the dwell-click chooser.
+    end.append(&extension_host.panel());
+    // The tray shows only when turned on (org.tuna.shell.tray) or the
+    // user's own GNOME list enables AppIndicator; GNOME 51 has none. The
+    // watcher behind it runs either way.
+    let tray_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tray_slot.append(&tray_box);
+    tray_switch::bind(&tray_slot);
+    end.append(&tray_slot);
+    extension_host.start();
+    // The host lives for the session: its callbacks hold it weakly, so
+    // without this its settings watch and connections went with this
+    // function's frame.
+    std::mem::forget(extension_host.clone());
+    end.append(&remote_access.sharing);
     end.append(&dwell_chooser.button);
     end.append(&input);
     end.append(&a11y);
+    // The clipboard indicator (#1556), beside the system status as in
+    // GNOME's mockup; hidden unless org.tuna.shell.clipboard is on and
+    // the clipboard holds something.
+    end.append(&clipboard_ui.button);
     end.append(&system);
     bar.set_end_widget(Some(&end));
+    extension_host.set_panel_boxes(&panel_left, &panel_center, &end);
     window.set_child(Some(&bar));
     // A panel menu closing any other way (item activation, outside
     // click) returns focus to the client, as in GNOME. No-op unless
@@ -2783,38 +3525,36 @@ fn build(app: &adw::Application) {
     std::mem::forget(wall_clock);
 
     // Overview search, dash, and app grid (#54, #57).
-    let favorites = {
-        let pinned = tuna_shell_host::favorites::Favorites::system()
-            .ids()
-            .to_vec();
-        // Tuna Desktop's own pins first, then the user's GNOME dash
-        // (org.gnome.shell favorite-apps, #63), then GNOME's defaults.
-        let gnome: Vec<String> = settings(SHELL_SCHEMA)
-            .map(|s| {
-                s.strv("favorite-apps")
-                    .iter()
-                    .map(|v| v.to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !pinned.is_empty() {
-            pinned
-        } else if !gnome.is_empty() {
-            gnome
-        } else {
-            logic::DEFAULT_FAVORITES
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect()
-        }
-    };
-    let dash_apps = favorites.clone();
+    let favorites = app_favorites::AppFavorites::new(apps.clone());
+    // appFavorites.js `_showNotification`: pinning and unpinning say so,
+    // with an Undo.
+    {
+        let notices = notify.clone();
+        favorites.set_notifier(Rc::new(move |summary, undo| {
+            let Some(id) = notices.post_with_actions(
+                "System",
+                "emblem-system-symbolic",
+                &summary,
+                "",
+                &[("undo".to_owned(), "Undo".to_owned())],
+                tuna_shell_host::notifications::Urgency::Normal,
+                None,
+            ) else {
+                return;
+            };
+            notices.on_notification_action(id, "undo", undo);
+        }));
+    }
+    let dash_favorites = favorites.clone();
     let overview_ui = overview::OverviewUi::new(
         app.upcast_ref(),
         apps.clone(),
         favorites,
+        switcheroo::Switcheroo::new(),
         Rc::new(ShellActions(shell.clone())),
     );
+    // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
+    let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     let switcher_ui = switcher::SwitcherUi::new(app.upcast_ref(), apps.clone());
     // Keep both switcher policies live, including while a popup is open.
     {
@@ -2900,6 +3640,16 @@ fn build(app: &adw::Application) {
     // org.gnome.Shell for the rest of GNOME: the OSD gnome-settings-daemon
     // shows for volume and brightness keys, search and the app grid.
     let osd_ui = osd::OsdUi::new(app.upcast_ref());
+    {
+        let osd = osd_ui.clone();
+        caffeine::set_osd(Rc::new(move |icon, label| {
+            osd.show(&osd::OsdRequest {
+                icon: Some(icon.into()),
+                label: Some(label.into()),
+                ..Default::default()
+            });
+        }));
+    }
     let media_keys = media_keys::MediaKeys::new({
         let osd = osd_ui.clone();
         let sound = media_keys::sound_settings();
@@ -2929,7 +3679,10 @@ fn build(app: &adw::Application) {
             Rc::new(move || {
                 // Administrative lockdown (#357): a disabled lock
                 // screen refuses screensaver and D-Bus lock requests.
+                // gsd-media-keys turns the installed session's Super+L
+                // into this call, so it logs as the other lock paths do.
                 if !lockdown::read().entry_visibility().lock_screen {
+                    eprintln!("tuna-shell-gtk: lock refused by administrator policy");
                     return Err("lock screen disabled by administrator");
                 }
                 let mut shell = shell.borrow_mut();
@@ -2951,6 +3704,28 @@ fn build(app: &adw::Application) {
             })
         },
     );
+    // A notification reaching the lock screen's list wakes the blanked
+    // screen unless banners are off (unlockDialog.js
+    // `_wakeUpScreenForSource`; screenShield.js `_wakeUpScreen`, #348).
+    {
+        let shell = shell.clone();
+        let screensaver = Rc::downgrade(&screensaver);
+        let banners = settings("org.gnome.desktop.notifications");
+        lock_ui.set_wake(Rc::new(move || {
+            if banners.as_ref().is_some_and(|s| !s.boolean("show-banners")) {
+                return;
+            }
+            let woke = shell
+                .borrow_mut()
+                .control
+                .as_mut()
+                .filter(|c| c.locked())
+                .is_some_and(|c| c.wake_up_screen().is_ok());
+            if let Some(screensaver) = woke.then(|| screensaver.upgrade()).flatten() {
+                screensaver.wake_up_screen();
+            }
+        }));
+    }
     // Wellbeing (#354): screen-time history/limits and break reminders.
     // The module owns its timers and settings watches; the shell only
     // lends it the message list, the OSD countdown and the lock action.
@@ -3050,11 +3825,18 @@ fn build(app: &adw::Application) {
             break_queue,
         );
     }
-    let gnome_shell = shell_dbus::start(Rc::new(GnomeShellDbus {
-        osd: osd_ui.clone(),
-        overview: overview_ui.clone(),
-        shell: shell.clone(),
-    }));
+    let gnome_shell = shell_dbus::start(
+        Rc::new(GnomeShellDbus {
+            osd: osd_ui.clone(),
+            monitor_labels: monitor_labels::MonitorLabels::new(app.upcast_ref()),
+            overview: overview_ui.clone(),
+            shell: shell.clone(),
+        }),
+        Rc::new(CompassWindows {
+            shell: shell.clone(),
+            consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
+        }),
+    );
 
     // GNOME's screenshot UI (Print).
     let screenshot_ui = {
@@ -3064,9 +3846,11 @@ fn build(app: &adw::Application) {
         screenshot_ui::ScreenshotUi::new(
             app.upcast_ref(),
             Rc::new(move || take_screenshot(true, notify_shot.clone())),
-            Rc::new(move |summary: &str, body: &str| {
-                notify_post.post("Screenshot", "screenshot-recorded-symbolic", summary, body);
-            }),
+            Rc::new(
+                move |summary: &str, body: &str, file: Option<&std::path::Path>| {
+                    gradia::post_saved(&notify_post, summary, body, file);
+                },
+            ),
             recorder.clone(),
             Rc::new(move |(x, y)| {
                 if let Some(control) = pointer_shell.borrow_mut().control.as_mut() {
@@ -3096,6 +3880,8 @@ fn build(app: &adw::Application) {
     let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
+    // Tuna's Super+? keyboard shortcuts overlay.
+    let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
 
     // GNOME's input-source policy (#346): MRU switching with its popup,
     // per-window sources, saved order. It drives the compositor's keymap
@@ -3128,6 +3914,62 @@ fn build(app: &adw::Application) {
     };
     lock_ui.set_osk(osk.clone());
 
+    // Keys an extension Tuna replaces (Tiling Shell, PaperWM) cleared
+    // and never put back: restore them once, before they are grabbed.
+    extension_restore::run_at_session_start();
+    // GNOME's Ctrl+Alt+Tab popup (ctrlAltTab.js): its chosen group takes
+    // the keyboard.
+    let ctrl_alt_tab = ctrl_alt_tab::CtrlAltTab::new(app.upcast_ref());
+    {
+        let (shell, overview_ui) = (shell.clone(), overview_ui.clone());
+        let (panel_window, panel_left, activities, held) = (
+            window.clone(),
+            panel_left.clone(),
+            activities.clone(),
+            panel_held.clone(),
+        );
+        ctrl_alt_tab.set_choose(Rc::new(move |group| {
+            use ctrl_alt_tab::Group;
+            if group == Group::TopBar {
+                focus_panel(&panel_window, &panel_left, &activities, &held);
+                return;
+            }
+            // Every other group takes the keyboard from the bar.
+            if held.get() {
+                release_panel_focus(&panel_window, &held);
+            }
+            if group == Group::Windows {
+                // `focus_default_window`: the focused window keeps the
+                // keyboard; with none, the most recent one takes it.
+                let mut shell = shell.borrow_mut();
+                if let Some(control) = shell.control.as_mut() {
+                    let model = control.model();
+                    let unfocused = !model.windows().iter().any(|w| w.active);
+                    if let Some(id) = model.mru_order().first().copied().filter(|_| unfocused) {
+                        let _ = control.activate_window(id);
+                    }
+                }
+            } else {
+                overview::OverviewUi::focus_group(&overview_ui, group);
+            }
+        }));
+    }
+
+    // GNOME's switch-monitor popup (Super+P, XF86Display, #1195): the
+    // compositor applies the choice as mutter's `switch_config`.
+    let monitor_switch_popup = {
+        let shell = shell.clone();
+        monitor_switch::MonitorSwitchPopup::new(
+            app.upcast_ref(),
+            Rc::new(move |config| {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    if let Err(e) = control.switch_monitor(config) {
+                        eprintln!("tuna-shell-gtk: switch monitor: {e}");
+                    }
+                }
+            }),
+        )
+    };
     // GNOME Shell's own keybindings (org.gnome.shell.keybindings).
     {
         // The accelerator that fired, for the input-source popup's
@@ -3135,6 +3977,7 @@ fn build(app: &adw::Application) {
         let fired_accelerator: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let run: Rc<dyn Fn(keybindings::Action, u32)> = {
             let input_sources = input_sources.clone();
+            let monitor_switch_popup = monitor_switch_popup.clone();
             let fired_accelerator = fired_accelerator.clone();
             let (shell, overview_ui, clock, system) = (
                 shell.clone(),
@@ -3147,8 +3990,10 @@ fn build(app: &adw::Application) {
             let brightness_controller = brightness_controller.clone();
             let workspace_popup_keys = workspace_popup.clone();
             let run_dialog = run_dialog.clone();
-            let (panel_window_keys, activities_keys, panel_held_keys) =
-                (window.clone(), activities.clone(), panel_held.clone());
+            let shortcuts_overlay = shortcuts_overlay.clone();
+            let (panel_window_keys, panel_held_keys) = (window.clone(), panel_held.clone());
+            let ctrl_alt_tab_keys = ctrl_alt_tab.clone();
+            let clipboard_keys = clipboard_ui.clone();
             Rc::new(move |action, mode| {
                 use keybindings::Action;
                 // Ctrl+Alt+Tab owns the keyboard while held: a session
@@ -3169,7 +4014,7 @@ fn build(app: &adw::Application) {
                     }
                 };
                 let dash_entry = |n: u8| {
-                    let id = dash_apps.get(usize::from(n) - 1)?;
+                    let id = dash_favorites.ids().get(usize::from(n) - 1)?.clone();
                     let id = id.trim_end_matches(".desktop");
                     apps.get().entry(id).cloned()
                 };
@@ -3218,6 +4063,7 @@ fn build(app: &adw::Application) {
                         overview::OverviewUi::toggle_apps(&overview_ui);
                     }
                     Action::FocusActiveNotification => notify.focus_active(),
+                    Action::ToggleClipboardHistory => clipboard_keys.toggle_from_keyboard(),
                     Action::ShiftOverviewUp | Action::ShiftOverviewDown => {
                         overview::OverviewUi::shift(
                             &overview_ui,
@@ -3227,12 +4073,25 @@ fn build(app: &adw::Application) {
                     Action::ToggleMessageTray => toggle(&clock),
                     Action::ToggleQuickSettings => toggle(&system),
                     Action::FocusPanel { backward } => {
-                        focus_panel(
-                            &panel_window_keys,
-                            &activities_keys,
-                            &system,
-                            &panel_held_keys,
+                        // GNOME's CtrlAltTabPopup over the focus groups
+                        // on screen; its choice moves the keyboard.
+                        let monitor_width = gtk::gdk::Display::default()
+                            .and_then(|d| d.monitors().item(0))
+                            .and_downcast::<gtk::gdk::Monitor>()
+                            .map_or(1280, |m| m.geometry().width());
+                        let scene = ctrl_alt_tab::Scene {
+                            overview: overview::OverviewUi::is_open(&overview_ui),
+                            panel: panel_window_keys.is_mapped(),
+                            search_x: overview::OverviewUi::search_entry_x(
+                                &overview_ui,
+                                monitor_width,
+                            ),
+                        };
+                        let accelerator = fired_accelerator.borrow().clone();
+                        ctrl_alt_tab_keys.popup(
+                            ctrl_alt_tab::groups(scene),
                             backward,
+                            &accelerator,
                         );
                     }
                     Action::SwitchToApplication(n) => {
@@ -3270,6 +4129,17 @@ fn build(app: &adw::Application) {
                     Action::RunDialog => {
                         run_dialog.open();
                     }
+                    Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
+                    Action::SwitchMonitor => {
+                        let accelerator = fired_accelerator.borrow().clone();
+                        monitor_switch_popup.binding(&accelerator);
+                    }
+                    Action::RotateMonitor => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let _ = control.rotate_monitor();
+                        }
+                    }
                     Action::ShowScreenshotUi => screenshot_ui.open(),
                     Action::ShowScreenRecordingUi => screenshot_ui.open_recording(),
                     Action::Screenshot => take_screenshot(false, notify.clone()),
@@ -3301,6 +4171,8 @@ fn build(app: &adw::Application) {
                     | Action::Unmaximize
                     | Action::Maximize
                     | Action::Minimize
+                    | Action::ToggleAbove
+                    | Action::ToggleSticky
                     | Action::TileLeft
                     | Action::TileRight
                     | Action::BeginMove
@@ -3312,6 +4184,8 @@ fn build(app: &adw::Application) {
                             Action::Unmaximize => W::Unmaximize,
                             Action::Maximize => W::Maximize,
                             Action::Minimize => W::Minimize,
+                            Action::ToggleAbove => W::ToggleAbove,
+                            Action::ToggleSticky => W::ToggleSticky,
                             Action::TileLeft => W::ToggleTiledLeft,
                             Action::TileRight => W::ToggleTiledRight,
                             Action::BeginMove => W::Move,
@@ -3326,6 +4200,28 @@ fn build(app: &adw::Application) {
                                 .find(|w| w.active)
                                 .map(|w| w.id);
                             if let Some(id) = focused {
+                                let _ = control.window_action(id, what);
+                            }
+                        }
+                    }
+                    Action::Swallow => {}
+                    Action::Window(what) => {
+                        let mut shell = shell.borrow_mut();
+                        if let Some(control) = shell.control.as_mut() {
+                            let focused = control
+                                .model()
+                                .windows()
+                                .iter()
+                                .find(|w| w.active)
+                                .map(|w| w.id);
+                            // show-desktop acts with no window focused.
+                            let target = match what {
+                                tuna_shell_control::WindowAction::ToggleShowDesktop => {
+                                    Some(focused.unwrap_or(0))
+                                }
+                                _ => focused,
+                            };
+                            if let Some(id) = target {
                                 let _ = control.window_action(id, what);
                             }
                         }
@@ -3472,7 +4368,12 @@ fn build(app: &adw::Application) {
                         } else {
                             // Preserve explicitly global legacy access, but this
                             // fallback cannot establish the new interface capability.
-                            services::step_brightness_for(step, output, Box::new(show));
+                            services::step_brightness_for(
+                                step,
+                                output,
+                                brightness_controller.floor(),
+                                Box::new(show),
+                            );
                         }
                     }
                 }
@@ -3482,6 +4383,7 @@ fn build(app: &adw::Application) {
         let wm_settings = keybindings::wm_settings();
         let mutter_settings = keybindings::mutter_settings();
         let media_settings = keybindings::media_settings();
+        let shortcuts_settings = shortcuts_overlay::settings();
         // gsd-media-keys owns the media-keys schema's bindings whenever it
         // runs (every hardware session, tuna-session.target). Until the
         // watch has answered the shell binds none of them, so a daemon
@@ -3496,8 +4398,10 @@ fn build(app: &adw::Application) {
                 media_settings.clone(),
                 gnome_shell.clone(),
             );
+            let shortcuts_settings = shortcuts_settings.clone();
             let shell = shell.clone();
             let gsd_media_keys = gsd_media_keys.clone();
+            let clipboard_keys_settings = clipboard_settings.clone();
             Rc::new(move || {
                 // The switcher's chords go to the compositor, which holds
                 // the popup open while their modifiers are held.
@@ -3516,7 +4420,10 @@ fn build(app: &adw::Application) {
                     mutter_settings.as_ref(),
                     media_settings.as_ref(),
                     gsd_media_keys.get().unwrap_or(true),
+                    &clipboard::accelerators(clipboard_keys_settings.as_ref()),
                 );
+                let mut list = list;
+                list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
                     .map(|b| (b.accelerator.clone(), b.modes, b.flags))
@@ -3577,9 +4484,18 @@ fn build(app: &adw::Application) {
                 move || vanished(false),
             );
         }
-        for settings in [settings, wm_settings, mutter_settings, media_settings]
-            .into_iter()
-            .flatten()
+        for settings in [
+            settings,
+            wm_settings,
+            mutter_settings,
+            media_settings,
+            // The clipboard history's shortcut is grabbed only while
+            // the history is on (#1556).
+            clipboard::settings(),
+            shortcuts_settings,
+        ]
+        .into_iter()
+        .flatten()
         {
             let apply = apply.clone();
             settings.connect_changed(None, move |_, _| apply());
@@ -3624,185 +4540,34 @@ fn build(app: &adw::Application) {
     // GNOME's input settings (#60): keymap, repeat, touchpad, mouse and
     // hot corner, sent now and on every change.
     {
-        let schemas = [
-            "org.gnome.desktop.input-sources",
-            "org.gnome.desktop.peripherals.keyboard",
-            "org.gnome.desktop.peripherals.touchpad",
-            "org.gnome.desktop.peripherals.mouse",
-            INTERFACE_SCHEMA,
-            A11Y_INTERFACE_SCHEMA,
-            "org.gnome.desktop.wm.preferences",
-            "org.gnome.desktop.sound",
-            "org.gnome.mutter",
-            kbd_a11y::SCHEMA,
-            pointer_a11y::SCHEMA,
-            "org.gnome.desktop.peripherals.trackball",
-            "org.gnome.desktop.peripherals.pointingstick",
-        ];
-        let all: Rc<Vec<Option<gio::Settings>>> =
-            Rc::new(schemas.iter().map(|s| settings(s)).collect());
+        let all = Rc::new(tuna_shell_control::gsettings::input_schemas());
+        // Tuna's colour-vision filter (#1643) rides along; the greeter
+        // does not read it.
+        let color_filter = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::COLOR_FILTER_SCHEMA,
+        ));
+        // Tuna's shake to find the pointer (#1647) rides along too.
+        let pointer = Rc::new(tuna_shell_control::gsettings::settings(
+            tuna_shell_control::gsettings::POINTER_SCHEMA,
+        ));
         let send: Rc<dyn Fn()> = {
             let (shell, all) = (shell.clone(), all.clone());
+            let color_filter = color_filter.clone();
+            let pointer = pointer.clone();
             let input_sources = input_sources.clone();
             Rc::new(move || {
-                let mut out = tuna_shell_control::InputSettings::default();
-                if let Some(sources) = all[0].as_ref() {
-                    let list: Vec<(String, String)> =
-                        sources.value("sources").get().unwrap_or_default();
-                    let (layout, variant) = logic::xkb_from_sources(&list);
-                    out.xkb_layout = layout;
-                    out.xkb_variant = variant;
-                    out.xkb_options = sources
-                        .strv("xkb-options")
-                        .iter()
-                        .map(|o| o.to_string())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                }
-                if let Some(kbd) = all[1].as_ref() {
-                    out.repeat = kbd.boolean("repeat");
-                    out.repeat_delay_ms = kbd.uint("delay");
-                    out.repeat_interval_ms = kbd.uint("repeat-interval");
-                }
-                if let Some(pad) = all[2].as_ref() {
-                    out.tap_to_click = pad.boolean("tap-to-click");
-                    out.touchpad_natural_scroll = pad.boolean("natural-scroll");
-                    out.touchpad_speed_milli = (pad.double("speed") * 1000.0).round() as i32;
-                    out.disable_while_typing = pad.boolean("disable-while-typing");
-                    out.touchpad = tuna_shell_control::TouchpadSettings {
-                        send_events: tuna_shell_control::SendEvents::from_gsettings(
-                            &pad.string("send-events"),
-                        ),
-                        click_method: tuna_shell_control::TouchpadClickMethod::from_gsettings(
-                            &pad.string("click-method"),
-                        ),
-                        edge_scrolling: pad.boolean("edge-scrolling-enabled"),
-                        two_finger_scrolling: pad.boolean("two-finger-scrolling-enabled"),
-                        tap_and_drag: pad.boolean("tap-and-drag"),
-                        tap_and_drag_lock: pad.boolean("tap-and-drag-lock"),
-                        tap_button_map: tuna_shell_control::TapButtonMap::from_gsettings(
-                            &pad.string("tap-button-map"),
-                        ),
-                        middle_click_emulation: pad.boolean("middle-click-emulation"),
-                        accel_profile: tuna_shell_control::PointerAccelProfile::from_gsettings(
-                            &pad.string("accel-profile"),
-                        ),
-                    };
-                }
-                // GNOME's 0..24 `scroll-wheel-emulation-button` and its lock;
-                // the mouse schema gained them in gsettings-desktop-schemas 51.
-                let wheel_emulation = |s: &gio::Settings| {
-                    let has = |key| {
-                        s.settings_schema()
-                            .is_some_and(|schema| schema.has_key(key))
-                    };
-                    tuna_shell_control::ScrollWheelEmulation {
-                        button: if has("scroll-wheel-emulation-button") {
-                            u32::try_from(s.int("scroll-wheel-emulation-button")).unwrap_or(0)
-                        } else {
-                            0
-                        },
-                        lock: has("scroll-wheel-emulation-button-lock")
-                            && s.boolean("scroll-wheel-emulation-button-lock"),
-                    }
-                };
-                if let Some(mouse) = all[3].as_ref() {
-                    out.mouse_natural_scroll = mouse.boolean("natural-scroll");
-                    out.mouse_speed_milli = (mouse.double("speed") * 1000.0).round() as i32;
-                    out.mouse_left_handed = mouse.boolean("left-handed");
-                    out.mouse_accel_profile =
-                        tuna_shell_control::PointerAccelProfile::from_gsettings(
-                            &mouse.string("accel-profile"),
-                        );
-                    out.mouse = tuna_shell_control::MouseSettings {
-                        middle_click_emulation: mouse.boolean("middle-click-emulation"),
-                        scroll_wheel_emulation: wheel_emulation(mouse),
-                    };
-                }
-                if let Some(trackball) = all[11].as_ref() {
-                    out.trackball = tuna_shell_control::TrackballSettings {
-                        accel_profile: tuna_shell_control::PointerAccelProfile::from_gsettings(
-                            &trackball.string("accel-profile"),
-                        ),
-                        middle_click_emulation: trackball.boolean("middle-click-emulation"),
-                        scroll_wheel_emulation: wheel_emulation(trackball),
-                    };
-                }
-                if let Some(stick) = all[12].as_ref() {
-                    out.pointing_stick = tuna_shell_control::PointingStickSettings {
-                        speed_milli: (stick.double("speed") * 1000.0).round() as i32,
-                        accel_profile: tuna_shell_control::PointerAccelProfile::from_gsettings(
-                            &stick.string("accel-profile"),
-                        ),
-                        scroll_method:
-                            tuna_shell_control::PointingStickScrollMethod::from_gsettings(
-                                &stick.string("scroll-method"),
-                            ),
-                    };
-                }
-                out.touchpad_left_handed = logic::touchpad_left_handed(
-                    all[2]
-                        .as_ref()
-                        .map(|pad| pad.string("left-handed"))
-                        .as_deref()
-                        .unwrap_or("mouse"),
-                    out.mouse_left_handed,
+                let mut out = tuna_shell_control::gsettings::input_settings(
+                    &all,
+                    gtk::Widget::default_direction() == gtk::TextDirection::Rtl,
                 );
-                if let Some(iface) = all[4].as_ref() {
-                    out.hot_corners = iface.boolean("enable-hot-corners");
-                    // GNOME's cursor and locate-pointer keys (#342): the
-                    // compositor draws its own cursors from them.
-                    out.cursor_theme = iface.string("cursor-theme").to_string();
-                    out.cursor_size = u32::try_from(iface.int("cursor-size")).unwrap_or(0);
-                    out.locate_pointer = iface.boolean("locate-pointer");
-                }
-                out.right_to_left = gtk::Widget::default_direction() == gtk::TextDirection::Rtl;
-                out.motion = motion::from_settings(all[4].as_ref(), all[5].as_ref());
                 if let Some(mutter) = all[8].as_ref() {
-                    if mutter
-                        .settings_schema()
-                        .is_some_and(|schema| schema.has_key("attach-modal-dialogs"))
-                    {
-                        out.attach_modal_dialogs = mutter.boolean("attach-modal-dialogs");
-                    }
-                    if mutter
-                        .settings_schema()
-                        .is_some_and(|schema| schema.has_key("center-new-windows"))
-                    {
-                        out.center_new_windows = mutter.boolean("center-new-windows");
-                    }
+                    read_auto_maximize_and_overlay_key(mutter, &mut out);
                 }
-                if let Some(mutter) = all[8].as_ref() {
-                    if let Some(schema) = mutter.settings_schema() {
-                        if schema.has_key("locate-pointer-key") {
-                            out.locate_pointer_key =
-                                mutter.string("locate-pointer-key").to_string();
-                        }
-                        if schema.has_key("dynamic-workspaces") {
-                            out.workspace_policy.dynamic = mutter.boolean("dynamic-workspaces");
-                        }
-                        if schema.has_key("workspaces-only-on-primary") {
-                            out.workspace_policy.only_on_primary =
-                                mutter.boolean("workspaces-only-on-primary");
-                        }
-                        if schema.has_key("edge-tiling") {
-                            out.workspace_policy.edge_tiling = mutter.boolean("edge-tiling");
-                        }
-                    }
-                }
+                out.color_filter =
+                    tuna_shell_control::gsettings::color_filter(color_filter.as_ref().as_ref());
+                out.shake_to_find =
+                    tuna_shell_control::gsettings::shake_to_find(pointer.as_ref().as_ref());
                 motion::set(out.motion);
-                if let Some(wm) = all[6].as_ref() {
-                    out.workspace_policy.fixed_count = wm.int("num-workspaces").clamp(1, 36) as u32;
-                    out.bell.audible = wm.boolean("audible-bell");
-                    out.bell.visual = wm.boolean("visual-bell");
-                    out.bell.frame_flash = wm.string("visual-bell-type") == "frame-flash";
-                }
-                if let Some(sound) = all[7].as_ref() {
-                    out.bell.event_sounds = sound.boolean("event-sounds");
-                    out.bell.theme = sound.string("theme-name").to_string();
-                }
-                out.keyboard_aids = kbd_a11y::read(all[9].as_ref());
-                out.pointer_aids = pointer_a11y::read(all[10].as_ref());
                 let keymap = (
                     out.xkb_layout.clone(),
                     out.xkb_variant.clone(),
@@ -3816,11 +4581,18 @@ fn build(app: &adw::Application) {
             })
         };
         send();
-        for settings in all.iter().flatten() {
+        for settings in all
+            .iter()
+            .chain(std::iter::once(&*color_filter))
+            .chain(std::iter::once(&*pointer))
+            .flatten()
+        {
             let send = send.clone();
             settings.connect_changed(None, move |_, _| send());
         }
         std::mem::forget(all);
+        std::mem::forget(color_filter);
+        std::mem::forget(pointer);
     }
 
     // GNOME's idle and lock settings drive the compositor's idle lock
@@ -3850,9 +4622,10 @@ fn build(app: &adw::Application) {
                     .unwrap_or((true, 0));
                 // GNOME's idle shield is a fade: reduced motion keeps it,
                 // and the slow-down factor stretches it (screenShield.js).
-                let fade_ms = motion::from_settings(interface.as_ref(), a11y.as_ref())
-                    .adjust_ms(logic::IDLE_FADE_MS as f64)
-                    .round() as u64;
+                let fade_ms =
+                    tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref())
+                        .adjust_ms(logic::IDLE_FADE_MS as f64)
+                        .round() as u64;
                 let ms = logic::idle_lock_ms(idle, enabled, delay, fade_ms);
                 // Administrative lockdown (#357): a disabled lock screen
                 // never locks on idle (the compositor backstops this
@@ -4019,6 +4792,7 @@ fn build(app: &adw::Application) {
         let overview_ui = overview_ui.clone();
         let switcher_ui = switcher_ui.clone();
         let panel_window = window.clone();
+        let shell_blur = shell_blur.clone();
         let panel_focus_window = window.clone();
         let panel_focus_held = panel_held.clone();
         let last_open = Cell::new(false);
@@ -4042,9 +4816,48 @@ fn build(app: &adw::Application) {
             overview::OverviewUi::set_previews(&overview_ui, chrome.clone());
             chrome
         };
+        // gnome-shell's windowAttentionHandler.js: "“%s” is ready" for
+        // a window that demands attention, which activates it.
+        let window_attention = {
+            let actions = ShellActions(shell.clone());
+            window_attention::WindowAttention::new(
+                notify.clone(),
+                Rc::new(move |id| overview::OverviewActions::activate_window(&actions, id)),
+            )
+        };
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
+        let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
+        let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
+        let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
+        // Where Activities is, for the compositor's Activities press:
+        // after each panel frame (an extension menu placed ahead of it
+        // moves it) and on each connection.
+        let activities_sent: Rc<Cell<Option<SentActivitiesBounds>>> = Rc::default();
+        {
+            let (shell, activities, sent) =
+                (shell.clone(), activities.clone(), activities_sent.clone());
+            let watch = move |window: &gtk::ApplicationWindow| {
+                let Some(clock) = window.frame_clock() else {
+                    return;
+                };
+                let (shell, activities, sent) = (shell.clone(), activities.clone(), sent.clone());
+                clock.connect_after_paint(move |_| {
+                    if let Ok(mut shell) = shell.try_borrow_mut() {
+                        if let Some(control) = shell.control.as_mut() {
+                            send_activities_bounds(control, &activities, &sent);
+                        }
+                    }
+                });
+            };
+            if window.is_realized() {
+                watch(&window);
+            } else {
+                window.connect_realize(watch);
+            }
+        }
         let last_frames: RefCell<Vec<tuna_shell_control::SwitcherThumbnail>> = RefCell::default();
         // A later re-sync, however often it is asked for before it runs
         // (filled in below, once `sync` exists).
@@ -4066,15 +4879,39 @@ fn build(app: &adw::Application) {
                 });
             }
         };
+        // The compositor's pressure barrier takes the dock's threshold
+        // from a sync; a settings change brings no compositor frame.
+        {
+            let resync_after = resync_after.clone();
+            overview_ui
+                .borrow()
+                .watch_dock_prefs(Rc::new(move || resync_after(Duration::ZERO)));
+        }
+        // The clipboard history's settings reach the compositor from a
+        // sync, and its indicator follows `enabled` (#1556).
+        if let Some(settings) = clipboard_settings.as_ref() {
+            let resync_after = resync_after.clone();
+            let clipboard_ui = clipboard_ui.clone();
+            settings.connect_changed(None, move |settings, _| {
+                clipboard_ui.set_enabled(clipboard::wire_settings(Some(settings)).0);
+                resync_after(Duration::ZERO);
+            });
+        }
         let sync: Rc<dyn Fn(Drained)> = {
             let (chrome, notify, switcher_ui) =
                 (chrome.clone(), notify.clone(), switcher_ui.clone());
+            let switcher_was_open = Rc::new(Cell::new(false));
             let input_sources = input_sources.clone();
+            let monitor_switch_popup = monitor_switch_popup.clone();
             let shell_rc = shell_rc.clone();
             let (osd_ui, pad_osd_ui, pad_osd_service) =
                 (osd_ui.clone(), pad_osd_ui.clone(), pad_osd_service.clone());
             let resync_after = resync_after.clone();
             let gnome_shell = gnome_shell.clone();
+            let window_attention = window_attention.clone();
+            let brightness_controller = brightness_controller.clone();
+            let (clipboard_ui, clipboard_settings) =
+                (clipboard_ui.clone(), clipboard_settings.clone());
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4093,9 +4930,24 @@ fn build(app: &adw::Application) {
                     tablet,
                     osk: osk_updates,
                     touch_mode,
+                    window_near_panel,
+                    overview_window_drag,
+                    window_attention: attention_updates,
+                    dock_overlaps,
+                    dock_pressures,
+                    clipboard: clipboard_update,
+                    clipboard_reveals,
+                    osk_gestures,
+                    remote_access: remote_access_update,
+                    outputs_changed,
+                    monitor_switch: monitor_switch_state,
                 } = drained;
+                if outputs_changed {
+                    brightness_controller.refresh_soon();
+                }
                 let mut shell = shell.borrow_mut();
                 let locked = shell.control.as_ref().is_some_and(|c| c.locked());
+                brightness_controller.set_locked(locked);
                 let lock_shown = shell
                     .control
                     .as_ref()
@@ -4118,6 +4970,14 @@ fn build(app: &adw::Application) {
                 }
                 if let Some(control) = shell.control.as_ref() {
                     switcher_ui.sync(control.model());
+                    // Alt+Tab dismisses the workspace popup as it opens
+                    // (windowManager.js:1733).
+                    let open = control.model().is_switcher_open();
+                    if open && !switcher_was_open.replace(true) {
+                        workspace_popup.dismiss();
+                    } else if !open {
+                        switcher_was_open.set(false);
+                    }
                 }
                 // The switcher's window thumbnails: the compositor draws the
                 // windows into the frames, sent whenever they move.
@@ -4149,8 +5009,45 @@ fn build(app: &adw::Application) {
                             .map(|w| input_sources::Holder::Window(w.id))
                     })
                 };
+                let attention_windows: Vec<window_attention::WindowView> = shell
+                    .control
+                    .as_ref()
+                    .map(|c| {
+                        c.model()
+                            .windows()
+                            .iter()
+                            .map(|w| window_attention::WindowView {
+                                id: w.id,
+                                title: w.title.clone(),
+                                app_id: w.app_id.clone(),
+                                focused: w.active,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 drop(shell);
                 input_sources.focus(holder);
+                for (window, demands_attention, urgent) in attention_updates {
+                    window_attention.update(window, demands_attention, urgent);
+                }
+                {
+                    // `Shell.WindowTracker`'s app: its desktop entry, else
+                    // the window-backed app (generic policy).
+                    let apps = chrome_apps.get();
+                    window_attention.sync(&attention_windows, &|app_id| {
+                        let entry = app_id.and_then(|id| providers::provider_app(&apps, id));
+                        window_attention::Source {
+                            name: close_dialog::app_name(
+                                entry.map(|entry| entry.name.as_str()),
+                                app_id,
+                            ),
+                            icon: entry
+                                .and_then(|entry| entry.icon.clone())
+                                .unwrap_or_else(|| "application-x-executable".to_owned()),
+                            desktop_id: entry.map(|entry| entry.app_id.clone()).unwrap_or_default(),
+                        }
+                    });
+                }
                 // No banners while locked (GNOME's lock screen session
                 // mode); the lock screen lists what arrives instead.
                 notify.set_locked(locked);
@@ -4161,6 +5058,9 @@ fn build(app: &adw::Application) {
                 ibus_properties.sync_lock();
                 if let Some(touch_mode) = touch_mode {
                     lock_ui.set_touch_mode(touch_mode);
+                }
+                if let Some((can_switch, has_builtin, current)) = monitor_switch_state {
+                    monitor_switch_popup.set_monitors(can_switch, has_builtin, current);
                 }
                 lock_ui.sync_connection_generation(auth_generation);
                 if let Some(locked) = authoritative_lock {
@@ -4182,14 +5082,25 @@ fn build(app: &adw::Application) {
                 screensaver.sync(authoritative_lock, lock_shown);
                 // The session keyboard never shows over the lock screen.
                 osk.set_locked(locked);
-                for (focus, show, touch_auto) in osk_updates {
-                    osk.update(focus, show, touch_auto);
+                for update in osk_updates {
+                    match update {
+                        OskUpdate::State(focus, show, touch_auto) => {
+                            osk.update(focus, show, touch_auto);
+                        }
+                        OskUpdate::HidePanel => osk.hide_panel(),
+                        OskUpdate::AutoShift(shift) => osk.auto_shift(shift),
+                    }
+                }
+                for phase in osk_gestures {
+                    osk.gesture(phase);
                 }
                 if locked {
                     shortcut_consent.dismiss();
                 } else if let Some(request) = consent {
                     shortcut_consent.sync(request);
                 }
+                // Compass's WindowsChanged, once per batch (#1687).
+                gnome_shell.sync_compass_windows();
                 if locked {
                     display_change_dialog.close();
                 } else if let Some(secs) = display_change {
@@ -4205,6 +5116,12 @@ fn build(app: &adw::Application) {
                         let entry = app_id.and_then(|id| providers::provider_app(&apps, id));
                         close_dialog::app_name(entry.map(|entry| entry.name.as_str()), app_id)
                     });
+                }
+                // GNOME's remote access indicators: a new connection
+                // replays the grants still active.
+                remote_access.sync_connection(auth_generation);
+                if let Some(handles) = remote_access_update {
+                    remote_access.update(&handles);
                 }
                 if locked {
                     pad_osd_ui.close();
@@ -4286,12 +5203,86 @@ fn build(app: &adw::Application) {
                     panel_window.remove_css_class("overview");
                     activities_button.remove_css_class("checked");
                 }
+                shell_blur.set_overview(open);
+                if let Some(near) = window_near_panel {
+                    shell_blur.set_window_near_panel(near);
+                }
+                // Blur my Shell's applications: the compositor blurs these
+                // windows behind as a whole, sent again on each connection.
+                {
+                    let want = shell_blur.window_blur();
+                    if let Ok(mut shell) = shell_rc.try_borrow_mut() {
+                        if let Some(control) = shell.control.as_mut() {
+                            let key = (control.connection_generation(), want.clone());
+                            if blur_windows_sent.borrow().as_ref() != Some(&key)
+                                && control
+                                    .set_blur_windows(want.apps, want.all, want.except)
+                                    .is_ok()
+                            {
+                                *blur_windows_sent.borrow_mut() = Some(key);
+                            }
+                            let style = shell_blur.blur_style();
+                            let key = (control.connection_generation(), style);
+                            if blur_style_sent.get() != Some(key)
+                                && control.set_blur_style(style.0, style.1).is_ok()
+                            {
+                                blur_style_sent.set(Some(key));
+                            }
+                        }
+                    }
+                }
+                if let Some(dragging) = overview_window_drag {
+                    overview::OverviewUi::set_window_drag(&overview_ui, dragging);
+                }
                 activities_button.update_state(&[gtk::accessible::State::Pressed(if open {
                     gtk::AccessibleTristate::True
                 } else {
                     gtk::AccessibleTristate::False
                 })]);
                 overview::OverviewUi::set_open(&overview_ui, open);
+                for (output, overlap) in dock_overlaps {
+                    overview_ui.borrow().set_dock_overlap(output, overlap);
+                }
+                for output in dock_pressures {
+                    overview_ui.borrow().dock_pressure(&output);
+                }
+                if let Some((current, items)) = clipboard_update {
+                    clipboard_ui.update(current, items);
+                }
+                for (id, text) in clipboard_reveals {
+                    clipboard_ui.revealed(id, text.0);
+                }
+                // The clipboard history's settings, sent again on each
+                // connection (#1556).
+                if let Ok(mut shell) = shell_rc.try_borrow_mut() {
+                    if let Some(control) = shell.control.as_mut() {
+                        let wire = clipboard::wire_settings(clipboard_settings.as_ref());
+                        let key = (control.connection_generation(), wire);
+                        if clipboard_sent.get() != Some(key)
+                            && control
+                                .set_clipboard_history(wire.0, wire.1, wire.2, wire.3)
+                                .is_ok()
+                        {
+                            clipboard_sent.set(Some(key));
+                        }
+                    }
+                }
+                // Dash to Dock's pressure barrier, sent again on each
+                // connection.
+                if let Ok(mut shell) = shell_rc.try_borrow_mut() {
+                    if let Some(control) = shell.control.as_mut() {
+                        let key = (
+                            control.connection_generation(),
+                            overview_ui.borrow().dock_pressure_threshold(),
+                        );
+                        if dock_pressure_sent.get() != Some(key)
+                            && control.set_dock_pressure(key.1).is_ok()
+                        {
+                            dock_pressure_sent.set(Some(key));
+                        }
+                        send_activities_bounds(control, &activities_button, &activities_sent);
+                    }
+                }
                 // After the open state: a release that opened or closed the
                 // overview has already reached the grid.
                 for (state, settle_us) in overview_swipes {
@@ -4373,6 +5364,15 @@ fn build(app: &adw::Application) {
         if let Some(display) = gtk::gdk::Display::default() {
             let resync_after = resync_after.clone();
             gtk::IconTheme::for_display(&display).connect_changed(move |_| {
+                resync_after(Duration::ZERO);
+            });
+        }
+        // GTK can learn of a plugged monitor after the compositor's frame
+        // that reported it, and an idle compositor sends no other: the
+        // docks place again when GTK's monitor list changes.
+        if let Some(display) = gtk::gdk::Display::default() {
+            let resync_after = resync_after.clone();
+            display.monitors().connect_items_changed(move |_, _, _, _| {
                 resync_after(Duration::ZERO);
             });
         }
@@ -4491,6 +5491,28 @@ fn build(app: &adw::Application) {
         }
     }
 
+    // GNOME's `startup-complete` welcome dialog (main.js
+    // `_handleShowWelcomeScreen`), once the panel is up.
+    {
+        let app = app.clone();
+        let shell = shell.clone();
+        glib::idle_add_local_once(move || {
+            let hide_overview: Rc<dyn Fn()> = Rc::new(move || {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    if control.model().is_overview_open() {
+                        let _ = control.toggle_overview();
+                    }
+                }
+            });
+            welcome::handle_startup(
+                app.upcast_ref(),
+                settings(SHELL_SCHEMA).as_ref(),
+                shell_dbus::SHELL_VERSION,
+                hide_overview,
+            );
+        });
+    }
+
     window.present();
 }
 
@@ -4503,18 +5525,57 @@ fn usable_window_icon(icon: &str) -> bool {
 }
 
 fn main() -> glib::ExitCode {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("tuna-shell-gtk {}", release_version());
-        return glib::ExitCode::SUCCESS;
+    // Before GTK: these must work with no display (#1622).
+    match cli::parse(std::env::args().skip(1)) {
+        cli::Invocation::Run => {}
+        cli::Invocation::Help => {
+            print!("{}", cli::usage());
+            return glib::ExitCode::SUCCESS;
+        }
+        cli::Invocation::Version => {
+            println!("tuna-shell-gtk {}", release_version());
+            return glib::ExitCode::SUCCESS;
+        }
+        // D-Bus activation of org.kde.StatusNotifierWatcher before the shell
+        // runs (share/dbus-1/services): keep item registrations until the
+        // shell takes the name over, then exit.
+        cli::Invocation::StatusNotifierWatcher => {
+            let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+            if !tuna_shell_host::watcher::early_watcher_wanted(desktop.as_deref()) {
+                return glib::ExitCode::SUCCESS;
+            }
+            return match tuna_shell_host::watcher::serve_until_replaced(
+                None,
+                std::time::Duration::from_secs(10),
+            ) {
+                Ok(_) => glib::ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("tuna-shell-gtk: status notifier watcher: {err}");
+                    glib::ExitCode::FAILURE
+                }
+            };
+        }
+        cli::Invocation::Unknown(arg) => {
+            eprintln!("tuna-shell-gtk: unknown option {arg:?}; see tuna-shell-gtk --help");
+            return glib::ExitCode::from(2);
+        }
     }
     glib::set_prgname(Some("tuna-shell-gtk"));
     // GTK and libadwaita must not block startup on portal activation.
     portal_opt_out::disable();
     // Before any window is realized, so GSK's first renderer follows it.
-    if gtk::init().is_ok() {
-        if let Some(display) = gtk::gdk::Display::default() {
-            renderer::prefer_cairo_on_software_gl(&display);
-        }
+    // Without a display every widget `build` makes would crash in GTK's
+    // style code (#1622): stop here instead.
+    if gtk::init().is_err() {
+        let var = |name| std::env::var(name).ok();
+        eprintln!(
+            "{}",
+            cli::no_display_message(var("WAYLAND_DISPLAY").as_deref(), var("DISPLAY").as_deref())
+        );
+        return glib::ExitCode::FAILURE;
+    }
+    if let Some(display) = gtk::gdk::Display::default() {
+        renderer::prefer_cairo_on_software_gl(&display);
     }
     let app = adw::Application::builder()
         .application_id("org.tuna.Shell")
@@ -4526,5 +5587,180 @@ fn main() -> glib::ExitCode {
     // mutex while dconf owns that mutex and waits for the same VFS once-init.
     app.connect_startup(privacy_portal::start);
     app.connect_activate(build);
-    app.run_with_args::<&str>(&[])
+    let code = app.run_with_args::<&str>(&[]);
+    if run_dialog::restart_requested() {
+        // The compositor starts the shell again at once (supervise.rs).
+        return glib::ExitCode::from(tuna_shell_control::SHELL_RESTART_EXIT_CODE as u8);
+    }
+    code
+}
+
+#[cfg(test)]
+mod qs_grid_tests {
+    use super::*;
+
+    /// The gtk-shell job runs this under private Xvfb/D-Bus with
+    /// `TUNA_REQUIRE_QS_DIM=1` and requires its pass marker; anywhere
+    /// else it skips.
+    #[test]
+    fn actual_gtk_every_grid_toggle_dims_under_any_open_menu() {
+        if std::env::var("TUNA_REQUIRE_QS_DIM").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_every_grid_toggle_dims_under_any_open_menu: needs TUNA_REQUIRE_QS_DIM=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::default());
+        let panel = gtk::Popover::new();
+        let grid = QsGrid::new(&panel);
+        let wifi_menu = QsMenu::new("network-wireless-symbolic", "Wi-Fi");
+        let printers_menu = QsMenu::new("printer-symbolic", "Printers");
+        let wifi = qs_menu_tile("network-wireless-symbolic", "Wi-Fi", None, &wifi_menu);
+        let printers = qs_menu_tile("printer-symbolic", "Printers", None, &printers_menu);
+        let night = qs_tile("night-light-symbolic", "Night Light", None);
+        // Hidden until Mutter manages the orientation; it dims all the same.
+        let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
+        auto_rotate.present(false);
+        grid.add(&wifi, Some(&wifi_menu));
+        grid.add(&printers, Some(&printers_menu));
+        grid.add(&night, None);
+        grid.add(&auto_rotate, None);
+        // An extension's toggle and menu, added once the panel exists.
+        let ext_menu = QsMenu::new("application-x-addon-symbolic", "Extension");
+        let ext = qs_menu_tile("application-x-addon-symbolic", "Extension", None, &ext_menu);
+        grid.add(&ext, Some(&ext_menu));
+        let tiles = [&wifi, &printers, &night, &auto_rotate, &ext];
+        for tile in tiles {
+            assert!(
+                tile.outer.has_css_class(QS_DIMMABLE),
+                "a toggle the grid holds is left out of the dimming"
+            );
+        }
+        assert!(!panel.has_css_class(QS_DIMMED));
+        for menu in [&wifi_menu, &printers_menu, &ext_menu] {
+            menu.revealer.set_visible(true);
+            assert!(
+                panel.has_css_class(QS_DIMMED),
+                "an open menu leaves the panel bright"
+            );
+            menu.revealer.set_visible(false);
+            assert!(
+                !panel.has_css_class(QS_DIMMED),
+                "a closed menu leaves the panel dimmed"
+            );
+        }
+        // Closing the panel closes its open menu and undims it.
+        printers_menu.revealer.set_visible(true);
+        panel.emit_by_name::<()>("closed", &[]);
+        assert!(!printers_menu.revealer.is_visible());
+        assert!(!panel.has_css_class(QS_DIMMED));
+        // An extension's toggle going away with its menu open undims.
+        ext_menu.revealer.set_visible(true);
+        assert!(panel.has_css_class(QS_DIMMED));
+        grid.remove(&ext.outer);
+        assert!(!panel.has_css_class(QS_DIMMED));
+        println!("QS-DIM pass every quick-settings toggle the grid holds (Printers, Auto Rotate and extensions' included) carries the dim class, and any of its menus dims the panel until it closes or the panel does");
+    }
+}
+
+#[cfg(test)]
+mod orientation_lock_tests {
+    use super::*;
+    use crate::test_settings::SettingsFixture;
+    use tuna_shell_control::gsettings::orientation_lock;
+
+    #[test]
+    fn orientation_lock_reads_the_settings_daemon_key() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../tests/settings/gnome51-peripherals-touchscreen.gschema.xml"
+        ));
+        let touch = fixture.settings(TOUCHSCREEN_SCHEMA);
+        assert!(
+            !orientation_lock(Some(&touch)),
+            "GNOME's default is unlocked"
+        );
+        touch.set_boolean("orientation-lock", true).unwrap();
+        assert!(orientation_lock(Some(&touch)));
+        touch.set_boolean("orientation-lock", false).unwrap();
+        assert!(!orientation_lock(Some(&touch)));
+        assert!(!orientation_lock(None), "no schema: unlocked");
+    }
+}
+
+#[cfg(test)]
+mod mutter_prefs_tests {
+    use super::read_auto_maximize_and_overlay_key;
+    use gio::prelude::*;
+    use tuna_shell_control::InputSettings;
+
+    /// org.gnome.mutter from `xml`, compiled into a private directory,
+    /// over a memory backend.
+    fn mutter(xml: &str) -> (tempfile::TempDir, gio::Settings) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("org.gnome.mutter.gschema.xml"), xml).unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .arg("--strict")
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = source.lookup("org.gnome.mutter", false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        (dir, settings)
+    }
+
+    /// The GNOME 51 keys the nested proofs install where mutter's schema
+    /// is missing: their defaults are InputSettings', and live values
+    /// replace them, `''` (no overlay key) included.
+    #[test]
+    fn auto_maximize_and_overlay_key_are_read_from_org_gnome_mutter() {
+        let (_dir, settings) = mutter(include_str!(
+            "../../../tests/settings/gnome51-mutter.gschema.xml"
+        ));
+        let mut out = InputSettings {
+            auto_maximize: false,
+            overlay_key: "stale".into(),
+            ..InputSettings::default()
+        };
+        read_auto_maximize_and_overlay_key(&settings, &mut out);
+        let defaults = InputSettings::default();
+        assert_eq!(
+            (out.auto_maximize, out.overlay_key.as_str()),
+            (defaults.auto_maximize, defaults.overlay_key.as_str())
+        );
+        assert_eq!(
+            (out.auto_maximize, out.overlay_key.as_str()),
+            (true, "Super")
+        );
+
+        settings.set_boolean("auto-maximize", false).unwrap();
+        settings.set_string("overlay-key", "Super_R").unwrap();
+        read_auto_maximize_and_overlay_key(&settings, &mut out);
+        assert_eq!(
+            (out.auto_maximize, out.overlay_key.as_str()),
+            (false, "Super_R")
+        );
+
+        settings.set_string("overlay-key", "").unwrap();
+        read_auto_maximize_and_overlay_key(&settings, &mut out);
+        assert_eq!(out.overlay_key, "");
+    }
+
+    /// A mutter schema without the keys keeps the values already there.
+    #[test]
+    fn a_schema_without_the_keys_keeps_the_defaults() {
+        let (_dir, settings) = mutter(
+            r#"<schemalist>
+  <schema id="org.gnome.mutter" path="/org/gnome/mutter/">
+    <key name="center-new-windows" type="b"><default>false</default></key>
+  </schema>
+</schemalist>"#,
+        );
+        let mut out = InputSettings::default();
+        read_auto_maximize_and_overlay_key(&settings, &mut out);
+        assert!(out.auto_maximize);
+        assert_eq!(out.overlay_key, "Super");
+    }
 }

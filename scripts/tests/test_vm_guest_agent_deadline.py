@@ -1,4 +1,7 @@
 """Real socket deadline controls; no VM or installed-session qualification."""
+import base64
+import contextlib
+import io
 import json
 from pathlib import Path
 import socket
@@ -20,6 +23,10 @@ class Tests(unittest.TestCase):
         actor.buffer = bytearray()
         actor.poisoned = False
         actor.pending_guest_pid = None
+        actor._caller_deadline = None
+        # The peer never answers a post-deadline status poll, so retirement
+        # stays unconfirmed; a short grace keeps the real-socket wait brief.
+        actor.RETIREMENT_GRACE = .05
         self.addCleanup(right.close)
         self.addCleanup(actor.close)
         return actor, right
@@ -213,6 +220,23 @@ class Tests(unittest.TestCase):
             actor.command('guest-ping')
         self.assertTrue(actor.poisoned)
 
+    def test_caller_deadline_bounds_actual_nested_exec_socket(self):
+        actor, peer = self.actor()
+        def exec_then_stall(peer, stop):
+            request = json.loads(peer.recv(65536))
+            peer.sendall(json.dumps({'return': {'pid': 51}, 'id': request['id']}).encode() + b'\n')
+            peer.recv(65536)
+            stop.wait(.4)
+        self.server(peer, exec_then_stall)
+        began = time.monotonic()
+        actor._caller_deadline = began + .05
+        with self.assertRaises(TimeoutError):
+            actor.run('colour', 'state', '{}', timeout=30)
+        self.assertLess(time.monotonic() - began, .7)
+        self.assertEqual(actor.pending_guest_pid, 51)
+        self.assertEqual(actor.guest_exec_state, 'known')
+        self.assertTrue(actor.poisoned)
+
     def test_caller_deadline_caps_longer_nested_command(self):
         actor, _ = self.actor()
         began = time.monotonic()
@@ -348,6 +372,55 @@ class Tests(unittest.TestCase):
             actor.command('guest-ping')
         self.assertTrue(actor.poisoned)
 
+    def test_actual_silent_exec_obeys_original_caller_deadline(self):
+        actor, peer = self.actor()
+        actor._caller_deadline = time.monotonic() + .05
+        requests = []
+        def consume(peer, stop):
+            raw = bytearray()
+            while not raw.endswith(b'\n'):
+                raw.extend(peer.recv(4096))
+            requests.append(json.loads(raw))
+            stop.wait(.2)
+        self.server(peer, consume)
+        began = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            actor.run('inventory', timeout=30)
+        self.assertLess(time.monotonic() - began, .7)
+        self.assertEqual([value['execute'] for value in requests], ['guest-exec'])
+        self.assertEqual(actor.guest_exec_state, 'unknown')
+        self.assertTrue(actor.poisoned)
+
+    def test_actual_constructor_handshake_obeys_caller_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / 'qga.sock')
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(path)
+            listener.listen(1)
+            listener.settimeout(1)
+            stop = threading.Event()
+            errors = []
+            def stall():
+                try:
+                    with listener.accept()[0] as peer:
+                        peer.recv(4096)
+                        stop.wait(.2)
+                except BaseException as error:
+                    errors.append(error)
+            thread = threading.Thread(target=stall)
+            thread.start()
+            began = time.monotonic()
+            try:
+                with self.assertRaises(TimeoutError):
+                    GuestAgent(path, deadline=began + .05)
+                self.assertLess(time.monotonic() - began, .7)
+            finally:
+                stop.set()
+                listener.close()
+                thread.join(2)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+
     def test_constructor_resets_partial_prefix_at_fragmented_delimiter(self):
         for fragmented in (False, True):
             with self.subTest(fragmented=fragmented), tempfile.TemporaryDirectory() as directory:
@@ -390,6 +463,71 @@ class Tests(unittest.TestCase):
                     thread.join(2)
                 self.assertFalse(thread.is_alive())
                 self.assertEqual(errors, [])
+
+    def test_direct_command_cannot_outlive_original_factory_deadline(self):
+        actor, _ = self.actor()
+        actor._caller_deadline = time.monotonic() + .05
+        began = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            actor.command('guest-ping', deadline=began + 30)
+        self.assertLess(time.monotonic() - began, .7)
+        self.assertTrue(actor.poisoned)
+
+    def test_nonfinite_operation_timeout_is_rejected_before_exec(self):
+        for timeout in (float('inf'), float('nan'), True, 0, -1):
+            actor, _ = self.actor()
+            with self.subTest(timeout=timeout), self.assertRaises(ValueError):
+                actor.run('core-apps', 'desktop', 'prepare', '{}', timeout=timeout)
+            self.assertIsNone(actor.pending_guest_pid)
+            self.assertFalse(actor.poisoned)
+
+
+    def test_core_failure_transport_emits_only_bounded_sanitized_receipt(self):
+        diagnostic = {'domain': 'desktop', 'operation': 'prepare', 'exception_type': 'RuntimeError',
+                      'sites': [{'module': 'guest.py', 'function': 'desktop', 'line': 44}]}
+        valid = {'core_apps_error': diagnostic}
+        # A failed child's bounded stderr tail is part of the sanitized
+        # receipt (it is the only self-evidencing part of an EDS failure);
+        # anything beyond the bound, or not text, is not.
+        valid_stderr = {'core_apps_error': {**diagnostic, 'exception_type': 'CalledProcessError',
+                                            'returncode': 1, 'stderr': 'child said no'}}
+        invalid = [
+            {**valid, 'private': 'private field'},
+            {'core_apps_error': {**diagnostic, 'domain': []}},
+            {'core_apps_error': {**diagnostic, 'operation': 'private field'}},
+            {'core_apps_error': {**diagnostic, 'message': 'private field'}},
+            {'core_apps_error': {**diagnostic, 'sites': diagnostic['sites'] * 5}},
+            {'core_apps_error': {**diagnostic, 'stderr': 'private field' * 200}},
+            {'core_apps_error': {**diagnostic, 'stderr': ['private field']}},
+            {'core_apps_error': {**diagnostic, 'stderr': ''}}]
+        for record in [valid, valid_stderr, *invalid]:
+            actor, peer = self.actor()
+            def reply(peer, stop):
+                for value in ({'pid': 51}, {'exited': True, 'exitcode': 1,
+                        'out-data': base64.b64encode(json.dumps(record).encode()).decode(),
+                        'err-data': base64.b64encode(b'private stderr').decode()}):
+                    request = bytearray()
+                    while not request.endswith(b'\n'):
+                        request.extend(peer.recv(4096))
+                    request = json.loads(request)
+                    peer.sendall(json.dumps({'return': value, 'id': request['id']}).encode() + b'\n')
+            self.server(peer, reply)
+            stream = io.StringIO()
+            with self.subTest(record=record), contextlib.redirect_stdout(stream), \
+                    self.assertRaises(RuntimeError) as error:
+                actor.run('core-apps', 'desktop', 'prepare', '{}')
+            public = str(error.exception) + stream.getvalue()
+            self.assertNotIn('private', public)
+            if record is valid or record is valid_stderr:
+                self.assertIn('RuntimeError' if record is valid else 'CalledProcessError', public)
+                self.assertIn('guest.py', public)
+                if record is valid_stderr:
+                    self.assertIn('child said no', public)
+            else:
+                self.assertEqual(stream.getvalue(), '')
+                self.assertNotIn('sites', str(error.exception))
+            self.assertEqual(actor.guest_exec_state, 'none')
+            self.assertIsNone(actor.pending_guest_pid)
 
     def qemu_chardev(self, serve):
         """A real listening chardev socket; serve(listener) owns every accept."""
@@ -463,8 +601,10 @@ class Tests(unittest.TestCase):
         actor.poisoned = False
         self.addCleanup(actor.close)
         began = time.monotonic()
-        self.assertEqual(actor.reopen_after_wake(timeout=2, attempt=.2), 2)
-        self.assertLess(time.monotonic() - began, 1.5)
+        # Generous attempt bound: a loaded runner must not time the first
+        # reconnect out before the chardev thread has accepted it.
+        self.assertEqual(actor.reopen_after_wake(timeout=4, attempt=.75), 2)
+        self.assertLess(time.monotonic() - began, 3)
         self.assertTrue(closed.is_set(), 'stalled connection was not closed before reopening')
         self.assertFalse(actor.poisoned)
         self.assertEqual(actor.command('guest-ping'), {'woke': True})

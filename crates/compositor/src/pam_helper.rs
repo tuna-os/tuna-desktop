@@ -40,7 +40,7 @@ pub enum Style {
     Error,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Message {
     pub index: u16,
@@ -65,6 +65,10 @@ pub struct AnswerText(String);
 impl AnswerText {
     pub fn new(text: String) -> Self {
         Self(text)
+    }
+    /// The answer, for a backend that forwards it (GDM's `AnswerQuery`).
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 impl std::fmt::Debug for AnswerText {
@@ -1041,11 +1045,9 @@ fn run_helper() -> io::Result<bool> {
         return Err(invalid());
     };
     let uid = unsafe { libc::getuid() };
-    let account = unsafe { libc::getpwuid(uid) };
-    if account.is_null()
+    if crate::unlock::session_user().as_deref() != Some(user.as_str())
         || uid != unsafe { libc::geteuid() }
         || identity.uid != uid
-        || user.as_bytes() != unsafe { CStr::from_ptr((*account).pw_name) }.to_bytes()
         || !(1..=crate::pam_conversation::MAX_TOTAL.as_millis() as u64).contains(&budget_ms)
         || service.is_empty()
         || service.len() > 128

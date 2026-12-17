@@ -346,3 +346,49 @@ codebase itself. A broad grep or file scan run to understand
 current-state behavior should treat `.spektacular/specs/`,
 `.spektacular/plans/`, `working-context.md` and the changelog as out of scope,
 unless the task explicitly concerns them.
+
+## Repository guide
+
+Not managed by `spektacular init`; edit in place.
+
+- [docs/README.md](docs/README.md) maps every document and says which are
+  living references and which are dated, historical evidence.
+- [docs/v1.md](docs/v1.md) is the v1 checklist and its current evidence;
+  [docs/parity-ledger.md](docs/parity-ledger.md) records each GNOME 51
+  capability's status and the tests that prove it.
+- [docs/testing.md](docs/testing.md) runs every CI check locally
+  (`just check`, `just proof <name>`) and explains lane selection.
+- Current behaviour comes from the code, tests, `.github/workflows/ci.yml`
+  and `scripts/`; when a document disagrees, fix the document.
+- Every feature pull request adds unit tests and an integration gate: an
+  assertion in a proof lane of `.github/workflows/ci.yml`, routed to that
+  lane by `scripts/ci-select-lanes`, whose assertions reach the
+  `parity-ledger` job's `scripts/tuna-ledger check` step and are cited by
+  the matching ledger row ([CONTRIBUTING.md](CONTRIBUTING.md#every-feature-ships-with-tests)).
+
+## Working alongside Hive
+
+This repository is worked by Hive, an automated agent fleet that claims
+issues labelled `stage/010-actionable` + `approved-direction`. If you are
+an agent that is not Hive, feed and unblock that pipeline rather than
+running a parallel one. Canonical guidance:
+<https://github.com/tuna-os/.github/blob/main/AGENTS.md#working-alongside-hive>
+
+- Don't implement or open a PR covering a `stage/010-actionable` +
+  `approved-direction` issue unless James explicitly directs you to;
+  skip anything with a live `hive:claim`, `stage/020-claimed`, or
+  `stage/030-pr-in-progress`.
+- Shape Hive-ready issues (problem, evidence, scope, acceptance
+  checklist) instead of writing parallel PRs, and never add
+  `approved-direction` to your own filings — that is a human signal.
+- An open PR covering an issue locks Hive out of it
+  (`stage/040-covered-by-pr`), even if red or abandoned: land promptly
+  or close it and release the issue. Resolve review threads promptly.
+- Be CI-light: never re-run a full suite to check greenness (cancelled
+  ≠ failed), don't push no-op branch updates, batch related changes.
+- Label honestly (`epic` is never-claim; `stage/045-needs-decision`
+  parks for a maintainer ruling) and don't strip Hive's `stage/*`,
+  `agent/*`, or `hive/*` labels.
+- Security-sensitive work (auth, crypto, canonicalisation,
+  account-recovery, sec-check findings) stays human-gated: shape the
+  issue, flag the risk, and stop.

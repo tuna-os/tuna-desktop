@@ -98,13 +98,12 @@ the owner has not decided. Everything below describes what the code on
 | GDM | Login authentication; starts `tuna-session` from `share/wayland-sessions/tuna.desktop` | Platform. Since #866 GDM is the only supported login path. Tuna Desktop ships no greeter. | `share/wayland-sessions/tuna.desktop` |
 | `tuna-compositor` | Everything below. Owns focus, stacking, input routing, the lock flag, capture authorization and privileged protocol exposure ([architecture](architecture.md#process-and-authority-boundaries)) | The trusted computing base of the session | `crates/compositor` |
 | Private PAM helper | Running the `tuna-lock` PAM transaction | Re-executes the compositor's own held image. It never takes an executable path from UI, environment or configuration ([private PAM helper](security/private-pam-helper.md)). | `crates/compositor/src/pam_helper.rs` |
-| Supervised shell (`tuna-shell-gtk` by default, legacy `tuna-shell-host`) | UI intent, lock surfaces, layer surfaces (panel, overview, banners, dialogs), the shell's own capture UI | PID of the compositor's own shell child (`Authority::publish`, `runtime.rs:4881-4890`); for its Wayland connection, the accepted peer's PID at connect time (`runtime.rs:1169-1171`). Between restarts no process is trusted. | `crates/shell-gtk`, `crates/shell-host` |
-| Compositor's IBus bridge | Typing for other clients (virtual keyboard) | A Wayland connection the compositor inserts itself with the `ime_bridge` flag (`ime.rs:360`, `lib.rs:328-331`) | `crates/compositor/src/ime.rs` |
+| Supervised shell (`tuna-shell-gtk`) | UI intent, lock surfaces, layer surfaces (panel, overview, banners, dialogs), the shell's own capture UI | PID of the compositor's own shell child (`Authority::publish`, `runtime.rs:4881-4890`); for its Wayland connection, the accepted peer's PID at connect time (`runtime.rs:1169-1171`). Between restarts no process is trusted. | `crates/shell-gtk`, `crates/shell-host` |
+| Compositor's IBus bridge | Typing for other clients (virtual keyboard, and on-screen-keyboard text over the private `tuna_osk_input_v1`) | A Wayland connection the compositor inserts itself with the `ime_bridge` flag (`ime.rs:360`, `lib.rs:328-331`) | `crates/compositor/src/ime.rs`, `osk_ime.rs` |
 | GNOME portal backend (`xdg-desktop-portal-gnome`) | Consent broker for ScreenCast, Screenshot and RemoteDesktop | Caller's bus-authenticated PID resolves to a root-owned, non-group/world-writable installed executable, and the caller currently owns `org.freedesktop.impl.portal.desktop.gnome` (`capture_security.rs:176-277`) | `crates/compositor/src/capture_security.rs` |
 | GNOME providers (Nautilus file chooser, global-shortcuts provider) | Opening an ordinary display connection, and `mutter_x11_interop` | Same installed-executable check for the requested service type only (`capture_security.rs:9-40`). Confers no capture or input authority ([service channel](portal-service-channel.md)). | `crates/compositor/src/mutter.rs:198-293`, `x11_interop.rs` |
 | Applications | Nothing beyond their own surfaces | Ordinary clients. Discovered Flatpak/Snap identity is metadata only ([service channel](portal-service-channel.md#optional-gnome-sandbox-identities-410)). | `crates/compositor/src/sandbox_identity.rs` |
-| Extension scripts (current) | A bar cell, a dock badge and notes in the legacy shell | In-process Rhai inside `tuna-shell-host` | `crates/shell-host/src/extensions.rs` |
-| Extensions (**target**) | Declared capabilities only | Separate processes behind a capability broker. Not implemented. | [extensions](extensions.md#target-architecture) |
+| Tuna extensions (API v1, experimental) | Declarative top-bar, Quick Settings and notification contributions, and hiding the tray items their manifest names, within declared, revocable capabilities | A separate process the shell launched itself, on an inherited socket pair (no connectable path); every request passes the broker's capability, size and rate checks. No display connection, control socket or capture authority. Not OS-sandboxed in v1: same-user filesystem and network, as [ADR 0010](adr/0010-same-uid-trusted-identity.md) scopes. | `crates/extension`, `crates/shell-gtk/src/extensions/`, [extensions](extensions.md#tuna-extensions-api-v1) |
 
 ### Shell control socket
 
@@ -115,9 +114,12 @@ versioned, length-prefixed postcard protocol
 sets three layers of protection. First, the socket exists only in a private
 `XDG_RUNTIME_DIR` with mode `0600`. Second, `SO_PEERCRED` is read before
 any state is sent, and other UIDs are refused. Third, once supervising, the
-compositor admits only the supervised child's PID, with at most eight
-pending peers (`crates/compositor/src/control.rs:1602-1660`,
-`1785-1803`, `2297`). Decoding rejects frames over 1 MiB before postcard
+compositor admits only the supervised child, pinned by `SO_PEERPIDFD`: a
+bare `SO_PEERCRED` PID, or the pin of an exited process whose PID was
+recycled onto the shell, is refused, as is every peer on a kernel without
+`SO_PEERPIDFD` (before 6.5). At most eight peers may be pending
+(`crates/compositor/src/control.rs`, `PeerGate::admits`,
+`ControlHub::poll`). Decoding rejects frames over 1 MiB before postcard
 runs, and also rejects trailing bytes, over-long titles, oversized
 collections and a foreign major version
 (`crates/shell-control-schema/src/lib.rs:1965-2015`). Evidence:
@@ -130,17 +132,26 @@ compositor clears its own flag (`crates/compositor/src/session_lock.rs:1-11`).
 
 ### Lock and authentication
 
-Lock state lives in the compositor. Only the supervised shell's lock
-request is approved, and only the approved client's lock surfaces are shown
-(`session_lock.rs:58-110`). Engaging the lock does four things: it cancels
+Lock state lives in the compositor. A lock request is considered only from
+the supervised shell's pinned Wayland connection; every other client's is
+refused on arrival, so it can neither replace nor cancel the shell's. The
+runtime approves it only while that pinned process is still the held shell
+child, and only the approved client's lock surfaces are shown
+(`session_lock.rs`, `SessionLockHandler::lock`, `lock_request_verdict`).
+The shell asks again, with backoff, if a request is refused while the
+compositor still says locked (`shell-gtk/src/lock.rs`). Engaging the lock does four things: it cancels
 pending accelerators, stops held remote-desktop input, publishes the
 locked state to the capture authority and closes the overview
 (`runtime.rs:1661-1687`). Unlock runs the session user's own PAM
 transaction against the `tuna-lock` service (`share/pam.d/tuna-lock`) in a
 private helper. Attempts are bound to the control connection, request,
-attempt serial and lock epoch. Fingerprint unlock does not run through PAM
-yet: a fprintd match unlocks without the account stack (a fix is in
-progress; [ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md), F5).
+attempt serial and lock epoch. Fingerprint unlock is its own PAM
+transaction against the `tuna-lock-fingerprint` service
+(`share/pam.d/tuna-lock-fingerprint`: `pam_fprintd` plus `login`'s account
+stack, as GDM runs `gdm-fingerprint`), so the account stack decides a
+fingerprint unlock as it decides a password one
+([ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md), F5; fixed in
+#1173).
 See:
 
 - [Lock-screen authentication conversations](security/lock-conversations.md)
@@ -166,6 +177,24 @@ their repeats and eventual releases for ordinary session clients and shortcuts
 until genuine key-up; a fresh press can then route normally. Physical pressed
 state and XKB state remain intact, without synthetic modifier releases.
 
+While locked, no focus change reaches the seat at all: window activation
+and mapping update the model only, and a popup grab from any client other
+than the lock owner's is dismissed. The focus chosen behind the lock
+applies at unlock, after the quarantine above, so no enter event behind
+the lock lists lock-held keys. Unlocked, a popup grab must be earned the
+way Mutter requires (`meta_wayland_seat_can_popup`): the requesting
+client holds input focus or presents the serial of a press delivered to
+it; anything else is dismissed without focus.
+
+Keys the IBus bridge returns from its input-method grab are bound by the
+same boundary. Each routed key records the lock generation it was routed
+in. A returned key from another generation is dropped and does not go to
+the focus current when it comes back. A lock-screen key never reaches the
+session; this covers a password character, or the Enter release still in
+the bridge when PAM grants. A session key never types into the lock
+screen. See
+[Input-method keys at the lock boundary](security/ime-lock-boundary.md).
+
 This boundary does not hide password keys from the user's trusted assistive
 technology. The same-UID, unreaped compositor-owned Orca process must own
 `org.gnome.Orca.KeyboardMonitor`; delivery targets only its admitted unique bus
@@ -187,13 +216,16 @@ This describes the input boundary, not a new test or CI receipt.
 
 Only the supervised shell or the authenticated installed portal backend
 may create ScreenCast sessions, take screenshots or create RemoteDesktop
-sessions (`Authority::authenticate_caller`,
-`capture_security.rs:220-245`). Claiming the portal's bus name alone is not
+sessions (`Authority::authenticate_caller`, `capture_security.rs`). The
+shell is the session-bus unique names it declared over its pinned control
+session, never a PID. Claiming the portal's bus name alone is not
 enough. Sessions belong to their unique creator, are single-use, and are
 bounded at 256 sessions and 64 streams per session. Revocation is
 permanent. A 100 ms scan on the D-Bus thread revokes a grant when its
-owner disconnects, the trusted portal name changes hands, the shell PID
-changes or the session locks (`mutter.rs:1339-1392`). Capture paths also
+owner disconnects, the trusted portal name changes hands, the shell no
+longer declares the owner's name or the session locks (`mutter.rs`,
+`Authority::owner_alive`); a delivered libei client is then disconnected
+(R-EIS-REVOKE, remote-security lane). Capture paths also
 refuse locked frames. Full detail and the qualification evidence:
 [capture admission and revocation](capture-security.md),
 [remote desktop](remote-desktop.md),
@@ -204,12 +236,25 @@ refuse locked frames. Full detail and the qualification evidence:
 
 - `zwp_virtual_keyboard_manager_v1` is visible only to the compositor's IBus
   bridge (`protocols.rs:171-181`).
+- `tuna_osk_input_v1`, the on-screen keyboard's private virtual-text route
+  (#349), is visible and bindable only to the compositor's IBus bridge,
+  with the same filter (`osk_ime.rs`, `authorized`). The compositor hands
+  it text for the focused field only while that connection owns the
+  seat's input method, and takes a declined key back only for the current
+  input-method epoch and never while locked. Evidence:
+  `crates/compositor/tests/protocols.rs`
+  (`ime_bridge_globals_are_visible_only_to_the_supervised_bridge`) and
+  `crates/compositor/src/osk_ime_tests.rs`
+  (`virtual_text_is_private_even_when_an_ordinary_client_guesses_the_global`,
+  `virtual_text_is_refused_inside_a_security_context_whatever_the_bridge_flag`).
 - `zwlr_layer_shell_v1` is visible and bindable only to the supervised
   shell's connection (#1048). The compositor marks a native connection as
-  the shell's when it accepts it, if the peer is the shell child it spawned
-  and still holds: the pidfd-pinned peer process, or the `SO_PEERCRED` PID
-  where the kernel has no `SO_PEERPIDFD` (`lib.rs:383-396`,
-  `layer.rs:55-61`, `runtime.rs:1169-1171`). The global filter hides it from
+  the shell's when it accepts it, if the `SO_PEERPIDFD`-pinned peer process
+  is the shell child it spawned and still holds. Without a pin (a kernel
+  before 6.5, or a peer that already exited) the connection stays
+  ordinary: a bare `SO_PEERCRED` PID may have been recycled onto the shell
+  (`lib.rs`, `ClientState::admit_supervised_shell`; `layer.rs`,
+  `is_shell_peer`; `runtime.rs`, the client listener). The global filter hides it from
   every other client and a blind bind by name is a protocol error
   (`lib.rs:1099-1107`). Shell surfaces are still told apart by namespace,
   but only the shell can create one. Evidence:
@@ -223,13 +268,18 @@ refuse locked frames. Full detail and the qualification evidence:
   `crates/compositor/tests/protocols.rs`
   (`the_shell_lists_toplevels_until_they_close_and_apps_cannot_bind_the_list`).
 - `ext_session_lock_manager_v1` is advertised to every client outside a
-  security context, but a lock is granted only to the supervised shell's
-  PID (`session_lock.rs`).
+  security context, but a lock is considered only from the supervised
+  shell's pinned connection and granted only while its pinned process is
+  the held shell child (`session_lock.rs`). Evidence:
+  `crates/compositor/tests/session_lock_protocol.rs`
+  (`a_foreign_lock_with_the_shells_pid_is_refused_on_arrival`,
+  `a_hostile_client_spamming_lock_cannot_cancel_the_shells_lock`).
 - `wp_security_context_manager_v1` lets a sandbox engine (Flatpak) open a
   listener whose clients join tagged with the context (#1046). Every
   privileged global's filter (`ClientState::privileged`: virtual keyboard,
-  input method, `mutter_x11_interop`, layer-shell, the foreign toplevel
-  list) refuses such a client whatever its other state, and it sees neither
+  input method, `tuna_osk_input_v1`, `mutter_x11_interop`, layer-shell, the
+  foreign toplevel list) refuses such a client whatever its other state,
+  and it sees neither
   the session lock nor the manager itself, so it cannot nest a context.
   Evidence: `crates/compositor/tests/protocols.rs`
   (`security_context_clients_see_no_privileged_global`). A connection the
@@ -248,17 +298,50 @@ Each interface checks its caller itself. The main policies:
 
 | Interface | Served by | Caller policy |
 |---|---|---|
-| `org.gnome.Mutter.ScreenCast`, `.RemoteDesktop`, `org.gnome.Shell.Screenshot`, `org.tuna.Screenshot` | compositor | Shell PID or authenticated installed portal. Denied while locked. |
-| `org.gnome.Mutter.InputCapture` | compositor | `CreateSession`: authenticated installed portal only (`Authority::admit_portal`), not the shell PID. Session methods: the unique owner, denied while locked. Lock closes every session at once; owner loss within the 100 ms scan. No input is captured while locked ([input capture](input-capture.md)). |
+| `org.gnome.Mutter.ScreenCast`, `.RemoteDesktop`, `org.gnome.Shell.Screenshot` | compositor | Shell (its declared unique bus names) or authenticated installed portal. Denied while locked. |
+| `org.gnome.Mutter.InputCapture` | compositor | `CreateSession`: authenticated installed portal only (`Authority::admit_portal`), not the shell. Session methods: the unique owner, denied while locked. Lock closes every session at once; owner loss within the 100 ms scan. No input is captured while locked ([input capture](input-capture.md)). |
+| `org.tuna.Screenshot` (`ScreenshotWindows`, `ScreenshotOutputs`) | compositor | Shell only (its declared unique bus names): it stands in for GNOME Shell's in-process window selector and the stage screenshot its screenshot UI freezes, per monitor. The portal gets GNOME's "Saving to disk is disabled" under `disable-save-to-disk`, else AccessDenied. Pictures go only to `$XDG_RUNTIME_DIR/tuna-screenshot-windows` (windows) or `$XDG_RUNTIME_DIR/tuna-screenshot-outputs` (outputs), each a mode-0700 directory the compositor's user owns, never a symlink (`screenshot.rs`, `admit_shell`, `runtime_subdirectory`, `private_directory`). Denied while locked. Evidence: G-SCREENSHOT-DENY (a plain caller) and G-SCREENSHOT-WINDOWS-DENY (code inside the genuine portal backend owning its name) in `scripts/tuna-gtk-shell-proof`; `screenshot_outputs_over_the_bus_admits_only_the_shell_into_its_directory` for `ScreenshotOutputs`. |
 | `org.gnome.Mutter.ServiceChannel` | compositor | Same-user caller. Typed connections require the installed provider for that type. |
-| `org.gnome.Shell.Introspect` | compositor | Shell PID or authenticated installed portal (`capture_security::Authority::admit`). Denied while locked. `TUNA_INTROSPECT_UNRESTRICTED=1` (test/development "unsafe mode") allows metadata only while unlocked (`introspect.rs`). |
-| `/org/gnome/Shell/Introspect` on `org.gnome.Shell` | GTK shell relays to the compositor | The shell holds no window data and decides nothing: it forwards each call to the compositor's `org.tuna.Introspect` with the original caller's unique name. The compositor answers only when the relay is the supervised shell's PID and the original caller passes the `org.gnome.Shell.Introspect` rule above (`Authority::admit_forwarded`; `shell-gtk/src/introspect_forward.rs`). |
+| `org.gnome.Shell.Introspect` | compositor | Shell (its declared unique bus names) or authenticated installed portal (`capture_security::Authority::admit`). Denied while locked. `TUNA_INTROSPECT_UNRESTRICTED=1` (test/development "unsafe mode") allows metadata only while unlocked (`introspect.rs`). |
+| `/org/gnome/Shell/Introspect` on `org.gnome.Shell` | GTK shell relays to the compositor | The shell holds no window data and decides nothing: it forwards each call to the compositor's `org.tuna.Introspect` with the original caller's unique name. The compositor answers only when the relay is a unique name the supervised shell declared and the original caller passes the `org.gnome.Shell.Introspect` rule above (`Authority::admit_forwarded`; `shell-gtk/src/introspect_forward.rs`). |
+| `org.tunaos.compass.Shell.Windows` at `/org/tunaos/compass/Shell/Windows` on `org.gnome.Shell` (Compass's window contract, version 4) | GTK shell, caller identity from the compositor | `Version` is public. Every method is refused while locked (checked before and after identification). The shell asks the compositor's `org.tuna.Introspect.CallerAppIdFor` for the caller's app id. Only the supervised shell may ask; the compositor reads it from the caller's Flatpak metadata or systemd `app-*.scope` behind a pidfd (`sandbox_identity::discover_app_id`, the clipboard API's identity), never from the caller's claim. The id must be in `org.tuna.shell.launcher list-windows-allowed-clients` (the `list-windows` grant; empty by default, Ohio pre-grants `org.tunaos.compass`). An id in `list-windows-denied-clients` or an unidentified caller is refused. Any other app is refused and the user is asked once, and the answer is saved to those keys. Lists come from the shell's mirror of the compositor's windows. Activation uses the compositor-minted token, as the dock does; close sends `xdg_toplevel.close` (`shell-gtk/src/compass_windows.rs`, `windows_consent.rs`; unit tests `refused_without_a_grant_then_asked_and_allowed_once_granted`, `refused_while_locked_even_with_a_grant`). |
 | `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-gtk/src/shell_dbus.rs:27-31`, `374-378`). |
 | `org.gnome.Shell.NetworkAgent` (system bus) | GTK shell | Only NetworkManager's current unique owner ([network agent](network-agent.md)). |
+| `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED (`shell-gtk/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
 | `org.freedesktop.impl.portal.Access` | shell (`org.freedesktop.impl.portal.desktop.tuna`) | Always answers "cancelled", so the requester is refused (`shell-host/src/lockdown.rs:66-83`). |
 
 Neither `UNRESTRICTED` variable is set by the packaged session
 (`share/wayland-sessions/tuna.desktop`, `crates/compositor/src/bin/tuna-session.rs`).
+
+### Decorating shell controls
+
+Extension API v1 `decorate-shell` lets an extension add a tone and a
+badge to a shell-owned control. The risk is spoofing: an extension could
+tint the power button red to frighten a user into restarting. The
+mitigations are attribution and revocation, which the maintainers
+accepted for this surface (#1972):
+
+- **A short allowlist.** One anchor: `quick-settings-power`. Adding
+  `clock` or any other needs its own issue and an entry here approved by
+  a maintainer; `Anchor::ALL` is the only list (`crates/extension/src/decoration.rs`).
+- **Tone and badge only.** Tones are `accent`, `warning`, `error`; the
+  badge is a dot or a count of at most two digits. The shell renders
+  them. The control's label, icon, action and accessible name are not
+  reachable.
+- **Always attributed.** The accessible description names the extension
+  ("marked by Power Status"), and the Extensions window shows who owns
+  each anchor.
+- **Visible at enable time.** The capability prompt names each anchor.
+- **One owner per anchor.** The most recently enabled extension wins.
+- **Immediate revocation.** Quarantine, safe mode, disabling, a crash and
+  revoking the capability remove the decoration at once.
+- **Never on the lock screen or greeter.** Those surfaces do not host
+  the anchors.
+
+Evidence: unit tests in `crates/extension/src/decoration.rs`,
+`crates/extension/src/broker/tests.rs` (allowlist, tone, badge, one per
+anchor, revocation) and `crates/extension/src/capability.rs` (the prompt
+names every anchor).
 
 ### Native CI reference observer (not product authority)
 
@@ -311,7 +394,7 @@ UI classification remain required for both legs.
 
 | Area | Today on `main` | Target |
 |---|---|---|
-| Extensions | Rhai scripts run in-process in the legacy `tuna-shell-host` only. The default GTK shell loads none. Containment is a language sandbox with an operation budget. | Separate, untrusted processes behind a capability broker, with no privileged Wayland socket, native plugin ABI, raw input, clipboard, capture, filesystem or network by default ([architecture](architecture.md#process-and-authority-boundaries), [extensions](extensions.md)) |
+| Extensions | `tuna-shell-gtk` runs Tuna extensions (API v1) as separate processes behind a capability broker: declarative contributions only, no display connection, control socket or capture, with crash, hang, flood and size containment and revocable grants. They are not OS-sandboxed: the user's files and network stay reachable. | Separate, untrusted processes behind a capability broker, with no privileged Wayland socket, native plugin ABI, raw input, clipboard, capture, filesystem or network by default ([architecture](architecture.md#process-and-authority-boundaries), [extensions](extensions.md)) |
 | Shell identity | PID of the compositor's child, checked on the control socket and for capture | Inherited pre-connected socketpair or another production credential, deferred to spek 004 ([ADR 0005](adr/0005-control-socket-peer-authentication.md#alternatives-considered)) |
 | Shell supervision | Compositor-owned child with a finite restart budget and capped backoff ([ADR 0003](adr/0003-nested-supervision-and-recovery.md), `supervise.rs`) | Production supervision and identity are a 004 gate |
 | Activation tokens | Compositor-minted, one-use, 30 s, seat and app-ID bound ([ADR 0002](adr/0002-shell-control-ipc-envelope.md)) | Binding to `xdg_activation` external tokens deferred to 004 |
@@ -330,8 +413,18 @@ UI classification remain required for both legs.
 - **Name-based allowlists.** The `org.gnome.Shell` allowlist trusts
   whoever owns an allowlisted well-known name, as GNOME does. A same-user
   process that claims `org.gnome.Settings` first passes it. Those methods
-  only show OSDs and open search or the app grid.
-- **Extension sandbox is in-process.** The Rhai engine sets an operation
+  show OSDs, open search or the app grid, and grab shortcuts: a key with
+  Ctrl, Alt or Super, or a media, function or similar key alone. A caller
+  cannot grab the keys people type with (`shell_dbus.rs`,
+  `caller_may_grab`).
+- **Tuna extensions are not OS-sandboxed.** v1 bounds what an extension
+  can do to the shell (capabilities, sizes, rates, heartbeat, restart
+  budget) and strips display and control variables from its environment.
+  It does not restrict the extension's own filesystem or network access,
+  which is that of the user ([extensions](extensions.md#process-environment)).
+  Anyone who can write `~/.local/share/tuna/extensions` can already run
+  code as the user; `disable-user-extensions` turns those manifests off.
+- **Legacy extension sandbox is in-process.** The Rhai engine sets an operation
   budget but no string, array or memory limits (`extensions.rs:103-146`), so
   a script can exhaust the legacy shell host's memory. A Rhai engine bug is
   a shell host bug. The compositor is unaffected: the shell is a separate,
@@ -370,7 +463,8 @@ quality:
   [ADR 0011](adr/0011-lock-auth-and-capture-grant-lifecycle.md) (#1162) and
   awaiting the owner's decision. Their residual risks, including the gaps
   they record, are part of the gate 4 review
-  ([ADR register](adr/README.md#decision-register)).
+  ([ADR register](adr/README.md#decision-register)); fixes for the G6, G8
+  and G9 gaps are in open [#1169](https://github.com/tuna-os/tuna-desktop/pull/1169).
 
 The `portal-security` and `remote-security` CI lanes run the packaged
 compositor and GTK shell against the installed GNOME portal stack

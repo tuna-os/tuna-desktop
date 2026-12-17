@@ -1,0 +1,177 @@
+diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
+index 5ff31971..12775c70 100644
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -1850,22 +1850,21 @@ impl GlesRenderer {
+ 
+     /// Build the mipmap chain of `texture` from its level 0 (`glGenerateMipmap`).
+     ///
+-    /// From then on, a draw of the texture that minifies it with linear filtering samples
+-    /// the chain with `GL_LINEAR_MIPMAP_NEAREST`, as Mutter's `MetaTextureMipmap` paints
+-    /// scaled-down windows: without it a shrunk texture skips most of its texels and aliases.
+-    /// Call again after changing level 0. Needs OpenGL ES 3.0 (or `GL_OES_texture_npot` for a
+-    /// size that is not a power of two); external textures have no mipmaps.
++    /// From then on, [`GlesFrame::render_texture_from_to`] draws a minified texture from the
++    /// level Mutter's sampler takes: `GL_LINEAR_MIPMAP_NEAREST` with Cogl's −0.5 LOD bias
++    /// (`_cogl_texture_min_filter_get_lod_bias`), so the level below the one GL would round
++    /// to. OpenGL ES has no LOD bias without `GL_EXT_texture_lod_bias`, which Mesa does not
++    /// expose there, so the draw pins that level with `GL_TEXTURE_BASE_LEVEL` and samples it
++    /// linearly; for the axis-aligned draws a frame makes, λ is constant over the quad and the
++    /// picture is the same. Call again after changing level 0. Needs OpenGL ES 3.0; external
++    /// textures have no mipmaps.
+     #[instrument(level = "trace", parent = &self.span, skip_all)]
+     pub fn generate_mipmaps(&mut self, texture: &GlesTexture) -> Result<(), GlesError> {
+         if texture.0.is_external {
+             return Err(GlesError::UnsupportedPixelLayout);
+         }
+-        let power_of_two = |v: i32| v > 0 && v & (v - 1) == 0;
+-        if self.gl_version < version::GLES_3_0
+-            && !(power_of_two(texture.0.size.w) && power_of_two(texture.0.size.h))
+-            && !self.extensions.iter().any(|ext| ext == "GL_OES_texture_npot")
+-        {
+-            return Err(GlesError::GLExtensionNotSupported(&["GL_OES_texture_npot"]));
++        if self.gl_version < version::GLES_3_0 {
++            return Err(GlesError::GLVersionNotSupported(version::GLES_3_0));
+         }
+         unsafe {
+             self.egl.make_current()?;
+@@ -2603,6 +2602,23 @@ impl GlesFrame<'_, '_> {
+             self.renderer.min_filter = TextureFilter::Nearest;
+             self.renderer.max_filter = TextureFilter::Nearest;
+         }
++        if texture.0.mipmapped.load(std::sync::atomic::Ordering::Acquire) {
++            let level = match self.renderer.min_filter {
++                TextureFilter::Linear => mip_level(
++                    (unscaled.w / f64::from(dest.size.w.max(1)))
++                        .max(unscaled.h / f64::from(dest.size.h.max(1))),
++                    texture.0.size,
++                ),
++                TextureFilter::Nearest => 0,
++            };
++            unsafe {
++                let gl = &self.renderer.gl;
++                gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
++                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_BASE_LEVEL, level);
++                gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAX_LEVEL, level);
++                gl.BindTexture(ffi::TEXTURE_2D, 0);
++            }
++        }
+ 
+         let render_texture = |renderer: &mut Self, damage: &[Rectangle<i32, Physical>]| {
+             let instances = damage.iter().flat_map(|rect| {
+@@ -2802,9 +2818,6 @@ impl GlesFrame<'_, '_> {
+                 ffi::TEXTURE_MIN_FILTER,
+                 match self.renderer.min_filter {
+                     TextureFilter::Nearest => ffi::NEAREST as i32,
+-                    TextureFilter::Linear if tex.0.mipmapped.load(std::sync::atomic::Ordering::Acquire) => {
+-                        ffi::LINEAR_MIPMAP_NEAREST as i32
+-                    }
+                     TextureFilter::Linear => ffi::LINEAR as i32,
+                 },
+             );
+@@ -3766,13 +3779,13 @@ mod mipmap_tests {
+             .expect("texture upload")
+     }
+ 
+-    /// Draws all of `texture` into a `size` square; returns the red channel and the
+-    /// minification filter the draw left on the texture.
+-    fn draw(renderer: &mut GlesRenderer, texture: &GlesTexture, size: i32) -> (Vec<u8>, u32) {
++    /// Draws all of `texture` into a `size` square; returns the red channel, and the
++    /// minification filter and base level the draw left on the texture.
++    fn draw(renderer: &mut GlesRenderer, texture: &GlesTexture, size: i32) -> (Vec<u8>, [u32; 2]) {
+         let mut target: GlesTexture = renderer
+             .create_buffer(Fourcc::Abgr8888, (size, size).into())
+             .expect("render target");
+-        let mut filter = 0i32;
++        let mut state = [0i32; 2];
+         {
+             let mut framebuffer = renderer.bind(&mut target).unwrap();
+             let area = Rectangle::from_size((size, size).into());
+@@ -3794,7 +3807,8 @@ mod mipmap_tests {
+             unsafe {
+                 let gl = &frame.renderer.gl;
+                 gl.BindTexture(ffi::TEXTURE_2D, texture.0.texture);
+-                gl.GetTexParameteriv(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, &mut filter);
++                gl.GetTexParameteriv(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, &mut state[0]);
++                gl.GetTexParameteriv(ffi::TEXTURE_2D, ffi::TEXTURE_BASE_LEVEL, &mut state[1]);
+                 gl.BindTexture(ffi::TEXTURE_2D, 0);
+             }
+             frame.finish().unwrap().wait().unwrap();
+@@ -3808,7 +3822,10 @@ mod mipmap_tests {
+             )
+             .expect("read back");
+         let pixels = renderer.map_texture(&mapping).expect("map");
+-        (pixels.chunks_exact(4).map(|p| p[0]).collect(), filter as u32)
++        (
++            pixels.chunks_exact(4).map(|p| p[0]).collect(),
++            state.map(|v| v as u32),
++        )
+     }
+ 
+     #[test]
+@@ -3816,23 +3833,40 @@ mod mipmap_tests {
+         let mut renderer = renderer();
+         let texture = lines(&mut renderer);
+         // Plain linear filtering skips the lines: the picture comes out white.
+-        let (red, filter) = draw(&mut renderer, &texture, 4);
+-        assert_eq!(filter, ffi::LINEAR);
++        let (red, state) = draw(&mut renderer, &texture, 4);
++        assert_eq!(state, [ffi::LINEAR, 0]);
+         assert!(red.iter().all(|v| *v == 255), "{red:?}");
+         renderer.generate_mipmaps(&texture).expect("mipmaps");
+-        // Level 4 is 4x4, each texel the mean of 16 columns, one of them black.
+-        let (red, filter) = draw(&mut renderer, &texture, 4);
+-        assert_eq!(filter, ffi::LINEAR_MIPMAP_NEAREST);
++        // λ = 4 less Cogl's half: level 3, 8x8, each texel the mean of 8 columns, every
++        // other one with a line; each pixel the mean of two texels.
++        let (red, state) = draw(&mut renderer, &texture, 4);
++        assert_eq!(state, [ffi::LINEAR, 3]);
+         assert!(red.iter().all(|v| (237..=241).contains(v)), "{red:?}");
+     }
+ 
++    #[test]
++    fn the_level_is_the_one_cogls_biased_sampler_takes() {
++        let size = (1024, 1024).into();
++        // GL rounds λ to the nearest level; Cogl's −0.5 bias takes the one below.
++        assert_eq!(mip_level(2f64.powf(3.9), size), 3);
++        assert_eq!(mip_level(2f64.powf(3.4), size), 3);
++        assert_eq!(mip_level(2f64.powf(3.1), size), 3);
++        assert_eq!(mip_level(2f64.powf(2.9), size), 2);
++        // Magnified or barely shrunk: level 0; never past the last level.
++        assert_eq!(mip_level(0.5, size), 0);
++        assert_eq!(mip_level(1.9, size), 0);
++        assert_eq!(mip_level(1e6, size), 10);
++    }
++
+     #[test]
+     fn a_mipmapped_texture_drawn_texel_for_pixel_stays_exact() {
+         let mut renderer = renderer();
+         let texture = lines(&mut renderer);
+         renderer.generate_mipmaps(&texture).expect("mipmaps");
+-        let (red, filter) = draw(&mut renderer, &texture, 64);
+-        assert_eq!(filter, ffi::NEAREST);
++        // A shrunk draw first, so the texel-for-pixel one has a level to reset.
++        let _ = draw(&mut renderer, &texture, 4);
++        let (red, state) = draw(&mut renderer, &texture, 64);
++        assert_eq!(state, [ffi::NEAREST, 0]);
+         for row in red.chunks_exact(64) {
+             for (x, v) in row.iter().enumerate() {
+                 assert_eq!(*v, if x % 16 == 3 { 0 } else { 255 });
+@@ -3840,3 +3874,17 @@ mod mipmap_tests {
+         }
+     }
+ }
++
++/// The mip level `GL_LINEAR_MIPMAP_NEAREST` samples, under Cogl's −0.5 LOD bias, for a draw
++/// that shrinks a texture of `size` by `rho` texels per pixel along its more shrunk axis
++/// (OpenGL ES 3.2 §8.14.3: λ′ = log2 ρ − 0.5; level 0 for λ′ ≤ ½, else ⌈λ′ + ½⌉ − 1).
++fn mip_level(rho: f64, size: Size<i32, BufferCoord>) -> i32 {
++    let lambda = rho.log2() - 0.5;
++    let level = if lambda <= 0.5 {
++        0
++    } else {
++        (lambda + 0.5).ceil() as i32 - 1
++    };
++    let last = f64::from(size.w.max(size.h).max(1)).log2().floor() as i32;
++    level.clamp(0, last)
++}

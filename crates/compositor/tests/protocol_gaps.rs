@@ -1,16 +1,23 @@
 //! The GNOME 51 protocols Tuna Desktop added to close P-SY-06's gaps (#89):
 //! presentation-time, fifo, keyboard-shortcuts-inhibit, xdg-dialog,
-//! xdg-foreign, xdg-system-bell and xdg-toplevel-tag, driven by a real
-//! client against the headless compositor.
+//! xdg-foreign, xdg-system-bell, xdg-toplevel-tag, ext-background-effect,
+//! linux-drm-syncobj, text-input-v3 version 2 and xdg-toplevel-drag, driven
+//! by a real client against the headless compositor.
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+use tuna_compositor::control::ControlHub;
+use tuna_compositor::osk::InputPanel;
+use tuna_compositor::state::{StateModel, TokenStore};
 use tuna_compositor::windows::{
     ManagerInput, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE, SUPER_LEFT_KEYCODE,
 };
-use tuna_compositor::TestCompositor;
+use tuna_compositor::{TestCompositor, SEAT_NAME};
+use tuna_shell_control::{
+    decode_frame, encode_frame, Message, ProtocolVersion, TextFieldFocus, CURRENT_VERSION,
+};
 use wayland_client::{
     protocol::{
         wl_callback::{self, WlCallback},
@@ -18,10 +25,13 @@ use wayland_client::{
         wl_registry::{self, WlRegistry},
         wl_seat::WlSeat,
         wl_subcompositor::WlSubcompositor,
-        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
     Connection, Dispatch, EventQueue, QueueHandle,
+};
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::{self, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
 };
 use wayland_protocols::wp::commit_timing::v1::client::{
     wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
@@ -37,13 +47,22 @@ use wayland_protocols::wp::presentation_time::client::{
     wp_presentation::{self, WpPresentation},
     wp_presentation_feedback::{self, WpPresentationFeedback},
 };
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
+};
 use wayland_protocols::xdg::dialog::v1::client::{
     xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
+};
+use wayland_protocols::xdg::foreign::zv1::client::{
+    zxdg_exported_v1::{self, ZxdgExportedV1},
+    zxdg_exporter_v1::ZxdgExporterV1,
+    zxdg_imported_v1::{self, ZxdgImportedV1},
+    zxdg_importer_v1::ZxdgImporterV1,
 };
 use wayland_protocols::xdg::foreign::zv2::client::{
     zxdg_exported_v2::{self, ZxdgExportedV2},
     zxdg_exporter_v2::ZxdgExporterV2,
-    zxdg_imported_v2::ZxdgImportedV2,
+    zxdg_imported_v2::{self, ZxdgImportedV2},
     zxdg_importer_v2::ZxdgImporterV2,
 };
 use wayland_protocols::xdg::shell::client::{
@@ -53,6 +72,9 @@ use wayland_protocols::xdg::shell::client::{
 };
 use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1::XdgSystemBellV1;
 use wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1;
+
+#[path = "support/background_effect_boundaries.rs"]
+mod background_effect_boundaries;
 
 const ROUNDS: usize = 10;
 
@@ -73,6 +95,14 @@ struct Client {
     presented_at: HashMap<u32, (u64, u32, u32)>,
     inhibitor_active: Option<bool>,
     handle: Option<String>,
+    /// xdg_imported destroyed events received (either version).
+    imports_destroyed: usize,
+    /// ext_background_effect_manager_v1 capabilities, as sent.
+    background_effects: Option<u32>,
+    /// What the drag-and-drop objects heard (xdg-toplevel-drag tests).
+    drag: DragLog,
+    /// Order of presentation vs frame-callback events received.
+    event_order: Vec<&'static str>,
 }
 
 impl Dispatch<WlCallback, ()> for Client {
@@ -86,6 +116,7 @@ impl Dispatch<WlCallback, ()> for Client {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             state.frames += 1;
+            state.event_order.push("frame_done");
         }
     }
 }
@@ -187,6 +218,7 @@ impl Dispatch<WpPresentationFeedback, u32> for Client {
             } => {
                 let seq = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
                 state.fates.insert(*tag, Fate::Presented { seq, refresh });
+                state.event_order.push("presented");
                 let sec = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
                 let flags = match flags {
                     wayland_client::WEnum::Value(kind) => kind.bits(),
@@ -238,6 +270,69 @@ impl Dispatch<ZxdgExportedV2, ()> for Client {
     }
 }
 
+impl Dispatch<ZxdgExportedV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgExportedV1,
+        event: zxdg_exported_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v1::Event::Handle { handle } = event {
+            state.handle = Some(handle);
+        }
+    }
+}
+
+impl Dispatch<ZxdgImportedV2, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgImportedV2,
+        event: zxdg_imported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_imported_v2::Event::Destroyed = event {
+            state.imports_destroyed += 1;
+        }
+    }
+}
+
+impl Dispatch<ZxdgImportedV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgImportedV1,
+        event: zxdg_imported_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_imported_v1::Event::Destroyed = event {
+            state.imports_destroyed += 1;
+        }
+    }
+}
+
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ExtBackgroundEffectManagerV1,
+        event: ext_background_effect_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_background_effect_manager_v1::Event::Capabilities {
+            flags: wayland_client::WEnum::Value(flags),
+        } = event
+        {
+            state.background_effects = Some(flags.bits());
+        }
+    }
+}
+
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore WlSeat);
@@ -246,8 +341,6 @@ wayland_client::delegate_noop!(Client: ignore WpFifoManagerV1);
 wayland_client::delegate_noop!(Client: ignore WpFifoV1);
 wayland_client::delegate_noop!(Client: ignore WpCommitTimingManagerV1);
 wayland_client::delegate_noop!(Client: ignore WpCommitTimerV1);
-wayland_client::delegate_noop!(Client: ignore WlSubcompositor);
-wayland_client::delegate_noop!(Client: ignore WlSubsurface);
 wayland_client::delegate_noop!(Client: ignore ZwpKeyboardShortcutsInhibitManagerV1);
 wayland_client::delegate_noop!(Client: ignore XdgSystemBellV1);
 wayland_client::delegate_noop!(Client: ignore XdgWmDialogV1);
@@ -255,13 +348,19 @@ wayland_client::delegate_noop!(Client: ignore XdgDialogV1);
 wayland_client::delegate_noop!(Client: ignore XdgToplevelTagManagerV1);
 wayland_client::delegate_noop!(Client: ignore ZxdgExporterV2);
 wayland_client::delegate_noop!(Client: ignore ZxdgImporterV2);
-wayland_client::delegate_noop!(Client: ignore ZxdgImportedV2);
+wayland_client::delegate_noop!(Client: ignore ZxdgExporterV1);
+wayland_client::delegate_noop!(Client: ignore ZxdgImporterV1);
+wayland_client::delegate_noop!(Client: ignore ExtBackgroundEffectSurfaceV1);
+wayland_client::delegate_noop!(Client: ignore wayland_client::protocol::wl_region::WlRegion);
+wayland_client::delegate_noop!(Client: ignore ZwpTextInputManagerV3);
+wayland_client::delegate_noop!(Client: ignore ZwpTextInputV3);
 
 struct Peer {
     _conn: Connection,
     queue: EventQueue<Client>,
     registry: WlRegistry,
     client: Client,
+    socket: UnixStream,
 }
 
 impl Peer {
@@ -302,6 +401,7 @@ fn compositor() -> (TestCompositor, WindowManager) {
 
 fn connect(comp: &mut TestCompositor, manager: &mut WindowManager) -> Peer {
     let (server, stream) = UnixStream::pair().unwrap();
+    let socket = stream.try_clone().unwrap();
     comp.add_client(server);
     let conn = Connection::from_socket(stream).unwrap();
     let queue = conn.new_event_queue();
@@ -311,6 +411,7 @@ fn connect(comp: &mut TestCompositor, manager: &mut WindowManager) -> Peer {
         queue,
         registry,
         client: Client::default(),
+        socket,
     };
     pump(comp, manager, &mut [&mut peer]);
     peer
@@ -384,6 +485,19 @@ fn chord(manager: &mut WindowManager, comp: &mut TestCompositor, keycode: u32) {
     key(manager, comp, SUPER_LEFT_KEYCODE, false);
 }
 
+/// What the outputs' next refreshes owe the clients among `roots`.
+fn refresh_work<'a>(
+    roots: &'a [smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    drawn: &'a [smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    throttled: &'a [smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+) -> tuna_compositor::frame_timing::RefreshWork<'a> {
+    tuna_compositor::frame_timing::RefreshWork {
+        roots,
+        drawn,
+        throttled,
+    }
+}
+
 #[test]
 fn a_frame_request_without_pixel_damage_keeps_native_refresh_work_pending() {
     let (mut comp, mut manager) = compositor();
@@ -397,17 +511,36 @@ fn a_frame_request_without_pixel_damage_keeps_native_refresh_work_pending() {
     surface.commit();
     pump(&mut comp, &mut manager, &mut [&mut peer]);
     assert!(tuna_compositor::frame_timing::pending_frame_work(&roots));
+    let work = |drawn, throttled| refresh_work(&roots, drawn, throttled);
     assert!(
-        tuna_compositor::frame_timing::pending_output_work(&roots, &[], &[]),
+        work(&[], &[]).owed_by(&[], true),
         "callback-only pacing remains owed even without visible presentation"
     );
     assert!(
-        !tuna_compositor::frame_timing::pending_output_work(&roots, &[], &roots),
+        !work(&[], &[]).owed_by(&[], false),
+        "a window no output draws is the primary's to pace, not every output's"
+    );
+    assert!(
+        !work(&[], &roots).owed_by(&[], true),
         "a hidden window's callback waits for its beat, not a scanout"
     );
     assert!(
-        !tuna_compositor::frame_timing::pending_output_work(&roots, &roots, &roots),
+        !work(&roots, &roots).owed_by(&roots, true),
         "an occluded window on the active workspace is drawn yet waits for its beat"
+    );
+    // Drawn on one output of two (Mutter 51 emits its callbacks for its
+    // primary stage view only): that output repaints, the other sleeps.
+    assert!(
+        work(&roots, &[]).owed_by(&roots, false),
+        "the secondary drawing the window owes its frame"
+    );
+    assert!(
+        !work(&roots, &[]).owed_by(&[], true),
+        "the primary does not repaint for a window the secondary draws"
+    );
+    assert!(
+        !work(&roots, &[]).owed_by(&[], false),
+        "an output not drawing the window does not repaint for its frame request"
     );
     assert_eq!(peer.client.frames, 0);
     let output = comp.state.primary_output().unwrap();
@@ -474,8 +607,9 @@ fn a_hidden_window_keeps_its_feedback_until_drawn() {
     assert_eq!(peer.client.fates.get(&7), None);
     let roots = tuna_compositor::frame_timing::frame_roots(&comp.state, &manager);
     assert!(tuna_compositor::frame_timing::pending_frame_work(&roots));
+    let work = |drawn| refresh_work(&roots, drawn, &[]);
     assert!(
-        !tuna_compositor::frame_timing::pending_output_work(&roots, &[], &[]),
+        !work(&[]).owed_by(&[], true),
         "hidden presentation must not keep an unchanged output repainting"
     );
     let drawn: Vec<_> = tuna_compositor::frame_timing::drawn_roots(&comp.state, &manager, false)
@@ -483,7 +617,7 @@ fn a_hidden_window_keeps_its_feedback_until_drawn() {
         .map(|(surface, _)| surface)
         .collect();
     assert!(
-        tuna_compositor::frame_timing::pending_output_work(&roots, &drawn, &[]),
+        work(&drawn).owed_by(&drawn, true),
         "revealing the actual window owes a real submission"
     );
     assert_eq!(
@@ -523,9 +657,14 @@ fn fifo_holds_a_waiting_commit_until_the_next_refresh() {
     // then releases the barrier.
     let roots = tuna_compositor::frame_timing::frame_roots(&comp.state, &manager);
     assert!(tuna_compositor::frame_timing::pending_frame_work(&roots));
+    let work = refresh_work(&roots, &[], &roots);
     assert!(
-        tuna_compositor::frame_timing::pending_output_work(&roots, &[], &roots),
+        work.owed_by(&[], true),
         "a hidden window's FIFO barrier still advances on each refresh"
+    );
+    assert!(
+        !work.owed_by(&roots, false),
+        "only the primary's page flip runs the refresh cycle that releases it"
     );
     tuna_compositor::frame_timing::present_nested_frame(&mut comp.state, &manager, false, 1);
     pump(&mut comp, &mut manager, &mut [&mut peer]);
@@ -613,6 +752,45 @@ fn denied_shortcut_inhibition_stays_denied_after_refocus() {
 }
 
 #[test]
+fn shortcut_consent_outlives_the_inhibitor_its_window_replaces() {
+    // gtk-vnc drops its inhibitor on every pointer leave (vncdisplay.c
+    // leave_event → gdk_seat_ungrab) and makes a new one on enter, so the
+    // prompt mapping over the pointer replaced it at once. Mutter keeps
+    // its dialog up and applies the answer to the window.
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let seat: WlSeat = peer.bind(7);
+    let inhibit: ZwpKeyboardShortcutsInhibitManagerV1 = peer.bind(1);
+    let (surface, _) = window(&mut peer, "vm");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let first = inhibit.inhibit_shortcuts(&surface, &seat, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let request = comp.state.shortcut_consent_request().unwrap().0;
+    assert!(
+        matches!(comp.state.take_shortcut_consent_update(), Some(Some((id, _))) if id == request)
+    );
+    first.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        comp.state.take_shortcut_consent_update(),
+        None,
+        "the prompt stays up while its window lives"
+    );
+    let _second = inhibit.inhibit_shortcuts(&surface, &seat, &peer.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(comp.state.take_shortcut_consent_update(), None);
+    assert_eq!(
+        comp.state.shortcut_consent_request().map(|(id, _)| id),
+        Some(request),
+        "the replacement joins the request on screen"
+    );
+    comp.state.answer_shortcut_consent(request, true);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(peer.client.inhibitor_active, Some(true));
+    assert!(comp.state.shortcuts_inhibited());
+}
+
+#[test]
 fn shortcut_consent_cannot_survive_a_lock_or_focus_change() {
     let (mut comp, mut manager) = compositor();
     let mut peer = connect(&mut comp, &mut manager);
@@ -695,6 +873,91 @@ fn exported_windows_parent_another_clients_dialog() {
             .is_some_and(|parent| toplevels.iter().any(|t| *t.wl_surface() == parent))),
         "the portal's dialog is parented to the app's window"
     );
+}
+
+/// The window titled `child` has the window titled `parent` as its
+/// parent.
+fn parented(comp: &TestCompositor, child: &str, parent: &str) -> bool {
+    use smithay::wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData};
+    let toplevels = comp.state.toplevels();
+    let titled = |title: &str| {
+        toplevels
+            .iter()
+            .find(|t| {
+                with_states(t.wl_surface(), |states| {
+                    states
+                        .data_map
+                        .get::<XdgToplevelSurfaceData>()
+                        .is_some_and(|data| data.lock().unwrap().title.as_deref() == Some(title))
+                })
+            })
+            .cloned()
+    };
+    let (Some(child), Some(parent)) = (titled(child), titled(parent)) else {
+        return false;
+    };
+    child.parent().as_ref() == Some(parent.wl_surface())
+}
+
+#[test]
+fn gtk3_v1_exports_import_through_either_version_and_revoke() {
+    // Mutter keeps one handle table for zxdg_foreign v1 and v2
+    // (meta-wayland-legacy-xdg-foreign.c calls the v2 export/import
+    // functions): GTK 3 exports with v1 and the portal imports with v2.
+    let (mut comp, mut manager) = compositor();
+    let mut gtk3 = connect(&mut comp, &mut manager);
+    let mut portal = connect(&mut comp, &mut manager);
+    assert_eq!(gtk3.client.globals["zxdg_exporter_v1"].1, 1);
+    assert_eq!(gtk3.client.globals["zxdg_importer_v1"].1, 1);
+    let exporter_v1: ZxdgExporterV1 = gtk3.bind(1);
+    let importer_v1: ZxdgImporterV1 = gtk3.bind(1);
+    let exporter_v2: ZxdgExporterV2 = portal.bind(1);
+    let importer_v2: ZxdgImporterV2 = portal.bind(1);
+    let (app_surface, _app) = window(&mut gtk3, "gtk3 app");
+    let (dialog_surface, _dialog) = window(&mut portal, "portal chooser");
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+
+    // v1 export, v2 import.
+    let exported = exporter_v1.export(&app_surface, &gtk3.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    let handle = gtk3.client.handle.take().expect("v1 export handle");
+    let imported = importer_v2.import_toplevel(handle.clone(), &portal.qh(), ());
+    imported.set_parent_of(&dialog_surface);
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    assert!(parented(&comp, "portal chooser", "gtk3 app"));
+    assert_eq!(portal.client.imports_destroyed, 0);
+
+    // Revoking the v1 export destroys the v2 import and frees the dialog
+    // (Mutter's meta_wayland_xdg_exported_destroy).
+    exported.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    assert_eq!(portal.client.imports_destroyed, 1);
+    assert!(!parented(&comp, "portal chooser", "gtk3 app"));
+    // The revoked handle no longer imports, through either version.
+    let stale = importer_v2.import_toplevel(handle, &portal.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    assert_eq!(portal.client.imports_destroyed, 2);
+    stale.set_parent_of(&dialog_surface);
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    assert!(!parented(&comp, "portal chooser", "gtk3 app"));
+
+    // v2 export, v1 import, and the import's own destruction unparents.
+    let _exported = exporter_v2.export_toplevel(&dialog_surface, &portal.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    let handle = portal.client.handle.take().expect("v2 export handle");
+    let imported = importer_v1.import(handle, &gtk3.qh(), ());
+    imported.set_parent_of(&app_surface);
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    assert!(parented(&comp, "gtk3 app", "portal chooser"));
+    imported.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    assert!(!parented(&comp, "gtk3 app", "portal chooser"));
+    assert_eq!(gtk3.client.imports_destroyed, 0);
+
+    // An unknown v1 handle is destroyed at once.
+    let _unknown = importer_v1.import("not-a-handle".into(), &gtk3.qh(), ());
+    pump(&mut comp, &mut manager, &mut [&mut gtk3, &mut portal]);
+    assert_eq!(gtk3.client.imports_destroyed, 1);
 }
 
 #[test]
@@ -783,6 +1046,23 @@ fn the_system_bell_rings() {
     bell.ring(None);
     pump(&mut comp, &mut manager, &mut [&mut peer]);
     assert_eq!(comp.state.bell_rings(), 2);
+}
+
+/// Mutter's `xwayland_grab_keyboard_filter`: the Xwayland keyboard grab
+/// global is the Xwayland client's alone. An ordinary client never sees
+/// it (the Xwayland path is `xwayland_grab::xwayland_tests`).
+#[cfg(feature = "xwayland")]
+#[test]
+fn the_xwayland_keyboard_grab_global_is_hidden_from_ordinary_clients() {
+    let (mut comp, mut manager) = compositor();
+    let peer = connect(&mut comp, &mut manager);
+    assert!(peer.client.globals.contains_key("wl_seat"));
+    // Smithay's other Xwayland-only global uses the same filter.
+    assert!(!peer.client.globals.contains_key("xwayland_shell_v1"));
+    assert!(!peer
+        .client
+        .globals
+        .contains_key("zwp_xwayland_keyboard_grab_manager_v1"));
 }
 
 #[test]
@@ -974,6 +1254,493 @@ fn child_mapping_and_closing_cannot_restore_hidden_parent() {
     assert!(manager.is_minimized(parent_id));
     assert!(manager.visible_windows().is_empty());
     assert_eq!(manager.model().focused(), None);
+}
+
+/// The committed blur region's area, `None` without an effect.
+fn blur_area(
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) -> Option<i32> {
+    tuna_compositor::background_effect::blur_region(surface)
+        .map(|rects| rects.iter().map(|r| r.size.w * r.size.h).sum())
+}
+
+/// Pump until the compositor kills the connection, which then refuses
+/// further I/O; returns the protocol error it sent.
+fn pump_to_error(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    peer: &mut Peer,
+) -> wayland_client::backend::protocol::ProtocolError {
+    for _ in 0..ROUNDS {
+        let _ = peer.queue.flush();
+        comp.pump();
+        manager.reconcile(&mut comp.state);
+        comp.pump();
+        if let Some(guard) = peer.queue.prepare_read() {
+            let _ = guard.read();
+        }
+        let _ = peer.queue.dispatch_pending(&mut peer.client);
+        if let Some(error) = peer._conn.protocol_error() {
+            return error;
+        }
+    }
+    panic!("no protocol error");
+}
+
+/// Capture the typed identity before a destructor can retire its proxy.
+fn protocol_error_target<I: wayland_client::Proxy>(object: &I) -> (u32, &'static str) {
+    (object.id().protocol_id(), I::interface().name)
+}
+
+/// Decode real wl_display.error events, retaining partial socket frames.
+/// The wire carries an object ID, not its interface; callers resolve that ID
+/// against a typed target captured before the failing request.
+fn wire_display_error(events: &[u8]) -> Option<(u32, u32, String)> {
+    let word = |offset: usize| u32::from_ne_bytes(events[offset..offset + 4].try_into().unwrap());
+    let mut offset = 0;
+    while events.len() - offset >= 8 {
+        let object = word(offset);
+        let header = word(offset + 4);
+        let length = (header >> 16) as usize;
+        assert!(
+            length >= 8 && length.is_multiple_of(4),
+            "invalid Wayland frame size"
+        );
+        if length > events.len() - offset {
+            return None;
+        }
+        if object == 1 && header & 0xffff == 0 {
+            // wl_display.error(object_id, code, message): three words followed
+            // by a NUL-terminated, four-byte-padded string.
+            assert!(length >= 24, "truncated wl_display.error");
+            let object_id = word(offset + 8);
+            let code = word(offset + 12);
+            let string_len = word(offset + 16) as usize;
+            assert!(string_len > 0 && string_len <= length - 20);
+            assert_eq!(length, 20 + string_len.next_multiple_of(4));
+            let message =
+                std::ffi::CStr::from_bytes_with_nul(&events[offset + 20..offset + 20 + string_len])
+                    .expect("wl_display.error message must be NUL terminated")
+                    .to_str()
+                    .expect("wl_display.error message must be UTF-8")
+                    .to_owned();
+            return Some((object_id, code, message));
+        }
+        offset += length;
+    }
+    None
+}
+
+/// Observe errors before libwayland consumes them. Its display invalid-object
+/// errors use EINVAL, but wayland-backend only classifies EPROTO as Protocol;
+/// destroyed proxies can also lose their interface during native dispatch.
+/// Neither an I/O error nor EOF is evidence of the required protocol error.
+fn pump_to_wire_error(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    peer: &mut Peer,
+    target: (u32, &'static str),
+) -> wayland_client::backend::protocol::ProtocolError {
+    use std::io::Read;
+
+    // Reuse the canonical socket clone. No queue read/dispatch may race this
+    // observer after the malformed request or destructor has been flushed.
+    peer.queue.flush().unwrap();
+    peer.socket.set_nonblocking(true).unwrap();
+    let mut events = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    for _ in 0..ROUNDS {
+        comp.pump();
+        manager.reconcile(&mut comp.state);
+        comp.pump();
+        loop {
+            match peer.socket.read(&mut buffer) {
+                Ok(0) => panic!(
+                    "connection closed without wl_display.error ({} bytes received)",
+                    events.len()
+                ),
+                Ok(length) => {
+                    events.extend_from_slice(&buffer[..length]);
+                    if let Some((object_id, code, message)) = wire_display_error(&events) {
+                        assert_eq!(
+                            object_id, target.0,
+                            "wl_display.error must name the exact typed target {}: {}",
+                            target.1, message
+                        );
+                        return wayland_client::backend::protocol::ProtocolError {
+                            object_id,
+                            object_interface: target.1.into(),
+                            code,
+                            message,
+                        };
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("reading wl_display.error: {error}"),
+            }
+        }
+    }
+    panic!("no wl_display.error on the real client socket");
+}
+
+#[test]
+fn background_blur_regions_apply_on_commit_like_mutter() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    // meta_wayland_init_background_effect: version 1, always offered.
+    assert_eq!(
+        peer.client
+            .globals
+            .get("ext_background_effect_manager_v1")
+            .map(|g| g.1),
+        Some(1)
+    );
+    let effects: ExtBackgroundEffectManagerV1 = peer.bind(1);
+    let compositor: WlCompositor = peer.bind(6);
+    let (surface, _toplevel) = window(&mut peer, "terminal");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    // A headless protocol fixture has no admitted scene framebuffer.
+    assert_eq!(peer.client.background_effects, Some(0));
+    let server = comp.state.toplevels()[0].wl_surface().clone();
+    assert_eq!(blur_area(&server), None, "no effect until asked");
+
+    let qh = peer.qh();
+    let effect = effects.get_background_effect(&surface, &qh, ());
+    let region = compositor.create_region(&qh, ());
+    region.add(10, 20, 100, 50);
+    region.subtract(10, 20, 10, 10);
+    effect.set_blur_region(Some(&region));
+    // Copy semantics: the region may go before the commit.
+    region.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        blur_area(&server),
+        None,
+        "double-buffered: pending until commit"
+    );
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(blur_area(&server), Some(100 * 50 - 10 * 10));
+
+    // A NULL region removes the effect, on commit.
+    effect.set_blur_region(None);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(blur_area(&server), Some(100 * 50 - 10 * 10));
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(blur_area(&server), None);
+
+    // Destroying the object unsets the region on the next commit, and
+    // the surface may take a new object.
+    let region = compositor.create_region(&qh, ());
+    region.add(0, 0, 64, 64);
+    effect.set_blur_region(Some(&region));
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(blur_area(&server), Some(64 * 64));
+    effect.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(blur_area(&server), Some(64 * 64));
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(blur_area(&server), None);
+    let again = effects.get_background_effect(&surface, &qh, ());
+    again.set_blur_region(Some(&region));
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(peer._conn.protocol_error().is_none());
+    assert_eq!(blur_area(&server), Some(64 * 64));
+
+    // A second object on the surface: background_effect_exists.
+    let _second = effects.get_background_effect(&surface, &qh, ());
+    let error = pump_to_error(&mut comp, &mut manager, &mut peer);
+    assert_eq!(error.object_interface, "ext_background_effect_manager_v1");
+    assert_eq!(
+        error.code,
+        ext_background_effect_manager_v1::Error::BackgroundEffectExists as u32
+    );
+}
+
+#[test]
+fn a_blur_region_for_a_destroyed_surface_is_a_protocol_error() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let effects: ExtBackgroundEffectManagerV1 = peer.bind(1);
+    let compositor: WlCompositor = peer.bind(6);
+    let qh = peer.qh();
+    let surface = compositor.create_surface(&qh, ());
+    let effect = effects.get_background_effect(&surface, &qh, ());
+    surface.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(
+        peer._conn.protocol_error().is_none(),
+        "the object turns inert"
+    );
+    effect.set_blur_region(None);
+    let error = pump_to_error(&mut comp, &mut manager, &mut peer);
+    assert_eq!(error.object_interface, "ext_background_effect_surface_v1");
+    assert_eq!(
+        error.code,
+        ext_background_effect_surface_v1::Error::SurfaceDestroyed as u32
+    );
+}
+
+/// A control-channel shell peer handshaken at `minor`.
+fn shell_peer(
+    hub: &mut ControlHub,
+    model: &mut StateModel,
+    path: &std::path::Path,
+    minor: u16,
+) -> UnixStream {
+    use std::io::Write;
+    let mut shell = UnixStream::connect(path).unwrap();
+    shell
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    hub.poll(model);
+    let hello = Message::Hello {
+        version: ProtocolVersion::new(CURRENT_VERSION.major, minor),
+    };
+    shell.write_all(&encode_frame(&hello)).unwrap();
+    hub.poll(model);
+    assert!(matches!(shell_read(&mut shell), Message::Hello { .. }));
+    assert!(matches!(shell_read(&mut shell), Message::Snapshot { .. }));
+    assert!(matches!(shell_read(&mut shell), Message::Overview { .. }));
+    shell
+}
+
+fn shell_read(shell: &mut UnixStream) -> Message {
+    use std::io::Read;
+    let mut frame = vec![0_u8; 4];
+    shell.read_exact(&mut frame).unwrap();
+    let len = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+    frame.resize(4 + len, 0);
+    shell.read_exact(&mut frame[4..]).unwrap();
+    decode_frame(&frame).unwrap()
+}
+
+/// Nothing more waits for the shell.
+fn shell_quiet(shell: &mut UnixStream) -> bool {
+    use std::io::Read;
+    shell.set_nonblocking(true).unwrap();
+    let quiet = matches!(shell.read(&mut [0_u8; 1]),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+    shell.set_nonblocking(false).unwrap();
+    quiet
+}
+
+/// One runtime tick of `publish_on_screen_keyboard`, unlocked: what the
+/// hub is handed, then broadcast.
+fn publish_osk(
+    comp: &mut TestCompositor,
+    hub: &mut ControlHub,
+    model: &mut StateModel,
+) -> (Option<TextFieldFocus>, Option<InputPanel>) {
+    let (field, panel) = comp.state.on_screen_keyboard(false);
+    hub.set_on_screen_keyboard(field, panel, false);
+    hub.poll(model);
+    (field, panel)
+}
+
+fn osk_update(focus: Option<TextFieldFocus>, show: bool) -> Message {
+    Message::OnScreenKeyboard {
+        focus,
+        show,
+        touch_auto: false,
+    }
+}
+
+/// Mutter 51's text_input_commit_state for a version 2 text input:
+/// show_input_panel and hide_input_panel are double-buffered until
+/// commit, the last one wins, and they set input-panel ON or OFF; enabling
+/// again asks for nothing. The shell hears ON in `OnScreenKeyboard` and OFF
+/// as `HideInputPanel` (0.62); a 0.61 shell gets the update alone.
+#[test]
+fn text_input_v2_panel_requests_reach_the_shell_like_mutter() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    assert_eq!(peer.client.globals["zwp_text_input_manager_v3"].1, 2);
+    let seat: WlSeat = peer.bind(9);
+    let text_inputs: ZwpTextInputManagerV3 = peer.bind(2);
+    let (_surface, _toplevel) = window(&mut peer, "field");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(focused_title(&manager).as_deref(), Some("field"));
+    let text_input: ZwpTextInputV3 = text_inputs.get_text_input(&seat, &peer.qh(), ());
+    assert_eq!(wayland_client::Proxy::version(&text_input), 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut shell = shell_peer(&mut hub, &mut model, &path, CURRENT_VERSION.minor);
+    let mut old_shell = shell_peer(&mut hub, &mut model, &path, 61);
+    let field = Some(TextFieldFocus {
+        purpose: 0,
+        hints: 0,
+    });
+
+    // Enabling gives input-method focus and no panel request.
+    text_input.enable();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(publish_osk(&mut comp, &mut hub, &mut model), (field, None));
+    for shell in [&mut shell, &mut old_shell] {
+        assert_eq!(shell_read(shell), osk_update(field, false));
+    }
+    // Enabling again is version 1's panel request, not version 2's.
+    text_input.enable();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(publish_osk(&mut comp, &mut hub, &mut model), (field, None));
+    assert!(shell_quiet(&mut shell) && shell_quiet(&mut old_shell));
+
+    // show_input_panel: ON, applied at commit.
+    text_input.show_input_panel();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        publish_osk(&mut comp, &mut hub, &mut model),
+        (field, Some(InputPanel::On))
+    );
+    for shell in [&mut shell, &mut old_shell] {
+        assert_eq!(shell_read(shell), osk_update(field, true));
+        assert!(shell_quiet(shell));
+    }
+
+    // hide_input_panel waits for commit, then OFF.
+    text_input.hide_input_panel();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(publish_osk(&mut comp, &mut hub, &mut model), (field, None));
+    assert!(shell_quiet(&mut shell) && shell_quiet(&mut old_shell));
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        publish_osk(&mut comp, &mut hub, &mut model),
+        (field, Some(InputPanel::Off))
+    );
+    assert_eq!(shell_read(&mut shell), osk_update(field, false));
+    assert_eq!(shell_read(&mut shell), Message::HideInputPanel);
+    assert_eq!(shell_read(&mut old_shell), osk_update(field, false));
+    assert!(shell_quiet(&mut shell) && shell_quiet(&mut old_shell));
+
+    // The last request before commit wins; a valid action set is taken.
+    let submit = 1_u32.to_ne_bytes().to_vec();
+    text_input.set_available_actions(submit);
+    text_input.hide_input_panel();
+    text_input.show_input_panel();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(peer._conn.protocol_error().is_none());
+    assert_eq!(
+        publish_osk(&mut comp, &mut hub, &mut model),
+        (field, Some(InputPanel::On))
+    );
+    assert_eq!(shell_read(&mut shell), osk_update(field, true));
+    text_input.show_input_panel();
+    text_input.hide_input_panel();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        publish_osk(&mut comp, &mut hub, &mut model),
+        (field, Some(InputPanel::Off))
+    );
+    assert_eq!(shell_read(&mut shell), osk_update(field, false));
+    assert_eq!(shell_read(&mut shell), Message::HideInputPanel);
+
+    // Disabling drops input-method focus and the request with it.
+    text_input.disable();
+    text_input.show_input_panel();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(publish_osk(&mut comp, &mut hub, &mut model), (None, None));
+    assert_eq!(shell_read(&mut shell), osk_update(None, false));
+    assert!(shell_quiet(&mut shell));
+
+    // Locked, nothing leaves the session.
+    text_input.enable();
+    text_input.show_input_panel();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(comp.state.on_screen_keyboard(true), (None, None));
+}
+
+/// A version 1 bind is unchanged: enabling a focused text input again is
+/// mutter's version 1 input-panel ON (`enable_panel_v1`).
+#[test]
+fn text_input_v1_binds_keep_mutters_reenable_panel_request() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let seat: WlSeat = peer.bind(9);
+    let text_inputs: ZwpTextInputManagerV3 = peer.bind(1);
+    let (_surface, _toplevel) = window(&mut peer, "gtk3");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let text_input: ZwpTextInputV3 = text_inputs.get_text_input(&seat, &peer.qh(), ());
+    assert_eq!(wayland_client::Proxy::version(&text_input), 1);
+    let field = Some(TextFieldFocus {
+        purpose: 0,
+        hints: 0,
+    });
+    text_input.enable();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(comp.state.on_screen_keyboard(false), (field, None));
+    text_input.enable();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        comp.state.on_screen_keyboard(false),
+        (field, Some(InputPanel::On))
+    );
+    assert_eq!(comp.state.on_screen_keyboard(false), (field, None));
+    text_input.disable();
+    text_input.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(comp.state.on_screen_keyboard(false), (None, None));
+}
+
+/// Mutter's text_input_set_available_actions: none ("Invalid 'none'
+/// action in set"), an action listed twice ("Action 1 doubly set") or an
+/// unknown one ("Unknown action 7 in set") is the invalid_action protocol
+/// error, whatever the focus; submit alone, or no action, is accepted.
+#[test]
+fn set_available_actions_raises_mutters_invalid_action_errors() {
+    let (mut comp, mut manager) = compositor();
+    let actions = |list: &[u32]| -> Vec<u8> { list.iter().flat_map(|a| a.to_ne_bytes()).collect() };
+    for (list, invalid) in [
+        (&[1][..], false),
+        (&[][..], false),
+        (&[0][..], true),
+        (&[1, 1][..], true),
+        (&[1, 7][..], true),
+    ] {
+        let mut peer = connect(&mut comp, &mut manager);
+        let seat: WlSeat = peer.bind(9);
+        let text_inputs: ZwpTextInputManagerV3 = peer.bind(2);
+        let text_input: ZwpTextInputV3 = text_inputs.get_text_input(&seat, &peer.qh(), ());
+        text_input.set_available_actions(actions(list));
+        text_input.commit();
+        for _ in 0..ROUNDS {
+            let _ = peer.queue.flush();
+            comp.pump();
+            if let Some(guard) = peer.queue.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = peer.queue.dispatch_pending(&mut peer.client);
+        }
+        // `zwp_text_input_v3.error.invalid_action` is 0.
+        let error = peer
+            ._conn
+            .protocol_error()
+            .map(|e| (e.object_interface, e.code));
+        let expected = invalid.then(|| ("zwp_text_input_v3".to_owned(), 0));
+        assert_eq!(error, expected, "{list:?}");
+    }
 }
 
 // --- Frame timing (#728): commit-timing, fifo while hidden, presentation
@@ -1307,4 +2074,902 @@ fn a_subsurface_feedback_is_presented_with_its_parent() {
         peer.client.fates.get(&60),
         Some(Fate::Presented { seq: 2, .. })
     ));
+}
+
+#[test]
+fn queued_flip_delivers_presentation_feedback_before_frame_done() {
+    use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+    use smithay::utils::Monotonic;
+    use smithay::wayland::presentation::Refresh;
+    use tuna_compositor::frame_timing::{
+        drawn_roots, pending_frame_work, refresh_of, take_feedback, take_frame_callbacks,
+        QueuedFlip,
+    };
+
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let presentation: WpPresentation = peer.bind(2);
+    let (surface, _toplevel) = window(&mut peer, "shell");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    peer.client.event_order.clear();
+
+    // Frame 1 committed with both presentation feedback and wl_surface.frame.
+    let _fb1 = presentation.feedback(&surface, &peer.qh(), 70);
+    surface.frame(&peer.qh(), ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+
+    let output = comp.state.primary_output().unwrap();
+    let drawn: Vec<_> = drawn_roots(&comp.state, &manager, false)
+        .into_iter()
+        .map(|(surface, _)| surface)
+        .collect();
+    let mut flip1 = QueuedFlip {
+        feedback: take_feedback(&drawn, &output),
+        callbacks: take_frame_callbacks(&drawn),
+    };
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(
+        peer.client.event_order.is_empty(),
+        "neither presentation nor frame callback is delivered while flip 1 is pending"
+    );
+
+    // Frame 2 committed while flip 1 is still in flight stays pending for flip 2.
+    let _fb2 = presentation.feedback(&surface, &peer.qh(), 71);
+    surface.frame(&peer.qh(), ());
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(peer.client.event_order.is_empty());
+    assert!(pending_frame_work(&drawn));
+
+    // Flip 1 completes: presentation feedback is emitted first, then frame.done.
+    let now = comp.state.presentation_now();
+    let refresh = refresh_of(&output);
+    flip1
+        .feedback
+        .presented::<_, Monotonic>(now, Refresh::fixed(refresh), 1, Kind::Vsync);
+    flip1.callbacks.send(&comp.state, now);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+
+    assert_eq!(
+        peer.client.fates.get(&70),
+        Some(&Fate::Presented {
+            seq: 1,
+            refresh: 16_666_666,
+        })
+    );
+    assert_eq!(peer.client.frames, 1);
+    assert_eq!(peer.client.event_order, ["presented", "frame_done"]);
+    assert_eq!(
+        peer.client.fates.get(&71),
+        None,
+        "in-flight flip 1 must not complete or discard frame 2"
+    );
+    assert!(pending_frame_work(&drawn));
+
+    // Flip 2 completes cleanly on the next scanout.
+    let mut flip2 = QueuedFlip {
+        feedback: take_feedback(&drawn, &output),
+        callbacks: take_frame_callbacks(&drawn),
+    };
+    let now2 = comp.state.presentation_now();
+    flip2
+        .feedback
+        .presented::<_, Monotonic>(now2, Refresh::fixed(refresh), 2, Kind::Vsync);
+    flip2.callbacks.send(&comp.state, now2);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert_eq!(
+        peer.client.fates.get(&71),
+        Some(&Fate::Presented {
+            seq: 2,
+            refresh: 16_666_666,
+        })
+    );
+    assert_eq!(peer.client.frames, 2);
+    assert_eq!(
+        peer.client.event_order,
+        ["presented", "frame_done", "presented", "frame_done"]
+    );
+    assert!(!pending_frame_work(&drawn));
+}
+
+/// linux-drm-syncobj v1 (explicit sync) against a stand-in import device:
+/// the errors Mutter's `meta-wayland-linux-drm-syncobj.c` raises that need
+/// no timeline syncobj. The checks that do (acquire and release points on
+/// a dmabuf, `no_buffer`, `conflicting_points`) are unit tests of the same
+/// check in `explicit_sync.rs`; a timeline-capable GPU runs them for real.
+#[cfg(feature = "drm")]
+mod explicit_sync {
+    use super::*;
+    use std::os::fd::AsFd;
+    use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm::WlShm};
+    use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+        zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
+        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    };
+    use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
+        wp_linux_drm_syncobj_manager_v1::{self, WpLinuxDrmSyncobjManagerV1},
+        wp_linux_drm_syncobj_surface_v1::{self, WpLinuxDrmSyncobjSurfaceV1},
+        wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
+    };
+
+    wayland_client::delegate_noop!(Client: ignore WpLinuxDrmSyncobjManagerV1);
+    wayland_client::delegate_noop!(Client: ignore WpLinuxDrmSyncobjSurfaceV1);
+    wayland_client::delegate_noop!(Client: ignore WpLinuxDrmSyncobjTimelineV1);
+    wayland_client::delegate_noop!(Client: ignore ZwpLinuxDmabufV1);
+    wayland_client::delegate_noop!(Client: ignore ZwpLinuxBufferParamsV1);
+
+    const SIZE: i32 = 4;
+
+    /// A compositor offering linux-dmabuf and explicit sync, timelines
+    /// importing on /dev/null (so every import fails).
+    fn compositor() -> (TestCompositor, WindowManager) {
+        let (mut comp, manager) = super::compositor();
+        comp.state.enable_dmabuf(
+            vec![smithay::backend::allocator::Format {
+                code: smithay::backend::allocator::Fourcc::Argb8888,
+                modifier: smithay::backend::allocator::Modifier::Linear,
+            }],
+            None,
+        );
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let device = smithay::backend::drm::DrmDeviceFd::new(smithay::utils::DeviceFd::from(
+            std::os::fd::OwnedFd::from(null),
+        ));
+        assert!(comp
+            .state
+            .enable_explicit_sync(tuna_compositor::explicit_sync::SyncobjSupport {
+                native_fence_sync: true,
+                device_path: Some("/dev/null".into()),
+                device: Some(device),
+                timeline: true,
+                eventfd: true,
+            }));
+        (comp, manager)
+    }
+
+    /// Like [`super::pump`], but a client may be disconnected on the way.
+    fn pump(comp: &mut TestCompositor, manager: &mut WindowManager, peer: &mut Peer) {
+        for _ in 0..ROUNDS {
+            let _ = peer.queue.flush();
+            comp.pump();
+            manager.reconcile(&mut comp.state);
+            comp.pump();
+            if let Some(guard) = peer.queue.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = peer.queue.dispatch_pending(&mut peer.client);
+        }
+    }
+
+    /// The protocol error the compositor posted, as `(interface, code)`.
+    fn error(peer: &Peer) -> Option<(String, u32)> {
+        peer._conn
+            .protocol_error()
+            .map(|e| (e.object_interface, e.code))
+    }
+
+    /// A fresh client's surface and the syncobj manager.
+    fn syncobj_client(
+        comp: &mut TestCompositor,
+        manager: &mut WindowManager,
+    ) -> (Peer, WpLinuxDrmSyncobjManagerV1, WlSurface) {
+        let peer = connect(comp, manager);
+        let compositor: WlCompositor = peer.bind(6);
+        let surface = compositor.create_surface(&peer.qh(), ());
+        let syncobj: WpLinuxDrmSyncobjManagerV1 = peer.bind(1);
+        (peer, syncobj, surface)
+    }
+
+    fn shm_buffer(peer: &Peer) -> WlBuffer {
+        let file = tempfile::tempfile().unwrap();
+        file.set_len((SIZE * SIZE * 4) as u64).unwrap();
+        let shm: WlShm = peer.bind(1);
+        let pool = shm.create_pool(file.as_fd(), SIZE * SIZE * 4, &peer.qh(), ());
+        pool.create_buffer(
+            0,
+            SIZE,
+            SIZE,
+            SIZE * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            &peer.qh(),
+            (),
+        )
+    }
+
+    /// A linux-dmabuf buffer (linear ARGB8888; a memfd stands in for the
+    /// dmabuf, which only drawing would notice).
+    fn dmabuf_buffer(peer: &Peer) -> WlBuffer {
+        let file = tempfile::tempfile().unwrap();
+        file.set_len((SIZE * SIZE * 4) as u64).unwrap();
+        let dmabuf: ZwpLinuxDmabufV1 = peer.bind(3);
+        let params = dmabuf.create_params(&peer.qh(), ());
+        params.add(file.as_fd(), 0, 0, (SIZE * 4) as u32, 0, 0);
+        params.create_immed(
+            SIZE,
+            SIZE,
+            smithay::backend::allocator::Fourcc::Argb8888 as u32,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+            &peer.qh(),
+            (),
+        )
+    }
+
+    #[test]
+    fn a_second_syncobj_surface_is_surface_exists() {
+        let (mut comp, mut manager) = compositor();
+        let (mut peer, syncobj, surface) = syncobj_client(&mut comp, &mut manager);
+        syncobj.get_surface(&surface, &peer.qh(), ());
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(error(&peer), None);
+        syncobj.get_surface(&surface, &peer.qh(), ());
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(
+            error(&peer),
+            Some((
+                "wp_linux_drm_syncobj_manager_v1".into(),
+                wp_linux_drm_syncobj_manager_v1::Error::SurfaceExists as u32
+            ))
+        );
+    }
+
+    #[test]
+    fn a_timeline_that_does_not_import_is_invalid_timeline() {
+        let (mut comp, mut manager) = compositor();
+        let (mut peer, syncobj, _surface) = syncobj_client(&mut comp, &mut manager);
+        let not_a_syncobj = tempfile::tempfile().unwrap();
+        syncobj.import_timeline(not_a_syncobj.as_fd(), &peer.qh(), ());
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(
+            error(&peer),
+            Some((
+                "wp_linux_drm_syncobj_manager_v1".into(),
+                wp_linux_drm_syncobj_manager_v1::Error::InvalidTimeline as u32
+            ))
+        );
+    }
+
+    /// Mutter checks the buffer type before the points: shm under explicit
+    /// sync is `unsupported_buffer` even with no points set.
+    #[test]
+    fn an_shm_buffer_under_explicit_sync_is_unsupported_buffer() {
+        let (mut comp, mut manager) = compositor();
+        let (mut peer, syncobj, surface) = syncobj_client(&mut comp, &mut manager);
+        let _sync = syncobj.get_surface(&surface, &peer.qh(), ());
+        surface.attach(Some(&shm_buffer(&peer)), 0, 0);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(
+            error(&peer),
+            Some((
+                "wp_linux_drm_syncobj_surface_v1".into(),
+                wp_linux_drm_syncobj_surface_v1::Error::UnsupportedBuffer as u32
+            ))
+        );
+    }
+
+    /// A dmabuf attached without an acquire point is `no_acquire_point`
+    /// (the spec's "if and only if"; upstream Smithay let it through).
+    #[test]
+    fn a_dmabuf_without_points_is_no_acquire_point() {
+        let (mut comp, mut manager) = compositor();
+        let (mut peer, syncobj, surface) = syncobj_client(&mut comp, &mut manager);
+        let _sync = syncobj.get_surface(&surface, &peer.qh(), ());
+        surface.attach(Some(&dmabuf_buffer(&peer)), 0, 0);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(
+            error(&peer),
+            Some((
+                "wp_linux_drm_syncobj_surface_v1".into(),
+                wp_linux_drm_syncobj_surface_v1::Error::NoAcquirePoint as u32
+            ))
+        );
+    }
+
+    /// Commits without a buffer or points are fine, and so is shm once the
+    /// syncobj surface is gone (Mutter forgets it with the object).
+    #[test]
+    fn bufferless_commits_and_shm_after_destroy_are_accepted() {
+        let (mut comp, mut manager) = compositor();
+        let (mut peer, syncobj, surface) = syncobj_client(&mut comp, &mut manager);
+        let sync = syncobj.get_surface(&surface, &peer.qh(), ());
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(error(&peer), None);
+        sync.destroy();
+        surface.attach(Some(&shm_buffer(&peer)), 0, 0);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(error(&peer), None);
+        // A second syncobj surface is allowed once the first is destroyed.
+        let _again = syncobj.get_surface(&surface, &peer.qh(), ());
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(error(&peer), None);
+    }
+}
+
+// xdg_toplevel_drag_v1 (#364, #588): Mutter 51's meta-wayland-toplevel-drag.c.
+
+use wayland_client::protocol::{
+    wl_buffer::WlBuffer,
+    wl_data_device::{self, WlDataDevice},
+    wl_data_device_manager::{DndAction, WlDataDeviceManager},
+    wl_data_offer::WlDataOffer,
+    wl_data_source::{self, WlDataSource},
+    wl_pointer::{self, WlPointer},
+    wl_shm::{self, WlShm},
+    wl_shm_pool::WlShmPool,
+};
+use wayland_protocols::xdg::toplevel_drag::v1::client::{
+    xdg_toplevel_drag_manager_v1::{self, XdgToplevelDragManagerV1},
+    xdg_toplevel_drag_v1::{self, XdgToplevelDragV1},
+};
+
+const BUTTON_LEFT: u32 = 0x110;
+
+#[derive(Default)]
+struct DragLog {
+    /// Serials of wl_pointer button presses.
+    presses: Vec<u32>,
+    /// wl_data_source terminal events, in order.
+    source: Vec<&'static str>,
+    /// wl_data_device enters: surface, serial and offer.
+    enters: Vec<(WlSurface, u32, Option<WlDataOffer>)>,
+    drops: usize,
+}
+
+impl Dispatch<WlPointer, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Button {
+            serial,
+            state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
+            ..
+        } = event
+        {
+            state.drag.presses.push(serial);
+        }
+    }
+}
+
+impl Dispatch<WlDataDevice, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_device::Event::Enter {
+                serial,
+                surface,
+                id,
+                ..
+            } => state.drag.enters.push((surface, serial, id)),
+            wl_data_device::Event::Drop => state.drag.drops += 1,
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(Client, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<WlDataSource, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &WlDataSource,
+        event: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Cancelled => state.drag.source.push("cancelled"),
+            wl_data_source::Event::DndDropPerformed => state.drag.source.push("dnd_drop_performed"),
+            wl_data_source::Event::DndFinished => state.drag.source.push("dnd_finished"),
+            _ => {}
+        }
+    }
+}
+
+wayland_client::delegate_noop!(Client: ignore WlDataDeviceManager);
+wayland_client::delegate_noop!(Client: ignore WlDataOffer);
+wayland_client::delegate_noop!(Client: ignore WlShm);
+wayland_client::delegate_noop!(Client: ignore WlShmPool);
+wayland_client::delegate_noop!(Client: ignore WlBuffer);
+wayland_client::delegate_noop!(Client: ignore XdgToplevelDragManagerV1);
+wayland_client::delegate_noop!(Client: ignore XdgToplevelDragV1);
+
+/// A client with a pointer, a data device and the toplevel-drag global.
+struct Dragger {
+    peer: Peer,
+    device: WlDataDevice,
+    data: WlDataDeviceManager,
+    drags: XdgToplevelDragManagerV1,
+    shm: WlShm,
+}
+
+fn dragger(comp: &mut TestCompositor, manager: &mut WindowManager) -> Dragger {
+    let mut peer = connect(comp, manager);
+    let qh = peer.qh();
+    let seat: WlSeat = peer.bind(5);
+    let data: WlDataDeviceManager = peer.bind(3);
+    let drags: XdgToplevelDragManagerV1 = peer.bind(1);
+    let shm: WlShm = peer.bind(1);
+    let device = data.get_data_device(&seat, &qh, ());
+    let _pointer = seat.get_pointer(&qh, ());
+    pump(comp, manager, &mut [&mut peer]);
+    Dragger {
+        peer,
+        device,
+        data,
+        drags,
+        shm,
+    }
+}
+
+/// Give `surface` a `w`×`h` buffer, which shows (places) its window.
+fn show(d: &mut Dragger, surface: &WlSurface, w: i32, h: i32) {
+    use std::os::fd::AsFd;
+    let qh = d.peer.qh();
+    let stride = w * 4;
+    let file = tempfile::tempfile().unwrap();
+    file.set_len((stride * h) as u64).unwrap();
+    let pool = d.shm.create_pool(file.as_fd(), stride * h, &qh, ());
+    let buffer = pool.create_buffer(0, w, h, stride, wl_shm::Format::Argb8888, &qh, ());
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, w, h);
+    surface.commit();
+    pool.destroy();
+}
+
+/// Map a toplevel and show it at 400×300; returns surface, role and id.
+fn shown_window(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    d: &mut Dragger,
+    title: &str,
+) -> (WlSurface, XdgToplevel, u64) {
+    let (surface, toplevel) = window(&mut d.peer, title);
+    pump(comp, manager, &mut [&mut d.peer]);
+    show(d, &surface, 400, 300);
+    pump(comp, manager, &mut [&mut d.peer]);
+    (surface, toplevel, id_of(manager, title))
+}
+
+fn motion(manager: &mut WindowManager, comp: &mut TestCompositor, x: f64, y: f64) {
+    manager.on_input(
+        &mut comp.state,
+        ManagerInput::Motion {
+            pos: (x, y).into(),
+            time: 20,
+        },
+    );
+}
+
+fn button(manager: &mut WindowManager, comp: &mut TestCompositor, pressed: bool) {
+    manager.on_input(
+        &mut comp.state,
+        ManagerInput::Button {
+            button: BUTTON_LEFT,
+            pressed,
+            time: 21,
+        },
+    );
+}
+
+fn loc_of(manager: &WindowManager, id: u64) -> (i32, i32) {
+    let loc = manager.geometry(id).expect("window managed").loc;
+    (loc.x, loc.y)
+}
+
+/// Press on `origin` at (x, y) and start a drag from it with a fresh
+/// source and its toplevel drag (made before start_drag, as the
+/// protocol asks).
+fn start_drag(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    d: &mut Dragger,
+    origin: &WlSurface,
+    x: f64,
+    y: f64,
+) -> (WlDataSource, XdgToplevelDragV1) {
+    motion(manager, comp, x, y);
+    button(manager, comp, true);
+    pump(comp, manager, &mut [&mut d.peer]);
+    let serial = *d.peer.client.drag.presses.last().expect("press delivered");
+    let qh = d.peer.qh();
+    let source = d.data.create_data_source(&qh, ());
+    source.offer("text/plain".into());
+    source.set_actions(DndAction::Move);
+    let drag = d.drags.get_xdg_toplevel_drag(&source, &qh, ());
+    d.device.start_drag(Some(&source), origin, None, serial);
+    pump(comp, manager, &mut [&mut d.peer]);
+    assert!(comp.client_dnd_active(), "start_drag must be accepted");
+    (source, drag)
+}
+
+/// Pump a client that may have been disconnected for a protocol error,
+/// then report that error as (interface, code).
+fn drag_protocol_error(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    peer: &mut Peer,
+) -> Option<(String, u32)> {
+    for _ in 0..ROUNDS {
+        let _ = peer.queue.flush();
+        comp.pump();
+        manager.reconcile(&mut comp.state);
+        comp.pump();
+        if let Some(guard) = peer.queue.prepare_read() {
+            let _ = guard.read();
+        }
+        let _ = peer.queue.dispatch_pending(&mut peer.client);
+    }
+    peer._conn
+        .protocol_error()
+        .map(|e| (e.object_interface, e.code))
+}
+
+/// Chromium's detached tab: a new toplevel attached to the drag before it
+/// is shown appears under the pointer at its offset and follows it; it
+/// takes no part in choosing the drop target, and the drop leaves it
+/// where it is. The source hears dnd_drop_performed first either way,
+/// then cancelled if nothing accepted (drag_grab_release).
+fn detached_tab_case(accept: bool) {
+    let (mut comp, mut manager) = compositor();
+    let mut d = dragger(&mut comp, &mut manager);
+    let (tabs, _tabs_role, tabs_id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    let (x, y) = loc_of(&manager, tabs_id);
+    let (source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(x + 100),
+        f64::from(y + 20),
+    );
+
+    // The new window: attached, then mapped, then shown.
+    let qh = d.peer.qh();
+    let compositor: WlCompositor = d.peer.bind(6);
+    let wm: XdgWmBase = d.peer.bind(6);
+    let detached = compositor.create_surface(&qh, ());
+    let xdg = wm.get_xdg_surface(&detached, &qh, ());
+    let role = xdg.get_toplevel(&qh, ());
+    role.set_title("detached".into());
+    drag.attach(&role, 40, 10);
+    detached.commit();
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 300.6, 500.4);
+    show(&mut d, &detached, 200, 150);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    let id = id_of(&manager, "detached");
+    assert_eq!(
+        loc_of(&manager, id),
+        (260, 490),
+        "shown under the pointer at its offset"
+    );
+    assert_eq!(
+        manager.model().focused(),
+        Some(id),
+        "the window drag focuses it"
+    );
+
+    // Over both windows: the dragged one is not the target, tabs is.
+    motion(
+        &mut manager,
+        &mut comp,
+        f64::from(x + 260),
+        f64::from(y + 184),
+    );
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert_eq!(
+        loc_of(&manager, id),
+        (x + 220, y + 174),
+        "follows the pointer"
+    );
+    let (target, serial, offer) = d
+        .peer
+        .client
+        .drag
+        .enters
+        .last()
+        .cloned()
+        .expect("the drag entered a target");
+    assert_eq!(
+        target, tabs,
+        "the dragged window takes no part in the hit test"
+    );
+    if accept {
+        let offer = offer.expect("an offer for the source");
+        offer.accept(serial, Some("text/plain".into()));
+        offer.set_actions(DndAction::Move, DndAction::Move);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    }
+
+    button(&mut manager, &mut comp, false);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert!(!comp.client_dnd_active());
+    let expected: &[&str] = if accept {
+        &["dnd_drop_performed"]
+    } else {
+        &["dnd_drop_performed", "cancelled"]
+    };
+    assert_eq!(d.peer.client.drag.source, expected);
+    assert_eq!(d.peer.client.drag.drops, usize::from(accept));
+    assert_eq!(loc_of(&manager, id), (x + 220, y + 174), "dropped in place");
+
+    // After the drop the window stays put and the toplevel drag is inert.
+    motion(&mut manager, &mut comp, 900.0, 600.0);
+    drag.attach(&role, 0, 0);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert_eq!(loc_of(&manager, id), (x + 220, y + 174));
+    if accept {
+        let (_, _, offer) = d.peer.client.drag.enters.last().cloned().unwrap();
+        offer.unwrap().finish();
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        assert_eq!(
+            d.peer.client.drag.source,
+            ["dnd_drop_performed", "dnd_finished"]
+        );
+    }
+    drag.destroy();
+    source.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert!(d.peer._conn.protocol_error().is_none());
+    std::mem::forget((compositor, wm, xdg));
+}
+
+#[test]
+fn toplevel_drag_places_a_detached_window_under_the_pointer_and_drops_it_in_place() {
+    detached_tab_case(false);
+}
+
+#[test]
+fn toplevel_drag_accepted_drop_reports_drop_performed_once() {
+    detached_tab_case(true);
+}
+
+/// A shown window attached during the drag moves with the pointer at
+/// once; Escape cancels the drag and returns it to where it started.
+#[test]
+fn toplevel_drag_escape_returns_the_window_to_its_start() {
+    let (mut comp, mut manager) = compositor();
+    let mut d = dragger(&mut comp, &mut manager);
+    let (tabs, tabs_role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    let start = loc_of(&manager, id);
+    let (_source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(start.0 + 100),
+        f64::from(start.1 + 20),
+    );
+    drag.attach(&tabs_role, 100, 20);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 800.0, 500.0);
+    assert_eq!(loc_of(&manager, id), (700, 480));
+    motion(&mut manager, &mut comp, 650.5, 420.9);
+    assert_eq!(loc_of(&manager, id), (550, 400));
+
+    // The runtime's Escape path.
+    assert!(comp.cancel_client_dnd(30));
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert_eq!(d.peer.client.drag.source, ["cancelled"]);
+    assert_eq!(loc_of(&manager, id), start, "Escape restores the start");
+    motion(&mut manager, &mut comp, 700.0, 300.0);
+    assert_eq!(loc_of(&manager, id), start, "no longer attached");
+    button(&mut manager, &mut comp, false);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert!(d.peer._conn.protocol_error().is_none());
+}
+
+/// Destroying the attached toplevel detaches it (another may attach);
+/// destroying the toplevel drag or the source mid-drag ends the
+/// attachment where the window is, without an error.
+#[test]
+fn toplevel_drag_ends_cleanly_when_its_toplevel_drag_or_source_goes() {
+    let (mut comp, mut manager) = compositor();
+    let mut d = dragger(&mut comp, &mut manager);
+    let (first, first_role, _) = shown_window(&mut comp, &mut manager, &mut d, "first");
+    let (_second, second_role, second_id) = shown_window(&mut comp, &mut manager, &mut d, "second");
+    // The drag origin is shown last, on top, so the press lands on it.
+    let (tabs, _tabs_role, tabs_id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    let (x, y) = loc_of(&manager, tabs_id);
+    let (source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(x + 10),
+        f64::from(y + 10),
+    );
+    drag.attach(&first_role, 5, 5);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    first_role.destroy();
+    first.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    drag.attach(&second_role, 50, 60);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 600.0, 400.0);
+    assert_eq!(
+        loc_of(&manager, second_id),
+        (550, 340),
+        "the reattached window moves"
+    );
+
+    drag.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 700.0, 450.0);
+    assert_eq!(loc_of(&manager, second_id), (550, 340), "stops where it is");
+    button(&mut manager, &mut comp, false);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert_eq!(d.peer.client.drag.source, ["cancelled"], "an ordinary drop");
+    assert!(d.peer._conn.protocol_error().is_none());
+
+    // A second drag whose source goes away mid-drag.
+    d.peer.client.drag.source.clear();
+    let _ = source;
+    let (x, y) = loc_of(&manager, tabs_id);
+    let (source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(x + 10),
+        f64::from(y + 10),
+    );
+    drag.attach(&second_role, 50, 60);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 640.0, 420.0);
+    assert_eq!(loc_of(&manager, second_id), (590, 360));
+    source.destroy();
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    motion(&mut manager, &mut comp, 500.0, 300.0);
+    assert_eq!(
+        loc_of(&manager, second_id),
+        (590, 360),
+        "stops with its source"
+    );
+    drag.attach(&second_role, 0, 0);
+    button(&mut manager, &mut comp, false);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert!(!comp.client_dnd_active());
+    assert!(d.peer._conn.protocol_error().is_none());
+}
+
+/// Mutter's two errors: a source takes one toplevel drag, and a toplevel
+/// drag one live toplevel.
+#[test]
+fn toplevel_drag_protocol_errors_match_mutter() {
+    let (mut comp, mut manager) = compositor();
+    let mut d = dragger(&mut comp, &mut manager);
+    let qh = d.peer.qh();
+    let source = d.data.create_data_source(&qh, ());
+    let _first = d.drags.get_xdg_toplevel_drag(&source, &qh, ());
+    let _second = d.drags.get_xdg_toplevel_drag(&source, &qh, ());
+    assert_eq!(
+        drag_protocol_error(&mut comp, &mut manager, &mut d.peer),
+        Some((
+            "xdg_toplevel_drag_manager_v1".to_owned(),
+            xdg_toplevel_drag_manager_v1::Error::InvalidSource as u32
+        ))
+    );
+
+    for same in [false, true] {
+        let (mut comp, mut manager) = compositor();
+        let mut d = dragger(&mut comp, &mut manager);
+        let (_, one) = window(&mut d.peer, "one");
+        let (_, two) = window(&mut d.peer, "two");
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        let qh = d.peer.qh();
+        let source = d.data.create_data_source(&qh, ());
+        let drag = d.drags.get_xdg_toplevel_drag(&source, &qh, ());
+        drag.attach(&one, 0, 0);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        assert!(d.peer._conn.protocol_error().is_none());
+        drag.attach(if same { &one } else { &two }, 0, 0);
+        assert_eq!(
+            drag_protocol_error(&mut comp, &mut manager, &mut d.peer),
+            Some((
+                "xdg_toplevel_drag_v1".to_owned(),
+                xdg_toplevel_drag_v1::Error::ToplevelAttached as u32
+            ))
+        );
+    }
+}
+
+/// GNOME's on-screen keyboard surrounding-text features (#1201, wire
+/// 0.68): the Shift decision reaches a 0.68 shell once per field change
+/// and never a 0.67 one; no decision is sent only to clear one. The
+/// held-delete command is refused from a shell that cannot have sent it.
+#[test]
+fn osk_auto_shift_and_delete_respect_the_0_68_minor() {
+    use std::io::Write;
+    use tuna_shell_control::{CommandKind, CommandStatus, ErrorKind, OskInput};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let path = dir.path().join("control.sock");
+    let mut hub =
+        ControlHub::bind(path.clone(), std::rc::Rc::new(TokenStore::new()), SEAT_NAME).unwrap();
+    let mut model = StateModel::new();
+    let mut shell = shell_peer(&mut hub, &mut model, &path, 68);
+    let mut old_shell = shell_peer(&mut hub, &mut model, &path, 67);
+    let shift = |shift| Message::OskAutoShift { shift };
+
+    hub.set_osk_auto_shift(1, Some(true));
+    hub.poll(&mut model);
+    assert_eq!(shell_read(&mut shell), shift(Some(true)));
+    // The same revision again: nothing; a new one, even unchanged: again.
+    hub.set_osk_auto_shift(1, Some(true));
+    hub.poll(&mut model);
+    assert!(shell_quiet(&mut shell));
+    hub.set_osk_auto_shift(2, Some(true));
+    hub.poll(&mut model);
+    assert_eq!(shell_read(&mut shell), shift(Some(true)));
+    hub.set_osk_auto_shift(3, Some(false));
+    hub.poll(&mut model);
+    assert_eq!(shell_read(&mut shell), shift(Some(false)));
+    // The field stops asking: cleared once, then quiet.
+    hub.set_osk_auto_shift(4, None);
+    hub.poll(&mut model);
+    assert_eq!(shell_read(&mut shell), shift(None));
+    hub.set_osk_auto_shift(5, None);
+    hub.poll(&mut model);
+    assert!(shell_quiet(&mut shell));
+    assert!(shell_quiet(&mut old_shell), "a 0.67 shell cannot decode it");
+
+    // A newcomer gets the current decision with its snapshot.
+    hub.set_osk_auto_shift(6, Some(true));
+    hub.poll(&mut model);
+    assert_eq!(shell_read(&mut shell), shift(Some(true)));
+    let mut late = shell_peer(&mut hub, &mut model, &path, 68);
+    assert_eq!(shell_read(&mut late), shift(Some(true)));
+    assert!(shell_quiet(&mut late));
+
+    // `toggleDelete` from a 0.67 shell is an unknown command; from a
+    // 0.68 shell it is applied.
+    let delete = |id| Message::Command {
+        id,
+        kind: CommandKind::OskInput {
+            input: OskInput::Delete { enabled: true },
+        },
+    };
+    old_shell.write_all(&encode_frame(&delete(7))).unwrap();
+    let outcome = hub.poll(&mut model);
+    assert!(outcome.osk_inputs.is_empty());
+    assert!(matches!(
+        shell_read(&mut old_shell),
+        Message::Error {
+            kind: ErrorKind::UnknownCommand,
+            ..
+        }
+    ));
+    shell.write_all(&encode_frame(&delete(8))).unwrap();
+    let outcome = hub.poll(&mut model);
+    assert_eq!(outcome.osk_inputs, [OskInput::Delete { enabled: true }]);
+    assert_eq!(
+        shell_read(&mut shell),
+        Message::CommandResult {
+            id: 8,
+            status: CommandStatus::Applied
+        }
+    );
 }
