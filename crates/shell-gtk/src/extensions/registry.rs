@@ -61,6 +61,7 @@ impl State {
 pub struct Entry {
     pub installed: Installed,
     pub enabled: bool,
+    pub developing: bool,
     pub state: State,
     /// Bumped on every launch: messages from an older connection are
     /// ignored.
@@ -106,6 +107,7 @@ pub const SAFE_MODE_REASON: &str = "is held back: the shell is in safe mode afte
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub enabled: BTreeSet<String>,
+    pub developing: BTreeSet<String>,
     pub disable_user_extensions: bool,
     pub revoked: BTreeMap<String, BTreeSet<Capability>>,
 }
@@ -113,6 +115,7 @@ pub struct Settings {
 #[derive(Debug, Default)]
 pub struct Registry {
     entries: BTreeMap<String, Entry>,
+    next_generation: u64,
     settings: Settings,
     problems: Vec<(std::path::PathBuf, String)>,
     tray_rules: Vec<SupersedeRule>,
@@ -161,12 +164,16 @@ impl Registry {
         let mut actions = Vec::new();
         let old_revoked = std::mem::replace(&mut self.settings, settings).revoked;
         self.problems = found.problems;
-        // Extensions that vanished from disk stop.
+        // A development session and a subsequently installed copy must
+        // not share state or a budget, even when their manifests match.
         let gone: Vec<String> = self
             .entries
-            .keys()
-            .filter(|id| !found.extensions.contains_key(*id))
-            .cloned()
+            .iter()
+            .filter(|(id, entry)| {
+                !found.extensions.contains_key(*id)
+                    || entry.developing != self.settings.developing.contains(*id)
+            })
+            .map(|(id, _)| id.clone())
             .collect();
         for id in gone {
             if let Some(e) = self.entries.remove(&id) {
@@ -179,11 +186,13 @@ impl Registry {
             }
         }
         for (id, installed) in found.extensions {
-            let enabled = self.settings.enabled.contains(&id);
+            let developing = self.settings.developing.contains(&id);
+            let enabled = developing || self.settings.enabled.contains(&id);
             let is_new = !self.entries.contains_key(&id);
             let entry = self.entries.entry(id.clone()).or_insert_with(|| Entry {
                 installed: installed.clone(),
                 enabled,
+                developing,
                 state: State::Off,
                 generation: 0,
                 budget: RestartBudget::new(),
@@ -196,14 +205,14 @@ impl Registry {
                     entry.state = State::Quarantined(SAFE_MODE_REASON.to_owned());
                 }
             }
-            let changed_binary = entry.installed != installed;
+            let manifest_changed = entry.installed != installed;
             entry.installed = installed;
             entry.enabled = enabled;
             let revoked_changed = old_revoked.get(&id) != self.settings.revoked.get(&id);
             let live = entry.state.live();
             let generation = entry.generation;
             let wanted = self.wanted(&self.entries[&id]);
-            if live && (!wanted || changed_binary || revoked_changed) {
+            if live && (!wanted || manifest_changed || revoked_changed) {
                 // Off, or relaunch with the new manifest or grant.
                 actions.push(Action::Stop {
                     id: id.clone(),
@@ -264,7 +273,8 @@ impl Registry {
         let Some(e) = self.entries.get_mut(id) else {
             return Vec::new();
         };
-        e.generation += 1;
+        self.next_generation += 1;
+        e.generation = self.next_generation;
         e.state = State::Starting;
         vec![Action::Launch {
             id: id.to_owned(),
@@ -311,6 +321,13 @@ impl Registry {
             id: id.to_owned(),
             generation,
         }];
+        if e.developing {
+            // Leave the lease and executable watch in place. A rebuild
+            // can recover even a binary that failed to launch.
+            e.state = State::Failed(reason);
+            actions.extend(self.tray_changed());
+            return actions;
+        }
         match e.budget.failed(now) {
             Decision::RestartAfter(delay) => {
                 e.state = State::Restarting;
@@ -360,6 +377,27 @@ impl Registry {
         };
         e.budget.reset();
         e.last_error = None;
+        self.relaunch(id)
+    }
+
+    /// A new image replaces the live process without charging or resetting
+    /// its budget. A failed development process waits for this update.
+    pub fn binary_updated(&mut self, id: &str) -> Vec<Action> {
+        if self
+            .entries
+            .get(id)
+            .is_some_and(|e| e.state.live() || e.developing)
+        {
+            return self.relaunch(id);
+        }
+        Vec::new()
+    }
+
+    fn relaunch(&mut self, id: &str) -> Vec<Action> {
+        let e = self.entries.get_mut(id).expect("known extension");
+        if e.developing {
+            e.last_error = None;
+        }
         let mut actions = Vec::new();
         if e.state.live() {
             actions.push(Action::Stop {
@@ -723,6 +761,84 @@ mod tests {
             )
             .is_empty());
         assert_eq!(rules(&r.welcomed("org.t.Tailscale", second)), Some(1));
+    }
+
+    #[test]
+    fn binary_update_restarts_only_its_owner_and_preserves_failure_history() {
+        let id = "org.t.Tailscale";
+        let peer = "org.t.Other";
+        let mut r = Registry::default();
+        let found = found(vec![
+            installed(id, TAILSCALE, Origin::System),
+            installed(peer, "", Origin::System),
+        ]);
+        r.reconcile(found, enabled(&[id, peer]));
+        let peer_generation = r.entry(peer).unwrap().generation;
+        let now = Instant::now();
+        let first = r.entry(id).unwrap().generation;
+        r.failed(id, first, &Fault::MissedHeartbeat, now);
+        let second = launched(&r.restart_due(id, first)).unwrap();
+        let update = r.binary_updated(id);
+        let third = launched(&update).unwrap();
+        assert_eq!(
+            update,
+            vec![
+                Action::Stop {
+                    id: id.into(),
+                    generation: second
+                },
+                Action::Launch {
+                    id: id.into(),
+                    generation: third
+                },
+            ]
+        );
+        assert_eq!(r.entry(peer).unwrap().generation, peer_generation);
+        assert!(r
+            .failed(id, second, &Fault::MissedHeartbeat, now)
+            .is_empty());
+        assert!(r.failed(id, third, &Fault::MissedHeartbeat, now).contains(
+            &Action::RestartAfter {
+                id: id.into(),
+                generation: third,
+                delay: Duration::from_secs(2),
+            }
+        ));
+    }
+
+    #[test]
+    fn failed_development_images_recover_on_rebuild_until_the_lease_ends() {
+        let id = "org.u.Dev";
+        let mut r = Registry::default();
+        let settings = Settings {
+            developing: [id.into()].into(),
+            ..Settings::default()
+        };
+        let find = || found(vec![installed(id, "", Origin::User)]);
+        let mut generation = launched(&r.reconcile(find(), settings)).unwrap();
+        let now = Instant::now();
+        for _ in 0..5 {
+            assert_eq!(
+                r.failed(id, generation, &Fault::MissedHeartbeat, now),
+                vec![Action::Stop {
+                    id: id.into(),
+                    generation
+                },]
+            );
+            generation = launched(&r.binary_updated(id)).unwrap();
+        }
+        assert_eq!(
+            r.reconcile(Found::default(), Settings::default()),
+            vec![Action::Stop {
+                id: id.into(),
+                generation
+            },]
+        );
+        let new = launched(&r.reconcile(find(), enabled(&[id]))).unwrap();
+        assert_ne!(new, generation);
+        assert!(r
+            .failed(id, generation, &Fault::MissedHeartbeat, now)
+            .is_empty());
     }
 
     #[test]

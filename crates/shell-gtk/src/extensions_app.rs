@@ -23,6 +23,8 @@
 
 mod extension_settings;
 mod extensions_search;
+mod extensions_app_dev;
+mod extensions_dev_dir;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -78,6 +80,10 @@ const SEARCH_XML: &str = r#"<node>
 const SEARCH_ICON: &str = "application-x-addon-symbolic";
 
 fn main() -> glib::ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|command| command == "dev") {
+        return extensions_app_dev::run(args);
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -313,7 +319,9 @@ fn list(bus: Option<&gio::DBusConnection>) -> Vec<serde_json::Value> {
         .and_then(|v| v.child_value(0).str().map(str::to_owned))
         .and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(&json).ok())
     });
-    if let Some(list) = from_shell {
+    if let Some(mut list) = from_shell {
+        // A development lease is owned by its CLI, not by saved settings.
+        list.retain(|item| text(item, "origin") != "development");
         return list;
     }
     let found = tuna_extension::discovery::discover(&tuna_extension::discovery::default_dirs());

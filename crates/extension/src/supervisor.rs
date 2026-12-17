@@ -133,6 +133,11 @@ fn output(manifest: &Manifest, priority: u8) -> Stdio {
 /// extension's id (`SYSLOG_IDENTIFIER`), or to the shell's own output
 /// where there is no journald.
 pub fn launch(manifest: &Manifest) -> io::Result<Launched> {
+    launch_with_stderr(manifest, output(manifest, crate::journal::WARNING))
+}
+
+/// Spawn as usual, but send stderr to the development command.
+pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Launched> {
     let (ours, theirs) = UnixStream::pair()?;
     let exec: &Path = &manifest.exec;
     let mut command = Command::new(exec);
@@ -142,7 +147,7 @@ pub fn launch(manifest: &Manifest) -> io::Result<Launched> {
         .current_dir("/")
         .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(output(manifest, crate::journal::INFO))
-        .stderr(output(manifest, crate::journal::WARNING));
+        .stderr(stderr);
     let child = command.spawn()?;
     limit(&child);
     Ok(Launched {

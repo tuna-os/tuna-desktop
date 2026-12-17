@@ -144,7 +144,7 @@ pub fn discover(dirs: &[(PathBuf, Origin)]) -> Found {
             .collect();
         paths.sort();
         for path in paths {
-            match read(&path, *origin) {
+            match read_manifest(&path, *origin) {
                 Ok(manifest) => {
                     if let Some(existing) = found.extensions.get(&manifest.id) {
                         found
@@ -168,8 +168,22 @@ pub fn discover(dirs: &[(PathBuf, Origin)]) -> Found {
     found
 }
 
-fn read(path: &Path, origin: Origin) -> Result<Manifest, String> {
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+/// Read and validate one manifest with the same limits as discovery.
+pub fn read_manifest(path: &Path, origin: Origin) -> Result<Manifest, String> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    // A watched, user-writable directory must not block the shell if a
+    // file named *.toml is a FIFO instead of a manifest.
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| e.to_string())?;
+    let file = fs::File::from(fd);
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("not a regular manifest file".into());
+    }
     let mut text = String::new();
     file.take(MAX_MANIFEST_BYTES + 1)
         .read_to_string(&mut text)
@@ -210,6 +224,22 @@ mod tests {
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn discovery_refuses_a_fifo_and_still_loads_regular_manifests() {
+        use rustix::fs::{mkfifoat, Mode, CWD};
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("org.example.Pipe.toml");
+        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        write(dir.path(), "org.example.Regular", "");
+        let found = discover(&[(dir.path().to_owned(), Origin::User)]);
+        assert_eq!(
+            found.problems,
+            vec![(fifo, "not a regular manifest file".into())]
+        );
+        assert!(found.extensions.contains_key("org.example.Regular"));
     }
 
     #[test]

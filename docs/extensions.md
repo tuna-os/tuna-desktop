@@ -185,6 +185,35 @@ predates the fields ignores them, so this is an append-only addition to
 API 1 under the same `send-notification` capability. In the Rust SDK they are
 `protocol::Event::NotificationAction` and `protocol::NotifyAction`.
 
+### Trying a local build
+
+From a terminal in a running Tuna session, use a manifest outside the
+installed extension directories:
+
+```sh
+tuna-extensions dev ./org.example.Hello.toml
+```
+
+The shell runs it for as long as the command is open. Rebuild the executable
+in place (an atomic rename over it works too) and the shell restarts that
+extension. The command streams the extension's raw stderr to your terminal.
+If the extension crashes, the shell waits for the next rebuild instead of
+retrying automatically or spending the installed extension crash budget.
+Press Ctrl+C to stop the extension and remove its contributions and its
+entry from the Extensions list.
+
+For a program that needs no shell contributions, you can pass the binary
+directly (`tuna-extensions dev ./my-extension`). It receives
+`TUNA_EXTENSION_ID=org.tuna.extensions.Development` and no capabilities.
+To draw an indicator or make any other contribution, pass a manifest that
+declares the required capabilities.
+
+A development extension is user-scoped. It cannot take the ID of an
+installed extension, respects `disable-user-extensions` and any revoked
+capabilities for its ID, and does not write extension settings. Registration
+uses the user's private runtime directory; the shell exposes no D-Bus
+method to start an arbitrary executable.
+
 ### Limits and crash containment
 
 | Bound | Value |
@@ -299,7 +328,7 @@ the owner's executable and `argv[0]`, so `tailscale systray` matches
 | Key | Meaning |
 |---|---|
 | `enabled-extensions` (`as`) | Ids to run |
-| `disable-user-extensions` (`b`) | Ignore extensions under `~/.local/share` |
+| `disable-user-extensions` (`b`) | Ignore extensions from user directories, including development extensions |
 | `revoked-capabilities` (`a{sas}`) | Id to the capabilities taken back. A running extension restarts without them at once |
 | `gnome-migrated` (`b`) | Set after the one-time import below |
 
@@ -337,6 +366,13 @@ expanded when it has none. `tuna-extensions --extension <id>` (or
 `builtin:<id>`, as `builtin:dock`) does the same from the command line.
 `org.gnome.desktop.search-providers` can disable or reorder it like any
 provider.
+
+The shell notices manifests being added, edited or removed without a
+manual reload or a new login. A new manifest is listed automatically and
+runs if its ID is already enabled; removing a manifest removes its
+extension and contributions if no other copy supplies that ID. Replacing a
+running extension's executable restarts only that extension, without
+spending or resetting its crash budget.
 
 The window also changes settings (#1573). Every row is bound to the key
 the shell or the extension already watches (`g_settings_bind`), so a
