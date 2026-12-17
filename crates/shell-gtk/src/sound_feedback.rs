@@ -158,10 +158,20 @@ pub fn play_event(id: &str, description: &str) {
     let _ = spawn_player(&settings, &["--id", id, "--description", description]);
 }
 
+fn player_argv(args: &[&str], theme_name: &str) -> Vec<String> {
+    let mut argv: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    let trimmed = theme_name.trim();
+    if !trimmed.is_empty() {
+        argv.push("--property".to_owned());
+        argv.push(format!("canberra.xdg-theme.name={trimmed}"));
+    }
+    argv
+}
+
 /// One `canberra-gtk-play` run in `org.gnome.desktop.sound`'s
 /// `theme-name`, killed with the shell and after five seconds at most.
 fn spawn_player(settings: &gio::Settings, args: &[&str]) -> Option<gio::Subprocess> {
-    let theme = format!("canberra.xdg-theme.name={}", settings.string("theme-name"));
+    let owned = player_argv(args, &settings.string("theme-name"));
     let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
     );
@@ -177,11 +187,7 @@ fn spawn_player(settings: &gio::Settings, args: &[&str]) -> Option<gio::Subproce
         libc::alarm(5);
     });
     let mut argv: Vec<&std::ffi::OsStr> = vec![std::ffi::OsStr::new("canberra-gtk-play")];
-    argv.extend(args.iter().map(std::ffi::OsStr::new));
-    argv.extend([
-        std::ffi::OsStr::new("--property"),
-        std::ffi::OsStr::new(&theme),
-    ]);
+    argv.extend(owned.iter().map(std::ffi::OsStr::new));
     launcher.spawn(&argv).ok()
 }
 
@@ -257,5 +263,32 @@ mod tests {
             ])
         );
         assert_eq!(notification_args(&Sound::default()), None);
+    }
+
+    #[test]
+    fn custom_and_empty_theme_names_build_expected_player_arguments() {
+        assert_eq!(
+            player_argv(
+                &[
+                    "--id",
+                    "audio-volume-change",
+                    "--description",
+                    "Volume changed"
+                ],
+                "__custom",
+            ),
+            vec![
+                "--id",
+                "audio-volume-change",
+                "--description",
+                "Volume changed",
+                "--property",
+                "canberra.xdg-theme.name=__custom",
+            ]
+        );
+        assert_eq!(
+            player_argv(&["--id", "audio-volume-change"], ""),
+            vec!["--id", "audio-volume-change"]
+        );
     }
 }
