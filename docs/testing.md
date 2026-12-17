@@ -32,6 +32,15 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
 [Merge queue](#merge-queue)). Both `select-lanes` and `check` always run.
+`check` is a join: `check-rust` (fmt, clippy, the workspace and vendored
+crate tests, the audit and the PAM, shortcut and session lock proofs),
+`check-python` (the scripts' unit tests) and `check-static` (test strategy,
+rename guard, doc references, maintained media, budget ratchet, settings
+inventory, cursor assets) run in parallel, and `check` fails unless all
+three passed. A draft pull request runs those alone, and its `ci-gate`
+fails ("draft: proof lanes not run; mark ready for review to run them"), so
+auto-merge and the merge queue never act on a draft run's gate; the
+`ready_for_review` run supersedes it.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 
@@ -56,12 +65,16 @@ the PR against its base, and picks the proof lanes the change can affect:
   and `/etc/pam.d/tuna-lock-fingerprint`): `journey`, whose disposable Debian
   lifecycle fails when `tuna-lock`'s bytes drift from the released package's,
   plus the core lanes and every package consumer.
-- anything else (crates, `share/`, other scripts): `gtk-shell` and
-  `desktop-proofs` plus a round-robin slice of the other end-to-end lanes,
-  rotated by run number.
-  The slice size is the repository variable `CI_ROUND_ROBIN_SIZE`
-  (default 2); each push to a PR covers a different slice and `main` runs
-  them all after merge.
+- anything else (crates, `share/`, other scripts), and code whose owned
+  lanes include `gtk-shell` and `desktop-proofs` (the greeter, `crates/gdm`,
+  `share/pam.d/`): every lane a push to `main` runs. This is the
+  `PR_FULL_BATTERY` switch in `scripts/ci-select-lanes`, on by default. Set
+  it to `False` to return to `gtk-shell` and `desktop-proofs` plus a
+  round-robin slice of the other end-to-end lanes, rotated by run number;
+  the slice size is the repository variable `CI_ROUND_ROBIN_SIZE`
+  (default 2), each push to a PR covers a different slice and `main` runs
+  them all after merge. The narrower rules above (a lane's own script,
+  docs, a `ci.yml` edit to lane jobs) apply either way.
 - the native Core consumer inside `marlin-vm` (`core-apps-image`, every
   `core-apps-leg` and the `native-core-apps` join) is selected as one by the
   selector's second output, `core_apps`: on a pull request only when
@@ -71,9 +84,10 @@ the PR against its base, and picks the proof lanes the change can affect:
 
 The step summary of `select-lanes` names the chosen lanes and why.
 Independent lanes start after selection, without waiting for workspace
-tests. GTK and grid-cancel comparison (`desktop-proofs`) admission still
-require the successful current-run `check`; the ledger also consumes its
-test list, and image publication waits for it. Package and screenshot
+tests; `select-lanes` publishes the tested revision (`tested_sha`). GTK and
+grid-cancel comparison (`desktop-proofs`) admission still require the
+successful current-run `check`; the ledger also consumes `check-rust`'s
+test list, and image publication waits for `check`. Package and screenshot
 consumers still wait for their producing proof jobs.
 
 `ci-gate` requires both infrastructure jobs to succeed and fails when any
@@ -197,8 +211,9 @@ Tool consumers sparsely check out `.ci-workflow-tools` at the immutable
 action invokes its paired installer through `GITHUB_ACTION_PATH` and hashes
 those actual workflow-owned files, not similarly named candidate files.
 Older PR heads need not contain the cache action or staged installer.
-The required `check` job tests the PR merge ref and exports its actual
-`tested_sha`; GTK authentication and grid comparison proofs
+The required check jobs test the PR merge ref (`github.sha`), which
+`select-lanes` exports as `tested_sha` and `check-rust` asserts is its
+checked-out `HEAD`; GTK authentication and grid comparison proofs
 check out that exact revision. Admission separately validates the workflow
 event commit, checked output, clean checkout/tree and API triggering head,
 so a green job's `head_sha` is never mistaken for its tested merge tree.
@@ -216,7 +231,8 @@ shared nightly dependency cache, separate from other jobs and profiles.
 
 Ubuntu keys include the native distro ID/version in addition to the
 pinned cache action's compiler, architecture, environment and dependency
-identity. `check` includes the standalone `third-party/reis` and
+identity. `check-rust` keeps the single check job's cache key
+(`shared-key: <distro>-check`) and includes the standalone `third-party/reis` and
 `third-party/smithay` targets. Grid comparison has separate cached
 old/fixed targets under `target/ci-grid`, keyed to its reviewed old source.
 Setting `CARGO_TARGET_DIR` opts its proof script into persistent build

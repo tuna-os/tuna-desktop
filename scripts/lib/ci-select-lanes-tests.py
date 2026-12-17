@@ -20,8 +20,10 @@ _loader.exec_module(m)
 COLOUR_SOURCES = ("crates/compositor/src/color_manager", "crates/compositor/src/screencast.rs")
 COLOUR_LANES = ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"]
 
-def pr(*changed, run=0, size=2):
-    return m.select("pull_request", run, size, list(changed))[0]
+def pr(*changed, run=0, size=2, full_battery=False):
+    # Most cases pin the per-path rules under the rotation; PrFullBattery
+    # covers the default, where code runs every lane.
+    return m.select("pull_request", run, size, list(changed), full_battery=full_battery)[0]
 
 
 class Selection(unittest.TestCase):
@@ -566,6 +568,58 @@ class Selection(unittest.TestCase):
             self.assertNotIn("marlin-image", pr("crates/compositor/src/lib.rs", run=run))
 
 
+class PrFullBattery(unittest.TestCase):
+    """PR_FULL_BATTERY: a ready pull request's code runs every lane push runs."""
+
+    BATTERY = [lane for lane in m.LANES if lane not in m.MERGE_QUEUE]
+
+    def test_it_is_on_by_default(self):
+        self.assertIs(m.PR_FULL_BATTERY, True)
+        self.assertEqual(m.select("pull_request", 0, 2, ["crates/compositor/src/lib.rs"])[0], self.BATTERY)
+
+    def test_code_runs_every_lane_on_every_run(self):
+        for path in ("crates/compositor/src/lib.rs", "crates/shell-gtk/src/panel.rs",
+                     "share/tuna-desktop/x.conf", "crates/compositor/src/drm.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertEqual(pr(path, run=run, full_battery=True), self.BATTERY)
+        # Code beside docs and a lane's own script is still code.
+        self.assertEqual(pr("docs/x.md", "scripts/tuna-scroll-proof", "crates/output/src/lib.rs",
+                            full_battery=True), self.BATTERY)
+
+    def test_code_whose_lanes_include_core_runs_every_lane(self):
+        for path in ("crates/greeter/src/main.rs", "crates/gdm/src/lib.rs", "share/pam.d/tuna-lock"):
+            self.assertTrue(set(m.CORE) <= set(pr(path)), path)
+            self.assertEqual(pr(path, full_battery=True), self.BATTERY, path)
+
+    def test_narrow_rules_and_docs_keep_their_selection(self):
+        for changed, lanes in ((["README.md", "docs/perf/x.md"], []),
+                               (["scripts/ci-select-lanes"], []),
+                               (["scripts/tuna-scroll-proof"], ["desktop-proofs"]),
+                               (["scripts/tuna-vm-lane"], ["arch-package", "marlin-vm"])):
+            self.assertEqual(pr(*changed, full_battery=True), lanes, changed)
+        self.assertEqual(m.select("pull_request", 0, 2, [m.WORKFLOW], {"drm-smoke"}, full_battery=True)[0],
+                         ["drm-smoke", "arch-package", "marlin-vm"])
+        # Shared CI input still runs every lane, the queue smoke included.
+        self.assertEqual(pr("Cargo.lock", full_battery=True), m.LANES)
+
+    def test_other_events_are_unchanged(self):
+        for full_battery in (True, False):
+            self.assertEqual(m.select("merge_group", 3, 2, ["crates/x/src/lib.rs"],
+                                      full_battery=full_battery)[0], m.MERGE_QUEUE)
+            self.assertEqual(m.select("push", 3, 2, [], full_battery=full_battery)[0], self.BATTERY)
+
+    def test_switch_off_restores_core_and_the_rotation(self):
+        lanes = pr("crates/compositor/src/lib.rs", run=1, full_battery=False)
+        self.assertEqual(set(lanes) - {"arch-package", "marlin-vm"}, set(m.CORE + m.rotation(1, 2)))
+
+    def test_cli_follows_the_switch(self):
+        out = subprocess.run([str(ROOT / "scripts/ci-select-lanes"), "--event", "pull_request", "--changed", "-"],
+                             input="crates/compositor/src/lib.rs\n", text=True, capture_output=True,
+                             check=True, cwd=ROOT).stdout
+        self.assertIn("lanes=" + json.dumps(self.BATTERY, separators=(",", ":")), out.splitlines())
+
+
 class CoreApps(unittest.TestCase):
     """The native Core consumer (image, every leg, join) is selected as one."""
 
@@ -781,8 +835,11 @@ jobs:
                          {"arch-package", "portal-security", "remote-security", "niri-parity",
                           "blur-parity", "session-restore-gtk", "marlin-image", "marlin-vm",
                           "parity-ledger"})
-        self.assertEqual(lanes("check"), {"parity-ledger"})
-        self.assertEqual(lanes("ci-gate"), set())
+        # check-rust uploads the test list parity-ledger resolves; the
+        # other check jobs and the join feed no lane.
+        self.assertEqual(lanes("check-rust"), {"parity-ledger"})
+        for job in ("check", "check-python", "check-static", "ci-gate"):
+            self.assertEqual(lanes(job), set(), job)
         # The journey no longer waits for check, yet its shots still feed the ledger and docs.
         self.assertEqual(lanes("journey"), {"journey", "parity-ledger", "docs-shots"})
         # The consolidated proofs' shots feed docs-shots; the smoke feeds nothing.
@@ -866,7 +923,7 @@ class WorkflowSync(unittest.TestCase):
         # Jobs calling a reusable workflow run no script of this repository's
         # lanes: scripts/ci-select-workflows picks them.
         lane_jobs = {name: job for name, job in self.jobs.items()
-                     if name not in ("check", "select-lanes", "ci-gate") and "uses" not in job}
+                     if name not in m.WORKFLOW_ALWAYS_ON_JOBS | {"select-lanes"} and "uses" not in job}
         tracked = subprocess.run(["git", "ls-files", "justfile", "scripts"], cwd=ROOT, check=True,
                                  capture_output=True, text=True).stdout.split()
         texts = {}
@@ -1018,14 +1075,86 @@ class WorkflowSync(unittest.TestCase):
         # The gate must not be skipped for the event, and a merge group's
         # jobs take GitHub-hosted ubuntu-24.04 (never a self-hosted slot).
         self.assertEqual(self.jobs["ci-gate"]["if"], "${{ !cancelled() }}")
-        self.assertIn("github.event_name != 'merge_group'", self.jobs["check"]["runs-on"])
-        self.assertTrue(self.jobs["check"]["runs-on"].endswith("|| 'ubuntu-24.04' }}"))
+        for name in m.CHECK_JOBS:
+            self.assertIn("github.event_name != 'merge_group'", self.jobs[name]["runs-on"], name)
+            self.assertTrue(self.jobs[name]["runs-on"].endswith("|| 'ubuntu-24.04' }}"), name)
         # Canonical media is compared with the group's base, not with a
         # pull request base or a push's previous head, neither of which a
         # merge group has.
-        media = next(s for s in self.jobs["check"]["steps"]
+        media = next(s for name in m.CHECK_JOBS for s in self.jobs[name]["steps"]
                      if "MEDIA_BASE_SHA" in (s.get("env") or {}))
         self.assertIn("github.event.merge_group.base_sha", media["env"]["MEDIA_BASE_SHA"])
+
+    def test_check_joins_its_parallel_jobs(self):
+        # Every consumer of `check` (ci-gate, parity-ledger, gtk-shell and
+        # desktop-proofs admission, vm-release) means all three parts.
+        join = self.jobs["check"]
+        self.assertEqual(set(self.needs(join)), m.CHECK_JOBS - {"check"})
+        self.assertEqual(join["if"], "${{ !cancelled() }}")
+        script = join["steps"][-1]["run"]
+        self.assertIn("jq -e 'all(.[]; .result == \"success\")'", script)
+        for name in m.CHECK_JOBS - {"check"}:
+            self.assertEqual(self.needs(self.jobs[name]), [], name)
+            self.assertNotIn("if", self.jobs[name], name)
+        # check-rust's tested source is the sha select-lanes publishes.
+        record = next(s for s in self.jobs["check-rust"]["steps"] if s.get("id") == "checked-source")
+        self.assertIn('if [ "$sha" != "$GITHUB_SHA" ]', record["run"])
+        # One cache key, the old check job's, so main's cache stays warm.
+        cache = next(s for s in self.jobs["check-rust"]["steps"] if "rust-cache" in s.get("uses", ""))
+        self.assertEqual(cache["with"]["shared-key"], "${{ steps.cache-platform.outputs.distro }}-check")
+
+    def test_proof_jobs_take_the_tested_sha_from_select_lanes(self):
+        job = self.jobs["select-lanes"]
+        self.assertEqual(job["outputs"]["tested_sha"], "${{ steps.tested.outputs.sha }}")
+        step = next(s for s in job["steps"] if s.get("id") == "tested")
+        self.assertEqual(step["run"], 'echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"')
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertNotIn("needs.check.outputs", text)
+        for name in ("gtk-shell", "desktop-proofs"):
+            self.assertEqual(self.jobs[name]["env"]["TUNA_CI_CHECKED_SHA"],
+                             "${{ needs.select-lanes.outputs.tested_sha }}")
+
+    def test_only_jobs_that_need_a_green_check_wait_for_it(self):
+        # gtk-shell and desktop-proofs admit their proofs only after this
+        # run's green check; marlin-image publishes nothing before it;
+        # parity-ledger reads its test list; the gate and the join judge it.
+        waiting = {name for name, job in self.jobs.items() if "check" in self.needs(job)}
+        self.assertEqual(waiting, {"gtk-shell", "desktop-proofs", "marlin-image", "parity-ledger", "ci-gate"})
+        self.assertIn("check-rust", self.needs(self.jobs["parity-ledger"]))
+
+    def gate(self, draft, results):
+        script = self.jobs["ci-gate"]["steps"][-1]["run"]
+        env = {"PATH": "/usr/bin:/bin", "DRAFT": draft, "RESULTS": json.dumps(results)}
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+
+    @unittest.skipUnless(subprocess.run(["sh", "-c", "command -v jq"], capture_output=True).returncode == 0,
+                         "needs jq")
+    def test_the_gate_fails_a_draft_run(self):
+        # A draft runs select-lanes and check only; its gate fails so that
+        # auto-merge and the queue wait for the ready_for_review run.
+        green = {name: {"result": "success", "outputs": {}} for name in self.needs(self.jobs["ci-gate"])}
+        green["select-lanes"]["outputs"] = {"core_apps": "false"}
+        drafted = dict(green, **{name: {"result": "skipped"} for name in m.LANES if name in green})
+        draft = self.gate("true", drafted)
+        self.assertNotEqual(draft.returncode, 0)
+        self.assertIn("::error::draft: proof lanes not run; mark ready for review to run them", draft.stdout)
+        self.assertEqual(self.gate("false", drafted).returncode, 0)
+        self.assertEqual(self.gate("", green).returncode, 0)
+        for part in m.CHECK_JOBS:
+            with self.subTest(part=part):
+                self.assertNotEqual(self.gate("false", dict(green, **{part: {"result": "failure"}})).returncode, 0)
+
+    def test_select_lanes_reports_the_real_draft_state(self):
+        # The draft output is the pull request's current state, before a
+        # lower stacked pull request is sent down the check-only path.
+        job = self.jobs["select-lanes"]
+        self.assertEqual(job["outputs"]["draft"], "${{ steps.lanes.outputs.draft }}")
+        run = next(s for s in job["steps"] if s.get("id") == "lanes")["run"]
+        record = run.index('echo "draft=${DRAFT:-false}" >> "$GITHUB_OUTPUT"')
+        self.assertLess(run.index('DRAFT=$(gh api'), record)
+        self.assertLess(record, run.index('if [ -n "$STACK_SIZE" ]; then'))
+        self.assertEqual(self.jobs["ci-gate"]["steps"][-1]["env"]["DRAFT"],
+                         "${{ needs.select-lanes.outputs.draft }}")
 
     def test_journey_installs_gsd_xsettings_for_the_x11_frame_gates(self):
         # tuna-x11-frames-proof.sh runs the distribution's gsd-xsettings;
@@ -1080,11 +1209,11 @@ class WorkflowSync(unittest.TestCase):
                 self.assertIn("github.event_name == 'pull_request'", str(job.get("if", "")), name)
                 continue
             gated = re.findall(pattern, str(job.get("if", "")))
-            if name not in ("select-lanes", "check", "ci-gate"):
+            if name not in m.WORKFLOW_ALWAYS_ON_JOBS | {"select-lanes"}:
                 self.assertTrue(gated, f"{name} runs whatever the selection")
             if not gated or any(lane in lanes for lane in gated):
                 running.add(name)
-        self.assertEqual(running, {"select-lanes", "check", "gtk-shell-smoke", "ci-gate"})
+        self.assertEqual(running, {"select-lanes", "gtk-shell-smoke", "ci-gate"} | m.CHECK_JOBS)
         for name in running - {"ci-gate"}:
             self.assertLessEqual(set(self.needs(self.jobs[name])), running, name)
 

@@ -179,7 +179,8 @@ the merge-ref workflow invoked `scripts/lib/a11y-focus-proof-tests.py`,
 but the explicit older head checkout lacked it, so `check` stopped with
 `[Errno 2] No such file or directory`. Checking out the merge ref preserves
 the real predicate suite instead of adding a placeholder or making it
-optional. The check job exports its actual checked commit as `tested_sha`;
+optional. `select-lanes` exports that commit (`github.sha`) as
+`tested_sha`, and `check-rust` fails if its checked-out `HEAD` differs;
 the authentication and grid comparison proofs check out that
 exact output. Their admission receipts bind it to the checkout and commit
 tree separately from the API's triggering `head_sha` (the PR head, not its
@@ -244,16 +245,19 @@ Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
 - `select-lanes` and `check` always run; a **draft** pull request runs nothing
-  else (marking it ready for review starts the proof lanes), and its `check`
-  runs GitHub-hosted ([What runs where](#what-runs-where)).
-- The GitHub-hosted lanes (`arch-package`, `drm-smoke`,
-  `gdm51-native-package`, and through them `marlin-vm`, `marlin-image` and
-  the `arch-package` consumers) wait for `check`, so a red `check` does not
-  also burn hosted minutes. `check` takes about 10 minutes (run
-  42332450103: `cargo test` 194 s, `maintained-media-tests` 69 s, apt 52 s).
-  The self-hosted `journey` and `orca-speech` run beside it; `ci-gate` still
-  fails when `check` does. `fprint-phase-proof`, `desktop-proofs` and
-  `gtk-shell` wait for `check`: they check out its `tested_sha` output.
+  else (marking it ready for review starts the proof lanes), its `check`
+  runs GitHub-hosted ([What runs where](#what-runs-where)), and its
+  `ci-gate` fails, so auto-merge cannot enqueue it on a draft run's gate
+  (#1851 and #1242 were, before the ready run proved anything).
+- `check` joins three parallel jobs, `check-rust`, `check-python` and
+  `check-static`, and fails unless all three passed (the single job took
+  14-16 min; `check-rust`, bound by `cargo test --workspace`, is the
+  longest). Most proof lanes (`arch-package`, `drm-smoke`, `hotplug`,
+  `gdm51-native-package`, `journey`, `orca-speech` and what follows them)
+  start right after `select-lanes`, beside `check`; `ci-gate` still fails
+  when `check` does. `desktop-proofs` and `gtk-shell` wait for `check`:
+  their admission requires this run's green `check`. `marlin-image` waits
+  for it before publishing. They check out `select-lanes`' `tested_sha`.
   `desktop-proofs` is one job for three short nested-session proofs that
   share a build: the grid-cancel comparison, then `tuna-app-content` and
   `tuna-scroll-proof` on the comparison's fixed build. Each keeps its own
@@ -265,10 +269,11 @@ it can affect:
   proof script picks that lane, an edit confined to some jobs of `ci.yml`
   picks those jobs' lanes plus every job that downloads their artifacts
   (derived from `needs:` and `download-artifact` in `ci.yml`: an
-  `arch-package` edit also picks its package consumers, a `check` edit picks
-  `parity-ledger`), and any other code picks `gtk-shell` and
-  `desktop-proofs` plus a rotating slice. Shared CI inputs still pick every
-  lane, `gtk-shell-smoke` included.
+  `arch-package` edit also picks its package consumers, a `check-rust` edit
+  picks `parity-ledger`), and any other code picks every lane a push runs
+  (`PR_FULL_BATTERY`; off, `gtk-shell` and `desktop-proofs` plus a rotating
+  slice). Shared CI inputs still pick every lane, `gtk-shell-smoke`
+  included.
 - A newer push supersedes the older run (`concurrency` with
   `cancel-in-progress`, except for `main`). The superseded run queues no
   `ci-gate` ([below](#queue-supersession-and-closed-pull-requests)).

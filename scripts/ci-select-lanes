@@ -7,8 +7,11 @@ Usage:
 Prints `lanes=<JSON array>`, the marlin-vm legs as `vm_matrix=<JSON>`
 (VM_PRIMARY etc. below) and `core_apps=true|false` for $GITHUB_OUTPUT; the
 reason goes to stderr and, when set, $GITHUB_STEP_SUMMARY. The `select-lanes`
-and `check` jobs always run and are not proof lanes. A draft pull request
-(--draft) runs no proof lane until it is marked ready for review.
+and `check` jobs (CHECK_JOBS: the `check` aggregator and the parallel jobs it
+joins) always run and are not proof lanes. A draft pull request (--draft)
+runs no proof lane until it is marked ready for review, and ci.yml's ci-gate
+fails on it, so a draft run's gate can never be the green one auto-merge or
+the merge queue acts on.
 
 `core_apps` selects the native Core consumer inside the marlin-vm lane as a
 whole: its image job, every leg and their join run together or not at all.
@@ -49,11 +52,16 @@ commit, or --changed) can affect:
 - code whose proof is a rotated lane's (the login screen's crate and the
   compositor's login-screen services: orca-speech's G-GREETER-ORCA, OWNED)
   runs CORE plus that lane, without the rotation;
-- anything else (crates, share/, other scripts) runs CORE plus a
-  round-robin slice of ROTATION: K lanes starting at
-  (run_number * K) mod len(ROTATION), K from --size, $CI_ROUND_ROBIN_SIZE
-  or 2. Every rotated lane runs on main after merge either way. Code a lane
-  is the only end-to-end proof of (CODE_OWNED) also runs that lane.
+- anything else (crates, share/, other scripts) is code. With
+  PR_FULL_BATTERY (on by default) code runs every lane push runs, as does
+  code whose owned lanes include CORE; the rules above that select lanes
+  without CORE (a lane's own proof script or fixtures, its tests, a ci.yml
+  edit to lane jobs) and docs-only changes keep their narrower selection.
+  With PR_FULL_BATTERY off, code runs CORE plus a round-robin slice of
+  ROTATION: K lanes starting at (run_number * K) mod len(ROTATION), K from
+  --size, $CI_ROUND_ROBIN_SIZE or 2, and every rotated lane first runs on
+  main after merge. Code a lane is the only end-to-end proof of
+  (CODE_OWNED) also runs that lane.
 
 Lanes that consume another lane's artifacts pull in their producers.
 """
@@ -87,6 +95,12 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 # covers drag paths no rotated lane does, and the app content and
 # scroll-mode strip proofs on its build.
 CORE = ["desktop-proofs", "gtk-shell"]
+
+# A ready pull request whose change is code runs every lane push runs
+# (all of LANES but MERGE_QUEUE), not CORE plus a rotated slice: a
+# regression in a lane the rotation skipped otherwise first failed on main.
+# Set it False to return to CORE + ROTATION (docs/testing.md).
+PR_FULL_BATTERY = True
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
@@ -574,8 +588,11 @@ WORKFLOW_JOB_LANE = {
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
+# The check jobs: three run in parallel and `check` joins them, so every
+# job, script and document naming `check` waits for all three.
+CHECK_JOBS = {"check", "check-rust", "check-python", "check-static"}
 # Jobs that run on every pull request regardless of selection.
-WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate"}
+WORKFLOW_ALWAYS_ON_JOBS = CHECK_JOBS | {"ci-gate"}
 
 
 def matches(path, patterns):
@@ -685,17 +702,21 @@ def workflow_texts(base):
     return old.stdout, new.stdout
 
 
-def select(event, run_number, size, changed, wf_lanes=None):
+def select(event, run_number, size, changed, wf_lanes=None, full_battery=None):
     """Return (lanes in LANES order, human-readable reason).
 
     wf_lanes: lanes touched by this change's ci.yml edit (workflow_lanes);
-    None treats any ci.yml edit as a shared CI input.
+    None treats any ci.yml edit as a shared CI input. full_battery: whether
+    a pull request's code runs every lane (default PR_FULL_BATTERY) or CORE
+    plus the rotation.
     """
+    if full_battery is None:
+        full_battery = PR_FULL_BATTERY
     if event == "merge_group":
         return list(MERGE_QUEUE), "merge_group: the merge queue's fast battery; every lane runs on main"
     if event != "pull_request":
         return [lane for lane in LANES if lane not in MERGE_QUEUE], f"{event}: every lane"
-    chosen, reasons, code = set(), [], []
+    chosen, reasons, code, core_code = set(), [], [], []
     for path in changed:
         if path == WORKFLOW and wf_lanes is not None:
             chosen.update(wf_lanes)
@@ -714,6 +735,8 @@ def select(event, run_number, size, changed, wf_lanes=None):
         if owned is not None:
             chosen.update(owned)
             reasons.append(f"{path} -> {', '.join(owned)}")
+            if set(CORE) <= set(owned):
+                core_code.append(path)
         elif not matches(path, NO_LANE):
             code.append(path)
             also = [lane for pattern, lanes in CODE_OWNED
@@ -721,7 +744,11 @@ def select(event, run_number, size, changed, wf_lanes=None):
             if also:
                 chosen.update(also)
                 reasons.append(f"{path} -> {', '.join(also)}")
-    if code:
+    if full_battery and (code or core_code):
+        chosen.update(lane for lane in LANES if lane not in MERGE_QUEUE)
+        reasons.append(f"{len(code) + len(core_code)} code path(s), e.g. {(code or core_code)[0]} -> "
+                       "every lane push runs (PR_FULL_BATTERY)")
+    elif code:
         rotated = rotation(run_number, size)
         chosen.update(CORE + rotated)
         reasons.append(f"{len(code)} code path(s), e.g. {code[0]} -> "
