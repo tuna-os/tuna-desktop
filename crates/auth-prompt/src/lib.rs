@@ -50,6 +50,12 @@ pub const DEFAULT_QUESTION: &str = "Password";
 pub const LEGACY_FAILED: &str = "Sorry, that didn't work. Please try again.";
 /// userVerifier.js `_reportInitError`: a conversation that could not start.
 pub const INIT_ERROR: &str = "Authentication error";
+/// How long the lock prompt may wait on its conversations with the entry
+/// shut and nothing arriving before it resets itself
+/// ([`Host::stall_reset_ms`]). Past the compositor's own bounds on a
+/// lock conversation (a 30 s backend phase, then a cancel of at most
+/// about 10 s), so it only catches a wait nothing else will end.
+pub const LOCK_STALL_RESET_MS: u64 = 45_000;
 
 /// userVerifier.js `MessageType`, in priority order (`NONE` is a hidden
 /// message: `None` text).
@@ -142,6 +148,15 @@ pub trait Host {
     /// back. The lock screen's conversations never do.
     fn cancel_requested(&self) -> bool {
         false
+    }
+    /// The prompt's watchdog: with the entry shut while verification
+    /// runs (an answer being checked, a conversation starting) and
+    /// nothing arriving for this long, the prompt resets and begins again
+    /// with the entry open, as Escape and a key would. `None` (the
+    /// default, the login screen's) never resets: GDM's own conversations
+    /// may legitimately wait, e.g. on a push approval.
+    fn stall_reset_ms(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -312,6 +327,9 @@ pub struct AuthMachine {
     /// The backoff before restarting a prompt whose conversations all
     /// ended without a Problem, by timer token.
     restart_wait: Option<u64>,
+    /// The watchdog on a shut entry ([`Host::stall_reset_ms`]), by timer
+    /// token.
+    stall: Option<u64>,
     queue: VecDeque<Message>,
     queue_timer: Option<u64>,
     shown: Option<(AuthService, MessageKind)>,
@@ -354,6 +372,7 @@ impl AuthMachine {
             ready_reset: false,
             done_trying: false,
             restart_wait: None,
+            stall: None,
             queue: VecDeque::new(),
             queue_timer: None,
             shown: None,
@@ -734,8 +753,7 @@ impl AuthMachine {
         self.filter_service_messages(host, service, MessageKind::Error);
         if problem && !unavailable {
             self.verification_failed(host, service);
-        } else if !problem
-            && !unavailable
+        } else if !self.legacy
             && self.password.is_none()
             && self.fingerprint.is_none()
             && self.reset_wait.is_none()
@@ -744,12 +762,17 @@ impl AuthMachine {
         {
             // Nothing of this cycle runs any more and nothing will restart
             // it (the compositor cancelled on a lock-epoch change such as
-            // suspend or origin loss, or refused while a helper retires):
-            // begin again after a backoff rather than leave a dead prompt.
-            // A service that lost to the other is still current here, so a
-            // win never restarts. An answer held for this cycle is dropped:
-            // the next conversation never replays what was typed for a
-            // cancelled one (the stale-attempt rule of the single-password
+            // suspend or origin loss, refused while a helper retires, or
+            // stopped the password conversation without a Problem while
+            // fingerprint still ran, and fingerprint then ended without
+            // one or as unavailable): begin again after a backoff rather
+            // than leave a dead prompt, as GNOME retries a stopped
+            // conversation (userVerifier.js `_onConversationStopped`).
+            // Only the single-password fallback has no conversation to
+            // begin. A service that lost to the other is still current
+            // here, so a win never restarts. An answer held for this
+            // cycle is dropped: the next conversation never replays what
+            // was typed for a cancelled one (the stale-attempt rule of the single-password
             // `Unlock`, which is denied and never resubmitted).
             self.preemptive_answer = None;
             let token = self.token();
@@ -784,6 +807,11 @@ impl AuthMachine {
                 && !self.begin_wanted
             {
                 self.soft_restart(host);
+            }
+        } else if self.stall == Some(token) {
+            self.stall = None;
+            if self.stalled() {
+                self.recover_stall(host);
             }
         }
         self.flush(host);
@@ -919,6 +947,11 @@ impl AuthMachine {
     fn begin(&mut self, host: &dyn Host) {
         if !self.preemptive_input {
             self.set_sensitive(false);
+        } else if !self.sensitive {
+            // Preemptive input takes the entry: one a held answer shut
+            // stays shut only while that answer is still held (a reset
+            // that dropped it reopens it).
+            self.set_sensitive(true);
         }
         self.status = Status::Verifying;
         self.resume_wanted = false;
@@ -1170,6 +1203,57 @@ impl AuthMachine {
                 break;
             }
         }
+        self.watch_stall(host);
+    }
+
+    /// Whether the entry is shut on a verification that is still owed by
+    /// the conversations (not the single-password fallback, which the
+    /// compositor bounds itself, nor a finished one).
+    fn stalled(&self) -> bool {
+        !self.sensitive
+            && !self.legacy
+            && !self.done_trying
+            && matches!(self.status, Status::Verifying | Status::InProgress)
+    }
+
+    /// (Re)start the watchdog while [`Self::stalled`]: every input that
+    /// reaches the machine (a step, a result, a timer) is progress and
+    /// restarts it; an open entry stops it.
+    fn watch_stall(&mut self, host: &dyn Host) {
+        if !self.stalled() {
+            self.stall = None;
+            return;
+        }
+        let Some(ms) = host.stall_reset_ms() else {
+            return;
+        };
+        let token = self.token();
+        self.stall = Some(token);
+        self.effects.push(Effect::Timer { token, ms });
+    }
+
+    /// The watchdog fired: whatever the conversations owe never came (an
+    /// answer or a result lost on the way, a conversation that never
+    /// asked). Do what Escape and a key do (unlockDialog.js `_onReset`,
+    /// then `_ensureAuthPrompt`): cancel, reset and begin again with the
+    /// entry open, and say the attempt did not work. A held answer is
+    /// dropped, never replayed into the new conversation.
+    fn recover_stall(&mut self, host: &dyn Host) {
+        self.effects.push(Effect::Trace(
+            "lock auth stalled: resetting the prompt".to_owned(),
+        ));
+        self.preemptive_answer = None;
+        self.preemptive_input = false;
+        self.reset(host);
+        self.begin(host);
+        self.set_sensitive(true);
+        self.queue_priority_message(
+            host,
+            AuthService::Password,
+            Some(LEGACY_FAILED.to_owned()),
+            MessageKind::Error,
+            false,
+        );
     }
 
     /// userVerifier.js `_queueMessage`.
@@ -1310,6 +1394,7 @@ mod tests {
         fingerprint: Cell<bool>,
         sendable: Cell<bool>,
         retry: Cell<bool>,
+        stall: Cell<Option<u64>>,
     }
 
     impl Fake {
@@ -1320,6 +1405,7 @@ mod tests {
                 fingerprint: Cell::new(true),
                 sendable: Cell::new(true),
                 retry: Cell::new(true),
+                stall: Cell::new(None),
             }
         }
         fn id(&self) -> Option<u64> {
@@ -1373,6 +1459,9 @@ mod tests {
         }
         fn can_retry(&self) -> bool {
             self.retry.get()
+        }
+        fn stall_reset_ms(&self) -> Option<u64> {
+            self.stall.get()
         }
     }
 
@@ -1863,6 +1952,158 @@ mod tests {
         assert!(m.result(&host, pw, false));
         assert!(m.result(&host, fp, false));
         assert!(host.take().is_empty());
+        assert!(timers(&m.take_effects()).is_empty());
+    }
+
+    /// Fire every timer the machine asked for, including the ones that
+    /// firing starts, until none is left (at most `limit` rounds).
+    fn settle(m: &mut AuthMachine, host: &Fake, limit: usize) {
+        let mut pending = timers(&m.take_effects());
+        for _ in 0..limit {
+            if pending.is_empty() {
+                return;
+            }
+            for (token, _) in std::mem::take(&mut pending) {
+                m.timeout(host, token);
+                pending.extend(timers(&m.take_effects()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_password_stop_then_fingerprint_unavailable_never_leaves_a_dead_prompt() {
+        // himachal, 2026-12-15: no enrolled prints, so every cycle's
+        // fingerprint conversation ends unavailable. The password
+        // conversation stopped without a Problem (the compositor cancels
+        // when the answer cannot reach the conversation any more) while
+        // the fingerprint probe was still current; fingerprint then said
+        // unavailable. Nothing was left to restart the prompt: no
+        // conversation, no timer, the entry shut, until Escape.
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, fp) = started(&mut m, &host);
+        m.event(&host, pw, PW, &query(1, "Password:", true));
+        m.submit(&host, "typed".into());
+        assert_eq!(host.take(), vec![Call::Answer(1, "typed".into())]);
+        assert!(!m.view().sensitive);
+        m.take_effects();
+        assert!(m.result(&host, pw, false), "stopped, no Problem");
+        m.event(&host, fp, FP, &AuthEvent::Unavailable);
+        assert!(m.result(&host, fp, false));
+        settle(&mut m, &host, 8);
+        let services: Vec<AuthService> = host.begins().iter().map(|(s, _)| *s).collect();
+        assert_eq!(services, vec![PW, FP], "verification begins again");
+        let pw2 = host.begins()[0].1;
+        host.take();
+        m.event(&host, pw2, PW, &query(1, "Password:", true));
+        assert!(m.view().sensitive, "the entry takes input again");
+        assert!(host.take().is_empty(), "the stopped answer is not replayed");
+    }
+
+    #[test]
+    fn an_answer_held_through_a_failure_reopens_the_entry_with_the_restart() {
+        // A key lifted the curtain and Enter came before the question:
+        // the answer is held and shuts the entry. The conversation fails
+        // before asking; the reset drops the held answer, and the entry
+        // must not stay shut waiting for a question that may not come.
+        let host = Fake::new();
+        host.fingerprint.set(false);
+        let mut m = AuthMachine::new(1.0);
+        m.show_prompt(&host, true);
+        let pw = host.begins()[0].1;
+        host.take();
+        m.submit(&host, "early".into());
+        assert!(!m.view().sensitive);
+        m.event(&host, pw, PW, &problem("Sorry"));
+        assert!(m.result(&host, pw, false));
+        settle(&mut m, &host, 8);
+        assert_eq!(host.begins().len(), 1, "begins again");
+        assert!(m.view().sensitive, "the dropped answer no longer shuts it");
+    }
+
+    #[test]
+    fn a_prompt_stuck_on_its_conversation_resets_itself() {
+        // Whatever the compositor owes never comes (a result or answer
+        // lost on the way): the entry stays shut. The watchdog does what
+        // Escape and a key did by hand.
+        let host = Fake::new();
+        host.stall.set(Some(LOCK_STALL_RESET_MS));
+        let mut m = AuthMachine::new(1.0);
+        let (pw, fp) = started(&mut m, &host);
+        m.event(&host, pw, PW, &query(1, "Password:", true));
+        m.take_effects();
+        m.submit(&host, "typed".into());
+        host.take();
+        let e = m.take_effects();
+        let watch: Vec<(u64, u64)> = timers(&e)
+            .into_iter()
+            .filter(|(_, ms)| *ms == LOCK_STALL_RESET_MS)
+            .collect();
+        assert_eq!(watch.len(), 1, "an answer being checked is watched");
+        // Nothing arrives: the watchdog fires.
+        m.timeout(&host, watch[0].0);
+        assert_eq!(host.take(), vec![Call::Cancel]);
+        let e = m.take_effects();
+        assert!(traces(&e).iter().any(|t| t.contains("stalled")));
+        assert!(m.view().sensitive, "the entry is open again");
+        assert!(e.contains(&Effect::Focus));
+        assert_eq!(
+            m.view().message,
+            Some((LEGACY_FAILED.into(), MessageKind::Error))
+        );
+        // The new conversations begin once the cancelled ones retired,
+        // and the typed answer is never replayed.
+        m.result(&host, pw, false);
+        m.result(&host, fp, false);
+        assert_eq!(host.begins().len(), 2);
+        let pw2 = host.begins()[0].1;
+        host.take();
+        m.event(&host, pw2, PW, &query(1, "Password:", true));
+        assert!(host.take().is_empty());
+        assert!(m.view().sensitive);
+    }
+
+    #[test]
+    fn the_watchdog_never_fires_on_a_conversation_that_progresses() {
+        let host = Fake::new();
+        host.stall.set(Some(LOCK_STALL_RESET_MS));
+        let mut m = AuthMachine::new(1.0);
+        let (pw, _) = started(&mut m, &host);
+        let begin_watch = timers(&m.take_effects());
+        m.event(&host, pw, PW, &query(1, "Password:", true));
+        assert!(
+            timers(&m.take_effects()).is_empty(),
+            "an open entry is not watched"
+        );
+        m.submit(&host, "right".into());
+        let first = timers(&m.take_effects())[0].0;
+        m.event(&host, pw, PW, &info("Checking"));
+        let e = m.take_effects();
+        assert!(
+            timers(&e).iter().any(|(_, ms)| *ms == LOCK_STALL_RESET_MS),
+            "progress restarts the watch"
+        );
+        host.take();
+        // Stale watches do nothing.
+        for (token, _) in begin_watch {
+            m.timeout(&host, token);
+        }
+        m.timeout(&host, first);
+        assert!(host.take().is_empty());
+        assert!(!m.view().sensitive, "still checking the answer");
+        m.take_effects();
+        assert!(m.result(&host, pw, true));
+        assert!(m.succeeded());
+        assert!(
+            timers(&m.take_effects()).is_empty(),
+            "nothing is watched once verified"
+        );
+        // Without a watchdog (the login screen) nothing is armed.
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, _) = started(&mut m, &host);
+        m.event(&host, pw, PW, &query(1, "Password:", true));
+        m.submit(&host, "x".into());
         assert!(timers(&m.take_effects()).is_empty());
     }
 

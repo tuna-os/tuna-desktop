@@ -81,6 +81,9 @@ impl Host for AuthPort {
     fn wiggle_ms(&self) -> u64 {
         crate::lock_wiggle::duration_ms()
     }
+    fn stall_reset_ms(&self) -> Option<u64> {
+        Some(tuna_auth_prompt::LOCK_STALL_RESET_MS)
+    }
 }
 
 fn trace(line: &str) {
@@ -1115,7 +1118,7 @@ impl LockUi {
                 entry.clone(),
                 show_prompt.clone(),
             );
-            keys.connect_key_pressed(move |_, key, _, _| {
+            keys.connect_key_pressed(move |controller, key, _, _| {
                 if key == gtk::gdk::Key::Escape && curtain.active() == Page::Prompt {
                     if let Some(ui) = weak.upgrade() {
                         ui.cancel_prompt();
@@ -1128,14 +1131,43 @@ impl LockUi {
                     if key == gtk::gdk::Key::Escape {
                         return glib::Propagation::Stop;
                     }
-                    if matches!(
+                    let enter = matches!(
                         key,
                         gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::ISO_Enter
-                    ) {
+                    );
+                    if enter {
                         trace(&format!(
                             "lock Return received sensitive={}",
                             entry.current().is_sensitive()
                         ));
+                    }
+                    // GNOME's prompt keeps the key focus while its entry
+                    // takes input; a window whose focus went nowhere (the
+                    // entry was shut and its focus dropped) would swallow
+                    // the answer. Give the open entry its focus back and
+                    // this key with it.
+                    let typing = enter
+                        || key == gtk::gdk::Key::BackSpace
+                        || key.to_unicode().is_some_and(|c| !c.is_control());
+                    let lost = entry
+                        .current()
+                        .root()
+                        .is_some_and(|root| root.focus().is_none());
+                    if typing
+                        && lost
+                        && curtain.active() == Page::Prompt
+                        && entry.current().is_sensitive()
+                    {
+                        trace("lock prompt focus restored for typing");
+                        entry.focus();
+                        // The text widget inside the entry takes keys.
+                        let target = entry
+                            .editable()
+                            .delegate()
+                            .map_or_else(|| entry.current(), |text| text.upcast());
+                        if controller.forward(&target) {
+                            return glib::Propagation::Stop;
+                        }
                     }
                     return glib::Propagation::Proceed;
                 }
