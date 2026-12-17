@@ -303,9 +303,11 @@ additions within version 1 only append.
   <property name="MaxAge" type="u" access="read"/>    <!-- seconds, 0 = none -->
   <property name="MaxItemSize" type="u" access="read"/> <!-- 1 MiB -->
 
-  <!-- Newest first. Each item: id, kind ("text", "url", "image"),
-       copy time (Unix seconds), preview (at most 1 KiB of text), and
-       a{sv} extras (e.g. "mime-type", "size", later "pinned"). -->
+  <!-- Newest first. Each item: id, kind ("text" or "url"; "image" is
+       reserved: picture entries stay in the shell's history and are
+       not listed yet), copy time (Unix seconds), preview (at most 1 KiB
+       of text), and a{sv} extras (e.g. "mime-type", "size", later
+       "pinned"). -->
   <method name="List">
     <arg type="u" name="offset" direction="in"/>
     <arg type="u" name="limit" direction="in"/>
