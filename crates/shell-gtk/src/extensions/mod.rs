@@ -14,11 +14,16 @@
 //! changes, the restart budget, the crash notice, and the tray items
 //! superseded while an extension runs.
 //!
+//! Crash recovery lives in [`crash_guard`]: a breadcrumb names the
+//! extensions whose data the shell is handling, so a shell restarted
+//! after a crash holds those back, and safe mode holds back all (#1900).
+//!
 //! Settings: `org.tuna.shell.extensions` (`enabled-extensions`,
 //! `disable-user-extensions`, `revoked-capabilities`). The Extensions
 //! window (`tuna-extensions`) reads state over
 //! `org.tuna.Shell.Extensions` on the session bus.
 
+pub mod crash_guard;
 pub mod registry;
 
 use std::cell::RefCell;
@@ -40,7 +45,7 @@ use tuna_extension::protocol::{
 };
 use tuna_extension::{supervisor, Capability};
 
-use self::registry::{Action, Registry, Settings, State};
+use self::registry::{Action, Registry, Settings};
 use crate::services;
 
 pub const SCHEMA: &str = "org.tuna.shell.extensions";
@@ -147,6 +152,11 @@ pub struct Host {
     settings: Option<gio::Settings>,
     tx: async_channel::Sender<Msg>,
     bus: RefCell<Option<gio::DBusConnection>>,
+    /// This session's crash-recovery files ([`crash_guard`]).
+    guard_dir: Option<std::path::PathBuf>,
+    breadcrumb: RefCell<crash_guard::Breadcrumb>,
+    /// Whether a timeout to expire the breadcrumb is pending.
+    breadcrumb_timer: std::cell::Cell<bool>,
 }
 
 impl Host {
@@ -169,6 +179,9 @@ impl Host {
             settings: crate::settings(SCHEMA),
             tx,
             bus: RefCell::new(None),
+            guard_dir: crash_guard::default_session_dir(),
+            breadcrumb: RefCell::new(crash_guard::Breadcrumb::open(None)),
+            breadcrumb_timer: std::cell::Cell::new(false),
         });
         let weak = Rc::downgrade(&host);
         glib::spawn_future_local(async move {
@@ -267,6 +280,18 @@ impl Host {
                 }
             });
         }
+        // Before the first scan: a restarted shell holds back what its
+        // predecessor was showing when it crashed (#1900).
+        let recovery =
+            crash_guard::recover(self.guard_dir.as_deref(), crash_guard::Start::from_env());
+        if recovery.safe_mode || !recovery.quarantined.is_empty() {
+            eprintln!(
+                "tuna-shell-gtk: extensions: safe mode {}, quarantined {:?}",
+                recovery.safe_mode, recovery.quarantined
+            );
+        }
+        self.registry.borrow_mut().recover(&recovery);
+        *self.breadcrumb.borrow_mut() = crash_guard::Breadcrumb::open(self.guard_dir.as_deref());
         self.migrate_gnome_once();
         self.reload();
         self.serve_dbus();
@@ -614,6 +639,7 @@ impl Host {
             }
             Ok(Outcome::Reply(event)) => self.send(id, &event),
             Ok(Outcome::Notify { title, body, icon }) => {
+                self.mark(id);
                 let name = self
                     .registry
                     .borrow()
@@ -624,6 +650,7 @@ impl Host {
                 self.notify.post(&name, icon, &title, &body);
             }
             Ok(Outcome::Removed(key)) => {
+                self.mark(id);
                 let drawn = self
                     .conns
                     .borrow_mut()
@@ -634,8 +661,33 @@ impl Host {
                 }
                 self.relayout();
             }
-            Ok(Outcome::Upsert(key)) => self.draw(id, &key),
+            Ok(Outcome::Upsert(key)) => {
+                self.mark(id);
+                self.draw(id, &key);
+            }
         }
+    }
+
+    /// `id`'s data is being applied or drawn: name it in the breadcrumb
+    /// until [`crash_guard::WINDOW`] after its last change.
+    fn mark(self: &Rc<Self>, id: &str) {
+        self.breadcrumb.borrow_mut().touch(id, Instant::now());
+        if !self.breadcrumb_timer.replace(true) {
+            self.arm_breadcrumb_expiry(crash_guard::WINDOW);
+        }
+    }
+
+    fn arm_breadcrumb_expiry(self: &Rc<Self>, after: Duration) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(after, move || {
+            let Some(host) = weak.upgrade() else { return };
+            let now = Instant::now();
+            let next = host.breadcrumb.borrow_mut().expire(now);
+            match next {
+                Some(next) => host.arm_breadcrumb_expiry(next.saturating_duration_since(now)),
+                None => host.breadcrumb_timer.set(false),
+            }
+        });
     }
 
     fn undraw(&self, drawn: Drawn) {
@@ -1011,6 +1063,7 @@ impl Host {
     }
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
+        self.mark(id);
         let event = self
             .conns
             .borrow()
@@ -1022,6 +1075,7 @@ impl Host {
     }
 
     fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str) {
+        self.mark(id);
         let event = self
             .conns
             .borrow()
@@ -1058,7 +1112,7 @@ impl Host {
                     "origin": if e.installed.origin == Origin::System { "system" } else { "user" },
                     "enabled": e.enabled,
                     "state": e.state.name(),
-                    "error": match &e.state { State::Failed(why) => Some(why.clone()), _ => e.last_error.clone() },
+                    "error": e.state.held().map(str::to_owned).or_else(|| e.last_error.clone()),
                     "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
                         "name": c.as_str(),
                         "description": c.describe(),
@@ -1117,6 +1171,7 @@ impl Host {
                             }
                             "Restart" => {
                                 let id = params.child_value(0).str().unwrap_or("").to_owned();
+                                crash_guard::release(host.guard_dir.as_deref(), &id);
                                 let actions = host.registry.borrow_mut().manual_restart(&id);
                                 host.run(actions);
                                 host.changed();
