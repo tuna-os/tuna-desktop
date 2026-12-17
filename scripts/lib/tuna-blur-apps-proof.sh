@@ -13,6 +13,11 @@
 #                     draws rounded (#1871)
 #   G-BLUR-APPS-LIST  out of the whitelist the window is sharp again;
 #                     enable-all blurs it, the blacklist wins over that
+#   G-BLUR-APPS-OFFLOAD a window laid out as GTK offloads a maximized
+#                     Ghostty (transparent toplevel, content in a
+#                     subsurface placed below it) is blurred behind, and its
+#                     content shows sharp: the blur goes beneath the whole
+#                     surface tree, not over the window's own content
 #   G-BLUR-STYLE      Blur my Shell's brightness 0.5 darkens the blurred
 #                     backdrop behind the window, and sigma 30 blurs with
 #                     radius 60, still smooth
@@ -42,6 +47,23 @@ blur_apps_setup() {
     gsettings reset-recursively org.tuna.shell.blur-my-shell
     gsettings reset-recursively org.tuna.shell.blur-my-shell.panel
     gsettings reset-recursively org.tuna.shell.blur-my-shell.overview
+    blur_apps_offload_build "$ARTIFACTS/offload" ||
+        fail G-BLUR-APPS-OFFLOAD "scripts/lib/tuna-offload-window.c does not build"
+}
+
+# blur_apps_offload_build DIR: the G-BLUR-APPS-OFFLOAD client, in DIR.
+blur_apps_offload_build() {
+    local xml
+    mkdir -p "$1"
+    xml="${WAYLAND_PROTOCOLS_DIR:-$(pkg-config --variable=pkgdatadir wayland-protocols)}/stable/xdg-shell/xdg-shell.xml"
+    wayland-scanner client-header "$xml" "$1/xdg-shell-client-protocol.h" || return 1
+    wayland-scanner private-code "$xml" "$1/xdg-shell-protocol.c" || return 1
+    # The proofs run under sh: xargs splits pkg-config's flags (no bash
+    # arrays) and appends them after the sources, where -l must go.
+    pkg-config --cflags --libs wayland-client >"$1/wayland-client.flags" || return 1
+    xargs cc -std=c11 -O2 -Wall -Wextra -Werror -I "$1" -o "$1/tuna-offload-window" \
+        "$ROOT/scripts/lib/tuna-offload-window.c" "$1/xdg-shell-protocol.c" \
+        <"$1/wayland-client.flags"
 }
 
 # Blur my Shell 2's pipelines as himachal's owner's GNOME session holds
@@ -268,5 +290,19 @@ blur_apps_gates() {
     gsettings reset org.tuna.shell.blur enabled
     cstate '.overview_blur == null' "blur off" ||
         fail G-BLUR-OVERVIEW "turning the shell blur off left the overview blurred"
-    kill "$blur_apps_window" "$blur_apps_stripes" 2>/dev/null || true
+    kill "$blur_apps_window" 2>/dev/null || true
+    gsettings set org.tuna.shell.blur enabled true
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$ARTIFACTS/offload/tuna-offload-window" com.mitchellh.ghostty \
+        >"$ARTIFACTS/blur-apps-offload.log" 2>&1 &
+    blur_apps_offload=$!
+    BLUR_APP='.windows[] | select(.app_id == "com.mitchellh.ghostty")'
+    cstate "$BLUR_APP | .blur_behind" "the offloaded Ghostty-like window blurred behind" ||
+        fail G-BLUR-APPS-OFFLOAD "the window with its content below the toplevel never mapped blurred behind"
+    cstate ".windows | all(.app_id != \"org.tunaos.blueshell\")" "the translucent window gone" ||
+        fail G-BLUR-APPS-OFFLOAD "the translucent window did not close"
+    blur_apps_expect G-BLUR-APPS-OFFLOAD offload sharp
+    pass G-BLUR-APPS-OFFLOAD "blurred behind as a whole, a window whose content is in a subsurface below its transparent toplevel (GTK's offload of a maximized Ghostty) shows that content sharp ($blur_apps_last)"
+    gsettings reset org.tuna.shell.blur enabled
+    BLUR_APP='.windows[] | select(.app_id == "org.tunaos.blueshell")'
+    kill "$blur_apps_offload" "$blur_apps_stripes" 2>/dev/null || true
 }

@@ -71,8 +71,12 @@ pub(crate) fn live_passes() -> u64 {
 /// One blurred surface of a frame's scene.
 #[derive(Debug, Clone)]
 pub(crate) struct Behind {
-    /// The scene element (front to back) the blur is drawn under.
+    /// The scene element (front to back) whose blur region this is.
     pub index: usize,
+    /// The element the blur is drawn under: `index`, or for a window
+    /// blurred as a whole the back-most element of its subsurface tree
+    /// (`background_effect::Blurred::tree`).
+    pub under: usize,
     /// The blur region in frame pixels, within the surface.
     pub rects: Vec<PhysicalRect>,
     /// Blur radius in frame pixels.
@@ -172,6 +176,21 @@ pub(crate) fn frame_rects(
             Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(geometry)
         })
         .collect()
+}
+
+/// The back-most of the elements (`ids`, front to back) that follow
+/// `index` without a break and belong to `tree`: where a blur beneath a
+/// whole surface tree is drawn. `index` itself when `tree` is empty.
+pub(crate) fn tree_end<'a, T: PartialEq + 'a>(
+    ids: impl Iterator<Item = &'a T>,
+    index: usize,
+    tree: &[T],
+) -> usize {
+    index
+        + ids
+            .skip(index + 1)
+            .take_while(|id| tree.contains(id))
+            .count()
 }
 
 /// `clutter_blur_calculate_downscale_factor`, Firefox's rule.
@@ -1035,6 +1054,7 @@ mod tests {
             brightness: 1.0,
             effects: Vec::new(),
             index: 0,
+            under: 0,
             rects,
             radius,
             alpha: 1.0,
@@ -1089,6 +1109,22 @@ mod tests {
         assert_eq!(expand_damage(near.clone(), &[bar.clone()], output), near);
         assert_eq!(bar.scene_sample(), None);
         assert!(bar.sample().is_some(), "still a marker for its own changes");
+    }
+
+    #[test]
+    fn a_whole_window_blur_goes_beneath_its_lowest_subsurface() {
+        // Front to back: a popup, the toplevel, GTK's offloaded content
+        // placed below it, its black backing, then another window.
+        let ids = ["popup", "toplevel", "offload", "backing", "other"];
+        let tree = ["toplevel", "offload", "backing"];
+        assert_eq!(tree_end(ids.iter(), 1, &tree), 3);
+        // A subsurface placed above the toplevel comes before it and does
+        // not move the blur.
+        assert_eq!(tree_end(ids.iter(), 1, &["above", "toplevel"]), 1);
+        // A client's own region stays beneath its surface.
+        assert_eq!(tree_end(ids.iter(), 1, &[] as &[&str]), 1);
+        // Never past the end of the scene.
+        assert_eq!(tree_end(ids.iter(), 4, &["other", "x"]), 4);
     }
 
     #[test]

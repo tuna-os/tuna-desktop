@@ -31,7 +31,8 @@ use smithay::reexports::wayland_server::{
 };
 use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::compositor::{
-    get_region_attributes, with_states, Cacheable, RectangleKind, RegionAttributes,
+    get_region_attributes, with_states, with_surface_tree_downward, Cacheable, RectangleKind,
+    RegionAttributes, TraversalAction,
 };
 
 use tuna_shell_control::{BlurEffect, BlurPart, PartBlurStyle, MAX_BLUR_EFFECTS};
@@ -260,6 +261,15 @@ pub(crate) struct Blurred {
     pub static_blur: bool,
     /// The region's hash, for the renderer to change `commit` by.
     pub hash: usize,
+    /// A window blurred behind as a whole (Blur my Shell's application
+    /// blur): the render element ids of its whole subsurface tree, so the
+    /// blur goes beneath all of it. GTK offloads a maximized or fullscreen
+    /// window's GL content (Ghostty, video) into a subsurface placed
+    /// *below* the toplevel and punches a hole for it; a blur drawn just
+    /// under the toplevel would cover that content with a blurred copy of
+    /// itself. Empty for a client's own blur region, which stays beneath
+    /// the surface that asked for it, as in Mutter.
+    pub tree: Vec<Id>,
 }
 
 impl BackgroundEffects {
@@ -398,10 +408,15 @@ impl BackgroundEffects {
                     Some(BlurPart::Applications),
                 ))
             })
-            .filter(|(surface, _, _)| blur_region(surface).is_none());
+            .filter(|(surface, _, _)| blur_region(surface).is_none())
+            .map(|(surface, rects, part)| {
+                let tree = surface_tree(&surface);
+                (surface, rects, part, tree)
+            });
         requested
+            .map(|(surface, rects, part)| (surface, rects, part, Vec::new()))
             .chain(windows)
-            .filter_map(|(surface, rects, part)| {
+            .filter_map(|(surface, rects, part, tree)| {
                 let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
@@ -443,10 +458,24 @@ impl BackgroundEffects {
                     style,
                     static_blur: still,
                     hash,
+                    tree,
                 })
             })
             .collect()
     }
+}
+
+/// The render element ids of `surface` and every subsurface beneath it.
+fn surface_tree(surface: &WlSurface) -> Vec<Id> {
+    let mut ids = Vec::new();
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |surface, _, _| ids.push(Id::from_wayland_resource(surface)),
+        |_, _, _| true,
+    );
+    ids
 }
 
 /// The surface's committed blur region, surface-local and unclipped
