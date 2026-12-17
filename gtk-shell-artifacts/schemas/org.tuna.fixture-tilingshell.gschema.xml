@@ -1,0 +1,5 @@
+<schemalist>
+  <schema id="org.gnome.shell.extensions.tilingshell" path="/org/gnome/shell/extensions/tilingshell/">
+    <key name="overridden-settings" type="s"><default>'{}'</default></key>
+  </schema>
+</schemalist>

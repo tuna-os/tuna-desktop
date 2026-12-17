@@ -1,0 +1,8 @@
+#!/bin/sh
+printf '%s\n' "$*" >>"/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/audio-route-calls"
+case "$*" in
+    'set-param 40 Route { index: 2, device: 0, save: true }') echo 2 >"/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/audio-route" ;;
+    'set-param 40 Route { index: 1, device: 0, save: true }') echo 1 >"/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/audio-route" ;;
+    *) exit 1 ;;
+esac
+"/usr/bin/python3" "/home/james/tuna-desktop-wt/blur-parity/scripts/lib/tuna-audio-fixture.py" "/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts" --event

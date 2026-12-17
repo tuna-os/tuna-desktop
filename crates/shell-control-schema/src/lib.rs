@@ -351,9 +351,12 @@ impl ProtocolVersion {
     /// `MAX_CLIP_REVEAL` to 64 KiB so the Edit sub-view can load and
     /// save full text (#1556). Positional postcard peers must ship
     /// together.
+    /// `0.81` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
+    /// overview component, the wallpaper blurred behind the overview.
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 80,
+        minor: 81,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -731,6 +734,16 @@ pub enum CommandKind {
     /// step the built-in panel to its next transform as a temporary display
     /// configuration. Denied while locked.
     RotateMonitor,
+    /// Since 0.80: Blur my Shell's overview component. With `enabled`, the
+    /// overview's backdrop is the wallpaper blurred with a gaussian of
+    /// `sigma` logical pixels (clamped to 100) and multiplied by
+    /// `brightness_milli` thousandths (clamped to 1000), fading in with
+    /// the overview, instead of GNOME's flat `#overviewGroup` grey.
+    SetOverviewBlur {
+        enabled: bool,
+        sigma: u32,
+        brightness_milli: u32,
+    },
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -3612,7 +3625,7 @@ mod tests {
 
     #[test]
     fn current_version_is_0_80() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 81));
         // A 0.79 shell still negotiates; a newer minor does not.
         assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
         assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
@@ -5872,6 +5885,24 @@ mod input_panel_wire_tests {
         let mut buffer = [0u8; 64];
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
         let message = Message::Command { id: 4, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn set_overview_blur_follows_rotate_monitor_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let rotate = postcard::to_slice(&CommandKind::RotateMonitor, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetOverviewBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            rotate + 1
+        );
+        let message = Message::Command { id: 5, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }

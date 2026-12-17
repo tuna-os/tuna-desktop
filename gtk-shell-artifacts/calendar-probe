@@ -1,0 +1,2 @@
+#!/bin/sh
+printf '%s\n' "$@" >"/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/calendar-launch"

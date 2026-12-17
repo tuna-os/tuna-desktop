@@ -110,6 +110,7 @@ mod background_settings;
 mod battery;
 mod battery_gauge;
 mod blur;
+mod blur_my_shell;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
@@ -594,6 +595,9 @@ struct Shell {
 
 /// The blur style last sent: connection generation, sigma, brightness.
 type SentBlurStyle = (u64, (u32, u32));
+/// The overview blur last sent: connection generation, sigma and
+/// brightness (or off).
+type SentOverviewBlur = (u64, Option<(u32, u32)>);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -4869,6 +4873,7 @@ fn build(app: &adw::Application) {
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
@@ -5269,6 +5274,14 @@ fn build(app: &adw::Application) {
                                 && control.set_blur_style(style.0, style.1).is_ok()
                             {
                                 blur_style_sent.set(Some(key));
+                            }
+                            // Blur my Shell's overview: the compositor
+                            // blurs the wallpaper behind the overview.
+                            let key = (control.connection_generation(), shell_blur.overview_blur());
+                            if overview_blur_sent.get() != Some(key)
+                                && control.set_overview_blur(key.1).is_ok()
+                            {
+                                overview_blur_sent.set(Some(key));
                             }
                         }
                     }
