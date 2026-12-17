@@ -2875,6 +2875,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            f"fresh count/client repaint {keys_pixels} pixels")
 
     def suspend_and_check(label="", test_id="V-SUSPEND"):
+        via_menu = label == "unlocked-"
         def gpu_snapshot(phase):
             # Retain device/console selection alongside guest DRM ownership.
             # QEMU monitor output contains hardware configuration, not app input.
@@ -2902,7 +2903,19 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         with open(os.path.join(evidence, f"{label}gpu-trace-start.json"), "w") as stream:
             json.dump({"log": os.path.basename(gpu_log), "offset": os.path.getsize(gpu_log)
                        if os.path.exists(gpu_log) else 0, "events": gpu_events}, stream, indent=2)
-        request = agent.run("suspend")
+        menu_mark = None
+        menu_compositor_pid = None
+        if via_menu:
+            compositors = [p["pid"] for p in unlocked_state["processes"] if p["executable"] == "tuna-compositor"]
+            if len(compositors) != 1:
+                raise RuntimeError("one original compositor is required before menu Suspend")
+            menu_compositor_pid = compositors[0]
+            agent.run("power-button-start")
+            menu_mark = agent.run("power-button-observe")
+            open_power_menu_row(qmp, agent, "Suspend")
+            request = {"scheduled": "power menu Suspend -> org.gnome.SessionManager.Suspend"}
+        else:
+            request = agent.run("suspend")
         with open(os.path.join(evidence, f"{label}suspend-request.json"), "w") as stream:
             json.dump(request, stream, indent=2)
         deadline = time.monotonic() + 30
@@ -2913,6 +2926,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 break
             time.sleep(0.2)
         if not suspended:
+            if via_menu:
+                agent.run("power-button-stop")
             record(test_id, False, "logind suspend never reached QEMU SUSPENDED; no pause substitute")
             raise RuntimeError("real suspend did not occur")
         suspended_frame = frame(f"{label}suspended")
@@ -2940,8 +2955,30 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         resumed = inventory(f"{label}first-resume")
         resumed_frame = frame(f"{label}first-resume")
         if not resumed["state"]["locked"]:
+            if via_menu:
+                agent.run("power-button-stop")
             record(test_id, False, "first resume snapshot exposed an unlocked session")
             raise RuntimeError("first resume snapshot exposed an unlocked session")
+        menu_route_ok = True
+        if via_menu:
+            try:
+                observed = agent.run("power-button-observe")
+                shell, manager = observed["owners"]["shell"], observed["owners"]["session_manager"]
+                suspend_calls = ([] if shell is None or manager is None or manager[1] != menu_compositor_pid
+                                 or shell[1] == menu_compositor_pid else
+                                 [c for c in observed["end_session"] if c["index"] >= menu_mark["session_count"]
+                                  and c["member"] == "Suspend" and c["sender"] == shell[0]])
+                logind_calls = [c for c in observed["system"] if c["index"] >= menu_mark["system_count"]
+                                and c["member"] == "SuspendWithFlags" and c["sender_pid"] == menu_compositor_pid
+                                and c["args"] == ["uint64 16"]]
+                prepare_calls = [p for p in observed["prepare"] if p["index"] >= menu_mark["system_count"]
+                                 and p["member"] == "PrepareForSleep" and p["args"] == ["boolean true"]]
+                menu_route_ok = len(suspend_calls) == 1 and len(logind_calls) == 1 and len(prepare_calls) >= 1
+                with open(os.path.join(evidence, f"{label}suspend-request.json"), "w") as stream:
+                    json.dump({"method": "power menu Suspend", "session": suspend_calls,
+                               "logind": logind_calls, "prepare": prepare_calls, "ok": menu_route_ok}, stream, indent=2)
+            finally:
+                agent.run("power-button-stop")
         # QEMU's inactive-output placeholder differs from the desktop too. While
         # every state remains locked, observe whether the actual varied lock
         # mask repaints. Mask paint is platform GPU behavior, not a gate:
@@ -2971,12 +3008,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         record(f"{test_id}-GPU-UPLOAD", queues_alive,
                "host trace receives fresh resource creation, backing attachment and nonzero scanout after actual wake")
         fail_closed = (same_apps(before, resumed)
-                       and difference(base_frame, resumed_frame) > 0.25)
+                       and difference(base_frame, resumed_frame) > 0.25
+                       and menu_route_ok)
         record(test_id, fail_closed,
-               f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), unchanged app IDs/rectangles and process start times")
+               f"{'power menu Suspend -> org.gnome.SessionManager.Suspend -> logind SuspendWithFlags(16) -> ' if via_menu else ''}"
+               f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), "
+               f"unchanged app IDs/rectangles and process start times")
         log(f"{test_id}-MASK observation (non-gating): real lock mask repainted={repainted}")
         if not fail_closed or not queues_alive:
-            raise RuntimeError("resume exposed/replaced the session or fresh host GPU uploads are missing")
+            raise RuntimeError("resume exposed/replaced the session, menu suspend route missed, or fresh host GPU uploads are missing")
 
         return resumed
 
@@ -3463,6 +3503,90 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 "compositor": [(p["pid"], p["start_ticks"]) for p in value["processes"]
                                if p["executable"] == "tuna-compositor"]}
 
+    # V-QUERY-END-SESSION (#1210): real session clients registered on
+    # org.gnome.SessionManager plus an objecting client receive QueryEndSession
+    # before the dialog opens; its objection becomes a listed inhibitor whose
+    # GetClientId names it, and Cancel sends CancelEndSession.
+    query_evidence = {}
+    client_started = False
+    monitor_started = False
+    settled_query = False
+    try:
+        client_info = agent.run("end-session-client-start")
+        client_started = True
+        agent.run("power-button-start")
+        monitor_started = True
+        before_query = menu_identity()
+        compositor_pid = before_query["compositor"][0][0]
+        mark_query = agent.run("power-button-observe")
+        open_power_menu_row(qmp, agent, "Restart…")
+        deadline = time.monotonic() + 15
+        opened_query = None
+        while time.monotonic() < deadline:
+            observed_query = agent.run("power-button-observe")
+            opened_query = end_session_opened(observed_query, mark_query, END_SESSION_CASES["restart"], compositor_pid)
+            if opened_query is not None:
+                break
+            time.sleep(0.2)
+        if opened_query is None:
+            raise RuntimeError("Restart… did not open the dialog during QueryEndSession gate")
+        await_shell_controls(agent, lambda controls: countdown_showing(controls, END_SESSION_CASES["restart"], 60)
+                             and (shell_control(controls, "Cancel") or {}).get("focused"),
+                             5, "QueryEndSession Restart… 60 s countdown")
+        client_obs = agent.run("end-session-client-observe")
+        qmp.keys("ret")
+        settled_query = True
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            after_query = agent.run("power-button-observe")
+            reply = end_session_reply(after_query, opened_query)
+            if (reply is not None and reply["type"] == "error"
+                    and reply["error_name"] == END_SESSION_CANCELLED
+                    and END_SESSION_LAYER not in (after_query["layers"] or [])):
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("Cancel did not dismiss QueryEndSession dialog")
+        stopped_client = agent.run("end-session-client-stop")
+        client_started = False
+        query_signals = [s for s in observed_query.get("client_signals", [])
+                         if s["index"] >= mark_query["session_count"]
+                         and s["index"] < opened_query["open"]["index"]
+                         and s["member"] == "QueryEndSession"]
+        query_paths = {s.get("path") for s in query_signals}
+        matching_inhibitors = [inh for inh in client_obs["inhibitors"]
+                               if inh.get("client_id") == client_info["client_path"]
+                               and inh.get("app_id") == "org.tuna.EndSessionProof"
+                               and inh.get("reason") == "Proof unsaved document"]
+        existing_asked = any(path in query_paths for path in client_info["existing_clients"])
+        client_asked = client_info["client_path"] in query_paths and any(
+            e.get("event") == "query" for e in client_obs["events"])
+        client_canceled = any(e.get("event") == "cancel" for e in stopped_client["events"])
+        query_ok = (len(client_info["existing_clients"]) >= 1 and existing_asked and client_asked
+                    and len(matching_inhibitors) == 1 and client_canceled)
+        query_evidence.update(client=client_info, observed=client_obs, stopped=stopped_client,
+                              query_paths=sorted(p for p in query_paths if p), ok=query_ok)
+        record("V-QUERY-END-SESSION", query_ok,
+               f"RegisterClient + QueryEndSession before EndSessionDialog.Open ({len(client_info['existing_clients'])} "
+               f"existing session clients, client objection inhibitor GetClientId matched, CancelEndSession delivered)")
+        if not query_ok:
+            raise RuntimeError(f"QueryEndSession gate failed: {query_evidence}")
+    except RuntimeError as error:
+        record("V-QUERY-END-SESSION", False, f"QueryEndSession client gate: {error}")
+        raise
+    finally:
+        if client_started and not settled_query:
+            qmp.keys("esc")
+        if client_started:
+            try:
+                agent.run("end-session-client-stop")
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                pass
+        if monitor_started:
+            agent.run("power-button-stop")
+        with open(os.path.join(evidence, "query-end-session.json"), "w") as stream:
+            json.dump(query_evidence, stream, indent=2)
+
     menu = {}
     agent.run("power-button-start")
     try:
@@ -3483,6 +3607,58 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         menu["stop"] = agent.run("power-button-stop")
         with open(os.path.join(evidence, "end-session-menu.json"), "w") as stream:
             json.dump(menu, stream, indent=2)
+
+    # V-END-SESSION-ACCOUNTS (#1210): real AccountsService RealName followed
+    # live by the Log Out… dialog, verified by tuna-vm-shell-focus's
+    # independent AccountsService check while the dialog is open.
+    accounts_evidence = {}
+    accounts_settled = False
+    agent.run("power-button-start")
+    try:
+        accounts_evidence["set_proof"] = agent.run("accounts-realname", "proof")
+        before_acct = menu_identity()
+        compositor_pid = before_acct["compositor"][0][0]
+        mark_acct = agent.run("power-button-observe")
+        open_power_menu_row(qmp, agent, "Log Out…")
+        deadline = time.monotonic() + 15
+        opened_acct = None
+        while time.monotonic() < deadline:
+            obs_acct = agent.run("power-button-observe")
+            opened_acct = end_session_opened(obs_acct, mark_acct, END_SESSION_CASES["log-out"], compositor_pid)
+            if opened_acct is not None:
+                break
+            time.sleep(0.2)
+        if opened_acct is None:
+            raise RuntimeError("Log Out… did not open during AccountsService live-update gate")
+        await_shell_controls(agent, lambda controls: countdown_showing(controls, END_SESSION_CASES["log-out"], 60)
+                             and (shell_control(controls, "Cancel") or {}).get("focused"),
+                             5, "Log Out… initial real AccountsService RealName")
+        accounts_evidence["set_live"] = agent.run("accounts-realname", "live")
+        await_shell_controls(agent, lambda controls: countdown_showing(controls, END_SESSION_CASES["log-out"], 60)
+                             or countdown_showing(controls, END_SESSION_CASES["log-out"], 50),
+                             10, "Log Out… live AccountsService RealName update while dialog open")
+        qmp.keys("ret")
+        accounts_settled = True
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            obs_after = agent.run("power-button-observe")
+            if END_SESSION_LAYER not in (obs_after["layers"] or []):
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("Cancel did not dismiss Log Out… AccountsService dialog")
+        record("V-END-SESSION-ACCOUNTS", True,
+               "real AccountsService RealName shown in Log Out… and updated live while the dialog stayed open, restored")
+    except RuntimeError as error:
+        record("V-END-SESSION-ACCOUNTS", False, f"AccountsService live update: {error}")
+        raise
+    finally:
+        if not accounts_settled:
+            qmp.keys("esc")
+        accounts_evidence["restored"] = agent.run("accounts-realname", "restore")
+        accounts_evidence["stop"] = agent.run("power-button-stop")
+        with open(os.path.join(evidence, "end-session-accounts.json"), "w") as stream:
+            json.dump(accounts_evidence, stream, indent=2)
     if orca_failure:
         departing_orca = None
         with open(os.path.join(evidence, "orca-before-logout.json"), "w") as stream:
@@ -3893,6 +4069,178 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
     finally:
         agent.close()
 
+
+
+def await_greeter_ready(qmp, agent_path, scratch_ppm, *, published=False, not_boot_id=None, timeout=120):
+    """Wait for the GDM greeter on a fresh or rebooted boot to settle."""
+    ready_fn = greeter_ready if published else tuna_greeter_ready
+    agent = None
+    deadline = time.monotonic() + timeout
+    greeter = {}
+    while time.monotonic() < deadline:
+        try:
+            if agent is None:
+                agent = guest_agent.GuestAgent(agent_path)
+            greeter = agent.run("greeter")
+            boot_ok = not_boot_id is None or greeter.get("boot_id") not in (None, "", not_boot_id)
+            if ready_fn(greeter) and boot_ok:
+                break
+        except (OSError, RuntimeError, ValueError):
+            if agent is not None:
+                agent.close()
+                agent = None
+        time.sleep(1)
+    else:
+        if agent is not None:
+            agent.close()
+        raise RuntimeError(f"GDM greeter did not become ready (boot_id!= {not_boot_id!r})")
+    time.sleep(5)
+    previous = None
+    while True:
+        qmp.cmd("screendump", filename=scratch_ppm, format="ppm")
+        image = read_ppm(scratch_ppm)
+        painted = greeter_colors(image) >= 8
+        settled = painted and previous is not None and difference(previous, image) < GREETER_REPAINT_TOLERANCE
+        if settled or time.monotonic() >= deadline:
+            break
+        previous = image if painted else None
+        time.sleep(1)
+    if not settled:
+        agent.close()
+        raise RuntimeError("GDM greeter did not paint a settled frame")
+    return agent, greeter
+
+
+def submit_gdm_login(qmp, agent, out, label):
+    """Try GDM's user-list login flow and await an admitted Tuna session."""
+    for attempt, selection in enumerate((("ret",), ("tab", "ret"), ("user", "ret")), 1):
+        qmp.keys("esc")
+        time.sleep(2)
+        for key in selection:
+            if key == "user":
+                qmp.type_text("tuna")
+                qmp.keys("minus")
+                qmp.type_text("test")
+            else:
+                qmp.keys(key)
+            time.sleep(1)
+        time.sleep(2)
+        qmp.frame(os.path.join(out, f"gdm-{label}-attempt-{attempt}.png"))
+        qmp.type_text("tuna")
+        qmp.keys("ret")
+        started, login = await_login(agent, time.monotonic() + 60)
+        if started:
+            return
+        if login is not None:
+            raise RuntimeError(f"GDM login ({label}) started an unadmitted session")
+    raise RuntimeError(f"GDM login ({label}) did not produce an admitted Tuna session")
+
+
+def confirm_power_menu_action(qmp, agent, serial_path, name, confirm_label, expected_serial):
+    """Press `name`'s row in the power menu, confirm `confirm_label` by
+    physical keys, and await `expected_serial` from the compositor."""
+    case = END_SESSION_CASES[name]
+    inv = agent.run("inventory")
+    compositors = [p["pid"] for p in inv["processes"] if p["executable"] == "tuna-compositor"]
+    if len(compositors) != 1:
+        raise RuntimeError(f"{case['row']}: expected one compositor, got {compositors}")
+    compositor_pid = compositors[0]
+    agent.run("power-button-start")
+    try:
+        mark = agent.run("power-button-observe")
+        open_power_menu_row(qmp, agent, case["row"])
+        deadline = time.monotonic() + 15
+        opened = None
+        while time.monotonic() < deadline:
+            observed = agent.run("power-button-observe")
+            opened = end_session_opened(observed, mark, case, compositor_pid)
+            if opened is not None:
+                break
+            time.sleep(0.2)
+        if opened is None:
+            raise RuntimeError(f"{case['row']} did not open EndSessionDialog")
+        await_shell_controls(agent, lambda controls: countdown_showing(controls, case, 60)
+                             and shell_control(controls, confirm_label) is not None,
+                             5, f"{case['row']}'s {confirm_label} button")
+    finally:
+        agent.run("power-button-stop")
+    serial_offset = len(read_text(serial_path))
+    press_shell_control(qmp, agent, confirm_label)
+    agent.close()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if expected_serial in read_text(serial_path)[serial_offset:]:
+            return
+        time.sleep(0.2)
+    raise RuntimeError(f"{confirm_label} did not reach compositor log '{expected_serial}'")
+
+
+def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, published=False):
+    """Exercise confirmed Restart… (real logind Reboot -> new boot) and
+    confirmed Power Off… (real logind PowerOff -> clean VM exit) (#1210)."""
+    evidence = os.path.join(out, "lifecycle")
+    os.makedirs(evidence, exist_ok=True)
+    scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
+    new_boot_id = None
+    try:
+        agent, before_greeter = await_greeter_ready(qmp, agent_path, scratch_ppm, published=published)
+        old_boot_id = before_greeter["boot_id"]
+        try:
+            serial_offset = len(read_text(serial_path))
+            submit_gdm_login(qmp, agent, out, "restart")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if SHELL_RE.search(read_text(serial_path)[serial_offset:]):
+                    break
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("shell did not reach keybindings line after restart login")
+            confirm_power_menu_action(qmp, agent, serial_path, "restart", "Restart",
+                                      "tuna-compositor: session manager: logind Reboot sent")
+        except Exception:
+            try:
+                agent.close()
+            except Exception:
+                pass
+            raise
+        agent, after_greeter = await_greeter_ready(qmp, agent_path, scratch_ppm, published=published,
+                                                   not_boot_id=old_boot_id, timeout=180)
+        new_boot_id = after_greeter["boot_id"]
+        with open(os.path.join(evidence, "confirmed-restart.json"), "w") as stream:
+            json.dump({"before_boot_id": old_boot_id, "after_boot_id": new_boot_id}, stream, indent=2)
+        record("V-RESTART", True,
+               f"physical Restart… -> Restart -> ConfirmedReboot -> real logind Reboot(true) -> "
+               f"reboot ({old_boot_id} -> {new_boot_id}) -> painted GDM greeter")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        record("V-RESTART", False, f"confirmed Restart…: {error}")
+        return
+
+    try:
+        try:
+            serial_offset = len(read_text(serial_path))
+            submit_gdm_login(qmp, agent, out, "power-off")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if SHELL_RE.search(read_text(serial_path)[serial_offset:]):
+                    break
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("shell did not reach keybindings line after power-off login")
+            confirm_power_menu_action(qmp, agent, serial_path, "power-off", "Power Off",
+                                      "tuna-compositor: session manager: logind PowerOff sent")
+        except Exception:
+            try:
+                agent.close()
+            except Exception:
+                pass
+            raise
+        code = vm.wait(timeout=90)
+        with open(os.path.join(evidence, "confirmed-power-off.json"), "w") as stream:
+            json.dump({"boot_id": new_boot_id, "qemu_exit": code}, stream, indent=2)
+        record("V-POWER-OFF", code == 0,
+               f"physical Power Off… -> Power Off -> ConfirmedShutdown -> real logind PowerOff(true) -> QEMU exited {code}")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, subprocess.TimeoutExpired) as error:
+        record("V-POWER-OFF", False, f"confirmed Power Off…: {error}")
 
 
 def ppm_pixels(path):
@@ -5402,7 +5750,10 @@ def main():
             time.sleep(2)
         # V-NO-UPDATER's evidence, from the guest that ran every gate.
         updaters = observe_updaters(agent_path)
-        qmp.cmd("quit")
+        if a.tour and results.get("V-LIFECYCLE", (False,))[0]:
+            run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, published=a.published)
+        if vm.poll() is None:
+            qmp.cmd("quit")
     finally:
         try:
             vm.wait(timeout=30)
@@ -5452,6 +5803,8 @@ def main():
             results.setdefault(gate, (False, "the lifecycle never reached the installed lockdown gates"))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, "the tour never reached the installed panel layout gate"))
+        for gate in ("V-QUERY-END-SESSION", "V-END-SESSION-ACCOUNTS", "V-RESTART", "V-POWER-OFF"):
+            results.setdefault(gate, (False, "the lifecycle never reached the end-session gate"))
     if a.profile == "autotz":
         results.setdefault("V-AUTOTZ", (False, "native session never admitted; required consumer did not run"))
     if a.soak:

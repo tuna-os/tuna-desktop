@@ -657,13 +657,64 @@ async fn cancel_offline_update(bus: &gio::DBusConnection) {
     }
 }
 
-/// A user as AccountsService knows them: the real name
-/// (`act_user_get_real_name`) and the avatar file, or `None` while the
-/// user is not loaded (AccountsService absent or the user unknown).
-async fn account(
+/// User record read from AccountsService (`act_user_get_real_name` and
+/// `IconFile`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AccountInfo {
+    path: String,
+    real_name: String,
+    icon: Option<String>,
+}
+
+/// One listed session row in the Restart / Power Off dialog, kept so
+/// AccountsService updates can refresh its avatar and label live.
+struct SessionRow {
+    user_name: String,
+    remote: bool,
+    kind: String,
+    account_path: RefCell<Option<String>>,
+    serial: Cell<u64>,
+    avatar: gtk::Image,
+    title: gtk::Label,
+}
+
+/// One `other_sessions` result before building its widgets.
+struct SessionEntry {
+    user_name: String,
+    remote: bool,
+    kind: String,
+    account: Option<AccountInfo>,
+}
+
+/// Parse an `org.freedesktop.Accounts.User` property dictionary.
+fn account_from_properties(path: &str, user_name: &str, user: &glib::VariantDict) -> AccountInfo {
+    let name = dict_string(user, "UserName");
+    let icon =
+        Some(dict_string(user, "IconFile")).filter(|icon| std::path::Path::new(icon).is_file());
+    AccountInfo {
+        path: path.to_owned(),
+        real_name: real_name(
+            &dict_string(user, "RealName"),
+            if name.is_empty() { user_name } else { &name },
+        ),
+        icon,
+    }
+}
+
+/// Read an AccountsService user object already addressed by `path`.
+async fn account_at_path(
     system: &gio::DBusConnection,
+    path: &str,
     user_name: &str,
-) -> Option<(String, Option<String>)> {
+) -> Option<AccountInfo> {
+    let user = properties(system, ACCOUNTS, path, "org.freedesktop.Accounts.User").await?;
+    Some(account_from_properties(path, user_name, &user))
+}
+
+/// A user as AccountsService knows them: object path, real name
+/// (`act_user_get_real_name`) and avatar file, or `None` while the
+/// user is not loaded (AccountsService absent or the user unknown).
+async fn account_with_path(system: &gio::DBusConnection, user_name: &str) -> Option<AccountInfo> {
     let path = call(
         system,
         ACCOUNTS,
@@ -677,17 +728,33 @@ async fn account(
     .ok()?
     .child_value(0);
     let path = path.str()?.to_owned();
-    let user = properties(system, ACCOUNTS, &path, "org.freedesktop.Accounts.User").await?;
-    let name = dict_string(&user, "UserName");
-    let icon =
-        Some(dict_string(&user, "IconFile")).filter(|icon| std::path::Path::new(icon).is_file());
-    Some((
-        real_name(
-            &dict_string(&user, "RealName"),
-            if name.is_empty() { user_name } else { &name },
-        ),
-        icon,
-    ))
+    account_at_path(system, &path, user_name).await
+}
+
+/// Whether a user change at `changed_path` affects a record currently
+/// tracked at `known` (`None` refreshes when a user object may now exist).
+fn matches_user_path(known: Option<&str>, changed_path: &str) -> bool {
+    known.is_none_or(|path| path == changed_path)
+}
+
+/// Whether a `PropertiesChanged` signal targets `org.freedesktop.Accounts.User`.
+fn is_accounts_user_properties_changed(params: &glib::Variant) -> bool {
+    params
+        .try_child_value(0)
+        .and_then(|v| v.get::<String>())
+        .is_some_and(|iface| iface == "org.freedesktop.Accounts.User")
+}
+
+/// Show a user's `IconFile` avatar, or fall back to GNOME's default.
+fn set_avatar(avatar: &gtk::Image, icon: Option<&str>) {
+    match icon {
+        Some(path) => {
+            // Clear first so an overwritten file at the same path reloads.
+            avatar.set_from_file(None::<&str>);
+            avatar.set_from_file(Some(path));
+        }
+        None => avatar.set_icon_name(Some("avatar-default-symbolic")),
+    }
 }
 
 /// This process's logind session id (loginManager.js
@@ -725,7 +792,7 @@ async fn own_session_id(system: &gio::DBusConnection) -> Option<String> {
 /// The other users' sessions, titled and with their avatars
 /// (endSessionDialog.js `_loadSessions`), at most
 /// [`MAX_USERS_IN_SESSION_DIALOG`].
-async fn other_sessions(system: &gio::DBusConnection) -> Vec<(String, Option<String>)> {
+async fn other_sessions(system: &gio::DBusConnection) -> Vec<SessionEntry> {
     let Some(own) = own_session_id(system).await else {
         return Vec::new();
     };
@@ -766,14 +833,13 @@ async fn other_sessions(system: &gio::DBusConnection) -> Vec<(String, Option<Str
             .ok()
             .flatten()
             .unwrap_or(false);
-        let (real, icon) = account(system, &user_name).await.unzip();
-        let label = session_label(
-            &user_name,
-            real.as_deref(),
+        let account = account_with_path(system, &user_name).await;
+        listed.push(SessionEntry {
+            user_name,
             remote,
-            &dict_string(&session, "Type"),
-        );
-        listed.push((label, icon.flatten()));
+            kind: dict_string(&session, "Type"),
+            account,
+        });
         if listed.len() == MAX_USERS_IN_SESSION_DIALOG {
             break;
         }
@@ -821,8 +887,13 @@ pub struct PowerUi {
     session_list: gtk::Box,
     /// The open dialog's content.
     content: Cell<Content>,
-    /// The user's AccountsService real name, once loaded.
+    /// The user's AccountsService real name, once loaded, and their
+    /// user object path and generation for live updates.
     real_name: RefCell<Option<String>>,
+    own_user_path: RefCell<Option<String>>,
+    own_user_serial: Cell<u64>,
+    /// Live session rows in the open Restart / Power Off dialog.
+    session_rows: RefCell<Vec<Rc<SessionRow>>>,
     /// logind can reboot into the boot loader menu (`_canRebootToBootLoaderMenu`).
     can_boot_menu: Cell<bool>,
     /// Alt swaps Restart for Boot Options (`_altCapture.enabled`).
@@ -942,6 +1013,9 @@ impl PowerUi {
                 updates: None,
             }),
             real_name: RefCell::new(None),
+            own_user_path: RefCell::new(None),
+            own_user_serial: Cell::new(0),
+            session_rows: RefCell::new(Vec::new()),
             can_boot_menu: Cell::new(false),
             alt_capture: Cell::new(false),
             inhibitors: Cell::new(0),
@@ -1005,6 +1079,7 @@ impl PowerUi {
                 if let Some(me) = weak.upgrade() {
                     *me.system.borrow_mut() = Some(conn.clone());
                     me.watch_battery(&conn);
+                    me.watch_accounts(&conn);
                     let (me, conn) = (me.clone(), conn.clone());
                     glib::spawn_future_local(async move {
                         me.can_boot_menu
@@ -1231,30 +1306,235 @@ impl PowerUi {
         );
     }
 
-    /// The user's real name for Log Out (`this._user.get_real_name()`),
-    /// fetched from AccountsService for each Log Out dialog.
-    fn load_real_name(self: &Rc<Self>, content: Content, serial: u64) {
-        if content.action != Action::LogOut {
-            return;
-        }
+    /// Follow AccountsService live (`ActUserManager` / `UserWidget`):
+    /// updates Log Out's real name and open session rows' avatars and
+    /// names as `RealName`, `IconFile`, `UserAdded`/`UserDeleted`, or
+    /// service ownership changes.
+    fn watch_accounts(self: &Rc<Self>, system: &gio::DBusConnection) {
+        let weak = Rc::downgrade(self);
+        crate::services::watch_name(system, ACCOUNTS, move |owned| {
+            let Some(me) = weak.upgrade() else {
+                return;
+            };
+            if owned {
+                me.refresh_own_account();
+                me.refresh_session_rows(false);
+            } else {
+                me.clear_accounts();
+            }
+        });
+        let users = {
+            let weak = Rc::downgrade(self);
+            system.subscribe_to_signal(
+                Some(ACCOUNTS),
+                Some(ACCOUNTS),
+                None,
+                Some("/org/freedesktop/Accounts"),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |signal| {
+                    let Some(me) = weak.upgrade() else {
+                        return;
+                    };
+                    let path = signal
+                        .parameters
+                        .try_child_value(0)
+                        .and_then(|v| v.str().map(str::to_owned));
+                    match signal.signal_name {
+                        "UserAdded" => {
+                            if me.own_user_path.borrow().is_none() {
+                                me.refresh_own_account();
+                            }
+                            me.refresh_session_rows(true);
+                        }
+                        "UserDeleted" => {
+                            if let Some(path) = path {
+                                me.handle_user_deleted(&path);
+                            }
+                        }
+                        _ => {}
+                    }
+                },
+            )
+        };
+        let props = {
+            let weak = Rc::downgrade(self);
+            system.subscribe_to_signal(
+                Some(ACCOUNTS),
+                Some("org.freedesktop.DBus.Properties"),
+                Some("PropertiesChanged"),
+                None,
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |signal| {
+                    if is_accounts_user_properties_changed(signal.parameters) {
+                        if let Some(me) = weak.upgrade() {
+                            me.handle_user_changed(signal.object_path);
+                        }
+                    }
+                },
+            )
+        };
+        let changed = {
+            let weak = Rc::downgrade(self);
+            system.subscribe_to_signal(
+                Some(ACCOUNTS),
+                Some("org.freedesktop.Accounts.User"),
+                Some("Changed"),
+                None,
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |signal| {
+                    if let Some(me) = weak.upgrade() {
+                        me.handle_user_changed(signal.object_path);
+                    }
+                },
+            )
+        };
+        // Held for the session, with the subscriptions.
+        std::mem::forget(users);
+        std::mem::forget(props);
+        std::mem::forget(changed);
+        self.refresh_own_account();
+    }
+
+    fn refresh_own_account(self: &Rc<Self>) {
         let Some(system) = self.system.borrow().clone() else {
             return;
         };
+        let serial = self.own_user_serial.get() + 1;
+        self.own_user_serial.set(serial);
         let me = self.clone();
         glib::spawn_future_local(async move {
-            let name = account(&system, &glib::user_name().to_string_lossy())
-                .await
-                .map(|(name, _)| name);
-            if me.serial.get() == serial {
-                *me.real_name.borrow_mut() = name;
-                me.sync();
+            let info = account_with_path(&system, &glib::user_name().to_string_lossy()).await;
+            if me.own_user_serial.get() != serial {
+                return;
             }
+            match info {
+                Some(info) => {
+                    *me.own_user_path.borrow_mut() = Some(info.path);
+                    *me.real_name.borrow_mut() = Some(info.real_name);
+                }
+                None => {
+                    *me.own_user_path.borrow_mut() = None;
+                    *me.real_name.borrow_mut() = None;
+                }
+            }
+            me.sync();
         });
+    }
+
+    fn clear_accounts(&self) {
+        self.own_user_serial.set(self.own_user_serial.get() + 1);
+        *self.own_user_path.borrow_mut() = None;
+        *self.real_name.borrow_mut() = None;
+        self.sync();
+        let rows: Vec<_> = self.session_rows.borrow().clone();
+        for row in rows {
+            Self::reset_session_row(&row);
+        }
+    }
+
+    fn reset_session_row(row: &SessionRow) {
+        row.serial.set(row.serial.get() + 1);
+        *row.account_path.borrow_mut() = None;
+        row.title
+            .set_text(&session_label(&row.user_name, None, row.remote, &row.kind));
+        set_avatar(&row.avatar, None);
+    }
+
+    fn apply_session_row(row: &SessionRow, info: Option<&AccountInfo>) {
+        *row.account_path.borrow_mut() = info.map(|i| i.path.clone());
+        row.title.set_text(&session_label(
+            &row.user_name,
+            info.map(|i| i.real_name.as_str()),
+            row.remote,
+            &row.kind,
+        ));
+        set_avatar(&row.avatar, info.and_then(|i| i.icon.as_deref()));
+    }
+
+    fn refresh_session_row(self: &Rc<Self>, row: &Rc<SessionRow>, dialog_serial: u64) {
+        let Some(system) = self.system.borrow().clone() else {
+            return;
+        };
+        let row_serial = row.serial.get() + 1;
+        row.serial.set(row_serial);
+        let known_path = row.account_path.borrow().clone();
+        let me = self.clone();
+        let row = row.clone();
+        glib::spawn_future_local(async move {
+            let info = match known_path.as_deref() {
+                Some(path) => match account_at_path(&system, path, &row.user_name).await {
+                    Some(info) => Some(info),
+                    None => account_with_path(&system, &row.user_name).await,
+                },
+                None => account_with_path(&system, &row.user_name).await,
+            };
+            if me.serial.get() != dialog_serial || row.serial.get() != row_serial {
+                return;
+            }
+            Self::apply_session_row(&row, info.as_ref());
+        });
+    }
+
+    fn refresh_session_rows(self: &Rc<Self>, only_missing: bool) {
+        if self.pending.get().is_none() || !self.content.get().shows_other_sessions() {
+            return;
+        }
+        let dialog_serial = self.serial.get();
+        let rows: Vec<_> = self.session_rows.borrow().clone();
+        for row in rows {
+            if !only_missing || row.account_path.borrow().is_none() {
+                self.refresh_session_row(&row, dialog_serial);
+            }
+        }
+    }
+
+    fn handle_user_changed(self: &Rc<Self>, path: &str) {
+        if matches_user_path(self.own_user_path.borrow().as_deref(), path) {
+            self.refresh_own_account();
+        }
+        if self.pending.get().is_none() || !self.content.get().shows_other_sessions() {
+            return;
+        }
+        let dialog_serial = self.serial.get();
+        let rows: Vec<_> = self.session_rows.borrow().clone();
+        for row in rows {
+            if matches_user_path(row.account_path.borrow().as_deref(), path) {
+                self.refresh_session_row(&row, dialog_serial);
+            }
+        }
+    }
+
+    fn handle_user_deleted(&self, path: &str) {
+        if self.own_user_path.borrow().as_deref() == Some(path) {
+            self.own_user_serial.set(self.own_user_serial.get() + 1);
+            *self.own_user_path.borrow_mut() = None;
+            *self.real_name.borrow_mut() = None;
+            self.sync();
+        }
+        let rows: Vec<_> = self.session_rows.borrow().clone();
+        for row in rows {
+            if row.account_path.borrow().as_deref() == Some(path) {
+                Self::reset_session_row(&row);
+            }
+        }
+    }
+
+    /// The user's real name for Log Out (`this._user.get_real_name()`),
+    /// refreshed when a Log Out dialog opens in case AccountsService
+    /// was D-Bus-activated after startup.
+    fn load_real_name(self: &Rc<Self>, content: Content, _serial: u64) {
+        if content.action == Action::LogOut {
+            self.refresh_own_account();
+        }
     }
 
     /// Fill "Other users are logged in" (`_loadSessions`), for Restart
     /// and Power Off.
     fn list_sessions(self: &Rc<Self>, content: Content, serial: u64) {
+        self.session_rows.borrow_mut().clear();
         while let Some(row) = self.session_list.first_child() {
             self.session_list.remove(&row);
         }
@@ -1271,27 +1551,36 @@ impl PowerUi {
             if me.serial.get() != serial {
                 return;
             }
-            for (label, icon) in &sessions {
-                me.add_session(label, icon.as_deref());
+            for entry in &sessions {
+                me.add_session(entry);
             }
             me.sessions.set_visible(!sessions.is_empty());
         });
     }
 
     /// One session's Dialog.ListSectionItem: the user's 64 px avatar
-    /// (UserWidget.Avatar) and title.
-    fn add_session(&self, label: &str, icon: Option<&str>) {
+    /// (UserWidget.Avatar) and title, kept for live AccountsService
+    /// updates while the dialog is open.
+    fn add_session(&self, entry: &SessionEntry) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         row.add_css_class("dialog-list-item");
-        let avatar = icon.map_or_else(
-            || gtk::Image::from_icon_name("avatar-default-symbolic"),
-            gtk::Image::from_file,
-        );
+        let avatar = gtk::Image::new();
         avatar.set_pixel_size(64);
-        let title = gtk::Label::new(Some(label));
+        let title = gtk::Label::new(None);
         title.add_css_class("dialog-list-item-title");
         title.set_xalign(0.0);
         title.set_valign(gtk::Align::Center);
+        let tracked = Rc::new(SessionRow {
+            user_name: entry.user_name.clone(),
+            remote: entry.remote,
+            kind: entry.kind.clone(),
+            account_path: RefCell::new(None),
+            serial: Cell::new(0),
+            avatar: avatar.clone(),
+            title: title.clone(),
+        });
+        Self::apply_session_row(&tracked, entry.account.as_ref());
+        self.session_rows.borrow_mut().push(tracked);
         row.append(&avatar);
         row.append(&title);
         self.session_list.append(&row);
@@ -1392,6 +1681,7 @@ impl PowerUi {
     fn cancel(&self) {
         self.serial.set(self.serial.get() + 1);
         self.stop_timer();
+        self.session_rows.borrow_mut().clear();
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
         self.fade.hide();
@@ -1405,6 +1695,7 @@ impl PowerUi {
     fn close(&self) {
         self.serial.set(self.serial.get() + 1);
         self.stop_timer();
+        self.session_rows.borrow_mut().clear();
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
         self.fade.hide();
@@ -1433,6 +1724,7 @@ impl PowerUi {
         let Some(action) = self.pending.take() else {
             return;
         };
+        self.session_rows.borrow_mut().clear();
         // Re-check at fire time: an action denied since the dialog
         // opened must not end the session (gnome-session refuses
         // `end_phase` from Running while locked down).
@@ -2039,5 +2331,58 @@ mod tests {
         assert!(boot_loader_menu_available("challenge"));
         assert!(!boot_loader_menu_available("no"));
         assert!(!boot_loader_menu_available("na"));
+    }
+
+    #[test]
+    fn accounts_service_updates_match_user_path_and_filter_icon_files() {
+        let dir = std::env::temp_dir().join(format!("tuna-power-acct-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let icon = dir.join("avatar.png");
+        std::fs::write(&icon, b"png").unwrap();
+        let missing = dir.join("missing.png");
+
+        let dict = glib::VariantDict::new(None);
+        dict.insert_value("UserName", &"alice".to_variant());
+        dict.insert_value("RealName", &"Alice Liddell".to_variant());
+        dict.insert_value("IconFile", &icon.to_string_lossy().as_ref().to_variant());
+        let info = account_from_properties("/org/freedesktop/Accounts/User1001", "alice", &dict);
+        assert_eq!(
+            info,
+            AccountInfo {
+                path: "/org/freedesktop/Accounts/User1001".to_owned(),
+                real_name: "Alice Liddell".to_owned(),
+                icon: Some(icon.to_string_lossy().into_owned()),
+            }
+        );
+
+        let dict_missing = glib::VariantDict::new(None);
+        dict_missing.insert_value("UserName", &"".to_variant());
+        dict_missing.insert_value("RealName", &"".to_variant());
+        dict_missing.insert_value("IconFile", &missing.to_string_lossy().as_ref().to_variant());
+        let fallback =
+            account_from_properties("/org/freedesktop/Accounts/User1001", "alice", &dict_missing);
+        assert_eq!(fallback.real_name, "alice");
+        assert_eq!(fallback.icon, None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(matches_user_path(
+            None,
+            "/org/freedesktop/Accounts/User1000"
+        ));
+        assert!(matches_user_path(
+            Some("/org/freedesktop/Accounts/User1000"),
+            "/org/freedesktop/Accounts/User1000"
+        ));
+        assert!(!matches_user_path(
+            Some("/org/freedesktop/Accounts/User1000"),
+            "/org/freedesktop/Accounts/User1001"
+        ));
+        assert!(is_accounts_user_properties_changed(
+            &("org.freedesktop.Accounts.User",).to_variant()
+        ));
+        assert!(!is_accounts_user_properties_changed(
+            &("org.freedesktop.Accounts",).to_variant()
+        ));
     }
 }

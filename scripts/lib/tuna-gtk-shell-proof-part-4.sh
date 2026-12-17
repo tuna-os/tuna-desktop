@@ -950,6 +950,25 @@ end_cancel() {
         --press "Cancel" || return 1
     end_dump_until "end-$1-cancelled" '(any(.[]; .showing and (.name | test("automatically"))) | not)' 5
 }
+accounts_set() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.Accounts \
+        --object-path "$1" --method org.freedesktop.DBus.Properties.Set \
+        org.freedesktop.Accounts.User "$2" "$3" >/dev/null
+}
+yellow_pixels() {
+    "$PY" - "$1" <<'PYEOF'
+import sys
+from PIL import Image
+img = Image.open(sys.argv[1]).convert("RGB")
+print(sum(1 for r, g, b in img.getdata() if r >= 230 and g >= 230 and b <= 25))
+PYEOF
+}
+ALICE_AVATAR="$ARTIFACTS/alice-avatar.png"
+"$PY" - "$ALICE_AVATAR" <<'PYEOF'
+import sys
+from PIL import Image
+Image.new("RGB", (64, 64), (255, 255, 0)).save(sys.argv[1])
+PYEOF
 me=$(id -un)
 for row in "Restart…" "Power Off…"; do
     tag=users-$([ "$row" = "Restart…" ] && echo restart || echo poweroff)
@@ -962,9 +981,40 @@ for row in "Restart…" "Power Off…"; do
             fail G-END-SESSION-USERS "$row lists '$left_out' (closing, greeter or this session)"
     done
     scrot "$ARTIFACTS/22-end-session-$tag.png" >/dev/null
+    if [ "$tag" = "users-restart" ]; then
+        [ "$(yellow_pixels "$ARTIFACTS/22-end-session-$tag.png")" -lt 100 ] ||
+            fail G-END-SESSION-USERS "alice showed a non-default avatar before IconFile was set"
+        accounts_set /org/freedesktop/Accounts/User1001 IconFile "<'$ALICE_AVATAR'>"
+        accounts_set /org/freedesktop/Accounts/User1002 RealName "<'Robert Builder'>"
+        end_dump_until users-restart-live 'any(.[]; .showing and .name == "Robert Builder (console)")' 5 ||
+            fail G-END-SESSION-USERS "live RealName update did not reach the open session row"
+        avatar_until=$(($(date +%s) + 5))
+        avatar_px=0
+        while :; do
+            scrot -o "$ARTIFACTS/22-end-session-users-restart-avatar.png" >/dev/null
+            avatar_px=$(yellow_pixels "$ARTIFACTS/22-end-session-users-restart-avatar.png")
+            [ "$avatar_px" -ge 2500 ] && break
+            [ "$(date +%s)" -gt "$avatar_until" ] &&
+                fail G-END-SESSION-USERS "live IconFile update did not paint alice's 64 px avatar ($avatar_px px)"
+            sleep 0.2
+        done
+        accounts_set /org/freedesktop/Accounts/User1001 IconFile "<''>"
+        accounts_set /org/freedesktop/Accounts/User1002 RealName "<'Bob Builder'>"
+        end_dump_until users-restart-restored 'any(.[]; .showing and .name == "Bob Builder (console)")' 5 ||
+            fail G-END-SESSION-USERS "live RealName restore did not reach the open session row"
+        avatar_until=$(($(date +%s) + 5))
+        while :; do
+            scrot -o "$ARTIFACTS/22-end-session-users-restart-cleared.png" >/dev/null
+            avatar_px=$(yellow_pixels "$ARTIFACTS/22-end-session-users-restart-cleared.png")
+            [ "$avatar_px" -lt 100 ] && break
+            [ "$(date +%s)" -gt "$avatar_until" ] &&
+                fail G-END-SESSION-USERS "clearing IconFile did not restore the default avatar ($avatar_px px)"
+            sleep 0.2
+        done
+    fi
     end_cancel "$tag" || fail G-END-SESSION-USERS "could not cancel $row"
 done
-pass G-END-SESSION-USERS "Restart… and Power Off… list alice, Bob Builder (console) and carol (remote) under \"Other users are logged in\", not the greeter, the closing session or this one"
+pass G-END-SESSION-USERS "Restart… and Power Off… list alice, Bob Builder (console) and carol (remote) under \"Other users are logged in\", not the greeter, the closing session or this one, and follow live IconFile avatar and RealName updates"
 
 end_open realname "Log Out…" 'any(.[]; .showing and .name == "Log Out Proof Person")
     and any(.[]; .showing and (.name | test("^Proof Person will be logged out automatically in 60 seconds$")))' ||
@@ -972,6 +1022,10 @@ end_open realname "Log Out…" 'any(.[]; .showing and .name == "Log Out Proof Pe
 hidden "$ARTIFACTS/a11y-end-realname.json" "Other users are logged in" ||
     fail G-END-SESSION-REALNAME "Log Out… lists other users' sessions"
 scrot "$ARTIFACTS/22-end-session-realname.png" >/dev/null
+accounts_set "/org/freedesktop/Accounts/User$(id -u)" RealName "<'Ada Lovelace'>"
+end_dump_until realname-live 'any(.[]; .showing and .name == "Log Out Ada Lovelace")
+    and any(.[]; .showing and (.name | test("^Ada Lovelace will be logged out automatically in ")))' 5 ||
+    fail G-END-SESSION-REALNAME "live RealName update did not update the open Log Out… dialog"
 end_cancel realname || fail G-END-SESSION-REALNAME "could not cancel Log Out…"
 kill "$ACCOUNTS_PID" 2>/dev/null || true
 wait "$ACCOUNTS_PID" 2>/dev/null || true
@@ -979,7 +1033,7 @@ end_open no-accounts "Log Out…" 'any(.[]; .showing and .name == "Log Out")
     and any(.[]; .showing and (.name | test("^You will be logged out automatically in")))' ||
     fail G-END-SESSION-REALNAME "without AccountsService Log Out… did not fall back to GNOME's plain strings"
 end_cancel no-accounts || fail G-END-SESSION-REALNAME "could not cancel Log Out…"
-pass G-END-SESSION-REALNAME "Log Out… reads \"Log Out Proof Person\" from AccountsService and falls back to \"Log Out\" without it"
+pass G-END-SESSION-REALNAME "Log Out… reads \"Log Out Proof Person\" from AccountsService, follows live RealName updates while open, and falls back to \"Log Out\" without it"
 
 # gnome-software's OfflineUpdates on the session bus: GetState answers
 # the state file; SetAction and Cancel are logged.

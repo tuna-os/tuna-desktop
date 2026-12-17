@@ -6274,6 +6274,180 @@ class ShellMenuEndSession(unittest.TestCase):
                      valid["label"] + ". diary.txt"):
             self.assertFalse(lane.countdown_showing([title, countdown(text)], case, 60))
 
+    def test_client_private_signals_and_suspend_menu_are_parsed(self):
+        import pathlib
+        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        wanted = {"dbus_monitor_messages", "power_button_observe", "END_SESSION_METHODS",
+                  "POWER_BUTTON_LOGIND_CALLS", "POWER_BUTTON_LOGIND_PREPARE"}
+        body = [node for node in ast.parse(source.read_text()).body
+                if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+                or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in wanted
+                                                         for target in node.targets))]
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            session, system = temp / "session.log", temp / "system.log"
+            state, saved = temp / "state.json", temp / "saved.json"
+            state.write_text(json.dumps({"layers": []}))
+            saved.write_text(json.dumps({"session_monitor": os.getpid(), "system_monitor": os.getpid()}))
+            session.write_text(
+                "method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=10 "
+                "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Suspend\n"
+                "signal time=2.0 sender=:1.5 -> destination=:1.30 serial=11 "
+                "path=/org/gnome/SessionManager/Client2; "
+                "interface=org.gnome.SessionManager.ClientPrivate; member=QueryEndSession\n"
+                "   uint32 0\n"
+                "signal time=3.0 sender=:1.5 -> destination=:1.30 serial=12 "
+                "path=/org/gnome/SessionManager/Client2; "
+                "interface=org.gnome.SessionManager.ClientPrivate; member=CancelEndSession\n")
+            system.write_text(
+                "method call time=1.1 sender=:1.9 -> destination=org.freedesktop.login1 serial=5 "
+                "path=/org/freedesktop/login1; interface=org.freedesktop.login1.Manager; member=SuspendWithFlags\n"
+                "   uint64 16\n"
+                "signal time=1.2 sender=:1.1 -> destination=(null destination) serial=6 "
+                "path=/org/freedesktop/login1; interface=org.freedesktop.login1.Manager; member=PrepareForSleep\n"
+                "   boolean true\n")
+            owners = {"org.gnome.Shell": [":1.20", 2000], "org.gnome.SessionManager": [":1.5", 1000]}
+            scope = {"json": json, "pathlib": pathlib, "POWER_BUTTON_SESSION_LOG": session,
+                     "POWER_BUTTON_SYSTEM_LOG": system, "POWER_BUTTON_STATE": saved, "STATE": state,
+                     "power_button_log": lambda path: scope["dbus_monitor_messages"](path.read_text()),
+                     "system_bus_pid": lambda name: 1000 if name == ":1.9" else None,
+                     "gsd_plugin_row": lambda plugin: {"ok": True},
+                     "logind_inhibitors": lambda: [], "logind_preparing_for_shutdown": lambda: False,
+                     "bus_owner": owners.get, "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=1000)}
+            exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
+            observed = scope["power_button_observe"]()
+        self.assertEqual([c["member"] for c in observed["end_session"]], ["Suspend"])
+        self.assertEqual([(s["member"], s["path"]) for s in observed["client_signals"]],
+                         [("QueryEndSession", "/org/gnome/SessionManager/Client2"),
+                          ("CancelEndSession", "/org/gnome/SessionManager/Client2")])
+        self.assertEqual(observed["system"][0]["member"], "SuspendWithFlags")
+        self.assertEqual(observed["system"][0]["args"], ["uint64 16"])
+        self.assertEqual(observed["prepare"][0]["member"], "PrepareForSleep")
+
+    def test_accounts_realname_accepts_only_fixed_modes_and_restores(self):
+        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        wanted = {"ACCOUNTS_REALNAME_STATE", "ACCOUNTS_REALNAME_MODES", "accounts_realname"}
+        body = [node for node in ast.parse(source.read_text()).body
+                if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+                or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in wanted
+                                                         for target in node.targets))]
+        calls = []
+        def fake_call(*args, **_):
+            calls.append(args)
+            if args[-2:] == ("FindUserByName", "s") or "FindUserByName" in args:
+                return 'o "/org/freedesktop/Accounts/User1000"'
+            if "get-property" in args:
+                return json.dumps({"data": ""})
+            return ""
+        with tempfile.TemporaryDirectory() as temp:
+            state_path = Path(temp) / "realname.json"
+            scope = {"json": json, "pathlib": __import__("pathlib"), "shlex": __import__("shlex"),
+                     "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=1000),
+                     "call": fake_call}
+            exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
+            scope["ACCOUNTS_REALNAME_STATE"] = state_path
+            self.assertEqual(scope["accounts_realname"]("proof"), {"mode": "proof"})
+            self.assertEqual(scope["accounts_realname"]("live"), {"mode": "live"})
+            self.assertEqual(scope["accounts_realname"]("restore"), {"mode": "restore"})
+            self.assertFalse(state_path.exists())
+            with self.assertRaisesRegex(ValueError, "unknown accounts realname mode"):
+                scope["accounts_realname"]("arbitrary")
+        set_calls = [c[-1] for c in calls if "SetRealName" in c]
+        self.assertEqual(set_calls, ["Tuna Proof", "Tuna Live", ""])
+
+    def test_confirmed_power_gates_exercise_real_reboot_and_power_off(self):
+        class FakeConfirmedGuest(FakeEndSessionGuest):
+            def __init__(self, serial_path):
+                super().__init__(logout_name=None)
+                self.serial_path = serial_path
+                self.boot_id = "boot-1"
+                self.logged_in = False
+                self.vm_exit = None
+
+            def answer(self, label):
+                case = self.dialog["case"]
+                if label in ("Restart", "Power Off"):
+                    member = "ConfirmedReboot" if label == "Restart" else "ConfirmedShutdown"
+                    logind = "Reboot" if label == "Restart" else "PowerOff"
+                    self.message(kind="dialog", type="signal", sender=self.SHELL[0], destination=None,
+                                 member=member, args=[])
+                    self.requests[-1]["reply"] = {"type": "method return", "error_name": None}
+                    self.system.append({"index": len(self.system), "member": logind, "sender": self.MANAGER[0]})
+                    with open(self.serial_path, "a") as fh:
+                        fh.write(f"tuna-compositor: session manager: logind {logind} sent\n")
+                        if label == "Restart":
+                            fh.write("tuna-shell-gtk: keybindings: ready\n")
+                    if label == "Restart":
+                        self.boot_id = "boot-2"
+                        self.logged_in = False
+                    else:
+                        self.vm_exit = 0
+                    self.dialog = None
+                    return
+                super().answer(label)
+
+            def keys(self, *names, **_):
+                if names == ("ret",) and not self.logged_in and not self.quick and not self.dialog:
+                    self.logged_in = True
+                    with open(self.serial_path, "a") as fh:
+                        fh.write("tuna-shell-gtk: keybindings: ready\n")
+                    return
+                if names == ("tab",) and self.dialog:
+                    confirm = self.TITLES[self.dialog["case"]]
+                    self.dialog["focus"] = confirm if self.dialog["focus"] == "Cancel" else "Cancel"
+                    self.clock += 0.2
+                    return
+                super().keys(*names)
+
+            def type_text(self, _text):
+                return
+
+            def cmd(self, name, **args):
+                if name == "screendump":
+                    # Painted greeter with >= 8 distinct RGB colors.
+                    row = b"".join(bytes([(i * 31) % 256, (i * 67) % 256, (i * 113) % 256]) for i in range(lane.WIDTH))
+                    header = f"P6\n{lane.WIDTH} {lane.HEIGHT}\n255\n".encode()
+                    Path(args["filename"]).write_bytes(header + row * lane.HEIGHT)
+                    return {}
+                return super().cmd(name, **args)
+
+            def run(self, action, *arguments):
+                if action == "greeter":
+                    return {"probe_uid": 0, "manager_active": True, "manager": "gdm",
+                            "greeter_pids": ["200"], "greeter_uids": [120], "compositor_pids": [],
+                            "greeter_sessions": [{"Active": "yes", "Service": "gdm-launch-environment", "User": "120"}],
+                            "greeter_shells": [],
+                            "greeter_compositors": [{"uid": 120, "pid": 199, "argv": ["tuna-compositor", "--greeter"],
+                                                     "unit": "tuna-greeter.service"}],
+                            "greeter_clients": [{"uid": 120, "pid": 200, "ppid": 199}],
+                            "greeter_kind": "tuna-greeter", "boot_id": self.boot_id}
+                if action == "inventory":
+                    return {"session": {"Id": "2"}, "processes": [{"executable": "tuna-compositor", "pid": 1000}]}
+                if action in ("power-button-start", "power-button-stop"):
+                    return {}
+                return super().run(action, *arguments)
+
+            def close(self):
+                return
+
+            def wait(self, timeout=90):
+                return 0 if self.vm_exit == 0 else 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            serial_path = os.path.join(tmp, "serial.log")
+            Path(serial_path).write_text("")
+            guest = FakeConfirmedGuest(serial_path)
+            recorded = {}
+            record = lambda name, ok, detail: recorded.__setitem__(name, (ok, detail))
+            with patch.object(lane, "time", SimpleNamespace(monotonic=guest.monotonic, sleep=guest.sleep)), \
+                    patch.object(lane.guest_agent, "GuestAgent", lambda _path: guest), \
+                    patch.object(lane, "await_login", lambda _agent, _deadline: (True, {"session": {}})):
+                lane.run_confirmed_power_gates(guest, "unused.sock", tmp, serial_path, guest, record)
+            self.assertTrue(recorded["V-RESTART"][0], recorded["V-RESTART"])
+            self.assertIn("boot-1 -> boot-2", recorded["V-RESTART"][1])
+            self.assertTrue(recorded["V-POWER-OFF"][0], recorded["V-POWER-OFF"])
+            self.assertIn("QEMU exited 0", recorded["V-POWER-OFF"][1])
+
 
 class VirglScanoutCapture(unittest.TestCase):
     """The colour profile's screendump reads the X screen QEMU presented on."""
