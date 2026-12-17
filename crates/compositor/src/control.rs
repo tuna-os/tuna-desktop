@@ -368,6 +368,7 @@ pub struct Session<'a> {
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
+    lock_blur: Option<Option<(u32, u32)>>,
     dock_pressure: Option<u32>,
     activities_bounds: Option<(u32, u32)>,
     clipboard_settings: Option<(bool, u32, u32, u32)>,
@@ -505,6 +506,7 @@ impl<'a> Session<'a> {
             blur_windows: None,
             blur_style: None,
             overview_blur: None,
+            lock_blur: None,
             dock_pressure: None,
             activities_bounds: None,
             clipboard_settings: None,
@@ -1143,6 +1145,22 @@ impl<'a> Session<'a> {
                     },
             } => {
                 self.overview_blur = Some(enabled.then_some((sigma, brightness_milli)));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetLockBlur {
+                        enabled,
+                        sigma,
+                        brightness_milli,
+                    },
+            } => {
+                self.lock_blur = Some(enabled.then_some((sigma, brightness_milli)));
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2087,6 +2105,7 @@ fn apply_command(
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetOverviewBlur { .. }
+        | CommandKind::SetLockBlur { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
         | CommandKind::SetClipboardHistory { .. }
@@ -2155,6 +2174,9 @@ pub struct PollOutcome {
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
+    /// `SetLockBlur`: Blur my Shell's lock screen blur, `None` inside for
+    /// GNOME 51's.
+    pub lock_blur: Option<Option<(u32, u32)>>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
     /// Where the shell drew Activities (`start`, `width`), when sent.
@@ -3315,6 +3337,9 @@ impl ControlHub {
                     }
                     if let Some(blur) = session.overview_blur.take() {
                         outcome.overview_blur = Some(blur);
+                    }
+                    if let Some(blur) = session.lock_blur.take() {
+                        outcome.lock_blur = Some(blur);
                     }
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);

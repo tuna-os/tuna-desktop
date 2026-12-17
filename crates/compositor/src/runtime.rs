@@ -3712,6 +3712,12 @@ impl Runtime {
             // Blur my Shell's overview backdrop (`SetOverviewBlur`), or
             // null for GNOME's flat grey.
             "overview_blur": overview_blur_json,
+            // The lock screen's blur: GNOME 51's, or Blur my Shell's
+            // lockscreen pipeline (`SetLockBlur`).
+            "lock_blur": {
+                "sigma": self.wallpaper.lock_blur().0,
+                "brightness": self.wallpaper.lock_blur().1,
+            },
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -3740,17 +3746,35 @@ impl Runtime {
                         .iter()
                         .find(|r| r.surface == *surface)?;
                     let size = crate::layer::placed_size(&self.state, surface)?;
-                    Some(serde_json::json!({
+                    // The committed ext-background-effect blur region,
+                    // surface-local (null: none), as for windows.
+                    let region = |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
+                        crate::background_effect::blur_region(surface).map(|rects| {
+                            rects
+                                .iter()
+                                .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                                .collect::<Vec<_>>()
+                        })
+                    };
+                    let mut entries = vec![serde_json::json!({
                         "namespace": record.namespace,
                         "rect": [x, y, size.w, size.h],
-                        // The committed ext-background-effect blur region,
-                        // surface-local (null: none), as for windows.
-                        "blur_region": crate::background_effect::blur_region(surface)
-                            .map(|rects| rects.iter()
-                                .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
-                                .collect::<Vec<_>>()),
-                    }))
+                        "blur_region": region(surface),
+                    })];
+                    // Its popups (menus, the date menu, quick settings),
+                    // as `<namespace>/popup` with their parent named.
+                    for popup in crate::popup::placed_popups(surface, (*x, *y).into(), false) {
+                        let r = popup.rect;
+                        entries.push(serde_json::json!({
+                            "namespace": format!("{}/popup", record.namespace),
+                            "parent": record.namespace,
+                            "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                            "blur_region": region(&popup.surface),
+                        }));
+                    }
+                    Some(entries)
                 })
+                .flatten()
                 .collect::<Vec<_>>(),
         });
         // Keep this nested object outside the large json! expansion so
@@ -7152,6 +7176,14 @@ impl Runtime {
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
             eprintln!("tuna-compositor: overview blur: {:?}", self.overview_blur);
         }
+        if let Some(blur) = outcome.lock_blur {
+            let look = blur.map(|(sigma, brightness)| {
+                let blur = OverviewBlur::from_wire(sigma, brightness);
+                (blur.sigma, blur.brightness)
+            });
+            eprintln!("tuna-compositor: lock blur: {look:?}");
+            self.wallpaper.set_lock_blur(look);
+        }
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
@@ -8218,7 +8250,7 @@ impl Runtime {
             // GNOME's lock screen dims the desktop to 65%; without a
             // picture that is the dimmed primary-color.
             let c = self.desktop_color();
-            let k = tuna_wallpaper::LOCK_BRIGHTNESS;
+            let k = self.wallpaper.lock_blur().1;
             Color32F::new(c.r() * k, c.g() * k, c.b() * k, 1.0)
         } else if overlay_visible {
             Color32F::new(0.20, 0.08, 0.10, 1.0)

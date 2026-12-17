@@ -275,6 +275,9 @@ pub struct Wallpaper {
     locked: Vec<(String, Size<i32, Logical>, MemoryRenderBuffer)>,
     /// Lock-screen blurs running on worker threads (see [`LockBlurs`]).
     lock_blurs: LockBlurs,
+    /// Blur my Shell's lock screen blur (sigma, brightness), or `None`
+    /// for GNOME 51's.
+    lock_look: Option<(f32, f32)>,
     /// What each output size last showed, with the picture it is fading
     /// out of (GNOME's background crossfade).
     shown: Vec<Shown<MemoryRenderBuffer>>,
@@ -1356,8 +1359,22 @@ impl Wallpaper {
             .collect()
     }
 
+    /// Blur my Shell's lockscreen blur (sigma, brightness), or `None` for
+    /// GNOME 51's.
+    pub fn set_lock_blur(&mut self, look: Option<(f32, f32)>) {
+        self.lock_look = look;
+    }
+
+    /// The lock screen's sigma and brightness now.
+    pub fn lock_blur(&self) -> (f32, f32) {
+        self.lock_look.unwrap_or((
+            tuna_wallpaper::LOCK_BLUR_SIGMA,
+            tuna_wallpaper::LOCK_BRIGHTNESS,
+        ))
+    }
+
     /// GNOME's lock-screen background over a `w` x `h` output: the
-    /// wallpaper blurred and dimmed (`tuna_wallpaper::LOCK_*`), cached
+    /// wallpaper blurred and dimmed (`tuna_wallpaper::LOCK_*`, or Blur my Shell's [`Self::set_lock_blur`]), cached
     /// per URI and size. `None` while the picture is still decoding or
     /// when there is none (the caller clears to the dimmed
     /// primary-color).
@@ -1380,9 +1397,13 @@ impl Wallpaper {
             output,
             uri,
             Blur {
-                sigma: tuna_wallpaper::LOCK_BLUR_SIGMA,
-                brightness: tuna_wallpaper::LOCK_BRIGHTNESS,
-                key: None,
+                sigma: self.lock_blur().0,
+                brightness: self.lock_blur().1,
+                // GNOME's copies keep the bare URI; Blur my Shell's add
+                // their look.
+                key: self
+                    .lock_look
+                    .map(|(s, b)| format!("lock:{}:{}", s.to_bits(), b.to_bits())),
             },
             lift,
             alpha,
@@ -2774,6 +2795,16 @@ mod tests {
         assert_eq!(body.matches("blur_dim_argb(").count(), 1);
         let closure = body.find("|full, size|").unwrap();
         assert!(body.find("blur_dim_argb(").unwrap() > closure);
+    }
+
+    #[test]
+    fn the_lock_keeps_gnomes_blur_until_blur_my_shell_sets_one() {
+        let mut wallpaper = Wallpaper::new();
+        assert_eq!(wallpaper.lock_blur(), (20.0, 0.65));
+        wallpaper.set_lock_blur(Some((15.0, 0.6)));
+        assert_eq!(wallpaper.lock_blur(), (15.0, 0.6));
+        wallpaper.set_lock_blur(None);
+        assert_eq!(wallpaper.lock_blur(), (20.0, 0.65));
     }
 
     #[test]

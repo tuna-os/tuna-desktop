@@ -191,6 +191,72 @@ pub fn dash_transparent(dash: Option<&gio::Settings>) -> bool {
     dash.is_some_and(|d| has_key(d, "style-dash-to-dock") && d.int("style-dash-to-dock") == 0)
 }
 
+/// A popup corner radius key of Blur my Shell's (`screenshot-corner-radius`
+/// ...), in logical pixels, only while `override-corner-radii` is on: off
+/// (the default), the extension keeps the theme's corners
+/// (`blur_surface.js` `uses_themed_radius`).
+pub fn corner_radius(popup: Option<&gio::Settings>, key: &str) -> Option<u32> {
+    let popup = popup?;
+    if !(has_key(popup, "override-corner-radii") && popup.boolean("override-corner-radii")) {
+        return None;
+    }
+    has_key(popup, key).then(|| popup.int(key).clamp(0, 999) as u32)
+}
+
+/// Blur my Shell's style for the overview's components
+/// (`overview.js` `OVERVIEW_COMPONENTS_STYLE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComponentStyle {
+    Light,
+    Dark,
+    Transparent,
+}
+
+/// The overview's `style-components` (0 light, 1 dark, 2 transparent,
+/// 3 automatic: light or dark by the shell's style, `get_component_style`),
+/// or `None` with `override-overview-component-style` off.
+pub fn overview_components(overview: Option<&gio::Settings>, dark: bool) -> Option<ComponentStyle> {
+    let automatic = if dark {
+        ComponentStyle::Dark
+    } else {
+        ComponentStyle::Light
+    };
+    let Some(overview) = overview else {
+        return Some(automatic);
+    };
+    if has_key(overview, "override-overview-component-style")
+        && !overview.boolean("override-overview-component-style")
+    {
+        return None;
+    }
+    let style = if has_key(overview, "style-components") {
+        overview.int("style-components")
+    } else {
+        3
+    };
+    Some(match style {
+        0 => ComponentStyle::Light,
+        1 => ComponentStyle::Dark,
+        2 => ComponentStyle::Transparent,
+        _ => automatic,
+    })
+}
+
+/// The lock screen's blur from Blur my Shell's `lockscreen` component:
+/// its pipeline's blur while its `blur` is on and the extension has
+/// pipelines; `None` keeps GNOME 51's own (sigma 20, brightness 0.65),
+/// which the extension leaves alone too when its `blur` is off.
+pub fn lock_blur(
+    root: Option<&gio::Settings>,
+    lockscreen: Option<&gio::Settings>,
+    dark: bool,
+) -> Option<PipelineBlur> {
+    if !switch(lockscreen, "blur") {
+        return None;
+    }
+    part_blur(root, lockscreen, dark)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,6 +357,7 @@ mod tests {
             ("org.tuna.shell.blur-my-shell.popup", "popup"),
             ("org.tuna.shell.blur-my-shell.appfolder", "appfolder"),
             ("org.tuna.shell.blur-my-shell.overview", "overview"),
+            ("org.tuna.shell.blur-my-shell.lockscreen", "lockscreen"),
         ];
         for (id, part) in paths {
             let settings = fixture.settings(id);
@@ -317,6 +384,10 @@ mod tests {
             "blur-osds",
             "blur-switchers",
             "blur-dialogs",
+            "blur-candidates",
+            "blur-keyboard",
+            "blur-screenshot",
+            "blur-behind-dialogs",
         ] {
             assert!(switch(Some(&popup), key), "{key}");
             assert_eq!(
@@ -345,6 +416,110 @@ mod tests {
                 .as_str(),
             "a{sa{sv}}"
         );
+    }
+
+    #[test]
+    fn the_screenshot_corner_radius_applies_only_with_override_corner_radii() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        let schema = popup.settings_schema().unwrap();
+        assert_eq!(
+            schema.key("screenshot-corner-radius").value_type().as_str(),
+            "i"
+        );
+        assert_eq!(
+            schema.key("override-corner-radii").value_type().as_str(),
+            "b"
+        );
+        // The extension's defaults: the theme's corners.
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            None
+        );
+        assert_eq!(corner_radius(None, "screenshot-corner-radius"), None);
+        popup.set_boolean("override-corner-radii", true).unwrap();
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            Some(32)
+        );
+        popup.set_int("screenshot-corner-radius", 0).unwrap();
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            Some(0)
+        );
+        popup.set_int("screenshot-corner-radius", -5).unwrap();
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            Some(0)
+        );
+        assert_eq!(corner_radius(Some(&popup), "no-such-radius"), None);
+    }
+
+    #[test]
+    fn style_components_follow_the_key_or_the_shell_style() {
+        let fixture = fixture();
+        let overview = fixture.settings("org.tuna.shell.blur-my-shell.overview");
+        let schema = overview.settings_schema().unwrap();
+        assert_eq!(schema.key("style-components").value_type().as_str(), "i");
+        // 3, automatic: the shell's style.
+        assert_eq!(
+            overview_components(Some(&overview), true),
+            Some(ComponentStyle::Dark)
+        );
+        assert_eq!(
+            overview_components(Some(&overview), false),
+            Some(ComponentStyle::Light)
+        );
+        assert_eq!(overview_components(None, true), Some(ComponentStyle::Dark));
+        for (value, style) in [
+            (0, ComponentStyle::Light),
+            (1, ComponentStyle::Dark),
+            (2, ComponentStyle::Transparent),
+            (7, ComponentStyle::Dark),
+        ] {
+            overview.set_int("style-components", value).unwrap();
+            assert_eq!(
+                overview_components(Some(&overview), true),
+                Some(style),
+                "{value}"
+            );
+        }
+        overview
+            .set_boolean("override-overview-component-style", false)
+            .unwrap();
+        assert_eq!(overview_components(Some(&overview), true), None);
+    }
+
+    #[test]
+    fn the_lock_screen_keeps_gnomes_blur_until_a_pipeline_is_set() {
+        let fixture = fixture();
+        let root = fixture.settings("org.tuna.shell.blur-my-shell");
+        let lock = fixture.settings("org.tuna.shell.blur-my-shell.lockscreen");
+        // No pipelines (Tuna's default): GNOME 51's lock blur.
+        assert_eq!(lock_blur(Some(&root), Some(&lock), true), None);
+        assert_eq!(lock_blur(None, None, true), None);
+        // The root sigma alone (Blur my Shell 1) leaves it too.
+        root.set_int("sigma", 30).unwrap();
+        assert_eq!(lock_blur(Some(&root), Some(&lock), true), None);
+        root.set_value("pipelines", &owner_pipelines()).unwrap();
+        assert_eq!(
+            lock_blur(Some(&root), Some(&lock), true).unwrap().wire(),
+            (15, 600)
+        );
+        assert_eq!(
+            lock_blur(Some(&root), Some(&lock), false).unwrap().wire(),
+            (15, 1000)
+        );
+        lock.set_boolean("pipeline-auto-mode", false).unwrap();
+        lock.set_string("pipeline", "pipeline_migrated_dynamic_blur")
+            .unwrap();
+        assert_eq!(
+            lock_blur(Some(&root), Some(&lock), true).unwrap().wire(),
+            (30, 600)
+        );
+        // Its blur off: GNOME's own again, as the extension leaves it.
+        lock.set_boolean("blur", false).unwrap();
+        assert_eq!(lock_blur(Some(&root), Some(&lock), true), None);
     }
 
     #[test]

@@ -347,6 +347,30 @@
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
     </key>
+    <key name="blur-candidates" type="b">
+      <default>true</default>
+      <summary>Blur behind the input method's candidate popup</summary>
+    </key>
+    <key name="blur-keyboard" type="b">
+      <default>true</default>
+      <summary>Blur behind the on-screen keyboard</summary>
+    </key>
+    <key name="blur-screenshot" type="b">
+      <default>true</default>
+      <summary>Blur behind the screenshot UI's panel</summary>
+    </key>
+    <key name="blur-behind-dialogs" type="b">
+      <default>true</default>
+      <summary>Blur the dimmed screen behind modal dialogs</summary>
+    </key>
+    <key name="override-corner-radii" type="b">
+      <default>false</default>
+      <summary>Use the corner radius keys instead of the theme's corners</summary>
+    </key>
+    <key name="screenshot-corner-radius" type="i">
+      <default>32</default>
+      <summary>The screenshot panel's corner radius, with override-corner-radii</summary>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">
     <key name="blur" type="b">
@@ -374,6 +398,39 @@
     <key name="blur" type="b">
       <default>true</default>
       <summary>Blur the wallpaper behind the overview</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+    <key name="override-overview-component-style" type="b">
+      <default>true</default>
+      <summary>Style the overview's search entry, results and folders</summary>
+    </key>
+    <key name="style-components" type="i">
+      <default>3</default>
+      <summary>Their style: 0 light, 1 dark, 2 transparent, 3 automatic</summary>
+    </key>
+  </schema>
+  <!-- Blur my Shell's lockscreen component: with pipelines set and the
+       shell blur on, the lock screen's blur comes from its pipeline;
+       otherwise GNOME 51's (sigma 20, brightness 0.65). -->
+  <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur the lock screen with its pipeline</summary>
     </key>
     <key name="pipeline" type="s">
       <default>'pipeline_default'</default>
