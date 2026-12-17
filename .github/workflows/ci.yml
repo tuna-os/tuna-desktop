@@ -1601,6 +1601,7 @@ jobs:
       # G-WAYLAND-INFO; all required so no stage can silently skip.
       - run: python3 scripts/lib/cursor-proof-theme-tests.py
       - run: python3 scripts/lib/cursor-pixels-tests.py
+      - run: python3 scripts/tests/test_wayland_info_compare.py
       - run: /usr/bin/python3 scripts/lib/cursor-gnome51-tests.py
       - run: /usr/bin/python3 scripts/lib/wellbeing-pixels-tests.py
       - run: /usr/bin/python3 scripts/lib/panel-dash-check-tests.py

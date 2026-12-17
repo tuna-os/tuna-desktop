@@ -2657,12 +2657,13 @@ wayland_info_gate() {
             fail G-WAYLAND-INFO "wayland-info could not talk to the session"
         "$PY" "$ROOT/scripts/tuna-wayland-info-compare" "$ARTIFACTS/wayland-info.txt" \
             --report "$ARTIFACTS/wayland-info-compare.txt" ||
-            fail G-WAYLAND-INFO "globals short of GNOME 51's (see wayland-info-compare.txt)"
+            fail G-WAYLAND-INFO "headless GNOME 51 registry comparison failed (see wayland-info-compare.txt)"
         "$PY" "$ROOT/scripts/tuna-wayland-info-compare" "$ARTIFACTS/wayland-info.txt" \
             --reference "$ROOT/tests/protocols/marlin-gnome51-globals.tsv" \
+            --reference-capture "$ROOT/tests/protocols/marlin-gnome-wayland-info.txt" \
             --report "$ARTIFACTS/wayland-info-marlin-compare.txt" ||
-            fail G-WAYLAND-INFO "globals short of native Marlin GNOME 51's recorded expectations"
-        pass G-WAYLAND-INFO "headless and native Marlin GNOME 51 comparisons satisfy version floors, with gaps recorded"
+            fail G-WAYLAND-INFO "Marlin GNOME 51 registry comparison failed (see wayland-info-marlin-compare.txt)"
+        pass G-WAYLAND-INFO "nested registry meets version floors from the verified headless and Marlin GNOME 51 captures"
     elif [ "${TUNA_REQUIRE_WAYLAND_INFO:-0}" = 1 ]; then
         fail G-WAYLAND-INFO "wayland-info is required (TUNA_REQUIRE_WAYLAND_INFO=1) but not installed"
     else

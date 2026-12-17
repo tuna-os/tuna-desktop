@@ -275,7 +275,11 @@ class Selection(unittest.TestCase):
                          "tests/protocols/gnome51-globals.tsv",
                          "tests/protocols/marlin-gnome51-globals.tsv"):
                 self.assertIn("gtk-shell", pr(path, run=run), (path, run))
-        self.assertEqual(pr("scripts/tuna-wayland-info-compare"), ["gtk-shell"])
+        for path in ("scripts/tuna-wayland-info-compare",
+                     "scripts/tests/test_wayland_info_compare.py",
+                     "tests/protocols/gnome51-wayland-info.txt",
+                     "tests/protocols/marlin-gnome-wayland-info.txt"):
+            self.assertEqual(pr(path), ["gtk-shell"], path)
 
     def test_input_panel_gate_inputs_run_the_gtk_shell_proof(self):
         # G-OSK-INPUT-PANEL (--protocols-only) drives text-input v3 version

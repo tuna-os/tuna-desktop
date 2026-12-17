@@ -369,9 +369,13 @@ every object or by disconnecting, must drop every surface's server-side
 data, and the window manager must name the window nowhere.
 
 `scripts/tuna-gtk-shell-proof --protocols-only --artifacts DIR` runs
-G-WAYLAND-INFO and the Mutter 51 protocol gates (#364, #588), each driven by
-a real client, `crates/compositor/examples/protocol-probe.rs`, that exits
-with a `FAIL` line when the session answers otherwise than Mutter 51 does.
+G-WAYLAND-INFO and the Mutter 51 protocol gates (#364, #588).
+G-WAYLAND-INFO checks that the headless and Marlin GNOME 51 TSVs match
+their raw captures before comparing the live nested `wayland-info`
+registry with both baselines. It proves discovery and version floors,
+not native GPU support. The protocol gates use real clients, including
+`crates/compositor/examples/protocol-probe.rs`, which exits with a `FAIL`
+line when the session gives an unexpected answer.
 G-XDG-WM-BASE-7: a version 7 bind sees a maximized window tiled and
 constrained on every edge, a version 6 bind the tiled states alone.
 G-XDG-FOREIGN-V1: a GTK 3 `zxdg_exporter_v1` handle imported through

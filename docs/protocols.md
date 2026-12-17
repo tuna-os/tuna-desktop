@@ -14,6 +14,9 @@ the interfaces built into the same `libmutter-51.so`, marked `source` in
 `tests/protocols/gnome51-globals.tsv`. This is upstream GNOME 51 in a
 Fedora container, not a capture from the Marlin baseline VM.
 
+Mutter source reference: [51.0, `138a14fbeef09d49ebf5be8a0cb83b042dd5c841`](https://gitlab.gnome.org/GNOME/mutter/-/tree/138a14fbeef09d49ebf5be8a0cb83b042dd5c841),
+in particular its [Wayland setup](https://gitlab.gnome.org/GNOME/mutter/-/blob/138a14fbeef09d49ebf5be8a0cb83b042dd5c841/src/wayland/meta-wayland.c).
+
 **Native Marlin reference.** [Run 37196669447](https://github.com/tuna-os/tuna-desktop/actions/runs/37196669447)
 also captured GNOME Shell/Mutter 51.0 in the derived Marlin GNOME 51
 baseline on the shared four-vCPU, 6 GiB, 1280×800 QEMU/KVM profile.
@@ -42,10 +45,12 @@ at the version given. A `cond:` global is capability-gated in Mutter too:
 it may be absent, but when offered it must be at GNOME's version. Known
 gaps are reported and do not fail the stage.
 
-The same stage additionally compares against the native Marlin TSV,
-retaining `wayland-info-marlin-compare.txt`. Every native captured global
-is represented by a match, a version floor or a recorded deviation; a
-source-only floor is never described as a measured native version.
+The same stage compares that **nested Tuna Desktop registry** against the
+native Marlin TSV, retaining `wayland-info-marlin-compare.txt`. Before either
+comparison, the tool requires the TSV's `capture` rows to match the paired
+raw GNOME registry exactly, in both interfaces and versions. A source-only
+floor is never described as a measured version. Neither comparison measures
+client behavior or qualifies the native Tuna Desktop path.
 
 **Golden test.** `crates/compositor/tests/protocols.rs` asserts the exact
 list and versions an ordinary client sees (`EXPECTED`), that the
@@ -91,9 +96,9 @@ inside a security context (`crates/compositor/src/osk_ime_tests.rs`).
 | wp_linux_drm_syncobj_manager_v1 | 1 | explicit sync, offered only where Mutter offers it; see below. Not in the golden headless list: the test compositor has no renderer |
 | xdg_activation_v1 | 1 | focus policy below |
 | wp_viewporter | 1 | |
-| wp_fractional_scale_manager_v1 | 1 | preferred scale 1 until #59 |
+| wp_fractional_scale_manager_v1 | 1 | sends each surface its preferred output scale; mixed-DPI transitions are exercised on virtual KMS connectors (P-SY-03) |
 | wp_single_pixel_buffer_manager_v1 | 1 | |
-| wp_cursor_shape_manager_v1 | 2 | shapes accepted; the compositor cursor is still the default arrow |
+| wp_cursor_shape_manager_v1 | 2 | draws the requested pointer shape from the cursor theme, with fallback for a missing shape (G-CURSOR-SHAPE) |
 | zwp_idle_inhibit_manager_v1 | 1 | an inhibitor holds off the idle lock while its surface is mapped and on screen: one on an unmapped surface, a window that never drew, a hidden or occluded window or one off every output lapses, as the protocol says |
 | zwp_text_input_manager_v3 | 2 | text fields reach the input method (#60) and GNOME's on-screen keyboard; as Mutter 51's text_input_commit_state, a version 2 client's show_input_panel and hide_input_panel set input-panel ON and OFF at commit (the shell's keyboard opens, or closes at once), while enabling a focused version 1 field again stays its ON request; set_available_actions raises Mutter's invalid_action errors and is otherwise accepted. The action, language and preedit_hint events are never sent: Mutter sends no language and no action reachable from GNOME Shell 51, and preedit hints need IBus attributes that input-method-v2 cannot carry (`third-party/smithay/TEXT-INPUT-V3-V2-PATCH.diff`) |
 | zwp_input_method_manager_v2 | 1 | private to the compositor-supervised IBus connection, using the same server-owned transport authorization as virtual keyboard; ordinary applications cannot discover or force-bind it. This is not a public GNOME IME API. One exact live input-method resource owns the seat; unavailable objects and their inert child IDs cannot type, observe surrounding text, reserve popup roles, take grabs or retire the owner |

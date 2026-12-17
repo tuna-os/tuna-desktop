@@ -2,11 +2,14 @@
 """tuna-wayland-info-compare — Tuna Desktop's Wayland globals against GNOME 51's (P-SY-06, #89).
 
 Usage:
-  scripts/tuna-wayland-info-compare TUNA_WAYLAND_INFO [--reference TSV] [--report FILE]
+  scripts/tuna-wayland-info-compare TUNA_WAYLAND_INFO [--reference TSV]
+                                   [--reference-capture GNOME_WAYLAND_INFO] [--report FILE]
 
 TUNA_WAYLAND_INFO is `wayland-info` output captured against a Tuna Desktop
 session. TSV (default tests/protocols/gnome51-globals.tsv) lists every
-global GNOME 51's Mutter advertises, one per line:
+global GNOME 51's Mutter advertises, one per line. Captured rows must match
+the raw GNOME registry capture exactly; source-only rows must be absent
+from it. Both inputs default to the headless GNOME 51 pair.
 
   <interface> <TAB> <GNOME version> <TAB> <source> <TAB> <tuna>
 
@@ -48,6 +51,7 @@ def parse_wayland_info(path):
 
 def parse_reference(path):
     rows = []
+    seen = set()
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             line = line.rstrip("\n")
@@ -57,12 +61,32 @@ def parse_reference(path):
             if len(cells) != 4:
                 sys.exit(f"{path}:{n}: want 4 tab-separated cells, got {len(cells)}")
             name, version, source, tuna = cells
+            if name in seen:
+                sys.exit(f"{path}:{n}: duplicate interface {name}")
+            seen.add(name)
             if source not in ("capture", "source"):
                 sys.exit(f"{path}:{n}: source must be capture or source, got {source}")
             if not (tuna == "match" or tuna.split(":", 1)[0] in ("min", "gap", "cond", "absent")):
                 sys.exit(f"{path}:{n}: unknown tuna expectation {tuna}")
             rows.append((name, int(version), source, tuna))
     return rows
+
+
+def check_reference_capture(reference, observed):
+    captured = {name: version for name, version, source, _ in reference if source == "capture"}
+    if "wl_compositor" not in observed:
+        return ["no GNOME registry globals (missing wl_compositor)"]
+    failures = []
+    for name in sorted(captured.keys() | observed.keys()):
+        expected = captured.get(name)
+        actual = observed.get(name)
+        if actual is None:
+            failures.append(f"{name}: listed as captured at v{expected}, absent from GNOME capture")
+        elif expected is None:
+            failures.append(f"{name}: GNOME capture has v{actual}, no captured reference row")
+        elif expected != actual:
+            failures.append(f"{name}: GNOME capture has v{actual}, reference lists v{expected}")
+    return failures
 
 
 def compare(tuna, reference):
@@ -107,20 +131,31 @@ def compare(tuna, reference):
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    fixtures = os.path.join(root, "tests/protocols")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("tuna")
-    ap.add_argument("--reference", default=os.path.join(root, "tests/protocols/gnome51-globals.tsv"))
+    ap.add_argument("--reference", default=os.path.join(fixtures, "gnome51-globals.tsv"))
+    ap.add_argument("--reference-capture", default=os.path.join(fixtures, "gnome51-wayland-info.txt"))
     ap.add_argument("--report")
     a = ap.parse_args()
-    tuna = parse_wayland_info(a.tuna)
-    if "wl_compositor" not in tuna:
-        sys.exit(f"tuna-wayland-info-compare: no globals in {a.tuna}")
-    failures, notes, lines, extras = compare(tuna, parse_reference(a.reference))
-    out = ["Tuna Desktop against GNOME 51 Wayland globals", *lines]
-    if extras:
-        out.append("Tuna Desktop only: " + ", ".join(f"{n} v{tuna[n]}" for n in extras))
-    out += [f"NOTE {n}" for n in notes]
-    out += [f"FAIL {f}" for f in failures]
+    reference = parse_reference(a.reference)
+    observed = parse_wayland_info(a.reference_capture)
+    baseline = os.path.basename(a.reference_capture)
+    failures = check_reference_capture(reference, observed)
+    out = ["Tuna Desktop against GNOME 51 Wayland globals"]
+    if failures:
+        out.extend(f"FAIL reference {baseline}: {failure}" for failure in failures)
+    else:
+        out.append(f"Reference {baseline}: {len(observed)} captured globals verified")
+        tuna = parse_wayland_info(a.tuna)
+        if "wl_compositor" not in tuna:
+            sys.exit(f"tuna-wayland-info-compare: no globals in {a.tuna}")
+        failures, notes, lines, extras = compare(tuna, reference)
+        out.extend(lines)
+        if extras:
+            out.append("Tuna Desktop only: " + ", ".join(f"{n} v{tuna[n]}" for n in extras))
+        out.extend(f"NOTE {n}" for n in notes)
+        out.extend(f"FAIL {f}" for f in failures)
     text = "\n".join(out) + "\n"
     sys.stdout.write(text)
     if a.report:

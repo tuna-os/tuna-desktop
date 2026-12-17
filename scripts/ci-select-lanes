@@ -351,6 +351,9 @@ OWNED = [
     ("scripts/tuna-gtk-accessibility-proof", ["gtk-shell"]),
     ("scripts/tuna-a11y-golden", ["gtk-shell"]),
     ("scripts/tuna-wayland-info-compare", ["gtk-shell"]),
+    ("scripts/tests/test_wayland_info_compare.py", ["gtk-shell"]),
+    ("tests/protocols/gnome51-wayland-info.txt", ["gtk-shell"]),
+    ("tests/protocols/marlin-gnome-wayland-info.txt", ["gtk-shell"]),
     ("scripts/lib/tuna-a11y-proof-guard.py", ["gtk-shell"]),
     # Sourced by every GTK proof run, journey's installed run included.
     ("scripts/lib/tuna-panel-dash-proof.sh", ["gtk-shell", "journey"]),
