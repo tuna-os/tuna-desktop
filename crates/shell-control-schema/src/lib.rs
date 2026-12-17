@@ -59,6 +59,13 @@ pub use layer_namespaces::{
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
 
+/// The shell's exit status asking the compositor to start it again at
+/// once: GNOME's Alt+F2 `r` / `restart`. The compositor respawns it with
+/// no backoff and without spending the crash budget, so windows and the
+/// session stay up while the panel, dock and overlays come back fresh.
+/// `EX_TEMPFAIL` ("try again"), which no crash produces.
+pub const SHELL_RESTART_EXIT_CODE: i32 = 75;
+
 /// Set for the supervised shell when the session starts in the overview
 /// (`--startup-overview`, as a real login does). It is absent when the
 /// session starts on the desktop, so GNOME's one-shot login startup

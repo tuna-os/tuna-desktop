@@ -25,6 +25,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gio::prelude::*;
 use gtk4 as gtk;
@@ -441,8 +442,9 @@ impl RunDialog {
         self.description.set_text(message);
     }
 
-    /// `_run`: record the line, spawn it, else open the file it names,
-    /// else show why in the caption.
+    /// `_run`: record the line, run it if it is one of the internal
+    /// commands, else spawn it, else open the file it names, else show
+    /// why in the caption.
     fn run(&self, input: &str, in_terminal: bool) {
         let (input, changed) = self.history.borrow_mut().add(input);
         if changed {
@@ -453,6 +455,11 @@ impl RunDialog {
             }
         }
         self.command_error.set(false);
+        if is_restart_command(&input) {
+            self.close();
+            request_restart();
+            return;
+        }
         let command = if in_terminal {
             let (exec, arg) = schema(TERMINAL_SCHEMA)
                 .map(|s| {
@@ -482,9 +489,45 @@ impl RunDialog {
     }
 }
 
+/// Set once the user asked for the shell to restart in place.
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// GNOME's internal `r` / `restart` (runDialog.js `_internalCommands`).
+/// GNOME on Wayland can only refuse it; Tuna's shell is a process of its
+/// own, so it ends with [`tuna_shell_control::SHELL_RESTART_EXIT_CODE`]
+/// and the compositor starts it again at once, windows untouched.
+fn is_restart_command(input: &str) -> bool {
+    matches!(input, "r" | "restart")
+}
+
+/// End the shell's main loop for a restart in place
+/// ([`restart_requested`] then picks the exit status).
+pub fn request_restart() {
+    eprintln!("tuna-shell-gtk: restarting in place (Alt+F2 r)");
+    RESTART_REQUESTED.store(true, Ordering::SeqCst);
+    if let Some(app) = gio::Application::default() {
+        app.quit();
+    }
+}
+
+/// Whether the shell is ending to be restarted in place.
+pub fn restart_requested() -> bool {
+    RESTART_REQUESTED.load(Ordering::SeqCst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r_and_restart_restart_the_shell_like_gnomes_internal_commands() {
+        assert!(is_restart_command("r"));
+        assert!(is_restart_command("restart"));
+        for other in ["", "rr", "R", "restart now", "rm", "gnome-terminal"] {
+            assert!(!is_restart_command(other), "{other:?} runs as a command");
+        }
+        assert!(!restart_requested());
+    }
 
     #[test]
     fn history_walks_and_keeps_the_typed_line_like_gnome() {

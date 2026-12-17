@@ -1611,6 +1611,12 @@ fn quick_settings_popover(
     let power_item_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     power_item_box.append(&power_item_icon);
     power_item_box.append(&power_item_label);
+    // Where an extension's badge shows (`decorate-shell`): shell-owned,
+    // hidden until the host decorates the button.
+    let power_item_badge = gtk::Label::new(None);
+    power_item_badge.set_visible(false);
+    power_item_badge.set_valign(gtk::Align::Center);
+    power_item_box.append(&power_item_badge);
     // Ahead of GNOME (#1724), off by default: the mockup's gauge.
     let power_item_gauge = battery_gauge::Gauge::beside(&power_item_box, &power_item_icon);
     let power_item = gtk::Button::new();
@@ -1636,6 +1642,11 @@ fn quick_settings_popover(
         .sync_create()
         .invert_boolean()
         .build();
+    extension_host.attach_decoration_target(extensions::DecorationTarget {
+        anchor: tuna_extension::decoration::Anchor::QuickSettingsPower,
+        control: power_item.clone().upcast(),
+        badge: power_item_badge,
+    });
     let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
     let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
     top.append(&power_item);
@@ -5642,7 +5653,12 @@ fn main() -> glib::ExitCode {
     // mutex while dconf owns that mutex and waits for the same VFS once-init.
     app.connect_startup(privacy_portal::start);
     app.connect_activate(build);
-    app.run_with_args::<&str>(&[])
+    let code = app.run_with_args::<&str>(&[]);
+    if run_dialog::restart_requested() {
+        // The compositor starts the shell again at once (supervise.rs).
+        return glib::ExitCode::from(tuna_shell_control::SHELL_RESTART_EXIT_CODE as u8);
+    }
+    code
 }
 
 #[cfg(test)]

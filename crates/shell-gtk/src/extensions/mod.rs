@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
+use tuna_extension::decoration::{self, Anchor, Badge, Claim};
 use tuna_extension::discovery::{self, Installed, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::protocol::{
@@ -97,6 +98,17 @@ pub struct QsHooks {
     pub remove: Rc<dyn Fn(&gtk::Widget)>,
 }
 
+/// A shell-owned control extensions may decorate, handed over by the
+/// code that builds it. The extension never touches the widgets: the
+/// host sets a tone class, the badge text and the accessible
+/// description, and clears them again.
+pub struct DecorationTarget {
+    pub anchor: Anchor,
+    pub control: gtk::Widget,
+    /// A label the shell placed inside the control, hidden until used.
+    pub badge: gtk::Label,
+}
+
 /// From the reader threads.
 enum Msg {
     Frame(String, u64, Vec<u8>),
@@ -135,6 +147,8 @@ struct Conn {
     /// Its system indicators, GNOME's one `SystemIndicator` per
     /// extension: made at its first, kept while it runs.
     status: Option<gtk::Box>,
+    /// Orders enabling for decoration ownership: later wins.
+    enabled_seq: u64,
 }
 
 /// The top bar's left, center and right boxes.
@@ -163,6 +177,9 @@ pub struct Host {
     /// Quick Settings indicators, among the system indicators.
     system: gtk::Box,
     qs: RefCell<Option<QsHooks>>,
+    /// Shell-owned controls that may be decorated.
+    targets: RefCell<Vec<DecorationTarget>>,
+    next_seq: std::cell::Cell<u64>,
     notify: Rc<crate::notify::NotifyUi>,
     /// Live keyed notifications: (extension id, key) to the center id.
     notices: RefCell<HashMap<(String, String), u64>>,
@@ -198,6 +215,8 @@ impl Host {
             boxes: RefCell::new(None),
             system,
             qs: RefCell::new(None),
+            targets: RefCell::new(Vec::new()),
+            next_seq: std::cell::Cell::new(0),
             notify,
             notices: RefCell::new(HashMap::new()),
             settings: crate::settings(SCHEMA),
@@ -279,6 +298,59 @@ impl Host {
             child = ext.next_sibling();
         }
         self.system.set_visible(any);
+        self.refresh_decorations();
+    }
+
+    /// Register a control extensions may decorate.
+    pub fn attach_decoration_target(&self, target: DecorationTarget) {
+        self.targets.borrow_mut().push(target);
+        self.refresh_decorations();
+    }
+
+    /// Who owns each anchor right now: the most recently enabled
+    /// extension with a decoration on it.
+    fn decoration_owners(&self) -> std::collections::BTreeMap<Anchor, Claim> {
+        let conns = self.conns.borrow();
+        let registry = self.registry.borrow();
+        let claims = conns.iter().flat_map(|(id, conn)| {
+            let name = registry
+                .entry(id)
+                .map(|e| e.installed.manifest.name.clone())
+                .unwrap_or_else(|| id.clone());
+            conn.session
+                .contributions()
+                .values()
+                .filter_map(move |c| match c {
+                    Contribution::Decoration {
+                        anchor,
+                        tone,
+                        badge,
+                    } => Some((
+                        *anchor,
+                        Claim {
+                            extension_id: id.clone(),
+                            extension_name: name.clone(),
+                            enabled_seq: conn.enabled_seq,
+                            tone: *tone,
+                            badge: *badge,
+                        },
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        decoration::resolve(claims)
+    }
+
+    /// Draw the winning decoration on each anchor and clear the rest.
+    /// Called whenever a connection or contribution changes, so
+    /// quarantine, safe mode and disabling (which drop the connection)
+    /// remove a decoration at once.
+    fn refresh_decorations(&self) {
+        let owners = self.decoration_owners();
+        for target in self.targets.borrow().iter() {
+            apply_decoration(target, owners.get(&target.anchor));
+        }
     }
 
     pub fn attach_quick_settings(&self, hooks: QsHooks) {
@@ -631,6 +703,11 @@ impl Host {
                 out: out_tx,
                 drawn: BTreeMap::new(),
                 status: None,
+                enabled_seq: {
+                    let seq = self.next_seq.get() + 1;
+                    self.next_seq.set(seq);
+                    seq
+                },
             },
         );
         let weak = Rc::downgrade(self);
@@ -939,6 +1016,12 @@ impl Host {
             };
             (c, conn.drawn.remove(key))
         };
+        // A decoration draws nothing of its own: the shell's control
+        // takes the winning claim.
+        if matches!(contribution, Contribution::Decoration { .. }) {
+            self.refresh_decorations();
+            return;
+        }
         let drawn = match (contribution, old) {
             (
                 Contribution::Indicator {
@@ -1054,6 +1137,7 @@ impl Host {
 
     fn build(self: &Rc<Self>, id: &str, key: &str, c: Contribution) -> Option<Drawn> {
         match c {
+            Contribution::Decoration { .. } => None,
             Contribution::Indicator {
                 icon,
                 label,
@@ -1315,6 +1399,7 @@ impl Host {
     pub fn list_json(&self) -> String {
         let registry = self.registry.borrow();
         let conns = self.conns.borrow();
+        let owners = self.decoration_owners();
         let mut list: Vec<serde_json::Value> = registry
             .entries()
             .values()
@@ -1325,6 +1410,24 @@ impl Host {
                     .map(|c| c.session.granted().iter().map(|c| c.as_str()).collect())
                     .unwrap_or_default();
                 let revoked = registry.revoked(&m.id);
+                // Who owns each decoratable anchor, for extensions that
+                // may decorate at all.
+                let anchors: Vec<serde_json::Value> =
+                    if m.capabilities.contains(&Capability::DecorateShell) {
+                        Anchor::ALL
+                            .iter()
+                            .map(|a| {
+                                serde_json::json!({
+                                    "anchor": a.as_str(),
+                                    "label": a.label(),
+                                    "owner": owners.get(a).map(|c| c.extension_name.clone()),
+                                    "mine": owners.get(a).is_some_and(|c| c.extension_id == m.id),
+                                })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 serde_json::json!({
                     "id": m.id,
                     "name": m.name,
@@ -1342,6 +1445,9 @@ impl Host {
                         "revoked": revoked.contains(c),
                     })).collect::<Vec<_>>(),
                     "granted": granted,
+                    // Who owns each decoratable anchor, for extensions
+                    // that may decorate at all.
+                    "anchors": anchors,
                 })
             })
             .collect();
@@ -1457,6 +1563,49 @@ fn panel_content() -> (gtk::Box, gtk::Image, gtk::Label) {
     content.append(&image);
     content.append(&label);
     (content, image, label)
+}
+
+/// Tone, badge and description for one anchor, or all cleared.
+fn apply_decoration(target: &DecorationTarget, claim: Option<&Claim>) {
+    for tone in decoration::Tone::ALL {
+        target
+            .control
+            .remove_css_class(&format!("tuna-tone-{}", tone.as_str()));
+    }
+    match claim {
+        Some(claim) => {
+            target.control.add_css_class("tuna-decorated");
+            target
+                .control
+                .add_css_class(&format!("tuna-tone-{}", claim.tone.as_str()));
+            match claim.badge {
+                Some(badge) => {
+                    target.badge.set_label(&badge.text());
+                    target.badge.set_visible(true);
+                    target.badge.set_css_classes(&[
+                        "tuna-badge",
+                        if matches!(badge, Badge::Dot) {
+                            "tuna-badge-dot"
+                        } else {
+                            "tuna-badge-count"
+                        },
+                    ]);
+                }
+                None => target.badge.set_visible(false),
+            }
+            target
+                .control
+                .update_property(&[gtk::accessible::Property::Description(&claim.description())]);
+        }
+        None => {
+            target.control.remove_css_class("tuna-decorated");
+            target.badge.set_visible(false);
+            // Back to the shell's own value (unset), not an empty string.
+            target
+                .control
+                .reset_property(gtk::AccessibleProperty::Description);
+        }
+    }
 }
 
 /// A Quick Settings indicator's icon. GNOME's system indicators carry

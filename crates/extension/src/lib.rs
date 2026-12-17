@@ -21,6 +21,7 @@
 
 pub mod broker;
 pub mod capability;
+pub mod decoration;
 pub mod dev_dir;
 pub mod discovery;
 pub mod journal;

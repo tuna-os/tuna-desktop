@@ -24,9 +24,10 @@ use tuna_compositor::windows::{
     AxisStop, FocusIndicator, ManagerInput, Scroll, ScrollSource, SessionMode, TileSide,
     WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE,
     ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
-    DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
-    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE,
+    HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE,
+    PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE,
+    TAB_KEYCODE, T_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -4520,7 +4521,7 @@ fn scroll_preset_backward_cycles() {
     clear_three(&mut f);
 
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
-    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     // 1/2 -> 1/3 backward from the default.
     press(&mut f.manager, &mut f.comp, R_KEYCODE);
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 405);
@@ -4538,7 +4539,7 @@ fn scroll_preset_backward_cycles() {
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 616);
     assert_eq!(column_xs(&f), (0, 632, 1264));
     release(&mut f.manager, &mut f.comp, R_KEYCODE);
-    release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
 
     sync_three(&mut f);
@@ -4732,14 +4733,14 @@ fn scroll_preset_shrink_reclamps_offset() {
     // max scroll drops to 421px and the stranded offset re-clamps:
     // alpha 16 - 421, beta 648 - 421 = 227, gamma 1280 - 421.
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
-    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, R_KEYCODE);
     assert_eq!(f.manager.geometry(f.id_c).unwrap().size.w, 405);
     assert_eq!(f.manager.strip_offset(), 421.0);
     assert_eq!(screen_xs(&f), (-405, 227, 859));
     assert_eq!(f.manager.model().focused(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, R_KEYCODE);
-    release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
 
     // No blank tail: the last column ends a gap from the work edge.
@@ -7150,7 +7151,10 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
     f.manager.focus(&mut f.comp.state, Some(f.id_a));
     // Super+[ on the first column and Super+] on the last do nothing.
     let rest = rects3(&f);
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     assert_eq!(rects3(&f), rest);
     // The column, not the window, owns the width: widen A's first.
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
@@ -7160,7 +7164,10 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
 
     // A lone B joins the bottom of the column on its left; the column's
     // free height is shared evenly (two automatic heights).
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     let [a, b, c] = rects3(&f);
     assert_eq!((b.loc.x, b.size.w), (a.loc.x, 826));
     assert_eq!((a.loc.y, a.size.h), (48, 360));
@@ -7190,7 +7197,10 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
 
     // A shared B leaves for a new column on its right with the width of
     // the column it left; A is alone and full height again.
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE],
+    );
     let [a, b, c] = rects3(&f);
     assert_eq!((a.loc.y, a.size.h), (48, 736));
     assert_eq!((b.loc.x, b.size.w), (a.loc.x + 826 + 16, 826));
@@ -7198,14 +7208,14 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
     assert_eq!(c.loc.x, b.loc.x + 826 + 16);
     assert_eq!(f.manager.model().focused(), Some(f.id_b));
 
-    // Super+, from A takes the next column's top window; Super+. sends
+    // Super+I from A takes the next column's top window; Super+O sends
     // the bottom one back out, focus staying in the source column.
     f.manager.focus(&mut f.comp.state, Some(f.id_a));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, COMMA_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
     let [a, b, _] = rects3(&f);
     assert_eq!((b.loc.x, b.loc.y), (a.loc.x, 48 + 360 + 16));
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, DOT_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
     let [a, b, _] = rects3(&f);
     assert_eq!(a.size.h, 736);
     assert_eq!(b.loc.x, a.loc.x + 826 + 16);
@@ -7222,14 +7232,58 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
                 && [
                     LEFT_BRACE_KEYCODE,
                     RIGHT_BRACE_KEYCODE,
-                    COMMA_KEYCODE,
-                    DOT_KEYCODE
+                    I_KEYCODE,
+                    O_KEYCODE
                 ]
                 .contains(key)),
             "column chords must be consumed: {:?}",
             client.keys
         );
     }
+}
+
+/// PaperWM's grow and shrink, focus, move and first/last chords.
+#[test]
+fn strip_paperwm_chords_resize_focus_and_move() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let width = |f: &ThreeFixture| f.manager.geometry(f.id_a).unwrap().size.w;
+
+    // A tenth of the 1280px work area per press, up to the full width.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    assert_eq!(width(&f), 616 + 128);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    assert_eq!(width(&f), 616);
+    for _ in 0..10 {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    }
+    assert_eq!(width(&f), 1280 - 32);
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, END_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, COMMA_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Moving A right puts B first.
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE],
+    );
+    let [a, b, _] = rects3(&f);
+    assert!(b.loc.x < a.loc.x);
+
+    // With Shift, the height of a window in a shared column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let before = f.manager.geometry(f.id_a).unwrap().size.h;
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE],
+    );
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, before + 76);
 }
 
 #[test]
@@ -7305,7 +7359,10 @@ fn strip_columns_honour_client_min_and_max_sizes() {
     f.manager.set_motion_allowed(false);
     f.manager.set_scroll(&mut f.comp.state, true);
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     // A's 500px minimum beats an even split; B takes the rest.
     let [a, b, _] = rects3(&f);
     assert_eq!(a.size.h, 500);
@@ -7333,7 +7390,10 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     f.manager.set_motion_allowed(false);
     f.manager.set_scroll(&mut f.comp.state, true);
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     let even = rects3(&f);
     assert_eq!((even[0].size.h, even[1].size.h), (360, 360));
 
@@ -7386,7 +7446,10 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
 
     // Back alone, A is full height and its vertical edges stay inert.
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE],
+    );
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 736);
     client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
     assert!(!f.manager.grab_active());
@@ -7463,7 +7526,10 @@ fn strip_modifier_resize_button_resizes_from_window_thirds() {
     // An Alt modifier with resize-with-right-button: Alt with the right
     // button on the bottom third of A sharing a column moves its bottom.
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     assert!(!f.manager.step_strip_view(0.0));
     f.manager.set_focus_policy(FocusPolicy {
         modifier: tuna_shell_control::MOD_ALT,
@@ -7527,7 +7593,7 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     // Narrow the shared column, then drag A out past C's middle at
     // mid-height: the gap after C is nearest, a new column lands there
     // and takes the width of the column A left.
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, R_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE, R_KEYCODE]);
     assert!(!f.manager.step_strip_view(0.0));
     let [a, _, _] = rects3(&f);
     assert_eq!(a.size.w, 405);
@@ -7562,7 +7628,10 @@ fn strip_columns_and_heights_survive_mode_round_trip_close_and_workspace_move() 
     f.manager.set_motion_allowed(false);
     f.manager.set_scroll(&mut f.comp.state, true);
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     let id_b = f.id_b;
     let pos = client_resize(&mut f, id_b, (100, 100), ResizeEdge::Top);
     f.manager
@@ -7590,7 +7659,10 @@ fn strip_columns_and_heights_survive_mode_round_trip_close_and_workspace_move() 
 
     // Closing one window of a shared column leaves the other full height.
     f.manager.focus(&mut f.comp.state, Some(f.id_c));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     assert_eq!(f.manager.geometry(f.id_c).unwrap().size.h, 360);
     f.client_c.toplevel.as_ref().unwrap().destroy();
     f.client_c.xdg_surface.as_ref().unwrap().destroy();

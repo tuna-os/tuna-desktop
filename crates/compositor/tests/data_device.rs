@@ -857,6 +857,76 @@ fn clipboard_copy_paste_round_trips_between_focused_clients() {
     assert_eq!(pasted, PASTE_BYTES);
 }
 
+/// A client without keyboard focus cannot take the clipboard, and is told
+/// so: its source is cancelled, as Mutter does. Without the cancel a GTK
+/// client keeps pasting its own copy (copied while the screen was locked,
+/// it outlived "Clear clipboard", G-CLIPBOARD-CLEAR).
+#[test]
+fn an_unfocused_clients_selection_is_cancelled() {
+    let mut comp = TestCompositor::new();
+    let mut manager: WindowManager = comp.window_manager();
+
+    let (conn_a, mut queue_a, mut client_a) = clip_connect(&mut comp);
+    let (conn_b, mut queue_b, mut client_b) = clip_connect(&mut comp);
+
+    map_selection_client(&mut comp, &conn_a, &mut queue_a, &mut client_a, "focused");
+    map_selection_client(
+        &mut comp,
+        &conn_b,
+        &mut queue_b,
+        &mut client_b,
+        "background",
+    );
+    manager.reconcile(&mut comp.state);
+    sync_mapped(
+        &mut comp,
+        &conn_a,
+        &mut queue_a,
+        &mut client_a,
+        &conn_b,
+        &mut queue_b,
+        &mut client_b,
+    );
+    let id_a = manager
+        .model()
+        .windows()
+        .find(|w| w.title == "focused")
+        .unwrap()
+        .id;
+    assert!(manager.focus(&mut comp.state, Some(id_a)));
+
+    // The background client offers text and asks for the clipboard.
+    let qh_b = queue_b.handle();
+    let source = client_b
+        .manager
+        .as_ref()
+        .unwrap()
+        .create_data_source(&qh_b, ());
+    source.offer("text/plain".to_owned());
+    client_b
+        .device
+        .as_ref()
+        .unwrap()
+        .set_selection(Some(&source), 0);
+    client_b.source = Some(source);
+    pump_both(
+        &mut comp,
+        &mut queue_a,
+        &mut client_a,
+        &mut queue_b,
+        &mut client_b,
+        |_, b| b.cancelled > 0,
+    );
+    assert_eq!(
+        client_b.cancelled, 1,
+        "the refused source must be cancelled"
+    );
+    assert!(
+        client_a.selection.is_none(),
+        "the focused client must not be offered the refused selection"
+    );
+}
+
 /// Middle-click select in the focused client pastes in the
 /// next-focused one, on the primary selection beside the clipboard.
 #[test]

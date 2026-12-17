@@ -313,6 +313,36 @@ Each interface checks its caller itself. The main policies:
 Neither `UNRESTRICTED` variable is set by the packaged session
 (`share/wayland-sessions/tuna.desktop`, `crates/compositor/src/bin/tuna-session.rs`).
 
+### Decorating shell controls
+
+Extension API v1 `decorate-shell` lets an extension add a tone and a
+badge to a shell-owned control. The risk is spoofing: an extension could
+tint the power button red to frighten a user into restarting. The
+mitigations are attribution and revocation, which the maintainers
+accepted for this surface (#1972):
+
+- **A short allowlist.** One anchor: `quick-settings-power`. Adding
+  `clock` or any other needs its own issue and an entry here approved by
+  a maintainer; `Anchor::ALL` is the only list (`crates/extension/src/decoration.rs`).
+- **Tone and badge only.** Tones are `accent`, `warning`, `error`; the
+  badge is a dot or a count of at most two digits. The shell renders
+  them. The control's label, icon, action and accessible name are not
+  reachable.
+- **Always attributed.** The accessible description names the extension
+  ("marked by Power Status"), and the Extensions window shows who owns
+  each anchor.
+- **Visible at enable time.** The capability prompt names each anchor.
+- **One owner per anchor.** The most recently enabled extension wins.
+- **Immediate revocation.** Quarantine, safe mode, disabling, a crash and
+  revoking the capability remove the decoration at once.
+- **Never on the lock screen or greeter.** Those surfaces do not host
+  the anchors.
+
+Evidence: unit tests in `crates/extension/src/decoration.rs`,
+`crates/extension/src/broker/tests.rs` (allowlist, tone, badge, one per
+anchor, revocation) and `crates/extension/src/capability.rs` (the prompt
+names every anchor).
+
 ### Native CI reference observer (not product authority)
 
 `packaging/marlin/vm-lane/tuna-vm-gnome-reference` is a fixed, finite CI
