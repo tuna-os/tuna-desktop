@@ -1,6 +1,0 @@
-<schemalist>
-  <schema id="org.gnome.mutter.keybindings" path="/org/gnome/mutter/keybindings/">
-    <key name="toggle-tiled-left" type="as"><default>['&lt;Super&gt;Left']</default></key>
-    <key name="toggle-tiled-right" type="as"><default>['&lt;Super&gt;Right']</default></key>
-  </schema>
-</schemalist>

@@ -1,3 +1,0 @@
-/home/james/tuna-desktop-wt/blur-parity/scripts/lib/tuna-wwan-location-stub.py:144: DeprecationWarning: Gio.DBusConnection.register_object is deprecated
-  conn.register_object(path, NODE.lookup_interface(iface), method_call, get_property, set_property)
-tuna-wwan-location-stub: ready

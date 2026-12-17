@@ -1,6 +1,0 @@
-#!/bin/sh
-"/usr/bin/python3" "/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/launch-environment.py" "/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/probe-marker" || exit
-[ -e "/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/probe-hold" ] || exit 0
-echo $$ >"/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/probe-window.pid"
-while [ -e "/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/probe-hold" ]; do sleep 0.1; done
-TUNA_TEST_APP_ID=tuna-probe exec "/usr/bin/python3" "/home/james/tuna-desktop-wt/blur-parity/scripts/lib/tuna-test-window.py" "Tuna Probe" "#c061cb"

@@ -1,6 +1,0 @@
-[Desktop Entry]
-Name=Tuna Calendar Probe
-Exec=/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/calendar-probe %u
-Type=Application
-MimeType=x-scheme-handler/calendar;
-NoDisplay=true
