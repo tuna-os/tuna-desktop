@@ -539,10 +539,12 @@ pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
                 "Tailscale unavailable",
                 false,
                 true,
-                &Value::Null,
-                &Value::Null,
-                "",
-                &Value::Null,
+                Daemon {
+                    status: &Value::Null,
+                    prefs: &Value::Null,
+                    suggested: "",
+                    profiles: &Value::Null,
+                },
                 files,
             ))
         }
@@ -561,25 +563,38 @@ pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
         label,
         active,
         needs_setup,
-        status,
-        prefs,
-        suggested,
-        profiles,
+        Daemon {
+            status,
+            prefs,
+            suggested,
+            profiles,
+        },
         files,
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What one poll read from tailscaled.
+#[derive(Clone, Copy)]
+struct Daemon<'a> {
+    status: &'a Value,
+    prefs: &'a Value,
+    suggested: &'a str,
+    profiles: &'a Value,
+}
+
 fn build(
     label: &str,
     active: bool,
     needs_setup: bool,
-    status: &Value,
-    prefs: &Value,
-    suggested: &str,
-    profiles: &Value,
+    daemon: Daemon<'_>,
     files: &FilesInput,
 ) -> View {
+    let Daemon {
+        status,
+        prefs,
+        suggested,
+        profiles,
+    } = daemon;
     let exit = text(prefs, "ExitNodeID");
     let exit = exit.as_str();
     // Files rows only while connected and set up.
