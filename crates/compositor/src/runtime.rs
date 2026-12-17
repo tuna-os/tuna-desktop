@@ -9903,8 +9903,16 @@ impl Scene {
             } else {
                 (crate::background_blur::BLUR_RADIUS, 1.0)
             };
+            // A window blurred as a whole goes beneath its whole surface
+            // tree (its elements follow it, front to back).
+            let under = crate::background_blur::tree_end(
+                self.elements.iter().map(|e| e.id()),
+                index,
+                &surface.tree,
+            );
             let behind = crate::background_blur::Behind {
                 index,
+                under,
                 rects,
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
@@ -11047,13 +11055,24 @@ fn draw_slots(
     opaque: bool,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use crate::occlusion::draw_planned;
+    // What each element repaints this frame, by element.
+    let repaints = |index: usize| {
+        slots
+            .iter()
+            .zip(plan)
+            .filter(move |(slot, _)| matches!(slot, SceneSlot::Element(i) if *i == index))
+            .flat_map(|(_, visible)| visible.iter().copied())
+    };
     for (slot, visible) in slots.iter().zip(plan).rev() {
         if let SceneSlot::Element(index) = *slot {
-            if let Some(blur) = scene.blur.iter().find(|blur| blur.index == index) {
+            if let Some(blur) = scene.blur.iter().find(|blur| blur.under == index) {
+                // Beneath every element of the blurred surface's tree, so
+                // wherever any of them repaints.
+                let repainted: Vec<_> = (blur.index..=blur.under).flat_map(repaints).collect();
                 let under: Vec<_> = blur
                     .rects
                     .iter()
-                    .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
+                    .flat_map(|rect| repainted.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
                 crate::background_blur::draw_behind(
                     frame,
