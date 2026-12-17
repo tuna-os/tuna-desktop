@@ -3406,12 +3406,19 @@ xdotool key alt+Tab
 cstate ".focused == $window_b and .keyboard.layout == \"English (US)\"" "window B restored" ||
     fail G-INPUT-PER-WINDOW "refocusing window B did not restore English (US)"
 gsettings set org.gnome.desktop.input-sources per-window false
+# The proof's keyfile GSettings backend tells the shell through a file
+# monitor, tens of milliseconds after the write; the Alt+Tab's focus
+# change takes a few. Seen first, the focus change rightly restores
+# window A's German while per-window is still on, so wait as the
+# per-window true step above does.
+sleep 1
 xdotool key alt+Tab
 cstate ".focused == $window_a" "window A again" ||
     fail G-INPUT-PER-WINDOW "Alt+Tab did not return to window A"
 sleep 1
 jq -e '.keyboard.layout == "English (US)"' "$CSTATE" >/dev/null ||
     fail G-INPUT-PER-WINDOW "with per-window off the focus change still switched sources"
+pass G-INPUT-PER-WINDOW "with per-window each window restores its own source on focus, new windows start on the first, and turning it off stops following the focus"
 
 # The panel's keyboard indicator (keyboard.js InputSourceIndicator):
 # GNOME's "Keyboard" panel button shows the current source's short name
@@ -3453,7 +3460,6 @@ cstate '.keyboard.layout == "English (US)"' "panel choice back" ||
 mru_wait "[('xkb', 'us'), ('xkb', 'de')]" ||
     fail G-INPUT-PANEL "the second panel choice did not save mru-sources"
 pass G-INPUT-PANEL "the panel keyboard indicator hides for one source, lists the sources and actions, and picks a source"
-pass G-INPUT-PER-WINDOW "with per-window each window restores its own source on focus, new windows start on the first, and turning it off stops following the focus"
 
 # Remembered Num Lock (mutter's maybe_save_numlock_state): every change is
 # saved while remember-numlock-state is set, nothing is saved without it,

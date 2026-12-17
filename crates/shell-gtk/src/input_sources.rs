@@ -406,6 +406,10 @@ impl Panel {
                 content.append(&short);
                 row.set_child(Some(&content));
                 row.update_property(&[gtk::accessible::Property::Label(&entry.name)]);
+                // GTK's AT-SPI bridge gives a GtkCheckButton no Action:
+                // without one, assistive technology (and G-INPUT-PANEL's
+                // AT-SPI press) could read the rows but not choose one.
+                crate::ibus_property_menu::expose_toggle_action(&row);
                 if let Some(first) = &group {
                     row.set_group(Some(first));
                 } else {
@@ -1182,8 +1186,14 @@ mod tests {
                 }),
             Some(vec![us_name.clone(), de_name.clone()])
         );
+        // Chosen as assistive technology chooses it: through the row's
+        // exported action, a GtkCheckButton having none of its own.
+        let german = rows[1].clone();
         drop(rows);
-        ui.choose_panel_source(1);
+        assert!(
+            german.activate_action("property.toggle", None).is_ok(),
+            "the German row exports no toggle action"
+        );
         assert_eq!(ui.panel.label.label(), de_short.as_str());
         let rows = ui.panel.rows.borrow();
         assert!(rows[1].is_active());
