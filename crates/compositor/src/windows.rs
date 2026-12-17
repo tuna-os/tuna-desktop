@@ -15,6 +15,7 @@
 mod alive;
 mod attention;
 mod mosaic;
+mod switcher;
 mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
@@ -85,7 +86,8 @@ use crate::{
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
 };
-use tuna_shell_control::{switcher_keys, SwitcherAction, PANEL_HEIGHT};
+use switcher::KeyDisposition;
+use tuna_shell_control::{SwitcherAction, PANEL_HEIGHT};
 
 /// Default floating size for a newly mapped window.
 const DEFAULT_WIDTH: i32 = 800;
@@ -691,13 +693,9 @@ pub struct WindowManager {
     menu_requests: Vec<(u64, i32, i32)>,
     /// The active workspace at the last reconcile.
     last_active_workspace: Option<u32>,
-    /// The modifiers of the chord that opened the switcher, Shift
-    /// aside: releasing them all commits (GNOME's modifier mask).
-    switcher_opener: u32,
-    /// The shell's switcher chords (GNOME's `switch-applications` and
-    /// `switch-group` keys); `None` until it sends them, and then the
-    /// built-in Alt/Super+Tab and Above_Tab stand aside.
-    switcher_keys: Option<Vec<tuna_shell_control::SwitcherKey>>,
+    /// The Alt+Tab switcher: its chords, open session, and the keys it
+    /// took (see [`switcher`]).
+    switcher: switcher::Switcher,
     /// Control held (either side), for switcher chords.
     ctrl_held: bool,
     /// Workspace-switcher popups `(index, count)` for the shell.
@@ -712,15 +710,6 @@ pub struct WindowManager {
     shift_held: bool,
     /// Alt held (either side) for the Alt-Tab switcher.
     alt_held: bool,
-    /// Whether an Alt-Tab switcher session is open (Alt held past a
-    /// Tab tap). Guards Escape-cancel consumption and Alt-release
-    /// commit so plain Escape/Alt keep reaching clients.
-    switcher_open: bool,
-    /// Switcher drive events queued for the hub broadcast, drained by
-    /// the runtime after each input event.
-    switcher_queue: Vec<SwitcherAction>,
-    /// Keys the open switcher took: their releases stay invisible too.
-    switcher_swallowed: Vec<u32>,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
     /// Session window-management mode (scrollable-tiling spec).
@@ -1077,8 +1066,7 @@ impl WindowManager {
             tablet: tablet_input::TabletFocus::default(),
             menu_requests: Vec::new(),
             last_active_workspace: None,
-            switcher_opener: 0,
-            switcher_keys: None,
+            switcher: switcher::Switcher::default(),
             ctrl_held: false,
             workspace_popups: Vec::new(),
             swallowed_button: None,
@@ -1122,9 +1110,6 @@ impl WindowManager {
             keymap_generation: 1,
             shift_held: false,
             alt_held: false,
-            switcher_open: false,
-            switcher_queue: Vec::new(),
-            switcher_swallowed: Vec::new(),
             input_source_switches: Vec::new(),
             overview_open: false,
             pre_overview_focus: None,
@@ -7619,18 +7604,7 @@ impl WindowManager {
 
     /// Replace the switcher's chords (the shell's GNOME keybindings).
     pub fn set_switcher_keys(&mut self, keys: Vec<tuna_shell_control::SwitcherKey>) {
-        // Fixed-shape receipt for the CI journey: count plus the
-        // direct-cycle chords, so a rebound key that never arrives
-        // names the applied list instead of failing silently.
-        eprintln!(
-            "tuna-compositor: switcher keys: {} chords, cycle-group {:?}, cycle-windows {:?}",
-            keys.len(),
-            keys.iter()
-                .find(|k| k.kind == tuna_shell_control::SwitcherKeyKind::CycleGroup),
-            keys.iter()
-                .find(|k| k.kind == tuna_shell_control::SwitcherKeyKind::CycleWindows)
-        );
-        self.switcher_keys = Some(keys);
+        self.switcher.set_keys(keys);
     }
 
     /// Accelerators fired since the last call: `(action, time, mode)`.
@@ -10286,20 +10260,6 @@ pub const W_KEYCODE: u32 = 17;
 pub const CTRL_LEFT_KEYCODE: u32 = 29;
 pub const CTRL_RIGHT_KEYCODE: u32 = 97;
 
-/// The keysym the open switcher hears for an evdev key it acts on
-/// (GNOME's AppSwitcherPopup: arrows, Q, W, F4).
-fn switcher_keysym(keycode: u32) -> Option<u32> {
-    Some(match keycode {
-        ARROW_LEFT_KEYCODE => switcher_keys::LEFT,
-        ARROW_UP_KEYCODE => switcher_keys::UP,
-        ARROW_RIGHT_KEYCODE => switcher_keys::RIGHT,
-        ARROW_DOWN_KEYCODE => switcher_keys::DOWN,
-        F4_KEYCODE => switcher_keys::F4,
-        Q_KEYCODE => switcher_keys::Q,
-        W_KEYCODE => switcher_keys::W,
-        _ => return None,
-    })
-}
 /// Strip preset-cycle key (evdev): Super+R steps the focused column
 /// forward through the width presets, Super+Shift+R backward. Only
 /// consumed in scroll mode; in gnome mode the press reaches clients
@@ -11018,14 +10978,14 @@ impl WindowManager {
                 // workspace/window/switcher shortcuts must not steal Alt arrows.
                 // Explicit popup-mode system accelerators still run below.
                 if crate::layer::exclusive_popup_keyboard_layer(state).is_some() {
-                    if !pressed && self.switcher_swallowed.contains(&keycode) {
-                        self.switcher_swallowed.retain(|k| *k != keycode);
+                    if !pressed && self.switcher.release_swallowed(keycode) {
+                        // The switcher took the press: the release too.
                     } else {
                         self.keyboard_key(state, keycode, pressed, time);
                     }
                     return;
                 }
-                if !self.switcher_open && state.shortcuts_inhibited() {
+                if !self.switcher.is_open() && state.shortcuts_inhibited() {
                     self.inhibited_key(state, keycode, pressed, time);
                     return;
                 }
@@ -11039,139 +10999,33 @@ impl WindowManager {
                             | CTRL_LEFT_KEYCODE
                             | CTRL_RIGHT_KEYCODE
                     );
-                if !pressed && self.switcher_swallowed.contains(&keycode) {
-                    // The switcher took the press: the release too.
-                    self.switcher_swallowed.retain(|k| *k != keycode);
-                } else if let Some((kind, opener)) = self.switcher_chord(state, keycode, pressed) {
-                    // One of the shell's switcher chords. The press and
-                    // its release stay invisible to apps.
-                    self.switcher_swallowed.push(keycode);
-                    use tuna_shell_control::SwitcherKeyKind as K;
-                    if matches!(
-                        kind,
-                        K::CycleWindows
-                            | K::CycleWindowsBackward
-                            | K::CycleGroup
-                            | K::CycleGroupBackward
-                    ) {
-                        if self.switcher_open {
-                            // The open popup holds the keyboard (pushModal
-                            // leaves no NORMAL action mode), so the cycle
-                            // keybinding never fires: the popup's handler
-                            // passes the action on and only Escape or Tab
-                            // dismiss it (switcherPopup.js:211-219). GNOME's
-                            // default cycle-windows, Alt+Escape, cancels.
-                            if matches!(keycode, ESCAPE_KEYCODE | TAB_KEYCODE) {
-                                self.switcher_open = false;
-                                self.push_switcher(SwitcherAction::Cancel);
-                            }
-                            return;
-                        }
-                        self.push_switcher(SwitcherAction::Cycle {
-                            forward: matches!(kind, K::CycleWindows | K::CycleGroup),
-                            group: matches!(kind, K::CycleGroup | K::CycleGroupBackward),
-                        });
-                        return;
-                    }
-                    let reopen = !self.switcher_open;
-                    if reopen {
-                        self.switcher_opener = opener;
-                    }
-                    self.switcher_open = true;
-                    self.push_switcher(match kind {
-                        K::Applications => SwitcherAction::Step { forward: true },
-                        K::ApplicationsBackward => SwitcherAction::Step { forward: false },
-                        K::Group => SwitcherAction::StepWindow { forward: true },
-                        K::GroupBackward => SwitcherAction::StepWindow { forward: false },
-                        K::Windows => SwitcherAction::StepAllWindows { forward: true },
-                        K::WindowsBackward => SwitcherAction::StepAllWindows { forward: false },
-                        _ => unreachable!("cycle keys returned above"),
-                    });
-                    if reopen && opener == 0 {
-                        // No modifier to hold it open: GNOME picks at once.
-                        self.switcher_open = false;
-                        self.push_switcher(SwitcherAction::Commit);
-                    }
-                } else if pressed
-                    && keycode == GRAVE_KEYCODE
-                    && self.switcher_keys.is_none()
-                    && (self.switcher_open || self.alt_held || self.super_held)
-                {
-                    // GNOME's switch-group (Alt+Above_Tab): the selected
-                    // app's windows, opening the switcher when closed.
-                    if !self.switcher_open {
-                        self.switcher_opener = self.builtin_opener();
-                    }
-                    self.switcher_open = true;
-                    self.switcher_swallowed.push(keycode);
-                    self.push_switcher(SwitcherAction::StepWindow {
-                        forward: !self.shift_held,
-                    });
-                } else if pressed
-                    && self.switcher_open
-                    && !modifier
-                    && (keycode != TAB_KEYCODE || self.switcher_keys.is_some())
-                    && keycode != ESCAPE_KEYCODE
-                {
-                    // GNOME's switcher holds the keyboard: arrows, Q, W
-                    // and F4 act on it, every other key goes nowhere.
-                    self.switcher_swallowed.push(keycode);
-                    if let Some(keysym) = switcher_keysym(keycode) {
-                        self.push_switcher(SwitcherAction::Key { keysym });
-                    }
-                } else if keycode == SPACE_KEYCODE && self.super_held && !self.shell_owns_wm_keys()
-                {
-                    // GNOME's next input source; press and release stay
-                    // with the compositor.
-                    if pressed {
-                        self.switcher_swallowed.push(keycode);
-                        self.input_source_switches.push(false);
-                    }
-                } else if keycode == TAB_KEYCODE
-                    && self.switcher_keys.is_none()
-                    && (self.alt_held || self.super_held)
-                {
-                    // Alt+Tab and Super+Tab (GNOME's switch-applications
-                    // defaults). The whole chord stays invisible to apps:
-                    // taps queue steps, releases are swallowed (an app
-                    // that never saw the press must not see the release
-                    // either).
-                    if pressed {
-                        if !self.switcher_open {
-                            // Released, this modifier commits.
-                            self.switcher_opener = self.builtin_opener();
-                        }
-                        self.switcher_open = true;
-                        self.push_switcher(SwitcherAction::Step {
-                            forward: !self.shift_held,
-                        });
-                    }
-                } else if keycode == F4_KEYCODE && self.alt_held && !self.shell_owns_wm_keys() {
-                    // Alt+F4 closes the focused window politely. An open
-                    // switcher cancels with it: committing onto a window
-                    // the user just closed would surprise. Press and
-                    // release both stay invisible: a client that never
-                    // saw the press must not see the release either.
-                    if pressed {
-                        if self.switcher_open {
-                            self.switcher_open = false;
-                            self.push_switcher(SwitcherAction::Cancel);
-                        }
+                // The switcher owns its key state and returns what is
+                // left for the workspace/window keybindings and clients.
+                let base_keysym = if pressed && self.switcher.has_keys() {
+                    self.base_keysym(state, keycode)
+                } else {
+                    None
+                };
+                let mods = self.held_mods();
+                let shell_owns_wm_keys = self.shell_owns_wm_keys();
+                let disposition = self.switcher.on_key(switcher::KeyContext {
+                    keycode,
+                    pressed,
+                    modifier,
+                    shift_held: self.shift_held,
+                    alt_held: self.alt_held,
+                    super_held: self.super_held,
+                    shell_owns_wm_keys,
+                    mods,
+                    base_keysym,
+                });
+                match disposition {
+                    KeyDisposition::Consumed => {}
+                    KeyDisposition::InputSource => self.input_source_switches.push(false),
+                    KeyDisposition::Close => {
                         self.close_focused();
                     }
-                } else if pressed && keycode == ESCAPE_KEYCODE && self.switcher_open {
-                    self.switcher_open = false;
-                    self.push_switcher(SwitcherAction::Cancel);
-                } else {
-                    if !pressed
-                        && self.switcher_open
-                        && modifier
-                        && self.held_mods() & self.switcher_opener == 0
-                    {
-                        self.switcher_open = false;
-                        self.push_switcher(SwitcherAction::Commit);
-                    }
-                    self.on_workspace_key(state, keycode, pressed, time);
+                    KeyDisposition::Pass => self.on_workspace_key(state, keycode, pressed, time),
                 }
             }
             ManagerInput::Motion { pos, time } => self.pointer_motion(state, pos, time),
@@ -11333,13 +11187,12 @@ impl WindowManager {
     /// except Super+Escape, Mutter's restore-shortcuts, which hands the
     /// shortcuts back (press and release stay with the compositor).
     fn inhibited_key(&mut self, state: &mut State, keycode: u32, pressed: bool, time: u32) {
-        if !pressed && self.switcher_swallowed.contains(&keycode) {
-            self.switcher_swallowed.retain(|k| *k != keycode);
+        if !pressed && self.switcher.release_swallowed(keycode) {
             return;
         }
         if pressed && keycode == ESCAPE_KEYCODE && self.super_held && state.restore_shortcuts() {
             eprintln!("tuna-compositor: shortcuts restored");
-            self.switcher_swallowed.push(keycode);
+            self.switcher.swallow(keycode);
             return;
         }
         self.keyboard_key(state, keycode, pressed, time);
@@ -11570,7 +11423,7 @@ impl WindowManager {
     /// Queued switcher drive events, drained by the runtime into the
     /// hub broadcast after each input event.
     pub fn take_switcher_queue(&mut self) -> Vec<SwitcherAction> {
-        std::mem::take(&mut self.switcher_queue)
+        self.switcher.take_queue()
     }
 
     /// Super-chord window actions (002 workspaces and window actions).
@@ -11980,78 +11833,6 @@ impl WindowManager {
         .fold(0, |bits, (_, bit)| bits | bit)
     }
 
-    /// The built-in chords' opener: Alt when held, else Super.
-    fn builtin_opener(&self) -> u32 {
-        if self.alt_held {
-            tuna_shell_control::MOD_ALT
-        } else {
-            tuna_shell_control::MOD_LOGO
-        }
-    }
-
-    /// The shell's switcher chord this press makes, with the modifiers
-    /// that hold the switcher open. Matched as Mutter matches: the key's
-    /// base-level keysym in the active layout and the exact modifiers;
-    /// Shift on a forward chord steps backward, as in GNOME's popup.
-    fn switcher_chord(
-        &self,
-        state: &mut State,
-        keycode: u32,
-        pressed: bool,
-    ) -> Option<(tuna_shell_control::SwitcherKeyKind, u32)> {
-        use tuna_shell_control::{SwitcherKeyKind as K, KEYSYM_ABOVE_TAB, MOD_SHIFT};
-        let keys = self
-            .switcher_keys
-            .as_ref()
-            .filter(|k| pressed && !k.is_empty())?;
-        let sym = self.base_keysym(state, keycode);
-        let mods = self.held_mods();
-        let key = keys.iter().find(|k| {
-            let same = if k.keysym == KEYSYM_ABOVE_TAB {
-                keycode == GRAVE_KEYCODE
-            } else {
-                sym == Some(k.keysym)
-            };
-            same && (k.mods == mods || k.mods | MOD_SHIFT == mods)
-        });
-        if key.is_none()
-            && keys.iter().any(|k| {
-                matches!(
-                    k.kind,
-                    K::CycleGroup
-                        | K::CycleGroupBackward
-                        | K::CycleWindows
-                        | K::CycleWindowsBackward
-                ) && Some(k.keysym) == sym
-            })
-        {
-            // Fixed-shape near-miss receipt for the CI journey: the
-            // direct-cycle key arrived with the rebound keysym but the
-            // modifiers did not match, so no Cycle action queued. Every
-            // F-key tap without its chord is one, so it is a
-            // `TUNA_MODIFIER_TRACE` line, not a session log line.
-            if *MODIFIER_TRACE {
-                eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
-            }
-        }
-        let key = key?;
-        let flip = mods & MOD_SHIFT != 0 && key.mods & MOD_SHIFT == 0;
-        let kind = match (key.kind, flip) {
-            (K::Applications, true) => K::ApplicationsBackward,
-            (K::ApplicationsBackward, true) => K::Applications,
-            (K::Group, true) => K::GroupBackward,
-            (K::GroupBackward, true) => K::Group,
-            (K::Windows, true) => K::WindowsBackward,
-            (K::WindowsBackward, true) => K::Windows,
-            (K::CycleWindows, true) => K::CycleWindowsBackward,
-            (K::CycleWindowsBackward, true) => K::CycleWindows,
-            (K::CycleGroup, true) => K::CycleGroupBackward,
-            (K::CycleGroupBackward, true) => K::CycleGroup,
-            (kind, false) => kind,
-        };
-        Some((kind, key.mods & !MOD_SHIFT))
-    }
-
     /// The keysym `keycode` types at the base level of the active layout.
     pub(crate) fn base_keysym(&self, state: &mut State, keycode: u32) -> Option<u32> {
         let keyboard = self.keyboard.clone()?;
@@ -12086,14 +11867,6 @@ impl WindowManager {
                 })
             })
         })
-    }
-
-    /// Queue one switcher drive event with a greppable trail for the
-    /// CI journey (an empty switcher renders nothing, so pixels alone
-    /// cannot prove the drive arrived).
-    fn push_switcher(&mut self, action: SwitcherAction) {
-        eprintln!("tuna-compositor: switcher {action:?}");
-        self.switcher_queue.push(action);
     }
 }
 
@@ -12726,10 +12499,10 @@ mod tests {
             (Q_KEYCODE, 0x71),
             (W_KEYCODE, 0x77),
         ] {
-            assert_eq!(switcher_keysym(code), Some(keysym));
+            assert_eq!(switcher::switcher_keysym(code), Some(keysym));
         }
         for code in [0, TAB_KEYCODE, GRAVE_KEYCODE, CTRL_LEFT_KEYCODE, u32::MAX] {
-            assert_eq!(switcher_keysym(code), None);
+            assert_eq!(switcher::switcher_keysym(code), None);
         }
     }
 
