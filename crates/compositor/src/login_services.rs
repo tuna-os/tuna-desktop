@@ -26,6 +26,8 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     DisplayConfig,
+    /// `org.gnome.Mutter.X11` (gsd-xsettings' `UiScalingFactor`, #1841).
+    MutterX11,
     IdleMonitor,
     /// `org.freedesktop.a11y.Manager` (Mutter's `MetaA11yManager`), the
     /// screen reader's key events.
@@ -45,8 +47,9 @@ pub enum Service {
 }
 
 impl Service {
-    pub const ALL: [Service; 13] = [
+    pub const ALL: [Service; 14] = [
         Service::DisplayConfig,
+        Service::MutterX11,
         Service::IdleMonitor,
         Service::KeyboardMonitor,
         Service::ServiceChannel,
@@ -65,6 +68,7 @@ impl Service {
     pub fn name(self) -> &'static str {
         match self {
             Service::DisplayConfig => "org.gnome.Mutter.DisplayConfig",
+            Service::MutterX11 => "org.gnome.Mutter.X11",
             Service::IdleMonitor => "org.gnome.Mutter.IdleMonitor",
             Service::KeyboardMonitor => "org.freedesktop.a11y.Manager",
             Service::ServiceChannel => "org.gnome.Mutter.ServiceChannel",
@@ -90,6 +94,7 @@ impl Service {
     fn refusal(self) -> Option<&'static str> {
         match self {
             Service::DisplayConfig
+            | Service::MutterX11
             | Service::IdleMonitor
             | Service::KeyboardMonitor
             | Service::ServiceChannel
@@ -141,6 +146,7 @@ mod tests {
             running,
             [
                 "org.gnome.Mutter.DisplayConfig",
+                "org.gnome.Mutter.X11",
                 "org.gnome.Mutter.IdleMonitor",
                 "org.freedesktop.a11y.Manager",
                 "org.gnome.Mutter.ServiceChannel",

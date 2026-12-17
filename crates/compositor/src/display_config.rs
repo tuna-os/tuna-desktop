@@ -356,6 +356,22 @@ impl DisplayState {
         calculate_scale(&monitor.modes[mode], monitor.width_mm, monitor.height_mm)
     }
 
+    /// Mutter's `org.gnome.Mutter.X11` `UiScalingFactor` (#1841): the
+    /// integer factor X11 clients render at. Xwayland's screen is the
+    /// logical size times the ceiling of the largest monitor scale
+    /// (Mutter's xwayland-native-scaling sizes it by the ceil of the
+    /// max monitor scale), so every X11 client renders at that factor
+    /// and the compositor scales it down to the monitor; with no
+    /// logical monitor the factor is 1, as gsd-xsettings falls back to.
+    pub fn ui_scaling_factor(&self) -> i32 {
+        self.logical
+            .iter()
+            .map(|logical| logical.scale.ceil() as i32)
+            .max()
+            .unwrap_or(1)
+            .max(1)
+    }
+
     /// The configuration in effect, as monitors.xml stores it.
     pub fn live_config(&self) -> MonitorsConfig {
         let spec_of = |connector: &str| {
@@ -1632,6 +1648,24 @@ mod tests {
         // No size or an aspect stored as size: 1.
         assert_eq!(calculate_scale(&mode(3840, 2160, 60.0), 0, 0), 1.0);
         assert_eq!(calculate_scale(&mode(3840, 2160, 60.0), 160, 90), 1.0);
+    }
+
+    #[test]
+    fn ui_scaling_factor_is_the_ceiled_largest_logical_scale() {
+        // No logical monitor: 1, as Mutter answers with no primary.
+        assert_eq!(DisplayState::default().ui_scaling_factor(), 1);
+        let mut state = two_monitors();
+        // Both logical monitors at 1.
+        assert_eq!(state.ui_scaling_factor(), 1);
+        // The reporter's panel at 150 percent: X11 clients render at 2.
+        state.logical[0].scale = 1.5;
+        assert_eq!(state.ui_scaling_factor(), 2);
+        // A fractional second monitor never lowers it below the largest.
+        state.logical[1].scale = 1.25;
+        assert_eq!(state.ui_scaling_factor(), 2);
+        // An integer scale is its own ceiling.
+        state.logical[0].scale = 2.0;
+        assert_eq!(state.ui_scaling_factor(), 2);
     }
 
     #[test]
