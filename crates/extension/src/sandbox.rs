@@ -333,6 +333,26 @@ mod tests {
     }
 
     #[test]
+    fn plan_collects_ports_and_private_dirs() {
+        let base = std::env::temp_dir().join(format!("tuna-sandbox-plan-{}", std::process::id()));
+        let (home, rt) = (base.join("home"), base.join("run"));
+        let lookup = |k: &str| -> Option<OsString> {
+            match k {
+                "HOME" => Some(home.clone().into_os_string()),
+                "XDG_RUNTIME_DIR" => Some(rt.clone().into_os_string()),
+                _ => None,
+            }
+        };
+        let m = manifest("[sandbox]\nnet-connect = [\"127.0.0.1:8384\"]\n");
+        let plan = plan(&m, &lookup);
+        assert_eq!(plan.ports, vec![8384]);
+        let dirs = private_dirs(&m, &lookup);
+        assert!(dirs.contains(&rt.join("tuna/extensions/org.t.A")));
+        assert!(dirs.contains(&home.join(".cache/tuna/extensions/org.t.A")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn status_reports_unsandboxed() {
         assert_eq!(Status::default().describe(), "not sandboxed");
         let s = Status {

@@ -66,8 +66,8 @@ fn main() -> io::Result<()> {
                 3
             });
         }
-        last if last.starts_with("Connect") => {
-            let port: u16 = last["Connect".len()..].parse().unwrap_or(0);
+        last if last.strip_prefix("Connect").is_some() => {
+            let port: u16 = last.strip_prefix("Connect").unwrap_or("").parse().unwrap_or(0);
             let ok = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
             std::process::exit(if ok { 0 } else { 3 });
         }
