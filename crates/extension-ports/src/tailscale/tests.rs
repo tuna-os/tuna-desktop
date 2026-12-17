@@ -701,3 +701,12 @@ fn taildrop_notice_offers_show_in_files() {
         Action::Nothing
     );
 }
+
+#[test]
+fn the_quick_settings_tile_wears_the_tailscale_logo() {
+    let view = view(&Poll::Error("no answer".into()), "me").expect("a tile");
+    match view.request {
+        Request::SetToggle { icon, .. } => assert_eq!(icon, LOGO_ICON),
+        other => panic!("{other:?}"),
+    }
+}

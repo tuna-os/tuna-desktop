@@ -1476,6 +1476,29 @@ The startup boundary regression tests use fake sudo/unshare/mount/setpriv
 and daemon commands, not a real privileged mount:
 `python3 -m unittest discover -s scripts/tests -p test_colord_startup.py`.
 
+## gtk-office-suite qualification lane
+
+[#1757](https://github.com/tuna-os/tuna-desktop/issues/1757) extends the
+Core matrix ([#397](https://github.com/tuna-os/tuna-desktop/issues/397)) with
+one cross-repo journey that also feeds gtk-office-suite#1209: preinstall on a
+fresh image, open docx/xlsx/pptx from Files (thumbnail, correct app, no
+default-app prompt loop), edit and save through the portal, Overview search,
+Lifafa/Mandelbrot notifications, and the Decks/Mandelbrot screen-share leg.
+`scripts/tuna-office-suite-lane --results FILE [--require-all]` validates a
+driver's per-leg results and prints the table to cite from both issues; a leg
+with no result is `not-run`, never `pass`
+(`python3 scripts/tests/test_office_suite_lane.py`).
+
+**Not yet qualified.** The driver that runs the real GTK apps (reusing the
+session-restore harness, #1631–#1634) is not written, and it depends on a
+beta.4+ image, the FlatPark search-provider/thumbnailer files, and #1636
+(ScreenCast v5) for the screen-share leg. This change adds the leg contract
+and reporting only; no leg has run. The script exits 2 on malformed input and
+1 when no leg has a result. CI wiring (a proof-lane assertion in
+`.github/workflows/ci.yml` and a `scripts/ci-select-lanes` route) is still
+owed and needs a change a worker cannot make; until then this unit test is
+not run by CI.
+
 ## GNOME Core applications: installed-image evidence
 
 `tuna-app-content` qualifies nested Chromium content, not the 28 Core

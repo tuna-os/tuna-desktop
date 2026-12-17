@@ -49,7 +49,6 @@ pub const SOCKET: &str = "/run/tailscale/tailscaled.sock";
 pub const SETUP_APP: &str = "org.projectbluefin.dakota.TailscaleSetup.desktop";
 pub const POLL: Duration = Duration::from_secs(5);
 const KEY: &str = "toggle";
-const ICON: &str = "network-vpn-symbolic";
 /// Upstream's `icons/tailscale-symbolic.svg`, installed in the
 /// extensions' icon theme (`share/tuna/extensions/icons`).
 pub const LOGO_ICON: &str = "tailscale-symbolic";
@@ -183,7 +182,7 @@ pub fn received_notice(names: &[String]) -> Option<Request> {
     Some(Request::Notify {
         title: clean(&title),
         body: clean(&body),
-        icon: ICON.into(),
+        icon: LOGO_ICON.into(),
         id: TAILDROP_NOTICE.into(),
         actions: vec![NotifyAction {
             id: SHOW_RECEIVED.into(),
@@ -471,7 +470,7 @@ fn build(
             key: KEY.into(),
             title: "Tailscale".into(),
             subtitle,
-            icon: ICON.into(),
+            icon: LOGO_ICON.into(),
             active,
             menu_title: "Tailscale".into(),
             items,
@@ -629,7 +628,7 @@ fn setup(ext: &Extension) -> io::Result<()> {
     ext.send(&Request::Notify {
         title: "Tailscale needs setup".into(),
         body: "Allow desktop control with `sudo tailscale set --operator=$USER`, then sign in with `tailscale up`.".into(),
-        icon: ICON.into(),
+        icon: LOGO_ICON.into(),
         id: String::new(),
         actions: Vec::new(),
     })
@@ -802,7 +801,7 @@ fn run_loop(
                     ext.send(&Request::Notify {
                         title: "Tailscale".into(),
                         body: clean(&why),
-                        icon: ICON.into(),
+                        icon: LOGO_ICON.into(),
                         id: String::new(),
                         actions: Vec::new(),
                     })?;
