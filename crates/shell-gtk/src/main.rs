@@ -1973,15 +1973,15 @@ fn quick_settings_popover(
     // Printers (#362 P-ST-10): the live CUPS queue. The tile's
     // subtitle tracks the print service; its menu lists one compact
     // row per printer, refreshed whenever the menu opens. A row, Print
-    // Settings or the toggle opens the queue window with the full
-    // panel; printers have no on/off, so the toggle is momentary.
+    // Settings or the toggle opens GNOME Settings on Printers; printers
+    // have no on/off, so the toggle is momentary.
     let printers_menu_ui = QsMenu::new("printer-symbolic", "Printers");
     let printers_menu = printers::PrintersMenu::new(printers_menu_ui.list());
     printers_menu_ui.separator();
     let (print_settings, _) = printers_menu_ui.item(None, "Print Settings");
     print_settings.connect_clicked({
         let menu = printers_menu.clone();
-        move |_| menu.open_window()
+        move |_| menu.open_settings()
     });
     let printers_tile = qs_menu_tile("printer-symbolic", "Printers", None, &printers_menu_ui);
     printers_menu.set_tile(printers_tile.clone());
@@ -2001,7 +2001,7 @@ fn quick_settings_popover(
         let menu = printers_menu.clone();
         move |on| {
             if on {
-                menu.open_window();
+                menu.open_settings();
             }
         }
     });

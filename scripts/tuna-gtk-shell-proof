@@ -259,8 +259,7 @@
 #   G-QS-BT-MENU     the Bluetooth menu lists paired devices as GNOME does
 #                    and connects one
 #   G-QS-PRINTERS    the Printers menu lists the CUPS stub's printers;
-#                    the queue window shows GNOME's rows and drives
-#                    Cancel and Test Page through the stub
+#                    a row opens GNOME Settings on Printers
 #   G-QS-PRINTERS-ABSENT with no print server the menu says so (no hang)
 #   G-QS-BLUETOOTH   the Bluetooth tile powers the BlueZ adapter off
 #   G-QS-POWER       the Power Mode tile switches to power saver
