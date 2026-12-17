@@ -33,6 +33,11 @@ use tuna_extension::sdk::{Extension, Sender};
 
 use crate::http;
 
+/// Rows in the menu at most: a top-bar menu, not the protocol's
+/// [`MAX_MENU_ITEMS`] (raised to 256 for Tailscale's Mullvad tree).
+const MENU_ROWS: usize = 32;
+const _: () = assert!(MENU_ROWS <= MAX_MENU_ITEMS);
+
 pub const ID: &str = "org.tuna.extensions.AgentQuota";
 pub const SCHEMA: &str = "org.tuna.extensions.agent-quota";
 /// The menu's contribution key.
@@ -497,7 +502,7 @@ pub fn request(readings: &[Reading], now: i64, fetched: i64, down: bool) -> Opti
     sorted.sort_by(|a, b| (&a.provider, &a.homes).cmp(&(&b.provider, &b.homes)));
     // Room for accounts: the rest is "N more", separator, status and
     // refresh.
-    let room = MAX_MENU_ITEMS - 4;
+    let room = MENU_ROWS - 4;
     let mut items = Vec::new();
     let mut hidden = 0;
     let mut n = 0;
