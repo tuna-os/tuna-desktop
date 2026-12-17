@@ -191,8 +191,25 @@ undeclared capability counts as one failure
 (`crates/extension/src/broker.rs`, `supervisor.rs`). Its indicators,
 toggles and tray superseding go at once. When the restart budget is
 spent, the shell posts a notification saying which extension was turned
-off and why. The extension stays off until the next login, or until
-Restart in the Extensions window.
+off and why, with **Restart** (a fresh budget) and **Details** (the
+Extensions window at that extension, `tuna-extensions --show ID`). The
+extension stays off until the next login, or until Restart there or in
+the Extensions window.
+
+### Logs
+
+An extension's standard output and error go to the journal under its
+own id (`SYSLOG_IDENTIFIER`, as `systemd-cat -t ID`; output at info,
+errors at warning, level prefixes off), and the shell writes its reason
+for each failure there too ("tuna-shell-gtk: the extension stopped
+responding"). One extension's story is then
+
+```sh
+journalctl -b _UID=$(id -u) SYSLOG_IDENTIFIER=org.tuna.extensions.Tailscale
+```
+
+which the Extensions window's Logs page shows (#1924). Without journald
+the extension writes to the shell's own output, as before.
 
 The extension's I/O runs on its own threads. The shell never waits on
 an extension. Reads apply back-pressure to the extension, and writes go
@@ -252,8 +269,13 @@ instead. Tuna Desktop itself enables none, as GNOME enables no
 extension.
 
 `tuna-extensions` (Extensions in the app grid) lists the installed
-extensions with what each may do. It turns them on and off, revokes
-single capabilities, and shows the last failure with a Restart button.
+extensions with what each may do. It turns them on and off and revokes
+single capabilities. State shows on each collapsed row: a turned-off
+extension has an error icon, a Restart button and "Turned off: the
+extension …" under its name, and opens expanded with the reason and
+Show Logs; a starting one has a spinner. Every extension has a Logs page
+(its journal lines this boot, with Copy and Refresh).
+`tuna-extensions --show ID` opens the window at one extension.
 It reads live state from the shell's `org.tuna.Shell.Extensions`
 (`List`, `Restart`, `Reload`, signal `Changed`) on the session bus.
 
