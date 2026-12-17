@@ -372,7 +372,8 @@ async fn probe_all(bus: &gio::DBusConnection, paths: &[String]) -> Vec<SessionPr
 /// The user's sessions, newest first (`sd_uid_get_sessions`, which is
 /// logind's `User.Sessions` list).
 async fn user_sessions(bus: &gio::DBusConnection) -> Result<Vec<SessionProbe>, glib::Error> {
-    let uid = rustix::process::getuid().as_raw();
+    // SAFETY: getuid never fails.
+    let uid = unsafe { libc::getuid() };
     let user = object_path(
         call(
             bus,
