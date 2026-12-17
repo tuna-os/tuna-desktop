@@ -75,16 +75,16 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-identityd -p tuna-mcp -p tuna-dictation
+    -p tuna-x11-frames -p tuna-greeter -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-crash-agent; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -98,6 +98,7 @@ install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_data
 install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitdir}/tuna-session.target
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
 install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userunitdir}/tuna-identityd.service
+install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
 install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
 # The early tray watcher (P-TR-01): items started before the shell
@@ -138,6 +139,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-greeter.service
 %{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service
 %{_userunitdir}/tuna-identityd.service
+%{_userunitdir}/tuna-crash-agent.service
 %{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
