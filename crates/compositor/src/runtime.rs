@@ -7625,16 +7625,25 @@ impl Runtime {
             || self.in_motion(Instant::now(), self.animation_clock.now())
         {
             let strip_was_animating = self.manager.strip_animating();
+            let cursor_clock = self.animation_clock.now();
+            let cursor_before = self
+                .state_publisher
+                .is_some()
+                .then(|| self.cursor.diagnostics(cursor_clock, locked));
             self.render()?;
-            // Rendering advances the strip's springs. Publish the terminal
-            // frame before the motion scheduler goes idle; the pre-render
-            // snapshot can otherwise retain the previous frame's residual
-            // indefinitely. With motion disabled, publish the instant
-            // frame's actual render count too.
+            // Rendering advances the strip's springs and updates the drawn
+            // cursor snapshot. Publish the settled state before going idle;
+            // the pre-render snapshot can otherwise retain the previous
+            // frame's residual or cursor until a later tick.
             let strip_lands_immediately = self.manager.session_mode()
                 == crate::windows::SessionMode::Scroll
                 && !self.input_settings.motion.allows_motion();
-            if (strip_was_animating || strip_lands_immediately) && !self.manager.strip_animating() {
+            let cursor_changed = cursor_before
+                .is_some_and(|before| self.cursor.diagnostics(cursor_clock, locked) != before);
+            if cursor_changed
+                || ((strip_was_animating || strip_lands_immediately)
+                    && !self.manager.strip_animating())
+            {
                 self.publish_state();
             }
             self.screencast_tick();

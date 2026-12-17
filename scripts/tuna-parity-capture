@@ -10,7 +10,7 @@
 # 07-overview-windows, 07b-overview-hover, 08-notification, 09-calendar-with-notification,
 # 10-end-session, 12-osd-volume, 12b-osd-label, 12c-osd-overdrive, 13-window-menu,
 # 14-screenshot-ui, 15-workspace-popup, 16-overview-workspaces, 17-tile-preview,
-# 18-overview-search, 19-app-popover,
+# 18-overview-search, 19-app-popover, 24-dwell-chooser,
 # 11-lock-screen, 11b-unlock-prompt.
 # Run scripts/tuna-gnome-reference first: it exports GNOME's wallpapers.
 # Compare with scripts/lib/tuna-parity-compare.py.
@@ -446,6 +446,18 @@ PIDS="$PIDS $DELTA_PID"
 shot 19-app-popover 4.5
 kill "$DELTA_PID" 2>/dev/null || true
 sleep 1
+# Hover-click chooser in the panel (dwellClick.js): open while
+# dwell-click-enabled is true in window mode.
+gsettings set org.gnome.desktop.a11y.mouse dwell-mode window
+gsettings set org.gnome.desktop.a11y.mouse dwell-click-enabled true
+sleep 0.5
+press "Dwell Click"
+park
+shot 24-dwell-chooser
+xdotool key Escape
+gsettings reset org.gnome.desktop.a11y.mouse dwell-click-enabled
+gsettings reset org.gnome.desktop.a11y.mouse dwell-mode
+sleep 0.5
 xdotool mousemove --window "$WID" $((WIDTH - 30)) 16 click 1
 park
 sleep 1

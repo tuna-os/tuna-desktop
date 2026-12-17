@@ -53,6 +53,11 @@ the compositor's state document:
                     daily-driver cutline, Mutter's lid-is-closed). A root
                     handle-lid-switch block inhibitor keeps logind from
                     suspending the runner meanwhile.
+  D-A11Y-DWELL-MULTI with A and B side by side, hover click places GNOME's
+                    pie timer on the output holding the pointer (A, then B)
+                    and clicks each output's client; gesture mode on B shows
+                    the crosshair cursor and makes a secondary click where
+                    the pointer dwelled (P-A11Y-07, #1203)
 Each assertion line ("<ID> pass|fail <detail>") is appended to FILE
 (default DIR/assertions.txt), which the parity ledger reads with
 drm-smoke's. Needs root (sudo) for modprobe, configfs, seatd, uinput and
@@ -114,7 +119,7 @@ def client_worker(name):
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk
 
-    seen = {"frames": 0, "motion": None}
+    seen = {"frames": 0, "motion": None, "buttons": []}
     app = Gtk.Application(application_id=APP_PREFIX + name, flags=Gio.ApplicationFlags.NON_UNIQUE)
 
     def activate(app):
@@ -139,11 +144,19 @@ def client_worker(name):
         def motion(_controller, x, y):
             seen["motion"] = [x, y]
 
+        def button_pressed(gesture, _count, x, y):
+            seen["buttons"].append({"button": gesture.get_current_button(), "x": x, "y": y})
+
         area.set_draw_func(draw)
         area.add_tick_callback(tick)
         controller = Gtk.EventControllerMotion()
         controller.connect("motion", motion)
         window.add_controller(controller)
+        click = Gtk.GestureClick()
+        click.set_button(0)
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", button_pressed)
+        window.add_controller(click)
         window.set_child(area)
         window.present()
 
@@ -156,7 +169,7 @@ def client_worker(name):
             if surface:
                 scale = surface.get_scale() if hasattr(surface, "get_scale") else float(surface.get_scale_factor())
             print(json.dumps({"t": time.monotonic(), "frames": seen["frames"], "scale": scale,
-                              "motion": seen["motion"],
+                              "motion": seen["motion"], "buttons": seen["buttons"],
                               "monitor": monitor.get_connector() if monitor else None}), flush=True)
             return GLib.SOURCE_CONTINUE
 
@@ -1028,6 +1041,65 @@ def run(args):
                f"{A} as the built-in panel beside {B}: the uinput lid switch closed turned {A}'s CRTC off in the "
                f"kernel with {B} alone at the origin as primary; opened, {A} relit at the origin with {B} at {wa}, "
                f"as before; logind {'held off by a handle-lid-switch inhibitor' if logind else 'not running'}")
+
+        # D-A11Y-DWELL-MULTI: per-output dwell pie timer and gesture crosshair (#1203).
+        gate[0] = "D-A11Y-DWELL-MULTI"
+        subprocess.run(["gsettings", "reset-recursively", "org.gnome.desktop.a11y.mouse"], env=env, check=True)
+        start_session("dwell")
+        wait_state("dwell outputs", lambda s: dual.check_outputs(s, side_by_side))
+        open_client("PA", A)
+        open_client("PB", B)
+        pa_rect = window("PA")["rect"]
+        pb_rect = window("PB")["rect"]
+        pa_cx, pa_cy = pa_rect[0] + pa_rect[2] // 2, pa_rect[1] + pa_rect[3] // 2
+        pb_cx, pb_cy = pb_rect[0] + pb_rect[2] // 2, pb_rect[1] + pb_rect[3] // 2
+        point_to(pa_cx, pa_cy, 2)
+        gsettings("org.gnome.desktop.a11y.mouse", "dwell-mode", "'window'")
+        gsettings("org.gnome.desktop.a11y.mouse", "dwell-time", "1.0")
+        gsettings("org.gnome.desktop.a11y.mouse", "dwell-click-enabled", "true")
+        wait_state("dwell click enabled",
+                   lambda s: [] if s.get("input_aids", {}).get("pointer", {}).get("dwell_click")
+                   else ["dwell_click did not reach compositor"])
+        pa_before = len(last_beat("PA").get("buttons", []))
+        point_to(pa_cx - 15, pa_cy, 2)
+        pa_pos = pointer()
+        wait_state(f"pie timer on {A}", lambda s: dual.check_pie_on(s, A, pa_pos))
+        wait_for(f"primary dwell click on {A}",
+                 lambda: (bs := last_beat("PA").get("buttons", [])) and len(bs) == pa_before + 1
+                 and bs[-1]["button"] == 1, 10)
+        wait_state(f"pie timer gone on {A}", dual.check_no_pie_layers)
+        pb_before = len(last_beat("PB").get("buttons", []))
+        point_to(pb_cx, pb_cy, 2)
+        pb_pos = pointer()
+        wait_state(f"pie timer on {B}", lambda s: dual.check_pie_on(s, B, pb_pos))
+        wait_for(f"secondary dwell click on {B}",
+                 lambda: (bs := last_beat("PB").get("buttons", [])) and len(bs) == pb_before + 1
+                 and bs[-1]["button"] == 1, 10)
+        wait_state(f"pie timer gone on {B}", dual.check_no_pie_layers)
+        gsettings("org.gnome.desktop.a11y.mouse", "dwell-time", "1.4")
+        gsettings("org.gnome.desktop.a11y.mouse", "dwell-mode", "'gesture'")
+        wait_state("dwell gesture mode",
+                   lambda s: [] if s.get("input_aids", {}).get("pointer", {}).get("dwell_gesture")
+                   else ["dwell_gesture did not reach compositor"])
+        point_to(pb_cx - 30, pb_cy, 2)
+        dwell_origin = pointer()
+        wait_state(f"gesture crosshair on {B}", lambda s: dual.check_gesture_crosshair(s, True))
+        send("move 40 0")
+        wait_for(f"gesture secondary click on {B}",
+                 lambda: (bs := last_beat("PB").get("buttons", [])) and len(bs) == pb_before + 2
+                 and bs[-1]["button"] == 3, 10)
+        wait_state(f"gesture crosshair cleared on {B}",
+                   lambda s: dual.check_gesture_crosshair(s, False)
+                   + ([] if abs(s["pointer_position"][0] - dwell_origin[0]) <= 2
+                      and abs(s["pointer_position"][1] - dwell_origin[1]) <= 2
+                      else [f"gesture clicked at {s['pointer_position']}, not {dwell_origin}"]))
+        subprocess.run(["gsettings", "reset-recursively", "org.gnome.desktop.a11y.mouse"], env=env, check=True)
+        close_clients()
+        stop_session()
+        record("D-A11Y-DWELL-MULTI", True,
+               f"hover click drew GNOME's pie timer on {A} ({pa_pos[0]:.0f},{pa_pos[1]:.0f}) and clicked PA, "
+               f"remapped the pie timer onto secondary {B} ({pb_pos[0]:.0f},{pb_pos[1]:.0f}) and clicked PB, "
+               f"and gesture mode on {B} showed the crosshair cursor before clicking secondary at PB")
     except GateFailure as error:
         record(gate[0], False, str(error))
     except Exception as error:  # noqa: BLE001 - the harness failure is the gate's

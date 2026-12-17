@@ -430,6 +430,24 @@ export async function run() {
         await Scripting.sleep(1000);
     }
 
+    // Hover-click chooser in the panel (dwellClick.js): visible while
+    // dwell-click-enabled is true in window mode.
+    {
+        const mouseA11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.mouse'});
+        mouseA11y.set_string('dwell-mode', 'window');
+        mouseA11y.set_boolean('dwell-click-enabled', true);
+        await Scripting.sleep(500);
+        const dwellClick = Main.panel.statusArea.dwellClick;
+        if (!dwellClick || !dwellClick.visible)
+            throw new Error('dwellClick panel indicator did not appear');
+        dwellClick.menu.open(NONE);
+        await shot('24-dwell-chooser');
+        dwellClick.menu.close(NONE);
+        mouseA11y.reset('dwell-click-enabled');
+        mouseA11y.reset('dwell-mode');
+        await Scripting.sleep(300);
+    }
+
     // The lock screen: the curtain with the clock, then the unlock prompt.
     if (Main.screenShield) {
         Main.screenShield.lock(false);

@@ -441,6 +441,11 @@ OWNED = [
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
     ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke"]),
     ("crates/shell-gtk/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
+    # Pointer aids and per-output pie timer (#1203): GTK shell proof drives
+    # the chooser and gesture crosshair; drm-smoke's two-output leg drives
+    # the secondary-output dwell.
+    ("crates/shell-gtk/src/pointer_a11y.rs", [*CORE, "drm-smoke"]),
+    ("crates/compositor/src/pointer_aids.rs", [*CORE, "drm-smoke"]),
     ("scripts/lib/colord-startup.sh", ["drm-smoke"]),
     # D-TOUCH, D-ORIENT and G-AUTOROTATE's emulated touchscreen, GTK touch
     # client, mock iio-sensor-proxy and GNOME touchscreen schema (P-DS-04).

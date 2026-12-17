@@ -478,6 +478,46 @@ class Slide(unittest.TestCase):
         self.assertTrue(dual.check_popup_on(state(), "Virtual-2"))
 
 
+class PointerAidsMulti(unittest.TestCase):
+    def test_pie_timer_follows_the_output_under_the_pointer(self):
+        on_a = state()
+        on_a["layers"] = [{"namespace": dual.PIE_NAMESPACE, "rect": [440, 240, 120, 120]}]
+        self.assertEqual(dual.check_pie_on(on_a, "Virtual-2", [500, 300]), [])
+        self.assertTrue(dual.check_no_pie_layers(on_a))
+        on_b = state()
+        on_b["layers"] = [{"namespace": dual.PIE_NAMESPACE, "rect": [1440, 240, 120, 120]}]
+        self.assertEqual(dual.check_pie_on(on_b, "Virtual-3", [1500, 300]), [])
+        # Old behaviour: pointer on Virtual-3 but the pie timer stayed on Virtual-2.
+        self.assertTrue(dual.check_pie_on(on_a, "Virtual-3", [1500, 300]))
+        # Displaced on the right output still fails.
+        self.assertTrue(dual.check_pie_on(on_b, "Virtual-3", [1600, 300]))
+        self.assertEqual(dual.check_no_pie_layers(state()), [])
+
+    def test_gesture_mode_shows_the_crosshair_and_clears(self):
+        active = {
+            "input_aids": {"pointer": {"gesture": True}},
+            "cursor": {"kind": "named", "name": "crosshair", "source": "gesture"},
+        }
+        self.assertEqual(dual.check_gesture_crosshair(active, True), [])
+        # Old behaviour: gesture active with the default/client arrow.
+        old = {
+            "input_aids": {"pointer": {"gesture": True}},
+            "cursor": {"kind": "named", "name": "default", "source": "client"},
+        }
+        self.assertTrue(dual.check_gesture_crosshair(old, True))
+        # Restored cursor passes active=False; stuck gesture source fails.
+        restored = {
+            "input_aids": {"pointer": {"gesture": False}},
+            "cursor": {"kind": "named", "name": "default", "source": "client"},
+        }
+        self.assertEqual(dual.check_gesture_crosshair(restored, False), [])
+        stuck = {
+            "input_aids": {"pointer": {"gesture": False}},
+            "cursor": {"kind": "named", "name": "crosshair", "source": "gesture"},
+        }
+        self.assertTrue(dual.check_gesture_crosshair(stuck, False))
+
+
 class Sampler(unittest.TestCase):
     def test_sample_is_refused_without_a_card(self):
         result = subprocess.run([sys.executable, str(ROOT / "scripts/lib/drm_kms_readback.py"),

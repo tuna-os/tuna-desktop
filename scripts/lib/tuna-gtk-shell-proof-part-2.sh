@@ -836,6 +836,7 @@ A11Y_MOUSE=org.gnome.desktop.a11y.mouse
 gsettings reset-recursively "$A11Y_MOUSE"
 a11y_buttons() { jq '.buttons | length' "$A11Y_KEYS"; }
 # Hover click: without it a resting pointer clicks nothing.
+gsettings set "$A11Y_MOUSE" dwell-mode window
 xdotool mousemove --window "$WID" "$a11y_cx" "$a11y_cy"
 buttons="$(a11y_buttons)"
 sleep 2
@@ -853,23 +854,112 @@ sleep 2
 [ "$(a11y_buttons)" = "$((buttons + 1))" ] || fail G-A11Y-DWELL "a still pointer clicked more than once"
 cstate 'all(.layers[]; .namespace != "tuna-pointer-a11y")' "pie gone" ||
     fail G-A11Y-DWELL "the pie timer stayed after the click"
-# Gesture mode: after the dwell, moving right picks GNOME's default
-# secondary click, made back where the pointer dwelled.
+# Gesture mode: after the dwell, GNOME's crosshair cursor shows while
+# direction is read; moving right picks GNOME's default secondary click,
+# made back where the pointer dwelled, and restores the cursor.
+gsettings set "$A11Y_MOUSE" dwell-time 1.2
 gsettings set "$A11Y_MOUSE" dwell-mode gesture
 cstate '.input_aids.pointer.dwell_gesture' "gesture mode" || fail G-A11Y-DWELL "dwell-mode gesture did not apply"
 gesture_x=$((a11y_cx - 80))
 xdotool mousemove --window "$WID" "$gesture_x" "$a11y_cy"
-cstate '.input_aids.pointer.gesture' "gesture open" 6 ||
-    fail G-A11Y-DWELL "the dwell did not open the direction gesture"
+cstate '.input_aids.pointer.gesture and .cursor.kind == "named" and .cursor.name == "crosshair" and .cursor.source == "gesture"' "gesture crosshair" 6 ||
+    fail G-A11Y-DWELL "the dwell did not open the direction gesture with GNOME's crosshair cursor"
 xdotool mousemove --window "$WID" $((gesture_x + 40)) "$a11y_cy"
 a11y_wait "(.buttons | length) == $((buttons + 2)) and .buttons[-1].button == 3" "gesture secondary" ||
     fail G-A11Y-DWELL "moving right after the dwell did not make a secondary click"
-cstate ".pointer_position == [$gesture_x, $a11y_cy]" "click where it dwelled" ||
-    fail G-A11Y-DWELL "the gesture click was not made where the pointer dwelled"
+cstate ".pointer_position == [$gesture_x, $a11y_cy] and .cursor.source != \"gesture\"" "click where it dwelled" ||
+    fail G-A11Y-DWELL "the gesture click was not made where the pointer dwelled or kept the gesture crosshair"
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-dwell.json"
 gsettings set "$A11Y_MOUSE" dwell-click-enabled false
 cstate '(.input_aids.pointer.dwell_click | not)' "dwell off" || fail G-A11Y-DWELL "dwell-click-enabled false did not apply"
-pass G-A11Y-DWELL "a resting pointer clicks once after dwell-time with GNOME's pie timer; a gesture picks the click by direction"
+pass G-A11Y-DWELL "a resting pointer clicks once after dwell-time with GNOME's pie timer; a gesture shows the crosshair cursor and picks the click by direction"
+
+# Dwell click-type chooser in the panel (dwellClick.js): hidden when off
+# or in gesture mode, and clicking it in window mode picks Secondary,
+# Double (both one-shot reverting to Single) and two-dwell Drag.
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dwell-chooser-off.json" 20 >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "a11y dump failed"
+jq -e 'all(.[]; .name != "Dwell Click" or (.showing | not))' "$ARTIFACTS/a11y-dwell-chooser-off.json" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "the Dwell Click chooser showed with dwell-click-enabled false"
+gsettings set "$A11Y_MOUSE" dwell-mode window
+gsettings set "$A11Y_MOUSE" dwell-time 2.0
+gsettings set "$A11Y_MOUSE" dwell-click-enabled true
+cstate '.input_aids.pointer.dwell_click and (.input_aids.pointer.dwell_gesture | not)' "window dwell on" ||
+    fail G-A11Y-DWELL-CHOOSER "window-mode hover click did not reach the compositor"
+dwell_chooser_open() {
+    chooser_ok=0
+    for _ in $(seq 1 20); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dwell-chooser.json" 20 >/dev/null || true
+        dwell_btn="$(jq -er '[.[] | select(.showing and .name == "Dwell Click" and ((.bounds[2] // 0) > 0) and ((.bounds[3] // 0) > 0))][0].bounds | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$ARTIFACTS/a11y-dwell-chooser.json" 2>/dev/null || true)"
+        if [ -n "$dwell_btn" ]; then
+            chooser_ok=1
+            break
+        fi
+        sleep 0.2
+    done
+    [ "$chooser_ok" = 1 ] || fail G-A11Y-DWELL-CHOOSER "the Dwell Click panel button never appeared in AT-SPI"
+    # shellcheck disable=SC2086 # two coordinates
+    xdotool mousemove --window "$WID" $dwell_btn click 1
+    chooser_ok=0
+    for _ in $(seq 1 20); do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dwell-choices.json" 20 >/dev/null || true
+        if jq -e 'any(.[]; .name == "Single Click" and .showing) and any(.[]; .name == "Double Click" and .showing) and any(.[]; .name == "Drag" and .showing) and any(.[]; .name == "Secondary Click" and .showing)' "$ARTIFACTS/a11y-dwell-choices.json" >/dev/null 2>&1; then
+            chooser_ok=1
+            break
+        fi
+        sleep 0.2
+    done
+    [ "$chooser_ok" = 1 ] || fail G-A11Y-DWELL-CHOOSER "clicking Dwell Click did not show all four click-type choices"
+}
+buttons="$(a11y_buttons)"
+dwell_chooser_open
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dwell-pick-secondary.json" 20 --press "Secondary Click" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "could not click Secondary Click in the chooser"
+xdotool mousemove --window "$WID" $((a11y_cx - 40)) "$a11y_cy"
+cstate '.input_aids.pointer.click_type == "secondary"' "chooser secondary" 5 ||
+    fail G-A11Y-DWELL-CHOOSER "clicking Secondary Click did not select secondary"
+a11y_wait "(.buttons | length) == $((buttons + 1)) and .buttons[-1].button == 3" "chooser secondary click" ||
+    fail G-A11Y-DWELL-CHOOSER "dwell after Secondary Click did not make a secondary click"
+cstate '.input_aids.pointer.click_type == "primary"' "chooser secondary reverted" 5 ||
+    fail G-A11Y-DWELL-CHOOSER "Secondary Click did not revert to primary after one dwell"
+
+dwell_chooser_open
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dwell-pick-double.json" 20 --press "Double Click" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "could not click Double Click in the chooser"
+xdotool mousemove --window "$WID" $((a11y_cx - 50)) "$a11y_cy"
+cstate '.input_aids.pointer.click_type == "double"' "chooser double" 5 ||
+    fail G-A11Y-DWELL-CHOOSER "clicking Double Click did not select double"
+a11y_wait "(.buttons | length) == $((buttons + 3)) and .buttons[-2].button == 1 and .buttons[-1].button == 1" "chooser double click" ||
+    fail G-A11Y-DWELL-CHOOSER "dwell after Double Click did not make two primary clicks"
+cstate '.input_aids.pointer.click_type == "primary"' "chooser double reverted" 5 ||
+    fail G-A11Y-DWELL-CHOOSER "Double Click did not revert to primary after one dwell"
+
+dwell_chooser_open
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dwell-pick-drag.json" 20 --press "Drag" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "could not click Drag in the chooser"
+xdotool mousemove --window "$WID" $((a11y_cx - 60)) "$a11y_cy"
+cstate '.input_aids.pointer.click_type == "drag"' "chooser drag" 5 ||
+    fail G-A11Y-DWELL-CHOOSER "clicking Drag did not select drag"
+cstate '.input_aids.pointer.dragging' "chooser drag press" 6 ||
+    fail G-A11Y-DWELL-CHOOSER "first dwell after Drag did not start dragging"
+a11y_wait "(.buttons | length) == $((buttons + 4)) and .buttons[-1].button == 1" "chooser drag button" ||
+    fail G-A11Y-DWELL-CHOOSER "first dwell after Drag did not press primary button"
+xdotool mousemove --window "$WID" $((a11y_cx - 20)) "$a11y_cy"
+cstate '(.input_aids.pointer.dragging | not) and .input_aids.pointer.click_type == "primary"' "chooser drag release" 6 ||
+    fail G-A11Y-DWELL-CHOOSER "second dwell after Drag did not release and revert to primary"
+[ "$(a11y_buttons)" = "$((buttons + 4))" ] ||
+    fail G-A11Y-DWELL-CHOOSER "releasing the drag made an extra button press"
+
+gsettings set "$A11Y_MOUSE" dwell-mode gesture
+cstate '.input_aids.pointer.dwell_gesture' "gesture mode hides chooser" ||
+    fail G-A11Y-DWELL-CHOOSER "dwell-mode gesture did not apply"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dwell-chooser-gesture.json" 20 >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "a11y dump failed in gesture mode"
+jq -e 'all(.[]; .name != "Dwell Click" or (.showing | not))' "$ARTIFACTS/a11y-dwell-chooser-gesture.json" >/dev/null ||
+    fail G-A11Y-DWELL-CHOOSER "the Dwell Click chooser stayed visible in gesture mode"
+gsettings reset-recursively "$A11Y_MOUSE"
+cstate '(.input_aids.pointer.dwell_click | not)' "dwell off" || fail G-A11Y-DWELL-CHOOSER "dwell reset did not apply"
+pass G-A11Y-DWELL-CHOOSER "clicking the panel Dwell Click chooser picks Secondary, Double and two-dwell Drag, reverts to primary, and hides outside window mode"
 
 # Simulated secondary click: a held primary button becomes a secondary
 # click on release; a quick click stays a plain click.

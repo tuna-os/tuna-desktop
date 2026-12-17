@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 FRACTIONAL_DENOMINATOR = 120
 # tuna_shell_control::SCREENSHOT_NAMESPACE, the screenshot UI's layers.
 SCREENSHOT_NAMESPACE = "tuna-screenshot-ui"
+# tuna_shell_control::POINTER_A11Y_NAMESPACE, the dwell/secondary pie timer.
+PIE_NAMESPACE = "tuna-pointer-a11y"
 # The marker client's colour (magenta, which the desktop never shows) and
 # how much of a capture it must cover: at least MARKER_MIN_SHARE of the
 # output showing it, at most MARKER_MAX_SHARE of one that does not.
@@ -496,4 +498,52 @@ def check_popup_on(state, output, namespace="tuna-workspace-popup"):
         origin = output in outs and overlap([rect[0], rect[1], 1, 1], outs[output]["rect"]) == 1
         if where != output or not origin:
             problems.append(f"the popup at {rect} is on {where}, not {output}")
+    return problems
+
+
+def pie_layers(state):
+    return [layer["rect"] for layer in state.get("layers", [])
+            if layer.get("namespace") == PIE_NAMESPACE]
+
+
+def check_pie_on(state, output, pointer_pos=None, tolerance=4):
+    """The hover-click pie timer is a single layer on `output`, centered on
+    `pointer_pos` (GNOME draws it on the pointer's own output)."""
+    outs = outputs(state)
+    pies = pie_layers(state)
+    if len(pies) != 1:
+        return [f"pie timer layers at {pies}, not one on {output}"]
+    rect = pies[0]
+    where = output_overlapping_most(rect, state)
+    origin = output in outs and overlap([rect[0], rect[1], 1, 1], outs[output]["rect"]) == 1
+    if where != output or not origin:
+        return [f"pie timer at {rect} is on {where}, not {output}"]
+    if pointer_pos is not None:
+        cx, cy = rect[0] + rect[2] / 2, rect[1] + rect[3] / 2
+        if abs(cx - pointer_pos[0]) > tolerance or abs(cy - pointer_pos[1]) > tolerance:
+            return [f"pie timer centered at ({cx}, {cy}), not pointer ({pointer_pos[0]}, {pointer_pos[1]})"]
+    return []
+
+
+def check_no_pie_layers(state):
+    have = pie_layers(state)
+    return [f"pie timer layers still mapped at {have}"] if have else []
+
+
+def check_gesture_crosshair(state, active):
+    """Gesture mode shows GNOME's crosshair cursor while reading direction,
+    and restores the pointer's cursor once finished."""
+    pointer_aids = state.get("input_aids", {}).get("pointer", {})
+    cursor = state.get("cursor") or {}
+    if active:
+        if not pointer_aids.get("gesture"):
+            return ["gesture mode is not active"]
+        if cursor.get("kind") != "named" or cursor.get("name") != "crosshair" or cursor.get("source") != "gesture":
+            return [f"gesture cursor is {cursor}, not named crosshair from gesture"]
+        return []
+    problems = []
+    if pointer_aids.get("gesture"):
+        problems.append("gesture mode is still active")
+    if cursor.get("source") == "gesture":
+        problems.append(f"cursor kept gesture source: {cursor}")
     return problems
