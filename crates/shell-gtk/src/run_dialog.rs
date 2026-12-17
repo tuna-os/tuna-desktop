@@ -211,6 +211,9 @@ pub fn try_spawn_command_line(command: &str) -> Result<(), String> {
         .args(args)
         .spawn()
         .map_err(|e| spawn_error_text(&e))?;
+    // Its own app scope, as `trySpawn` asks gnome-desktop for one named
+    // after argv[0], so a command typed here never runs in session.slice.
+    tuna_shell_host::app_scope::place(&program.to_string_lossy(), child.id());
     // GNOME keeps the child (no double fork) and reaps it with a dummy
     // watch, so polkit sees the real parent.
     if let Ok(pid) = i32::try_from(child.id()) {
