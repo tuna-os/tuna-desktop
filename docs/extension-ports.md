@@ -292,7 +292,6 @@ brings the tailnet's files to the desktop
   /localapi/v0/drive/shares`). A `public` share that points elsewhere is
   the user's own: the row shows greyed and leaves it alone. Other folders
   are shared from Nautilus (#1910): an extension has no folder chooser.
-Taildrop (files sent to this machine) is #1908, separately.
 
 Files rows come out of the menu's exit-node budget (32 rows in all).
 
@@ -300,10 +299,36 @@ Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
 Off in Tuna Desktop, as GNOME enables no extension; Ohio turns it on
 (see Defaults). Without tailscaled (no socket) it shows nothing, adds no
 bookmark and receives nothing, and checks again on each poll.
-Proofs `G-TAILSCALE-INDICATOR` and `G-TAILSCALE-FILES`
-(`scripts/tuna-gtk-shell-proof`) run it in a nested session against a
-stand-in LocalAPI (`scripts/lib/tuna-tailscale-mock.py`): the top-bar
-icons, and the Tailnet bookmark.
+Proofs `G-TAILSCALE-INDICATOR`, `G-TAILSCALE-FILES` and
+`G-TAILSCALE-DROP` (`scripts/tuna-gtk-shell-proof`) run it in a nested
+session against a stand-in LocalAPI (`scripts/lib/tuna-tailscale-mock.py`):
+the top-bar icons, the Tailnet bookmark, and a received Taildrop file.
+
+**Taildrop.** Files sent to this machine wait in tailscaled's inbox until
+someone runs `tailscale file get`; macOS, Windows and mobile save them to
+Downloads on their own, and the extension does the same
+(`crates/extension-ports/src/taildrop.rs`). A worker thread polls
+`GET /localapi/v0/files/` every 5 s, apart from the main loop, so a long
+transfer never delays the shell's heartbeat. Each waiting file streams
+(`GET /localapi/v0/files/<name>`, with no size cap and a per-read
+timeout; it does not go through `http::unix`'s 4 MiB cap) to a hidden
+`.<name>.part` in the XDG download directory, is linked to a free name
+(`name (1).ext`, never replacing a file), and only then `DELETE`d from
+the inbox. A transfer that ends early leaves no file and stays in the
+inbox for the next poll. A name that is not one plain path component
+(`/`, `\`, control characters, `.`, `..`, over 239 bytes) is refused
+and left in the inbox. One notification per poll's batch: "Received
+<name>", or "Received N files", with "Saved to Downloads" and a **Show
+in Files** button (a notification action, API 1's `notify` `id` and
+`actions`), which shows that batch selected in the file manager
+(`org.freedesktop.FileManager1.ShowItems`); a new batch's notice replaces
+the last one's. tailscaled
+accepts Taildrop only from the user's own devices. The directory is
+`$TUNA_TAILSCALE_DOWNLOADS` when set (tests), else the XDG download
+directory, else `~/Downloads`. Proof `G-TAILSCALE-DROP` leaves a file in
+the stand-in's inbox and checks it lands in Downloads under a free name,
+leaves the inbox, and posts a notification with the Show in Files
+button.
 
 #### Nautilus: Send to Tailscale Device, Share on Tailnet
 
