@@ -432,5 +432,41 @@ cstate() {
         self.assertGreaterEqual(elapsed, 1.3, 'returned before the rebase landed')
 
 
+class RampBreakDuration(unittest.TestCase):
+    # The fade and combined ramps sample seven clock steps, and each
+    # capture costs seconds of wall time in the journey lane, so the ramp
+    # runs ~90s from the break firing to the last capture. A 60s break
+    # ends mid-ramp: the fade switches off and the 2000ms sample reads
+    # brightness 1.0 instead of 0.6444 (run 49728461556, main fb594e66).
+    # The ramp gates must configure a break that outlives the ramp.
+    RAMP_GATES = ('G-WELLBEING-PIXEL-FADE', 'G-WELLBEING-PIXEL-BOTH')
+    # Twice the observed ~90s fire-to-finish, rounded; the gates set 300.
+    MIN_DURATION_SECONDS = 180
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = proof_text().splitlines()
+
+    def gate_duration(self, gate):
+        start = next(i for i, line in enumerate(self.lines)
+                     if re.match(r'\s*wb_gate_begin\s+%s\s*$' % gate, line))
+        end = next((i for i in range(start + 1, len(self.lines))
+                    if re.match(r'\s*wb_gate_begin\s+', self.lines[i])),
+                   len(self.lines))
+        found = [int(m.group(1)) for line in self.lines[start:end]
+                 for m in [re.search(r'duration-seconds\s+(\d+)', line)] if m]
+        self.assertEqual(len(found), 1,
+                         f'{gate}: expected one break duration, got {found}')
+        return found[0]
+
+    def test_ramp_gate_break_outlives_ramp(self):
+        for gate in self.RAMP_GATES:
+            duration = self.gate_duration(gate)
+            self.assertGreaterEqual(
+                duration, self.MIN_DURATION_SECONDS,
+                f'{gate}: break lasts {duration}s, below the ~90s a slow-lane '
+                f'ramp needs; the break ends mid-ramp and the fade reads 1.0')
+
+
 if __name__ == '__main__':
     unittest.main()
