@@ -60,9 +60,9 @@ replaces, for [settings migration](#settings-and-the-extensions-window).
 
 ### Capabilities
 
-Everything else is denied. No capability reaches input, the clipboard,
-pixels, window contents, the compositor, the shell control socket or
-capture.
+Everything else is denied. No capability reaches input, pixels, window
+contents, the compositor, the shell control socket or capture, and none
+reads the clipboard.
 
 | Capability | What it allows |
 |---|---|
@@ -70,7 +70,9 @@ capture.
 | `add-panel-menu` | A top-bar button that opens a menu of declarative rows |
 | `add-quick-settings-toggle` | A Quick Settings toggle, optionally with a menu of rows |
 | `send-notification` | Shell notifications, rate-limited |
+| `set-clipboard` | Menu rows that, when the user chooses one, put the row's `copy` text on the clipboard. Write only, and only on that choice |
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
+| `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
 
 A request for a capability the manifest never declared is a protocol
 violation and closes the connection. A request for a declared capability
@@ -89,6 +91,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
 | `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
+| `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
 | `remove {key}` | none |
 | `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
@@ -97,7 +100,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 |---|---|
 | `welcome {api, granted}` | after hello |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
-| `menu-item {key, item}` | a menu row was chosen; only rows the extension drew are ever reported |
+| `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
@@ -111,8 +114,22 @@ position, box)` does (a position past the end appends; the left box
 starts with Activities and the center box with the clock). Without it the
 menu sits with the other extension items left of the tray. A changed
 placement moves the menu.
-Menu rows have `id`, `label`, `icon` and `kind` (`action`, `check`,
-`radio`, `header` or `separator`), plus `checked` and `sensitive`.
+Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
+`sensitive`. The kinds:
+
+| `kind` | Row |
+|---|---|
+| `action`, `check`, `radio` | A row to choose |
+| `header`, `separator` | A section label, a line |
+| `submenu` | Opens in place onto the rows whose `parent` is its `id`, which must come after it. A submenu may hold one more level of submenus. It reports nothing |
+| `slider` | A slider at `value` (0 to 100); where it comes to rest is reported |
+| `segment` | Neighbouring segments are one row of linked toggle buttons; choosing one leaves the menu open |
+| `gauge` | Neighbouring gauges are one row of rings filled to `value`, with `icon` inside and `detail` under; green, amber from 20 down. It reports nothing |
+
+A row may also carry `copy` (needs `set-clipboard`) and
+`show_applications`, which opens the app grid when the user chooses the
+row. These kinds and fields were added within API 1: a shell that
+predates them rejects a menu that uses them.
 Icons are themed icon names only, never paths or URIs. Text is plain
 (never markup), bounded, and free of control characters, line and paragraph separators and bidi controls. It holds on every path: the Extensions window shows manifest and fault text as plain text, and a fault never repeats bytes the process sent.
 
@@ -191,7 +208,7 @@ API 1 under the same `send-notification` capability. In the Rust SDK they are
 |---|---|
 | Frame size | 64 KiB, or the connection closes |
 | Contributions per extension | 8 |
-| Menu rows | 32 |
+| Menu rows, submenus' included | 256 |
 | Text / notification body | 256 / 1024 bytes |
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |
@@ -232,6 +249,39 @@ socket or port. Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). The boundary v1
 enforces is what an extension can do *to the shell*. A per-extension
 systemd scope or bubblewrap profile is further work.
+
+### Decorating shell controls
+
+Some extensions only mark a control the shell owns (Power Status Color
+tints the power button). `decorate-shell` allows exactly that, and no
+more. `set-decoration {key, anchor, tone, badge}` marks `anchor`; `remove
+{key}` takes the mark off.
+
+- `anchor` is from a shell-owned allowlist. It holds one entry:
+  `quick-settings-power`, the battery/power pill that leads the Quick
+  Settings system row. On a machine with no battery the pill is hidden,
+  and the mark goes on the shutdown button instead. Anything else (`clock` included) is refused with
+  `denied`. A new anchor needs its own issue and an entry in the
+  [security model](security-model.md#decorating-shell-controls),
+  approved by a maintainer.
+- `tone` is `accent`, `warning` or `error`. The shell picks the colour.
+- `badge` is optional: `"dot"`, or a count from 1 to 99.
+- The shell renders it. The extension cannot change the control's label,
+  icon, action or accessible name. The accessible description always
+  names the extension (`marked by Power Status`, with `, count 3` for a
+  count).
+- One decoration per anchor, within an extension and across them: the
+  most recently enabled extension wins, and the Extensions window shows
+  who owns each anchor under the extension's capabilities.
+- Nothing is drawn on the lock screen or the greeter.
+- Disabling the extension, quarantine, safe mode, a crash and revoking
+  the capability remove the decoration at once.
+- The enable-time capability list names each anchor ("Mark the Quick
+  Settings power button with a colour and a badge").
+
+Code: `crates/extension/src/decoration.rs` (allowlist, tones, badges,
+ownership), `crates/extension/src/broker.rs` (validation),
+`crates/shell-gtk/src/extensions/mod.rs` (rendering).
 
 ### Superseding tray items
 
@@ -383,6 +433,7 @@ The shipped ports declare these pages:
 - Custom Command Menu: button type, text and icon, plus the command list.
 - Sync Folder: service name, port and icon.
 - BudsLink: battery level text.
+- Valent: device indicators.
 
 Each page lists only keys the port reads.
 

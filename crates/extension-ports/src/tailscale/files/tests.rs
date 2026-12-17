@@ -41,6 +41,7 @@ fn poll_with(status: Value) -> Poll {
         status,
         prefs: serde_json::from_str(PREFS).unwrap(),
         suggested: String::new(),
+        profiles: Value::Null,
     }
 }
 
@@ -173,8 +174,10 @@ fn files_rows_show_only_while_connected_with_the_capabilities() {
     assert!(view_with(&Poll::Missing, "user", &input).is_none());
 }
 
+/// A long list of the tailnet's own exit nodes leaves room for the files
+/// rows.
 #[test]
-fn files_rows_come_out_of_the_exit_node_budget() {
+fn files_rows_survive_a_long_exit_node_list() {
     let mut status = status_with(&[CAP_DRIVE_ACCESS, CAP_DRIVE_SHARE]);
     let peers = status["Peer"].as_object_mut().unwrap();
     for n in 0..100 {
@@ -190,13 +193,14 @@ fn files_rows_come_out_of_the_exit_node_budget() {
     };
     let v = view_with(&poll_with(status), "user", &input).unwrap();
     let rows = items(&v);
-    assert_eq!(rows.len(), MAX_MENU_ITEMS);
+    assert!(rows.len() <= MAX_MENU_ITEMS);
     let exits = rows
         .iter()
         .filter(|i| i.id.starts_with("exit:") && i.id != "exit:none")
         .count();
-    // Two files rows and their separator.
-    assert_eq!(exits, MAX_EXIT_NODES - 3);
+    assert_eq!(exits, MAX_EXIT_NODES);
+    assert!(rows.iter().any(|i| i.id == "files:open"));
+    assert!(rows.iter().any(|i| i.id == "files:public"));
 }
 
 /// A fake tailscaled for the files endpoints: status (`status`),
@@ -346,7 +350,7 @@ fn loop_keeps_the_bookmark_shares_public_and_cleans_up() {
     );
     // Share the Public folder from the menu: the row comes back checked.
     let mut ctl = shell.try_clone().unwrap();
-    write_frame(&mut ctl, &s.menu_item(KEY, "files:public").unwrap()).unwrap();
+    write_frame(&mut ctl, &s.menu_item(KEY, "files:public", None).unwrap()).unwrap();
     until(&mut s, &mut notices, &|s, _| {
         matches!(s.contribution(KEY), Some(Contribution::Toggle { items, .. })
             if items.iter().any(|i| i.id == "files:public" && i.checked))

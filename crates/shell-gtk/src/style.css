@@ -223,6 +223,43 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: #525256;
 }
 
+/* `decorate-shell`: a tone and a badge the shell draws on the power
+   pill for an extension, or on the shutdown button when there is no
+   battery. Only these three tones exist. */
+.tuna-qs .qs-power-item.tuna-tone-accent,
+.tuna-qs .qs-round.tuna-tone-accent {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+.tuna-qs .qs-power-item.tuna-tone-warning,
+.tuna-qs .qs-round.tuna-tone-warning {
+  background-color: @warning_bg_color;
+  color: @warning_fg_color;
+}
+
+.tuna-qs .qs-power-item.tuna-tone-error,
+.tuna-qs .qs-round.tuna-tone-error {
+  background-color: @error_bg_color;
+  color: @error_fg_color;
+}
+
+.tuna-qs .qs-power-item .tuna-badge,
+.tuna-qs .qs-round .tuna-badge {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 999px;
+  padding: 0 4px;
+  background-color: currentColor;
+}
+
+.tuna-qs .qs-power-item .tuna-badge-count,
+.tuna-qs .qs-round .tuna-badge-count {
+  font-size: 0.8em;
+  font-weight: bold;
+  background-color: alpha(currentColor, 0.25);
+}
+
 .tuna-qs .qs-toggle {
   /* GTK's min-width excludes padding, so the pill's 15px and 12px
      sides are margins on its content and the toggle is GNOME's 12em. */
@@ -2435,4 +2472,16 @@ window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
 .dash-tile .launcher-entry.launcher-urgent {
   border-radius: 8px;
   box-shadow: 0 0 0 2px rgba(255, 163, 72, 0.9);
+}
+
+/* Extensions' menu widgets (docs/extensions.md). */
+.tuna-extension-segments button {
+  min-height: 34px;
+  min-width: 48px;
+}
+.tuna-extension-gauges {
+  padding: 6px 0;
+}
+.tuna-extension-submenu {
+  margin-left: 18px;
 }

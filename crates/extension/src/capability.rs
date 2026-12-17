@@ -7,8 +7,8 @@
 //! violation; one for a declared but revoked capability is refused
 //! with [`crate::protocol::Event::Denied`].
 //!
-//! No capability reaches input, the clipboard, pixels, window
-//! contents, the compositor, the shell control socket or capture.
+//! No capability reaches input, reads the clipboard, or reaches pixels,
+//! window contents, the compositor, the shell control socket or capture.
 //! Those are not in this list, so no manifest can name them.
 
 use std::fmt;
@@ -32,15 +32,24 @@ pub enum Capability {
     /// Hide StatusNotifier tray items the manifest names while the
     /// extension runs (it replaces them with a better control).
     SupersedeTrayItems,
+    /// Put a menu row's text on the clipboard when the user chooses it.
+    /// Write only: nothing reads the clipboard.
+    SetClipboard,
+    /// Add a tone and a badge to an allowlisted shell-owned control
+    /// ([`crate::decoration`]). Never changes what the control says or
+    /// does.
+    DecorateShell,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 5] = [
+    pub const ALL: [Capability; 7] = [
         Capability::AddIndicator,
         Capability::AddPanelMenu,
         Capability::AddQuickSettingsToggle,
         Capability::SendNotification,
         Capability::SupersedeTrayItems,
+        Capability::SetClipboard,
+        Capability::DecorateShell,
     ];
 
     /// The manifest and settings spelling.
@@ -51,6 +60,8 @@ impl Capability {
             Capability::AddQuickSettingsToggle => "add-quick-settings-toggle",
             Capability::SendNotification => "send-notification",
             Capability::SupersedeTrayItems => "supersede-tray-items",
+            Capability::SetClipboard => "set-clipboard",
+            Capability::DecorateShell => "decorate-shell",
         }
     }
 
@@ -63,6 +74,10 @@ impl Capability {
             Capability::AddQuickSettingsToggle => "Add a toggle to Quick Settings",
             Capability::SendNotification => "Send notifications",
             Capability::SupersedeTrayItems => "Hide the tray icons it replaces",
+            Capability::SetClipboard => "Copy to the clipboard when you choose a menu row",
+            Capability::DecorateShell => {
+                "Mark the Quick Settings power button with a colour and a badge"
+            }
         }
     }
 }
@@ -95,6 +110,19 @@ mod tests {
             let json = serde_json::to_string(&cap).unwrap();
             assert_eq!(json, format!("\"{}\"", cap.as_str()));
             assert_eq!(serde_json::from_str::<Capability>(&json).unwrap(), cap);
+        }
+    }
+
+    #[test]
+    fn the_decorate_prompt_names_every_anchor() {
+        for anchor in crate::decoration::Anchor::ALL {
+            assert!(
+                Capability::DecorateShell
+                    .describe()
+                    .to_lowercase()
+                    .contains(&anchor.label().to_lowercase()),
+                "{anchor}"
+            );
         }
     }
 

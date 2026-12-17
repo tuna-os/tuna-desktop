@@ -2,10 +2,10 @@
 # (docs/extension-ports.md).
 id = "org.tuna.extensions.PowerStatus"
 name = "Power Status"
-description = "Shows when a restart finishes an update or is overdue after 30 days"
+description = "Colours the power button and shows why when a restart finishes an update or is overdue after 30 days"
 exec = "/usr/libexec/tuna-extensions/tuna-ext-power-status"
 api = 1
-capabilities = ["add-panel-menu"]
+capabilities = ["add-panel-menu", "decorate-shell"]
 license = "GPL-3.0-or-later"
 gnome-uuid = ["power-status-color@projectbluefin.io"]
 
@@ -13,3 +13,7 @@ gnome-uuid = ["power-status-color@projectbluefin.io"]
 [[screenshot]]
 file = "org.tuna.extensions.PowerStatus/menu.png"
 caption = "A restart reminder once an update is staged"
+
+[[screenshot]]
+file = "org.tuna.extensions.PowerStatus/power-button.png"
+caption = "The power button turns yellow, or red when overdue"
