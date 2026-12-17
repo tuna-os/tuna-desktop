@@ -364,21 +364,46 @@ pub fn platform_data(token: Option<&str>, startup_id: bool) -> HashMap<String, O
     data
 }
 
+/// Called with the app id when an `app.` action falls back to opening
+/// the app because its bus name has no owner and no D-Bus activation.
+pub type AppOpener = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Whether `error` means the target bus name has no owner and no
+/// activation (`.service` file).
+fn is_service_unknown(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::FDO(fdo) => matches!(
+            fdo.as_ref(),
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+        ),
+        zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        _ => false,
+    }
+}
+
 /// Carry out `activation` of `origin`'s notification on `conn`, off the
 /// caller's thread: activating an app may D-Bus start it. Returns
-/// whether the shell should open the app.
+/// whether the shell should open the app synchronously (`OpenApp`).
+/// When `AppAction` fails with `ServiceUnknown` (name has no owner and
+/// no activation), calls `open_app` with `origin.app_id` from the
+/// worker thread instead of silently dropping the activation.
 pub fn activate(
     conn: &zbus::Connection,
     origin: &GtkOrigin,
     activation: GtkActivation,
     token: Option<String>,
+    open_app: Option<AppOpener>,
 ) -> bool {
     match activation {
         GtkActivation::OpenApp => true,
         GtkActivation::AppAction { name, target } => {
             let (conn, app_id) = (conn.clone(), origin.app_id.clone());
             let path = object_path(&app_id);
-            let _ = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .name("tuna-notification-action".into())
                 .spawn(move || {
                     let params: Vec<OwnedVariant> = target.into_iter().collect();
@@ -390,10 +415,24 @@ pub fn activate(
                         "ActivateAction",
                         &(name, params, platform),
                     )) {
-                        eprintln!("tuna-shell-host: notification app action failed: {e}");
+                        if is_service_unknown(&e) {
+                            eprintln!(
+                                "tuna-shell-host: notification app action failed ({e}); opening {app_id}"
+                            );
+                            if let Some(open_app) = open_app {
+                                open_app(&app_id);
+                            }
+                        } else {
+                            eprintln!("tuna-shell-host: notification app action failed: {e}");
+                        }
                     }
-                });
-            false
+                }) {
+                Ok(_) => false,
+                Err(e) => {
+                    eprintln!("tuna-shell-host: notification app action spawn failed: {e}");
+                    true
+                }
+            }
         }
         GtkActivation::Invoked { action, target } => {
             let params: Vec<OwnedVariant> = target.into_iter().collect();
@@ -710,5 +749,21 @@ mod tests {
             let back = decode_target(&bytes).expect("decodes");
             assert_eq!(Variant::from(back), target);
         }
+    }
+
+    #[test]
+    fn service_unknown_errors_trigger_open_app_fallback() {
+        assert!(is_service_unknown(&zbus::Error::FDO(Box::new(
+            zbus::fdo::Error::ServiceUnknown("no owner".into())
+        ))));
+        assert!(is_service_unknown(&zbus::Error::FDO(Box::new(
+            zbus::fdo::Error::NameHasNoOwner("no owner".into())
+        ))));
+        assert!(!is_service_unknown(&zbus::Error::FDO(Box::new(
+            zbus::fdo::Error::UnknownMethod("no method".into())
+        ))));
+        assert!(!is_service_unknown(&zbus::Error::FDO(Box::new(
+            zbus::fdo::Error::Failed("app failed".into())
+        ))));
     }
 }
