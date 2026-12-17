@@ -22,11 +22,19 @@ In the strip:
 
 | Keys | Action |
 | --- | --- |
-| Super+R / Super+Shift+R | Step the focused column through 1/3, 1/2 and 2/3 of the work area |
-| Super+Left / Super+Right | Focus the column to the left or right |
-| Super+Shift+Left / Super+Shift+Right | Move the focused column |
-| Super+[ / Super+] | Join the column on that side, or leave a shared column for a new one |
-| Super+, / Super+. | Take the next column's top window into this column / send this column's bottom window out to the right |
+| Super+= / Super+- | Grow or shrink the focused column by a tenth of the work area (PaperWM) |
+| Super+Shift+= / Super+Shift+- | The same for the height of a window in a shared column |
+| Super+R / Super+Alt+R | Step the focused column through 1/3, 1/2 and 2/3 of the work area |
+| Super+Shift+R / Super+Alt+Shift+R | Step a shared column's window through those heights |
+| Super+Left / Super+Right, Super+, / Super+. | Focus the column to the left or right |
+| Super+Shift or Super+Ctrl with those | Move the focused column |
+| Super+Home / Super+End | Focus the first or last column |
+| Super+I / Super+O | Take the next column's top window into this column / send this column's bottom window out to the right (Super+Shift+O: the focused window) |
+| Super+[ / Super+] | Slide the view without moving focus (PaperWM drift) |
+| Super+Shift+[ / Super+Shift+] | Join the column on that side, or leave a shared column for a new one |
+| Super+Ctrl+Up / Super+Ctrl+Down | Move the window within its column |
+| Super+Shift+F | Fullscreen |
+| Super+Backspace | Close the window |
 | Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
 | Super+wheel right / left, Super+Shift+wheel down / up | Focus the column to the right or left (niri's default wheel binds) |
 | Super+wheel down / up | Focus the next or previous workspace, at most once per 150 ms (niri's `cooldown-ms=150`) |
@@ -195,10 +203,10 @@ Columns hold several windows, following niri 26.04's
 [`src/layout/scrolling.rs`](https://github.com/YaLTeR/niri/blob/v26.04/src/layout/scrolling.rs)
 and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/default-config.kdl):
 
-- Super+[ / Super+] (`consume-or-expel-window-left/right`): a lone window
+- Super+Shift+[ / Super+Shift+] (`consume-or-expel-window-left/right`): a lone window
   joins the bottom of the neighboring column on that side; a window sharing a
   column leaves it for a new column on that side with the column's width
-  (`RemovedTile::width`). Super+, / Super+. take the next column's top window
+  (`RemovedTile::width`). Super+I / Super+O take the next column's top window
   into the focused column and send the bottom one out to the right. Super+Up /
   Super+Down move focus inside a shared column, with Shift moving the window
   (niri binds these on Mod+Ctrl; Tuna Desktop keeps Shift for its existing

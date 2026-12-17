@@ -119,6 +119,7 @@ mod captive_portal;
 mod cli;
 mod clipboard;
 mod close_dialog;
+mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
 mod display_change;
@@ -215,6 +216,7 @@ mod wellbeing;
 mod wifi;
 mod window_attention;
 mod window_menu;
+mod windows_consent;
 mod wired;
 mod world_clocks;
 mod ws_dots;
@@ -756,6 +758,78 @@ impl overview::OverviewActions for ShellActions {
         if let Some(target) = usize::try_from(to).ok().and_then(|to| workspaces.get(to)) {
             let _ = control.focus_workspace(*target);
         }
+    }
+}
+
+/// Compass's window contract (#1687) on the shell's control session: the
+/// dock's window list, activation, close and workspace paths.
+struct CompassWindows {
+    shell: Rc<RefCell<Shell>>,
+    consent: Rc<windows_consent::Consent>,
+}
+
+impl compass_windows::Backend for CompassWindows {
+    fn locked(&self) -> bool {
+        self.shell.try_borrow().map_or(true, |shell| {
+            shell.control.as_ref().is_none_or(|c| c.locked())
+        })
+    }
+
+    fn snapshot(
+        &self,
+    ) -> (
+        Vec<compass_windows::Window>,
+        Vec<compass_windows::Workspace>,
+    ) {
+        let Ok(shell) = self.shell.try_borrow() else {
+            return (Vec::new(), Vec::new());
+        };
+        match shell.control.as_ref() {
+            Some(control) => {
+                compass_windows::from_model(control.model(), control.workspace_infos())
+            }
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    fn activate_window(&self, id: u32) {
+        if let Some(control) = self.shell.borrow_mut().control.as_mut() {
+            let _ = control.activate_window(u64::from(id));
+        }
+    }
+
+    fn close_window(&self, id: u32) {
+        let mut shell = self.shell.borrow_mut();
+        if let Some(control) = shell.control.as_mut() {
+            if control
+                .model()
+                .windows()
+                .iter()
+                .any(|w| w.id == u64::from(id))
+            {
+                let _ = control.close_window(u64::from(id));
+            }
+        }
+    }
+
+    fn activate_workspace(&self, index: usize) {
+        if let Some(control) = self.shell.borrow_mut().control.as_mut() {
+            if let Some(workspace) = control.model().workspaces().get(index).copied() {
+                let _ = control.focus_workspace(workspace);
+            }
+        }
+    }
+
+    fn grants(&self) -> (Vec<String>, Vec<String>) {
+        self.consent.clients()
+    }
+
+    fn ask(&self, app_id: &str) {
+        self.consent.ask(app_id);
+    }
+
+    fn dismiss_prompt(&self) {
+        self.consent.dismiss();
     }
 }
 
@@ -1522,6 +1596,12 @@ fn quick_settings_popover(
     let power_item_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     power_item_box.append(&power_item_icon);
     power_item_box.append(&power_item_label);
+    // Where an extension's badge shows (`decorate-shell`): shell-owned,
+    // hidden until the host decorates the button.
+    let power_item_badge = gtk::Label::new(None);
+    power_item_badge.set_visible(false);
+    power_item_badge.set_valign(gtk::Align::Center);
+    power_item_box.append(&power_item_badge);
     // Ahead of GNOME (#1724), off by default: the mockup's gauge.
     let power_item_gauge = battery_gauge::Gauge::beside(&power_item_box, &power_item_icon);
     let power_item = gtk::Button::new();
@@ -1547,6 +1627,11 @@ fn quick_settings_popover(
         .sync_create()
         .invert_boolean()
         .build();
+    extension_host.attach_decoration_target(extensions::DecorationTarget {
+        anchor: tuna_extension::decoration::Anchor::QuickSettingsPower,
+        control: power_item.clone().upcast(),
+        badge: power_item_badge,
+    });
     let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
     let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
     top.append(&power_item);
@@ -3740,12 +3825,18 @@ fn build(app: &adw::Application) {
             break_queue,
         );
     }
-    let gnome_shell = shell_dbus::start(Rc::new(GnomeShellDbus {
-        osd: osd_ui.clone(),
-        monitor_labels: monitor_labels::MonitorLabels::new(app.upcast_ref()),
-        overview: overview_ui.clone(),
-        shell: shell.clone(),
-    }));
+    let gnome_shell = shell_dbus::start(
+        Rc::new(GnomeShellDbus {
+            osd: osd_ui.clone(),
+            monitor_labels: monitor_labels::MonitorLabels::new(app.upcast_ref()),
+            overview: overview_ui.clone(),
+            shell: shell.clone(),
+        }),
+        Rc::new(CompassWindows {
+            shell: shell.clone(),
+            consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
+        }),
+    );
 
     // GNOME's screenshot UI (Print).
     let screenshot_ui = {
@@ -5008,6 +5099,8 @@ fn build(app: &adw::Application) {
                 } else if let Some(request) = consent {
                     shortcut_consent.sync(request);
                 }
+                // Compass's WindowsChanged, once per batch (#1687).
+                gnome_shell.sync_compass_windows();
                 if locked {
                     display_change_dialog.close();
                 } else if let Some(secs) = display_change {
@@ -5494,7 +5587,12 @@ fn main() -> glib::ExitCode {
     // mutex while dconf owns that mutex and waits for the same VFS once-init.
     app.connect_startup(privacy_portal::start);
     app.connect_activate(build);
-    app.run_with_args::<&str>(&[])
+    let code = app.run_with_args::<&str>(&[]);
+    if run_dialog::restart_requested() {
+        // The compositor starts the shell again at once (supervise.rs).
+        return glib::ExitCode::from(tuna_shell_control::SHELL_RESTART_EXIT_CODE as u8);
+    }
+    code
 }
 
 #[cfg(test)]

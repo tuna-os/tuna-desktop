@@ -2506,6 +2506,7 @@ impl Runtime {
         self.manager.invalidate_held_accelerators();
         self.control.cancel_pending_accelerators();
         self.cursor.on_lock();
+        self.state.forget_session_cursors();
         self.control.set_locked(true);
         let mut remote_ids: Vec<_> = self.remote_held.keys().copied().collect();
         remote_ids.extend(self.state.remote_clipboard.sessions());
@@ -3909,6 +3910,8 @@ impl Runtime {
         doc["cursor"] = self
             .cursor
             .diagnostics(self.animation_clock.now(), self.is_locked());
+        // Whether a pointer is drawn at all, locked or not (#1879).
+        doc["pointer_drawn"] = serde_json::json!(self.cursor.drawn());
         // The zoom region's geometry only (#349): no frame content.
         doc["magnifier"] = self.magnifier.diagnostics();
         doc["screen_reader_pid"] = serde_json::json!(self.orca.pid());
@@ -5192,6 +5195,7 @@ impl Runtime {
         if self.is_locked() {
             return None;
         }
+        self.sync_fullscreen_outputs();
         let hdr_requested = fourcc == crate::screencast::CaptureFormat::Hdr10.fourcc();
         #[cfg(not(feature = "drm"))]
         if hdr_requested {
@@ -6386,6 +6390,19 @@ impl Runtime {
 
     /// Whether a window reaches the GTK top bar (`WindowNearPanel`), for
     /// the shell's opt-in blur: false while no GTK bar is placed.
+    /// Hide the top bar on every output a fullscreen window covers, and
+    /// show it there again over the overview, as GNOME Shell's panel
+    /// tracks `in-fullscreen` but stays up in the overview (#1894).
+    fn sync_fullscreen_outputs(&mut self) {
+        let overview = self.control.overview_open() || self.overview_motion.progress() > 0.0;
+        let outputs = if overview {
+            Vec::new()
+        } else {
+            self.manager.fullscreen_outputs(&self.state.output_slices())
+        };
+        self.state.set_fullscreen_outputs(outputs);
+    }
+
     fn publish_panel_proximity(&mut self) {
         let near = crate::layer::layer_layout(&self.state)
             .into_iter()
@@ -7576,6 +7593,7 @@ impl Runtime {
             self.input_settings.motion,
         );
         crate::grid_trace::stage(&self.state, "dynamic_workspaces");
+        self.sync_fullscreen_outputs();
         self.publish_state();
         crate::grid_trace::stage(&self.state, "publish_state");
         self.publish_cast_outputs();
@@ -8309,10 +8327,16 @@ impl Runtime {
         let shown = shown_ids(&self.manager, &self.frame_costs, clones_shown, locked);
         self.manager.update_suspended(&shown, Instant::now());
         // The pointer is the compositor's to draw (#342): hidden while
-        // locked or blanked, as the software pointer always was.
-        // While an InputCapture session holds the input the pointer is on
-        // the other machine, so it is hidden here too (#1040).
-        let cursor_shown = !locked && blank_alpha < 1.0 && !self.input_capture.is_capturing();
+        // blanked, and while locked until a lock surface is up to point
+        // at (#1879). While an InputCapture session holds the input the
+        // pointer is on the other machine, so it is hidden here too
+        // (#1040).
+        let cursor_shown = pointer_drawn(
+            locked,
+            self.state.has_lock_surfaces(),
+            blank_alpha,
+            self.input_capture.is_capturing(),
+        );
         // A pending app launch shows the busy cursor (#1193).
         let busy = self.state.startup.pending(Instant::now());
         // A tablet tool in proximity draws its own cursor where it is, and
@@ -8329,14 +8353,22 @@ impl Runtime {
                     .get(tool)
                     .cloned()
                     .unwrap_or_else(smithay::input::pointer::CursorImageStatus::default_named);
-                (
-                    crate::cursor::Pointer::resolve(&image, None, true).busy(busy),
-                    *pos,
-                )
+                let what = if locked {
+                    let own = self.state.lock_client_cursor(&image);
+                    crate::cursor::Pointer::resolve_locked(&image, own)
+                } else {
+                    crate::cursor::Pointer::resolve(&image, None, true).busy(busy)
+                };
+                (what, *pos)
             });
         let cursor_pos_override = tablet_cursor.as_ref().map(|(_, pos)| *pos);
         let cursor_what = if let Some((what, _)) = tablet_cursor {
             what
+        } else if locked && cursor_shown {
+            crate::cursor::Pointer::resolve_locked(
+                &self.state.cursor_image,
+                self.state.pointer_on_lock_surface(),
+            )
         } else if cursor_shown {
             crate::cursor::Pointer::resolve(
                 &self.state.cursor_image,
@@ -9715,6 +9747,14 @@ fn switcher_icon_layers(
         .filter(|(surface, _, _)| state.is_switcher_icons(surface))
         .map(|(surface, at, _)| (surface, at))
         .collect()
+}
+
+/// Whether the compositor draws the pointer this frame: never while the
+/// output is blanked or an InputCapture session holds the input (#1040),
+/// and while locked only once a lock surface is up for it to point at
+/// (#1879), as GNOME's lock screen shows the pointer.
+fn pointer_drawn(locked: bool, lock_surfaces: bool, blank_alpha: f32, capturing: bool) -> bool {
+    (!locked || lock_surfaces) && blank_alpha < 1.0 && !capturing
 }
 
 /// The Alt+Tab switcher's window images over everything, and over them
@@ -11579,6 +11619,19 @@ fn input_time(input: &ManagerInput) -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_lock_screen_draws_the_pointer_once_it_is_up() {
+        // #1879: locked with a lock surface up, the pointer shows.
+        assert!(pointer_drawn(true, true, 0.0, false));
+        assert!(!pointer_drawn(true, false, 0.0, false));
+        assert!(pointer_drawn(false, false, 0.0, false));
+        // Blanked or captured, it never does, locked or not.
+        for locked in [false, true] {
+            assert!(!pointer_drawn(locked, true, 1.0, false));
+            assert!(!pointer_drawn(locked, true, 0.0, true));
+        }
+    }
 
     #[test]
     fn the_quiet_fallback_backs_off_to_no_timeout() {

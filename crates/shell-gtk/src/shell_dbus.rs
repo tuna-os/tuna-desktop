@@ -302,6 +302,9 @@ pub struct Service {
     push_deferred: Cell<bool>,
     /// `/org/gnome/Shell/Introspect`, relayed to the compositor.
     introspect: RefCell<Option<crate::introspect_forward::Relay>>,
+    /// Compass's window contract (#1687) and what it acts on.
+    compass_windows: RefCell<Option<crate::compass_windows::Relay>>,
+    windows_backend: Rc<dyn crate::compass_windows::Backend>,
 }
 
 type GrabReply = Box<dyn FnOnce(Result<glib::Variant, ()>)>;
@@ -345,6 +348,14 @@ struct PendingInternal {
 }
 
 impl Service {
+    /// Tell Compass's window contract that the window set may have
+    /// changed; it signals `WindowsChanged` only if it did (#1687).
+    pub fn sync_compass_windows(&self) {
+        if let Some(relay) = self.compass_windows.borrow().as_ref() {
+            relay.sync(self.windows_backend.as_ref());
+        }
+    }
+
     /// Hand the compositor every grab: the shell's own first, then the
     /// callers' (with their GNOME flags), within the protocol's
     /// [`MAX_ACCELERATORS`](tuna_shell_control::MAX_ACCELERATORS). A
@@ -857,7 +868,10 @@ fn sender_allowed(conn: &gio::DBusConnection, sender: Option<&str>) -> bool {
 
 /// Own `org.gnome.Shell` and serve it for the session. Another owner
 /// (a real GNOME Shell) keeps the name.
-pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
+pub fn start(
+    actions: Rc<dyn ShellActions>,
+    windows_backend: Rc<dyn crate::compass_windows::Backend>,
+) -> Rc<Service> {
     let service = Rc::new(Service {
         conn: RefCell::new(None),
         grabs: RefCell::new(Grabs::default()),
@@ -872,6 +886,8 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
         pending_call: RefCell::new(None),
         push_deferred: Cell::new(false),
         introspect: RefCell::new(None),
+        compass_windows: RefCell::new(None),
+        windows_backend,
     });
     let node = match gio::DBusNodeInfo::for_xml(XML) {
         Ok(node) => node,
@@ -1029,6 +1045,10 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
             match crate::introspect_forward::register(&conn) {
                 Ok(relay) => *leave_svc.introspect.borrow_mut() = Some(relay),
                 Err(e) => eprintln!("tuna-shell-gtk: org.gnome.Shell Introspect relay: {e}"),
+            }
+            match crate::compass_windows::register(&conn, leave_svc.windows_backend.clone()) {
+                Ok(relay) => *leave_svc.compass_windows.borrow_mut() = Some(relay),
+                Err(e) => eprintln!("tuna-shell-gtk: Compass windows contract: {e}"),
             }
         },
         |_, _| {},
@@ -1206,7 +1226,34 @@ mod tests {
             pending_call: RefCell::new(None),
             push_deferred: Cell::new(false),
             introspect: RefCell::new(None),
+            compass_windows: RefCell::new(None),
+            windows_backend: Rc::new(NoWindows),
         }
+    }
+
+    /// Compass's window contract has nothing to act on in these tests.
+    struct NoWindows;
+
+    impl crate::compass_windows::Backend for NoWindows {
+        fn locked(&self) -> bool {
+            true
+        }
+        fn snapshot(
+            &self,
+        ) -> (
+            Vec<crate::compass_windows::Window>,
+            Vec<crate::compass_windows::Workspace>,
+        ) {
+            (Vec::new(), Vec::new())
+        }
+        fn activate_window(&self, _: u32) {}
+        fn close_window(&self, _: u32) {}
+        fn activate_workspace(&self, _: usize) {}
+        fn grants(&self) -> (Vec<String>, Vec<String>) {
+            (Vec::new(), Vec::new())
+        }
+        fn ask(&self, _: &str) {}
+        fn dismiss_prompt(&self) {}
     }
 
     type CallResult = Rc<RefCell<Option<Result<glib::Variant, ()>>>>;

@@ -304,6 +304,7 @@ Each interface checks its caller itself. The main policies:
 | `org.gnome.Mutter.ServiceChannel` | compositor | Same-user caller. Typed connections require the installed provider for that type. |
 | `org.gnome.Shell.Introspect` | compositor | Shell (its declared unique bus names) or authenticated installed portal (`capture_security::Authority::admit`). Denied while locked. `TUNA_INTROSPECT_UNRESTRICTED=1` (test/development "unsafe mode") allows metadata only while unlocked (`introspect.rs`). |
 | `/org/gnome/Shell/Introspect` on `org.gnome.Shell` | GTK shell relays to the compositor | The shell holds no window data and decides nothing: it forwards each call to the compositor's `org.tuna.Introspect` with the original caller's unique name. The compositor answers only when the relay is a unique name the supervised shell declared and the original caller passes the `org.gnome.Shell.Introspect` rule above (`Authority::admit_forwarded`; `shell-gtk/src/introspect_forward.rs`). |
+| `org.tunaos.compass.Shell.Windows` at `/org/tunaos/compass/Shell/Windows` on `org.gnome.Shell` (Compass's window contract, version 4) | GTK shell, caller identity from the compositor | `Version` is public. Every method is refused while locked (checked before and after identification). The shell asks the compositor's `org.tuna.Introspect.CallerAppIdFor` for the caller's app id. Only the supervised shell may ask; the compositor reads it from the caller's Flatpak metadata or systemd `app-*.scope` behind a pidfd (`sandbox_identity::discover_app_id`, the clipboard API's identity), never from the caller's claim. The id must be in `org.tuna.shell.launcher list-windows-allowed-clients` (the `list-windows` grant; empty by default, Ohio pre-grants `org.tunaos.compass`). An id in `list-windows-denied-clients` or an unidentified caller is refused. Any other app is refused and the user is asked once, and the answer is saved to those keys. Lists come from the shell's mirror of the compositor's windows. Activation uses the compositor-minted token, as the dock does; close sends `xdg_toplevel.close` (`shell-gtk/src/compass_windows.rs`, `windows_consent.rs`; unit tests `refused_without_a_grant_then_asked_and_allowed_once_granted`, `refused_while_locked_even_with_a_grant`). |
 | `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-gtk/src/shell_dbus.rs:27-31`, `374-378`). |
 | `org.gnome.Shell.NetworkAgent` (system bus) | GTK shell | Only NetworkManager's current unique owner ([network agent](network-agent.md)). |
 | `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED (`shell-gtk/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
@@ -311,6 +312,36 @@ Each interface checks its caller itself. The main policies:
 
 Neither `UNRESTRICTED` variable is set by the packaged session
 (`share/wayland-sessions/tuna.desktop`, `crates/compositor/src/bin/tuna-session.rs`).
+
+### Decorating shell controls
+
+Extension API v1 `decorate-shell` lets an extension add a tone and a
+badge to a shell-owned control. The risk is spoofing: an extension could
+tint the power button red to frighten a user into restarting. The
+mitigations are attribution and revocation, which the maintainers
+accepted for this surface (#1972):
+
+- **A short allowlist.** One anchor: `quick-settings-power`. Adding
+  `clock` or any other needs its own issue and an entry here approved by
+  a maintainer; `Anchor::ALL` is the only list (`crates/extension/src/decoration.rs`).
+- **Tone and badge only.** Tones are `accent`, `warning`, `error`; the
+  badge is a dot or a count of at most two digits. The shell renders
+  them. The control's label, icon, action and accessible name are not
+  reachable.
+- **Always attributed.** The accessible description names the extension
+  ("marked by Power Status"), and the Extensions window shows who owns
+  each anchor.
+- **Visible at enable time.** The capability prompt names each anchor.
+- **One owner per anchor.** The most recently enabled extension wins.
+- **Immediate revocation.** Quarantine, safe mode, disabling, a crash and
+  revoking the capability remove the decoration at once.
+- **Never on the lock screen or greeter.** Those surfaces do not host
+  the anchors.
+
+Evidence: unit tests in `crates/extension/src/decoration.rs`,
+`crates/extension/src/broker/tests.rs` (allowlist, tone, badge, one per
+anchor, revocation) and `crates/extension/src/capability.rs` (the prompt
+names every anchor).
 
 ### Native CI reference observer (not product authority)
 

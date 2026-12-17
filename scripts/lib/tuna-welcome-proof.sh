@@ -14,6 +14,10 @@
 #   G-WELCOME-TOUR     Take Tour launches gnome-tour and closes the dialog
 #   G-WELCOME-NO-TOUR  without gnome-tour no dialog opens, but the version
 #                      is still recorded, as in GNOME
+#   G-SHELL-RESTART-IN-PLACE  Alt+F2 `r` (GNOME's internal restart, which
+#                      GNOME on Wayland refuses) restarts the shell under the
+#                      same compositor at once, without spending the crash
+#                      budget, and its panel comes back
 
 WELCOME_KEY="welcome-dialog-last-shown-version"
 WELCOME_RESTARTS=0
@@ -102,6 +106,33 @@ welcome_proof() {
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-NO-TOUR "the version was not recorded without gnome-tour: $(welcome_key)"
     pass G-WELCOME-NO-TOUR "without gnome-tour no dialog opens and the shell's version is still recorded"
+
+    # Restart in place: past the supervisor's 10 s uptime guard, Alt+F2 r.
+    sleep 11
+    old_shell="$(a11y_shell_pid)" || fail G-SHELL-RESTART-IN-PLACE "expected exactly one owned shell"
+    budget_used="$(jq '.shell.restarts_used' "$CSTATE")"
+    xdotool key alt+F2
+    sleep 1.5
+    xdotool type --delay 30 r
+    xdotool key Return
+    end=$(($(date +%s) + 10))
+    while :; do
+        new_shell="$(a11y_shell_pid || true)"
+        [ -n "$new_shell" ] && [ "$new_shell" != "$old_shell" ] && break
+        [ "$(date +%s)" -le "$end" ] ||
+            fail G-SHELL-RESTART-IN-PLACE "Alt+F2 r did not restart the shell within 10 s"
+        sleep 0.2
+    done
+    WELCOME_RESTARTS=$((WELCOME_RESTARTS + 1))
+    kill -0 "$COMPOSITOR_PID" 2>/dev/null ||
+        fail G-SHELL-RESTART-IN-PLACE "the compositor did not survive the shell's restart"
+    grep -q "restarting in place (Alt+F2 r)" "$LOG" ||
+        fail G-SHELL-RESTART-IN-PLACE "the shell did not log a requested restart"
+    cstate '.layers | any(.namespace == "tuna-panel")' "panel after the restart in place" 20 ||
+        fail G-SHELL-RESTART-IN-PLACE "the restarted shell never mapped its panel"
+    cstate ".shell.restarts_used == $budget_used" "crash budget untouched" 5 ||
+        fail G-SHELL-RESTART-IN-PLACE "the requested restart spent the crash budget ($budget_used before)"
+    pass G-SHELL-RESTART-IN-PLACE "Alt+F2 r restarted the shell ($old_shell -> $new_shell) under the same compositor, with its panel back and the crash budget still at $budget_used"
 
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     welcome_exits="$(grep -c ShellExited "$LOG" || true)"

@@ -78,10 +78,12 @@ def contains(outer, inner):
             and outer[1] <= inner[1] and inner[1] + inner[3] <= outer[1] + outer[3])
 
 
-def top_bar_problems(scene, outputs):
+def top_bar_problems(scene, outputs, fullscreen=False):
     """GNOME 51's top bar on a multi-monitor desktop: one panel, across the top
     of the primary output; other outputs get none (layout.js puts panelBox on
-    the primary monitor only)."""
+    the primary monitor only). With `fullscreen`, a fullscreen window covers
+    the primary output and the bar is hidden there (layout.js hides panelBox
+    while its monitor is inFullscreen), so no output has one."""
     rows = scene.get("outputs") or []
     panels = [layer["rect"] for layer in scene.get("layers") or [] if layer.get("namespace") == "tuna-panel"]
     primary = [o for o in rows if o.get("primary")]
@@ -89,6 +91,10 @@ def top_bar_problems(scene, outputs):
         return [f"{len(rows)} outputs ({len(primary)} primary), not {outputs} with one primary"]
     rect = primary[0]["rect"]
     problems = []
+    if fullscreen:
+        if panels:
+            problems.append(f"top bar layers {panels} over the fullscreen window on the primary output {rect}")
+        return problems
     if len(panels) != 1 or panels[0][:3] != rect[:3] or not 0 < panels[0][3] < rect[3]:
         problems.append(f"top bar layers {panels} are not one bar across the primary output {rect}")
     for output in rows:
@@ -614,13 +620,15 @@ class Lane:
         return failures
 
     # ---- V-MULTI-OUTPUT -------------------------------------------------
-    def outputs_settled(self, key, outputs, extra=lambda value: [], timeout=20):
+    def outputs_settled(self, key, outputs, extra=lambda value: [], timeout=20,
+                        fullscreen=lambda value: False):
         """Poll the compositor's snapshot until the top bar and `extra` hold;
-        the last observation and its problems on timeout."""
+        the last observation and its problems on timeout. `fullscreen` says
+        whether a fullscreen window covers the primary output there."""
         deadline = time.monotonic() + timeout
         while True:
             value = self.app("gates-state", key)
-            problems = top_bar_problems(value["scene"], outputs) + extra(value)
+            problems = top_bar_problems(value["scene"], outputs, fullscreen(value)) + extra(value)
             if not problems or time.monotonic() > deadline:
                 return value, problems
             time.sleep(0.5)
@@ -652,8 +660,10 @@ class Lane:
         return placed
 
     def multi_output_unplugged(self, failures, steps, placed):
-        """After the unplug the top bar is on the remaining output, and the
-        window that was on the unplugged one survives on it."""
+        """After the unplug the window that was on the unplugged output
+        survives on the remaining one. It stays fullscreen there, as in
+        Mutter, so the top bar is hidden while it fills the output; a window
+        that left fullscreen leaves the bar shown."""
         def rehomed(current):
             if "window" not in placed:
                 return []
@@ -664,8 +674,13 @@ class Lane:
             if not primary or not contains(primary[0], window["rect"]):
                 return [f"the window from the unplugged output is at {window['rect']}, off the remaining output"]
             return []
+        def covers_primary(current):
+            fixture = current["fixtures"].get("placed") or {}
+            window = placed_window(current["scene"], fixture)
+            primary = [o["rect"] for o in current["scene"]["outputs"] or [] if o.get("primary")]
+            return bool(fixture.get("fullscreen") and window and primary and window["rect"] == primary[0])
         try:
-            value, problems = self.outputs_settled(placed["key"], 1, rehomed)
+            value, problems = self.outputs_settled(placed["key"], 1, rehomed, fullscreen=covers_primary)
             steps["unplugged"] = value
             failures.extend(f"unplugged: {p}" for p in problems)
         except (AppError, KeyError, TypeError) as error:
@@ -918,7 +933,7 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(multi)[:900] if multi else
                "virtio-gpu hotplug: GNOME's one top bar stays across the primary output and none on the new one; "
                "a GTK window fullscreened on the new output fills it and survives its unplug on the remaining "
-               "output, where the top bar is (app-integration/multi-output.json)")
+               "output, where the top bar hides while it is fullscreen (app-integration/multi-output.json)")
         record("V-INTROSPECT-SANDBOX", not sandbox,
                "; ".join(sandbox)[:900] if sandbox else
                "xdg-desktop-portal-gnome Background.GetAppState reports the Flatpak-sandboxed app, not an "

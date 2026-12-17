@@ -582,3 +582,12 @@ fn loop_publishes_patches_and_republishes() {
     write_frame(&mut out, &Event::Shutdown).unwrap();
     port.join().unwrap().unwrap();
 }
+
+#[test]
+fn the_quick_settings_tile_wears_the_tailscale_logo() {
+    let view = view(&Poll::Error("no answer".into()), "me").expect("a tile");
+    match view.request {
+        Request::SetToggle { icon, .. } => assert_eq!(icon, LOGO_ICON),
+        other => panic!("{other:?}"),
+    }
+}

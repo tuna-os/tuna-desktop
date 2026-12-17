@@ -71,6 +71,7 @@ capture.
 | `add-quick-settings-toggle` | A Quick Settings toggle, optionally with a menu of rows |
 | `send-notification` | Shell notifications, rate-limited |
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
+| `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
 
 A request for a capability the manifest never declared is a protocol
 violation and closes the connection. A request for a declared capability
@@ -89,6 +90,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-indicator {key, icon, label, tooltip, area}` | `add-indicator` |
 | `set-panel-menu {key, icon, label, tooltip, items, placement}` | `add-panel-menu` |
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
+| `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
 | `remove {key}` | none |
 | `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
@@ -232,6 +234,38 @@ socket or port. Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). The boundary v1
 enforces is what an extension can do *to the shell*. A per-extension
 systemd scope or bubblewrap profile is further work.
+
+### Decorating shell controls
+
+Some extensions only mark a control the shell owns (Power Status Color
+tints the power button). `decorate-shell` allows exactly that, and no
+more. `set-decoration {key, anchor, tone, badge}` marks `anchor`; `remove
+{key}` takes the mark off.
+
+- `anchor` is from a shell-owned allowlist. It holds one entry:
+  `quick-settings-power`, the battery/power pill that leads the Quick
+  Settings system row. Anything else (`clock` included) is refused with
+  `denied`. A new anchor needs its own issue and an entry in the
+  [security model](security-model.md#decorating-shell-controls),
+  approved by a maintainer.
+- `tone` is `accent`, `warning` or `error`. The shell picks the colour.
+- `badge` is optional: `"dot"`, or a count from 1 to 99.
+- The shell renders it. The extension cannot change the control's label,
+  icon, action or accessible name. The accessible description always
+  names the extension (`marked by Power Status`, with `, count 3` for a
+  count).
+- One decoration per anchor, within an extension and across them: the
+  most recently enabled extension wins, and the Extensions window shows
+  who owns each anchor under the extension's capabilities.
+- Nothing is drawn on the lock screen or the greeter.
+- Disabling the extension, quarantine, safe mode, a crash and revoking
+  the capability remove the decoration at once.
+- The enable-time capability list names each anchor ("Mark the Quick
+  Settings power button with a colour and a badge").
+
+Code: `crates/extension/src/decoration.rs` (allowlist, tones, badges,
+ownership), `crates/extension/src/broker.rs` (validation),
+`crates/shell-gtk/src/extensions/mod.rs` (rendering).
 
 ### Superseding tray items
 

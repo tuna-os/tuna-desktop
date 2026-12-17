@@ -8,7 +8,9 @@
 #                     show sharp through the translucent window
 #   G-BLUR-APPS       org.tuna.shell.blur enabled live: the compositor
 #                     blurs behind the whole Blueshell window (its stripes
-#                     smooth out) and nowhere beside it
+#                     smooth out) and nowhere beside it, nor in the
+#                     window's corners, which a client-decorated window
+#                     draws rounded (#1871)
 #   G-BLUR-APPS-LIST  out of the whitelist the window is sharp again;
 #                     enable-all blurs it, the blacklist wins over that
 #   G-BLUR-STYLE      Blur my Shell's brightness 0.5 darkens the blurred
@@ -68,6 +70,24 @@ print(f"{inside:.1f} {beside:.1f}")
 PY
 }
 
+# blur_apps_corner STEP: the mean step between neighbouring pixels in
+# the top-left and top-right 6x3 pixels of the translucent window, in the
+# frame blur_apps_steps saved for STEP: outside the rounded blur region
+# (background_effect::frame_region, 15px corners), so sharp stripes.
+blur_apps_corner() {
+    "$PY" - "$ARTIFACTS/blur-apps-$1.png" "$(jq -c "[$BLUR_APP | .rect] | first" "$ARTIFACTS/blur-apps-$1.json")" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("L")
+x, y, w, h = json.loads(sys.argv[2])
+steps = [abs(image.getpixel((px + 1, py)) - image.getpixel((px, py)))
+         for py in range(y, y + 3)
+         for x0 in (x, x + w - 7)
+         for px in range(x0, x0 + 6)]
+print(round(sum(steps) / len(steps), 1))
+PY
+}
+
 # blur_apps_expect GATE STEP blurred|sharp: the frame's verdict.
 blur_apps_expect() {
     sleep 1
@@ -107,7 +127,10 @@ blur_apps_gates() {
         fail G-BLUR-APPS "enabling the shell blur did not blur behind Blueshell"
     blur_apps_expect G-BLUR-APPS on blurred
     blur_apps_bright="$(blur_apps_luma on)"
-    pass G-BLUR-APPS "enabled live, the compositor blurs behind the whole Blueshell window, which asked for no region ($blur_apps_last)"
+    blur_apps_corner_step="$(blur_apps_corner on)" || fail G-BLUR-APPS "could not sample the window's corners"
+    "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 128 else 1)' "$blur_apps_corner_step" ||
+        fail G-BLUR-APPS "mean step $blur_apps_corner_step in the window's corners (want > 128, sharp): the blur fills the square frame past the rounded corners"
+    pass G-BLUR-APPS "enabled live, the compositor blurs behind the whole Blueshell window, which asked for no region ($blur_apps_last), and not in its rounded-off corners (step $blur_apps_corner_step)"
 
     gsettings set org.tuna.shell.blur-my-shell.applications whitelist "['com.mitchellh.ghostty']"
     cstate "$BLUR_APP | .blur_behind == false" "out of the whitelist" ||

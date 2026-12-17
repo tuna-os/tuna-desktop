@@ -2136,6 +2136,58 @@ impl WindowManager {
         })
     }
 
+    /// Names of the outputs a fullscreen window covers, as Mutter marks a
+    /// monitor `in-fullscreen` (`check_fullscreen_func`) for GNOME Shell
+    /// to hide the top bar there (layout.js `trackFullscreen`, #1894): the
+    /// topmost visible window on the output is fullscreen, or is a
+    /// transient of a fullscreen window (a dialog over a fullscreen
+    /// video keeps the bar hidden). Any other window above it on that
+    /// output brings the bar back, as does un-fullscreening, minimizing
+    /// or leaving the workspace.
+    pub fn fullscreen_outputs(&self, outputs: &[(String, Rectangle<i32, Logical>)]) -> Vec<String> {
+        let entries = self.visible_entries();
+        let mut decided: Vec<&str> = Vec::new();
+        let mut fullscreen = Vec::new();
+        for (id, _, geometry) in entries.iter().rev() {
+            for (name, rect) in outputs {
+                if decided.contains(&name.as_str()) {
+                    continue;
+                }
+                let covers = rect
+                    .intersection(*geometry)
+                    .is_some_and(|overlap| overlap.size.w > 0 && overlap.size.h > 0);
+                if !covers {
+                    continue;
+                }
+                decided.push(name);
+                if self.fullscreen_or_over_fullscreen(*id) {
+                    fullscreen.push(name.clone());
+                }
+            }
+            if decided.len() == outputs.len() {
+                break;
+            }
+        }
+        fullscreen
+    }
+
+    /// Whether `id` is fullscreen or a transient (at any depth) of a
+    /// fullscreen window.
+    fn fullscreen_or_over_fullscreen(&self, id: u64) -> bool {
+        let mut current = Some(id);
+        // Bounded: a parent cycle must not hang the frame.
+        for _ in 0..16 {
+            let Some(window) = current else {
+                return false;
+            };
+            if self.is_fullscreen(window) {
+                return true;
+            }
+            current = self.transient_parent(window);
+        }
+        false
+    }
+
     /// Whether a normal window or dialog shown on the active workspace
     /// reaches the top bar placed at `panel` (Blur my Shell's
     /// `has_window_near_panel`, `window_proximity.js`): see
@@ -2147,12 +2199,15 @@ impl WindowManager {
     }
 
     /// The windows `policy` blurs behind as a whole (Blur my Shell's
-    /// applications): each toplevel surface with its window frame,
-    /// surface-local, so client-side shadows stay unblurred.
+    /// applications): each toplevel surface with its window frame's
+    /// region, surface-local, so client-side shadows stay unblurred, and
+    /// rounded at the corners a floating or strip window's client draws
+    /// rounded (#1871; maximized, tiled and fullscreen ones are square,
+    /// [`edge_states`]).
     pub fn blurred_windows(
         &self,
         policy: &crate::background_effect::WindowBlurPolicy,
-    ) -> Vec<(WlSurface, Rectangle<i32, Logical>)> {
+    ) -> Vec<(WlSurface, Vec<Rectangle<i32, Logical>>)> {
         if *policy == crate::background_effect::WindowBlurPolicy::default() {
             return Vec::new();
         }
@@ -2166,7 +2221,19 @@ impl WindowManager {
                 let surface = window.surface.wl_surface()?.into_owned();
                 let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
                 let loc = window.geometry.loc - origin;
-                Some((surface, Rectangle::new(loc, window.geometry.size)))
+                let frame = Rectangle::new(loc, window.geometry.size);
+                let radius = match window.layout {
+                    WindowLayout::Floating | WindowLayout::Strip => {
+                        crate::background_effect::WINDOW_CORNER_RADIUS
+                    }
+                    WindowLayout::Maximized | WindowLayout::Tiled(_) | WindowLayout::Fullscreen => {
+                        0
+                    }
+                };
+                Some((
+                    surface,
+                    crate::background_effect::frame_region(frame, radius),
+                ))
             })
             .collect()
     }
@@ -6528,9 +6595,10 @@ impl WindowManager {
             ManagerInput::Motion { pos, time } => {
                 self.pointer_pos = pos;
                 if let Some(pointer) = self.pointer.clone() {
+                    let entering = pointer.current_focus().as_ref() != Some(surface);
                     pointer.motion(
                         state,
-                        Some((surface.clone(), (0.0, 0.0).into())),
+                        Some((surface.clone(), state.lock_surface_origin(surface))),
                         &MotionEvent {
                             location: pos,
                             serial: SERIAL_COUNTER.next_serial(),
@@ -6538,6 +6606,9 @@ impl WindowManager {
                         },
                     );
                     pointer.frame(state);
+                    if entering {
+                        Self::lock_cursor_entered(state, &pointer, surface);
+                    }
                 }
             }
             ManagerInput::Button {
@@ -6653,9 +6724,10 @@ impl WindowManager {
                 }
                 self.touch_swallowed.remove(&slot);
                 self.touch_points.insert(slot, pos);
+                let origin = state.lock_surface_origin(surface);
                 touch.down(
                     state,
-                    Some((surface.clone(), (0.0, 0.0).into())),
+                    Some((surface.clone(), origin)),
                     &smithay::input::touch::DownEvent {
                         slot: Some(slot).into(),
                         location: pos,
@@ -6698,7 +6770,7 @@ impl WindowManager {
         }
         pointer.motion(
             state,
-            Some((surface.clone(), (0.0, 0.0).into())),
+            Some((surface.clone(), state.lock_surface_origin(surface))),
             &MotionEvent {
                 location: self.pointer_pos,
                 serial: SERIAL_COUNTER.next_serial(),
@@ -6706,6 +6778,21 @@ impl WindowManager {
             },
         );
         pointer.frame(state);
+        Self::lock_cursor_entered(state, pointer, surface);
+    }
+
+    /// The pointer just entered the lock surface: whatever cursor the
+    /// surface it left asked for no longer applies, and the lock client
+    /// answers this enter with its own (#1879). A held button keeps the
+    /// old focus, and its cursor stays unshown ([`crate::cursor::Pointer::resolve_locked`]).
+    fn lock_cursor_entered(
+        state: &mut State,
+        pointer: &smithay::input::pointer::PointerHandle<State>,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+        if pointer.current_focus().as_ref() == Some(surface) {
+            state.cursor_image = smithay::input::pointer::CursorImageStatus::default_named();
+        }
     }
 
     /// Deliver a key event to the focused window. Returns false when no
@@ -10155,15 +10242,23 @@ pub const H_KEYCODE: u32 = 35;
 /// column's full width (niri `maximize-column`) and Super+C centers it
 /// (niri `center-column`). GNOME 51 binds neither.
 pub const F_KEYCODE: u32 = 33;
+/// Scroll mode's other PaperWM chord keys (evdev).
+pub const MINUS_KEYCODE: u32 = 12;
+pub const EQUAL_KEYCODE: u32 = 13;
+pub const BACKSPACE_KEYCODE: u32 = 14;
+pub const I_KEYCODE: u32 = 23;
+pub const O_KEYCODE: u32 = 24;
+pub const HOME_KEYCODE: u32 = 102;
+pub const END_KEYCODE: u32 = 107;
 pub const C_KEYCODE: u32 = 46;
 /// evdev KEY_LEFTBRACE / KEY_RIGHTBRACE: in strip mode Super+[ and Super+]
-/// consume the focused window into the neighboring column on that side,
-/// or expel it from a shared column (niri `consume-or-expel-window-left/right`).
+/// drift the view (PaperWM `drift-left/right`); with Shift they consume or
+/// expel (niri `consume-or-expel-window-left/right`).
 pub const LEFT_BRACE_KEYCODE: u32 = 26;
 pub const RIGHT_BRACE_KEYCODE: u32 = 27;
-/// evdev KEY_COMMA / KEY_DOT: in strip mode Super+, consumes the next
-/// column's top window, Super+. expels the focused column's bottom one
-/// (niri `consume-window-into-column` / `expel-window-from-column`).
+/// evdev KEY_COMMA / KEY_DOT: in strip mode Super+, and Super+. focus the
+/// column on that side (PaperWM `switch-previous/next`); with Shift or Ctrl
+/// they move it.
 pub const COMMA_KEYCODE: u32 = 51;
 pub const DOT_KEYCODE: u32 = 52;
 /// Top inset of the maximized/tiled work area: the shell panel strip.
@@ -11431,47 +11526,12 @@ impl WindowManager {
             self.set_scroll(state, scroll);
             // Persist the choice (`org.tuna.shell.strip enabled`, #1492).
             self.mode_writes.push(scroll);
-        } else if pressed && self.super_held && keycode == R_KEYCODE {
-            // Strip preset cycling: Super+R steps forward,
-            // Super+Shift+R backward through 1/3–1/2–2/3. Scroll-only:
-            // gnome mode forwards the press untouched (no R binding).
-            if self.mode == SessionMode::Scroll {
-                let direction = if self.shift_held { -1 } else { 1 };
-                self.cycle_preset(state, direction);
-            } else {
-                self.keyboard_key(state, keycode, pressed, time);
-            }
-        } else if pressed
-            && self.super_held
-            && !self.shift_held
-            && self.mode == SessionMode::Scroll
-            && (keycode == F_KEYCODE || keycode == C_KEYCODE)
-        {
-            // niri's Mod+F `maximize-column` and Mod+C `center-column`;
-            // GNOME 51 binds neither chord. Scroll-only like Super+R.
-            if keycode == F_KEYCODE {
-                self.toggle_full_width(state);
-            } else {
-                self.center_focused_column(state);
-            }
         } else if pressed
             && self.super_held
             && self.mode == SessionMode::Scroll
-            && matches!(
-                keycode,
-                LEFT_BRACE_KEYCODE | RIGHT_BRACE_KEYCODE | COMMA_KEYCODE | DOT_KEYCODE
-            )
+            && self.strip_chord(state, keycode)
         {
-            // Strip column chords (niri's default binds, unbound in GNOME
-            // 51): Super+[ / Super+] consume into or expel from the column
-            // on that side, Super+, takes the next column's top window,
-            // Super+. expels the bottom one. Scroll-only like Super+R.
-            match keycode {
-                LEFT_BRACE_KEYCODE => self.consume_or_expel(state, false),
-                RIGHT_BRACE_KEYCODE => self.consume_or_expel(state, true),
-                COMMA_KEYCODE => self.consume_into_column(state),
-                _ => self.expel_from_column(state),
-            };
+            // Consumed by a scroll-mode chord.
         } else if builtin
             && pressed
             && self.super_held
@@ -11553,6 +11613,200 @@ impl WindowManager {
         } else {
             self.keyboard_key(state, keycode, pressed, time);
         }
+    }
+
+    /// Scroll mode's Super chords, PaperWM's defaults plus niri's
+    /// Super+[ ] neighbours. They win over the shell's grabs; outside
+    /// scroll mode none of these is taken. False when the chord is not
+    /// one of them, so it goes on as usual.
+    fn strip_chord(&mut self, state: &mut State, keycode: u32) -> bool {
+        let (shift, ctrl, alt) = (self.shift_held, self.ctrl_held, self.alt_held);
+        let step = match keycode {
+            MINUS_KEYCODE | LEFT_BRACE_KEYCODE | COMMA_KEYCODE | ARROW_LEFT_KEYCODE
+            | ARROW_UP_KEYCODE | HOME_KEYCODE => -1,
+            _ => 1,
+        };
+        match keycode {
+            // Grow or shrink: width, or with Shift height in a column.
+            MINUS_KEYCODE | EQUAL_KEYCODE if !ctrl && !alt => {
+                if shift {
+                    self.resize_tile_height(state, step);
+                } else {
+                    self.resize_column_width(state, step);
+                }
+            }
+            // Cycle width presets (Alt: backwards), Shift for heights.
+            R_KEYCODE if !ctrl => {
+                let direction = if alt { -1 } else { 1 };
+                if shift {
+                    self.cycle_tile_height(state, direction);
+                } else {
+                    self.cycle_preset(state, direction);
+                }
+            }
+            F_KEYCODE if !ctrl && !alt => {
+                if !shift {
+                    self.toggle_full_width(state);
+                } else if let Some(id) = self.model.focused() {
+                    let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                    self.set_fullscreen(state, id, !fullscreen);
+                }
+            }
+            C_KEYCODE if !shift && !ctrl && !alt => {
+                self.center_focused_column(state);
+            }
+            BACKSPACE_KEYCODE if !shift && !ctrl && !alt => {
+                self.close_focused();
+            }
+            // First and last column; the focus step clamps.
+            HOME_KEYCODE | END_KEYCODE if !shift && !ctrl && !alt => {
+                self.focus_neighbor_in_strip(state, step * i32::from(u16::MAX));
+            }
+            I_KEYCODE if !shift && !ctrl && !alt => {
+                self.consume_into_column(state);
+            }
+            O_KEYCODE if !ctrl && !alt => {
+                if shift {
+                    self.expel_focused(state);
+                } else {
+                    self.expel_from_column(state);
+                }
+            }
+            // PaperWM's drift; with Shift, niri's consume-or-expel.
+            LEFT_BRACE_KEYCODE | RIGHT_BRACE_KEYCODE if !ctrl && !alt => {
+                if shift {
+                    self.consume_or_expel(state, step > 0);
+                } else {
+                    self.drift_strip(state, step);
+                }
+            }
+            COMMA_KEYCODE | DOT_KEYCODE if !alt => {
+                if shift || ctrl {
+                    self.move_focused_in_strip(state, step);
+                } else {
+                    self.focus_neighbor_in_strip(state, step);
+                }
+            }
+            ARROW_LEFT_KEYCODE | ARROW_RIGHT_KEYCODE if !alt => {
+                if shift || ctrl {
+                    self.move_focused_in_strip(state, step);
+                } else {
+                    self.focus_neighbor_in_strip(state, step);
+                }
+            }
+            ARROW_UP_KEYCODE | ARROW_DOWN_KEYCODE if ctrl && !alt => {
+                self.move_in_column(state, step);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// PaperWM's `resize-w-inc` / `resize-w-dec`: a tenth of the work
+    /// area at a time, up to the full width.
+    fn resize_column_width(&mut self, state: &mut State, step: i32) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
+            return false;
+        };
+        let work_w = Self::work_area(state).size.w;
+        let width = self.strip_column_pixels(&columns[index].1, work_w);
+        let max = Self::strip_width(work_w, 1.0).max(MIN_WINDOW_SIZE.0);
+        let next = (width + step * work_w / 10).clamp(MIN_WINDOW_SIZE.0, max);
+        self.strip_widths.insert(
+            column,
+            ColumnWidth {
+                preset: None,
+                fixed: Some(next),
+                full: false,
+            },
+        );
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// Give the focused window of a shared column the height `pick`
+    /// returns from its current one and the work area's. A window alone
+    /// in its column stays full height.
+    fn set_tile_height(&mut self, state: &mut State, pick: impl Fn(i32, i32) -> i32) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        if columns[index].1.len() < 2 {
+            return false;
+        }
+        let work_h = Self::work_area(state).size.h;
+        let Some(height) = self.windows.get(&focused).map(|w| w.geometry.size.h) else {
+            return false;
+        };
+        for id in &columns[index].1 {
+            self.set_strip_height(*id, TileHeight::AUTO);
+        }
+        let next = pick(height, work_h).clamp(MIN_WINDOW_SIZE.1, work_h.max(MIN_WINDOW_SIZE.1));
+        self.set_strip_height(focused, TileHeight::Fixed(next));
+        self.relayout_strip(state);
+        true
+    }
+
+    /// PaperWM's `resize-h-inc` / `resize-h-dec`.
+    fn resize_tile_height(&mut self, state: &mut State, step: i32) -> bool {
+        self.set_tile_height(state, |height, work_h| height + step * work_h / 10)
+    }
+
+    /// PaperWM's `cycle-height`: the width presets, taken of the height.
+    fn cycle_tile_height(&mut self, state: &mut State, direction: i32) -> bool {
+        self.set_tile_height(state, |height, work_h| {
+            let presets = Self::STRIP_PRESETS.map(|p| Self::strip_width(work_h, p));
+            if direction > 0 {
+                presets
+                    .into_iter()
+                    .find(|h| *h > height)
+                    .unwrap_or(presets[0])
+            } else {
+                let last = presets[presets.len() - 1];
+                presets
+                    .into_iter()
+                    .rev()
+                    .find(|h| *h < height)
+                    .unwrap_or(last)
+            }
+        })
+    }
+
+    /// PaperWM's `barf-out-active`: the focused window leaves its shared
+    /// column for a new one to the right.
+    fn expel_focused(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, workspace, mut columns, column, tile)) = self.strip_focus_columns()
+        else {
+            return false;
+        };
+        if columns[column].1.len() == 1 {
+            return true;
+        }
+        let source = columns[column].0;
+        columns[column].1.remove(tile);
+        let new = self.split_strip_column(source);
+        columns.insert(column + 1, (new, vec![focused]));
+        self.finish_strip_change(state, workspace, columns)
+    }
+
+    /// PaperWM's `drift-left` / `drift-right`: slide the view without
+    /// moving focus, as far as the strip's ends.
+    fn drift_strip(&mut self, state: &mut State, step: i32) -> bool {
+        self.cancel_strip_pointer(state);
+        if self.strip_focus_columns().is_none() {
+            return false;
+        }
+        let by = f64::from(step * Self::work_area(state).size.w / 8);
+        self.strip_offset = (self.strip_offset + by).clamp(0.0, self.strip_max_offset(state));
+        self.relayout_strip(state);
+        true
     }
 
     /// Whether `keycode` is a layout-chord arrow.

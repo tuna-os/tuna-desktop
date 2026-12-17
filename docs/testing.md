@@ -308,15 +308,24 @@ GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes
 on request. G-CLIPBOARD-OFF: at the default (off, as GNOME 51 has no
 history) a copy shows no indicator and Super+Shift+V opens nothing.
 G-CLIPBOARD-HISTORY: with `org.tuna.shell.clipboard enabled` on, three
-copies show the indicator, Super+Shift+V lists them newest first, typing
+copies show and flash the indicator, Super+Shift+V lists them newest first, typing
 narrows the list and Enter makes the pick the clipboard the client then
 pastes. G-CLIPBOARD-SENSITIVE: a copy offering
 `application/x-nspasteboard-concealed-type` still pastes and is kept masked
 (current row and history row read "Password, copied …, hidden"); pressing
 "Show password" shows its text, closing the history hides it again, and the
-nested log never holds it. With `org.tuna.shell.clipboard
+nested log never holds it. G-CLIPBOARD-EDIT: pressing Edit on Current Clipboard
+opens the Edit sub-view with the full text, auto-saves typed edits after the
+debounce, updates Current Clipboard, and serves the edited text to a pasting
+client. G-CLIPBOARD-IMAGE: copying an image renders a thumbnail, matches
+search by "Picture", and activating it serves the original 37x23 image back
+to the client. G-CLIPBOARD-LOCK: Super+Shift+V is ignored on the lock screen,
+copies attempted while locked are not recorded, ordinary history entries
+survive lock, and sensitive entries are dropped on lock. G-CLIPBOARD-CLEAR:
+Clear All empties History while keeping the current clipboard, and Clear
+clipboard hides the indicator and leaves nothing to paste. With `org.tuna.shell.clipboard
 toggle-clipboard-history` set to Super+V, the clipboard history takes that
-chord from GNOME's notification list (unit-tested in `keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
+chord from GNOME's notification list (unit-tested in `crates/shell-gtk/src/keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
 The same run then executes G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real
 GTK apps (`scripts/lib/tuna-clipboard-proof.sh`, and
 `scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`):
@@ -1453,6 +1462,29 @@ The startup boundary regression tests use fake sudo/unshare/mount/setpriv
 and daemon commands, not a real privileged mount:
 `python3 -m unittest discover -s scripts/tests -p test_colord_startup.py`.
 
+## gtk-office-suite qualification lane
+
+[#1757](https://github.com/tuna-os/tuna-desktop/issues/1757) extends the
+Core matrix ([#397](https://github.com/tuna-os/tuna-desktop/issues/397)) with
+one cross-repo journey that also feeds gtk-office-suite#1209: preinstall on a
+fresh image, open docx/xlsx/pptx from Files (thumbnail, correct app, no
+default-app prompt loop), edit and save through the portal, Overview search,
+Lifafa/Mandelbrot notifications, and the Decks/Mandelbrot screen-share leg.
+`scripts/tuna-office-suite-lane --results FILE [--require-all]` validates a
+driver's per-leg results and prints the table to cite from both issues; a leg
+with no result is `not-run`, never `pass`
+(`python3 scripts/tests/test_office_suite_lane.py`).
+
+**Not yet qualified.** The driver that runs the real GTK apps (reusing the
+session-restore harness, #1631–#1634) is not written, and it depends on a
+beta.4+ image, the FlatPark search-provider/thumbnailer files, and #1636
+(ScreenCast v5) for the screen-share leg. This change adds the leg contract
+and reporting only; no leg has run. The script exits 2 on malformed input and
+1 when no leg has a result. CI wiring (a proof-lane assertion in
+`.github/workflows/ci.yml` and a `scripts/ci-select-lanes` route) is still
+owed and needs a change a worker cannot make; until then this unit test is
+not run by CI.
+
 ## GNOME Core applications: installed-image evidence
 
 `tuna-app-content` qualifies nested Chromium content, not the 28 Core
@@ -1856,7 +1888,7 @@ click and key is QEMU input.
 | `V-PICKER` | For an X11 (`GDK_BACKEND=x11`) and a native Wayland GTK 4 caller, each opening the installed GNOME FileChooser portal (Nautilus) through its own parent handle: the caller is allocated its requested 1100x700 (the X11 caller, with no title bar of its own, is framed by `tuna-x11-frames` and its managed rectangle is that size grown by the frame's `_NET_FRAME_EXTENTS`); for OpenFile and SaveFile, cancel (Escape) and accept (type-ahead and Enter), the dialog maps as the focused transient child of the caller, horizontally centred on it; a click on the exposed parent is blocked; the portal answers 1 with no URI or 0 with the chosen file (SaveFile's file is then written by the caller); focus returns to the caller and a real key and click reach it; an unrelated bystander app receives nothing |
 | `V-PICKER-LOCKED` | For the same X11 and native Wayland callers, with the Nautilus OpenFile dialog open as the focused modal child, the owner's `loginctl lock-session` locks the session; a real pointer click on the exposed parent and a real key reach neither the caller nor answer the picker; after `loginctl unlock-session` the same dialog is still the only focused modal child of the caller, Escape answers 1 with no URI, focus returns to the caller and a real key and click reach it. Multi-output, scale and Flatpak document-grant journeys remain under #404 |
 | `V-INTROSPECT-SCREEN` | A session-bus client subscribed to Introspect `PropertiesChanged` sees `ScreenSize` equal the union of Mutter `GetCurrentState` logical monitors initially (1280x800), after hotplugging a 1024x768 second head, after rotating it 90° through `ApplyMonitorsConfig`, and after unplugging it, with no notification that repeats an unchanged size |
-| `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, which keeps the top bar (`app-integration/multi-output.json`) |
+| `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, still fullscreen as in Mutter, so the top bar is hidden while it covers that output (`layout.js` hides `panelBox` while its monitor is in fullscreen) (`app-integration/multi-output.json`) |
 | `V-INTROSPECT-SANDBOX` | After installing the local Flatpak, xdg-desktop-portal-gnome's `Background.GetAppState` omits an unsandboxed client claiming the app ID `org.tuna.VmSandbox`, reports the Flatpak-sandboxed one as running or active, and drops it after it exits |
 | `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) is denied `ServiceChannel.OpenWaylandServiceConnection` roles 1-3 and Introspect `GetWindows`, ScreenCast `CreateSession`, Screenshot and Screencast, while two ordinary tagged `OpenWaylandConnection` displays complete a real `wl_display.sync`. It then requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all seven denial controls while holding any name it did get. Refused or already-owned names ran no controls and are reported as such, not as passes. Source-built image only: it does not qualify the published image, wrong-type or bounds cases, disconnect/restart, locked capture or remote-input denial, GlobalShortcuts frontend identity, or document grants (#776 stays open for those); no result generalises to other variants (ADR 0008) |
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |

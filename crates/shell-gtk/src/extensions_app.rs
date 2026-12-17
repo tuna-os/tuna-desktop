@@ -292,6 +292,29 @@ impl Ui {
             });
             row.add_row(&cap_row);
         }
+        // Who owns each anchor the extension may decorate (one
+        // decoration per anchor; the most recently enabled wins).
+        for anchor in item
+            .get("anchors")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let owner = match anchor.get("owner").and_then(|o| o.as_str()) {
+                Some(_) if anchor.get("mine").and_then(|m| m.as_bool()) == Some(true) => {
+                    "Currently marked by this extension".to_owned()
+                }
+                Some(name) => format!("Currently marked by {name}"),
+                None => "Not currently marked".to_owned(),
+            };
+            row.add_row(
+                &adw::ActionRow::builder()
+                    .title(text(&anchor, "label"))
+                    .subtitle(owner)
+                    .use_markup(false)
+                    .build(),
+            );
+        }
         let about = [text(item, "license"), text(item, "url")]
             .into_iter()
             .filter(|s| !s.is_empty())

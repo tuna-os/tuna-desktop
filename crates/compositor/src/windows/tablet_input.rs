@@ -75,7 +75,7 @@ impl WindowManager {
         lock: Option<&WlSurface>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         if let Some(lock) = lock {
-            return Some((lock.clone(), (0.0, 0.0).into()));
+            return Some((lock.clone(), state.lock_surface_origin(lock)));
         }
         if let Some(popup) = self.popup_at(state, pos) {
             return Some((popup.surface, popup.origin.to_f64()));

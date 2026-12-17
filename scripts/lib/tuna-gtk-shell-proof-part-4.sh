@@ -1501,7 +1501,12 @@ if [ -n "$PAM_ON" ]; then
     # peek icon reveals typed text until disable-show-password engages live
     # (which hides the icon and re-masks the text), then restores the icon.
     peek_probe() {
-        lockdown_dump "peek-$1" || return 1
+        # Keep the dump's "N nodes" stdout out of the captured probe line:
+        # peek_before/shown/locked/restored are parsed with IFS='|' read,
+        # which reads only the first line, so the dump line would shadow
+        # the role|showing|cx|cy|label line and fail the label check even
+        # though the observation itself is correct.
+        lockdown_dump "peek-$1" >/dev/null || return 1
         "$PY" -c '
 import json, sys
 nodes = json.load(open(sys.argv[1]))
@@ -1663,6 +1668,10 @@ EOF
     manual_fade_pixel 25f-manual-fade-off 0 ||
         fail G-LOCK-MANUAL-FADE "the lit-off lock screen is not the landed one"
     screen_active | grep -q true || fail G-LOCK-MANUAL-FADE "lighting off deactivated the screen saver"
+    # The lock screen shows the pointer once it is up (#1879).
+    cstate '.locked and .pointer_drawn' "pointer drawn on the lock screen" 5 ||
+        fail G-LOCK-POINTER "the pointer was not drawn on the lock screen"
+    pass G-LOCK-POINTER "the locked session draws the pointer over the lock screen"
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
     sleep 1
     xdotool type --delay 30 "$UNLOCK_PASSWORD"

@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use crate::capability::Capability;
+use crate::decoration::{Anchor, Badge, Tone};
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
@@ -46,6 +47,13 @@ pub enum Contribution {
         menu_title: String,
         items: Vec<MenuItem>,
     },
+    /// A tone and badge on a shell-owned control. Which extension's
+    /// decoration is drawn is the shell's call ([`crate::decoration::resolve`]).
+    Decoration {
+        anchor: Anchor,
+        tone: Tone,
+        badge: Option<Badge>,
+    },
 }
 
 impl Contribution {
@@ -54,6 +62,7 @@ impl Contribution {
             Contribution::Indicator { .. } => Capability::AddIndicator,
             Contribution::PanelMenu { .. } => Capability::AddPanelMenu,
             Contribution::Toggle { .. } => Capability::AddQuickSettingsToggle,
+            Contribution::Decoration { .. } => Capability::DecorateShell,
         }
     }
 
@@ -62,7 +71,7 @@ impl Contribution {
     pub fn has_item(&self, item: &str) -> bool {
         let items = match self {
             Contribution::PanelMenu { items, .. } | Contribution::Toggle { items, .. } => items,
-            Contribution::Indicator { .. } => return false,
+            Contribution::Indicator { .. } | Contribution::Decoration { .. } => return false,
         };
         items.iter().any(|i| {
             i.id == item
@@ -361,6 +370,40 @@ impl Session {
                     items,
                 },
             ),
+            Request::SetDecoration {
+                key,
+                anchor,
+                tone,
+                badge,
+            } => {
+                let Some(anchor) = Anchor::parse(&anchor) else {
+                    return Ok(deny(kind, "not a decoratable anchor"));
+                };
+                let Some(tone) = Tone::parse(&tone) else {
+                    return Ok(deny(kind, "tone must be accent, warning or error"));
+                };
+                let badge = match badge.as_ref().map(Badge::from_wire).transpose() {
+                    Ok(badge) => badge,
+                    Err(why) => return Ok(deny(kind, &why)),
+                };
+                // One decoration per anchor, even within one extension.
+                let taken = self.contributions.iter().any(|(k, c)| {
+                    *k != key
+                        && matches!(c, Contribution::Decoration { anchor: a, .. } if *a == anchor)
+                });
+                if taken {
+                    return Ok(deny(kind, "anchor already decorated by another key"));
+                }
+                self.upsert(
+                    kind,
+                    key,
+                    Contribution::Decoration {
+                        anchor,
+                        tone,
+                        badge,
+                    },
+                )
+            }
         }
     }
 
@@ -557,6 +600,8 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
             check_text(menu_title)?;
             check_items(items)
         }
+        // Anchor, tone and badge are typed and checked on the way in.
+        Contribution::Decoration { .. } => Ok(()),
     }
 }
 
