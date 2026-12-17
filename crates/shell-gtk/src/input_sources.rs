@@ -77,6 +77,62 @@ pub enum Holder {
     Overview,
 }
 
+/// One source row of the panel's input-source menu, as GNOME 51's
+/// `InputSourceIndicator` shows it: the xkeyboard-config display name,
+/// its short name and whether it is the current source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelEntry {
+    pub name: String,
+    pub short: String,
+    pub current: bool,
+}
+
+/// What the panel indicator shows: one row per source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PanelModel {
+    pub entries: Vec<PanelEntry>,
+}
+
+impl PanelModel {
+    /// `_currentSourceChanged`: the indicator hides with fewer than two
+    /// sources, unless the remaining one is an IBus source with
+    /// properties. The shell does not drive IBus sources yet, so every
+    /// source it lists is an XKB one.
+    pub fn visible(&self) -> bool {
+        self.entries.len() > 1
+    }
+
+    /// The short name in the panel, empty with no source.
+    pub fn current_short(&self) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|entry| entry.current)
+            .map(|entry| entry.short.as_str())
+    }
+}
+
+/// The panel indicator's rows for `sources` (settings order, as
+/// `_updateInputSources` sorts them): xkeyboard-config names, GNOME's
+/// subscripted short names when two sources share one.
+pub fn panel_model(sources: &[Source], names: &XkbNames, current: Option<usize>) -> PanelModel {
+    let shorts: Vec<String> = sources
+        .iter()
+        .map(|source| names.lookup(&source.id).1)
+        .collect();
+    let shorts = unique_short_names(&shorts);
+    PanelModel {
+        entries: sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| PanelEntry {
+                name: names.lookup(&source.id).0,
+                short: shorts[index].clone(),
+                current: current == Some(index),
+            })
+            .collect(),
+    }
+}
+
 /// The sources the compositor's keymap holds: the XKB ones, in order;
 /// none at all means `us` (`KeyboardManager.DEFAULT_LAYOUT`), matching
 /// `logic::xkb_from_sources`.
@@ -280,6 +336,151 @@ pub fn primary_modifier(mask: u32) -> u32 {
     }
 }
 
+/// The panel's keyboard indicator (keyboard.js `InputSourceIndicator`):
+/// the current source's short name in a panel button and a menu listing
+/// every source, "Show Keyboard Layout" and "Keyboard Settings".
+struct Panel {
+    button: gtk::MenuButton,
+    label: gtk::Label,
+    list: gtk::Box,
+    rows: RefCell<Vec<gtk::CheckButton>>,
+    separator: gtk::Separator,
+    show_layout: gtk::Button,
+    settings: gtk::Button,
+    shape: RefCell<Vec<(String, String)>>,
+    updating: Rc<Cell<bool>>,
+    owner: std::cell::OnceCell<std::rc::Weak<InputSources>>,
+}
+
+impl Panel {
+    fn new() -> Rc<Self> {
+        let label = gtk::Label::new(None);
+        label.add_css_class("input-source-label");
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let popover = crate::transient::MenuPopover::new_popover();
+        popover.set_child(Some(&list));
+        let button = crate::panel_menu_button(&label, "Keyboard", &popover);
+        button.set_visible(false);
+        let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+        let show_layout = menu_button("Show Keyboard Layout", show_keyboard_layout);
+        let settings = menu_button("Keyboard Settings", open_keyboard_settings);
+        Rc::new(Self {
+            button,
+            label,
+            list,
+            rows: RefCell::new(Vec::new()),
+            separator,
+            show_layout,
+            settings,
+            shape: RefCell::new(Vec::new()),
+            updating: Rc::new(Cell::new(false)),
+            owner: std::cell::OnceCell::new(),
+        })
+    }
+
+    /// Follow the manager. The menu is rebuilt only when the sources
+    /// change, as `_sourcesChanged` does; a current-source change only
+    /// moves the dot and the panel's short name.
+    fn sync(&self, model: PanelModel) {
+        let shape: Vec<(String, String)> = model
+            .entries
+            .iter()
+            .map(|entry| (entry.name.clone(), entry.short.clone()))
+            .collect();
+        self.updating.set(true);
+        if *self.shape.borrow() != shape {
+            while let Some(child) = self.list.first_child() {
+                self.list.remove(&child);
+            }
+            let mut rows = Vec::new();
+            let mut group: Option<gtk::CheckButton> = None;
+            for (index, entry) in model.entries.iter().enumerate() {
+                let row = gtk::CheckButton::new();
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                let name = gtk::Label::new(Some(&entry.name));
+                name.set_xalign(0.0);
+                name.set_hexpand(true);
+                let short = gtk::Label::new(Some(&entry.short));
+                short.add_css_class("dim-label");
+                content.append(&name);
+                content.append(&short);
+                row.set_child(Some(&content));
+                row.update_property(&[gtk::accessible::Property::Label(&entry.name)]);
+                if let Some(first) = &group {
+                    row.set_group(Some(first));
+                } else {
+                    group = Some(row.clone());
+                }
+                let updating = self.updating.clone();
+                let owner = self.owner.clone();
+                row.connect_toggled(move |row| {
+                    if !updating.get() && row.is_active() {
+                        if let Some(ui) = owner.get().and_then(std::rc::Weak::upgrade) {
+                            ui.choose_panel_source(index);
+                        }
+                    }
+                });
+                self.list.append(&row);
+                rows.push(row);
+            }
+            self.list.append(&self.separator);
+            self.list.append(&self.show_layout);
+            self.list.append(&self.settings);
+            *self.rows.borrow_mut() = rows;
+            *self.shape.borrow_mut() = shape;
+        }
+        for (row, entry) in self.rows.borrow().iter().zip(&model.entries) {
+            row.set_active(entry.current);
+        }
+        self.label
+            .set_label(model.current_short().unwrap_or_default());
+        let visible = model.visible();
+        if !visible {
+            if let Some(popover) = self.button.popover() {
+                popover.popdown();
+            }
+        }
+        self.button.set_visible(visible);
+        self.updating.set(false);
+    }
+}
+
+/// A flat button in a shell menu, GNOME's `addAction` row.
+fn menu_button(label: &str, activate: fn()) -> gtk::Button {
+    let button = gtk::Button::with_label(label);
+    button.add_css_class("flat");
+    button.set_halign(gtk::Align::Fill);
+    if let Some(child) = button.child().and_downcast::<gtk::Label>() {
+        child.set_xalign(0.0);
+    }
+    button.connect_clicked(move |_| activate());
+    button
+}
+
+/// `InputSourceIndicator._showLayout`: GNOME's keyboard layout viewer.
+fn show_keyboard_layout() {
+    let app = gio::AppInfo::all()
+        .into_iter()
+        .find(|app| app.id().as_deref() == Some("org.gnome.Tecla.desktop"));
+    if let Some(app) = app {
+        let context = tuna_shell_host::apps::application_launch_context();
+        if let Err(error) = app.launch(&[], Some(&context)) {
+            eprintln!("tuna-shell-gtk: keyboard layout: {error}");
+        }
+    }
+    // Not installed: GNOME's launcher is a no-op too (`app?.activate()`).
+}
+
+/// The menu's "Keyboard Settings", like the on-screen keyboard's.
+fn open_keyboard_settings() {
+    if let Err(error) = tuna_shell_host::apps::application_command("gnome-control-center")
+        .arg("keyboard")
+        .spawn()
+    {
+        eprintln!("tuna-shell-gtk: could not open keyboard settings: {error}");
+    }
+}
+
 /// The open switcher popup.
 struct Popup {
     window: gtk::ApplicationWindow,
@@ -297,6 +498,8 @@ struct Popup {
 /// The shell's input-source manager: GNOME's policy over the compositor.
 pub struct InputSources {
     manager: RefCell<Manager>,
+    /// The panel's keyboard indicator.
+    panel: Rc<Panel>,
     /// The layout the compositor has active, as this shell drove it.
     layout: Cell<usize>,
     /// The keymap last sent (layouts, variants, options) and its size.
@@ -347,6 +550,7 @@ impl InputSources {
         window.set_child(Some(&list));
         let ui = Rc::new(Self {
             manager: RefCell::new(Manager::default()),
+            panel: Panel::new(),
             layout: Cell::new(0),
             keymap: RefCell::new(None),
             layouts: Cell::new(1),
@@ -365,6 +569,7 @@ impl InputSources {
             },
             changed: RefCell::new(Vec::new()),
         });
+        let _ = ui.panel.owner.set(Rc::downgrade(&ui));
         let keys = gtk::EventControllerKey::new();
         {
             let weak = Rc::downgrade(&ui);
@@ -450,6 +655,7 @@ impl InputSources {
             && settings.boolean("per-window");
         self.manager.borrow_mut().set_per_window(per_window);
         if self.manager.borrow().sources() == sources.as_slice() {
+            self.sync_panel();
             return;
         }
         let saved: Vec<Source> = source_list(settings, "mru-sources")
@@ -504,10 +710,38 @@ impl InputSources {
         if activation.interactive {
             self.save_mru();
         }
+        self.sync_panel();
         let changed: Vec<Rc<dyn Fn()>> = self.changed.borrow().clone();
         for f in changed {
             f();
         }
+    }
+
+    /// The panel's keyboard indicator, in the panel's right box.
+    pub fn button(&self) -> gtk::MenuButton {
+        self.panel.button.clone()
+    }
+
+    /// `is.activate(true)` from the panel's menu. PopupMenu closes on
+    /// activation, as a GNOME panel menu does.
+    fn choose_panel_source(&self, index: usize) {
+        if index >= self.manager.borrow().sources().len() {
+            return;
+        }
+        if let Some(popover) = self.panel.button.popover() {
+            popover.popdown();
+        }
+        let activation = self.manager.borrow_mut().activate(index, true);
+        self.apply(activation);
+    }
+
+    /// Bring the panel's keyboard indicator up to the manager: its rows
+    /// follow the sources, its dot and short name the current one.
+    fn sync_panel(&self) {
+        let manager = self.manager.borrow();
+        let model = panel_model(manager.sources(), &self.names, manager.current);
+        drop(manager);
+        self.panel.sync(model);
     }
 
     /// The current source's XKB id (`currentSource.xkbId`), the group the
@@ -889,6 +1123,113 @@ mod tests {
         m.set_per_window(true);
         assert_eq!(m.focus(Some(Holder::Window(3))).map(|a| a.index), Some(0));
         assert_eq!(m.focus(Some(Holder::Window(2))).map(|a| a.index), Some(0));
+    }
+
+    /// The GTK side of the panel indicator under a real display:
+    /// one source hides it, two show it with the current short name,
+    /// and the menu lists both sources and the actions.
+    #[test]
+    fn the_panel_widget_follows_the_sources() {
+        if std::env::var_os("TUNA_INPUT_PANEL_TEST_DISPLAY").is_none() {
+            return;
+        }
+        gtk::init().expect("GTK display");
+        let app = gtk::Application::builder()
+            .application_id("org.tuna.InputPanelTest")
+            .build();
+        let ui = InputSources::new(&app, Rc::new(|_| {}));
+        let settings = gio::Settings::new(SCHEMA);
+        settings
+            .set_value("sources", &vec![("xkb", "us")].to_variant())
+            .unwrap();
+        ui.sync(("us".into(), String::new(), String::new()));
+        assert!(!ui.button().is_visible(), "one source hides the panel");
+        settings
+            .set_value("sources", &vec![("xkb", "us"), ("xkb", "de")].to_variant())
+            .unwrap();
+        ui.sync(("us,de".into(), ",".into(), String::new()));
+        assert!(ui.button().is_visible(), "two sources show the panel");
+        let names = XkbNames::system();
+        let (us_name, us_short) = names.lookup("us");
+        let (de_name, de_short) = names.lookup("de");
+        assert_eq!(ui.panel.label.label(), us_short.as_str());
+        let rows = ui.panel.rows.borrow();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].is_active());
+        assert!(!rows[1].is_active());
+        assert_eq!(
+            ui.panel
+                .button
+                .popover()
+                .and_then(|p| p.child())
+                .and_then(|c| c.downcast::<gtk::Box>().ok())
+                .map(|b| {
+                    let mut names = Vec::new();
+                    let mut child = b.first_child();
+                    while let Some(c) = child {
+                        child = c.next_sibling();
+                        if let Some(row) = c.downcast_ref::<gtk::CheckButton>() {
+                            if let Some(content) = row.child().and_downcast::<gtk::Box>() {
+                                if let Some(name) =
+                                    content.first_child().and_downcast::<gtk::Label>()
+                                {
+                                    names.push(name.label().to_string());
+                                }
+                            }
+                        }
+                    }
+                    names
+                }),
+            Some(vec![us_name.clone(), de_name.clone()])
+        );
+        drop(rows);
+        ui.choose_panel_source(1);
+        assert_eq!(ui.panel.label.label(), de_short.as_str());
+        let rows = ui.panel.rows.borrow();
+        assert!(rows[1].is_active());
+        assert!(!rows[0].is_active());
+    }
+
+    #[test]
+    fn the_panel_lists_sources_and_hides_with_only_one() {
+        let mut names = XkbNames::default();
+        names.add_rules(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE xkbConfigRegistry SYSTEM "xkb.dtd">
+            <xkbConfigRegistry><layoutList>
+              <layout><configItem><name>us</name>
+                <shortDescription>en</shortDescription>
+                <description>English (US)</description></configItem></layout>
+              <layout><configItem><name>de</name>
+                <shortDescription>de</shortDescription>
+                <description>German</description></configItem>
+                <variantList><variant><configItem><name>nodeadkeys</name>
+                  <shortDescription>de</shortDescription>
+                  <description>German (no dead keys)</description>
+                </configItem></variant></variantList>
+              </layout>
+            </layoutList></xkbConfigRegistry>"#,
+        );
+        let sources = xkb(&["us", "de", "de+nodeadkeys"]);
+        let model = panel_model(&sources, &names, Some(1));
+        assert!(model.visible());
+        assert_eq!(model.entries[0].name, "English (US)");
+        assert_eq!(model.entries[0].short, "en");
+        assert!(!model.entries[0].current);
+        assert_eq!(model.entries[1].name, "German");
+        assert!(model.entries[1].current);
+        // GNOME's `unique_short_names`: the two German sources share
+        // "de" and are subscripted per source, so each stays distinct.
+        assert_eq!(model.entries[1].short, "de\u{2081}");
+        assert_eq!(model.entries[2].short, "de\u{2082}");
+        assert_eq!(model.entries[2].name, "German (no dead keys)");
+        assert_eq!(model.current_short(), Some("de\u{2081}"));
+        let one = panel_model(&xkb(&["us"]), &names, Some(0));
+        assert!(!one.visible());
+        assert_eq!(one.current_short(), Some("en"));
+        let none = panel_model(&[], &names, None);
+        assert!(!none.visible());
+        assert_eq!(none.current_short(), None);
     }
 
     #[test]
