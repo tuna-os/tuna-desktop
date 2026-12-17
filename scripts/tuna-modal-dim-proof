@@ -45,7 +45,7 @@ command.unlink(missing_ok=True)
 env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime),
            XDG_CONFIG_HOME=str(art / "config"), GSETTINGS_BACKEND="keyfile",
            TUNA_COMPOSITOR_STATE=str(state), TUNA_ANIMATION_CLOCK=str(clock),
-           TUNA_XWAYLAND="0", LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo", TUNA_LIFECYCLE_COMMAND=str(command))
+           TUNA_XWAYLAND="1", LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo", TUNA_LIFECYCLE_COMMAND=str(command))
 env.pop("DISPLAY", None)
 if a.display: env["DISPLAY"] = a.display
 # Freeze the tested binaries so another worktree's build cannot change this run.
@@ -67,7 +67,8 @@ manifest = {
     "binary_source_revision":(a.bin_dir / "SOURCE_COMMIT").read_text().strip(),
     "proof_sha256":digest(Path(__file__).resolve()),
     "client_sha256":digest(root / "crates/compositor/examples/tuna-modal-dim-client.rs"),
-    "backend":"winit/Xvfb/llvmpipe", "gnome_comparison":False,
+    "x11_client_sha256":digest(root / "scripts/lib/tuna-modal-dim-x11-client.py"),
+    "backend":"winit/Xvfb/llvmpipe + XWayland", "gnome_comparison":False,
 }
 (art / "manifest.json").write_text(json.dumps(manifest,indent=2))
 processes = []
@@ -180,8 +181,12 @@ try:
     subprocess.run(["gsettings","set","org.gnome.desktop.a11y.interface","reduced-motion","no-preference"],env=env,check=True)
     subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "true"], env=env, check=True)
     compositor = spawn([str(frozen / "tuna-compositor"), "--socket", "lifecycle-proof", "--shell-bin", str(frozen / "tuna-shell-gtk")], "compositor")
-    wait(lambda d: d["animation_clock_manual"] and d["rendered_frames"] >= 5 and d["wallpaper_diagnostics"]["decode_result_count"] > 0 and any(layer["namespace"] == "tuna-panel" for layer in d["layers"]), "ready")
-    clock_base = json.loads(state.read_text())["animation_clock_ms"]
+    ready = wait(lambda d: d["animation_clock_manual"] and d["rendered_frames"] >= 5 and d["x11_display"] and d["wallpaper_diagnostics"]["decode_result_count"] > 0 and any(layer["namespace"] == "tuna-panel" for layer in d["layers"]), "ready")
+    x11_display = ready["x11_display"]
+    host = subprocess.check_output(["xdotool", "search", "--pid", str(compositor.pid), "--name", "Smithay"], env=env, text=True).splitlines()
+    assert len(host) == 1
+    subprocess.run(["xdotool", "windowfocus", "--sync", host[0]], env=env, check=True)
+    clock_base = ready["animation_clock_ms"]
     baseline = screenshot("00-baseline")
     client = spawn([str(frozen / "tuna-modal-dim-client")], "client", {"WAYLAND_DISPLAY":"lifecycle-proof"})
     wait(lambda d: len(d["windows"]) == 1 and bool(d["window_lifecycle"]["opening"]), "parent-map")
@@ -261,12 +266,82 @@ try:
     move(2450)
     wait(lambda d:not d["modal_dim"]["running"] and factor(d)<.7,"live-preference-dim-complete")
     pixel_factor(screenshot("10-preference-on"),88/127)
+    subprocess.run(["gsettings","set","org.gnome.desktop.a11y.interface","reduced-motion","no-preference"],env=env,check=True)
+    wait(lambda d:d["motion_policy"] == "full","full-motion-before-overview")
+    subprocess.run(["xdotool","key","Super_L"],env=env,check=True)
+    wait(lambda d:d["overview_open"],"overview-open")
+    move(2750)
+    ov = wait(lambda d:d["overview_open"] and abs(d["overview_progress"] - 1.0) < 1e-6 and any(p["id"] == parent_id for p in d["previews"]),"overview-settled")
+    parent_preview = next(p for p in ov["previews"] if p["id"] == parent_id)
+    assert abs(parent_preview["brightness"] - 88/127) < 1e-5, parent_preview
+    px, py, pw, ph = parent_preview["rect"]
+    ov_point = (round(px + pw * 0.3), round(py + ph * 0.25))
+    ov_dimmed = screenshot("10b-overview-preview-dimmed")
+    assert all(abs(ov_dimmed.getpixel(ov_point)[i] - (239, 41, 41)[i] * (88/127)) <= 3 for i in range(3)), (ov_dimmed.getpixel(ov_point), ov_point)
+    subprocess.run(["gsettings","set","org.gnome.mutter","attach-modal-dialogs","false"],env=env,check=True)
+    wait(lambda d:not d["modal_dim"]["enabled"] and next(p for p in d["previews"] if p["id"] == parent_id)["brightness"] == 1.0,"overview-preference-off")
+    ov_bright = screenshot("10c-overview-preview-preference-off")
+    assert all(abs(ov_bright.getpixel(ov_point)[i] - (239, 41, 41)[i]) <= 3 for i in range(3)), (ov_bright.getpixel(ov_point), ov_point)
+    subprocess.run(["gsettings","set","org.gnome.mutter","attach-modal-dialogs","true"],env=env,check=True)
+    wait(lambda d:d["modal_dim"]["enabled"] and abs(next(p for p in d["previews"] if p["id"] == parent_id)["brightness"] - 88/127) < 1e-5,"overview-preference-on")
+    ov_redimmed = screenshot("10d-overview-preview-preference-on")
+    assert all(abs(ov_redimmed.getpixel(ov_point)[i] - (239, 41, 41)[i] * (88/127)) <= 3 for i in range(3)), (ov_redimmed.getpixel(ov_point), ov_point)
+    subprocess.run(["xdotool","key","Super_L"],env=env,check=True)
+    wait(lambda d:not d["overview_open"],"overview-close")
+    move(3050)
+    wait(lambda d:not d["overview_open"] and d["overview_progress"] == 0.0,"overview-closed")
     action("close",9)
     client.wait(timeout=10)
     wait(lambda d:not d["windows"] and not d["modal_dim"]["parents"] and len(d["window_lifecycle"]["destroying"]) == 1,"parent-death-clears-state")
     pixel_factor(screenshot("11-closed-parent-retains-dim"),88/127)
-    move(2600)
+    move(3200)
     wait(lambda d:not d["window_lifecycle"]["destroying"],"parent-death-clean")
+    command.unlink(missing_ok=True)
+    x11_client = spawn([sys.executable, str(root / "scripts/lib/tuna-modal-dim-x11-client.py"), "--command", str(command)], "x11-client", {"DISPLAY": x11_display, "GDK_BACKEND": "x11"})
+    wait(lambda d: len(d["windows"]) == 1 and bool(d["window_lifecycle"]["opening"]), "x11-parent-map")
+    move(3400)
+    x11_ready = wait(lambda d: len(d["windows"]) == 1 and not d["window_lifecycle"]["opening"], "x11-parent-landed")
+    x11_parent = x11_ready["windows"][0]
+    x11_id = x11_parent["id"]
+    xx, xy, xw, xh = x11_parent["rect"]
+    x11_point = (xx + xw - 40, xy + xh - 40)
+    x11_normal = screenshot("12-x11-parent-normal")
+    def x11_factor(d):
+        return next((e["multiplier"] for e in d["modal_dim"]["parents"] if e["parent"] == x11_id), 1.0)
+    def x11_pixel_factor(image, k):
+        before = x11_normal.getpixel(x11_point)
+        after = image.getpixel(x11_point)
+        assert all(abs(after[i] - before[i] * k) <= 2 for i in range(3)), (before, after, k)
+    action("nonmodal", 10)
+    wait(lambda d: len(d["windows"]) == 2 and bool(d["window_lifecycle"]["opening"]), "x11-nonmodal-mapped")
+    move(3550)
+    wait(lambda d: not d["window_lifecycle"]["opening"], "x11-nonmodal-landed")
+    assert x11_factor(json.loads(state.read_text())) == 1.0, "nonmodal X11 transient dimmed parent"
+    action("set-modal", 11)
+    x11_started = wait(lambda d: any(p["parent"] == x11_id for p in d["modal_dim"]["parents"]) and d["modal_dim"]["running"], "x11-dim-start")
+    assert next(p for p in x11_started["modal_dim"]["parents"] if p["parent"] == x11_id)["duration_ms"] == 500
+    move(4100)
+    x11_full = wait(lambda d: not d["modal_dim"]["running"] and x11_factor(d) < 0.7, "x11-dim-full-500ms")
+    x11_pixel_factor(screenshot("13-x11-dim-full"), x11_factor(x11_full))
+    action("unset-modal", 12)
+    wait(lambda d: len(d["windows"]) == 2 and d["modal_dim"]["running"], "x11-undim-start")
+    move(4350)
+    wait(lambda d: not d["modal_dim"]["parents"], "x11-undim-full-250ms")
+    x11_pixel_factor(screenshot("14-x11-undim-full"), 1.0)
+    action("close-dialog", 13)
+    wait(lambda d: len(d["windows"]) == 1, "x11-nonmodal-closed")
+    move(4500)
+    wait(lambda d: not d["window_lifecycle"]["destroying"], "x11-nonmodal-close-landed")
+    action("modal-dialog", 14)
+    wait(lambda d: len(d["windows"]) == 2 and any(p["parent"] == x11_id for p in d["modal_dim"]["parents"]), "x11-initial-modal-mapped")
+    move(5050)
+    x11_initial_full = wait(lambda d: not d["modal_dim"]["running"] and x11_factor(d) < 0.7, "x11-initial-modal-full")
+    x11_pixel_factor(screenshot("15-x11-initial-modal-dim"), x11_factor(x11_initial_full))
+    action("close", 15)
+    x11_client.wait(timeout=10)
+    wait(lambda d: not d["windows"] and not d["modal_dim"]["parents"], "x11-closed")
+    move(5250)
+    wait(lambda d: not d["window_lifecycle"]["destroying"], "x11-close-clean")
     assert compositor.poll() is None
     success = True
 finally:
@@ -322,5 +397,5 @@ finally:
 
 require_owned_cleanup(manifest["owned_cleanup"])
 if success:
-    (art / "assertions.txt").write_text("MD-NATIVE pass explicit xdg-dialog modal; nonmodal transient excluded\nMD-DIM pass 500ms quad RGB-only dim; transparent pixels unchanged\nMD-OVERLAP pass two modal children; first close preserves dim\nMD-UNDIM pass 250ms quad restoration\nMD-MOTION pass actual GTK reduced/off settings bridge\nMD-PREFERENCE pass live GTK attach-modal-dialogs disable restores RGB immediately; enable restores logical dim without restart\nMD-DEATH pass parent destruction clears state and retained close texture keeps dim\nMD-CLEANUP pass verified private session cleanup\n")
+    (art / "assertions.txt").write_text("MD-NATIVE pass explicit xdg-dialog modal; nonmodal transient excluded\nMD-DIM pass 500ms quad RGB-only dim; transparent pixels unchanged\nMD-OVERLAP pass two modal children; first close preserves dim\nMD-UNDIM pass 250ms quad restoration\nMD-MOTION pass actual GTK reduced/off settings bridge\nMD-PREFERENCE pass live GTK attach-modal-dialogs disable restores RGB immediately; enable restores logical dim without restart\nMD-OVERVIEW pass dimmed parent keeps 88/127 brightness in overview previews and follows live attach-modal-dialogs toggle\nMD-X11 pass X11 modal dialog dims X11 parent over XWayland; nonmodal X11 transient excluded\nMD-DEATH pass parent destruction clears state and retained close texture keeps dim\nMD-CLEANUP pass verified private session cleanup\n")
     print(f"native modal dim proof passed: {art}")

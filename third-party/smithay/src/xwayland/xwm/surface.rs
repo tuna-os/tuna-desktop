@@ -1295,6 +1295,11 @@ impl X11Surface {
         state.net_state.contains(&self.atoms._NET_WM_STATE_MODAL)
     }
 
+    /// Returns if the underlying X11 window carries `_NET_WM_STATE_MODAL`.
+    pub fn is_modal(&self) -> bool {
+        self.is_popup()
+    }
+
     /// Returns if the underlying window is transient to another window.
     ///
     /// This might be used as a hint to manage windows in a group.
@@ -1515,6 +1520,16 @@ impl X11Surface {
         Ok(())
     }
 
+    /// Sets or clears `_NET_WM_STATE_MODAL` in `_NET_WM_STATE`.
+    pub(super) fn set_modal(&self, modal: bool) -> Result<(), ConnectionError> {
+        if modal {
+            self.change_net_state(&[self.atoms._NET_WM_STATE_MODAL], &[])?;
+        } else {
+            self.change_net_state(&[], &[self.atoms._NET_WM_STATE_MODAL])?;
+        }
+        Ok(())
+    }
+
     /// Tells the window how each of its edges is held, as Mutter's
     /// `update_gtk_edge_constraints`: `_GTK_EDGE_CONSTRAINTS` on the frame
     /// window of a framed window, on the window itself otherwise; a frame
@@ -1678,7 +1693,8 @@ impl X11Surface {
         self.update_hints()?;
         self.update_normal_hints()?;
         self.update_transient_for()?;
-        // NET_WM_STATE is managed by the WM, we don't need to update it unless explicitly asked to
+        // NET_WM_STATE is managed by the WM, except initial modal hint set before map.
+        self.update_net_wm_state_modal()?;
         self.update_net_window_type()?;
         self.update_motif_hints()?;
         self.update_startup_id()?;
@@ -1929,28 +1945,43 @@ impl X11Surface {
         Ok(())
     }
 
-    fn update_net_window_type(&self) -> Result<(), ConnectionError> {
+    fn read_atom_list(&self, property: Atom) -> Result<Option<Vec<Atom>>, ConnectionError> {
         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
         let atoms = match conn
-            .get_property(
-                false,
-                self.window,
-                self.atoms._NET_WM_WINDOW_TYPE,
-                AtomEnum::ATOM,
-                0,
-                1024,
-            )?
+            .get_property(false, self.window, property, AtomEnum::ATOM, 0, 1024)?
             .reply_unchecked()
         {
             Ok(atoms) => atoms,
-            Err(ConnectionError::ParseError(_)) => return Ok(()),
+            Err(ConnectionError::ParseError(_)) => return Ok(None),
             Err(err) => return Err(err),
         };
+        Ok(Some(
+            atoms
+                .and_then(|atoms| Some(atoms.value32()?.collect::<Vec<_>>()))
+                .unwrap_or_default(),
+        ))
+    }
 
+    pub(super) fn update_net_wm_state_modal(&self) -> Result<(), ConnectionError> {
+        let Some(atoms) = self.read_atom_list(self.atoms._NET_WM_STATE)? else {
+            return Ok(());
+        };
+        let modal = atoms.contains(&self.atoms._NET_WM_STATE_MODAL);
         let mut state = self.state.lock().unwrap();
-        state.window_type = atoms
-            .and_then(|atoms| Some(atoms.value32()?.collect::<Vec<_>>()))
-            .unwrap_or_default();
+        if modal {
+            state.net_state.insert(self.atoms._NET_WM_STATE_MODAL);
+        } else {
+            state.net_state.remove(&self.atoms._NET_WM_STATE_MODAL);
+        }
+        Ok(())
+    }
+
+    fn update_net_window_type(&self) -> Result<(), ConnectionError> {
+        let Some(atoms) = self.read_atom_list(self.atoms._NET_WM_WINDOW_TYPE)? else {
+            return Ok(());
+        };
+        let mut state = self.state.lock().unwrap();
+        state.window_type = atoms;
         Ok(())
     }
 

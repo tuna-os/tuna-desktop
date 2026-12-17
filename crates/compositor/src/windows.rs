@@ -1772,17 +1772,14 @@ impl WindowManager {
         let parents = self
             .windows
             .iter()
-            .filter_map(|(id, w)| match w.surface.underlying_surface() {
-                WindowSurface::Wayland(top)
-                    if read_modal(top) && committed_size(top.wl_surface()).is_some() =>
-                {
-                    self.transient_parent(*id)
-                }
-                // X11 modal role: a dialog the compositor attached to its
-                // managed X11 parent (the same relation modal_target uses).
-                #[cfg(feature = "xwayland")]
-                WindowSurface::X11(_) if w.x11_parent.is_some() => self.transient_parent(*id),
-                _ => None,
+            .filter_map(|(id, w)| {
+                let committed = w
+                    .surface
+                    .wl_surface()
+                    .is_some_and(|s| committed_size(&s).is_some());
+                (Self::is_window_modal(w) && committed)
+                    .then(|| self.transient_parent(*id).filter(|parent| parent != id))
+                    .flatten()
             })
             .collect();
         self.modal_dim.set_enabled(enabled);
@@ -3888,19 +3885,22 @@ impl WindowManager {
         true
     }
 
+    /// Whether `window` carries a modal role (Wayland `xdg-dialog`,
+    /// `mutter_x11_interop` X11 parenting, or X11 `_NET_WM_STATE_MODAL`).
+    fn is_window_modal(window: &ManagedWindow) -> bool {
+        window.x11_parent.is_some()
+            || match window.surface.underlying_surface() {
+                WindowSurface::Wayland(toplevel) => read_modal(toplevel),
+                #[cfg(feature = "xwayland")]
+                WindowSurface::X11(surface) => surface.is_modal(),
+            }
+    }
+
     /// Whether `id` is a modal dialog of another window, as focus treats
     /// one ([`Self::modal_target`]): Mutter's attached dialogs.
     fn is_modal_dialog(&self, id: u64) -> bool {
-        let Some(w) = self.windows.get(&id) else {
-            return false;
-        };
-        let modal = w.x11_parent.is_some()
-            || match w.surface.underlying_surface() {
-                WindowSurface::Wayland(toplevel) => read_modal(toplevel),
-                #[cfg(feature = "xwayland")]
-                WindowSurface::X11(_) => false,
-            };
-        modal && self.transient_parent(id).is_some()
+        self.windows.get(&id).is_some_and(Self::is_window_modal)
+            && self.transient_parent(id).is_some_and(|parent| parent != id)
     }
 
     /// The window a modal dialog `id` attaches to, through any modal
@@ -3933,13 +3933,9 @@ impl WindowManager {
                 let Some(w) = self.windows.get(child) else {
                     return false;
                 };
-                let modal = w.x11_parent.is_some()
-                    || match w.surface.underlying_surface() {
-                        WindowSurface::Wayland(toplevel) => read_modal(toplevel),
-                        #[cfg(feature = "xwayland")]
-                        WindowSurface::X11(_) => false,
-                    };
-                !w.minimized && modal && self.transient_parent(*child) == Some(id)
+                !w.minimized
+                    && Self::is_window_modal(w)
+                    && self.transient_parent(*child) == Some(id)
             });
             match dialog {
                 Some(child) => id = child,
@@ -13469,4 +13465,472 @@ fn x11_size_requests_preserve_unspecified_and_invalid_dimensions() {
         requested_x11_size((1, 1).into(), Some(1100), Some(700)),
         (1100, 700).into()
     );
+}
+
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_modal_dim_tests {
+    use super::*;
+    use crate::modal_dim::DIM_MULTIPLIER;
+    use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+    use smithay::reexports::calloop::EventLoop;
+    use smithay::reexports::wayland_server::{backend::GlobalId, Display};
+    use smithay::xwayland::{X11Wm, XWayland, XWaylandEvent};
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    use tuna_shell_control::motion::MotionPolicy;
+    use wayland_client::protocol::{
+        wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor,
+        wl_registry::WlRegistry, wl_shm::WlShm, wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface as ClientWlSurface,
+    };
+    use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+    use wayland_protocols::xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::XdgToplevel,
+        xdg_wm_base::{self, XdgWmBase},
+    };
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{
+            AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+            WindowClass,
+        },
+        rust_connection::RustConnection,
+        wrapper::ConnectionExt as _,
+        COPY_DEPTH_FROM_PARENT,
+    };
+
+    #[allow(dead_code, unused_imports, non_camel_case_types, clippy::all)]
+    mod client_interop {
+        use wayland_client;
+        use wayland_client::protocol::wl_surface;
+        pub mod __interfaces {
+            use wayland_client::backend as wayland_backend;
+            use wayland_client::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("protocols/mutter-x11-interop.xml");
+        }
+        use self::__interfaces::*;
+        wayland_scanner::generate_client_code!("protocols/mutter-x11-interop.xml");
+    }
+    use client_interop::mutter_x11_interop::MutterX11Interop;
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    #[derive(Default)]
+    struct PortalClient {
+        compositor: Option<WlCompositor>,
+        shm: Option<WlShm>,
+        wm_base: Option<XdgWmBase>,
+        interop: Option<MutterX11Interop>,
+        configure: Option<u32>,
+        synced: bool,
+    }
+
+    impl Dispatch<WlCallback, ()> for PortalClient {
+        fn event(
+            client: &mut Self,
+            _: &WlCallback,
+            event: wayland_client::protocol::wl_callback::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
+                client.synced = true;
+            }
+        }
+    }
+
+    impl Dispatch<WlRegistry, ()> for PortalClient {
+        fn event(
+            client: &mut Self,
+            registry: &WlRegistry,
+            event: wayland_client::protocol::wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global {
+                name, interface, ..
+            } = event
+            {
+                match interface.as_str() {
+                    "wl_compositor" => {
+                        client.compositor = Some(registry.bind(name, 4, qh, ()));
+                    }
+                    "wl_shm" => client.shm = Some(registry.bind(name, 1, qh, ())),
+                    "xdg_wm_base" => client.wm_base = Some(registry.bind(name, 1, qh, ())),
+                    "mutter_x11_interop" => {
+                        client.interop = Some(registry.bind(name, 1, qh, ()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Dispatch<XdgWmBase, ()> for PortalClient {
+        fn event(
+            _: &mut Self,
+            base: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for PortalClient {
+        fn event(
+            client: &mut Self,
+            _: &XdgSurface,
+            event: xdg_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                client.configure = Some(serial);
+            }
+        }
+    }
+
+    wayland_client::delegate_noop!(PortalClient: ignore WlCompositor);
+    wayland_client::delegate_noop!(PortalClient: ignore ClientWlSurface);
+    wayland_client::delegate_noop!(PortalClient: ignore WlShm);
+    wayland_client::delegate_noop!(PortalClient: ignore WlShmPool);
+    wayland_client::delegate_noop!(PortalClient: ignore WlBuffer);
+    wayland_client::delegate_noop!(PortalClient: ignore XdgToplevel);
+    wayland_client::delegate_noop!(PortalClient: ignore MutterX11Interop);
+
+    struct Session {
+        event_loop: EventLoop<'static, State>,
+        display: Display<State>,
+        state: State,
+        manager: WindowManager,
+        x: RustConnection,
+        root: u32,
+        net_wm_state: u32,
+        net_wm_state_modal: u32,
+        _output: GlobalId,
+    }
+
+    impl Session {
+        fn start() -> Self {
+            let mut display = Display::<State>::new().unwrap();
+            let dh = display.handle();
+            let mut state = State::new(&dh);
+            let mut manager = WindowManager::new(&mut state);
+            let output = Output::new(
+                "x11-modal-test".to_owned(),
+                PhysicalProperties {
+                    size: (0, 0).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "Tuna Desktop".to_owned(),
+                    model: "Test".to_owned(),
+                },
+            );
+            let mode = Mode {
+                size: (800, 600).into(),
+                refresh: 60_000,
+            };
+            output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
+            output.set_preferred(mode);
+            let output_global = output.create_global::<State>(&dh);
+            state.add_output("x11-modal-test", Some(output), 800, 600);
+            let event_loop = EventLoop::<State>::try_new().unwrap();
+            let (xwayland, client) = XWayland::spawn(
+                &dh,
+                None,
+                std::iter::empty::<(&str, &str)>(),
+                true,
+                std::process::Stdio::null(),
+                std::process::Stdio::null(),
+                |_| {},
+            )
+            .expect("Xwayland must be installed for the real X11 modal test");
+            let handle = event_loop.handle();
+            let wm_handle = handle.clone();
+            let started = std::rc::Rc::new(std::cell::Cell::new(None));
+            let ready = started.clone();
+            handle
+                .insert_source(xwayland, move |event, _, state: &mut State| match event {
+                    XWaylandEvent::Ready {
+                        x11_socket,
+                        display_number,
+                    } => {
+                        ready.set(Some(display_number));
+                        state.xwm = Some(
+                            X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()).unwrap(),
+                        );
+                    }
+                    XWaylandEvent::Error => panic!("Xwayland exited during startup"),
+                })
+                .unwrap();
+            let (mut event_loop, mut display) = (event_loop, display);
+            let deadline = Instant::now() + LIMIT;
+            let display_number = loop {
+                if let Some(number) = started.get().filter(|_| state.xwm.is_some()) {
+                    break number;
+                }
+                assert!(Instant::now() < deadline, "Xwayland never became ready");
+                event_loop
+                    .dispatch(Some(Duration::from_millis(5)), &mut state)
+                    .unwrap();
+                display.dispatch_clients(&mut state).unwrap();
+                manager.reconcile(&mut state);
+                display.flush_clients().unwrap();
+            };
+            let display_name = format!(":{display_number}");
+            let (x, screen) = RustConnection::connect(Some(&display_name)).unwrap();
+            let root = x.setup().roots[screen].root;
+            let atom = |name: &[u8]| x.intern_atom(false, name).unwrap().reply().unwrap().atom;
+            let net_wm_state = atom(b"_NET_WM_STATE");
+            let net_wm_state_modal = atom(b"_NET_WM_STATE_MODAL");
+            Self {
+                event_loop,
+                display,
+                state,
+                manager,
+                x,
+                root,
+                net_wm_state,
+                net_wm_state_modal,
+                _output: output_global,
+            }
+        }
+
+        fn pump(&mut self) {
+            self.event_loop
+                .dispatch(Some(Duration::from_millis(5)), &mut self.state)
+                .unwrap();
+            self.display.dispatch_clients(&mut self.state).unwrap();
+            self.manager.reconcile(&mut self.state);
+            self.display.flush_clients().unwrap();
+            while self.x.poll_for_event().unwrap().is_some() {}
+        }
+
+        fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+            let deadline = Instant::now() + LIMIT;
+            while !done(self) {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                self.pump();
+            }
+        }
+
+        fn map_x11_window(&mut self, parent: Option<u32>, initial_modal: bool) -> (u32, u64) {
+            let x = &self.x;
+            let win = x.generate_id().unwrap();
+            let screen = &x.setup().roots[0];
+            x.create_window(
+                COPY_DEPTH_FROM_PARENT,
+                win,
+                self.root,
+                0,
+                0,
+                240,
+                160,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                screen.root_visual,
+                &CreateWindowAux::new()
+                    .background_pixel(screen.white_pixel)
+                    .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE),
+            )
+            .unwrap();
+            if let Some(parent_xid) = parent {
+                x.change_property32(
+                    PropMode::REPLACE,
+                    win,
+                    AtomEnum::WM_TRANSIENT_FOR,
+                    AtomEnum::WINDOW,
+                    &[parent_xid],
+                )
+                .unwrap();
+            }
+            if initial_modal {
+                x.change_property32(
+                    PropMode::REPLACE,
+                    win,
+                    self.net_wm_state,
+                    AtomEnum::ATOM,
+                    &[self.net_wm_state_modal],
+                )
+                .unwrap();
+            }
+            x.map_window(win).unwrap();
+            x.flush().unwrap();
+            self.until("X11 window map", |s| s.manager.x11_index.contains_key(&win));
+            let id = self.manager.x11_index[&win];
+            self.x.clear_area(false, win, 0, 0, 0, 0).unwrap();
+            self.x.flush().unwrap();
+            self.until("X11 surface buffer commit", |s| {
+                s.manager
+                    .surface_of(id)
+                    .as_ref()
+                    .and_then(committed_size)
+                    .is_some()
+            });
+            (win, id)
+        }
+
+        fn send_modal_state(&mut self, win: u32, action: u32) {
+            let event = ClientMessageEvent::new(
+                32,
+                win,
+                self.net_wm_state,
+                [action, self.net_wm_state_modal, 0, 1, 0],
+            );
+            self.x
+                .send_event(
+                    false,
+                    self.root,
+                    EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT,
+                    event,
+                )
+                .unwrap();
+            self.x.flush().unwrap();
+        }
+    }
+
+    #[test]
+    fn x11_modal_roles_and_x11_interop_dim_their_parents() {
+        let mut s = Session::start();
+        let policy = MotionPolicy::default();
+        let mut now = Duration::ZERO;
+        let (parent_xid, parent_id) = s.map_x11_window(None, false);
+
+        // Non-modal X11 transient must not dim its parent.
+        let (transient_xid, transient_id) = s.map_x11_window(Some(parent_xid), false);
+        s.manager.step_modal_dim(now, policy, true, true);
+        assert!(!s.manager.is_modal_dialog(transient_id));
+        assert_eq!(s.manager.modal_dim().multiplier(parent_id), 1.0);
+
+        // Dynamic _NET_WM_STATE_MODAL ADD dims the X11 parent and blocks focus.
+        s.send_modal_state(transient_xid, 1);
+        s.until("X11 modal state set", |s| {
+            s.manager.is_modal_dialog(transient_id)
+        });
+        assert_eq!(s.manager.modal_target(parent_id), transient_id);
+        s.manager.step_modal_dim(now, policy, true, true);
+        now += Duration::from_millis(500);
+        s.manager.step_modal_dim(now, policy, true, true);
+        assert_eq!(s.manager.modal_dim().multiplier(parent_id), DIM_MULTIPLIER);
+
+        // Dynamic _NET_WM_STATE_MODAL REMOVE restores parent brightness.
+        s.send_modal_state(transient_xid, 0);
+        s.until("X11 modal state cleared", |s| {
+            !s.manager.is_modal_dialog(transient_id)
+        });
+        s.manager.step_modal_dim(now, policy, true, true);
+        now += Duration::from_millis(250);
+        s.manager.step_modal_dim(now, policy, true, true);
+        assert_eq!(s.manager.modal_dim().multiplier(parent_id), 1.0);
+
+        // Initial _NET_WM_STATE_MODAL set before MapRequest dims on map.
+        let (modal_xid, modal_id) = s.map_x11_window(Some(parent_xid), true);
+        assert!(s.manager.is_modal_dialog(modal_id));
+        s.manager.step_modal_dim(now, policy, true, true);
+        now += Duration::from_millis(500);
+        s.manager.step_modal_dim(now, policy, true, true);
+        assert_eq!(s.manager.modal_dim().multiplier(parent_id), DIM_MULTIPLIER);
+
+        s.x.destroy_window(modal_xid).unwrap();
+        s.x.flush().unwrap();
+        s.until("X11 modal destroyed", |s| {
+            !s.manager.windows.contains_key(&modal_id)
+        });
+        s.manager.step_modal_dim(now, policy, true, true);
+        now += Duration::from_millis(250);
+        s.manager.step_modal_dim(now, policy, true, true);
+        assert_eq!(s.manager.modal_dim().multiplier(parent_id), 1.0);
+
+        // Trusted Wayland portal dialog attached via mutter_x11_interop (#418).
+        let (server, client) = UnixStream::pair().unwrap();
+        let mut client_state = crate::ClientState::default();
+        client_state.x11_interop = true;
+        s.display
+            .handle()
+            .insert_client(server, Arc::new(client_state))
+            .unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let mut queue = conn.new_event_queue::<PortalClient>();
+        let qh = queue.handle();
+        let mut portal = PortalClient::default();
+        conn.display().get_registry(&qh, ());
+        let pump_portal = |s: &mut Session,
+                           conn: &Connection,
+                           queue: &mut EventQueue<PortalClient>,
+                           portal: &mut PortalClient| {
+            portal.synced = false;
+            conn.display().sync(&queue.handle(), ());
+            for _ in 0..200 {
+                queue.flush().unwrap();
+                s.pump();
+                if let Some(guard) = queue.prepare_read() {
+                    let _ = guard.read();
+                }
+                queue.dispatch_pending(portal).unwrap();
+                if portal.synced {
+                    return;
+                }
+            }
+            panic!("portal client sync timed out");
+        };
+        pump_portal(&mut s, &conn, &mut queue, &mut portal);
+        assert!(portal.interop.is_some(), "trusted client receives interop");
+        let surface = portal.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = portal
+            .wm_base
+            .as_ref()
+            .unwrap()
+            .get_xdg_surface(&surface, &qh, ());
+        let _top = xdg.get_toplevel(&qh, ());
+        surface.commit();
+        pump_portal(&mut s, &conn, &mut queue, &mut portal);
+        xdg.ack_configure(portal.configure.expect("initial configure"));
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(64 * 64 * 4).unwrap();
+        let pool = portal
+            .shm
+            .as_ref()
+            .unwrap()
+            .create_pool(file.as_fd(), 64 * 64 * 4, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            64,
+            64,
+            64 * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            &qh,
+            (),
+        );
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 64, 64);
+        surface.commit();
+        portal
+            .interop
+            .as_ref()
+            .unwrap()
+            .set_x11_parent(&surface, parent_xid);
+        pump_portal(&mut s, &conn, &mut queue, &mut portal);
+        let portal_id = s
+            .manager
+            .windows
+            .iter()
+            .find_map(|(id, w)| (w.x11_parent == Some(parent_id)).then_some(*id))
+            .expect("interop dialog attached to X11 parent");
+        assert!(s.manager.is_modal_dialog(portal_id));
+        assert_eq!(s.manager.transient_parent(portal_id), Some(parent_id));
+        s.manager.step_modal_dim(now, policy, true, true);
+        now += Duration::from_millis(500);
+        s.manager.step_modal_dim(now, policy, true, true);
+        assert_eq!(s.manager.modal_dim().multiplier(parent_id), DIM_MULTIPLIER);
+    }
 }

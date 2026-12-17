@@ -3483,6 +3483,7 @@ impl Runtime {
                         "id": p.id,
                         "app_id": app_of(p.id),
                         "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
+                        "brightness": self.manager.modal_dim().multiplier(p.id),
                     })
                 })
                 .collect()
@@ -8534,7 +8535,7 @@ impl Runtime {
                     let cover = Cover::new(&elements.elements, view.scale);
                     let passes = [
                         Tracked::pass(&paper, 1.0),
-                        Tracked::pass(&previews, view.scale),
+                        Tracked::pass(&previews.elements, view.scale),
                         // A blur reads what lies under the windows in
                         // front of it, so with one in the frame nothing is
                         // culled (#503's cover only when no surface blurs).
@@ -8575,7 +8576,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed_with(&previews),
                         effects: self
                             .night_light
                             .effect_bits()
@@ -8983,7 +8984,7 @@ impl Runtime {
                     // Bottom to top, each pass at the scale it draws with.
                     let passes = [
                         Tracked::pass(&paper, 1.0),
-                        Tracked::pass(&previews, view.scale),
+                        Tracked::pass(&previews.elements, view.scale),
                         // A blur reads what lies under the windows in
                         // front of it, so with one in the frame nothing is
                         // culled (#503's cover only when no surface blurs).
@@ -9024,7 +9025,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed_with(&previews),
                         // Night Light gains: a temperature step
                         // repaints, an unchanged filter sleeps.
                         effects: self
@@ -9520,6 +9521,25 @@ fn decor_for_output(
 /// grows its window ([`crate::scaled_surface`]).
 type PreviewElement = crate::scaled_surface::ScaledSurface;
 
+/// Overview window preview elements and their modal-dim brightness, front to back.
+#[derive(Default)]
+struct PreviewPass {
+    elements: Vec<PreviewElement>,
+    brightness: Vec<f32>,
+    dim_program: Option<smithay::backend::renderer::gles::GlesTexProgram>,
+}
+
+impl PreviewPass {
+    fn dimmed(&self) -> impl Iterator<Item = (smithay::backend::renderer::element::Id, u32)> + '_ {
+        use smithay::backend::renderer::element::Element;
+        self.elements
+            .iter()
+            .zip(&self.brightness)
+            .filter(|(_, brightness)| **brightness != 1.0)
+            .map(|(element, brightness)| (element.id().clone(), brightness.to_bits()))
+    }
+}
+
 /// Overview previews for one output, front to back (#54).
 fn preview_elements(
     renderer: &mut GlesRenderer,
@@ -9527,9 +9547,9 @@ fn preview_elements(
     manager: &WindowManager,
     view: View,
     overview: Option<&crate::overview::OverviewLayout>,
-) -> Vec<PreviewElement> {
+) -> PreviewPass {
     let Some(layout) = overview else {
-        return Vec::new();
+        return PreviewPass::default();
     };
     previews_to_elements(renderer, mipmaps, manager, view, &layout.previews)
 }
@@ -9541,8 +9561,9 @@ fn previews_to_elements(
     manager: &WindowManager,
     view: View,
     previews: &[crate::overview::Preview],
-) -> Vec<PreviewElement> {
+) -> PreviewPass {
     let mut out = Vec::new();
+    let mut brightness_out = Vec::new();
     for preview in previews {
         let Some(surface) = manager.surface_of(preview.id) else {
             continue;
@@ -9550,6 +9571,7 @@ fn previews_to_elements(
         let Some(window) = manager.geometry(preview.id) else {
             continue;
         };
+        let brightness = manager.modal_dim().multiplier(preview.id);
         // Shrink about the surface origin, placed so the visible window
         // (inside client shadows, also shrunk) fills the preview's
         // unrounded rect, as GNOME's clone does.
@@ -9576,9 +9598,19 @@ fn previews_to_elements(
             out.push(crate::scaled_surface::ScaledSurface::minified(
                 element, placement, renderer, mipmaps,
             ));
+            brightness_out.push(brightness);
         }
     }
-    crate::layer::front_to_back(out)
+    let dim_program = if brightness_out.iter().any(|b| *b < 1.0) {
+        crate::modal_dim::program(renderer)
+    } else {
+        None
+    };
+    PreviewPass {
+        elements: crate::layer::front_to_back(out),
+        brightness: crate::layer::front_to_back(brightness_out),
+        dim_program,
+    }
 }
 
 /// A drag's icon at the pointer, centred on it (front to back).
@@ -9779,13 +9811,16 @@ fn switcher_elements(
         );
     }
     let mut top = crate::layer::front_to_back(icons);
-    top.extend(previews_to_elements(
-        renderer,
-        mipmaps,
-        manager,
-        view,
-        &switcher_previews(manager, thumbnails),
-    ));
+    top.extend(
+        previews_to_elements(
+            renderer,
+            mipmaps,
+            manager,
+            view,
+            &switcher_previews(manager, thumbnails),
+        )
+        .elements,
+    );
     top
 }
 
@@ -9963,6 +9998,15 @@ impl Scene {
                     .map(|(_, element, brightness)| (element.id().clone(), brightness.to_bits())),
             )
             .collect()
+    }
+
+    fn dimmed_with(
+        &self,
+        previews: &PreviewPass,
+    ) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
+        let mut out = self.dimmed();
+        out.extend(previews.dimmed());
+        out
     }
 }
 
@@ -10719,7 +10763,7 @@ fn draw_scene(
     scene: &Scene,
     target: Target<'_>,
     decor: &[(Color32F, Vec<Rectangle<i32, smithay::utils::Physical>>)],
-    previews: &[PreviewElement],
+    previews: &PreviewPass,
 ) -> Result<crate::occlusion::Drawn, RuntimeError> {
     use crate::occlusion::{draw_planned, Drawn, Occlusion};
     use smithay::backend::renderer::element::{solid::SolidColorRenderElement, Id, Kind};
@@ -10799,7 +10843,7 @@ fn draw_scene(
     let (over_plan, over_shown) = plan_slots(&mut occlusion, scale, scene, &over);
     let tile_plan = occlusion.plan(1.0, &scene.tile);
     let (under_plan, under_shown) = plan_slots(&mut occlusion, scale, scene, &under);
-    let previews_plan = occlusion.plan(scale, previews);
+    let previews_plan = occlusion.plan(scale, &previews.elements);
     // Solid shapes under the surfaces (overview cards, hover ring).
     let decor_plan: Vec<_> = decor
         .iter()
@@ -10826,16 +10870,41 @@ fn draw_scene(
         brightness: 1.0,
         dim: None,
     };
-    crate::color_render::draw_planned(
-        frame,
-        scale,
-        previews,
-        &previews_plan,
-        colors,
-        tinted,
-        opaque,
-    )
-    .map_err(error)?;
+    if previews.brightness.iter().all(|&b| b >= 1.0) {
+        crate::color_render::draw_planned(
+            frame,
+            scale,
+            &previews.elements,
+            &previews_plan,
+            colors,
+            tinted,
+            opaque,
+        )
+        .map_err(error)?;
+    } else {
+        for ((element, visible), &brightness) in previews
+            .elements
+            .iter()
+            .zip(&previews_plan)
+            .zip(&previews.brightness)
+            .rev()
+        {
+            crate::color_render::draw_planned(
+                frame,
+                scale,
+                std::slice::from_ref(element),
+                std::slice::from_ref(visible),
+                colors,
+                crate::color_render::Effects {
+                    tint,
+                    brightness,
+                    dim: previews.dim_program.as_ref(),
+                },
+                opaque,
+            )
+            .map_err(error)?;
+        }
+    }
     draw_slots(
         frame,
         output,
@@ -12070,6 +12139,447 @@ mod power_save_frame_tests {
         assert!(power_save_flip(&mut comp.state, &manager, &unlocked));
         sync(&mut comp, &conn, &mut queue, &mut app);
         assert_eq!(app.frames_done, 2);
+    }
+}
+
+#[cfg(test)]
+mod modal_dim_overview_tests {
+    use super::{draw_scene, preview_elements, PreviewPass, Scene, Target, View};
+    use crate::modal_dim::DIM_MULTIPLIER;
+    use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+    use smithay::utils::Rectangle;
+    use std::io::{Seek, SeekFrom, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+    use tuna_shell_control::motion::MotionPolicy;
+    use wayland_client::protocol::{
+        wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor,
+        wl_registry::WlRegistry, wl_shm::WlShm, wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface as ClientWlSurface,
+    };
+    use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+    use wayland_protocols::xdg::{
+        dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
+        shell::client::{
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::XdgToplevel,
+            xdg_wm_base::{self, XdgWmBase},
+        },
+    };
+
+    #[derive(Default)]
+    struct App {
+        compositor: Option<WlCompositor>,
+        shm: Option<WlShm>,
+        wm_base: Option<XdgWmBase>,
+        dialogs: Option<XdgWmDialogV1>,
+        configure: Option<u32>,
+        synced: bool,
+    }
+
+    impl Dispatch<WlRegistry, ()> for App {
+        fn event(
+            app: &mut Self,
+            registry: &WlRegistry,
+            event: wayland_client::protocol::wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global {
+                name, interface, ..
+            } = event
+            {
+                match interface.as_str() {
+                    "wl_compositor" => app.compositor = Some(registry.bind(name, 4, qh, ())),
+                    "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
+                    "xdg_wm_base" => app.wm_base = Some(registry.bind(name, 1, qh, ())),
+                    "xdg_wm_dialog_v1" => app.dialogs = Some(registry.bind(name, 1, qh, ())),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Dispatch<WlCallback, ()> for App {
+        fn event(
+            app: &mut Self,
+            _: &WlCallback,
+            event: wayland_client::protocol::wl_callback::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
+                app.synced = true;
+            }
+        }
+    }
+
+    impl Dispatch<XdgWmBase, ()> for App {
+        fn event(
+            _: &mut Self,
+            base: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for App {
+        fn event(
+            app: &mut Self,
+            _: &XdgSurface,
+            event: xdg_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                app.configure = Some(serial);
+            }
+        }
+    }
+
+    wayland_client::delegate_noop!(App: ignore WlCompositor);
+    wayland_client::delegate_noop!(App: ignore ClientWlSurface);
+    wayland_client::delegate_noop!(App: ignore WlShm);
+    wayland_client::delegate_noop!(App: ignore WlShmPool);
+    wayland_client::delegate_noop!(App: ignore WlBuffer);
+    wayland_client::delegate_noop!(App: ignore XdgToplevel);
+    wayland_client::delegate_noop!(App: ignore XdgWmDialogV1);
+    wayland_client::delegate_noop!(App: ignore XdgDialogV1);
+
+    fn sync(
+        comp: &mut crate::TestCompositor,
+        conn: &Connection,
+        queue: &mut EventQueue<App>,
+        app: &mut App,
+    ) {
+        app.synced = false;
+        conn.display().sync(&queue.handle(), ());
+        for _ in 0..200 {
+            queue.flush().unwrap();
+            comp.pump();
+            if let Some(guard) = queue.prepare_read() {
+                let _ = guard.read();
+            }
+            queue.dispatch_pending(app).unwrap();
+            if app.synced {
+                return;
+            }
+        }
+        panic!("the compositor never answered the sync");
+    }
+
+    struct MappedWindow {
+        _surface: ClientWlSurface,
+        _xdg: XdgSurface,
+        top: XdgToplevel,
+        _buffer: WlBuffer,
+        _file: std::fs::File,
+        _dialog: Option<XdgDialogV1>,
+    }
+
+    fn map_window(
+        comp: &mut crate::TestCompositor,
+        manager: &mut crate::windows::WindowManager,
+        conn: &Connection,
+        queue: &mut EventQueue<App>,
+        app: &mut App,
+        size: (i32, i32),
+        argb: u32,
+        parent: Option<&XdgToplevel>,
+    ) -> MappedWindow {
+        let qh = queue.handle();
+        let surface = app.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = app
+            .wm_base
+            .as_ref()
+            .unwrap()
+            .get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        if let Some(p) = parent {
+            top.set_parent(Some(p));
+        }
+        let dialog = parent.map(|_| {
+            let d = app
+                .dialogs
+                .as_ref()
+                .expect("xdg_wm_dialog_v1")
+                .get_xdg_dialog(&top, &qh, ());
+            d.set_modal();
+            d
+        });
+        app.configure = None;
+        surface.commit();
+        sync(comp, conn, queue, app);
+        manager.reconcile(&mut comp.state);
+        sync(comp, conn, queue, app);
+        xdg.ack_configure(app.configure.expect("initial configure"));
+        xdg.set_window_geometry(0, 0, size.0, size.1);
+        let mut file = tempfile::tempfile().unwrap();
+        let pixel = argb.to_ne_bytes();
+        let bytes: Vec<u8> = pixel
+            .iter()
+            .copied()
+            .cycle()
+            .take((size.0 * size.1 * 4) as usize)
+            .collect();
+        file.write_all(&bytes).unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let pool = app
+            .shm
+            .as_ref()
+            .unwrap()
+            .create_pool(file.as_fd(), bytes.len() as i32, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            size.0,
+            size.1,
+            size.0 * 4,
+            wayland_client::protocol::wl_shm::Format::Argb8888,
+            &qh,
+            (),
+        );
+        pool.destroy();
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, size.0, size.1);
+        surface.commit();
+        sync(comp, conn, queue, app);
+        manager.reconcile(&mut comp.state);
+        sync(comp, conn, queue, app);
+        MappedWindow {
+            _surface: surface,
+            _xdg: xdg,
+            top,
+            _buffer: buffer,
+            _file: file,
+            _dialog: dialog,
+        }
+    }
+
+    #[cfg(feature = "drm")]
+    fn headless_renderer() -> Option<smithay::backend::renderer::gles::GlesRenderer> {
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.ok()?;
+        let context = EGLContext::new(&display).ok()?;
+        unsafe { smithay::backend::renderer::gles::GlesRenderer::new(context) }.ok()
+    }
+
+    #[test]
+    fn overview_previews_dim_modal_parent_and_invalidate_repaint_signature() {
+        let mut comp = crate::TestCompositor::new();
+        let output = Output::new(
+            "tuna-0".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Tuna Desktop".to_owned(),
+                model: "Test".to_owned(),
+            },
+        );
+        let mode = Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
+        output.set_preferred(mode);
+        let _output_global = output.create_global::<crate::State>(&comp.display.handle());
+        comp.state.add_output("tuna-0", Some(output), 800, 600);
+        let mut manager = comp.window_manager();
+
+        let (server, client) = UnixStream::pair().unwrap();
+        comp.add_client(server);
+        let conn = Connection::from_socket(client).unwrap();
+        let mut queue = conn.new_event_queue();
+        let mut app = App::default();
+        conn.display().get_registry(&queue.handle(), ());
+        sync(&mut comp, &conn, &mut queue, &mut app);
+
+        let parent = map_window(
+            &mut comp,
+            &mut manager,
+            &conn,
+            &mut queue,
+            &mut app,
+            (300, 300),
+            0xff3465a4,
+            None,
+        );
+        let _child = map_window(
+            &mut comp,
+            &mut manager,
+            &conn,
+            &mut queue,
+            &mut app,
+            (120, 80),
+            0xff4e9a06,
+            Some(&parent.top),
+        );
+
+        let windows = manager.overview_windows();
+        assert_eq!(windows.len(), 2);
+        let parent_id = windows[0].id;
+        let child_id = windows[1].id;
+
+        manager.step_modal_dim(Duration::ZERO, MotionPolicy::default(), false, true);
+        assert_eq!(manager.modal_dim().multiplier(parent_id), DIM_MULTIPLIER);
+        assert_eq!(manager.modal_dim().multiplier(child_id), 1.0);
+
+        let layout = crate::overview::layout_directed(
+            Rectangle::new((0, 0).into(), (800, 600).into()),
+            crate::windows::WORK_AREA_TOP,
+            &[0],
+            0,
+            &windows,
+            false,
+            false,
+        );
+        let parent_preview = layout
+            .previews
+            .iter()
+            .find(|p| p.id == parent_id)
+            .expect("parent preview in overview");
+
+        // Verify signature-level invalidation directly without requiring EGL.
+        let elem_id = smithay::backend::renderer::element::Id::new();
+        let sig_dimmed = crate::native_repaint::FrameSignature {
+            size: (800, 600),
+            location: (0, 0),
+            scale: 1.0,
+            transform: 0,
+            locked: false,
+            background: smithay::backend::renderer::Color32F::BLACK,
+            blank_alpha: 0.0,
+            accent: [0.2, 0.5, 0.8],
+            decor: Vec::new(),
+            under_tile: 0,
+            dimmed: vec![(elem_id.clone(), DIM_MULTIPLIER.to_bits())],
+            effects: Vec::new(),
+            groups: Vec::new(),
+        };
+        let sig_undimmed = crate::native_repaint::FrameSignature {
+            dimmed: Vec::new(),
+            ..sig_dimmed.clone()
+        };
+        assert!(!sig_undimmed.same_global_drawing(&sig_dimmed));
+        assert!(crate::native_repaint::needs_repaint(
+            Some(&sig_dimmed),
+            &sig_undimmed,
+            false,
+        ));
+
+        #[cfg(feature = "drm")]
+        if let Some(mut renderer) = headless_renderer() {
+            use smithay::backend::allocator::Fourcc;
+            use smithay::backend::renderer::{Bind, Color32F, ExportMem, Offscreen, Renderer};
+            use smithay::utils::Transform;
+
+            crate::buffer_upload::upload_committed(&mut renderer, &mut comp.state);
+            let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+            let view = View {
+                offset: (0, 0),
+                scale: 1.0,
+            };
+            let pass_dimmed =
+                preview_elements(&mut renderer, &mut mipmaps, &manager, view, Some(&layout));
+            assert!(pass_dimmed.dim_program.is_some());
+            assert!(pass_dimmed
+                .brightness
+                .iter()
+                .any(|&b| (b - DIM_MULTIPLIER).abs() < 1e-6));
+            assert!(pass_dimmed.brightness.iter().any(|&b| b == 1.0));
+            let empty_scene = Scene::flat(Vec::new());
+            assert!(!empty_scene.dimmed_with(&pass_dimmed).is_empty());
+
+            let render_preview_pixel =
+                |renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+                 state: &mut crate::State,
+                 pass: &PreviewPass|
+                 -> [u8; 4] {
+                    let colors = crate::color_render::ColorFrame::for_capture(renderer, state);
+                    let size = (800, 600).into();
+                    let mut target = renderer.create_buffer(Fourcc::Abgr8888, size).unwrap();
+                    let mut bound = renderer.bind(&mut target).unwrap();
+                    let full = Rectangle::from_size(size);
+                    {
+                        let mut frame = renderer
+                            .render(&mut bound, size, Transform::Normal)
+                            .unwrap();
+                        draw_scene(
+                            &mut frame,
+                            Color32F::new(0.0, 0.0, 0.0, 1.0),
+                            &[],
+                            &empty_scene,
+                            Target {
+                                output: full,
+                                damage: &[full],
+                                scale: 1.0,
+                                blank_alpha: 0.0,
+                                tint: None,
+                                colors: &colors,
+                                opaque: false,
+                            },
+                            &[],
+                            pass,
+                        )
+                        .unwrap();
+                        let _ = frame.finish().unwrap();
+                    }
+                    let mapping = renderer
+                        .copy_framebuffer(&bound, full, Fourcc::Abgr8888)
+                        .unwrap();
+                    let pixels = renderer.map_texture(&mapping).unwrap();
+                    let px = parent_preview.rect.loc.x + parent_preview.rect.size.w / 2;
+                    let py = parent_preview.rect.loc.y + parent_preview.rect.size.h / 2;
+                    let idx = ((py * 800 + px) * 4) as usize;
+                    [
+                        pixels[idx],
+                        pixels[idx + 1],
+                        pixels[idx + 2],
+                        pixels[idx + 3],
+                    ]
+                };
+
+            let dimmed_px = render_preview_pixel(&mut renderer, &mut comp.state, &pass_dimmed);
+            let want = [
+                (52.0 * DIM_MULTIPLIER).round() as i32,
+                (101.0 * DIM_MULTIPLIER).round() as i32,
+                (164.0 * DIM_MULTIPLIER).round() as i32,
+            ];
+            for c in 0..3 {
+                assert!(
+                    (i32::from(dimmed_px[c]) - want[c]).abs() <= 2,
+                    "dimmed preview pixel {dimmed_px:?} vs expected {want:?}"
+                );
+            }
+
+            // Disabling attach-modal-dialogs restores preview brightness immediately.
+            manager.step_modal_dim(Duration::ZERO, MotionPolicy::default(), false, false);
+            let pass_restored =
+                preview_elements(&mut renderer, &mut mipmaps, &manager, view, Some(&layout));
+            assert!(pass_restored.dim_program.is_none());
+            assert!(empty_scene.dimmed_with(&pass_restored).is_empty());
+            let restored_px = render_preview_pixel(&mut renderer, &mut comp.state, &pass_restored);
+            for (c, want) in [52_i32, 101, 164].into_iter().enumerate() {
+                assert!(
+                    (i32::from(restored_px[c]) - want).abs() <= 2,
+                    "restored preview pixel {restored_px:?}"
+                );
+            }
+            drop(pass_dimmed);
+            drop(pass_restored);
+            drop(mipmaps);
+            drop(renderer);
+        }
     }
 }
 

@@ -1793,6 +1793,7 @@ where
                     // In that case, we set the X11Surface's override-redirect state to false here
                     // to prevent `set_mapped` and `configure` from failing.
                     surface.state.lock().unwrap().override_redirect = false;
+                    surface.update_net_wm_state_modal()?;
 
                     // Mutter's meta_window_ensure_frame runs once the
                     // window is managed: a wish recorded earlier with
@@ -2724,18 +2725,29 @@ where
                         .cloned()
                     {
                         drop(_guard);
+                        let net_state_action = |atom, current: bool| {
+                            data[1..=2]
+                                .contains(&atom)
+                                .then(|| match data[0] {
+                                    0 => Some(false),
+                                    1 => Some(true),
+                                    2 => Some(!current),
+                                    _ => None,
+                                })
+                                .flatten()
+                        };
+                        if let Some(modal) =
+                            net_state_action(xwm.atoms._NET_WM_STATE_MODAL, surface.is_popup())
+                        {
+                            surface.set_modal(modal)?;
+                        }
                         // window-x11.c handles each atom of the message on
                         // its own: demands attention rides with anything.
-                        let attention = data[1..=2]
-                            .contains(&xwm.atoms._NET_WM_STATE_DEMANDS_ATTENTION)
-                            .then(|| match data[0] {
-                                0 => Some(false),
-                                1 => Some(true),
-                                2 => Some(!surface.is_demanding_attention()),
-                                _ => None,
-                            })
-                            .flatten()
-                            .map(|demands| (surface.clone(), demands));
+                        let attention = net_state_action(
+                            xwm.atoms._NET_WM_STATE_DEMANDS_ATTENTION,
+                            surface.is_demanding_attention(),
+                        )
+                        .map(|demands| (surface.clone(), demands));
                         match &data[1..=2] {
                             &[x, y]
                                 if (x == xwm.atoms._NET_WM_STATE_MAXIMIZED_HORZ
