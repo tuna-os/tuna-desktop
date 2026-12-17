@@ -354,7 +354,26 @@ pub enum SupervisorEvent {
     /// The shell could not be started (a missing or non-executable
     /// `--shell-bin`, for one); a retry is armed. Only the error kind.
     SpawnFailed { kind: io::ErrorKind },
+    /// The shell crashed soon after starting [`SAFE_MODE_AFTER`] times in
+    /// a row; from now on it is started in safe mode, with no extensions
+    /// (#1900).
+    SafeMode,
 }
+
+/// Set on every shell started after a crash: the shell then reads the
+/// extension breadcrumb its predecessor left and quarantines the
+/// extensions named there (#1900).
+pub const SHELL_RESTARTED_ENV: &str = "TUNA_SHELL_RESTARTED";
+/// Set once the shell keeps crashing: the shell launches no extensions.
+/// Also honoured when the session itself sets it.
+pub const SHELL_SAFE_MODE_ENV: &str = "TUNA_SHELL_SAFE_MODE";
+/// A crash this soon after the shell started counts as a fast crash.
+pub const FAST_CRASH_MS: u64 = 30_000;
+/// Consecutive fast crashes that switch the session to safe mode. The
+/// first crash is the breadcrumb's: it quarantines only the extension
+/// that was being drawn. A second means the guess was wrong, or the
+/// cause is elsewhere, so every extension stays off.
+pub const SAFE_MODE_AFTER: u32 = 2;
 
 /// What [`ShellDriver::poll`] found this tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +412,14 @@ pub struct ShellDriver {
     /// returns the error on every poll once exhausted, so without this
     /// every tick would log a duplicate exhaustion.
     reported_exhausted: bool,
+    /// When the live shell was spawned, for the fast-crash window.
+    spawned_at_ms: Option<u64>,
+    /// Abnormal exits in a row, each within [`FAST_CRASH_MS`] of its spawn.
+    fast_crashes: u32,
+    /// Whether any shell has exited: later shells get [`SHELL_RESTARTED_ENV`].
+    restarted: bool,
+    /// Sticky for the session once set: later shells get [`SHELL_SAFE_MODE_ENV`].
+    safe_mode: bool,
 }
 
 impl ShellDriver {
@@ -412,6 +439,35 @@ impl ShellDriver {
             events: Vec::new(),
             reported_down: false,
             reported_exhausted: false,
+            spawned_at_ms: None,
+            fast_crashes: 0,
+            restarted: false,
+            safe_mode: false,
+        }
+    }
+
+    /// Whether shells are now started in safe mode.
+    pub fn safe_mode(&self) -> bool {
+        self.safe_mode
+    }
+
+    /// Count an exit for safe mode: abnormal (a signal or a non-zero
+    /// code) and within [`FAST_CRASH_MS`] of the spawn. Any other exit
+    /// breaks the run.
+    fn note_exit(&mut self, code: Option<i32>, now_ms: u64) {
+        self.restarted = true;
+        let ran_ms = self
+            .spawned_at_ms
+            .take()
+            .map_or(u64::MAX, |at| now_ms.saturating_sub(at));
+        if code != Some(0) && ran_ms < FAST_CRASH_MS {
+            self.fast_crashes = self.fast_crashes.saturating_add(1);
+        } else {
+            self.fast_crashes = 0;
+        }
+        if !self.safe_mode && self.fast_crashes >= SAFE_MODE_AFTER {
+            self.safe_mode = true;
+            self.events.push(SupervisorEvent::SafeMode);
         }
     }
 
@@ -427,6 +483,9 @@ impl ShellDriver {
         let wayland_display = &self.wayland_display;
         let control_socket = &self.control_socket;
         let env = &self.env;
+        let restarted = self.restarted;
+        let safe_mode = self.safe_mode;
+        let had_child = supervisor.has_child();
         let mut remake = || {
             let mut command = Command::new(bin);
             crate::nofile::restore_in_child(&mut command);
@@ -436,10 +495,19 @@ impl ShellDriver {
             command.env_remove("IBUS_ADDRESS");
             command.env("TUNA_CONTROL_SOCKET", control_socket);
             command.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            if restarted {
+                command.env(SHELL_RESTARTED_ENV, "1");
+            }
+            if safe_mode {
+                command.env(SHELL_SAFE_MODE_ENV, "1");
+            }
             command
         };
         match supervisor.poll(&mut remake, now_ms) {
             Ok(ChildEvent::Running) => {
+                if !had_child {
+                    self.spawned_at_ms = Some(now_ms);
+                }
                 self.reported_down = false;
                 self.reported_exhausted = false;
                 ShellStatus::Running
@@ -449,12 +517,13 @@ impl ShellDriver {
                 // the same absence stay silent.
                 if !self.reported_down {
                     self.events.push(SupervisorEvent::ShellExited { code });
-                    let delay_ms = supervisor.backoff_remaining_ms(now_ms);
+                    let delay_ms = self.supervisor.backoff_remaining_ms(now_ms);
                     self.events
                         .push(SupervisorEvent::RestartScheduled { delay_ms });
+                    self.note_exit(code, now_ms);
                     self.reported_down = true;
                 }
-                let delay_ms = supervisor.backoff_remaining_ms(now_ms);
+                let delay_ms = self.supervisor.backoff_remaining_ms(now_ms);
                 ShellStatus::Waiting { delay_ms }
             }
             Err(SuperviseError::BudgetExhausted) => {
@@ -642,6 +711,113 @@ mod tests {
         assert!(driver.has_child());
         assert!(driver.drain_events().is_empty());
         assert_eq!(driver.restarts_used(), 0);
+    }
+
+    /// A fake shell that appends its restart and safe-mode variables to
+    /// `log`, then exits with `code`.
+    fn env_logging_shell(dir: &std::path::Path, code: i32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("shell.sh");
+        let draft = dir.join("shell.txt");
+        std::fs::write(
+            &draft,
+            format!(
+                "#!/bin/sh\necho \"${{{SHELL_RESTARTED_ENV}:-0}} ${{{SHELL_SAFE_MODE_ENV}:-0}}\" >> {}\nexit {code}\n",
+                dir.join("log").display()
+            ),
+        )
+        .unwrap();
+        // Copied by a child process: a writable descriptor on the script
+        // held here could leak into a parallel test's fork and fail the
+        // spawn with ETXTBSY.
+        assert!(Command::new("cp")
+            .arg(&draft)
+            .arg(&bin)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    /// Poll until the child has exited and been reported, at `now`.
+    fn run_to_exit(driver: &mut ShellDriver, now: u64) {
+        for _ in 0..500 {
+            if matches!(driver.poll(now), ShellStatus::Waiting { .. }) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the fake shell never exited");
+    }
+
+    /// #1900: the first restart is marked restarted; the second fast
+    /// crash in a row switches later shells to safe mode, once.
+    #[test]
+    fn repeated_fast_crashes_start_the_shell_in_safe_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut driver = ShellDriver::new(
+            RestartPolicy::new(5, 10, 10),
+            env_logging_shell(dir.path(), 1),
+            "tuna-test.sock".to_owned(),
+            dir.path().join("control.sock"),
+        );
+        let mut now = 0;
+        assert_eq!(driver.poll(now), ShellStatus::Running);
+        run_to_exit(&mut driver, now);
+        assert!(!driver.safe_mode());
+        now += 100;
+        assert_eq!(driver.poll(now), ShellStatus::Running);
+        run_to_exit(&mut driver, now);
+        assert!(driver.safe_mode());
+        assert_eq!(
+            driver
+                .drain_events()
+                .iter()
+                .filter(|e| **e == SupervisorEvent::SafeMode)
+                .count(),
+            1
+        );
+        now += 100;
+        assert_eq!(driver.poll(now), ShellStatus::Running);
+        run_to_exit(&mut driver, now);
+        assert!(driver
+            .drain_events()
+            .iter()
+            .all(|e| *e != SupervisorEvent::SafeMode));
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(log.lines().collect::<Vec<_>>(), ["0 0", "1 0", "1 1"]);
+    }
+
+    /// A crash long after the start, or a clean exit, breaks the run.
+    #[test]
+    fn slow_or_clean_exits_do_not_count_toward_safe_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut driver = ShellDriver::new(
+            RestartPolicy::new(5, 10, 10),
+            env_logging_shell(dir.path(), 1),
+            "tuna-test.sock".to_owned(),
+            dir.path().join("control.sock"),
+        );
+        // Fast crash, then one that ran past the window.
+        assert_eq!(driver.poll(0), ShellStatus::Running);
+        run_to_exit(&mut driver, 0);
+        assert_eq!(driver.poll(100), ShellStatus::Running);
+        run_to_exit(&mut driver, 100 + FAST_CRASH_MS);
+        assert!(!driver.safe_mode());
+        // A clean exit also resets the count.
+        let clean = ShellDriver::new(
+            RestartPolicy::new(5, 10, 10),
+            env_logging_shell(dir.path(), 0),
+            "tuna-test.sock".to_owned(),
+            dir.path().join("control.sock"),
+        );
+        let mut clean = clean;
+        for t in [0, 100, 200] {
+            assert_eq!(clean.poll(t), ShellStatus::Running);
+            run_to_exit(&mut clean, t);
+        }
+        assert!(!clean.safe_mode());
     }
 
     #[test]
