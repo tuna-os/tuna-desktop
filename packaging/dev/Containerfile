@@ -1,0 +1,58 @@
+# tuna-dev: the Fedora 44 distrobox the tuna-desktop workflow builds and
+# runs proofs in (`just check`, `just proof <name>`), with everything the
+# nested GTK-shell proofs need, so a fresh machine needs no hand-installed
+# packages.
+#
+#   just dev-box                    # build this image, create the `tuna-dev` box
+#   distrobox enter tuna-dev -- just proof gtk-shell-proof --clipboard-only
+#
+# CI runs on Ubuntu (the gtk-shell job in .github/workflows/ci.yml); when a
+# proof there gains a tool, add Fedora's package for it here.
+FROM registry.fedoraproject.org/fedora:44
+
+# Build: the workspace's -sys crates (bindgen needs clang) and mold.
+# Proof: Xvfb/Xwayland, X input and capture, AT-SPI, the session daemons
+# and portals the nested session starts, fonts and locales.
+RUN dnf -y install --setopt=install_weak_deps=False --skip-unavailable \
+        gcc gcc-c++ clang clang-devel mold pkgconf-pkg-config git rsync \
+        meson ninja-build gettext desktop-file-utils ShellCheck jq which \
+        curl tar xz zstd unzip procps-ng lsof sudo \
+        glib2-devel gtk4-devel gtk4-layer-shell-devel libadwaita-devel libgweather-devel \
+        fontconfig-devel librsvg2 pipewire-devel gstreamer1-devel gstreamer1-plugins-base-devel \
+        libseat-devel libinput-devel systemd-devel libdrm-devel mesa-libgbm-devel \
+        mesa-libEGL-devel mesa-dri-drivers mesa-vulkan-drivers vulkan-loader-devel \
+        libxkbcommon-devel libxkbcommon-x11-devel wayland-devel wayland-protocols-devel \
+        pam-devel pam_wrapper libjpeg-turbo-devel libtiff-devel \
+        xorg-x11-server-Xvfb xorg-x11-server-Xwayland xorg-x11-xauth xdotool scrot \
+        xwininfo xprop xorg-x11-apps wayland-utils ffmpeg-free \
+        dbus-daemon at-spi2-core python3-gobject python3-pyatspi python3-pillow python3-pyyaml \
+        pipewire wireplumber pipewire-pulseaudio gstreamer1-plugins-good gstreamer1-plugin-pipewire \
+        gsettings-desktop-schemas gnome-settings-daemon gnome-keyring libsecret libnotify \
+        ibus ibus-gtk3 ibus-gtk4 ibus-libpinyin libayatana-appindicator-gtk3 \
+        xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak \
+        abattis-cantarell-fonts google-noto-sans-cjk-fonts glibc-all-langpacks \
+    && dnf clean all
+
+# The proofs load pam_wrapper from Debian's multiarch path, where CI's
+# Ubuntu keeps it (scripts/tuna-gtk-shell-proof PAM_WRAPPER_LIB); Fedora
+# keeps it in /usr/lib64.
+RUN if [ "$(uname -m)" = x86_64 ]; then \
+        mkdir -p /usr/lib/x86_64-linux-gnu \
+        && ln -s /usr/lib64/libpam_wrapper.so /usr/lib/x86_64-linux-gnu/libpam_wrapper.so \
+        && ln -s /usr/lib64/pam_wrapper /usr/lib/x86_64-linux-gnu/pam_wrapper; \
+    fi
+
+# Rust in the image, under /opt: distrobox shares $HOME, so a host
+# ~/.cargo, if there is one, still comes first on PATH. just and sccache as
+# the justfile expects them; sccache prebuilt, since building its LTO
+# release in the image runs out of memory.
+ARG SCCACHE_VERSION=0.21.0
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable \
+        --component clippy,rustfmt \
+    && curl --proto '=https' --tlsv1.2 -sSfL https://just.systems/install.sh | bash -s -- --to /usr/local/bin \
+    && curl --proto '=https' --tlsv1.2 -sSfL \
+        "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-$(uname -m)-unknown-linux-musl.tar.gz" \
+        | tar -xz --strip-components=1 -C /usr/local/bin --wildcards '*/sccache' \
+    && chmod -R a+rwX /opt/cargo /opt/rustup
