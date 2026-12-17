@@ -555,6 +555,9 @@ NO_LANE = [
     "scripts/lib/corral_*.py",
     "scripts/tuna-variant-qualification",
     "scripts/tuna-hero-media",
+    # The real-Chromium xdg_toplevel_drag stage (#1742): run by hand against an
+    # already isolated nested session; check runs its unit tests.
+    "scripts/tuna-toplevel-drag-proof",
     "scripts/tuna-coverage-report",
     "scripts/tuna-stress",
     "scripts/lib/vm_release*",
