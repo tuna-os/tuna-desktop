@@ -532,6 +532,10 @@ jobs:
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
+      # The keyboard brings its own icons to a process without the shell's
+      # (the greeter): every key icon resolves on a real display.
+      - name: On-screen keyboard icons on a display
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test icons
       # Every listed test just passed: the parity-ledger job resolves
       # the ledger's cargo:<name> references against this list.
       - run: cargo test --workspace -q -- --list --format terse > test-list.txt
