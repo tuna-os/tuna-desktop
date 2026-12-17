@@ -171,7 +171,7 @@ before decoding.
 - Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
   the built-in panel to its next transform as a temporary display
   configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
-- Overview blur (0.80): `CommandKind::SetOverviewBlur { enabled, sigma,
+- Overview blur (0.81): `CommandKind::SetOverviewBlur { enabled, sigma,
   brightness_milli }` (peers >=80) has the compositor draw the wallpaper
   blurred and dimmed behind the overview, as Blur my Shell's overview
   component does (`org.tuna.shell.blur overview`).
