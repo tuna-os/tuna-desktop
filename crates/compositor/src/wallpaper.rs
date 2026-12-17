@@ -275,6 +275,9 @@ pub struct Wallpaper {
     locked: Vec<(String, Size<i32, Logical>, MemoryRenderBuffer)>,
     /// Lock-screen blurs running on worker threads (see [`LockBlurs`]).
     lock_blurs: LockBlurs,
+    /// Blur my Shell's lock screen blur (sigma, brightness), or `None`
+    /// for GNOME 51's.
+    lock_look: Option<(f32, f32)>,
     /// What each output size last showed, with the picture it is fading
     /// out of (GNOME's background crossfade).
     shown: Vec<Shown<MemoryRenderBuffer>>,
@@ -287,6 +290,8 @@ pub struct Wallpaper {
     fades: FadeStats,
     /// The picture the last desktop refresh asked for (see [`Shown`]).
     picture: String,
+    /// Blurred copies made for static blur ([`Wallpaper::static_blurs`]).
+    static_blurs: u64,
 }
 
 /// How a blurred copy of the wallpaper looks: the lock screen's, or Blur
@@ -296,6 +301,31 @@ struct Blur {
     sigma: f32,
     brightness: f32,
     key: Option<String>,
+}
+
+impl Blur {
+    /// Blur my Shell's look (the overview's backdrop and static blur
+    /// share it): a gaussian of `sigma` physical pixels, then
+    /// `brightness` (0 to 1).
+    fn look(sigma: f32, brightness: f32) -> Self {
+        let brightness = brightness.clamp(0.0, 1.0);
+        Self {
+            sigma,
+            brightness,
+            key: Some(format!("blur:{}:{}", sigma.to_bits(), brightness.to_bits())),
+        }
+    }
+
+    /// What a blurred copy of `uri`'s picture is cached under, beside its
+    /// output size: the lock's keeps the bare URI, other looks add theirs.
+    /// A new picture, look or (through `sigma` in physical pixels) scale
+    /// is a new copy; the output size is the cache's other half.
+    fn cache_key(&self, uri: &str) -> String {
+        match &self.key {
+            Some(key) => format!("{uri}\n{key}"),
+            None => uri.to_owned(),
+        }
+    }
 }
 
 /// The lock screen's blur (`tuna_wallpaper::blur_dim_argb`, a CPU box
@@ -1356,8 +1386,22 @@ impl Wallpaper {
             .collect()
     }
 
+    /// Blur my Shell's lockscreen blur (sigma, brightness), or `None` for
+    /// GNOME 51's.
+    pub fn set_lock_blur(&mut self, look: Option<(f32, f32)>) {
+        self.lock_look = look;
+    }
+
+    /// The lock screen's sigma and brightness now.
+    pub fn lock_blur(&self) -> (f32, f32) {
+        self.lock_look.unwrap_or((
+            tuna_wallpaper::LOCK_BLUR_SIGMA,
+            tuna_wallpaper::LOCK_BRIGHTNESS,
+        ))
+    }
+
     /// GNOME's lock-screen background over a `w` x `h` output: the
-    /// wallpaper blurred and dimmed (`tuna_wallpaper::LOCK_*`), cached
+    /// wallpaper blurred and dimmed (`tuna_wallpaper::LOCK_*`, or Blur my Shell's [`Self::set_lock_blur`]), cached
     /// per URI and size. `None` while the picture is still decoding or
     /// when there is none (the caller clears to the dimmed
     /// primary-color).
@@ -1380,9 +1424,13 @@ impl Wallpaper {
             output,
             uri,
             Blur {
-                sigma: tuna_wallpaper::LOCK_BLUR_SIGMA,
-                brightness: tuna_wallpaper::LOCK_BRIGHTNESS,
-                key: None,
+                sigma: self.lock_blur().0,
+                brightness: self.lock_blur().1,
+                // GNOME's copies keep the bare URI; Blur my Shell's add
+                // their look.
+                key: self
+                    .lock_look
+                    .map(|(s, b)| format!("lock:{}:{}", s.to_bits(), b.to_bits())),
             },
             lift,
             alpha,
@@ -1406,23 +1454,68 @@ impl Wallpaper {
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let output = Size::<i32, Logical>::from((w, h));
         let uri = self.refresh_picture(output, false, geometry)?;
-        let key = format!(
-            "overview:{}:{}",
-            sigma.to_bits(),
-            brightness.clamp(0.0, 1.0).to_bits()
-        );
         self.blurred_element(
             renderer,
             output,
             uri,
-            Blur {
-                sigma,
-                brightness: brightness.clamp(0.0, 1.0),
-                key: Some(key),
-            },
+            Blur::look(sigma, brightness),
             0,
             alpha,
         )
+    }
+
+    /// Blur my Shell's static blur over a `w` x `h` output: the part
+    /// `source` (frame pixels, [`crate::background_blur::static_source`])
+    /// of the desktop's wallpaper blurred with a gaussian of `sigma`
+    /// physical pixels and multiplied by `brightness`, at `alpha`, drawn
+    /// where it lies. The blurred copy is the overview's
+    /// ([`overview_element`](Self::overview_element)): one per URI, output
+    /// size and look, made once on a worker. `None` while it is being made
+    /// or without a picture: the blur stays live meanwhile.
+    pub fn static_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        (w, h): (i32, i32),
+        geometry: Geometry,
+        (sigma, brightness): (f32, f32),
+        source: Rectangle<i32, Physical>,
+        alpha: f32,
+    ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
+        let output = Size::<i32, Logical>::from((w, h));
+        let uri = self.refresh_picture(output, false, geometry)?;
+        let fresh = !self.has_blurred(&uri, output, &Blur::look(sigma, brightness));
+        let buffer = self.blurred_buffer(output, uri, Blur::look(sigma, brightness))?;
+        if fresh {
+            self.static_blurs += 1;
+        }
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            Point::<f64, Physical>::from((f64::from(source.loc.x), f64::from(source.loc.y))),
+            &buffer,
+            (alpha < 1.0).then_some(alpha),
+            Some(Rectangle::new(
+                (f64::from(source.loc.x), f64::from(source.loc.y)).into(),
+                (f64::from(source.size.w), f64::from(source.size.h)).into(),
+            )),
+            Some((source.size.w, source.size.h).into()),
+            Kind::Unspecified,
+        )
+        .ok()
+    }
+
+    /// How many blurred copies static blur has made: one per picture,
+    /// output size and look, never one a frame.
+    pub fn static_blurs(&self) -> u64 {
+        self.static_blurs
+    }
+
+    /// Whether `uri`'s picture over `output` is already blurred as
+    /// `blur` says.
+    fn has_blurred(&self, uri: &str, output: Size<i32, Logical>, blur: &Blur) -> bool {
+        let cached = blur.cache_key(uri);
+        self.locked
+            .iter()
+            .any(|(u, s, _)| *u == cached && *s == output)
     }
 
     /// `uri`'s picture over `output`, blurred and dimmed as `blur` says
@@ -1436,12 +1529,28 @@ impl Wallpaper {
         lift: i32,
         alpha: f32,
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
+        let buffer = self.blurred_buffer(output, uri, blur)?;
+        MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            Point::<f64, Physical>::from((0.0, -f64::from(lift))),
+            &buffer,
+            (alpha < 1.0).then_some(alpha),
+            None,
+            Some(output),
+            Kind::Unspecified,
+        )
+        .ok()
+    }
+
+    /// The cached blurred copy behind [`blurred_element`](Self::blurred_element).
+    fn blurred_buffer(
+        &mut self,
+        output: Size<i32, Logical>,
+        uri: String,
+        blur: Blur,
+    ) -> Option<MemoryRenderBuffer> {
         let (w, h) = (output.w, output.h);
-        // The lock's copies keep the bare URI; other looks add theirs.
-        let cached = match &blur.key {
-            Some(key) => format!("{uri}\n{key}"),
-            None => uri.clone(),
-        };
+        let cached = blur.cache_key(&uri);
         if !self
             .locked
             .iter()
@@ -1482,20 +1591,10 @@ impl Wallpaper {
                 ),
             ));
         }
-        let (_, size, buffer) = self
-            .locked
+        self.locked
             .iter()
-            .find(|(u, s, _)| *u == cached && *s == output)?;
-        MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            Point::<f64, Physical>::from((0.0, -f64::from(lift))),
-            buffer,
-            (alpha < 1.0).then_some(alpha),
-            None,
-            Some(*size),
-            Kind::Unspecified,
-        )
-        .ok()
+            .find(|(u, s, _)| *u == cached && *s == output)
+            .map(|(_, _, buffer)| buffer.clone())
     }
 
     /// Read the drop file if it may have changed and start or collect the
@@ -2764,16 +2863,26 @@ mod tests {
     #[test]
     fn lock_element_never_blurs_on_the_calling_thread() {
         // The render path asks LockBlurs, which spawns; the blur itself
-        // must not appear inline in lock_element (or the overview's, which
-        // shares it) again.
+        // must not appear inline in lock_element (or the overview's and
+        // static blur's, which share it) again.
         let source = include_str!("wallpaper.rs");
-        let start = source.find("fn blurred_element(").unwrap();
+        let start = source.find("fn blurred_buffer(").unwrap();
         let end = start + source[start..].find("\n    }\n").unwrap();
         let body = &source[start..end];
         assert!(body.contains(".lock_blurs") && body.contains(".poll(&cached, output, full"));
         assert_eq!(body.matches("blur_dim_argb(").count(), 1);
         let closure = body.find("|full, size|").unwrap();
         assert!(body.find("blur_dim_argb(").unwrap() > closure);
+    }
+
+    #[test]
+    fn the_lock_keeps_gnomes_blur_until_blur_my_shell_sets_one() {
+        let mut wallpaper = Wallpaper::new();
+        assert_eq!(wallpaper.lock_blur(), (20.0, 0.65));
+        wallpaper.set_lock_blur(Some((15.0, 0.6)));
+        assert_eq!(wallpaper.lock_blur(), (15.0, 0.6));
+        wallpaper.set_lock_blur(None);
+        assert_eq!(wallpaper.lock_blur(), (20.0, 0.65));
     }
 
     #[test]
@@ -4402,5 +4511,41 @@ mod tests {
             1,
             "the picture on screen stays until the new layout's is ready"
         );
+    }
+}
+
+#[cfg(test)]
+mod static_blur_tests {
+    use super::Blur;
+
+    /// Static blur's cached copy is made again only when what it shows
+    /// changes: the picture, the look (sigma, brightness) or the scale
+    /// (sigma is in physical pixels). The output size, its mode, is the
+    /// cache's other half. The overview's backdrop shares the copy.
+    #[test]
+    fn a_blurred_copy_is_one_per_picture_look_and_scale() {
+        let uri = "file:///wallpaper.png";
+        let key = |sigma: f32, brightness: f32| Blur::look(sigma, brightness).cache_key(uri);
+        assert_eq!(key(12.0, 1.0), key(12.0, 1.0));
+        // The overview's look and the bar's, when the same, share it.
+        assert_eq!(key(15.0, 0.6), Blur::look(15.0, 0.6).cache_key(uri));
+        assert_ne!(
+            key(12.0, 1.0),
+            Blur::look(12.0, 1.0).cache_key("file:///other.png")
+        );
+        assert_ne!(key(12.0, 1.0), key(15.0, 1.0), "a new sigma");
+        assert_ne!(key(12.0, 1.0), key(12.0, 0.6), "a new brightness");
+        // Scale 2 doubles the physical sigma.
+        assert_ne!(key(12.0, 1.0), key(24.0, 1.0), "a new scale");
+        // Brightness past 1 is 1, as the overview's.
+        assert_eq!(key(12.0, 1.5), key(12.0, 1.0));
+        // The lock screen's copy keeps the bare URI, apart from these.
+        let lock = Blur {
+            sigma: 12.0,
+            brightness: 1.0,
+            key: None,
+        };
+        assert_eq!(lock.cache_key(uri), uri);
+        assert_ne!(lock.cache_key(uri), key(12.0, 1.0));
     }
 }

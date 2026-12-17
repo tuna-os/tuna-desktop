@@ -12,6 +12,26 @@
 #   overview      the overview open: GNOME's see-through bar, the dash
 #   near          a maximized window reaches the bar
 #   on-again      the window is gone
+#   banner        a critical notification's banner (#1946)
+#   banner-off    the same with Blur my Shell's blur-notifications off
+#   date-menu     the date menu open from the bar's clock
+#   dialog        the run dialog (Alt+F2) over its dimmed backdrop
+#   dialog-behind-off  the same with blur-behind-dialogs off
+#   screenshot    the screenshot UI (Print)
+#   screenshot-square  the same with screenshot-corner-radius 0
+#   lock-default, lock-pipeline, lock-off  the lock screen's blur as the
+#                 compositor holds it: GNOME's, Blur my Shell's lockscreen
+#                 pipeline, and that component's blur off
+#   components-light, components-dark  the overview with Blur my Shell's
+#                 style-components 0 and 1
+#   static-empty  Dash to Dock's dock on (shown, no strut) and the bar kept
+#                 blurred near windows: both blurred static (Blur my
+#                 Shell's static-blur defaults), over the wallpaper only
+#   static        a maximized solid white window under the dock
+#   static-later  the same after pointer motion repainted frames (its
+#                 json has the compositor's static_blur counters)
+#   dynamic       static-blur off for the bar and the dock: the window
+#                 shows through the dock's live blur
 #   off-again     disabled while the shell runs
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -87,7 +107,7 @@ PANEL='.layers[] | select(.namespace == "tuna-panel")'
 capture() {
     sleep 2
     scrot -o "$OUT/shell-$1.png"
-    jq '{layers}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
+    jq '{layers, lock_blur}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
 }
 # overview STEP: open the overview (Super), capture STEP, close it.
 overview() {
@@ -119,6 +139,118 @@ kill "$client"
 wait_for ".windows | length == 0"
 wait_for "$PANEL | .blur_region != null"
 capture on-again
+# The pop-ups (#1946). A critical banner stays until it is closed.
+POPUP=org.tuna.shell.blur-my-shell.popup
+BANNER='.layers[] | select(.namespace == "tuna-shell-banners")'
+note="$(gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.Notify \
+    blur-proof 0 '' 'Blur proof' 'A banner over the stripes' '[]' '{"urgency": <byte 2>}' 0 |
+    sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
+wait_for "$BANNER | .blur_region != null"
+capture banner
+gsettings set "$POPUP" blur-notifications false
+wait_for "[$BANNER] | length > 0 and all(.blur_region == null)"
+capture banner-off
+gsettings reset "$POPUP" blur-notifications
+gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.CloseNotification "$note" >/dev/null
+wait_for "[$BANNER] | all(.blur_region == null)"
+# The date menu: a popup of the bar, from its clock in the middle.
+xdotool mousemove --window "$wid" 960 16 click 1
+wait_for '.layers | any(.parent == "tuna-panel" and .blur_region != null)'
+capture date-menu
+xdotool key --clearmodifiers Escape
+wait_for '.layers | all(.parent != "tuna-panel")'
+# A modal dialog's dimmed backdrop, then the dialog's card alone.
+RUN='.layers[] | select(.namespace == "tuna-run-dialog")'
+AREA='(.blur_region // [] | map(.[2] * .[3]) | add // 0)'
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers alt+F2
+wait_for "$RUN | $AREA == .rect[2] * .rect[3]"
+capture dialog
+gsettings set "$POPUP" blur-behind-dialogs false
+wait_for "$RUN | $AREA > 0 and $AREA < .rect[2] * .rect[3]"
+capture dialog-behind-off
+gsettings reset "$POPUP" blur-behind-dialogs
+xdotool key --clearmodifiers Escape
+wait_for "[$RUN] | length == 0"
+# The screenshot UI's panel: GNOME's 32 px corners, then square.
+SHOT='.layers[] | select(.namespace == "tuna-screenshot-ui")'
+xdotool key --clearmodifiers Print
+wait_for "[$SHOT | select(.blur_region != null)] | length == 1"
+capture screenshot
+gsettings set "$POPUP" override-corner-radii true
+gsettings set "$POPUP" screenshot-corner-radius 0
+wait_for "[$SHOT | select(.blur_region != null) | .blur_region | length] == [1]"
+capture screenshot-square
+gsettings reset "$POPUP" override-corner-radii
+gsettings reset "$POPUP" screenshot-corner-radius
+xdotool key --clearmodifiers Escape
+wait_for "[$SHOT] | length == 0"
+# The lock screen's blur: GNOME's until Blur my Shell's lockscreen
+# pipeline is set, and GNOME's again with that component's blur off.
+LOCK=org.tuna.shell.blur-my-shell.lockscreen
+capture lock-default
+gsettings set org.tuna.shell.blur-my-shell pipelines \
+    "{'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'e0'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>]>}, 'pipeline_lock': {'name': <'Lock'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'e1'>, 'params': <{'unscaled_radius': <50>, 'brightness': <0.5>}>}>]>}}"
+gsettings set "$LOCK" pipeline-auto-mode false
+gsettings set "$LOCK" pipeline pipeline_lock
+wait_for '.lock_blur.sigma == 25'
+capture lock-pipeline
+gsettings set "$LOCK" blur false
+wait_for '.lock_blur.sigma == 20'
+capture lock-off
+for key in blur pipeline pipeline-auto-mode; do gsettings reset "$LOCK" "$key"; done
+gsettings reset org.tuna.shell.blur-my-shell pipelines
+# The overview's components in Blur my Shell's light and dark styles.
+gsettings set org.tuna.shell.blur-my-shell.overview style-components 0
+overview components-light "$DASH | .blur_region != null"
+gsettings set org.tuna.shell.blur-my-shell.overview style-components 1
+overview components-dark "$DASH | .blur_region != null"
+gsettings reset org.tuna.shell.blur-my-shell.overview style-components
+wait_for "$PANEL | .blur_region != null"
+# Blur my Shell's static blur: the dock over a white window. Windows
+# cannot go under the bar (its strip is outside the work area), but they
+# do under a dock that is always shown without a strut.
+gsettings set org.tuna.shell.blur panel-opaque-near-windows false
+gsettings set org.tuna.shell.dock intellihide false
+gsettings set org.tuna.shell.dock autohide false
+gsettings set org.tuna.shell.dock enabled true
+wait_for "($DASH | .blur_region != null) and ($DASH | .blur_static) and ($PANEL | .blur_static)"
+capture_state() {
+    jq '{layers, windows: [.windows[] | {app_id, rect}], static_blur}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
+}
+sleep 2
+scrot -o "$OUT/shell-static-empty.png"
+capture_state static-empty
+WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" white >"$OUT/shell-white.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for ".windows | any(.app_id == \"org.tuna.BlurProbe.White\")"
+wait_for "$PANEL | .blur_region != null"
+sleep 2
+scrot -o "$OUT/shell-static.png"
+capture_state static
+# Frames drawn with the static blur (pointer motion repaints the cursor),
+# with no new blurred copy and no live blur pass.
+for x in 300 600 900 1200 900 600; do
+    xdotool mousemove "$x" 600
+    sleep 0.3
+done
+sleep 1
+scrot -o "$OUT/shell-static-later.png"
+capture_state static-later
+gsettings set org.tuna.shell.blur-my-shell.panel static-blur false
+gsettings set org.tuna.shell.blur-my-shell.dash-to-dock static-blur false
+wait_for "($DASH | .blur_static | not) and ($PANEL | .blur_static | not)"
+sleep 2
+scrot -o "$OUT/shell-dynamic.png"
+capture_state dynamic
+kill "$client"
+wait_for ".windows | length == 0"
+gsettings reset org.tuna.shell.blur-my-shell.panel static-blur
+gsettings reset org.tuna.shell.blur-my-shell.dash-to-dock static-blur
+gsettings reset org.tuna.shell.dock enabled
 gsettings set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again

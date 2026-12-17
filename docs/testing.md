@@ -2323,7 +2323,7 @@ its own GTK shell (the frost runs above start none, `no-shell.sh`) at
 columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
-overview, near, on-again and off-again):
+overview, near, on-again, the pop-up steps and off-again):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2337,6 +2337,21 @@ overview, near, on-again and off-again):
 - G-SHELL-BLUR-NEAR: a maximized window turns the bar opaque (no region),
   and the blur returns once the window is gone (`WindowNearPanel`).
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
+- G-SHELL-BLUR-BANNER: a critical notification's banner commits a region
+  and the stripes behind it are smoothed (median neighbour step under
+  16); Blur my Shell's `popup blur-notifications` off drops the region.
+- G-SHELL-BLUR-DATE-MENU: the date menu, a popup of the bar (listed in the
+  state's `layers[]` as `tuna-panel/popup`), commits its rounded box.
+- G-SHELL-BLUR-DIALOG-BACKDROP: the run dialog blurs its whole dimmed
+  backdrop; `blur-behind-dialogs` off leaves only its card's region.
+- G-SHELL-BLUR-SCREENSHOT: the screenshot UI's panel commits its rounded
+  box, one rectangle with `override-corner-radii` and
+  `screenshot-corner-radius` 0.
+- G-SHELL-BLUR-LOCK: the compositor's lock blur is GNOME 51's (sigma 20,
+  brightness 0.65) until Blur my Shell's lockscreen pipeline is set, then
+  the pipeline's, and GNOME's again with the component's `blur` off.
+- G-SHELL-BLUR-COMPONENTS: `overview style-components` 0 (light) draws the
+  overview's search entry lighter than 1 (dark).
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp

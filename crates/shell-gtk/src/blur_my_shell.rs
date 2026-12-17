@@ -13,11 +13,19 @@
 //!   (`effects/blur/dual_kawase_params.js`). A pipeline the part names
 //!   that does not exist is `pipeline_default`, as the extension's
 //!   settings updater repairs it (`queue_missing_pipeline_references`).
+//!   Its `color`, `noise` and `luminosity` effects come with it, in
+//!   pipeline order, for the compositor to draw after the blur
+//!   ([`tuna_shell_control::blur_effect`]); `refraction`, `wave` and the
+//!   rest are left `undrawn`.
 //!   The root `sigma` and `brightness` are read only without pipelines,
 //!   as Blur my Shell 1 kept them; its migration made a radius of twice
 //!   sigma (`migrate_dynamic_blur_pipelines`).
+//! - `static-blur` per part (panel and dash-to-dock on, popup and
+//!   applications off, the extension's defaults), and the root
+//!   `power-saver` (blur.rs).
 
 use gio::prelude::*;
+use tuna_shell_control::{BlurEffect, BlurPart, PartBlurStyle, MAX_BLUR_EFFECTS};
 
 /// Blur my Shell's blur effects: the current dual Kawase blur and the
 /// gaussian blurs of earlier pipelines.
@@ -35,7 +43,10 @@ pub struct PipelineBlur {
     pub radius: f64,
     /// What the blurred backdrop is multiplied by, 0 to 1.
     pub brightness: f64,
-    /// The pipeline's other effects, which Tuna does not draw yet.
+    /// The pipeline's `color`, `noise` and `luminosity` effects, in
+    /// order, at most [`MAX_BLUR_EFFECTS`].
+    pub effects: Vec<BlurEffect>,
+    /// The pipeline's other effects, which Tuna does not draw.
     pub undrawn: Vec<String>,
 }
 
@@ -48,6 +59,67 @@ impl PipelineBlur {
             (self.brightness * 1000.0).round() as u32,
         )
     }
+
+    /// `part`'s look for `SetBlurStyles`.
+    pub fn style(&self, part: BlurPart) -> PartBlurStyle {
+        let (sigma, brightness_milli) = self.wire();
+        PartBlurStyle {
+            part,
+            sigma,
+            brightness_milli,
+            effects: self.effects.clone(),
+        }
+    }
+}
+
+/// A param in thousandths, clamped to `lo..=hi` (upstream's `utils.clamp`).
+fn milli(value: Option<f64>, default: f64, lo: f64, hi: f64) -> f64 {
+    (value.unwrap_or(default).clamp(lo, hi) * 1000.0).round()
+}
+
+/// The effect `kind` with `param`, if Tuna draws it, with upstream's
+/// defaults for a param it leaves out.
+fn drawn_effect(
+    kind: &str,
+    param: &dyn Fn(&str) -> Option<f64>,
+    color: Option<[f64; 4]>,
+) -> Option<BlurEffect> {
+    match kind {
+        "color" => {
+            let rgba = color.unwrap_or([0.0; 4]);
+            Some(BlurEffect::Color {
+                rgba_milli: rgba.map(|c| milli(Some(c), 0.0, 0.0, 1.0) as u16),
+                blend_mode: param("blend_mode").unwrap_or(0.0).clamp(0.0, 17.0).round() as u8,
+            })
+        }
+        "noise" => Some(BlurEffect::Noise {
+            noise_milli: milli(param("noise"), 0.4, 0.0, 1.0) as u16,
+            lightness_milli: milli(param("lightness"), 0.4, 0.0, 2.0) as u16,
+        }),
+        "luminosity" => Some(BlurEffect::Luminosity {
+            brightness_shift_milli: milli(param("brightness_shift"), 0.0, -1.0, 1.0) as i16,
+            brightness_multiplicator_milli: milli(param("brightness_multiplicator"), 1.0, 0.0, 2.0)
+                as u16,
+            contrast_milli: milli(param("contrast"), 1.0, 0.0, 2.0) as u16,
+            contrast_center_milli: milli(param("contrast_center"), 0.5, 0.0, 1.0) as u16,
+            saturation_multiplicator_milli: milli(param("saturation_multiplicator"), 1.0, 0.0, 2.0)
+                as u16,
+        }),
+        _ => None,
+    }
+}
+
+/// A `color` param: Blur my Shell's `(dddd)`, or an array of numbers.
+fn rgba(value: &glib::Variant) -> Option<[f64; 4]> {
+    let value = value.as_variant().unwrap_or_else(|| value.clone());
+    if !value.is_container() || value.n_children() != 4 {
+        return None;
+    }
+    let mut rgba = [0.0; 4];
+    for (i, c) in rgba.iter_mut().enumerate() {
+        *c = number(&value.child_value(i))?;
+    }
+    Some(rgba)
 }
 
 /// A number in an effect's params: Blur my Shell writes doubles, and
@@ -81,6 +153,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
         .lookup_value("effects", None)
         .filter(|effects| effects.is_container());
     let mut blur = None;
+    let mut effects_drawn = Vec::new();
     let mut undrawn = Vec::new();
     for effect in effects.iter().flat_map(|effects| effects.iter()) {
         let effect = effect.as_variant().unwrap_or(effect);
@@ -94,12 +167,6 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
         else {
             continue;
         };
-        if !BLUR_EFFECTS.contains(&kind.as_str()) || blur.is_some() {
-            if !BLUR_EFFECTS.contains(&kind.as_str()) {
-                undrawn.push(kind);
-            }
-            continue;
-        }
         let params = effect
             .lookup_value("params", Some(glib::VariantTy::VARDICT))
             .map(|p| glib::VariantDict::new(Some(&p)));
@@ -109,6 +176,22 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
                 .and_then(|p| p.lookup_value(name, None))
                 .and_then(|v| number(&v))
         };
+        if !BLUR_EFFECTS.contains(&kind.as_str()) {
+            let color = params
+                .as_ref()
+                .and_then(|p| p.lookup_value("color", None))
+                .and_then(|v| rgba(&v));
+            match drawn_effect(&kind, &param, color) {
+                Some(effect) if effects_drawn.len() < MAX_BLUR_EFFECTS => {
+                    effects_drawn.push(effect)
+                }
+                _ => undrawn.push(kind),
+            }
+            continue;
+        }
+        if blur.is_some() {
+            continue;
+        }
         let radius = param("unscaled_radius").or_else(|| param("radius"));
         blur = Some((
             radius.unwrap_or(30.0).clamp(0.0, 100.0),
@@ -119,6 +202,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
     Some(PipelineBlur {
         radius,
         brightness,
+        effects: effects_drawn,
         undrawn,
     })
 }
@@ -186,9 +270,91 @@ pub fn switch(part: Option<&gio::Settings>, key: &str) -> bool {
     }
 }
 
+/// A Blur my Shell switch whose default is `default`: `key` in `part`,
+/// `default` when the schema or key is missing.
+pub fn flag(part: Option<&gio::Settings>, key: &str, default: bool) -> bool {
+    match part {
+        Some(part) if has_key(part, key) => part.boolean(key),
+        _ => default,
+    }
+}
+
+/// Blur my Shell's `power-saver`: while the power profile is Power Saver
+/// (`saving`) and the root key is on (its default), nothing is blurred
+/// (`_update_power_saver` in extension.js).
+pub fn paused(root: Option<&gio::Settings>, saving: bool) -> bool {
+    saving && flag(root, "power-saver", true)
+}
+
 /// Blur my Shell's dash style: `style-dash-to-dock` 0 is transparent.
 pub fn dash_transparent(dash: Option<&gio::Settings>) -> bool {
     dash.is_some_and(|d| has_key(d, "style-dash-to-dock") && d.int("style-dash-to-dock") == 0)
+}
+
+/// A popup corner radius key of Blur my Shell's (`screenshot-corner-radius`
+/// ...), in logical pixels, only while `override-corner-radii` is on: off
+/// (the default), the extension keeps the theme's corners
+/// (`blur_surface.js` `uses_themed_radius`).
+pub fn corner_radius(popup: Option<&gio::Settings>, key: &str) -> Option<u32> {
+    let popup = popup?;
+    if !(has_key(popup, "override-corner-radii") && popup.boolean("override-corner-radii")) {
+        return None;
+    }
+    has_key(popup, key).then(|| popup.int(key).clamp(0, 999) as u32)
+}
+
+/// Blur my Shell's style for the overview's components
+/// (`overview.js` `OVERVIEW_COMPONENTS_STYLE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComponentStyle {
+    Light,
+    Dark,
+    Transparent,
+}
+
+/// The overview's `style-components` (0 light, 1 dark, 2 transparent,
+/// 3 automatic: light or dark by the shell's style, `get_component_style`),
+/// or `None` with `override-overview-component-style` off.
+pub fn overview_components(overview: Option<&gio::Settings>, dark: bool) -> Option<ComponentStyle> {
+    let automatic = if dark {
+        ComponentStyle::Dark
+    } else {
+        ComponentStyle::Light
+    };
+    let Some(overview) = overview else {
+        return Some(automatic);
+    };
+    if has_key(overview, "override-overview-component-style")
+        && !overview.boolean("override-overview-component-style")
+    {
+        return None;
+    }
+    let style = if has_key(overview, "style-components") {
+        overview.int("style-components")
+    } else {
+        3
+    };
+    Some(match style {
+        0 => ComponentStyle::Light,
+        1 => ComponentStyle::Dark,
+        2 => ComponentStyle::Transparent,
+        _ => automatic,
+    })
+}
+
+/// The lock screen's blur from Blur my Shell's `lockscreen` component:
+/// its pipeline's blur while its `blur` is on and the extension has
+/// pipelines; `None` keeps GNOME 51's own (sigma 20, brightness 0.65),
+/// which the extension leaves alone too when its `blur` is off.
+pub fn lock_blur(
+    root: Option<&gio::Settings>,
+    lockscreen: Option<&gio::Settings>,
+    dark: bool,
+) -> Option<PipelineBlur> {
+    if !switch(lockscreen, "blur") {
+        return None;
+    }
+    part_blur(root, lockscreen, dark)
 }
 
 #[cfg(test)]
@@ -223,15 +389,90 @@ mod tests {
         assert_eq!(default.wire(), (15, 600));
         let migrated = pipeline_blur(&pipelines, "pipeline_migrated_dynamic_blur").unwrap();
         assert_eq!(migrated.wire(), (30, 600));
-        // An int32 brightness, and the colour Tuna does not draw yet.
+        // An int32 brightness, and its colour.
         let light = pipeline_blur(&pipelines, "pipeline_default_light").unwrap();
         assert_eq!((light.radius, light.brightness), (30.0, 1.0));
-        assert_eq!(light.undrawn, vec!["color".to_owned()]);
-        // No blur effect: nothing blurred.
+        assert!(light.undrawn.is_empty());
+        assert_eq!(light.effects.len(), 1);
+        // No blur effect: nothing blurred, the other effects drawn.
         let glass = pipeline_blur(&pipelines, "pipeline_liquid_glass").unwrap();
         assert_eq!((glass.radius, glass.brightness), (0.0, 1.0));
-        assert_eq!(glass.undrawn, ["luminosity", "refraction", "noise"]);
+        assert_eq!(glass.undrawn, ["refraction"]);
         assert!(pipeline_blur(&pipelines, "pipeline_missing").is_none());
+    }
+
+    /// Blur my Shell's three stock pipelines with effects, parsed into
+    /// what `SetBlurStyles` sends.
+    #[test]
+    fn the_stock_pipelines_parse_into_their_effects() {
+        let pipelines = owner_pipelines();
+        let light = pipeline_blur(&pipelines, "pipeline_default_light").unwrap();
+        assert_eq!(
+            light.style(BlurPart::Panel),
+            PartBlurStyle {
+                part: BlurPart::Panel,
+                sigma: 15,
+                brightness_milli: 1000,
+                effects: vec![BlurEffect::Color {
+                    rgba_milli: [1000, 1000, 1000, 500],
+                    blend_mode: 3,
+                }],
+            }
+        );
+        let dark = pipeline_blur(&pipelines, "pipeline_classic_dark_background").unwrap();
+        assert_eq!(dark.wire(), (15, 600));
+        assert_eq!(
+            dark.effects,
+            [BlurEffect::Color {
+                rgba_milli: [400, 400, 400, 350],
+                blend_mode: 17,
+            }]
+        );
+        assert!(dark.undrawn.is_empty());
+        let glass = pipeline_blur(&pipelines, "pipeline_liquid_glass").unwrap();
+        assert_eq!(glass.wire(), (0, 1000));
+        assert_eq!(
+            glass.effects,
+            [
+                BlurEffect::Luminosity {
+                    brightness_shift_milli: 0,
+                    brightness_multiplicator_milli: 1000,
+                    contrast_milli: 1000,
+                    contrast_center_milli: 500,
+                    saturation_multiplicator_milli: 1100,
+                },
+                // Upstream's default lightness, 0.4.
+                BlurEffect::Noise {
+                    noise_milli: 100,
+                    lightness_milli: 400,
+                },
+            ]
+        );
+        assert_eq!(glass.undrawn, ["refraction"]);
+        for part in BlurPart::ALL {
+            assert!(glass.style(part).valid());
+        }
+        // Out-of-range params clamp to upstream's bounds.
+        let wild = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'p': {'effects': <[<{'type': <'color'>, 'params': <{'color': <(2.0, -1.0, 0.5, 9.0)>, 'blend_mode': <40>}>}>, <{'type': <'noise'>, 'params': <{'noise': <5.0>, 'lightness': <-3.0>}>}>, <{'type': <'wave'>}>]>}}",
+        )
+        .unwrap();
+        let wild = pipeline_blur(&wild, "p").unwrap();
+        assert_eq!(
+            wild.effects,
+            [
+                BlurEffect::Color {
+                    rgba_milli: [1000, 0, 500, 1000],
+                    blend_mode: 17,
+                },
+                BlurEffect::Noise {
+                    noise_milli: 1000,
+                    lightness_milli: 0,
+                },
+            ]
+        );
+        assert_eq!(wild.undrawn, ["wave"]);
     }
 
     #[test]
@@ -291,6 +532,7 @@ mod tests {
             ("org.tuna.shell.blur-my-shell.popup", "popup"),
             ("org.tuna.shell.blur-my-shell.appfolder", "appfolder"),
             ("org.tuna.shell.blur-my-shell.overview", "overview"),
+            ("org.tuna.shell.blur-my-shell.lockscreen", "lockscreen"),
         ];
         for (id, part) in paths {
             let settings = fixture.settings(id);
@@ -317,6 +559,10 @@ mod tests {
             "blur-osds",
             "blur-switchers",
             "blur-dialogs",
+            "blur-candidates",
+            "blur-keyboard",
+            "blur-screenshot",
+            "blur-behind-dialogs",
         ] {
             assert!(switch(Some(&popup), key), "{key}");
             assert_eq!(
@@ -345,6 +591,147 @@ mod tests {
                 .as_str(),
             "a{sa{sv}}"
         );
+    }
+
+    #[test]
+    fn the_screenshot_corner_radius_applies_only_with_override_corner_radii() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        let schema = popup.settings_schema().unwrap();
+        assert_eq!(
+            schema.key("screenshot-corner-radius").value_type().as_str(),
+            "i"
+        );
+        assert_eq!(
+            schema.key("override-corner-radii").value_type().as_str(),
+            "b"
+        );
+        // The extension's defaults: the theme's corners.
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            None
+        );
+        assert_eq!(corner_radius(None, "screenshot-corner-radius"), None);
+        popup.set_boolean("override-corner-radii", true).unwrap();
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            Some(32)
+        );
+        popup.set_int("screenshot-corner-radius", 0).unwrap();
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            Some(0)
+        );
+        popup.set_int("screenshot-corner-radius", -5).unwrap();
+        assert_eq!(
+            corner_radius(Some(&popup), "screenshot-corner-radius"),
+            Some(0)
+        );
+        assert_eq!(corner_radius(Some(&popup), "no-such-radius"), None);
+    }
+
+    #[test]
+    fn style_components_follow_the_key_or_the_shell_style() {
+        let fixture = fixture();
+        let overview = fixture.settings("org.tuna.shell.blur-my-shell.overview");
+        let schema = overview.settings_schema().unwrap();
+        assert_eq!(schema.key("style-components").value_type().as_str(), "i");
+        // 3, automatic: the shell's style.
+        assert_eq!(
+            overview_components(Some(&overview), true),
+            Some(ComponentStyle::Dark)
+        );
+        assert_eq!(
+            overview_components(Some(&overview), false),
+            Some(ComponentStyle::Light)
+        );
+        assert_eq!(overview_components(None, true), Some(ComponentStyle::Dark));
+        for (value, style) in [
+            (0, ComponentStyle::Light),
+            (1, ComponentStyle::Dark),
+            (2, ComponentStyle::Transparent),
+            (7, ComponentStyle::Dark),
+        ] {
+            overview.set_int("style-components", value).unwrap();
+            assert_eq!(
+                overview_components(Some(&overview), true),
+                Some(style),
+                "{value}"
+            );
+        }
+        overview
+            .set_boolean("override-overview-component-style", false)
+            .unwrap();
+        assert_eq!(overview_components(Some(&overview), true), None);
+    }
+
+    #[test]
+    fn the_lock_screen_keeps_gnomes_blur_until_a_pipeline_is_set() {
+        let fixture = fixture();
+        let root = fixture.settings("org.tuna.shell.blur-my-shell");
+        let lock = fixture.settings("org.tuna.shell.blur-my-shell.lockscreen");
+        // No pipelines (Tuna's default): GNOME 51's lock blur.
+        assert_eq!(lock_blur(Some(&root), Some(&lock), true), None);
+        assert_eq!(lock_blur(None, None, true), None);
+        // The root sigma alone (Blur my Shell 1) leaves it too.
+        root.set_int("sigma", 30).unwrap();
+        assert_eq!(lock_blur(Some(&root), Some(&lock), true), None);
+        root.set_value("pipelines", &owner_pipelines()).unwrap();
+        assert_eq!(
+            lock_blur(Some(&root), Some(&lock), true).unwrap().wire(),
+            (15, 600)
+        );
+        assert_eq!(
+            lock_blur(Some(&root), Some(&lock), false).unwrap().wire(),
+            (15, 1000)
+        );
+        lock.set_boolean("pipeline-auto-mode", false).unwrap();
+        lock.set_string("pipeline", "pipeline_migrated_dynamic_blur")
+            .unwrap();
+        assert_eq!(
+            lock_blur(Some(&root), Some(&lock), true).unwrap().wire(),
+            (30, 600)
+        );
+        // Its blur off: GNOME's own again, as the extension leaves it.
+        lock.set_boolean("blur", false).unwrap();
+        assert_eq!(lock_blur(Some(&root), Some(&lock), true), None);
+    }
+
+    #[test]
+    fn static_blur_and_power_saver_keep_blur_my_shells_keys_and_defaults() {
+        let fixture = fixture();
+        // Blur my Shell's defaults: the bar and the dock static, pop-ups
+        // and windows live.
+        for (id, default) in [
+            ("org.tuna.shell.blur-my-shell.panel", true),
+            ("org.tuna.shell.blur-my-shell.dash-to-dock", true),
+            ("org.tuna.shell.blur-my-shell.popup", false),
+            ("org.tuna.shell.blur-my-shell.applications", false),
+        ] {
+            let part = fixture.settings(id);
+            let key = part.settings_schema().unwrap().key("static-blur");
+            assert_eq!(key.value_type().as_str(), "b", "{id}");
+            assert_eq!(flag(Some(&part), "static-blur", !default), default, "{id}");
+            part.set_boolean("static-blur", !default).unwrap();
+            assert_eq!(flag(Some(&part), "static-blur", default), !default, "{id}");
+        }
+        assert!(flag(None, "static-blur", true));
+        assert!(!flag(None, "static-blur", false));
+        let root = fixture.settings("org.tuna.shell.blur-my-shell");
+        assert_eq!(
+            root.settings_schema()
+                .unwrap()
+                .key("power-saver")
+                .value_type()
+                .as_str(),
+            "b"
+        );
+        // On by default: Power Saver pauses the blur, other profiles not.
+        assert!(paused(Some(&root), true));
+        assert!(!paused(Some(&root), false));
+        assert!(paused(None, true), "the extension's default");
+        root.set_boolean("power-saver", false).unwrap();
+        assert!(!paused(Some(&root), true));
     }
 
     #[test]

@@ -267,6 +267,16 @@
         Empty by default: Tuna's own look.
       </description>
     </key>
+    <key name="power-saver" type="b">
+      <default>true</default>
+      <summary>Turn the blur off in Power Saver mode</summary>
+      <description>
+        While the power profile is Power Saver, nothing is blurred: the
+        shell turns opaque, no window is blurred behind and the overview
+        keeps GNOME's flat backdrop, as Blur my Shell does. The lock
+        screen keeps GNOME's own blur.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's per-part keys, at the extension's dconf paths with
        its key names, types and defaults, read with org.tuna.shell.blur's
@@ -292,6 +302,15 @@
       <default>'pipeline_default'</default>
       <summary>The pipeline in the dark style</summary>
     </key>
+    <key name="static-blur" type="b">
+      <default>true</default>
+      <summary>Blur only the wallpaper behind the top bar</summary>
+      <description>
+        Behind the bar the compositor draws the wallpaper blurred once,
+        instead of blurring what lies under the bar each frame: windows
+        beneath it do not show through.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.dash-to-dock" path="/org/gnome/shell/extensions/blur-my-shell/dash-to-dock/">
     <key name="blur" type="b">
@@ -316,7 +335,11 @@
     </key>
     <key name="static-blur" type="b">
       <default>true</default>
-      <summary>Blur only the wallpaper (not read: Tuna's blur is live)</summary>
+      <summary>Blur only the wallpaper behind the dash and dock</summary>
+      <description>
+        Behind the dock the compositor draws the wallpaper blurred once,
+        instead of blurring the windows under it each frame.
+      </description>
     </key>
     <key name="style-dash-to-dock" type="i">
       <default>3</default>
@@ -372,6 +395,34 @@
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
     </key>
+    <key name="blur-candidates" type="b">
+      <default>true</default>
+      <summary>Blur behind the input method's candidate popup</summary>
+    </key>
+    <key name="blur-keyboard" type="b">
+      <default>true</default>
+      <summary>Blur behind the on-screen keyboard</summary>
+    </key>
+    <key name="blur-screenshot" type="b">
+      <default>true</default>
+      <summary>Blur behind the screenshot UI's panel</summary>
+    </key>
+    <key name="blur-behind-dialogs" type="b">
+      <default>true</default>
+      <summary>Blur the dimmed screen behind modal dialogs</summary>
+    </key>
+    <key name="override-corner-radii" type="b">
+      <default>false</default>
+      <summary>Use the corner radius keys instead of the theme's corners</summary>
+    </key>
+    <key name="screenshot-corner-radius" type="i">
+      <default>32</default>
+      <summary>The screenshot panel's corner radius, with override-corner-radii</summary>
+    </key>
+    <key name="static-blur" type="b">
+      <default>false</default>
+      <summary>Blur only the wallpaper behind the shell's pop-ups</summary>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">
     <key name="blur" type="b">
@@ -399,6 +450,39 @@
     <key name="blur" type="b">
       <default>true</default>
       <summary>Blur the wallpaper behind the overview</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+    <key name="override-overview-component-style" type="b">
+      <default>true</default>
+      <summary>Style the overview's search entry, results and folders</summary>
+    </key>
+    <key name="style-components" type="i">
+      <default>3</default>
+      <summary>Their style: 0 light, 1 dark, 2 transparent, 3 automatic</summary>
+    </key>
+  </schema>
+  <!-- Blur my Shell's lockscreen component: with pipelines set and the
+       shell blur on, the lock screen's blur comes from its pipeline;
+       otherwise GNOME 51's (sigma 20, brightness 0.65). -->
+  <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur the lock screen with its pipeline</summary>
     </key>
     <key name="pipeline" type="s">
       <default>'pipeline_default'</default>
@@ -449,6 +533,30 @@
     <key name="blacklist" type="as">
       <default>['Plank', 'Conky']</default>
       <summary>Apps never blurred behind, even with enable-all</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline the windows' blur uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+    <key name="static-blur" type="b">
+      <default>false</default>
+      <summary>Blur only the wallpaper behind application windows</summary>
+      <description>
+        Behind a blurred window the compositor draws the wallpaper blurred
+        once, instead of the windows under it: they do not show through.
+      </description>
     </key>
   </schema>
   <!-- Tuna's built-in Dash to Dock. Every key but "enabled" is the

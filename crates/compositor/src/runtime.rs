@@ -938,6 +938,8 @@ pub struct RunStats {
     /// Greeter mode only: the greeter's restart budget ran out, so the
     /// session ended for GDM to restart the login screen.
     pub greeter_exhausted: bool,
+    /// Frames that drew a static blur (Blur my Shell's `static-blur`).
+    pub static_blur_frames: u64,
 }
 
 /// Ways the nested runtime can fail to start or run.
@@ -3543,6 +3545,18 @@ impl Runtime {
         let overview_blur_json = self
             .overview_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        let statics = self.state.protocols.background_effects.statics();
+        let static_blur_json = serde_json::json!({
+            "parts": {
+                "panel": statics.panel,
+                "dash": statics.dash,
+                "popups": statics.popups,
+                "windows": statics.windows,
+            },
+            "computed": self.wallpaper.static_blurs(),
+            "frames": self.stats.static_blur_frames,
+            "live_passes": crate::background_blur::live_passes(),
+        });
         let mut doc = serde_json::json!({
             "rendered_frames": self.stats.frames,
             "x11_display": self.x11_display.map(|d| format!(":{d}")),
@@ -3698,10 +3712,12 @@ impl Runtime {
                     // Blurred behind as a whole at the shell's request
                     // (Blur my Shell's applications).
                     "blur_behind": self.blur_policy.blurs(app_of(w.id).as_deref()),
-                    "blur_style": {
-                        "radius": self.state.protocols.background_effects.style().radius,
-                        "brightness": self.state.protocols.background_effects.style().brightness,
-                    },
+                    // Drawn with Blur my Shell's static blur.
+                    "blur_static": self.manager.surface_of(w.id)
+                        .is_some_and(|s| self.state.protocols.background_effects.is_static_window(&s)),
+                    "blur_style": blur_style_json(self.state.protocols.background_effects.style(
+                        tuna_shell_control::BlurPart::Applications,
+                    )),
                     "blur_region": self.manager.surface_of(w.id)
                         .and_then(|s| crate::background_effect::blur_region(&s))
                         .map(|rects| rects.iter()
@@ -3724,6 +3740,17 @@ impl Runtime {
             // Blur my Shell's overview backdrop (`SetOverviewBlur`), or
             // null for GNOME's flat grey.
             "overview_blur": overview_blur_json,
+            // The lock screen's blur: GNOME 51's, or Blur my Shell's
+            // lockscreen pipeline (`SetLockBlur`).
+            "lock_blur": {
+                "sigma": self.wallpaper.lock_blur().0,
+                "brightness": self.wallpaper.lock_blur().1,
+            },
+            // Blur my Shell's static blur: the parts the shell asked for,
+            // the blurred copies made (one per picture, output size, look
+            // and scale), the frames that drew one and the live blur
+            // passes drawn, which static blur leaves alone.
+            "static_blur": static_blur_json,
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -3752,17 +3779,42 @@ impl Runtime {
                         .iter()
                         .find(|r| r.surface == *surface)?;
                     let size = crate::layer::placed_size(&self.state, surface)?;
-                    Some(serde_json::json!({
+                    // The committed ext-background-effect blur region,
+                    // surface-local (null: none), as for windows.
+                    let region = |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
+                        crate::background_effect::blur_region(surface).map(|rects| {
+                            rects
+                                .iter()
+                                .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                                .collect::<Vec<_>>()
+                        })
+                    };
+                    let mut entries = vec![serde_json::json!({
                         "namespace": record.namespace,
                         "rect": [x, y, size.w, size.h],
-                        // The committed ext-background-effect blur region,
-                        // surface-local (null: none), as for windows.
-                        "blur_region": crate::background_effect::blur_region(surface)
-                            .map(|rects| rects.iter()
-                                .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
-                                .collect::<Vec<_>>()),
-                    }))
+                        "blur_region": region(surface),
+                        // Blur my Shell's static blur for its part.
+                        "blur_static": self.state.protocols.background_effects.is_static(surface),
+                    })];
+                    // Its popups (menus, the date menu, quick settings),
+                    // as `<namespace>/popup` with their parent named.
+                    for popup in crate::popup::placed_popups(surface, (*x, *y).into(), false) {
+                        let r = popup.rect;
+                        entries.push(serde_json::json!({
+                            "namespace": format!("{}/popup", record.namespace),
+                            "parent": record.namespace,
+                            "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                            "blur_region": region(&popup.surface),
+                            "blur_static": self
+                                .state
+                                .protocols
+                                .background_effects
+                                .is_static(&popup.surface),
+                        }));
+                    }
+                    Some(entries)
                 })
+                .flatten()
                 .collect::<Vec<_>>(),
         });
         // Keep this nested object outside the large json! expansion so
@@ -5369,6 +5421,13 @@ impl Runtime {
             cards,
             None,
             overview_blur,
+        );
+        install_static_blur(
+            &mut elements,
+            &mut self.wallpaper,
+            renderer,
+            size,
+            background_geometry(size, view, desktop),
         );
         let full = Rectangle::from_size(size);
         self.zoom_targets.set_hdr(&output_name, hdr_requested);
@@ -7175,10 +7234,38 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        if let Some(styles) = outcome.blur_styles {
+            for part in &styles {
+                let style = crate::background_effect::BlurStyle::from_part(part);
+                eprintln!(
+                    "tuna-compositor: blur style {}: radius {} brightness {} effects {:?}",
+                    part.part.name(),
+                    style.radius,
+                    style.brightness,
+                    style.effects
+                );
+                self.state
+                    .protocols
+                    .background_effects
+                    .set_part_style(part.part, style);
+            }
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
             eprintln!("tuna-compositor: overview blur: {:?}", self.overview_blur);
+        }
+        if let Some(blur) = outcome.lock_blur {
+            let look = blur.map(|(sigma, brightness)| {
+                let blur = OverviewBlur::from_wire(sigma, brightness);
+                (blur.sigma, blur.brightness)
+            });
+            eprintln!("tuna-compositor: lock blur: {look:?}");
+            self.wallpaper.set_lock_blur(look);
+        }
+        if let Some(parts) = outcome.static_blur {
+            eprintln!("tuna-compositor: static blur: {parts:?}");
+            self.state.protocols.background_effects.set_static(parts);
         }
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
@@ -8247,7 +8334,7 @@ impl Runtime {
             // GNOME's lock screen dims the desktop to 65%; without a
             // picture that is the dimmed primary-color.
             let c = self.desktop_color();
-            let k = tuna_wallpaper::LOCK_BRIGHTNESS;
+            let k = self.wallpaper.lock_blur().1;
             Color32F::new(c.r() * k, c.g() * k, c.b() * k, 1.0)
         } else if overlay_visible {
             Color32F::new(0.20, 0.08, 0.10, 1.0)
@@ -8535,6 +8622,15 @@ impl Runtime {
                         lock_curtain,
                         overview_blur,
                     );
+                    if install_static_blur(
+                        &mut elements,
+                        &mut self.wallpaper,
+                        renderer,
+                        size,
+                        background_geometry(size, view, desktop),
+                    ) {
+                        self.stats.static_blur_frames += 1;
+                    }
                     elements.effects = self.transitions.overlay(
                         renderer,
                         &mut self.wallpaper,
@@ -8994,6 +9090,15 @@ impl Runtime {
                         lock_curtain,
                         overview_blur,
                     );
+                    if install_static_blur(
+                        &mut elements,
+                        &mut self.wallpaper,
+                        renderer,
+                        logical,
+                        background_geometry(logical, view, desktop),
+                    ) {
+                        self.stats.static_blur_frames += 1;
+                    }
                     elements.effects = self.transitions.overlay(
                         renderer,
                         &mut self.wallpaper,
@@ -9894,6 +9999,12 @@ struct Scene {
     /// Their sample areas, for damage tracking only (never drawn): a
     /// region that changes or moves repaints old and new areas.
     blur_markers: Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement>,
+    /// Static blurs ready this frame: the scene element each is drawn
+    /// under, and the part of the output's blurred wallpaper it shows.
+    statics: Vec<(
+        usize,
+        smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
+    )>,
 }
 
 /// A size-change snapshot, drawn at scale 1.
@@ -9922,6 +10033,7 @@ impl Scene {
             owners: vec![None; above],
             blur: Vec::new(),
             blur_markers: Vec::new(),
+            statics: Vec::new(),
         }
     }
 
@@ -9934,7 +10046,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -9947,10 +10058,9 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness) = if surface.styled {
-                (style.radius, style.brightness)
-            } else {
-                (crate::background_blur::BLUR_RADIUS, 1.0)
+            let (radius, brightness, effects) = match &surface.style {
+                Some(style) => (style.radius, style.brightness, style.effects.clone()),
+                None => (crate::background_blur::BLUR_RADIUS, 1.0, Vec::new()),
             };
             let behind = crate::background_blur::Behind {
                 index,
@@ -9958,6 +10068,10 @@ impl Scene {
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
                 brightness,
+                effects,
+                wants_static: surface.static_blur,
+                is_static: false,
+                hash: surface.hash,
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -10647,6 +10761,7 @@ fn scene_elements(
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
         blur_markers: Vec::new(),
+        statics: Vec::new(),
     }
     .with_blur(state, view.scale)
 }
@@ -10753,6 +10868,67 @@ fn backdrop(
         })
         .chain(blurred)
         .collect()
+}
+
+/// A part's blur look in the state snapshot: radius, brightness and its
+/// effects as Blur my Shell names them, with their params.
+fn blur_style_json(style: &crate::background_effect::BlurStyle) -> serde_json::Value {
+    serde_json::json!({
+        "radius": style.radius,
+        "brightness": style.brightness,
+        "effects": style.effects.iter().map(|effect| {
+            let (a, b) = effect.uniforms();
+            serde_json::json!({ "type": effect.name(), "params": [a, b] })
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// Blur my Shell's static blur for `scene` on an output of `size`
+/// physical pixels: each blur that asked for it and whose blurred
+/// wallpaper is ready draws that instead of the live blur, and its
+/// damage marker changes so the frame that switches repaints it whole.
+/// Returns whether any did. Until the copy is ready (or without a
+/// picture) the blur stays live.
+fn install_static_blur(
+    scene: &mut Scene,
+    wallpaper: &mut Wallpaper,
+    renderer: &mut GlesRenderer,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    geometry: tuna_wallpaper::background::Geometry,
+) -> bool {
+    use smithay::backend::renderer::element::{solid::SolidColorRenderElement, Element};
+    scene.statics.clear();
+    let output = Rectangle::from_size(size);
+    for (k, blur) in scene.blur.iter_mut().enumerate() {
+        if !blur.wants_static {
+            continue;
+        }
+        let Some(source) = crate::background_blur::static_source(&blur.rects, output) else {
+            continue;
+        };
+        let Some(copy) = wallpaper.static_element(
+            renderer,
+            (size.w, size.h),
+            geometry,
+            (blur.static_sigma(), blur.brightness),
+            source,
+            blur.alpha,
+        ) else {
+            continue;
+        };
+        blur.is_static = true;
+        scene.statics.push((blur.index, copy));
+        if let Some(marker) = scene.blur_markers.get_mut(k) {
+            *marker = SolidColorRenderElement::new(
+                marker.id().clone(),
+                marker.geometry(1.0.into()),
+                smithay::backend::renderer::utils::CommitCounter::from(blur.hash.wrapping_add(1)),
+                Color32F::TRANSPARENT,
+                Kind::Unspecified,
+            );
+        }
+    }
+    !scene.statics.is_empty()
 }
 
 /// Blur my Shell's overview backdrop as the shell set it.
@@ -11098,7 +11274,7 @@ fn plan_slots(
                         .blur
                         .iter()
                         .find(|blur| blur.index == index)
-                        .and_then(crate::background_blur::Behind::sample)
+                        .and_then(crate::background_blur::Behind::scene_sample)
                     {
                         occlusion.uncover(&[sample]);
                     }
@@ -11139,14 +11315,48 @@ fn draw_slots(
                     .iter()
                     .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(
-                    frame,
-                    &under,
-                    blur.radius,
-                    blur.alpha,
-                    blur.brightness,
-                    output,
-                )?;
+                if let Some((_, copy)) = scene.statics.iter().find(|(at, _)| *at == index) {
+                    // Static: the wallpaper blurred once, through the
+                    // frame's tint like the wallpaper itself, then the
+                    // part's saturation, grain and effects composited over
+                    // it as over a live blur (radius 0: nothing blurred).
+                    if !under.is_empty() {
+                        if let Some(tint) = tint {
+                            frame.override_default_tex_program(
+                                tint.program.clone(),
+                                tint.uniforms(1.0),
+                            );
+                        }
+                        let drawn = crate::occlusion::draw_planned::<GlesRenderer, _>(
+                            frame,
+                            1.0,
+                            std::slice::from_ref(copy),
+                            std::slice::from_ref(&under),
+                            false,
+                        );
+                        frame.clear_tex_program_override();
+                        drawn?;
+                        crate::background_blur::draw_behind(
+                            frame,
+                            &under,
+                            0.0,
+                            1.0,
+                            1.0,
+                            &blur.effects,
+                            output,
+                        )?;
+                    }
+                } else {
+                    crate::background_blur::draw_behind(
+                        frame,
+                        &under,
+                        blur.radius,
+                        blur.alpha,
+                        blur.brightness,
+                        &blur.effects,
+                        output,
+                    )?;
+                }
             }
         }
         let visible = std::slice::from_ref(visible);
