@@ -33,16 +33,15 @@ RUNTIME = f"/run/user/{OWNER.pw_uid}"
 STATE = pathlib.Path(RUNTIME, "tuna-vm-state.json")
 # tuna-rename: keep-begin
 # The published flavor can still ship the package from before the rename
-# (#505) until `tuna-desktop` lands there. That guest's binaries, nested
-# display names, wallpaper drop and PAM service keep the roost- prefix, so
-# probes follow whichever identity the guest actually ships.
+# (#505) until `tuna-desktop` lands there. That guest's binaries, wallpaper
+# drop and PAM service keep the roost- prefix, so probes follow whichever
+# identity the guest actually ships.
 PREFIX = "tuna" if pathlib.Path("/usr/bin/tuna-compositor").exists() else "roost"
 PACKAGE = "tuna-desktop" if PREFIX == "tuna" else "roost"
 # tuna-rename: keep-end
 COMPOSITOR = f"{PREFIX}-compositor"
 COMPOSITOR_COMM = COMPOSITOR[:15]  # /proc/<pid>/comm keeps 15 bytes.
 SHELL_GTK = f"{PREFIX}-shell-gtk"
-NESTED = f"{PREFIX}-nested-"
 LOCK_PAM = f"/etc/pam.d/{PREFIX}-lock"
 # The login screen (#1164): GDM's greeter session runs either GNOME Shell or
 # Tuna's greeter compositor (`tuna-compositor --greeter`, unit
@@ -707,6 +706,66 @@ def inventory_error(error):
     return result
 
 
+def listening_wayland_sockets(pid, runtime=RUNTIME):
+    """Names of the Wayland sockets in `runtime` that process `pid` listens on.
+
+    The compositor names its own socket: the first free wayland-N, as Mutter
+    does (wayland-0 for the login session), or an older build's
+    <prefix>-nested-<pid>. A `<name>.lock` sibling marks a Wayland socket, but
+    PipeWire locks its pipewire-0 sockets the same way, so only sockets the
+    process itself holds listening count."""
+    held = set()
+    for fd in pathlib.Path("/proc", str(pid), "fd").iterdir():
+        try:
+            target = os.readlink(fd)
+        except FileNotFoundError:
+            continue  # Closed while listing.
+        if target.startswith("socket:["):
+            held.add(target[len("socket:["):-1])
+    names = []
+    with open("/proc/net/unix") as table:
+        next(table)  # Num RefCount Protocol Flags Type St Inode Path
+        for line in table:
+            fields = line.split()
+            # Flags bit 16 (__SO_ACCEPTCON): a listening socket.
+            if len(fields) != 8 or not int(fields[3], 16) & 0x10000 or fields[6] not in held:
+                continue
+            path = pathlib.Path(fields[7])
+            if (path.parent == pathlib.Path(runtime) and stat.S_ISSOCK(path.lstat().st_mode)
+                    and path.with_name(path.name + ".lock").is_file()):
+                names.append(path.name)
+    return sorted(set(names))
+
+
+def session_display(pid):
+    """The WAYLAND_DISPLAY of the compositor `pid`: the one socket it listens on."""
+    names = listening_wayland_sockets(pid)
+    if len(names) != 1:
+        raise RuntimeError("the compositor must listen on exactly one Wayland socket")
+    return names[0]
+
+
+def session_wayland_display(processes):
+    """Login-session socket evidence: what the compositor listens on and what
+    its shell was handed. Never raises; a missing reading is None."""
+    result = {"compositor": None, "shell": None}
+    try:
+        result["compositor"] = listening_wayland_sockets(owned_compositor(processes)["pid"])
+    except (OSError, RuntimeError, ValueError, StopIteration):
+        pass
+    shells = [p for p in processes if p.get("executable") == SHELL_GTK and p.get("uid") == OWNER.pw_uid]
+    try:
+        if len(shells) == 1:
+            with open(f"/proc/{shells[0]['pid']}/environ", "rb") as stream:
+                raw = stream.read(128 * 1024 + 1)
+            if len(raw) <= 128 * 1024:
+                result["shell"] = [entry.split(b"=", 1)[1].decode() for entry in raw.split(b"\0")
+                                   if entry.startswith(b"WAYLAND_DISPLAY=")]
+    except (OSError, UnicodeError):
+        pass
+    return result
+
+
 def owned_compositor(processes):
     candidates = [process for process in processes
                   if process.get("executable") == "tuna-compositor"
@@ -1210,7 +1269,7 @@ def constraint_client(action):
         if CONSTRAINT_OWNER.exists() or pathlib.Path(RUNTIME, "tuna-vm-constraints.sock").exists():
             raise RuntimeError("original constraint principal already exists")
         compositor = next(process for process in inventory()["processes"] if process["executable"] == COMPOSITOR)
-        display = f"{NESTED}{compositor['pid']}"
+        display = session_display(compositor["pid"])
         with CONSTRAINT_LOG.open("xb") as log:
             os.chmod(CONSTRAINT_LOG, 0o600)
             subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
@@ -1281,7 +1340,7 @@ def orca_child_diagnostic(state, pid):
                 or os.readlink(parent_path / "exe") != f"/usr/bin/{COMPOSITOR}"):
             return {"status": "principal-refused"}
         environment = bounded(process / "environ", 128 * 1024)
-        expected = f"{NESTED}{parent}".encode()
+        expected = session_display(parent).encode()
         displays = [item.split(b"=", 1)[1] for item in environment.split(b"\0")
                     if item.startswith(b"WAYLAND_DISPLAY=")]
         session_buses = [item.split(b"=", 1)[1] for item in environment.split(b"\0")
@@ -1408,7 +1467,7 @@ def owned_orca_observation(result, state, pid, contracts):
                   "s", name, user=True) == owner_reply
     compositor = next(item for item in inventory()["processes"]
                       if item["executable"] == COMPOSITOR)
-    expected_display = f"{NESTED}{compositor['pid']}"
+    expected_display = session_display(compositor["pid"])
     result.update({"uid": uid, "start_ticks": ticks, "display": displays,
                    "parent_pid": parent_pid, "compositor_pid": compositor["pid"],
                    "executable": os.readlink(process / "exe"), "version": version,
@@ -2306,7 +2365,7 @@ def strip_notification_ui(summary, owner, *, observe_control=False, fixture_cont
     observer_sha = strip_sha(observer)
     mode = "notification-banner-fixture" if fixture_control else "notification-banner"
     raw = call(str(observer), str(shell["pid"]), str(shell["start_ticks"]), "tuna-shell-gtk",
-               f"tuna-nested-{owner['core']['tuna-compositor']['pid']}", mode, user=True)
+               session_display(owner['core']['tuna-compositor']['pid']), mode, user=True)
     if len(raw.encode()) > 8192:
         raise RuntimeError("notification control observation exceeds byte bound")
     control = json.loads(raw)
@@ -2335,7 +2394,7 @@ def strip_client(action, nonce):
         launcher = subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env",
                                      f"XDG_RUNTIME_DIR={RUNTIME}",
                                      f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus",
-                                     f"WAYLAND_DISPLAY=tuna-nested-{compositor['pid']}", "GDK_BACKEND=wayland",
+                                     f"WAYLAND_DISPLAY={session_display(compositor['pid'])}", "GDK_BACKEND=wayland",
                                      str(STRIP_EXE), "--strip-edge-fixture" if mode == "edge" else "--strip-fixture", nonce],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, start_new_session=True)
@@ -2485,8 +2544,8 @@ def soak_start(seconds, warmup, interval, revision):
     if SOAK_OUT.exists():
         raise RuntimeError("soak output directory must be fresh")
     compositor = owned_compositor(inventory()["processes"])
-    # The actual DRM session's socket, as runtime::default_for_pid names it.
-    display = f"{NESTED}{compositor['pid']}"
+    # The actual DRM session's socket, whatever name the compositor bound.
+    display = session_display(compositor["pid"])
     # A root transient service outside the session UID, as docs/soak.md runs it;
     # RemainAfterExit keeps a successful exit status for soak-status.
     call("systemd-run", f"--unit={SOAK_UNIT}", "--property=Type=exec", "--property=RemainAfterExit=yes",
@@ -3034,6 +3093,9 @@ def main():
     elif action == "inventory":
         try:
             result = inventory()
+            # The login session's socket (V-WAYLAND-0): wayland-0, where
+            # libwayland clients with no WAYLAND_DISPLAY connect.
+            result["wayland_display"] = session_wayland_display(result["processes"])
         except Exception as error:
             # One bounded record (vm_guest_agent.FAILURE_RECORDS); the
             # traceback text itself never leaves the guest.
@@ -3489,8 +3551,8 @@ print(json.dumps(result))
         result = {"stopped": "portal"}
     elif action == "capture-input":
         compositor = next(p for p in inventory()["processes"] if p["executable"] == COMPOSITOR)
-        # The actual DRM session uses this socket, as runtime::default_for_pid does.
-        display = f"WAYLAND_DISPLAY={NESTED}{compositor['pid']}"
+        # The actual DRM session's own socket, whatever name it bound.
+        display = f"WAYLAND_DISPLAY={session_display(compositor['pid'])}"
         def attempt(*args):
             try:
                 result = subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env",
@@ -3509,7 +3571,7 @@ print(json.dumps(result))
         subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env",
                           f"XDG_RUNTIME_DIR={RUNTIME}",
                           f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus",
-                          f"WAYLAND_DISPLAY={NESTED}{compositor['pid']}",
+                          f"WAYLAND_DISPLAY={session_display(compositor['pid'])}",
                           "/usr/libexec/tuna-vm-input"], stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
         result = {"started": "count-only GTK input probe"}
