@@ -1104,7 +1104,7 @@
       </description>
     </key>
   </schema>
-  <!-- Compass and other launchers (#1687, docs/design/compass-integration.md).
+  <!-- Compass and other launchers (#1686, #1687, docs/design/compass-integration.md).
        Tuna ships the grant empty; an image pre-grants its launcher. -->
   <schema id="org.tuna.shell.launcher" path="/org/tuna/shell/launcher/">
     <key name="list-windows-allowed-clients" type="as">
@@ -1126,6 +1126,18 @@
         Application ids the user refused list-windows. Their calls are
         refused without asking again. Any other app is refused and the
         user is asked once.
+      </description>
+    </key>
+    <key name="app-ids" type="as">
+      <default>[]</default>
+      <summary>Verified launcher app ids</summary>
+      <description>
+        Application ids (matched against wp_security_context_v1, never
+        the client's own set_app_id) whose xdg_toplevel windows use
+        launcher placement: floating, centred on the pointer's output,
+        above normal windows and below shell popups and the lock screen,
+        and excluded from the scroll strip, Alt+Tab, the overview and
+        the dock. Empty by default: GNOME 51 has no third-party launcher.
       </description>
     </key>
   </schema>

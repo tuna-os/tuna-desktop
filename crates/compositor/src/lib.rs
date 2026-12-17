@@ -532,6 +532,9 @@ impl ClientState {
             .get_data::<ClientState>()
             .is_some_and(|data| data.security_context.is_some())
     }
+    fn is_privileged(&self, capability: impl FnOnce(&Self) -> bool) -> bool {
+        self.security_context.is_none() && capability(self)
+    }
     /// The filter of every privileged global: `capability` of a client
     /// outside any security context. A client inside one fails whatever
     /// its other state says, as `wp_security_context_v1` asks of
@@ -539,7 +542,23 @@ impl ClientState {
     pub(crate) fn privileged(client: &Client, capability: impl FnOnce(&Self) -> bool) -> bool {
         client
             .get_data::<ClientState>()
-            .is_some_and(|data| data.security_context.is_none() && capability(data))
+            .is_some_and(|data| data.is_privileged(capability))
+    }
+    /// [`Self::privileged`] for a backend [`ClientId`].
+    pub(crate) fn privileged_id(
+        dh: &DisplayHandle,
+        id: ClientId,
+        capability: impl FnOnce(&Self) -> bool,
+    ) -> bool {
+        dh.backend_handle()
+            .get_client_data(id)
+            .ok()
+            .and_then(|data| {
+                (*data)
+                    .downcast_ref::<Self>()
+                    .map(|data| data.is_privileged(capability))
+            })
+            .unwrap_or(false)
     }
 }
 

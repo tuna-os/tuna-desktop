@@ -741,7 +741,9 @@ impl XdgActivationHandler for State {
         &mut self.protocols.activation_state
     }
 
-    /// Only the client holding keyboard focus, with an input serial, gets
+    /// Only the client holding keyboard focus, with an input serial, or
+    /// the supervised shell itself (e.g. for GlobalShortcuts
+    /// `AcceleratorActivated`, notifications and tray activations), gets
     /// a token that activates: a background app cannot mint its way to
     /// focus. Mutter (`token_commit`) keeps every committed token and
     /// asks `token_can_activate` only at activation, where a refused one
@@ -750,9 +752,13 @@ impl XdgActivationHandler for State {
     /// sequence, as mutter's `token_commit` does: the busy cursor until
     /// a window activates with it or it times out (#1193).
     fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        let minted = data.serial.is_some()
-            && data.client_id.is_some()
-            && data.client_id == self.keyboard_client();
+        let shell_minted = data.client_id.clone().is_some_and(|id| {
+            crate::ClientState::privileged_id(&self.dh, id, |s| s.supervised_shell)
+        });
+        let minted = shell_minted
+            || (data.serial.is_some()
+                && data.client_id.is_some()
+                && data.client_id == self.keyboard_client());
         let protocols = &mut self.protocols;
         protocols
             .activation_state
@@ -935,6 +941,9 @@ impl State {
         protocols.foreign_revision = Some(revision);
         let mut live = HashSet::new();
         for window in windows {
+            if window.skip_taskbar {
+                continue;
+            }
             live.insert(window.id);
             let app_id = window.app_id.as_deref().unwrap_or_default();
             match protocols.foreign_handles.get(&window.id) {

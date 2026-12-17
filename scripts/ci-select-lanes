@@ -332,6 +332,9 @@ OWNED = [
     # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
     ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
     ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),
+    # G-LAUNCHER-* (#1686): launcher placement rule against wp_security_context_v1.
+    ("scripts/tuna-launcher-proof", ["gtk-shell"]),
+    ("crates/compositor/examples/tuna-launcher-bridge.rs", ["gtk-shell"]),
     ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
