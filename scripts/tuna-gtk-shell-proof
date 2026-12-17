@@ -1205,12 +1205,59 @@ trap 'exit 143' TERM
 # Drive compositor animation time (TUNA_ANIMATION_CLOCK): the first
 # write freezes it, later writes move it to that moment plus N ms, and
 # removing the file resumes real time.
+#
+# The compositor polls the clock file once per loop pass, after input
+# dispatch, so an Escape or click sent right after the write is still
+# processed on the old clock: a menu reopened at t=0 never leaves t=0
+# and the input finds no close to start (G-TRANSIENT-CLOSE-CLOCK).
+# Wait for the published state to show the new clock value before
+# returning, so the next input is processed on the new clock.
+_anim_clock_base=
 anim_clock() {
     printf '%s\n' "$1" >"$TUNA_ANIMATION_CLOCK.tmp"
     mv "$TUNA_ANIMATION_CLOCK.tmp" "$TUNA_ANIMATION_CLOCK"
+    _anim_clock_sync "$1"
+}
+_anim_clock_sync() {
+    # $1 is the ms value just written. Bounded wait for the published
+    # clock to reach the freeze base plus $1; the base is learned from
+    # the first freeze after the file appears, and forgotten whenever
+    # the clock is real again, so the next freeze re-bases. Gives up
+    # quietly when the state is not published or the clock never lands,
+    # so a stalled compositor costs seconds, not the proof.
+    case "$1" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    [ -n "${CSTATE:-}" ] || return 0
+    [ -s "$CSTATE" ] || return 0
+    end=$(( $(date +%s) + ${TUNA_ANIM_CLOCK_SYNC_S:-10} ))
+    while [ "$(date +%s)" -le "$end" ]; do
+        if [ -s "$CSTATE" ]; then
+            manual=$(jq -r '.animation_clock_manual // false' "$CSTATE" 2>/dev/null || true)
+            if [ "$manual" = "true" ]; then
+                now=$(jq -r '.animation_clock_ms // empty' "$CSTATE" 2>/dev/null || true)
+                case "$now" in
+                    ''|*[!0-9]*) ;;
+                    *)
+                        if [ -z "$_anim_clock_base" ]; then
+                            _anim_clock_base=$(( now - $1 ))
+                        fi
+                        if [ "$now" -eq $(( _anim_clock_base + $1 )) ]; then
+                            return 0
+                        fi
+                        ;;
+                esac
+            else
+                _anim_clock_base=
+            fi
+        fi
+        sleep 0.2
+    done
+    return 0
 }
 real_clock() {
     rm -f "$TUNA_ANIMATION_CLOCK"
+    _anim_clock_base=
     cstate '.animation_clock_manual | not' "real animation clock" 5
 }
 # The family's current value ($2: lift or opacity) within a hair, on the
