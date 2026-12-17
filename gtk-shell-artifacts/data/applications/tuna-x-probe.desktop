@@ -1,0 +1,4 @@
+[Desktop Entry]
+Name=Tuna X Probe
+Exec=/home/james/tuna-desktop-wt/blur-parity/gtk-shell-artifacts/bin/tuna-x-probe
+Type=Application

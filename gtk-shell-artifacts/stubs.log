@@ -1,0 +1,3 @@
+/home/james/tuna-desktop-wt/blur-parity/scripts/lib/tuna-service-stubs.py:711: DeprecationWarning: Gio.DBusConnection.register_object is deprecated
+  conn.register_object(path, info, logged(method_call, "call"),
+tuna-service-stubs: ready

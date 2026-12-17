@@ -1,0 +1,381 @@
+[
+ {
+  "role": "application",
+  "name": "tuna-shell-gtk",
+  "description": "tuna-shell-gtk",
+  "depth": 0,
+  "showing": false,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": null
+ },
+ {
+  "role": "frame",
+  "name": "Top Bar",
+  "description": "",
+  "depth": 1,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   0,
+   0,
+   1280,
+   32
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 2,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   0,
+   0,
+   1280,
+   32
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 3,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   0,
+   0,
+   72,
+   32
+  ]
+ },
+ {
+  "role": "toggle button",
+  "name": "Activities",
+  "description": "",
+  "depth": 4,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   3,
+   3,
+   66,
+   26
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 5,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   6,
+   12,
+   42,
+   8
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 6,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   6,
+   12,
+   29,
+   8
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 6,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   41,
+   13,
+   6,
+   6
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 3,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   576,
+   0,
+   128,
+   32
+  ]
+ },
+ {
+  "role": "button",
+  "name": "Date and Time",
+  "description": "Dec 16\u200215:49",
+  "depth": 4,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   576,
+   0,
+   128,
+   32
+  ]
+ },
+ {
+  "role": "menu",
+  "name": "Date and Time",
+  "description": "Dec 16\u200215:49",
+  "depth": 5,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   579,
+   3,
+   122,
+   26
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 6,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   579,
+   3,
+   98,
+   26
+  ]
+ },
+ {
+  "role": "grouping",
+  "name": "",
+  "description": "",
+  "depth": 7,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   579,
+   3,
+   98,
+   26
+  ]
+ },
+ {
+  "role": "label",
+  "name": "Dec 16\u200215:49",
+  "description": "",
+  "depth": 8,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   579,
+   3,
+   98,
+   26
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 3,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1172,
+   0,
+   108,
+   32
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 4,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1172,
+   0,
+   0,
+   32
+  ]
+ },
+ {
+  "role": "button",
+  "name": "System",
+  "description": "",
+  "depth": 4,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1176,
+   0,
+   104,
+   32
+  ]
+ },
+ {
+  "role": "menu",
+  "name": "System",
+  "description": "",
+  "depth": 5,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1179,
+   3,
+   98,
+   26
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 6,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1179,
+   3,
+   80,
+   26
+  ]
+ },
+ {
+  "role": "grouping",
+  "name": "",
+  "description": "",
+  "depth": 7,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1179,
+   3,
+   80,
+   26
+  ]
+ },
+ {
+  "role": "panel",
+  "name": "",
+  "description": "",
+  "depth": 8,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1179,
+   3,
+   80,
+   26
+  ]
+ },
+ {
+  "role": "image",
+  "name": "",
+  "description": "",
+  "depth": 9,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1183,
+   3,
+   16,
+   26
+  ]
+ },
+ {
+  "role": "image",
+  "name": "",
+  "description": "",
+  "depth": 9,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1211,
+   3,
+   16,
+   26
+  ]
+ },
+ {
+  "role": "image",
+  "name": "",
+  "description": "",
+  "depth": 9,
+  "showing": true,
+  "checked": false,
+  "selected": false,
+  "focused": false,
+  "bounds": [
+   1239,
+   3,
+   16,
+   26
+  ]
+ }
+]

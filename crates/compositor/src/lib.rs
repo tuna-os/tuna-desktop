@@ -112,6 +112,7 @@ mod dbus_signals;
 pub mod display_config;
 pub mod dnd_overview;
 pub mod dock_pressure;
+pub mod dock_startup;
 #[cfg(feature = "drm")]
 pub mod drm;
 pub mod edge_resistance;
