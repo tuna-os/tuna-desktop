@@ -10,6 +10,14 @@
         "third-party/**"
       ],
       "enabled": false
+    },
+    {
+      "description": "smithay and reis come from the patched copies in third-party/ ([patch.crates-io]); bumping the version string alone breaks the build. Upgrades are a manual re-vendor (#2041); approve on the dependency dashboard to open a starting-point PR.",
+      "matchPackageNames": [
+        "smithay",
+        "reis"
+      ],
+      "dependencyDashboardApproval": true
     }
   ]
 }
