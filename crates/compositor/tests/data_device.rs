@@ -1997,6 +1997,73 @@ fn clipboard_history_masks_sensitive_copies_and_is_off_by_default() {
     assert_eq!(t.paste("text/plain;charset=utf-8"), COPY_B);
 }
 
+/// Editing the current clipboard entry replaces its bytes and makes a
+/// pasting client receive the edited text (#1556).
+#[test]
+fn clipboard_history_edits_current_entry_and_updates_paste() {
+    use tuna_shell_control::ClipboardHistoryAction;
+    let mut t = Retention::new();
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let id = t.comp.clipboard_history().1[0].id;
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::PrepareEdit { id });
+    assert_eq!(
+        t.comp.clipboard_history_reveals(),
+        [(id, String::from_utf8(COPY_A.to_vec()).unwrap())]
+    );
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::Edit {
+            id,
+            text: "edited-clipboard-text".into(),
+        });
+    t.a = None;
+    t.focus(false);
+    t.wait_offer(1);
+    assert_eq!(
+        t.paste("text/plain;charset=utf-8"),
+        b"edited-clipboard-text"
+    );
+    assert_eq!(
+        t.comp.clipboard_history().0.unwrap().preview,
+        "edited-clipboard-text"
+    );
+}
+
+/// Copying an image records it with a thumbnail, and activating it
+/// serves the original encoded image bytes back to pasting clients (#1556).
+#[test]
+fn clipboard_history_keeps_images_with_thumbnails_and_serves_them() {
+    use tuna_shell_control::{ClipKind, ClipboardHistoryAction};
+    let mut png = Vec::new();
+    let img = image::RgbaImage::from_pixel(40, 20, image::Rgba([0x35, 0x84, 0xe4, 0xff]));
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let mut t = Retention::new();
+    t.comp.set_clipboard_history(true, 25, 3600);
+    t.copy(true, &["image/png"], &png);
+    t.wait_copy_saved();
+    t.copy(true, &["text/plain;charset=utf-8"], COPY_A);
+    t.wait_copy_saved();
+    t.pump(|_, _| true);
+    let items = t.comp.clipboard_history().1;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].kind, ClipKind::Image);
+    let thumb = items[1].thumbnail.as_ref().unwrap();
+    assert_eq!((thumb.width, thumb.height), (40, 20));
+
+    t.comp
+        .clipboard_history_action(ClipboardHistoryAction::Activate { id: items[1].id });
+    t.a = None;
+    t.focus(false);
+    t.wait_offer(1);
+    assert!(t.b.2.offered_mimes.contains(&"image/png".to_owned()));
+    assert_eq!(t.paste("image/png"), png);
+}
+
 /// The copying client clears the clipboard: the saved copy takes over.
 #[test]
 fn clipboard_survives_owner_null_selection() {
