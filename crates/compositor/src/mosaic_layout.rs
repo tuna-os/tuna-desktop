@@ -192,7 +192,7 @@ pub fn stash_rects(work: Rect, windows: &[(u64, i32, i32)]) -> Vec<(u64, Rect)> 
     let inner_w = work.w - 2 * GAP;
     let inner_h = work.h - 2 * GAP;
     // Scale each window to at most STASH_SIZE on its longer side (never upscaling).
-    let mut scaled: Vec<(u64, f64, f64)> = windows
+    let scaled: Vec<(u64, f64, f64)> = windows
         .iter()
         .map(|&(id, w, h)| {
             let w = f64::from(w.max(1));
