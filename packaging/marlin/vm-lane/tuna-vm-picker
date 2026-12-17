@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""CI-only GTK caller for the installed GNOME file chooser (V-PICKER).
+"""CI-only GTK caller for the installed GNOME file chooser (V-PICKER, V-GTK3-PORTAL).
 
   tuna-vm-picker ROLE NONCE
 
-ROLE is `x11` or `wayland` (a caller that opens the GNOME FileChooser
+ROLE is `x11`, `wayland`, or `gtk3` (a caller that opens the GNOME FileChooser
 portal through its own parent handle) or `bystander` (an unrelated app that
 only counts input). The window is one large button. Every real button
 release and key press it receives is counted. A caller opens the portal on a
@@ -19,29 +19,43 @@ import re
 import sys
 import time
 
-import gi
-gi.require_version("Gtk", "4.0")
-gi.require_version("Gdk", "4.0")
+ROLE = sys.argv[1] if len(sys.argv) > 1 else ""
+NONCE = sys.argv[2] if len(sys.argv) > 2 else ""
+if ROLE not in ("x11", "wayland", "gtk3", "bystander") or not re.fullmatch(r"[0-9a-f]{16}", NONCE):
+    raise SystemExit("usage: tuna-vm-picker x11|wayland|gtk3|bystander NONCE")
+GTK3 = ROLE == "gtk3"
+if ROLE == "x11":
+    os.environ["GDK_BACKEND"] = "x11"
+elif GTK3:
+    os.environ["GDK_BACKEND"] = "wayland"
+
+import gi  # noqa: E402
+gtk_version = "3.0" if GTK3 else "4.0"
+gi.require_version("Gtk", gtk_version)
+gi.require_version("Gdk", gtk_version)
 # The backend typelib must load before GTK creates its first surface, or
 # PyGObject wraps that surface without the backend's methods.
-gi.require_version("GdkWayland" if sys.argv[1:2] != ["x11"] else "GdkX11", "4.0")
+if not GTK3:
+    gi.require_version("GdkWayland" if ROLE != "x11" else "GdkX11", gtk_version)
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
-if sys.argv[1:2] == ["x11"]:
+if ROLE == "x11":
     from gi.repository import GdkX11  # noqa: E402
+elif GTK3:
+    from tuna_picker_gtk3 import WaylandWindow  # noqa: E402
 else:
     from gi.repository import GdkWayland  # noqa: E402,F401
 
-ROLE, NONCE = sys.argv[1], sys.argv[2]
-if ROLE not in ("x11", "wayland", "bystander") or not re.fullmatch(r"[0-9a-f]{16}", NONCE):
-    raise SystemExit("usage: tuna-vm-picker x11|wayland|bystander NONCE")
 RUNTIME = pathlib.Path(os.environ["XDG_RUNTIME_DIR"])
 STATE = RUNTIME / f"tuna-vm-picker-{ROLE}-{NONCE}.json"
 COMMAND = RUNTIME / f"tuna-vm-picker-{ROLE}-{NONCE}.cmd"
 APP_ID = f"org.tuna.VmPicker.{ROLE.capitalize()}.n{NONCE}"
 # What GNOME apps ask for; #422 requires the allocation to honour it.
 SIZE = (1100, 700) if ROLE != "bystander" else (640, 420)
+TOOLKIT = "gtk3" if GTK3 else "gtk4"
+GTK_VERSION = [Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version()]
 
 state = {"role": ROLE, "nonce": NONCE, "pid": os.getpid(), "uid": os.getuid(),
+         "toolkit": TOOLKIT, "gtk_version": GTK_VERSION,
          "app_id": APP_ID, "mapped": False, "active": False, "allocation": [0, 0],
          "button_allocation": [0, 0], "xid": None, "handle": None,
          "clicks": 0, "keys": 0, "requests": [], "responses": [], "errors": []}
@@ -134,26 +148,44 @@ def key_pressed(*_):
 def activate(app):
     window = Gtk.ApplicationWindow(application=app, title=f"Tuna VM picker {ROLE}")
     window.set_default_size(*SIZE)
+    if GTK3:
+        # No CSD shadows/insets: GTK 3's native buffer and compositor window
+        # geometry then share an origin (same ordinary xdg toplevel path as
+        # tuna-portal-filechooser-client.py).
+        window.set_decorated(False)
     button = Gtk.Button(label=f"Tuna VM picker {ROLE}")
     button.set_hexpand(True)
     button.set_vexpand(True)
-    # Capture phase: every real release/press is counted before the
-    # button's own click gesture claims the sequence.
-    click = Gtk.GestureClick()
-    click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-    click.connect("released", released)
-    window.add_controller(click)
-    keys = Gtk.EventControllerKey()
-    keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-    keys.connect("key-pressed", key_pressed)
-    window.add_controller(keys)
-    window.set_child(button)
+    if GTK3:
+        button.connect("clicked", released)
+        window.connect("key-press-event", key_pressed)
+        window.add(button)
+        window.show_all()
+    else:
+        # Capture phase: every real release/press is counted before the
+        # button's own click gesture claims the sequence.
+        click = Gtk.GestureClick()
+        click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        click.connect("released", released)
+        window.add_controller(click)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", key_pressed)
+        window.add_controller(keys)
+        window.set_child(button)
 
     def mapped(*_):
-        surface = window.get_surface()
+        surface = window.get_window() if GTK3 else window.get_surface()
         if ROLE == "x11":
             state["xid"] = GdkX11.X11Surface.get_xid(surface)
             state["handle"] = "x11:" + format(state["xid"], "x")
+        elif GTK3:
+            WaylandWindow.set_application_id(surface, APP_ID)
+            def exported(_surface, handle, *_data):
+                state["handle"] = "wayland:" + handle
+                publish()
+            if not WaylandWindow.export_handle(surface, exported, None):
+                state["errors"].append("GTK refused to export the Wayland parent")
         elif ROLE == "wayland":
             def exported(_surface, handle, *_data):
                 state["handle"] = "wayland:" + handle
@@ -164,8 +196,14 @@ def activate(app):
         publish()
 
     def tick(*_):
-        allocation = [window.get_width(), window.get_height()]
-        button_allocation = [button.get_width(), button.get_height()]
+        if GTK3:
+            w, h = window.get_allocated_width(), window.get_allocated_height()
+            bw, bh = button.get_allocated_width(), button.get_allocated_height()
+            allocation = [w, h] if state["mapped"] and w > 1 and h > 1 else [0, 0]
+            button_allocation = [bw, bh] if state["mapped"] and bw > 1 and bh > 1 else [0, 0]
+        else:
+            allocation = [window.get_width(), window.get_height()]
+            button_allocation = [button.get_width(), button.get_height()]
         active = window.is_active()
         if (allocation, button_allocation, active) != (state["allocation"], state["button_allocation"], state["active"]):
             state.update(allocation=allocation, button_allocation=button_allocation, active=active)
@@ -177,8 +215,6 @@ def activate(app):
     window.present()
 
 
-if ROLE == "x11":
-    os.environ["GDK_BACKEND"] = "x11"
 publish()
 # The application ID is the Wayland app_id GTK sends (and the X11 WM_CLASS).
 application = Gtk.Application(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)

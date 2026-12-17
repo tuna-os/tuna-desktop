@@ -256,10 +256,14 @@ class Lane:
         try:
             evidence["requested"] = [1100, 700]
             # GTK publishes its allocation on its next 50 ms tick after map.
-            settled = wait_for(lambda: (lambda s: s if s["client"]["allocation"] != [0, 0] else None)(
+            settled = wait_for(lambda: (lambda s: s if min(s["client"]["allocation"]) > 1 else None)(
                 self.picker_state(role, caller_key)), 10, f"{role} caller never allocated")
             client, window = settled["client"], settled["window"]
             evidence["settled"] = settled
+            if role == "gtk3" and (client.get("toolkit") != "gtk3"
+                                   or not isinstance(client.get("gtk_version"), list)
+                                   or client["gtk_version"][0] != 3):
+                failures.append(f"gtk3 caller did not run GTK 3: toolkit={client.get('toolkit')}, version={client.get('gtk_version')}")
             # The X11 caller draws no title bar of its own (a GTK 4 window
             # without a custom one), so as under Mutter the frames client
             # frames it (P-WM-10): the managed rectangle is the requested
@@ -1305,7 +1309,7 @@ def is_marker_rgb(rgb):
     return rgb[0] > 200 and rgb[1] < 60 and rgb[2] > 200
 
 
-GATES = ("V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
+GATES = ("V-XWAYLAND", "V-PICKER", "V-GTK3-PORTAL", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-SWITCH-MONITOR", "V-SCALE-MIXED")
 
 
@@ -1360,6 +1364,16 @@ def run(qmp, connect, out, record, display_bus):
                "X11 and native Wayland GTK callers: 1100x700 allocation, Nautilus OpenFile/SaveFile "
                "cancel/accept centred modal children, exposed-parent clicks blocked, focus and input "
                "returned to the caller, bystander untouched (app-integration/picker-*.json)")
+        gtk3 = []
+        try:
+            gtk3.extend(lane.run_picker("gtk3"))
+        except AppError as error:
+            gtk3.append(f"gtk3: {error}")
+        record("V-GTK3-PORTAL", not gtk3,
+               "; ".join(gtk3)[:900] if gtk3 else
+               "GTK 3 Wayland caller: 1100x700 allocation, Nautilus OpenFile/SaveFile "
+               "cancel/accept centred modal children, exposed-parent clicks blocked, focus and input "
+               "returned to the caller, bystander untouched (app-integration/picker-gtk3.json)")
         locked = []
         for role in ("x11", "wayland"):
             try:

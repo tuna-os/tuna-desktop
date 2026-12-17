@@ -348,7 +348,7 @@ class MultiOutput(unittest.TestCase):
         self.assertFalse(app.contains(PRIMARY["rect"], SECOND["rect"]))
 
     def test_every_app_integration_gate_is_defaulted_by_the_lane(self):
-        self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED",
+        self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-GTK3-PORTAL", "V-PICKER-LOCKED",
                                           "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
                                           "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED"})

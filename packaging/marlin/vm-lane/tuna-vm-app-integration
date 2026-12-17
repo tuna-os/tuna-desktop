@@ -145,7 +145,7 @@ def picker_window(client, current):
 
 
 def picker(action, role, key):
-    if role not in ("x11", "wayland", "bystander"):
+    if role not in ("x11", "wayland", "gtk3", "bystander"):
         raise ValueError("unknown picker role")
     path = picker_state_path(role, nonce(key))
     if action == "start":

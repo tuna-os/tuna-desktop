@@ -218,6 +218,15 @@ class Selection(unittest.TestCase):
         # H-CAST-REMOVED's wait for the portal backend's display state.
         self.assertEqual(pr("scripts/lib/tuna_display_state_watch.py"), ["hotplug"])
         self.assertEqual(pr("scripts/tests/test_display_state_watch.py"), ["hotplug"])
+        # GTK3 portal journey files select portal-security (and marlin-vm for
+        # the shared GTK3 Wayland helper used by tuna-vm-picker).
+        for path in ("scripts/lib/tuna-gtk3-portal-proof.py",
+                     "scripts/lib/tuna_gtk3_portal_evidence.py",
+                     "scripts/lib/tuna-gtk3-portal-evidence-tests.py",
+                     "scripts/lib/tuna-portal-filechooser-client.py"):
+            self.assertEqual(pr(path), ["portal-security", "arch-package"], path)
+        self.assertEqual(pr("scripts/lib/tuna_picker_gtk3.py"),
+                         ["portal-security", "arch-package", "marlin-vm"])
 
     def test_hotplug_code_always_runs_the_hotplug_lane_beside_the_code_lanes(self):
         # #203: window re-homing, lock surfaces on new outputs, colord

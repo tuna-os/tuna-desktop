@@ -76,6 +76,7 @@ COPY --from=constraint-builder /usr/libexec/tuna-vm-sandbox-client /usr/libexec/
 COPY --from=constraint-builder /usr/share/tuna-vm-sandbox /usr/share/tuna-vm-sandbox
 COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
 COPY packaging/marlin/vm-lane/tuna-vm-picker /usr/libexec/tuna-vm-picker
+COPY scripts/lib/tuna_picker_gtk3.py /usr/libexec/tuna_picker_gtk3.py
 COPY packaging/marlin/vm-lane/tuna-vm-introspect-watch /usr/libexec/tuna-vm-introspect-watch
 COPY packaging/marlin/vm-lane/tuna-vm-app-integration /usr/libexec/tuna-vm-app-integration
 COPY packaging/marlin/vm-lane/tuna-vm-service-boundary /usr/libexec/tuna-vm-service-boundary
@@ -130,7 +131,7 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb libnotify \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-cairo grim wtype wayland-utils gdb libnotify gtk3 \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \
@@ -163,6 +164,7 @@ RUN mkdir -p /usr/share/tuna-vm \
          /usr/libexec/tuna-vm-picker /usr/libexec/tuna-vm-introspect-watch /usr/libexec/tuna-vm-app-integration /usr/libexec/tuna-vm-service-boundary \
          /usr/libexec/tuna-vm-desktop-gates /usr/libexec/tuna-vm-wm-gates \
          /usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token \
+    && chmod 0644 /usr/libexec/tuna_picker_gtk3.py \
     && /usr/libexec/tuna-vm-lifecycle gdm-policy \
     && printf 'TUNA_COMPOSITOR_STATE=/run/user/%s/tuna-vm-state.json\nTUNA_LOCK_TRACE=1\nTUNA_POINTER_TRACE=1\n' \
          "$(id -u tuna-test)" > /usr/share/tuna-vm/environment.conf \
