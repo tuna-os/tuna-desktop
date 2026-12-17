@@ -1249,9 +1249,11 @@ jobs:
       # gettext (msgfmt) and locales (localedef's sources) for the greeter
       # proof's G-GREETER-I18N catalog and de_DE.UTF-8 locale; bubblewrap
       # and flatpak (whose AppArmor profile may create user namespaces) for
-      # the sandboxed app of G-GTK-NOTIFY-PORTAL.
+      # the sandboxed app of G-GTK-NOTIFY-PORTAL; bolt, umockdev (its
+      # wrapper and GIR) and python3-dbusmock (polkitd) for the Thunderbolt
+      # proof's boltd over an emulated domain.
       - &gtk-shell-apt
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak fonts-noto-cjk ibus-libpinyin gettext locales
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool scrot ffmpeg jq dbus libglib2.0-bin xwayland x11-apps x11-utils pipewire wireplumber pipewire-pulse gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good at-spi2-core python3-pyatspi python3-pil libnotify-bin libsecret-tools gnome-keyring gnome-settings-daemon-common gnome-settings-daemon fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev ibus ibus-gtk3 ibus-gtk4 gir1.2-ibus-1.0 gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 wayland-utils xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk bubblewrap flatpak fonts-noto-cjk ibus-libpinyin gettext locales bolt umockdev gir1.2-umockdev-1.0 python3-dbusmock
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with: *ci-tool-checkout
@@ -1410,6 +1412,20 @@ jobs:
         with:
           name: battery-gauge-proof
           path: ${{ runner.temp }}/battery-gauge/
+          retention-days: 14
+      # GNOME 51 thunderbolt.js against boltd (P-SY-14, #1208): the
+      # distribution's boltd over a umockdev Thunderbolt domain (emulated
+      # evidence, ADR 0008) on a private system bus with dbusmock's polkitd.
+      - name: Prove Thunderbolt authorisation against boltd
+        run: |
+          /usr/bin/python3 scripts/tuna-thunderbolt-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/thunderbolt" --display :122
+          mkdir -p gtk-shell-artifacts/thunderbolt
+          cp "$RUNNER_TEMP/thunderbolt/assertions.txt" "$RUNNER_TEMP/thunderbolt/manifest.json" gtk-shell-artifacts/thunderbolt/
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ failure() || github.event_name != 'pull_request' }}
+        with:
+          name: thunderbolt-proof
+          path: ${{ runner.temp }}/thunderbolt/
           retention-days: 14
       # GNOME 51 runStartupAnimation (#1452, overviewControls.js:798-860):
       # search falls and controls fade over 500 ms, then dash rises over
@@ -3494,6 +3510,7 @@ jobs:
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
             --assertions ledger-in/gtk-shell/subsurface/assertions.txt \
             --assertions ledger-in/gtk-shell/battery-gauge/assertions.txt \
+            --assertions ledger-in/gtk-shell/thunderbolt/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-auth/assertions.txt \
             --assertions ledger-in/gtk-shell/colour/assertions.txt \
             --assertions ledger-in/gtk-shell/colour-icc/assertions.txt \
