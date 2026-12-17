@@ -181,7 +181,7 @@ dash (and with it the dock), quick settings, the shell's menus, the date
 menu, notification banners, OSDs, the Alt+Tab switcher, the shell's
 dialogs and app folders translucent over a CSS `backdrop-filter`, and
 has the compositor draw the overview's backdrop as the wallpaper blurred
-(`SetOverviewBlur`, control protocol 0.80). GTK 4.24 sends that as an ext-background-effect-v1 blur
+(`SetOverviewBlur`, control protocol 0.81). GTK 4.24 sends that as an ext-background-effect-v1 blur
 region, and the compositor blurs behind it as Mutter 51 does
 (`crates/compositor/src/background_blur.rs`). Apps that ask for a blur
 region themselves get it the same way.
@@ -241,7 +241,7 @@ the bar's own pipeline without auto mode) and G-BLUR-OVERVIEW (the
 overview backdrop's blur follows the overview pipeline, and Blur my
 Shell's switch or Tuna's `overview` key turns it off; frame
 `blur-apps-overview.png`). The shell sends the look with `SetBlurStyle`
-(control protocol 0.72) and the overview's with `SetOverviewBlur` (0.80).
+(control protocol 0.72) and the overview's with `SetOverviewBlur` (0.81).
 The pop-ups' rules, their tints at any brightness and the extension's
 switches are unit-tested (`blur::tests`, `blur_my_shell::tests`); their
 blur regions need GTK 4.24, which the gtk-shell lane does not have.
