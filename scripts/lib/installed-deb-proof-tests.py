@@ -257,6 +257,9 @@ class PackagePolicy(unittest.TestCase):
                  'share/gnome-control-center/keybindings/50-tuna-shell.xml'),
                 ('usr/share/nautilus-python/extensions/tuna-tailscale.py',
                  'share/nautilus-python/extensions/tuna-tailscale.py'),
+                ('usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml',
+                 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'),
+                ('usr/share/ibus/component/tuna-dictation.xml', 'share/ibus/component/tuna-dictation.xml'),
                 ('etc/pam.d/tuna-lock', 'share/pam.d/tuna-lock'),
                 ('etc/pam.d/tuna-lock-fingerprint', 'share/pam.d/tuna-lock-fingerprint'),
                 ('etc/pam.d/roost-lock', 'share/compat/pam.d/roost-lock')):
@@ -269,6 +272,10 @@ class PackagePolicy(unittest.TestCase):
         helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / 'packaging/marlin/tuna-geoclue-agent-policy', helper)
         helper.chmod(0o755)
+        # The opt-in dictation engine (#1915) that the IBus component execs.
+        engine = self.stage / 'usr/libexec/tuna-dictation-engine'
+        engine.write_text('#!/bin/sh\nexit 0\n')
+        engine.chmod(0o755)
         # Use the real shipped private theme and its integrity manifest rather
         # than bypassing asset admission in these controlled package fixtures.
         copy_shipped_icons(self.stage / 'usr/share/tuna-desktop/icons')
@@ -342,6 +349,28 @@ esac''')
                 path.write_bytes(original)
                 path.chmod(0o644)
         # tuna-rename: keep-end
+        self.assertEqual(self.check(), 0)
+
+    def test_missing_or_invalid_dictation_payload_rejected(self):
+        # The package must carry everything the dictation input method needs.
+        for shipped in ('usr/libexec/tuna-dictation-engine', 'usr/share/ibus/component/tuna-dictation.xml',
+                        'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'):
+            with self.subTest(missing=shipped):
+                path = self.stage / shipped
+                original, mode = path.read_bytes(), path.stat().st_mode
+                path.unlink()
+                self.assertNotEqual(self.check(), 0)
+                path.write_bytes(original)
+                path.chmod(mode)
+        engine = self.stage / 'usr/libexec/tuna-dictation-engine'
+        engine.chmod(0o644)
+        self.assertNotEqual(self.check(), 0)
+        engine.chmod(0o755)
+        component = self.stage / 'usr/share/ibus/component/tuna-dictation.xml'
+        original = component.read_text()
+        component.write_text(original.replace('/usr/libexec/tuna-dictation-engine', '/usr/bin/tuna-dictation-engine'))
+        self.assertNotEqual(self.check(), 0)
+        component.write_text(original)
         self.assertEqual(self.check(), 0)
 
     def test_missing_preferred_gtk(self):
@@ -438,7 +467,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports"')
+            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -455,6 +484,10 @@ for path in usr usr/libexec usr/share usr/share/wayland-sessions etc etc/pam.d; 
     assert_mode 755 "$3/$path"
 done
 assert_mode 755 "$3/usr/libexec/tuna-geoclue-agent-policy"
+assert_mode 755 "$3/usr/libexec/tuna-dictation-engine"
+for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml; do
+    test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
+done
 for path in DEBIAN/control DEBIAN/conffiles; do assert_mode 644 "$3/$path"; done
 printf '%s\\n' /etc/pam.d/tuna-lock /etc/pam.d/tuna-lock-fingerprint /etc/pam.d/roost-lock >"$EXPECTED_CONFFILES"
 cmp "$EXPECTED_CONFFILES" "$3/DEBIAN/conffiles"
@@ -466,12 +499,12 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             # tuna-rename: keep-end
             # tuna-extensions (the Extensions window) is built with
             # tuna-shell-gtk and reports no version of its own.
-            for name in (*M.BINS, 'tuna-extensions'):
+            for name in (*M.BINS, 'tuna-extensions', 'tuna-dictation-engine'):
                 path = root / 'target/release' / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)
