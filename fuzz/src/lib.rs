@@ -8,6 +8,11 @@ pub mod extension_sequences;
 #[path = "../../crates/shell-gtk/src/extensions/registry.rs"]
 pub mod extension_registry;
 
+/// The crash-recovery files the registry reads back, also toolkit-free;
+/// `registry.rs` names it as `super::crash_guard`.
+#[path = "../../crates/shell-gtk/src/extensions/crash_guard.rs"]
+pub mod crash_guard;
+
 /// Successful decodes must remain representable as a valid protocol frame.
 pub fn check_frame(data: &[u8]) {
     if let Ok(message) = decode_frame(data) {

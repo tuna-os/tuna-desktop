@@ -156,6 +156,11 @@ pub enum FuzzMenuItemKind {
     Radio,
     Header,
     Separator,
+    // Added within API 1 (#1991); last, so older seeds keep their kinds.
+    Submenu,
+    Slider,
+    Segment,
+    Gauge,
 }
 
 #[derive(Debug, Clone, Arbitrary)]
@@ -168,6 +173,10 @@ pub struct FuzzMenuItem {
     pub sensitive: bool,
     pub detail: String,
     pub detail_icon: String,
+    /// A submenu row's id, or empty for a top-level row.
+    pub parent: String,
+    /// A slider's or a gauge's level.
+    pub value: u8,
 }
 
 impl From<FuzzArea> for IndicatorArea {
@@ -197,6 +206,10 @@ impl From<FuzzMenuItemKind> for MenuItemKind {
             FuzzMenuItemKind::Radio => MenuItemKind::Radio,
             FuzzMenuItemKind::Header => MenuItemKind::Header,
             FuzzMenuItemKind::Separator => MenuItemKind::Separator,
+            FuzzMenuItemKind::Submenu => MenuItemKind::Submenu,
+            FuzzMenuItemKind::Slider => MenuItemKind::Slider,
+            FuzzMenuItemKind::Segment => MenuItemKind::Segment,
+            FuzzMenuItemKind::Gauge => MenuItemKind::Gauge,
         }
     }
 }
@@ -212,6 +225,10 @@ impl From<&FuzzMenuItem> for MenuItem {
             sensitive: item.sensitive,
             detail: item.detail.clone(),
             detail_icon: item.detail_icon.clone(),
+            parent: item.parent.clone(),
+            value: item.value,
+            copy: String::new(),
+            show_applications: false,
         }
     }
 }
@@ -276,6 +293,8 @@ impl From<&FuzzRequest> for Request {
                 title: title.clone(),
                 body: body.clone(),
                 icon: icon.clone(),
+                id: String::new(),
+                actions: Vec::new(),
             },
             FuzzRequest::Pong { serial } => Request::Pong { serial: *serial },
         }
@@ -333,6 +352,7 @@ fn installed() -> Found {
 fn enabled_settings() -> Settings {
     Settings {
         enabled: IDS.iter().map(|id| (*id).to_owned()).collect(),
+        developing: BTreeSet::new(),
         disable_user_extensions: false,
         revoked: BTreeMap::new(),
     }
@@ -346,6 +366,7 @@ fn settings(spec: &FuzzSettings) -> Settings {
             .filter(|(_, enabled)| *enabled)
             .map(|(id, _)| (*id).to_owned())
             .collect(),
+        developing: BTreeSet::new(),
         disable_user_extensions: spec.disable_user_extensions,
         revoked: BTreeMap::new(),
     };
@@ -433,7 +454,7 @@ impl Model {
                     let actions = self.registry.restart_due(&id, generation);
                     self.apply(actions, depth + 1);
                 }
-                Action::Notice { title, body } => {
+                Action::Notice { title, body, .. } => {
                     assert!(!title.is_empty(), "a failure notice has a title");
                     assert!(!body.is_empty(), "a failure notice says why");
                 }
@@ -542,7 +563,9 @@ impl Model {
                     "removed contribution is gone"
                 );
             }
-            Ok(Outcome::Notify { title, body, icon }) => {
+            Ok(Outcome::Notify {
+                title, body, icon, ..
+            }) => {
                 assert!(!title.is_empty(), "a notification has a title");
                 assert!(valid_text(&title, MAX_TEXT, false));
                 assert!(valid_text(&body, MAX_BODY, true));
@@ -576,8 +599,8 @@ impl Model {
         let Some(conn) = self.conns.get(id) else {
             return;
         };
-        let event = conn.session.menu_item(key, item);
-        if let Some(Event::MenuItem { key, item }) = &event {
+        let event = conn.session.menu_item(key, item, None);
+        if let Some(Event::MenuItem { key, item, .. }) = &event {
             let contribution = conn
                 .session
                 .contribution(key)
@@ -660,7 +683,7 @@ impl Model {
                     contribution
                 {
                     for item in items {
-                        let _ = session.menu_item(key, &item.id);
+                        let _ = session.menu_item(key, &item.id, None);
                     }
                 }
             }
@@ -752,6 +775,8 @@ fn check_contribution(contribution: &Contribution) {
             assert!(valid_text(menu_title, MAX_TEXT, false));
             check_items(items);
         }
+        // Not in this grammar: the fuzzer sends no `set-decoration`.
+        Contribution::Decoration { .. } => {}
     }
 }
 
@@ -763,6 +788,7 @@ fn check_items(items: &[MenuItem]) {
         assert!(valid_text(&item.detail, MAX_TEXT, false));
         assert!(item.icon.is_empty() || valid_icon_name(&item.icon));
         assert!(item.detail_icon.is_empty() || valid_icon_name(&item.detail_icon));
+        assert!(item.value <= 100, "a slider or gauge level is 0 to 100");
         if !matches!(item.kind, MenuItemKind::Header | MenuItemKind::Separator) {
             assert!(valid_key(&item.id), "menu row ids are valid keys");
             assert!(ids.insert(&item.id), "menu row ids are unique");
@@ -836,6 +862,8 @@ mod tests {
                             sensitive: true,
                             detail: String::new(),
                             detail_icon: String::new(),
+                            parent: String::new(),
+                            value: 0,
                         }],
                         placement: Some(FuzzPlacement {
                             panel_box: PanelBox::Right,
