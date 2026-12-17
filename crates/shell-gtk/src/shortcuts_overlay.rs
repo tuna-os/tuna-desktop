@@ -1038,7 +1038,7 @@ impl ShortcutsOverlay {
         let modifiers = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         modifiers.add_css_class("tuna-shortcuts-modifiers");
         let hint = gtk::Label::new(Some("Hold or select a modifier to see its shortcuts"));
-        hint.add_css_class("dim-label");
+        hint.add_css_class("dimmed");
         hint.set_xalign(0.0);
         hint.set_hexpand(true);
         modifiers.append(&hint);
@@ -1312,7 +1312,7 @@ impl ShortcutsOverlay {
                              scroll mode's strip of columns; the marked shortcuts work in \
                              scroll mode.",
                         ));
-                        note.add_css_class("dim-label");
+                        note.add_css_class("dimmed");
                         note.set_wrap(true);
                         note.set_xalign(0.0);
                         self.results.append(&note);
@@ -1348,7 +1348,7 @@ impl ShortcutsOverlay {
             for (i, accel) in entry.accels.iter().enumerate() {
                 if i > 0 {
                     let or = gtk::Label::new(Some("or"));
-                    or.add_css_class("dim-label");
+                    or.add_css_class("dimmed");
                     row.add_suffix(&or);
                 }
                 if let Some(chord) = chord_widget(accel) {

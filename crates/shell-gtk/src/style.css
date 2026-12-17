@@ -2438,36 +2438,75 @@ window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
   box-shadow: 0 0 0 2px rgba(255, 163, 72, 0.9);
 }
 
-/* Clipboard Feedback & History (#1556): indicator flash on copy,
-   popover layout, thumbnails, and the Edit sub-view. */
+/* Clipboard Feedback & History (#1556), after os-mockups `25e84f26`.
+   The indicator is a panel pill like the others; on a new copy it lights
+   up (the open fill) and a $green_3 dot on the icon says where the copy
+   went, both fading out over FLASH_MS. */
 .tuna-panel menubutton.panel-button.clipboard-indicator > button {
   transition: background-color 600ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 .tuna-panel menubutton.panel-button.clipboard-indicator.clipboard-flash > button {
-  background-color: @accent_bg_color;
-  color: @accent_fg_color;
+  background-color: alpha(#ffffff, 0.28);
 }
+.tuna-panel .clipboard-indicator .clipboard-badge {
+  min-width: 6px;
+  min-height: 6px;
+  margin: 0 3px 0 0;
+  border-radius: 999px;
+  background-color: @success_bg_color;
+  opacity: 0;
+  transition: opacity 600ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+.tuna-panel .clipboard-indicator.clipboard-flash .clipboard-badge {
+  opacity: 1;
+}
+/* The history popover: 6px content padding, 12px between a row's icon
+   and its text, 6px between title and subtitle (the spacing scale). */
 popover.tuna-clipboard .clipboard-content {
   min-width: 320px;
   padding: 6px;
 }
 popover.tuna-clipboard .clipboard-heading {
-  font-weight: bold;
-  font-size: 0.9em;
-  color: rgba(255, 255, 255, 0.7);
-  margin-top: 4px;
+  margin-top: 6px;
+  padding: 0 6px;
+}
+popover.tuna-clipboard .clipboard-edit-page .clipboard-heading {
+  margin-top: 0;
+}
+/* History rows sit on the popover itself, as Current Clipboard does,
+   not on a list's own band. */
+popover.tuna-clipboard list.clipboard-history {
+  background: none;
+}
+popover.tuna-clipboard list.clipboard-history > row {
+  padding: 0;
+  border-radius: 12px;
 }
 popover.tuna-clipboard .clipboard-item {
-  padding: 6px 8px;
-  border-radius: 10px;
+  padding: 6px;
+  border-radius: 12px;
+}
+/* Kind icons sit in a round well the size of a picture thumbnail. */
+popover.tuna-clipboard .clipboard-item-icon {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 999px;
+  background-color: alpha(currentColor, 0.1);
 }
 popover.tuna-clipboard .clipboard-item-thumb {
   border-radius: 6px;
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: alpha(currentColor, 0.1);
+}
+popover.tuna-clipboard button.clipboard-clear-all {
+  border-radius: 999px;
+  padding: 3px 12px;
+}
+/* Edited in place on the popover, in a larger face, as the mockup draws it. */
+popover.tuna-clipboard textview.clipboard-edit-view,
+popover.tuna-clipboard textview.clipboard-edit-view > text {
+  background-color: transparent;
 }
 popover.tuna-clipboard textview.clipboard-edit-view {
-  background-color: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
-  border-radius: 10px;
-  padding: 8px;
+  font-size: 1.2em;
+  padding: 6px 12px;
 }

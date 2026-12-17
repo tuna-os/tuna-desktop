@@ -1199,7 +1199,7 @@ impl Host {
                 MenuItemKind::Header => {
                     let label = gtk::Label::new(Some(&item.label));
                     label.set_xalign(0.0);
-                    label.add_css_class("dim-label");
+                    label.add_css_class("dimmed");
                     label.add_css_class("tuna-extension-menu-header");
                     list.append(&label);
                 }
@@ -1221,7 +1221,7 @@ impl Host {
                     }
                     if !item.detail.is_empty() {
                         let detail = gtk::Label::new(Some(&item.detail));
-                        detail.add_css_class("dim-label");
+                        detail.add_css_class("dimmed");
                         row.append(&detail);
                     }
                     if item.kind != MenuItemKind::Action {

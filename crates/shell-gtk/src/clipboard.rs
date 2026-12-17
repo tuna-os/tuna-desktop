@@ -26,6 +26,7 @@ use gtk4::gio;
 
 use tuna_shell_control::{ClipItem, ClipKind, ClipboardHistoryAction};
 
+use crate::i18n::tr;
 use crate::logic::ClockFormat;
 
 const FLASH_MS: f64 = 600.0;
@@ -261,7 +262,7 @@ impl Clipboard {
 
         let list_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Search clipboard history…"));
+        search.set_placeholder_text(Some(&tr("Search clipboard history…")));
         search.update_property(&[gtk::accessible::Property::Label("Search clipboard history")]);
         list_page.append(&search);
 
@@ -274,7 +275,7 @@ impl Clipboard {
         let history_heading = heading("History");
         history_heading.set_hexpand(true);
         history_header.append(&history_heading);
-        let clear_all = gtk::Button::with_label("Clear All");
+        let clear_all = gtk::Button::with_label(&tr("Clear All"));
         clear_all.add_css_class("clipboard-clear-all");
         history_header.append(&clear_all);
         list_page.append(&history_header);
@@ -284,8 +285,8 @@ impl Clipboard {
         list.set_activate_on_single_click(true);
         list.add_css_class("clipboard-history");
         list.update_property(&[gtk::accessible::Property::Label("Clipboard history")]);
-        let empty = gtk::Label::new(Some("Nothing copied yet"));
-        empty.add_css_class("dim-label");
+        let empty = gtk::Label::new(Some(&tr("Nothing copied yet")));
+        empty.add_css_class("dimmed");
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
@@ -297,15 +298,17 @@ impl Clipboard {
 
         let edit_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
         edit_page.add_css_class("clipboard-edit-page");
-        let edit_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        // The mockup's sub-view header: a round back button and the
+        // title centred over the popover.
+        let edit_header = gtk::CenterBox::new();
         let edit_back = gtk::Button::from_icon_name("go-previous-symbolic");
-        edit_back.add_css_class("flat");
-        edit_back.update_property(&[gtk::accessible::Property::Label("Back")]);
-        edit_back.set_tooltip_text(Some("Back"));
-        edit_header.append(&edit_back);
+        edit_back.add_css_class("circular");
+        edit_back.update_property(&[gtk::accessible::Property::Label(&tr("Back"))]);
+        edit_back.set_tooltip_text(Some(&tr("Back")));
+        edit_header.set_start_widget(Some(&edit_back));
         let edit_heading = heading("Edit Clipboard");
-        edit_heading.set_hexpand(true);
-        edit_header.append(&edit_heading);
+        edit_heading.set_xalign(0.5);
+        edit_header.set_center_widget(Some(&edit_heading));
         edit_page.append(&edit_header);
 
         let edit_view = gtk::TextView::new();
@@ -327,9 +330,19 @@ impl Clipboard {
         stack.set_visible_child_name("list");
         popover.set_child(Some(&stack));
 
+        // The mockup's flash: the indicator lights up and a dot on the
+        // icon says where the copy went.
         let image = gtk::Image::from_icon_name(ICON);
         image.add_css_class("system-status-icon");
-        let button = crate::panel_menu_button(&image, "Clipboard", &popover);
+        let badge = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        badge.add_css_class("clipboard-badge");
+        badge.set_halign(gtk::Align::End);
+        badge.set_valign(gtk::Align::End);
+        badge.set_can_target(false);
+        let icon = gtk::Overlay::new();
+        icon.set_child(Some(&image));
+        icon.add_overlay(&badge);
+        let button = crate::panel_menu_button(&icon, "Clipboard", &popover);
         button.add_css_class("clipboard-indicator");
         button.set_visible(false);
 
@@ -360,6 +373,22 @@ impl Clipboard {
     }
 
     fn connect(self: &Rc<Self>) {
+        // Escape in the search clears a query, else closes the history,
+        // as Escape closes any GNOME menu. GtkSearchEntry takes Escape
+        // for itself (stop-search), so without this the popover stayed
+        // open, holding keyboard focus, whenever the search had it (as
+        // it does after Back from the Edit sub-view).
+        let weak = Rc::downgrade(self);
+        self.search.connect_stop_search(move |search| {
+            let Some(this) = weak.upgrade() else {
+                return;
+            };
+            if search.text().is_empty() {
+                this.button.popdown();
+            } else {
+                search.set_text("");
+            }
+        });
         let weak = Rc::downgrade(self);
         self.search.connect_search_changed(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -672,8 +701,9 @@ impl Clipboard {
         }
         let edit = gtk::Button::from_icon_name("document-edit-symbolic");
         edit.add_css_class("flat");
-        edit.update_property(&[gtk::accessible::Property::Label("Edit")]);
-        edit.set_tooltip_text(Some("Edit"));
+        edit.add_css_class("circular");
+        edit.update_property(&[gtk::accessible::Property::Label(&tr("Edit"))]);
+        edit.set_tooltip_text(Some(&tr("Edit")));
         let (weak, id) = (Rc::downgrade(self), item.id);
         edit.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -696,9 +726,10 @@ impl Clipboard {
             "view-reveal-symbolic"
         });
         eye.add_css_class("flat");
+        eye.add_css_class("circular");
         eye.set_active(shown);
-        eye.update_property(&[gtk::accessible::Property::Label("Show password")]);
-        eye.set_tooltip_text(Some("Show password"));
+        eye.update_property(&[gtk::accessible::Property::Label(&tr("Show password"))]);
+        eye.set_tooltip_text(Some(&tr("Show password")));
         let (weak, id) = (Rc::downgrade(self), item.id);
         eye.connect_toggled(move |eye| {
             let Some(this) = weak.upgrade() else {
@@ -730,16 +761,17 @@ impl Clipboard {
         }
         let current = self.state.borrow().0.clone();
         let Some(item) = current else {
-            let none = gtk::Label::new(Some("The clipboard is empty"));
-            none.add_css_class("dim-label");
+            let none = gtk::Label::new(Some(&tr("The clipboard is empty")));
+            none.add_css_class("dimmed");
             none.set_xalign(0.0);
             self.current.append(&none);
             return;
         };
         let clear = gtk::Button::from_icon_name("edit-clear-symbolic");
         clear.add_css_class("flat");
-        clear.update_property(&[gtk::accessible::Property::Label("Clear clipboard")]);
-        clear.set_tooltip_text(Some("Clear clipboard"));
+        clear.add_css_class("circular");
+        clear.update_property(&[gtk::accessible::Property::Label(&tr("Clear clipboard"))]);
+        clear.set_tooltip_text(Some(&tr("Clear clipboard")));
         let send = self.send.clone();
         clear.connect_clicked(move |_| send(ClipboardHistoryAction::ClearCurrent));
         let revealed = self.revealed.borrow().get(&item.id).cloned();
@@ -766,16 +798,17 @@ impl Clipboard {
         let shown = filter(&items, &query);
         self.clear_all.set_sensitive(!items.is_empty());
         self.empty.set_visible(shown.is_empty());
-        self.empty.set_label(if items.is_empty() {
+        self.empty.set_label(&tr(if items.is_empty() {
             "Nothing copied yet"
         } else {
             "No matches"
-        });
+        }));
         for item in shown {
             let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
             copy.add_css_class("flat");
-            copy.update_property(&[gtk::accessible::Property::Label("Copy")]);
-            copy.set_tooltip_text(Some("Copy"));
+            copy.add_css_class("circular");
+            copy.update_property(&[gtk::accessible::Property::Label(&tr("Copy"))]);
+            copy.set_tooltip_text(Some(&tr("Copy")));
             let row = gtk::ListBoxRow::new();
             row.set_widget_name(&format!("clip-{}", item.id));
             let revealed = self.revealed.borrow().get(&item.id).cloned();
@@ -805,7 +838,8 @@ impl Clipboard {
 }
 
 fn heading(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
+    let label = gtk::Label::new(Some(&tr(text)));
+    label.add_css_class("heading");
     label.add_css_class("clipboard-heading");
     label.set_xalign(0.0);
     label
@@ -837,10 +871,11 @@ fn item_row(
             &glib::Bytes::from(&thumb.rgba),
             usize::from(thumb.width) * 4,
         );
-        let pic = gtk::Picture::for_paintable(&texture);
-        pic.set_content_fit(gtk::ContentFit::Contain);
-        pic.set_can_shrink(true);
-        pic.set_size_request(48, 36);
+        // A square the size of the kind icons' wells, as the mockup
+        // draws it; a GtkPicture took the thumbnail's own width.
+        let pic = gtk::Image::from_paintable(Some(&texture));
+        pic.set_pixel_size(36);
+        pic.set_overflow(gtk::Overflow::Hidden);
         pic.set_valign(gtk::Align::Center);
         pic.add_css_class("clipboard-item-thumb");
         pic.update_property(&[gtk::accessible::Property::Label("Thumbnail")]);
@@ -851,7 +886,7 @@ fn item_row(
         icon.set_valign(gtk::Align::Center);
         row.append(&icon);
     }
-    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 6);
     text.set_hexpand(true);
     let title_label = gtk::Label::new(Some(&revealed.map_or_else(|| title(item), str::to_owned)));
     title_label.set_xalign(0.0);
@@ -869,7 +904,7 @@ fn item_row(
         copied(item.copied_at, clock)
     )));
     subtitle.set_xalign(0.0);
-    subtitle.add_css_class("dim-label");
+    subtitle.add_css_class("dimmed");
     subtitle.add_css_class("caption");
     text.append(&subtitle);
     row.append(&text);

@@ -231,6 +231,7 @@ clipboard_history_proof() {
         fail G-CLIPBOARD-EDIT "no \"Edit\" button on Current Clipboard"
     sleep 1
     clip_dump edit G-CLIPBOARD-EDIT
+    scrot "$ARTIFACTS/clipboard-edit.png" >/dev/null 2>&1 || true
     showing "$ARTIFACTS/a11y-clipboard-edit.json" "Edit Clipboard" ||
         fail G-CLIPBOARD-EDIT "Edit did not open the Edit Clipboard sub-view"
     showing "$ARTIFACTS/a11y-clipboard-edit.json" "Back" ||
@@ -260,6 +261,7 @@ clipboard_history_proof() {
     xdotool key super+shift+v
     sleep 1.5
     clip_dump image-current G-CLIPBOARD-IMAGE
+    scrot "$ARTIFACTS/clipboard-image.png" >/dev/null 2>&1 || true
     clip_current "$ARTIFACTS/a11y-clipboard-image-current.json" "Picture" ||
         fail G-CLIPBOARD-IMAGE "the copied image is not shown in Current Clipboard"
     showing "$ARTIFACTS/a11y-clipboard-image-current.json" "Thumbnail" ||
