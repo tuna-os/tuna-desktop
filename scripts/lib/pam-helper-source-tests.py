@@ -166,7 +166,7 @@ class SourceContracts(unittest.TestCase):
         for token in ('PAM_PROMPT_ECHO_ON', 'PAM_PROMPT_ECHO_OFF', 'PAM_TEXT_INFO', 'PAM_ERROR_MSG', 'pam_set_data', 'fork()'):
             self.assertIn(token, fixture)
         ci = (ROOT / '.github/workflows/ci.yml').read_text()
-        gtk = re.search(r'(?ms)^  gtk-shell:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)', ci)
+        gtk = re.search(r'(?ms)^  gtk-shell-shard:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)', ci)
         self.assertIsNotNone(gtk)
         self.assertIn('libpam-wrapper libpam0g-dev', gtk.group(1))
         for name in ('ci.yml', 'measured-coverage.yml'):
