@@ -1442,9 +1442,12 @@ fn window_menu_actions_follow_gnome() {
         .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
     assert_eq!(f.manager.model().window(f.id_b).unwrap().workspace, 0);
     assert!(!f.manager.workspace_left_of(f.id_b));
+    // Fixed workspaces keep the clamp: none to the left of the first.
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
     assert!(!f
         .manager
         .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
+    f.manager.model_mut().set_fixed_workspace_count(None);
     // Always on Top stays above a newly focused window.
     assert!(f
         .manager
@@ -1537,6 +1540,37 @@ fn move_focused_up_from_first_workspace_does_not_prepend_under_fixed_workspaces(
     assert_eq!(model.window(f.id_a).unwrap().workspace, 0);
     assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
     assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.workspaces().len(), 3);
+}
+
+#[test]
+fn move_to_workspace_left_action_prepends_under_dynamic_workspaces() {
+    use tuna_shell_control::WindowAction;
+    // The GTK shell owns the keys and sends MoveToWorkspaceLeft instead.
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 1);
+    assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.focused(), Some(f.id_b));
+}
+
+#[test]
+fn move_to_workspace_left_action_does_not_prepend_under_fixed_workspaces() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(!f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 0);
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
     assert_eq!(model.workspaces().len(), 3);
 }
 

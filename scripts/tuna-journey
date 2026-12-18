@@ -402,6 +402,12 @@ shot "06-workspace.png"
 # compositor logs the prepend and the active workspace remains index 0.
 xdotool key Super_L+Page_Up
 assert_state J-WS-PREV '.active_workspace == 0' "Super+PageUp returns to workspace 0"
+# The probe window must hold focus again before the chord, or a missing
+# focus would hide a regression behind a no-op: refocus it if it does not.
+if ! { [ -s "$TUNA_INTROSPECT_FILE" ] && jq -e '.focused != null' "$TUNA_INTROSPECT_FILE" >/dev/null 2>&1; }; then
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2)) click 1
+fi
+assert_state J-WS-PREPEND-FOCUS '.focused != null' "the probe window is focused before Shift+Super+PageUp"
 xdotool key Shift+Super_L+Page_Up
 assert_state J-WS-PREPEND '.active_workspace == 0' "Shift+Super+PageUp keeps the window on a new workspace 0"
 # The active index is 0 before and after the chord, so the state check

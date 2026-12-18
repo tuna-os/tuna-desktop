@@ -194,6 +194,20 @@ impl Target {
     }
 }
 
+/// GNOME 51 windowManager.js:1824-1829: moving a window left from the first
+/// workspace prepends a new one, on dynamic workspaces only. `Target::destination`
+/// clamps to the active workspace there, so the caller needs this to know the
+/// compositor has to be asked anyway.
+pub fn prepends_on_move(
+    target: Target,
+    active: u32,
+    workspaces: &[u32],
+    fixed: Option<u32>,
+) -> bool {
+    let first = workspaces.iter().copied().min().unwrap_or(0);
+    target == Target::Left && fixed.is_none() && active == first
+}
+
 /// Which schema a key lives in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Schema {
@@ -962,6 +976,15 @@ pub fn volume_step(media: Option<&gio::Settings>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepends_only_for_left_on_first_dynamic_workspace() {
+        let ws = [0, 1, 2];
+        assert!(prepends_on_move(Target::Left, 0, &ws, None));
+        assert!(!prepends_on_move(Target::Left, 0, &ws, Some(3)));
+        assert!(!prepends_on_move(Target::Right, 0, &ws, None));
+        assert!(!prepends_on_move(Target::Left, 1, &ws, None));
+    }
 
     #[test]
     fn numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index() {
