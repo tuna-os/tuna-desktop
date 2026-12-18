@@ -1170,6 +1170,9 @@ EOF
         jq -e 'any(.[]; .name == "Restart…" and .showing) and any(.[]; .name == "Power Off…" and .showing)' \
             "$ARTIFACTS/a11y-lockdown-lockpower-$1.json" >/dev/null
     }
+    # The schema default is false (the menu is inert), so enable it first.
+    tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
+    sleep 1
     lp_xy="$(lock_power_probe button)" || fail G-LOCK-POWER-MENU "accessibility dump of the lock screen failed"
     lp_x="${lp_xy%|*}"
     lp_y="${lp_xy#*|}"
@@ -1191,16 +1194,18 @@ EOF
     if lock_power_menu_shown denied; then
         fail G-LOCK-POWER-MENU "restart-enabled=false still opened the lock power menu"
     fi
-    tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
+    tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
     sleep 1
     xdotool mousemove --window "$WID" "$lp_x" "$lp_y" click 1
     sleep 0.7
-    lock_power_probe restored >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump after reset failed"
+    lock_power_probe restored >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump after re-enable failed"
     lock_power_menu_shown restored ||
-        fail G-LOCK-POWER-MENU "resetting restart-enabled did not restore the lock power menu"
+        fail G-LOCK-POWER-MENU "re-enabling restart-enabled did not restore the lock power menu"
     xdotool key Escape
     sleep 0.5
-    pass G-LOCK-POWER-MENU "the lock-screen Power button opens Restart… and Power Off… and goes inert live when restart-enabled is false, then restores"
+    tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
+    sleep 1
+    pass G-LOCK-POWER-MENU "the lock-screen Power button opens Restart… and Power Off… and goes inert live when restart-enabled is false, then reopens when re-enabled"
     xdotool type --delay 30 "not-the-password"
     # Keypad Enter uses the same fail-closed submission as Return.
     xdotool key KP_Enter
