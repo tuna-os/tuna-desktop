@@ -119,21 +119,6 @@ struct Screen {
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
     other_user: gtk::Button,
-    /// The top bar's power icon, and the Restart… / Power Off… menu it
-    /// opens while `restart-enabled` allows them.
-    power: PowerMenu,
-}
-
-/// Runs a lock power menu choice.
-type PowerAct = Rc<dyn Fn(crate::power::Action)>;
-
-/// One screen's lock power menu (systemActions.js Restart / Power Off).
-struct PowerMenu {
-    /// The top-bar icon; inert while no action is offered.
-    button: gtk::Button,
-    /// The rows, shown under the icon.
-    menu: gtk::Box,
-    rows: Vec<(crate::power::Action, gtk::Button)>,
 }
 
 impl Screen {
@@ -238,9 +223,6 @@ pub struct LockUi {
     /// AccountsService and seat facts for the other-user button; none in
     /// a nested session, which has no GDM to switch to.
     user_switch: Option<Rc<crate::user_switch::Availability>>,
-    /// Runs a lock power menu choice through the shell's power plumbing
-    /// (`power::PowerUi::activate`).
-    power: RefCell<Option<PowerAct>>,
 }
 
 impl LockUi {
@@ -276,31 +258,7 @@ impl LockUi {
             wake: RefCell::new(None),
             media: RefCell::new(None),
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
-            power: RefCell::new(None),
         });
-        // Follow `restart-enabled` and `disable-log-out` live while
-        // locked (systemActions.js reconnects both on `changed::`).
-        if let Some(screensaver) = crate::user_switch::restart_settings() {
-            let weak = Rc::downgrade(&ui);
-            screensaver.connect_changed(
-                Some(crate::user_switch::KEY_RESTART_ENABLED),
-                move |_, _| {
-                    if let Some(ui) = weak.upgrade() {
-                        ui.sync_power();
-                    }
-                },
-            );
-            std::mem::forget(screensaver);
-        }
-        if let Some(lockdown) = crate::lockdown::settings() {
-            let weak = Rc::downgrade(&ui);
-            lockdown.connect_changed(Some(crate::lockdown::KEY_DISABLE_LOG_OUT), move |_, _| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.sync_power();
-                }
-            });
-            std::mem::forget(lockdown);
-        }
         if let Some(availability) = &ui.user_switch {
             use gio::prelude::SettingsExt;
             let weak = Rc::downgrade(&ui);
@@ -416,12 +374,6 @@ impl LockUi {
                 wake();
             }
         }
-    }
-
-    /// Run the lock power menu's Restart… and Power Off… through `act`
-    /// (the shell's `PowerUi::activate`).
-    pub fn set_power(&self, act: PowerAct) {
-        *self.power.borrow_mut() = Some(act);
     }
 
     /// Call `wake` when a notification should wake the locked screen
@@ -786,52 +738,6 @@ impl LockUi {
         }
     }
 
-    /// Whether the lock screen's power menu offers `action` now: this
-    /// session has the row (a nested preview has none) and
-    /// [`crate::power::lock_power_action_visible`] allows it.
-    fn power_action_visible(&self, action: crate::power::Action) -> bool {
-        crate::power::menu_actions(crate::power::is_nested()).contains(&action)
-            && crate::power::lock_power_action_visible(
-                action,
-                crate::user_switch::screensaver_restart_enabled(),
-                crate::lockdown::read().entry_visibility().log_out,
-            )
-    }
-
-    fn sync_power(&self) {
-        for screen in self.screens.borrow().iter() {
-            let mut any = false;
-            for (action, row) in &screen.power.rows {
-                let visible = self.power_action_visible(*action);
-                row.set_visible(visible);
-                any |= visible;
-            }
-            // Without a row the icon stays, as a status icon, inert.
-            screen.power.button.set_can_target(any);
-            screen.power.button.set_can_focus(any);
-            if !any {
-                screen.power.menu.set_visible(false);
-            }
-        }
-    }
-
-    /// A lock power menu row: the rule is re-read first, so a stale row
-    /// cannot bypass it, then the shell's power plumbing takes over.
-    fn power_clicked(&self, action: crate::power::Action) {
-        for screen in self.screens.borrow().iter() {
-            screen.power.menu.set_visible(false);
-        }
-        if !self.power_action_visible(action) {
-            eprintln!("tuna-shell-gtk: lock screen: {action:?} is not available");
-            self.sync_power();
-            return;
-        }
-        let act = self.power.borrow().clone();
-        if let Some(act) = act {
-            act(action);
-        }
-    }
-
     /// unlockDialog.js `_otherUserClicked`: libgdm's
     /// `goto_login_session_sync`, then the prompt is cancelled. The rule
     /// is re-read first, so a stale button cannot bypass it. The session
@@ -1034,61 +940,19 @@ impl LockUi {
         curtain.set_vexpand(true);
 
         // GNOME's #panel.unlock-screen: transparent, the system menu's
-        // power icon alone at the right. It opens Restart… / Power Off…
-        // when `restart-enabled` allows them (`sync_power`), and is inert
-        // otherwise.
+        // power icon alone at the right.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("unlock-screen-panel");
         let power = gtk::Image::from_icon_name("system-shutdown-symbolic");
         power.add_css_class("system-status-icon");
-        let power_button = gtk::Button::new();
-        power_button.add_css_class("unlock-screen-power");
-        power_button.set_child(Some(&power));
-        power_button.set_hexpand(true);
-        power_button.set_halign(gtk::Align::End);
-        power_button.update_property(&[gtk::accessible::Property::Label("Power Off")]);
-        bar.append(&power_button);
-        // The rows sit in the window itself: a popup surface would need
-        // an xdg parent, which a session-lock surface is not.
-        let power_menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        power_menu.add_css_class("lock-power-menu");
-        power_menu.set_halign(gtk::Align::End);
-        power_menu.set_valign(gtk::Align::Start);
-        power_menu.set_visible(false);
-        let mut power_rows = Vec::new();
-        for (action, label) in [
-            (crate::power::Action::Restart, "Restart…"),
-            (crate::power::Action::PowerOff, "Power Off…"),
-        ] {
-            let row = gtk::Button::with_label(label);
-            row.add_css_class("lock-power-menu-item");
-            row.set_visible(self.power_action_visible(action));
-            let weak = Rc::downgrade(self);
-            row.connect_clicked(move |_| {
-                if let Some(ui) = weak.upgrade() {
-                    ui.power_clicked(action);
-                }
-            });
-            power_menu.append(&row);
-            power_rows.push((action, row));
-        }
-        let any_power = power_rows.iter().any(|(_, row)| row.is_visible());
-        power_button.set_can_target(any_power);
-        power_button.set_can_focus(any_power);
-        {
-            let menu = power_menu.downgrade();
-            power_button.connect_clicked(move |_| {
-                if let Some(menu) = menu.upgrade() {
-                    menu.set_visible(!menu.is_visible());
-                }
-            });
-        }
+        power.set_hexpand(true);
+        power.set_halign(gtk::Align::End);
+        bar.append(&power);
 
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&curtain));
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
-        overlay.add_overlay(&power_menu);
         // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
         // RTL), one button's size in from both edges (UnlockDialogLayout),
         // faded with the prompt and reachable only while the prompt is the
@@ -1645,11 +1509,6 @@ impl LockUi {
             _hint: hint_fade,
             notifications,
             other_user,
-            power: PowerMenu {
-                button: power_button,
-                menu: power_menu,
-                rows: power_rows,
-            },
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);

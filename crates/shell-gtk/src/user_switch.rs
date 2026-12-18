@@ -119,24 +119,6 @@ pub fn other_user_visible(allowed: bool, facts: &SeatFacts, user_switch_enabled:
 pub const SCREENSAVER_SCHEMA: &str = "org.gnome.desktop.screensaver";
 pub const KEY_USER_SWITCH_ENABLED: &str = "user-switch-enabled";
 
-/// `org.gnome.desktop.screensaver restart-enabled`: allow Restart… and
-/// Power Off… from the lock screen (systemActions.js `RESTART_ENABLED_KEY`).
-pub const KEY_RESTART_ENABLED: &str = "restart-enabled";
-
-/// `org.gnome.desktop.screensaver` when installed with `restart-enabled`.
-pub fn restart_settings() -> Option<gio::Settings> {
-    gio::SettingsSchemaSource::default()
-        .and_then(|source| source.lookup(SCREENSAVER_SCHEMA, true))
-        .filter(|schema| schema.has_key(KEY_RESTART_ENABLED))
-        .map(|_| gio::Settings::new(SCREENSAVER_SCHEMA))
-}
-
-/// `restart-enabled`, false (its schema default) when the schema or key
-/// is absent.
-pub fn screensaver_restart_enabled() -> bool {
-    restart_settings().is_some_and(|settings| settings.boolean(KEY_RESTART_ENABLED))
-}
-
 /// `org.gnome.desktop.screensaver` when installed with `user-switch-enabled`.
 pub fn screensaver_settings() -> Option<gio::Settings> {
     gio::SettingsSchemaSource::default()
