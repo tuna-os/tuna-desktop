@@ -8,8 +8,8 @@
 //! grants in the permission store and fails closed otherwise: with no
 //! consent dialog yet, an app without a grant is refused and no account is
 //! reported.
-//! Follow-ups: the shell consent dialog, the Settings → Apps revocation row, the browser OAuth device flow behind
-//! `SignIn`, and the Flatpak test-app journey. No proof lane runs the
+//! Follow-ups: the shell consent dialog, the Settings → Apps revocation
+//! row, the browser OAuth device flow behind `SignIn`, and the Flatpak test-app journey. No proof lane runs the
 //! binary yet.
 
 pub mod caller;

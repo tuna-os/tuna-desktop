@@ -31,6 +31,16 @@ pub fn decode_grant(entry: &[String]) -> Option<bool> {
     }
 }
 
+/// The verdict stored for `app` in a `Lookup` reply.
+pub fn verdict(perms: &HashMap<String, Vec<String>>, app: &str) -> Option<bool> {
+    perms.get(app).and_then(|e| decode_grant(e))
+}
+
+/// The store's error for a missing table or row: nobody has been asked.
+pub fn is_not_found(error_name: &str) -> bool {
+    error_name == "org.freedesktop.portal.Error.NotFound"
+}
+
 fn failed(e: impl std::fmt::Display) -> PortalError {
     PortalError::Failed(e.to_string())
 }
@@ -61,11 +71,9 @@ impl Backend for HostBackend {
             let reply: Result<(HashMap<String, Vec<String>>, zbus::OwnedVariant), _> =
                 store.call("Lookup", &(TABLE, RESOURCE)).await;
             match reply {
-                Ok((perms, _)) => Ok(perms.get(&app).and_then(|e| decode_grant(e))),
+                Ok((perms, _)) => Ok(verdict(&perms, &app)),
                 // No table or no row yet: nobody has been asked.
-                Err(zbus::Error::MethodError(name, _, _))
-                    if name.as_str() == "org.freedesktop.portal.Error.NotFound" =>
-                {
+                Err(zbus::Error::MethodError(name, _, _)) if is_not_found(name.as_str()) => {
                     Ok(None)
                 }
                 Err(e) => Err(failed(e)),
@@ -85,8 +93,9 @@ impl Backend for HostBackend {
                 .map_err(failed)
         })
     }
-    fn consent(&self, _app: &str) -> Fut<'_, bool> {
-        Box::pin(async { Ok(false) })
+    fn consent(&self, _app: &str) -> Fut<'_, Option<bool>> {
+        // No dialog yet: no verdict, so nothing is stored.
+        Box::pin(async { Ok(None) })
     }
     fn open_sign_in(&self, _hint: SignInHint) -> Fut<'_, ()> {
         Box::pin(async { Err(PortalError::NoAccount) })
@@ -103,5 +112,18 @@ mod tests {
         assert_eq!(decode_grant(&encode_grant(false)), Some(false));
         assert_eq!(decode_grant(&[]), None);
         assert_eq!(decode_grant(&["maybe".to_owned()]), None);
+    }
+
+    #[test]
+    fn lookup_honours_yes_denies_no_and_asks_otherwise() {
+        let perms = HashMap::from([
+            ("yes.App".to_owned(), encode_grant(true)),
+            ("no.App".to_owned(), encode_grant(false)),
+        ]);
+        assert_eq!(verdict(&perms, "yes.App"), Some(true));
+        assert_eq!(verdict(&perms, "no.App"), Some(false));
+        assert_eq!(verdict(&perms, "new.App"), None);
+        assert!(is_not_found("org.freedesktop.portal.Error.NotFound"));
+        assert!(!is_not_found("org.freedesktop.portal.Error.Failed"));
     }
 }
