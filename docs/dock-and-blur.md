@@ -248,3 +248,20 @@ blur regions need GTK 4.24, which the gtk-shell lane does not have.
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.
+
+### Effects
+
+The compositor's blur composite (`crates/compositor/src/background_blur.rs`)
+runs saturation, grain and then an optional colour tint after the blur. The
+tint is an RGBA colour and a `blend_mode` index in Blur my Shell's dropdown
+order: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Darken, 5 Lighten,
+6 Plus darker, 7 Plus lighter, 8 Color dodge, 9 Color burn, 10 Hard light,
+11 Soft light, 12 Difference, 13 Exclusion. An unsupported index draws as
+Normal and is logged once; alpha 0 draws nothing. The defaults leave the
+render as it was (saturation 1.25, grain 0.015, no tint).
+
+Nothing sends a colour yet: the control protocol, `SetBlurStyle` and the
+shell carry no effect list, so the tint is compositor-side only. The wire
+format, per-part styles and the stock pipelines' `color`, `noise` and
+`luminosity` effects are the follow-up to #1945 once the blur-parity work
+lands.
