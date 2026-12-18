@@ -39,8 +39,8 @@ def card(where, record):
             fail(f"{where}: card is missing {field}")
     if len(c["rect"]) != 4 or any(not isinstance(v, (int, float)) for v in c["rect"]):
         fail(f"{where}: card rect is not four numbers")
-    if c["clip_radius"] is None and not any(c["corner_radius"]):
-        fail(f"{where}: card has neither a clip radius nor a corner radius")
+    if c["clip_radius"] is None:
+        fail(f"{where}: card has no clip radius")
     shadow = c["box_shadow"]
     # GNOME draws no shadow on the card at some times; that is recorded as
     # null, a present but incomplete shadow is not.

@@ -60,6 +60,9 @@ class OverviewMotionReference(unittest.TestCase):
     def test_rejects_an_incomplete_shadow(self):
         self.rejects(lambda r: r['settled']['open']['card']['box_shadow'].pop('spread'), 'box-shadow is missing spread')
 
+    def test_rejects_a_null_clip_radius(self):
+        self.rejects(lambda r: r['samples']['open'][1]['card'].update(clip_radius=None), 'no clip radius')
+
     def test_rejects_no_card(self):
         self.rejects(lambda r: r['samples']['open'][1].update(card=None), 'no workspace card')
 
