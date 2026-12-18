@@ -65,9 +65,10 @@
 #   G-SHELL-STABLE only.
 #   --gtk-notifications-only runs panel readiness, the org.gtk.Notifications
 #   gates (G-GTK-NOTIFY-OWNER, G-GTK-NOTIFY-INVALID, G-GTK-NOTIFY-GAPP,
-#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED: GNOME 51's
-#   GtkNotificationDaemon, through GLib and the installed Notification
-#   portal from a sandboxed app, #1531) and G-SHELL-STABLE only.
+#   G-GTK-NOTIFY-PORTAL, G-GTK-NOTIFY-INVOKED, G-GTK-NOTIFY-NO-OWNER-OPEN:
+#   GNOME 51's GtkNotificationDaemon, through GLib and the installed
+#   Notification portal from a sandboxed app, #1531, #1855) and
+#   G-SHELL-STABLE only.
 #   --window-attention-only runs panel readiness, G-WINDOW-ATTENTION (a GTK
 #   window presenting itself without focus demands attention and gets
 #   GNOME's "“%s” is ready" notification, which focuses it; focus withdraws
@@ -95,7 +96,8 @@
 #   settings and unlocking through PAM (G-LOCK-WITH-MENU-OPEN) and
 #   G-SHELL-STABLE (needs pam_wrapper).
 #   --extensions-only runs desktop readiness, G-EXTENSIONS and the
-#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR) alone.
+#   extension ports' gates (G-VALENT-QS, G-TAILSCALE-INDICATOR,
+#   G-TAILSCALE-FILES) alone.
 #   --panel-dash-only runs panel readiness, G-PANEL-LAYOUT and
 #   G-DASH-FAVORITES-RUNNING (#1198, #1199) and G-SHELL-STABLE only, at
 #   TUNA_SCALE in the proof's locale; a scale other than 1 adds
@@ -208,6 +210,14 @@
 #                  stands) and hover labels fade in over 150 ms after
 #                  300 ms and out over 100 ms; Reduced Motion only
 #                  fades, animations off are instant (frozen proof clock)
+#   G-DASH-DRAG-FADE a window preview drag dims the dash to opacity
+#                  128/255 and restores it over 125 ms ease-out-quad
+#                  (frozen proof clock; Reduced Motion keeps fade, off
+#                  is instant)
+#   G-PANEL-TRANSITION the top panel fades between #000000 and
+#                  transparent over 250 ms ease-out-quad on overview
+#                  open/close (frozen proof clock, pixel-checked; Reduced
+#                  Motion keeps fade, off is instant)
 #   G-GRID-FADE    Show Apps fades the grid in over 400 ms after 100 ms
 #   G-APP-FOLDERS  GNOME's app-folders settings group the app grid: the
 #                  folder replaces its apps and opens to show them
@@ -352,6 +362,8 @@
 #                  timeout) reach the compositor live and
 #                  reset to GNOME 51's defaults (#343); the native VM lane
 #                  proves libinput device state
+#   G-INPUT-PANEL  the panel's keyboard indicator hides for one source,
+#                  lists the sources and opens Keyboard Settings
 #   G-INPUT-SOURCE-MRU Super+Space flips between the two most recent
 #                  sources (also when Super is up before the popup holds
 #                  the keyboard), the held popup steps through the MRU
@@ -405,6 +417,10 @@
 #   G-WELLBEING-LIMIT a spent daily limit posts its high-urgency notice
 #                  (no 10 minute warning for a 10 s limit, as GNOME) and
 #                  requests grayscale, live; limit off removes it (#354)
+#   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
+#                  10 min warning, reaching (Time for bed + grayscale),
+#                  leaving at 03:00 rollover, and earliest-wins with a
+#                  daily limit (#1640)
 #   G-WELLBEING-BREAK a 10 s break shows the OSD countdown, the due
 #                  notice updated in place at high urgency, an idle take
 #                  fades and sounds, completion removes it (#354)
@@ -748,12 +764,21 @@
 #               while connected, the exit-node icon after it while one
 #               is in use, both gone once Tailscale is off, as
 #               tailscale-gnome-qs shows them (docs/extension-ports.md)
-#   G-EXTENSIONS an out-of-process extension (the sample) enabled through
-#               gsettings shows its indicator, reacts to a press, and
-#               supersedes a tray item while it runs: hidden, back when
-#               it is killed, still back once a crash loop turns it off,
-#               hidden after Restart, back when it is disabled
-#               (docs/extensions.md)
+#   G-TAILSCALE-FILES the same extension's tailnet files against the
+#               stand-in: a "Tailnet" Taildrive bookmark for Nautilus
+#               while connected, beside the user's own, gone once
+#               Tailscale is off and once the extension is disabled
+#               (#1907)
+#   G-TAILSCALE-DROP the same extension saves a file waiting in
+#               Taildrop's inbox to Downloads under a free name, deletes
+#               it from the inbox and posts a notification with a Show in
+#               Files button (#1908, #1909)
+#   G-EXTENSIONS the shell notices live manifest and executable changes,
+#               restarting only the affected extension without resetting
+#               its crash budget. Its indicator reacts to a press and
+#               supersedes a tray item only while it runs. The dev CLI
+#               streams stderr across rebuilds and removes its extension
+#               on exit (docs/extensions.md).
 #   G-PANEL-EXT-PLACEMENT Custom Command Menu at Bluefin's left,
 #               position 0 sits ahead of Activities; a press opens it and
 #               not the overview, Activities still toggles it, and the
@@ -1173,6 +1198,8 @@ cleanup() {
         kill "$gsd_pid" 2>/dev/null || true
     done
     if [ -n "$ACCEL_PID" ]; then kill "$ACCEL_PID" 2>/dev/null || true; fi
+    if [ -n "${EXT_TRAY_PID:-}" ]; then kill "$EXT_TRAY_PID" 2>/dev/null || true; fi
+    if [ -n "${EXT_DEV_PID:-}" ]; then kill "$EXT_DEV_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then
         kill "$COMPOSITOR_PID" 2>/dev/null || true
         # Let the owning compositor/shell shut down before their private
@@ -1265,6 +1292,14 @@ real_clock() {
     rm -f "$TUNA_ANIMATION_CLOCK"
     _anim_clock_base=
     cstate '.animation_clock_manual | not' "real animation clock" 5
+}
+# Drive wellbeing wall clock (TUNA_WELLBEING_CLOCK) for G-WELLBEING-BEDTIME.
+wellbeing_clock() {
+    printf '%s\n' "$1" >"$TUNA_WELLBEING_CLOCK.tmp"
+    mv "$TUNA_WELLBEING_CLOCK.tmp" "$TUNA_WELLBEING_CLOCK"
+}
+wellbeing_clock_real() {
+    rm -f "$TUNA_WELLBEING_CLOCK"
 }
 # The family's current value ($2: lift or opacity) within a hair, on the
 # frozen animation clock; $3 another jq field of the family (value).
@@ -1898,13 +1933,22 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.shell.world-clocks;
     export GSETTINGS_SCHEMA_DIR
 fi
 gsettings reset org.gnome.shell.world-clocks locations
-# Wellbeing schemas for hosts without gsettings-desktop-schemas 51 (#354).
+# Wellbeing schemas for hosts without gsettings-desktop-schemas 51/52 (#354, #1640).
 # The shell reads them live from startup, so they must exist before the
 # nested session launches; after that the gates drive the real keys.
+wellbeing_fixtures=""
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.desktop.screen-time-limits || \
     ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.desktop.break-reminders; then
+    wellbeing_fixtures="gnome51-wellbeing.gschema.xml"
+fi
+if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.desktop.bedtime; then
+    wellbeing_fixtures="$wellbeing_fixtures gnome52-bedtime.gschema.xml"
+fi
+if [ -n "$wellbeing_fixtures" ]; then
     mkdir -p "$ARTIFACTS/schemas"
-    cp "$ROOT/tests/settings/gnome51-wellbeing.gschema.xml" "$ARTIFACTS/schemas/"
+    for fixture in $wellbeing_fixtures; do
+        cp "$ROOT/tests/settings/$fixture" "$ARTIFACTS/schemas/"
+    done
     glib-compile-schemas --strict "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
@@ -2170,6 +2214,17 @@ export TUNA_PROOF_SWIPE_INPUT
 TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
 rm -f "$TUNA_ANIMATION_CLOCK"
 export TUNA_ANIMATION_CLOCK
+# G-WELLBEING-BEDTIME drives wellbeing wall time through this file;
+# while it is absent wellbeing uses real time. It sits in a directory of
+# its own: the shell's GFileMonitor on it watches the parent directory,
+# and $ARTIFACTS (nested.log, compositor-state.json) changes many times a
+# second, which keeps GLib's shared inotify reader on its 100 ms poll and
+# delays every other monitor in the shell, the app grid's catalog
+# included (G-GRID-SHORT-PAGES reopens the grid within that window).
+mkdir -p "$ARTIFACTS/wellbeing"
+TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing/clock"
+rm -f "$TUNA_WELLBEING_CLOCK"
+export TUNA_WELLBEING_CLOCK
 # Only the ordinary complete clean source build can supply current-run media
 # provenance. Comparison binaries, installed/partial proofs and inherited shell
 # overrides remain useful diagnostics but cannot qualify canonical media.
@@ -3577,40 +3632,154 @@ if [ "$DOCK_ONLY" = 1 ]; then
     exit 0
 fi
 extensions_gate() {
-    # Extensions (docs/extensions.md): the sample runs as its own process,
-    # draws an indicator that reacts to a press, and its manifest supersedes
-    # the tray probe while it runs. A crash brings the probe back at once;
-    # the budgeted restart hides it again; disabling brings it back.
-    EXT_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
-    if [ ! -x "$EXT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
-        echo "tuna-gtk-shell-proof: G-EXTENSIONS skipped: the package ships no sample extension"
-    elif [ "$GRID_CANCEL_ONLY" = 1 ]; then
+    EXT_BIN_DIR="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}"
+    EXT_BIN="$EXT_BIN_DIR/tuna-extension-hello"
+    EXT_CLI="$EXT_BIN_DIR/tuna-extensions"
+    if [ "$GRID_CANCEL_ONLY" = 1 ]; then
         # The comparison slice runs old binaries that predate extensions.
         echo "tuna-gtk-shell-proof: G-EXTENSIONS skipped in the grid comparison slice"
-    else
-        [ -x "$EXT_BIN" ] || fail G-EXTENSIONS "no sample extension at $EXT_BIN"
-        ext_dump() {
-            "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ext.json" 20 "$@" >/dev/null 2>&1
-        }
-        # Wait until `want` (showing|hidden) holds for `name`.
-        ext_wait() {
-            for _ in $(seq 1 30); do
-                ext_dump
-                "$1" "$ARTIFACTS/a11y-ext.json" "$2" && return 0
-                sleep 0.5
-            done
-            return 1
-        }
-        mkdir -p "$XDG_DATA_HOME/tuna/extensions"
-        # While the marker exists every launch fails at once: one crash
-        # becomes a crash loop the restart budget must contain.
-        EXT_MARK="$ARTIFACTS/ext-crash-loop"
-        EXT_WRAP="$ARTIFACTS/ext-hello-wrapper"
-        rm -f "$EXT_MARK"
-        printf '#!/bin/sh\n[ -e "%s" ] && exit 1\nexec "%s"\n' "$EXT_MARK" "$EXT_BIN" >"$EXT_WRAP"
-        chmod +x "$EXT_WRAP"
-        cat >"$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Hello.toml" <<EXT
-id = "org.tuna.extensions.Hello"
+        return 0
+    fi
+    if [ ! -x "$EXT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-EXTENSIONS skipped: the package ships no sample extension"
+        return 0
+    fi
+    [ -x "$EXT_BIN" ] || fail G-EXTENSIONS "no sample extension at $EXT_BIN"
+    if [ "$INSTALLED_PACKAGE" = 0 ]; then
+        [ -x "$EXT_CLI" ] || fail G-EXTENSIONS "no developer CLI at $EXT_CLI"
+    fi
+
+    ext_dump() {
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ext.json" 20 "$@" >/dev/null 2>&1
+    }
+    ext_retry() {
+        for _ in $(seq 1 40); do
+            "$@" && return 0
+            sleep 0.5
+        done
+        return 1
+    }
+    ext_shows() {
+        ext_dump && "$1" "$ARTIFACTS/a11y-ext.json" "$2"
+    }
+    # Decode the List reply before looking up a particular ID. A call
+    # failure must not pass an absence assertion.
+    ext_list() {
+        "$PY" - <<'PYEXT'
+from gi.repository import Gio
+
+service = "org.tuna.Shell.Extensions"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+reply = bus.call_sync(service, "/org/tuna/Shell/Extensions", service, "List",
+                      None, None, Gio.DBusCallFlags.NO_AUTO_START, 2000, None)
+print(reply.unpack()[0])
+PYEXT
+    }
+    ext_field() {
+        ext_list >"$ARTIFACTS/extensions-list.json" &&
+            jq -e --arg id "$1" --arg key "$2" --arg value "$3" \
+                'any(.[]; .id == $id and .[$key] == $value)' "$ARTIFACTS/extensions-list.json" >/dev/null
+    }
+    ext_absent() {
+        ext_list >"$ARTIFACTS/extensions-list.json" &&
+            jq -e --arg id "$1" 'all(.[]; .id != $id)' "$ARTIFACTS/extensions-list.json" >/dev/null
+    }
+    ext_fail() {
+        fail G-EXTENSIONS "$1"
+    }
+
+    EXT_DIR="$XDG_DATA_HOME/tuna/extensions"
+    EXT_ID=org.tuna.extensions.Hello
+    EXT_OTHER_ID=org.tuna.extensions.ProofWitness
+    EXT_MANIFEST="$EXT_DIR/$EXT_ID.toml"
+    EXT_OTHER_MANIFEST="$EXT_DIR/$EXT_OTHER_ID.toml"
+    EXT_MARK="$ARTIFACTS/ext-crash-loop"
+    EXT_WRAP="$ARTIFACTS/ext-hello-wrapper"
+    EXT_STARTS="$ARTIFACTS/ext-hello-starts"
+    EXT_OTHER_STARTS="$ARTIFACTS/ext-witness-starts"
+    mkdir -p "$EXT_DIR"
+    rm -f "$EXT_MARK" "$EXT_MANIFEST" "$EXT_OTHER_MANIFEST"
+    : >"$EXT_STARTS"
+    : >"$EXT_OTHER_STARTS"
+    ext_build_hello() {
+        # Log version and PID in one write. The wrapper becomes the sample.
+        printf '#!/bin/sh\nprintf "%%s %%s\\n" %s "$$" >>"%s"\n[ -e "%s" ] && exit 1\nexec "%s"\n' \
+            "$1" "$EXT_STARTS" "$EXT_MARK" "$EXT_BIN" >"$EXT_WRAP.new"
+        chmod +x "$EXT_WRAP.new"
+        mv -f "$EXT_WRAP.new" "$EXT_WRAP"
+    }
+    ext_hello_starts() {
+        [ "$(cut -d ' ' -f 1 "$EXT_STARTS" | paste -sd ' ' -)" = "$1" ]
+    }
+    ext_crash_hello() {
+        # Signal only the sample instance whose wrapper recorded its PID.
+        kill -KILL "$(tail -1 "$EXT_STARTS" | cut -d ' ' -f 2)"
+    }
+    ext_build_hello v1
+
+    # A second protocol peer provides a distinct panel indicator, so both
+    # unaffected instances and the transient developer contribution can be
+    # observed without sharing the sample's labels.
+    EXT_PEER="$ARTIFACTS/ext-peer.py"
+    cat >"$EXT_PEER" <<'PYEXT'
+import json
+import os
+import socket
+import struct
+import sys
+
+with socket.socket(fileno=0) as stream, stream.makefile("rwb") as channel:
+    def send(kind, **fields):
+        data = json.dumps({"type": kind, **fields}).encode()
+        channel.write(struct.pack(">I", len(data)) + data)
+        channel.flush()
+
+    send("hello", api=1, id=os.environ["TUNA_EXTENSION_ID"])
+    while header := channel.read(4):
+        (length,) = struct.unpack(">I", header)
+        event = json.loads(channel.read(length))
+        if event["type"] == "welcome":
+            send("set-indicator", key="proof", icon="face-smile-symbolic", label=sys.argv[1])
+        elif event["type"] == "ping":
+            send("pong", serial=event["serial"])
+        elif event["type"] == "shutdown":
+            break
+PYEXT
+    EXT_OTHER_WRAP="$ARTIFACTS/ext-witness-wrapper"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$$" >>"%s"\nexec "%s" "%s" "Extension witness"\n' \
+        "$EXT_OTHER_STARTS" "$PY" "$EXT_PEER" >"$EXT_OTHER_WRAP"
+    chmod +x "$EXT_OTHER_WRAP"
+    ext_witness_manifest() {
+        cat >"$EXT_OTHER_MANIFEST.new" <<EXT
+id = "$EXT_OTHER_ID"
+name = "Extension witness"
+description = "$1"
+exec = "$EXT_OTHER_WRAP"
+api = 1
+capabilities = ["add-indicator"]
+EXT
+        mv -f "$EXT_OTHER_MANIFEST.new" "$EXT_OTHER_MANIFEST"
+    }
+    ext_witness_manifest "Before edit"
+    ext_retry ext_field "$EXT_OTHER_ID" state off ||
+        ext_fail "List never discovered the newly installed manifest"
+    ext_witness_manifest "After edit"
+    ext_retry ext_field "$EXT_OTHER_ID" description "After edit" ||
+        ext_fail "List never picked up an edited manifest"
+
+    "$PY" "$ROOT/scripts/lib/tuna-tray-item-stub.py" "$ARTIFACTS/ext-tray-marker" >"$ARTIFACTS/ext-tray.log" 2>&1 &
+    EXT_TRAY_PID=$!
+    ext_retry ext_shows showing "Tuna Desktop Tray Probe" || ext_fail "the tray probe never showed"
+    EXT_ENABLED="['$EXT_ID', '$EXT_OTHER_ID']"
+    gsettings set org.tuna.shell.extensions enabled-extensions "$EXT_ENABLED"
+    # The host has processed this settings change when the witness runs.
+    # The sample does not exist yet, and nothing reloads or toggles settings
+    # after the sample manifest is installed.
+    ext_retry ext_field "$EXT_OTHER_ID" state running || ext_fail "the witness never ran"
+    [ "$(gsettings get org.tuna.shell.extensions enabled-extensions)" = "$EXT_ENABLED" ] &&
+        ext_absent "$EXT_ID" || ext_fail "the sample was not enabled before installation or was already listed"
+    cat >"$EXT_MANIFEST.new" <<EXT
+id = "$EXT_ID"
 name = "Hello"
 description = "Proof sample"
 exec = "$EXT_WRAP"
@@ -3620,62 +3789,215 @@ capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification
 [[supersedes-tray-item]]
 title = "Tuna Desktop Tray Probe"
 EXT
-        "$PY" "$ROOT/scripts/lib/tuna-tray-item-stub.py" "$ARTIFACTS/ext-tray-marker" >"$ARTIFACTS/ext-tray.log" 2>&1 &
-        EXT_TRAY_PID=$!
-        # Fail without leaving the probe behind for the session's cleanup.
-        ext_fail() {
-            kill "$EXT_TRAY_PID" 2>/dev/null || true
-            gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
-            fail G-EXTENSIONS "$1"
-        }
-        ext_wait showing "Tuna Desktop Tray Probe" || ext_fail "the tray probe never showed"
-        gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Hello']"
-        ext_wait showing "Hello" || ext_fail "the extension's indicator never showed"
-        ext_wait hidden "Tuna Desktop Tray Probe" ||
-            ext_fail "the superseded tray item stayed while the extension ran"
-        ext_dump --press "Hello" || ext_fail "could not press the indicator"
-        ext_wait showing "Hello ×1" || ext_fail "the press never reached the extension"
-        scrot "$ARTIFACTS/03c-extension.png" >/dev/null
-        gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
-            --method org.tuna.Shell.Extensions.List >"$ARTIFACTS/extensions-list.txt" ||
-            ext_fail "org.tuna.Shell.Extensions did not answer"
-        grep -q '"state":"running"' "$ARTIFACTS/extensions-list.txt" ||
-            ext_fail "List does not report the extension running"
-        # Crash, and keep crashing: the item comes back at once and stays
-        # while the budget runs out (1 + 2 + 4 s), and the extension ends
-        # up failed for the session.
-        # SIGKILL, not SIGSEGV: Rust's stack-overflow handler swallows a
-        # SIGSEGV that kill(2) sent, and the process carries on.
-        touch "$EXT_MARK"
-        pkill -KILL -f "^$EXT_BIN" || ext_fail "no extension process to crash"
-        ext_wait showing "Tuna Desktop Tray Probe" ||
-            ext_fail "the tray item did not come back when the extension crashed"
-        ext_wait hidden "Hello" || ext_fail "the crashed extension's indicator stayed"
-        ext_state() {
-            gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
-                --method org.tuna.Shell.Extensions.List 2>/dev/null | grep -q "\"state\":\"$1\""
-        }
-        for _ in $(seq 1 40); do ext_state failed && break; sleep 0.5; done
-        ext_state failed || ext_fail "a crash loop did not turn the extension off"
-        ext_dump
-        showing "$ARTIFACTS/a11y-ext.json" "Tuna Desktop Tray Probe" ||
-            ext_fail "the tray item was hidden again by a failing extension"
-        # Restart from Extensions: it runs again and supersedes again.
-        rm -f "$EXT_MARK"
-        gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
-            --method org.tuna.Shell.Extensions.Restart org.tuna.extensions.Hello >/dev/null ||
-            ext_fail "Restart did not answer"
-        ext_wait showing "Hello" || ext_fail "the extension did not come back after Restart"
-        ext_wait hidden "Tuna Desktop Tray Probe" ||
-            ext_fail "the restarted extension did not supersede the tray item again"
-        gsettings set org.tuna.shell.extensions enabled-extensions "[]"
-        ext_wait showing "Tuna Desktop Tray Probe" ||
-            ext_fail "the tray item did not come back when the extension was disabled"
-        ext_wait hidden "Hello" || ext_fail "the indicator stayed after disabling"
-        kill "$EXT_TRAY_PID" 2>/dev/null || true
-        rm -f "$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.Hello.toml"
-        pass G-EXTENSIONS "an out-of-process extension draws, reacts, and supersedes a tray item only while it runs; a crash loop is turned off and the item returns; Restart and disable work"
+    mv -f "$EXT_MANIFEST.new" "$EXT_MANIFEST"
+    ext_retry ext_field "$EXT_ID" state running || ext_fail "the pre-enabled sample did not start on install"
+    ext_retry ext_shows showing "Hello" || ext_fail "the extension's indicator never showed"
+    ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
+        ext_fail "the superseded tray item stayed while the extension ran"
+    ext_dump --press "Hello" || ext_fail "could not press the indicator"
+    ext_retry ext_shows showing "Hello ×1" || ext_fail "the press never reached the extension"
+    scrot "$ARTIFACTS/03c-extension.png" >/dev/null
+    ext_hello_starts v1 || ext_fail "the sample launched more than once on install"
+
+    # Spend one restart before replacing the executable. The replacement
+    # must neither consume another restart nor erase the one already used.
+    ext_crash_hello || ext_fail "no extension process to crash before the rebuild"
+    ext_retry ext_hello_starts "v1 v1" &&
+        ext_retry ext_shows showing "Hello" || ext_fail "the sample did not recover from its first crash"
+    ext_build_hello v2
+    ext_retry ext_hello_starts "v1 v1 v2" &&
+        ext_retry ext_field "$EXT_ID" state running || ext_fail "the rebuilt executable did not run once"
+    [ "$(wc -l <"$EXT_OTHER_STARTS")" = 1 ] || ext_fail "rebuilding the sample restarted the witness"
+
+    touch "$EXT_MARK"
+    ext_crash_hello || ext_fail "no rebuilt process to crash"
+    ext_retry ext_shows showing "Tuna Desktop Tray Probe" ||
+        ext_fail "the tray item did not come back when the extension crashed"
+    ext_retry ext_shows hidden "Hello" || ext_fail "the crashed extension's indicator stayed"
+    ext_retry ext_field "$EXT_ID" state failed || ext_fail "a crash loop did not turn the extension off"
+    ext_hello_starts "v1 v1 v2 v2 v2" || ext_fail "rebuilding changed the remaining crash budget"
+    ext_shows showing "Tuna Desktop Tray Probe" ||
+        ext_fail "the tray item was hidden again by a failing extension"
+    # The "turned off" banner says so and offers Restart and Details
+    # (#1924).
+    ext_off_banner="$(printf '\342\200\234Hello\342\200\235 was turned off')"
+    ext_retry ext_shows showing "$ext_off_banner" || ext_fail "no banner said the extension was turned off"
+    # Its buttons show once it is expanded, as GNOME's banners.
+    ext_dump --press "Expand" || ext_fail "could not expand the turned-off banner"
+    sleep 0.5
+    ext_dump
+    button_showing "$ARTIFACTS/a11y-ext.json" "Restart" ||
+        ext_fail "the turned-off banner offers no Restart button"
+    button_showing "$ARTIFACTS/a11y-ext.json" "Details" ||
+        ext_fail "the turned-off banner offers no Details button"
+    scrot "$ARTIFACTS/03d-extension-turned-off.png" >/dev/null
+    # The shell's reason is in the extension's own journal lines, where
+    # the Extensions window's Logs page reads them (when this runner
+    # keeps a readable user journal).
+    if [ -S /run/systemd/journal/stdout ] && journalctl -b -n 1 >/dev/null 2>&1; then
+        journalctl -b --no-pager _UID="$(id -u)" SYSLOG_IDENTIFIER="$EXT_ID" \
+            >"$ARTIFACTS/ext-hello-journal.txt" 2>&1
+        if grep -q 'tuna-shell-gtk: ' "$ARTIFACTS/ext-hello-journal.txt"; then
+            echo "tuna-gtk-shell-proof: G-EXTENSIONS: the shell's fault lines are under the extension's id"
+        elif journalctl -b --no-pager -n 50 _UID="$(id -u)" 2>/dev/null | grep -q .; then
+            ext_fail "the shell's fault lines are not under the extension's journal identifier"
+        fi
     fi
+    # Restart from the banner: it runs again and supersedes again.
+    rm -f "$EXT_MARK"
+    ext_dump --press "Restart" || ext_fail "could not press the banner's Restart"
+    ext_retry ext_shows showing "Hello" || ext_fail "the extension did not come back after Restart"
+    ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
+        ext_fail "the restarted extension did not supersede the tray item again"
+    # Remove a running manifest without changing settings or calling Reload.
+    rm -f "$EXT_MANIFEST"
+    ext_retry ext_absent "$EXT_ID" || ext_fail "List kept the removed manifest"
+    ext_retry ext_shows hidden "Hello" || ext_fail "the removed extension's indicator stayed"
+    ext_retry ext_shows showing "Tuna Desktop Tray Probe" ||
+        ext_fail "the tray item did not come back when the manifest was removed"
+    [ "$(wc -l <"$EXT_OTHER_STARTS")" = 1 ] &&
+        ext_shows showing "Extension witness" || ext_fail "sample changes disturbed the witness"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    ext_retry ext_field "$EXT_OTHER_ID" state off &&
+        ext_retry ext_shows hidden "Extension witness" || ext_fail "the witness did not stop when disabled"
+    rm -f "$EXT_OTHER_MANIFEST"
+    kill "$EXT_TRAY_PID" 2>/dev/null || true
+    EXT_TRAY_PID=
+
+    EXT_DEV_EVIDENCE=
+    if [ -x "$EXT_CLI" ]; then
+        EXT_DEV_ID=org.tuna.extensions.ProofDevelopment
+        EXT_DEV_MANIFEST="$ARTIFACTS/$EXT_DEV_ID.toml"
+        EXT_DEV_WRAP="$ARTIFACTS/ext-dev-wrapper"
+        EXT_DEV_STDERR="$ARTIFACTS/ext-dev.stderr"
+        # Include a literal tab: the stderr stream must not prefix or clean
+        # the child's diagnostics.
+        EXT_DEV_LINE=$(printf 'extension stderr\tbuild')
+        ext_build_dev() {
+            printf '#!/bin/sh\nprintf "%%s\\n" "%s %s" >&2\nexec "%s" "%s" "Developer %s"\n' \
+                "$EXT_DEV_LINE" "$1" "$PY" "$EXT_PEER" "$1" >"$EXT_DEV_WRAP.new"
+            chmod +x "$EXT_DEV_WRAP.new"
+            mv -f "$EXT_DEV_WRAP.new" "$EXT_DEV_WRAP"
+        }
+        ext_build_dev v1
+        cat >"$EXT_DEV_MANIFEST" <<EXT
+id = "$EXT_DEV_ID"
+name = "Developer proof"
+exec = "$EXT_DEV_WRAP"
+api = 1
+capabilities = ["add-indicator"]
+EXT
+        ext_absent "$EXT_DEV_ID" || ext_fail "the development ID was already listed"
+        EXT_SETTINGS_BEFORE=$(gsettings list-recursively org.tuna.shell.extensions)
+        "$EXT_CLI" dev "$EXT_DEV_MANIFEST" >"$ARTIFACTS/ext-dev.stdout" 2>"$EXT_DEV_STDERR" &
+        EXT_DEV_PID=$!
+        ext_retry grep -Fxq "$EXT_DEV_LINE v1" "$EXT_DEV_STDERR" ||
+            ext_fail "dev did not stream the first executable's raw stderr"
+        ext_retry ext_field "$EXT_DEV_ID" state running &&
+            ext_retry ext_shows showing "Developer v1" || ext_fail "dev did not run the manifest's contribution"
+        ext_build_dev v2
+        ext_retry grep -Fxq "$EXT_DEV_LINE v2" "$EXT_DEV_STDERR" &&
+            ext_retry ext_shows showing "Developer v2" &&
+            ext_retry ext_shows hidden "Developer v1" || ext_fail "dev did not switch to the rebuilt executable"
+        kill -TERM "$EXT_DEV_PID" || ext_fail "dev exited before termination"
+        ext_retry ext_absent "$EXT_DEV_ID" &&
+            ext_retry ext_shows hidden "Developer v2" || ext_fail "dev left a listed extension or indicator on exit"
+        wait "$EXT_DEV_PID" 2>/dev/null || true
+        EXT_DEV_PID=
+        [ "$(gsettings list-recursively org.tuna.shell.extensions)" = "$EXT_SETTINGS_BEFORE" ] ||
+            ext_fail "dev changed extension settings"
+        EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
+    fi
+    pass G-EXTENSIONS "live install, edit and removal; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+}
+
+# Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and
+# safe mode"): the shell dies while it is showing a busy extension's data.
+# The restarted shell holds that extension back and keeps an idle one
+# running; Restart in Extensions brings it back.
+# Read by scripts/lib/tuna-a11y-focus-proof.sh, which this proof sources.
+export EXT_GUARD_FROM=""
+export EXT_GUARD_TO=""
+ext_guard_state() {
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.List 2>/dev/null |
+        "$PY" -c 'import ast, json, sys
+raw = sys.stdin.read().strip()
+items = json.loads(ast.literal_eval(raw)[0]) if raw else []
+print(next((i.get("state", "") for i in items if i.get("id") == sys.argv[1]), ""))' "$1" 2>/dev/null
+}
+ext_guard_wait() {
+    for _ in $(seq 1 40); do
+        [ "$(ext_guard_state "$1")" = "$2" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+extension_crash_guard_gate() {
+    EXT_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ ! -x "$EXT_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-EXTENSIONS-CRASH-GUARD skipped: the package ships no sample extension"
+        return 0
+    elif [ "$GRID_CANCEL_ONLY" = 1 ]; then
+        echo "tuna-gtk-shell-proof: G-EXTENSIONS-CRASH-GUARD skipped in the grid comparison slice"
+        return 0
+    fi
+    [ -x "$EXT_BIN" ] || fail G-EXTENSIONS-CRASH-GUARD "no sample extension at $EXT_BIN"
+    ext_dir="$XDG_DATA_HOME/tuna/extensions"
+    mkdir -p "$ext_dir"
+    for ext_name in Ticker Idle; do
+        cat >"$ext_dir/org.tuna.extensions.$ext_name.toml" <<EXT
+id = "org.tuna.extensions.$ext_name"
+name = "$ext_name"
+description = "Crash-guard proof sample"
+exec = "$EXT_BIN"
+api = 1
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification"]
+EXT
+    done
+    guard_fail() {
+        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        rm -f "$ext_dir/org.tuna.extensions.Ticker.toml" "$ext_dir/org.tuna.extensions.Idle.toml"
+        fail G-EXTENSIONS-CRASH-GUARD "$1"
+    }
+    gsettings set org.tuna.shell.extensions enabled-extensions \
+        "['org.tuna.extensions.Ticker', 'org.tuna.extensions.Idle']"
+    ext_guard_wait org.tuna.extensions.Ticker running || guard_fail "Ticker never ran"
+    ext_guard_wait org.tuna.extensions.Idle running || guard_fail "Idle never ran"
+    old_shell="$(a11y_shell_pid)" || guard_fail "expected exactly one owned shell"
+    # The breadcrumb's path, from the shell's own environment.
+    shell_env() { tr '\0' '\n' <"/proc/$old_shell/environ" | sed -n "s/^$1=//p"; }
+    crumb="$(shell_env XDG_RUNTIME_DIR)/tuna-shell/extensions-$(shell_env WAYLAND_DISPLAY)/breadcrumb"
+    # Idle's launch-time drawing has left the window; Ticker's never does.
+    sleep 2
+    [ "$(cat "$crumb" 2>/dev/null)" = org.tuna.extensions.Ticker ] ||
+        guard_fail "the breadcrumb did not name only the busy extension: $(cat "$crumb" 2>/dev/null | tr '\n' ' ')"
+    EXT_GUARD_FROM="$(wc -c <"$LOG")"
+    kill -KILL "$old_shell"
+    end=$(($(date +%s) + 20))
+    while :; do
+        new_shell="$(a11y_shell_pid || true)"
+        [ -n "$new_shell" ] && [ "$new_shell" != "$old_shell" ] && break
+        [ "$(date +%s)" -le "$end" ] || guard_fail "the supervisor did not restart the shell"
+        sleep 0.2
+    done
+    tr '\0' '\n' <"/proc/$new_shell/environ" | grep -qx 'TUNA_SHELL_RESTARTED=1' ||
+        guard_fail "the restarted shell was not told it was restarted"
+    ext_guard_wait org.tuna.extensions.Ticker quarantined ||
+        guard_fail "the extension shown at the crash was not held back (state $(ext_guard_state org.tuna.extensions.Ticker))"
+    ext_guard_wait org.tuna.extensions.Idle running ||
+        guard_fail "an idle extension was held back too"
+    sleep 2
+    [ "$(ext_guard_state org.tuna.extensions.Ticker)" = quarantined ] ||
+        guard_fail "the quarantined extension did not stay off"
+    EXT_GUARD_TO="$(wc -c <"$LOG")"
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.Restart org.tuna.extensions.Ticker >/dev/null ||
+        guard_fail "Restart did not answer"
+    ext_guard_wait org.tuna.extensions.Ticker running || guard_fail "Restart did not bring the extension back"
+    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    rm -f "$ext_dir/org.tuna.extensions.Ticker.toml" "$ext_dir/org.tuna.extensions.Idle.toml"
+    pass G-EXTENSIONS-CRASH-GUARD "a shell killed while drawing a busy extension restarts with that extension held back and an idle one running; Restart brings it back"
 }
 
 # Valent's Quick Settings tile (docs/extension-ports.md, "Valent") against
@@ -3870,7 +4192,10 @@ EOF_CENTRE
 
 # The Tailscale extension's top-bar icons (docs/extension-ports.md,
 # "Tailscale") against a stand-in LocalAPI (scripts/lib/tuna-tailscale-mock.py)
-# serving the unit tests' fixtures: connected, no exit node.
+# serving the unit tests' fixtures: connected, no exit node. G-TAILSCALE-DROP
+# (below, in the same session) leaves a file in the stand-in's Taildrop
+# inbox and checks it lands in Downloads, leaves the inbox and posts a
+# notification.
 tailscale_gate() {
     TS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-ext-tailscale"
     if [ ! -x "$TS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; then
@@ -3915,7 +4240,24 @@ tailscale_gate() {
     TS_ICONS="$XDG_DATA_HOME/tuna/extensions/icons"
     TS_DUMP="$ARTIFACTS/a11y-tailscale.json"
     mkdir -p "$TS_DIR" "$XDG_DATA_HOME/tuna/extensions"
-    cp "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" "$TS_DIR/status.json"
+    # Taildrive granted, on a named tailnet (G-TAILSCALE-FILES).
+    jq '.Self.CapMap = {"drive:access": null, "drive:share": null}
+        | .CurrentTailnet = {"Name": "user@example.com"}' \
+        "$ROOT/crates/extension-ports/src/tailscale/fixtures/status.json" >"$TS_DIR/status.json"
+    # The user's Public and Downloads folders in the artifacts, before the
+    # shell starts the extension (glib reads user-dirs.dirs once; the
+    # shell already has its own folders).
+    TS_HOME="$ARTIFACTS/tailscale-home"
+    TS_BOOKMARKS="$XDG_CONFIG_HOME/gtk-3.0/bookmarks"
+    TS_USER_DIRS="$XDG_CONFIG_HOME/user-dirs.dirs"
+    mkdir -p "$TS_HOME/Public" "$XDG_CONFIG_HOME/gtk-3.0"
+    [ -e "$TS_USER_DIRS" ] && cp "$TS_USER_DIRS" "$TS_DIR/user-dirs.saved"
+    TS_DOWNLOADS="$TS_DIR/Downloads"
+    mkdir -p "$TS_DOWNLOADS" "$TS_DIR/inbox"
+    printf 'XDG_PUBLICSHARE_DIR="%s"\nXDG_DOWNLOAD_DIR="%s"\n' "$TS_HOME/Public" "$TS_DOWNLOADS" >"$TS_USER_DIRS"
+    # A bookmark of the user's own that must survive.
+    printf 'file:///srv/mine Mine\n' >"$TS_BOOKMARKS"
+    TS_LINE="dav://100.100.100.100:8080/user@example.com/ Tailnet"
     # This session's user is the operator, so the toggle is live.
     jq --arg u "$(id -un)" '.OperatorUser = $u' \
         "$ROOT/crates/extension-ports/src/tailscale/fixtures/prefs.json" >"$TS_DIR/prefs.json"
@@ -3930,13 +4272,33 @@ tailscale_gate() {
                 { sudo -n rmdir /run/tailscale 2>/dev/null || true; }
         fi
     }
+    ts_restore_user_dirs() {
+        if [ -e "$TS_DIR/user-dirs.saved" ]; then
+            cp "$TS_DIR/user-dirs.saved" "$TS_USER_DIRS"
+        else
+            rm -f "$TS_USER_DIRS"
+        fi
+    }
     ts_fail() {
         # The top bar as it failed, before the extension goes.
         scrot "$ARTIFACTS/03h-tailscale-fail.png" >/dev/null 2>&1 || true
         kill "$TS_PID" 2>/dev/null || true
         ts_cleanup_sock
+        ts_restore_user_dirs
         gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
-        fail G-TAILSCALE-INDICATOR "$1"
+        fail "${2:-G-TAILSCALE-INDICATOR}" "$1"
+    }
+    # Wait until the bookmarks file has (`yes`) or lacks (`no`) our line.
+    ts_bookmark() {
+        for _ in $(seq 1 40); do
+            if grep -qxF "$TS_LINE" "$TS_BOOKMARKS" 2>/dev/null; then
+                [ "$1" = yes ] && return 0
+            else
+                [ "$1" = no ] && return 0
+            fi
+            sleep 0.5
+        done
+        return 1
     }
     for _ in $(seq 1 20); do grep -q listening "$ARTIFACTS/tailscale-mock.out" 2>/dev/null && break; sleep 0.5; done
     grep -q listening "$ARTIFACTS/tailscale-mock.out" || ts_fail "the LocalAPI stand-in never listened"
@@ -3971,6 +4333,10 @@ tailscale_gate() {
     ts_icon "Tailscale" || ts_fail "the Tailscale indicator is not a status icon"
     hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "an exit-node icon showed without an exit node"
     scrot "$ARTIFACTS/03f-tailscale-indicator.png" >/dev/null
+    # Tailnet files while connected: the bookmark, next to the user's own.
+    ts_bookmark yes || ts_fail "no Tailnet bookmark for Nautilus while connected" G-TAILSCALE-FILES
+    grep -qxF 'file:///srv/mine Mine' "$TS_BOOKMARKS" ||
+        ts_fail "the user's own bookmark did not survive" G-TAILSCALE-FILES
     # An exit node in use: the VPN icon joins, after the logo.
     jq '.ExitNodeID = "nHome000000CNTRL"' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait showing "Tailscale exit node" || ts_fail "no exit-node icon while an exit node is in use"
@@ -3980,18 +4346,54 @@ tailscale_gate() {
         "$TS_DUMP" >/dev/null ||
         ts_fail "the exit-node icon is not after the logo"
     scrot "$ARTIFACTS/03g-tailscale-exit-node.png" >/dev/null
+    # Taildrop: a file waiting in the inbox is saved to Downloads, deleted
+    # from the inbox, and announced; a file already there is not replaced.
+    printf 'mine' >"$TS_DOWNLOADS/taildrop-proof.txt"
+    printf 'from another device' >"$TS_DIR/inbox/taildrop-proof.txt"
+    for _ in $(seq 1 40); do
+        [ -f "$TS_DOWNLOADS/taildrop-proof (1).txt" ] && break
+        sleep 0.5
+    done
+    [ "$(cat "$TS_DOWNLOADS/taildrop-proof (1).txt" 2>/dev/null)" = "from another device" ] ||
+        ts_fail "the waiting file did not land in Downloads under a free name" G-TAILSCALE-DROP
+    [ "$(cat "$TS_DOWNLOADS/taildrop-proof.txt")" = "mine" ] ||
+        ts_fail "Taildrop replaced a file already in Downloads" G-TAILSCALE-DROP
+    [ -z "$(ls -A "$TS_DIR/inbox")" ] || ts_fail "the file stayed in the inbox" G-TAILSCALE-DROP
+    [ -z "$(find "$TS_DOWNLOADS" -name '*.part')" ] || ts_fail "a .part file was left behind" G-TAILSCALE-DROP
+    ts_wait showing "Received taildrop-proof (1).txt" || ts_fail "no notification for the received file" G-TAILSCALE-DROP
+    # Its button shows once the banner is expanded, as GNOME's banners.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "Expand" >/dev/null 2>&1 ||
+        ts_fail "could not expand the Taildrop banner" G-TAILSCALE-DROP
+    ts_wait button_showing "Show in Files" ||
+        ts_fail "the Taildrop banner offers no Show in Files button" G-TAILSCALE-DROP
+    scrot "$ARTIFACTS/03i-tailscale-taildrop.png" >/dev/null
+    # Close it: an expanded banner stays, and its "Tailscale" source label
+    # would read as the top-bar icon below.
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$TS_DUMP" 20 --press "Close" >/dev/null 2>&1 ||
+        ts_fail "could not close the Taildrop banner" G-TAILSCALE-DROP
+    ts_wait hidden "Received taildrop-proof (1).txt" ||
+        ts_fail "the Taildrop banner did not close" G-TAILSCALE-DROP
     # Turned off: both icons leave the top bar.
     jq '.WantRunning = false' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed once Tailscale was off"
     hidden "$TS_DUMP" "Tailscale exit node" || ts_fail "the exit-node icon stayed once Tailscale was off"
+    ts_bookmark no || ts_fail "the Tailnet bookmark stayed once Tailscale was off" G-TAILSCALE-FILES
     # Back on, then the extension disabled: the icon goes with it.
     jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
+    ts_bookmark yes || ts_fail "the Tailnet bookmark did not come back once Tailscale was on" G-TAILSCALE-FILES
     gsettings set org.tuna.shell.extensions enabled-extensions "[]"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
+    ts_bookmark no || ts_fail "the Tailnet bookmark stayed after the extension was disabled" G-TAILSCALE-FILES
+    grep -qxF 'file:///srv/mine Mine' "$TS_BOOKMARKS" ||
+        ts_fail "the user's own bookmark did not survive the extension" G-TAILSCALE-FILES
     kill "$TS_PID" 2>/dev/null || true
     ts_cleanup_sock
+    ts_restore_user_dirs
+    rm -f "$TS_BOOKMARKS"
     rm -rf "$TS_MANIFEST" "$TS_ICONS"
+    pass G-TAILSCALE-FILES "the Tailscale extension keeps a Tailnet Taildrive bookmark for Nautilus beside the user's own while connected, and removes it once Tailscale is off and once the extension is disabled"
+    pass G-TAILSCALE-DROP "the Tailscale extension saves a file waiting in Taildrop's inbox to Downloads under a free name, deletes it from the inbox, leaves no .part file and posts a notification with a Show in Files button"
     pass G-TAILSCALE-INDICATOR "the Tailscale extension shows the Tailscale logo among the system indicators while connected, the exit-node icon after it while one is in use, and neither once Tailscale is off or the extension disabled, as tailscale-gnome-qs does"
 }
 
@@ -4092,6 +4494,7 @@ if [ "$EXTENSIONS_ONLY" = 1 ]; then
         fail G-EXTENSIONS "desktop never became ready"
     sleep 3
     extensions_gate
+    extension_crash_guard_gate
     valent_gate
     command_menu_gate
     tailscale_gate
@@ -4550,6 +4953,7 @@ xdotool key Escape
 sleep 1
 
 extensions_gate
+extension_crash_guard_gate
 valent_gate
 command_menu_gate
 tailscale_gate

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# tuna-dictation-proof: the dictation IBus engine end to end (#1915).
+#
+# Usage: scripts/tuna-dictation-proof [ARTIFACT_DIR]
+#
+# Runs a private ibus-daemon (inside scripts/lib/tuna-proof-session --bus, private HOME and
+# XDG dirs) whose component path holds only tuna-dictation.xml pointing at
+# the built engine, a stub `pw-record` on PATH (it writes a short WAV and
+# finishes the file on SIGINT, as pw-record does) and a stub
+# OpenAI-compatible server on 127.0.0.1. A libibus client
+# (scripts/lib/tuna-dictation-client.py) then drives an input context:
+#
+#   G-DICTATION-COMMIT   F9 shows "Listening…", F9 again "Transcribing…",
+#                        the server's {"text"} is committed, and the
+#                        request was multipart with model and a WAV file.
+#   G-DICTATION-CANCEL   Focus-out while listening hides the preedit,
+#                        stops the recorder, sends nothing, commits nothing.
+#   G-DICTATION-REMOTE   A non-loopback endpoint with allow-remote off is
+#                        refused before recording: no recorder, no request,
+#                        no commit, an error naming "off this computer".
+#   G-DICTATION-KEYS     Keys other than F9 pass through to the app.
+#   G-DICTATION-PROPERTIES The engine registers its properties and the
+#                        Start/Stop item follows the state.
+#   G-DICTATION-LISTED   The component lists "Dictation (Tuna)".
+#
+# No microphone or PipeWire is used: the stub stands in for pw-record.
+# Needs: ibus-daemon, python3 with gi IBus 1.0, dbus-daemon,
+# glib-compile-schemas.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+artifacts=${1:-$root/target/dictation-proof}
+mkdir -p "$artifacts"
+artifacts=$(cd "$artifacts" && pwd)
+target=${CARGO_TARGET_DIR:-$root/target}
+# TUNA_DICTATION_ENGINE names a prebuilt engine; otherwise build it.
+if [[ -n ${TUNA_DICTATION_ENGINE:-} ]]; then
+    engine=$TUNA_DICTATION_ENGINE
+else
+    (cd "$root" && cargo build --locked -p tuna-dictation)
+    engine=$target/debug/tuna-dictation-engine
+fi
+[[ -x $engine ]] || { echo "no engine at $engine" >&2; exit 1; }
+command -v ibus-daemon >/dev/null || { echo "ibus-daemon is not installed" >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work"/{home,cache,config,runtime,components,schemas,bin}
+chmod 700 "$work/runtime"
+
+sed "s|/usr/libexec/tuna-dictation-engine|$engine|" \
+    "$root/share/ibus/component/tuna-dictation.xml" >"$work/components/tuna-dictation.xml"
+cp "$root/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml" "$work/schemas/"
+glib-compile-schemas --strict "$work/schemas"
+
+# The stub recorder: pw-record's arguments, a 16 kHz mono s16 WAV, and a
+# complete file on SIGINT. Each start is logged for the proof.
+cat >"$work/bin/pw-record" <<'EOF'
+#!/usr/bin/env python3
+import signal, struct, sys, time, os
+log = os.environ["TUNA_DICTATION_PROOF_LOG"]
+with open(log, "a") as f:
+    f.write("record " + " ".join(sys.argv[1:]) + "\n")
+path = sys.argv[-1]
+samples = b"\x01\x00" * 1600
+def finish(*_):
+    with open(path, "wb") as out:
+        out.write(b"RIFF" + struct.pack("<I", 36 + len(samples)) + b"WAVEfmt ")
+        out.write(struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16))
+        out.write(b"data" + struct.pack("<I", len(samples)) + samples)
+    with open(log, "a") as f:
+        f.write("stopped\n")
+    sys.exit(0)
+signal.signal(signal.SIGINT, finish)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+while True:
+    time.sleep(0.05)
+EOF
+chmod +x "$work/bin/pw-record"
+
+export HOME=$work/home XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config
+export XDG_RUNTIME_DIR=$work/runtime
+export IBUS_COMPONENT_PATH=$work/components
+export GSETTINGS_SCHEMA_DIR=$work/schemas GSETTINGS_BACKEND=keyfile
+export PATH=$work/bin:$PATH
+export TUNA_DICTATION_PROOF_LOG=$artifacts/recorder.log
+export TUNA_IBUS_DEBUG=1
+: >"$TUNA_DICTATION_PROOF_LOG"
+
+status=0
+"$root/scripts/lib/tuna-proof-session" --bus -- /usr/bin/python3 -I "$root/scripts/lib/tuna-dictation-client.py" \
+    "$artifacts" >"$artifacts/client.log" 2>&1 || status=$?
+cat "$artifacts/client.log"
+cat "$artifacts/assertions.txt" 2>/dev/null || true
+exit "$status"

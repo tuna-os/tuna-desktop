@@ -70,6 +70,8 @@ optdepends=(
     # indicator; an image running tuna-geoclue-agent-policy must install it.
     'geoclue: location services (the shell agent; tuna-geoclue-agent-policy image hook)'
     'gdm: the Tuna login screen (tuna-greeter, on GDM 49 or later)'
+    'python-gobject: portal screenshots from the tuna-desktop agent skill'
+    'python-nautilus: Files menu of the Tailscale extension (Send to Tailscale Device, Share on Tailnet)'
 )
 options=('!lto' '!debug')
 backup=('etc/pam.d/tuna-lock' 'etc/pam.d/tuna-lock-fingerprint' 'etc/pam.d/tuna-lock-smartcard' 'etc/pam.d/roost-lock')  # tuna-rename: keep
@@ -103,7 +105,8 @@ build() {
     export TUNA_VERSION="v${_semver}"
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd
+        -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp \
+        -p tuna-dictation -p tuna-crash-agent
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -114,7 +117,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -140,8 +143,25 @@ package() {
         "$pkgdir/usr/lib/systemd/user/tuna-identityd.service"
     install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Identity1.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tunaos.Identity1.service"
+    # The coding-agent MCP server and Agent Skill (#1914, docs/agent-tools.md):
+    # installed only; no agent's configuration is touched.
+    install -Dm0755 "$target/tuna-mcp" "$pkgdir/usr/bin/tuna-mcp"
+    install -Dm0644 "$root/share/tuna-desktop/agent-skill/tuna-desktop/SKILL.md" \
+        "$pkgdir/usr/share/tuna-desktop/agent-skill/tuna-desktop/SKILL.md"
+    install -Dm0755 "$root/share/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py" \
+        "$pkgdir/usr/share/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py"
+
+    # Crash to agent (#1913): wanted by tuna-session.target, idle until
+    # org.tuna.shell default-agent names an agent.
+    install -Dm0755 "$target/tuna-crash-agent" "$pkgdir/usr/bin/tuna-crash-agent"
+    install -Dm0644 "$root/share/systemd/user/tuna-crash-agent.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-crash-agent.service"
     install -Dm0644 "$root/share/applications/org.tuna.Extensions.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.Extensions.desktop"
+    install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini" \
+        "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
+    install -Dm0644 "$root/share/dbus-1/services/org.tuna.Extensions.service" \
+        "$pkgdir/usr/share/dbus-1/services/org.tuna.Extensions.service"
     # Extension ports (docs/extension-ports.md): one binary and manifest
     # per port, and the upstream schemas they read in place, compiled
     # into their own directory.
@@ -165,6 +185,11 @@ package() {
     # theme, docs/extensions.md "Icons").
     install -d "$pkgdir/usr/share/tuna/extensions/icons"
     cp -a "$root/share/tuna/extensions/icons/." "$pkgdir/usr/share/tuna/extensions/icons/"
+    # The Tailscale extension's Files menu (Send to Tailscale Device, Share
+    # on Tailnet; docs/extension-ports.md "Tailscale"), loaded by
+    # nautilus-python where it is installed and inert while the extension is off.
+    install -Dm0644 "$root/share/nautilus-python/extensions/tuna-tailscale.py" \
+        "$pkgdir/usr/share/nautilus-python/extensions/tuna-tailscale.py"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.
@@ -200,6 +225,15 @@ package() {
     # install, upgrade and removal.
     install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" \
         "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+    # The opt-in dictation input method (#1915, docs/dictation.md): the
+    # engine ibus-daemon starts when "Dictation (Tuna)" is selected, its
+    # IBus component file and its settings. Nothing runs until the person
+    # adds the input source.
+    install -Dm0755 "$target/tuna-dictation-engine" "$pkgdir/usr/libexec/tuna-dictation-engine"
+    install -Dm0644 "$root/share/ibus/component/tuna-dictation.xml" \
+        "$pkgdir/usr/share/ibus/component/tuna-dictation.xml"
+    install -Dm0644 "$root/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml" \
+        "$pkgdir/usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml"
     # Tuna's own keys in Settings > Keyboard (the Super+? shortcuts overlay).
     install -Dm0644 "$root/share/gnome-control-center/keybindings/50-tuna-shell.xml" \
         "$pkgdir/usr/share/gnome-control-center/keybindings/50-tuna-shell.xml"

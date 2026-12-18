@@ -60,6 +60,23 @@ fn main() -> io::Result<()> {
                 }
             }
         }
+        "Ticker" => {
+            // Redraws its cell five times a second, inside the rate
+            // limit: the shell is always showing fresh data from it, so a
+            // shell crash names it in the breadcrumb (#1900).
+            let mut ext = Extension::connect(&id)?;
+            for n in 1u32.. {
+                ext.send(&cell(n))?;
+                // Keeps reading, so the heartbeat is answered.
+                if ext
+                    .next_event_timeout(Duration::from_millis(200))?
+                    .is_none()
+                {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        }
         "Orphan" => {
             // Leaves a child running and exits: the shell must still
             // see the connection close.
@@ -117,6 +134,8 @@ fn hello(id: &str) -> io::Result<()> {
                         title: "Hello".into(),
                         body: "The sample extension's toggle is on.".into(),
                         icon: "face-smile-symbolic".into(),
+                        id: String::new(),
+                        actions: Vec::new(),
                     })?;
                 }
             }

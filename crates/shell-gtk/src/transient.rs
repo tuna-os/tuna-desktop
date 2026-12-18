@@ -736,6 +736,7 @@ mod menu_imp {
         /// button's menu closes unanimated (`PanelMenu.Button.vfunc_hide`).
         fn unmap(&self) {
             self.player.stop();
+            trace("menu", format_args!("close"));
             let hidden = closes_unanimated(self.obj().parent().map(|b| b.is_mapped()));
             self.closed_unanimated.set(hidden);
             if hidden {

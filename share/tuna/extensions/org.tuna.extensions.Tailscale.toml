@@ -2,7 +2,7 @@
 # tailscale-gnome-qs (GPL-3.0) as Ohio patched it (docs/extension-ports.md).
 id = "org.tuna.extensions.Tailscale"
 name = "Tailscale"
-description = "Show Tailscale's status in the top bar; connect and disconnect, choose an exit node and switch Tailscale preferences from Quick Settings"
+description = "Show Tailscale's status in the top bar; connect and disconnect, choose an exit node and switch Tailscale preferences from Quick Settings; open the tailnet's shared folders in Files and share your Public folder"
 exec = "/usr/libexec/tuna-extensions/tuna-ext-tailscale"
 api = 1
 # add-indicator: upstream's status icons among the system indicators

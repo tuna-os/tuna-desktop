@@ -110,6 +110,7 @@ mod background_settings;
 mod battery;
 mod battery_gauge;
 mod blur;
+mod blur_my_shell;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
@@ -122,6 +123,7 @@ mod close_dialog;
 mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
+mod default_agent;
 mod display_change;
 mod dock;
 mod events;
@@ -170,6 +172,7 @@ mod osk;
 mod overview;
 mod pad_osd;
 mod pad_osd_dbus;
+mod panel_fade;
 mod panel_focus;
 mod pointer_a11y;
 mod polkit;
@@ -592,6 +595,9 @@ struct Shell {
 
 /// The blur style last sent: connection generation, sigma, brightness.
 type SentBlurStyle = (u64, (u32, u32));
+/// The overview blur last sent: connection generation, sigma and
+/// brightness (or off).
+type SentOverviewBlur = (u64, Option<(u32, u32)>);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -1008,12 +1014,14 @@ fn panel_menu_open(
     system: &gtk::MenuButton,
     a11y: &gtk::MenuButton,
     input: &gtk::MenuButton,
+    input_source: &gtk::MenuButton,
     tray: &gtk::Box,
 ) -> bool {
     clock.is_active()
         || system.is_active()
         || a11y.is_active()
         || input.is_active()
+        || input_source.is_active()
         || tray_menu_buttons(tray).iter().any(|b| b.is_active())
 }
 
@@ -1026,10 +1034,17 @@ fn close_panel_menus(
     system: &gtk::MenuButton,
     a11y: &gtk::MenuButton,
     input: &gtk::MenuButton,
+    input_source: &gtk::MenuButton,
     tray: &gtk::Box,
     guard: &Cell<panel_focus::EscapeGuard>,
 ) {
-    let mut buttons = vec![clock.clone(), system.clone(), a11y.clone(), input.clone()];
+    let mut buttons = vec![
+        clock.clone(),
+        system.clone(),
+        a11y.clone(),
+        input.clone(),
+        input_source.clone(),
+    ];
     buttons.extend(tray_menu_buttons(tray));
     for button in buttons {
         if button.is_active() {
@@ -2711,7 +2726,8 @@ fn build(app: &adw::Application) {
     // The shell chrome is always dark, as in GNOME.
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
 
-    let window = gtk::ApplicationWindow::new(app);
+    let panel_window_widget = panel_fade::PanelWindow::new(app);
+    let window: gtk::ApplicationWindow = panel_window_widget.clone().upcast();
     window.add_css_class("tuna-panel");
     window.set_title(Some("Top Bar"));
     window.init_layer_shell();
@@ -3141,6 +3157,20 @@ fn build(app: &adw::Application) {
     let panel_center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     panel_center.append(&clock);
     bar.set_center_widget(Some(&panel_center));
+    // GNOME's input-source policy (#346): MRU switching with its popup,
+    // per-window sources, saved order. It drives the compositor's keymap
+    // layouts with relative SwitchInputSource steps.
+    let input_sources = {
+        let shell = shell.clone();
+        input_sources::InputSources::new(
+            app.upcast_ref(),
+            Rc::new(move |backward| {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    let _ = control.switch_input_source(backward);
+                }
+            }),
+        )
+    };
     // AppIndicator items sit left of the system indicators.
     let end = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     end.append(&screencast::indicator(&recorder));
@@ -3168,13 +3198,18 @@ fn build(app: &adw::Application) {
             panel_held.clone(),
             panel_escape_guard.clone(),
         );
-        let (clock, system, a11y, input) =
-            (clock.clone(), system.clone(), a11y.clone(), input.clone());
+        let (clock, system, a11y, input, input_source) = (
+            clock.clone(),
+            system.clone(),
+            a11y.clone(),
+            input.clone(),
+            input_sources.button(),
+        );
         Rc::new(move |button: &gtk::MenuButton| {
             if !held.get() {
                 return glib::Propagation::Proceed;
             }
-            for other in [&clock, &system, &a11y, &input] {
+            for other in [&clock, &system, &a11y, &input, &input_source] {
                 if other.is_active() {
                     if let Some(popover) = other.popover() {
                         if popover.is_visible() {
@@ -3238,6 +3273,10 @@ fn build(app: &adw::Application) {
     end.append(&dwell_chooser.button);
     end.append(&input);
     end.append(&a11y);
+    // GNOME's session-mode panel.right order: ... a11y, keyboard,
+    // quickSettings. The keyboard indicator hides with one source.
+    let input_source = input_sources.button();
+    end.append(&input_source);
     // The clipboard indicator (#1556), beside the system status as in
     // GNOME's mockup; hidden unless org.tuna.shell.clipboard is on and
     // the clipboard holds something.
@@ -3249,7 +3288,7 @@ fn build(app: &adw::Application) {
     // A panel menu closing any other way (item activation, outside
     // click) returns focus to the client, as in GNOME. No-op unless
     // Ctrl+Alt+Tab holds the bar.
-    for button in [&clock, &system, &a11y, &input] {
+    for button in [&clock, &system, &a11y, &input, &input_source] {
         if let Some(popover) = button.popover() {
             // Cloned before the shadowing bindings below are moved
             // into the signal closures.
@@ -3258,11 +3297,12 @@ fn build(app: &adw::Application) {
                 panel_held.clone(),
                 panel_escape_guard.clone(),
             );
-            let (clock_e, system_e, a11y_e, input_e, tray_box_e) = (
+            let (clock_e, system_e, a11y_e, input_e, input_source_e, tray_box_e) = (
                 clock.clone(),
                 system.clone(),
                 a11y.clone(),
                 input.clone(),
+                input_source.clone(),
                 tray_box.clone(),
             );
             // The date menu's message list takes Escape first while a
@@ -3274,11 +3314,12 @@ fn build(app: &adw::Application) {
                 panel_held.clone(),
                 panel_escape_guard.clone(),
             );
-            let (clock_m, system_m, a11y_m, input_m, tray_box_m) = (
+            let (clock_m, system_m, a11y_m, input_m, input_source_m, tray_box_m) = (
                 clock.clone(),
                 system.clone(),
                 a11y.clone(),
                 input.clone(),
+                input_source.clone(),
                 tray_box.clone(),
             );
             let guard = panel_escape_guard.clone();
@@ -3326,6 +3367,7 @@ fn build(app: &adw::Application) {
                     &system_e,
                     &a11y_e,
                     &input_e,
+                    &input_source_e,
                     &tray_box_e,
                     &guard_e,
                 );
@@ -3361,6 +3403,7 @@ fn build(app: &adw::Application) {
                     &system_m,
                     &a11y_m,
                     &input_m,
+                    &input_source_m,
                     &tray_box_m,
                     &guard_m,
                 );
@@ -3377,6 +3420,7 @@ fn build(app: &adw::Application) {
                     system_m.clone(),
                     a11y_m.clone(),
                     input_m.clone(),
+                    input_source_m.clone(),
                 ];
                 buttons.extend(tray_menu_buttons(&tray_box_m));
                 if let Some(next) = buttons.into_iter().find(|b| b.focus_child().is_some()) {
@@ -3391,7 +3435,19 @@ fn build(app: &adw::Application) {
     // the overview (the pointer path stays the compositor's press
     // region); Left/Right walk the bar while no menu owns the arrows.
     {
-        let (window, bar, activities, clock, system, a11y, input, tray_box, held, guard) = (
+        let (
+            window,
+            bar,
+            activities,
+            clock,
+            system,
+            a11y,
+            input,
+            input_source,
+            tray_box,
+            held,
+            guard,
+        ) = (
             window.clone(),
             bar.clone(),
             activities.clone(),
@@ -3399,6 +3455,7 @@ fn build(app: &adw::Application) {
             system.clone(),
             a11y.clone(),
             input.clone(),
+            input_source.clone(),
             tray_box.clone(),
             panel_held.clone(),
             panel_escape_guard.clone(),
@@ -3420,10 +3477,18 @@ fn build(app: &adw::Application) {
                 Key::Escape => {
                     match panel_focus::escape(
                         true,
-                        panel_menu_open(&clock, &system, &a11y, &input, &tray_box),
+                        panel_menu_open(&clock, &system, &a11y, &input, &input_source, &tray_box),
                     ) {
                         panel_focus::EscapeOutcome::CloseMenus => {
-                            close_panel_menus(&clock, &system, &a11y, &input, &tray_box, &guard);
+                            close_panel_menus(
+                                &clock,
+                                &system,
+                                &a11y,
+                                &input,
+                                &input_source,
+                                &tray_box,
+                                &guard,
+                            );
                             // Closing keeps panel focus by contract: the
                             // hold is re-asserted unconditionally (a no-op
                             // when the guard already held it), so the bar
@@ -3451,7 +3516,7 @@ fn build(app: &adw::Application) {
                 Key::Left | Key::Right
                     if panel_focus::arrows_walk_bar(
                         true,
-                        panel_menu_open(&clock, &system, &a11y, &input, &tray_box),
+                        panel_menu_open(&clock, &system, &a11y, &input, &input_source, &tray_box),
                     ) =>
                 {
                     bar.child_focus(if key == Key::Left {
@@ -3626,6 +3691,7 @@ fn build(app: &adw::Application) {
     // The folder dialog's shade reaches under the top bar, as GNOME's.
     {
         let panel = window.clone();
+        let panel_fade = panel_window_widget.clone();
         overview::OverviewUi::set_folder_shade(
             &overview_ui,
             Rc::new(move |on| {
@@ -3634,6 +3700,7 @@ fn build(app: &adw::Application) {
                 } else {
                     panel.remove_css_class("shaded");
                 }
+                panel_fade.set_shaded(on);
             }),
         );
     }
@@ -3883,20 +3950,6 @@ fn build(app: &adw::Application) {
     // Tuna's Super+? keyboard shortcuts overlay.
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
 
-    // GNOME's input-source policy (#346): MRU switching with its popup,
-    // per-window sources, saved order. It drives the compositor's keymap
-    // layouts with relative SwitchInputSource steps.
-    let input_sources = {
-        let shell = shell.clone();
-        input_sources::InputSources::new(
-            app.upcast_ref(),
-            Rc::new(move |backward| {
-                if let Some(control) = shell.borrow_mut().control.as_mut() {
-                    let _ = control.switch_input_source(backward);
-                }
-            }),
-        )
-    };
     // GNOME's on-screen keyboard (#349): typed through the compositor,
     // following its input-method focus and the current input source.
     let osk = {
@@ -4130,6 +4183,7 @@ fn build(app: &adw::Application) {
                         run_dialog.open();
                     }
                     Action::ShowKeyboardShortcuts => shortcuts_overlay.toggle(),
+                    Action::OpenAgent => default_agent::open(&notify),
                     Action::SwitchMonitor => {
                         let accelerator = fired_accelerator.borrow().clone();
                         monitor_switch_popup.binding(&accelerator);
@@ -4792,6 +4846,7 @@ fn build(app: &adw::Application) {
         let overview_ui = overview_ui.clone();
         let switcher_ui = switcher_ui.clone();
         let panel_window = window.clone();
+        let panel_fade_loop = panel_window_widget.clone();
         let shell_blur = shell_blur.clone();
         let panel_focus_window = window.clone();
         let panel_focus_held = panel_held.clone();
@@ -4829,6 +4884,7 @@ fn build(app: &adw::Application) {
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let activities_button = activities.clone();
@@ -5196,6 +5252,7 @@ fn build(app: &adw::Application) {
                 // The bar goes see-through and Activities shows as checked
                 // while the overview is open, as GNOME draws them; it is a
                 // toggle button (panel.js), pressed while the overview is open.
+                let was_blurred = panel_window.has_css_class("tuna-blur");
                 if open {
                     panel_window.add_css_class("overview");
                     activities_button.add_css_class("checked");
@@ -5204,6 +5261,7 @@ fn build(app: &adw::Application) {
                     activities_button.remove_css_class("checked");
                 }
                 shell_blur.set_overview(open);
+                panel_fade_loop.set_overview(open, was_blurred);
                 if let Some(near) = window_near_panel {
                     shell_blur.set_window_near_panel(near);
                 }
@@ -5227,6 +5285,14 @@ fn build(app: &adw::Application) {
                                 && control.set_blur_style(style.0, style.1).is_ok()
                             {
                                 blur_style_sent.set(Some(key));
+                            }
+                            // Blur my Shell's overview: the compositor
+                            // blurs the wallpaper behind the overview.
+                            let key = (control.connection_generation(), shell_blur.overview_blur());
+                            if overview_blur_sent.get() != Some(key)
+                                && control.set_overview_blur(key.1).is_ok()
+                            {
+                                overview_blur_sent.set(Some(key));
                             }
                         }
                     }

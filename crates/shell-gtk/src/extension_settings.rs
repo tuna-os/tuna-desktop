@@ -622,7 +622,8 @@ pub fn builtins() -> Vec<Builtin> {
         Builtin {
             id: "blur",
             title: "Blur",
-            description: "Blur behind the top bar, the dash and Quick Settings, like Blur my Shell",
+            description:
+                "Blur behind the top bar, the dash, menus and the overview, like Blur my Shell",
             schema: BLUR,
             toggle: Some("enabled"),
             rows: vec![
@@ -638,6 +639,25 @@ pub fn builtins() -> Vec<Builtin> {
                 ),
                 (BLUR, row("dash", "Dash and Dock", "", "Shell")),
                 (BLUR, row("quick-settings", "Quick Settings", "", "Shell")),
+                (
+                    BLUR,
+                    row(
+                        "popups",
+                        "Menus and Pop-ups",
+                        "Menus, notifications, on-screen displays, the switcher and dialogs",
+                        "Shell",
+                    ),
+                ),
+                (BLUR, row("app-folder", "App Folders", "", "Shell")),
+                (
+                    BLUR,
+                    row(
+                        "overview",
+                        "Overview",
+                        "The blurred wallpaper behind the overview",
+                        "Shell",
+                    ),
+                ),
                 (
                     BLUR_LOOK,
                     with_bounds(

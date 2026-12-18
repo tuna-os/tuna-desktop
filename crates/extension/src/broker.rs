@@ -17,8 +17,8 @@ use crate::decoration::{Anchor, Badge, Tone};
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
-    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, PanelPlacement,
-    Request,
+    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, NotifyAction,
+    PanelPlacement, Request,
 };
 use crate::API_VERSION;
 
@@ -97,6 +97,8 @@ pub enum Outcome {
         title: String,
         body: String,
         icon: String,
+        id: String,
+        actions: Vec<NotifyAction>,
     },
     /// Send this event back (a refusal).
     Reply(Event),
@@ -184,6 +186,8 @@ pub struct Session {
     contributions: BTreeMap<String, Contribution>,
     rate: Bucket,
     notify: Bucket,
+    /// Notification ids with the actions sent on them, oldest first.
+    notices: Vec<(String, BTreeSet<String>)>,
     ping_serial: u64,
     awaiting_pong: Option<u64>,
 }
@@ -202,6 +206,7 @@ impl Session {
             contributions: BTreeMap::new(),
             rate: Bucket::new(RATE_BURST, RATE_PER_SECOND, now),
             notify: Bucket::new(NOTIFY_BURST, 1.0 / NOTIFY_EVERY_SECONDS, now),
+            notices: Vec::new(),
             ping_serial: 0,
             awaiting_pong: None,
         }
@@ -289,14 +294,27 @@ impl Session {
             } else {
                 Outcome::Nothing
             }),
-            Request::Notify { title, body, icon } => {
-                if let Err(why) = check_notification(&title, &body, &icon) {
+            Request::Notify {
+                title,
+                body,
+                icon,
+                id,
+                actions,
+            } => {
+                if let Err(why) = check_notification(&title, &body, &icon, &id, &actions) {
                     return Ok(deny(kind, &why));
                 }
                 if !self.notify.take(now) {
                     return Ok(deny(kind, "too many notifications"));
                 }
-                Ok(Outcome::Notify { title, body, icon })
+                self.remember_actions(&id, &actions);
+                Ok(Outcome::Notify {
+                    title,
+                    body,
+                    icon,
+                    id,
+                    actions,
+                })
             }
             Request::SetIndicator {
                 key,
@@ -447,6 +465,35 @@ impl Session {
         })
     }
 
+    /// Remember the actions sent on notification `id` (a resend replaces
+    /// them), forgetting the oldest id past [`MAX_NOTIFY_KEYS`].
+    fn remember_actions(&mut self, id: &str, actions: &[NotifyAction]) {
+        if id.is_empty() {
+            return;
+        }
+        self.notices.retain(|(known, _)| known != id);
+        if actions.is_empty() {
+            return;
+        }
+        if self.notices.len() >= MAX_NOTIFY_KEYS {
+            self.notices.remove(0);
+        }
+        let ids = actions.iter().map(|a| a.id.clone()).collect();
+        self.notices.push((id.to_owned(), ids));
+    }
+
+    /// The event for a notification button, only for actions this
+    /// extension sent on that notification.
+    pub fn notification_action(&self, id: &str, action: &str) -> Option<Event> {
+        self.notices
+            .iter()
+            .find(|(known, actions)| known == id && actions.contains(action))
+            .map(|_| Event::NotificationAction {
+                id: id.to_owned(),
+                action: action.to_owned(),
+            })
+    }
+
     /// The event for a menu row, only for rows the extension drew.
     pub fn menu_item(&self, key: &str, item: &str) -> Option<Event> {
         self.contributions
@@ -558,7 +605,13 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
     }
 }
 
-fn check_notification(title: &str, body: &str, icon: &str) -> Result<(), String> {
+fn check_notification(
+    title: &str,
+    body: &str,
+    icon: &str,
+    id: &str,
+    actions: &[NotifyAction],
+) -> Result<(), String> {
     if title.is_empty() {
         return Err("a notification needs a title".into());
     }
@@ -566,7 +619,32 @@ fn check_notification(title: &str, body: &str, icon: &str) -> Result<(), String>
     if !limits::valid_text(body, MAX_BODY, true) {
         return Err(format!("body must be at most {MAX_BODY} bytes"));
     }
-    check_icon(icon, false)
+    check_icon(icon, false)?;
+    if !id.is_empty() && !limits::valid_key(id) {
+        return Err("a notification id must be a valid key".into());
+    }
+    if actions.len() > MAX_NOTIFY_ACTIONS {
+        return Err(format!(
+            "more than {MAX_NOTIFY_ACTIONS} notification actions"
+        ));
+    }
+    if !actions.is_empty() && id.is_empty() {
+        return Err("notification actions need a notification id".into());
+    }
+    let mut seen = BTreeSet::new();
+    for action in actions {
+        if !limits::valid_key(&action.id) {
+            return Err("notification action ids must be valid keys".into());
+        }
+        if action.label.is_empty() {
+            return Err("a notification action needs a label".into());
+        }
+        check_text(&action.label)?;
+        if !seen.insert(action.id.as_str()) {
+            return Err(format!("duplicate notification action `{}`", action.id));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

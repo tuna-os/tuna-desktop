@@ -92,7 +92,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `set-toggle {key, title, subtitle, icon, active, menu_title, items}` | `add-quick-settings-toggle` |
 | `set-decoration {key, anchor, tone, badge}` | `decorate-shell` |
 | `remove {key}` | none |
-| `notify {title, body, icon}` | `send-notification` |
+| `notify {title, body, icon, id, actions}` | `send-notification` |
 | `pong {serial}` | none |
 
 | Shell to extension | When |
@@ -100,6 +100,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 | `welcome {api, granted}` | after hello |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
 | `menu-item {key, item}` | a menu row was chosen; only rows the extension drew are ever reported |
+| `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
 | `shutdown` | the extension is being turned off |
@@ -173,6 +174,48 @@ and is restarted. The sample, `crates/extension/src/bin/hello.rs`
 (`tuna-extension-hello`), shows an indicator, a toggle with a menu and a
 notification.
 
+#### Notification actions
+
+`notify` takes an optional `id` (a key) and `actions: [{id, label}]`, at
+most three. Actions need an `id`; sending `notify` again with the same
+`id` replaces the live notification and its actions. The shell shows each
+action as a button and reports a press as `notification-action {id,
+action}`. Only an action the extension sent on that `id` is ever
+reported, once per press, and a dismissal or timeout reports nothing. An
+extension that sends no `actions` behaves as before, and a shell that
+predates the fields ignores them, so this is an append-only addition to
+API 1 under the same `send-notification` capability. In the Rust SDK they are
+`protocol::Event::NotificationAction` and `protocol::NotifyAction`.
+
+### Trying a local build
+
+From a terminal in a running Tuna session, use a manifest outside the
+installed extension directories:
+
+```sh
+tuna-extensions dev ./org.example.Hello.toml
+```
+
+The shell runs it for as long as the command is open. Rebuild the executable
+in place (an atomic rename over it works too) and the shell restarts that
+extension. The command streams the extension's raw stderr to your terminal.
+If the extension crashes, the shell waits for the next rebuild instead of
+retrying automatically or spending the installed extension crash budget.
+Press Ctrl+C to stop the extension and remove its contributions and its
+entry from the Extensions list.
+
+For a program that needs no shell contributions, you can pass the binary
+directly (`tuna-extensions dev ./my-extension`). It receives
+`TUNA_EXTENSION_ID=org.tuna.extensions.Development` and no capabilities.
+To draw an indicator or make any other contribution, pass a manifest that
+declares the required capabilities.
+
+A development extension is user-scoped. It cannot take the ID of an
+installed extension, respects `disable-user-extensions` and any revoked
+capabilities for its ID, and does not write extension settings. Registration
+uses the user's private runtime directory; the shell exposes no D-Bus
+method to start an arbitrary executable.
+
 ### Limits and crash containment
 
 | Bound | Value |
@@ -183,6 +226,7 @@ notification.
 | Text / notification body | 256 / 1024 bytes |
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |
+| Notification actions | 3 per notification; `id` and action ids are keys (64 bytes), labels are one line of text (256 bytes); actions need an `id`; the shell remembers the last 16 keyed notifications per extension |
 | Hello | within 10 s of launch |
 | Heartbeat | ping every 5 s; an unanswered ping by the next one is a hang |
 | Outgoing queue | 256 events; a full queue disconnects |
@@ -193,12 +237,58 @@ undeclared capability counts as one failure
 (`crates/extension/src/broker.rs`, `supervisor.rs`). Its indicators,
 toggles and tray superseding go at once. When the restart budget is
 spent, the shell posts a notification saying which extension was turned
-off and why. The extension stays off until the next login, or until
-Restart in the Extensions window.
+off and why, with **Restart** (a fresh budget) and **Details** (the
+Extensions window at that extension, `tuna-extensions --show ID`). The
+extension stays off until the next login, or until Restart there or in
+the Extensions window.
+
+### Logs
+
+An extension's standard output and error go to the journal under its
+own id (`SYSLOG_IDENTIFIER`, as `systemd-cat -t ID`; output at info,
+errors at warning, level prefixes off), and the shell writes its reason
+for each failure there too ("tuna-shell-gtk: the extension stopped
+responding"). One extension's story is then
+
+```sh
+journalctl -b _UID=$(id -u) SYSLOG_IDENTIFIER=org.tuna.extensions.Tailscale
+```
+
+which the Extensions window's Logs page shows (#1924). Without journald
+the extension writes to the shell's own output, as before.
 
 The extension's I/O runs on its own threads. The shell never waits on
 an extension. Reads apply back-pressure to the extension, and writes go
 through a bounded queue.
+
+### Shell crash recovery and safe mode
+
+An extension cannot crash the shell directly, but a shell bug triggered
+by the data it sends could. A restarted shell must not crash again on
+the same data, so (#1900, `crates/shell-gtk/src/extensions/crash_guard.rs`):
+
+- **Breadcrumb.** While the shell applies an extension's change (a
+  contribution, a removal, a notification, a press or menu choice) and
+  for 1.5 s after it, the extension's id is listed in
+  `$XDG_RUNTIME_DIR/tuna-shell/extensions-$WAYLAND_DISPLAY/breadcrumb`.
+  An idle shell leaves the file empty.
+- **Quarantine.** The compositor starts every shell after the first with
+  `TUNA_SHELL_RESTARTED=1`. Such a shell reads the breadcrumb its
+  predecessor left, holds those extensions back for the session (state
+  `quarantined`), and posts one notice naming each. Restart in the
+  Extensions window releases one. A new login discards both files.
+- **Safe mode.** When the shell exits abnormally twice in a row, each
+  time within 30 s of starting (`SAFE_MODE_AFTER`, `FAST_CRASH_MS` in
+  `crates/compositor/src/supervise.rs`), every later shell of the session
+  gets `TUNA_SHELL_SAFE_MODE=1`. It launches none of the extensions that
+  were enabled, says so in a notice, and lets the user restart them one
+  at a time. Setting `TUNA_SHELL_SAFE_MODE=1` in the session's
+  environment starts the shell in safe mode from the first start.
+
+The breadcrumb is a heuristic. An unrelated shell crash inside an
+extension's 1.5 s window quarantines that extension for the session, and
+a crash that GTK defers past the window names nothing; the second crash
+then turns on safe mode.
 
 ### Process environment
 
@@ -272,7 +362,7 @@ the owner's executable and `argv[0]`, so `tailscale systray` matches
 | Key | Meaning |
 |---|---|
 | `enabled-extensions` (`as`) | Ids to run |
-| `disable-user-extensions` (`b`) | Ignore extensions under `~/.local/share` |
+| `disable-user-extensions` (`b`) | Ignore extensions from user directories, including development extensions |
 | `revoked-capabilities` (`a{sas}`) | Id to the capabilities taken back. A running extension restarts without them at once |
 | `gnome-migrated` (`b`) | Set after the one-time import below |
 
@@ -286,10 +376,37 @@ instead. Tuna Desktop itself enables none, as GNOME enables no
 extension.
 
 `tuna-extensions` (Extensions in the app grid) lists the installed
-extensions with what each may do. It turns them on and off, revokes
-single capabilities, and shows the last failure with a Restart button.
+extensions with what each may do. It turns them on and off and revokes
+single capabilities. State shows on each collapsed row: a turned-off
+extension has an error icon, a Restart button and "Turned off: the
+extension …" under its name, and opens expanded with the reason and
+Show Logs; a starting one has a spinner. Every extension has a Logs page
+(its journal lines this boot, with Copy and Refresh).
+`tuna-extensions --show ID` opens the window at one extension.
 It reads live state from the shell's `org.tuna.Shell.Extensions`
 (`List`, `Restart`, `Reload`, signal `Changed`) on the session bus.
+
+The overview's search finds installed extensions, built-in features and
+each of their settings rows by name, the way GNOME Settings' panels are
+found (#1923). `tuna-extensions` serves `org.gnome.Shell.SearchProvider2`
+at `/org/tuna/Extensions/SearchProvider`
+(`share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini`),
+and D-Bus starts it without a window for the first query
+(`share/dbus-1/services/org.tuna.Extensions.service`). Every term must
+match; a title that starts with the terms ranks first
+(`crates/shell-gtk/src/extensions_search.rs`). Choosing a result opens
+the window on that page: a settings page, or the extension's row
+expanded when it has none. `tuna-extensions --extension <id>` (or
+`builtin:<id>`, as `builtin:dock`) does the same from the command line.
+`org.gnome.desktop.search-providers` can disable or reorder it like any
+provider.
+
+The shell notices manifests being added, edited or removed without a
+manual reload or a new login. A new manifest is listed automatically and
+runs if its ID is already enabled; removing a manifest removes its
+extension and contributions if no other copy supplies that ID. Replacing a
+running extension's executable restarts only that extension, without
+spending or resetting its crash budget.
 
 The window also changes settings (#1573). Every row is bound to the key
 the shell or the extension already watches (`g_settings_bind`), so a

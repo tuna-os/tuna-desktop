@@ -53,6 +53,15 @@ fn yes() -> bool {
     true
 }
 
+/// One button on a notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyAction {
+    /// Reported back in [`Event::NotificationAction`]; a valid key.
+    pub id: String,
+    /// The button text: plain, bounded, one line.
+    pub label: String,
+}
+
 impl MenuItem {
     pub fn action(id: &str, label: &str) -> Self {
         Self {
@@ -224,13 +233,21 @@ pub enum Request {
     },
     /// Drop a contribution.
     Remove { key: String },
-    /// Needs [`Capability::SendNotification`].
+    /// Needs [`Capability::SendNotification`]. `id` keys the
+    /// notification (a second one with the same `id` replaces it) and is
+    /// required with `actions`: at most three buttons, reported back as
+    /// [`Event::NotificationAction`]. Both are append-only additions to
+    /// API 1; an older shell ignores them.
     Notify {
         title: String,
         #[serde(default)]
         body: String,
         #[serde(default)]
         icon: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<NotifyAction>,
     },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
@@ -279,6 +296,10 @@ pub enum Event {
     },
     /// A menu row was chosen.
     MenuItem { key: String, item: String },
+    /// A button of a notification the extension sent was pressed. Only
+    /// actions the extension sent are reported; a dismissal reports
+    /// nothing.
+    NotificationAction { id: String, action: String },
     /// Heartbeat; answer with [`Request::Pong`] (the SDK does).
     Ping { serial: u64 },
     /// A request was refused; the extension keeps running.
@@ -443,6 +464,39 @@ mod tests {
     }
 
     #[test]
+    fn notify_actions_round_trip_and_old_frames_still_decode() {
+        let request = Request::Notify {
+            title: "Received a file".into(),
+            body: String::new(),
+            icon: String::new(),
+            id: "taildrop".into(),
+            actions: vec![NotifyAction {
+                id: "open".into(),
+                label: "Open".into(),
+            }],
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &request).unwrap();
+        assert_eq!(decode_request(&wire[4..]).unwrap(), request);
+        // No actions: the frame is what API 1 always sent.
+        let plain = br#"{"type":"notify","title":"Hi"}"#;
+        assert!(matches!(
+            decode_request(plain),
+            Ok(Request::Notify { ref id, ref actions, .. }) if id.is_empty() && actions.is_empty()
+        ));
+        let event = Event::NotificationAction {
+            id: "taildrop".into(),
+            action: "open".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"notification-action","id":"taildrop","action":"open"}"#
+        );
+        assert_eq!(decode_event(json.as_bytes()).unwrap(), event);
+    }
+
+    #[test]
     fn partial_frames_survive_timeouts() {
         let mut wire = Vec::new();
         write_frame(&mut wire, &Request::Pong { serial: 7 }).unwrap();
@@ -488,6 +542,8 @@ mod tests {
             title: "x".into(),
             body: "y".repeat(MAX_FRAME),
             icon: String::new(),
+            id: String::new(),
+            actions: Vec::new(),
         };
         assert!(write_frame(&mut Vec::new(), &huge).is_err());
     }

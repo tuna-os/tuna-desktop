@@ -14,17 +14,25 @@
 //! changes, the restart budget, the crash notice, and the tray items
 //! superseded while an extension runs.
 //!
+//! Crash recovery lives in [`crash_guard`]: a breadcrumb names the
+//! extensions whose data the shell is handling, so a shell restarted
+//! after a crash holds those back, and safe mode holds back all (#1900).
+//!
 //! Settings: `org.tuna.shell.extensions` (`enabled-extensions`,
 //! `disable-user-extensions`, `revoked-capabilities`). The Extensions
 //! window (`tuna-extensions`) reads state over
 //! `org.tuna.Shell.Extensions` on the session bus.
 
+pub mod crash_guard;
+mod dev;
 pub mod registry;
+mod watch;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -34,7 +42,7 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
 use tuna_extension::decoration::{self, Anchor, Badge, Claim};
-use tuna_extension::discovery::{self, Origin};
+use tuna_extension::discovery::{self, Installed, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::protocol::{
     Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
@@ -48,6 +56,7 @@ pub const SCHEMA: &str = "org.tuna.shell.extensions";
 pub const BUS_NAME: &str = "org.tuna.Shell.Extensions";
 pub const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
 const NOTICE_ICON: &str = "application-x-addon-symbolic";
+const WATCH_QUIET: Duration = Duration::from_millis(150);
 /// Extensions' icons, under each extensions directory.
 pub const ICONS_SUBDIR: &str = "icons";
 
@@ -59,6 +68,25 @@ const XML: &str = r#"<node>
     <signal name="Changed"/>
   </interface>
 </node>"#;
+
+/// The Extensions window, open at extension `id` (`tuna-extensions
+/// --show ID`), launched as the shell launches apps.
+fn open_extensions_window(id: &str) {
+    let action = tuna_shell_host::apps::DesktopAction {
+        id: "show".into(),
+        name: "Details".into(),
+        argv: details_argv(id),
+        terminal: false,
+    };
+    if let Err(e) = tuna_shell_host::apps::launch_action("org.tuna.Extensions", &action) {
+        eprintln!("tuna-shell-gtk: opening Extensions: {e}");
+    }
+}
+
+/// `tuna-extensions --show ID`: one argument each, never a shell line.
+fn details_argv(id: &str) -> Vec<std::ffi::OsString> {
+    vec!["tuna-extensions".into(), "--show".into(), id.into()]
+}
 
 /// Adds a toggle and its optional menu to the Quick Settings grid.
 pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
@@ -130,9 +158,20 @@ struct PanelBoxes {
     right: gtk::Box,
 }
 
+struct Development {
+    installed: Installed,
+    lease: dev::Lease,
+}
+
 pub struct Host {
     registry: RefCell<Registry>,
     conns: RefCell<HashMap<String, Conn>>,
+    discovery_watches: RefCell<Vec<watch::Watch>>,
+    binary_watches: RefCell<BTreeMap<String, watch::Binary>>,
+    dev_dir: RefCell<Option<PathBuf>>,
+    development: RefCell<BTreeMap<String, Development>>,
+    watch_timeout: Cell<Option<glib::SourceId>>,
+    rescan_pending: Cell<bool>,
     panel: gtk::Box,
     boxes: RefCell<Option<PanelBoxes>>,
     /// Quick Settings indicators, among the system indicators.
@@ -142,9 +181,16 @@ pub struct Host {
     targets: RefCell<Vec<DecorationTarget>>,
     next_seq: std::cell::Cell<u64>,
     notify: Rc<crate::notify::NotifyUi>,
+    /// Live keyed notifications: (extension id, key) to the center id.
+    notices: RefCell<HashMap<(String, String), u64>>,
     settings: Option<gio::Settings>,
     tx: async_channel::Sender<Msg>,
     bus: RefCell<Option<gio::DBusConnection>>,
+    /// This session's crash-recovery files ([`crash_guard`]).
+    guard_dir: Option<std::path::PathBuf>,
+    breadcrumb: RefCell<crash_guard::Breadcrumb>,
+    /// Whether a timeout to expire the breadcrumb is pending.
+    breadcrumb_timer: std::cell::Cell<bool>,
 }
 
 impl Host {
@@ -159,6 +205,12 @@ impl Host {
         let host = Rc::new(Self {
             registry: RefCell::new(Registry::default()),
             conns: RefCell::new(HashMap::new()),
+            discovery_watches: RefCell::new(Vec::new()),
+            binary_watches: RefCell::new(BTreeMap::new()),
+            dev_dir: RefCell::new(None),
+            development: RefCell::new(BTreeMap::new()),
+            watch_timeout: Cell::new(None),
+            rescan_pending: Cell::new(false),
             panel,
             boxes: RefCell::new(None),
             system,
@@ -166,9 +218,13 @@ impl Host {
             targets: RefCell::new(Vec::new()),
             next_seq: std::cell::Cell::new(0),
             notify,
+            notices: RefCell::new(HashMap::new()),
             settings: crate::settings(SCHEMA),
             tx,
             bus: RefCell::new(None),
+            guard_dir: crash_guard::default_session_dir(),
+            breadcrumb: RefCell::new(crash_guard::Breadcrumb::open(None)),
+            breadcrumb_timer: std::cell::Cell::new(false),
         });
         let weak = Rc::downgrade(&host);
         glib::spawn_future_local(async move {
@@ -320,6 +376,19 @@ impl Host {
                 }
             });
         }
+        // Before the first scan: a restarted shell holds back what its
+        // predecessor was showing when it crashed (#1900).
+        let recovery =
+            crash_guard::recover(self.guard_dir.as_deref(), crash_guard::Start::from_env());
+        if recovery.safe_mode || !recovery.quarantined.is_empty() {
+            eprintln!(
+                "tuna-shell-gtk: extensions: safe mode {}, quarantined {:?}",
+                recovery.safe_mode, recovery.quarantined
+            );
+        }
+        self.registry.borrow_mut().recover(&recovery);
+        *self.breadcrumb.borrow_mut() = crash_guard::Breadcrumb::open(self.guard_dir.as_deref());
+        self.watch_discovery();
         self.migrate_gnome_once();
         self.reload();
         self.serve_dbus();
@@ -356,21 +425,139 @@ impl Host {
                 .collect(),
             disable_user_extensions: s.boolean("disable-user-extensions"),
             revoked,
+            developing: BTreeSet::new(),
+        }
+    }
+
+    fn watch_discovery(self: &Rc<Self>) {
+        let notify = self.watch_callback(true);
+        let dirs: BTreeSet<_> = discovery::default_dirs()
+            .into_iter()
+            .map(|(dir, _)| dir)
+            .collect();
+        let mut watches = self.discovery_watches.borrow_mut();
+        watches.extend(
+            dirs.into_iter()
+                .map(|dir| watch::Watch::new(dir, watch::Interest::Manifests, notify.clone())),
+        );
+        if let Ok(dir) = dev::directory() {
+            watches.push(watch::Watch::new(
+                dir.clone(),
+                watch::Interest::Directory,
+                notify,
+            ));
+            *self.dev_dir.borrow_mut() = Some(dir);
+        }
+    }
+
+    fn watch_callback(self: &Rc<Self>, rescan: bool) -> Rc<dyn Fn()> {
+        let weak = Rc::downgrade(self);
+        Rc::new(move || {
+            let Some(host) = weak.upgrade() else { return };
+            if rescan {
+                host.rescan_pending.set(true);
+            }
+            if let Some(source) = host.watch_timeout.take() {
+                source.remove();
+            }
+            let weak = Rc::downgrade(&host);
+            host.watch_timeout
+                .set(Some(glib::timeout_add_local_once(WATCH_QUIET, move || {
+                    let Some(host) = weak.upgrade() else { return };
+                    host.watch_timeout.take();
+                    // Reconcile manifests first: a simultaneous manifest and
+                    // binary update must not relaunch the same ID twice.
+                    if host.rescan_pending.replace(false) {
+                        host.reload();
+                    }
+                    let mut registry = host.registry.borrow_mut();
+                    let actions = host
+                        .binary_watches
+                        .borrow_mut()
+                        .iter_mut()
+                        .filter_map(|(id, watch)| watch.refresh().then_some(id))
+                        .flat_map(|id| registry.binary_updated(id))
+                        .collect::<Vec<_>>();
+                    drop(registry);
+                    if !actions.is_empty() {
+                        host.run(actions);
+                        host.changed();
+                    }
+                })));
+        })
+    }
+
+    fn watch_binary(self: &Rc<Self>, id: &str, path: &Path) {
+        let mut watches = self.binary_watches.borrow_mut();
+        if let Some(watch) = watches.get_mut(id).filter(|w| w.path() == path) {
+            // The launch takes this image, even if a monitor event was
+            // already queued, so that event must not replace it again.
+            watch.refresh();
+        } else {
+            watches.insert(
+                id.to_owned(),
+                watch::Binary::new(path.to_owned(), self.watch_callback(false)),
+            );
         }
     }
 
     /// Rescan manifests and re-apply settings.
     pub fn reload(self: &Rc<Self>) {
-        let found = discovery::discover(&discovery::default_dirs());
+        for watch in self.discovery_watches.borrow_mut().iter_mut() {
+            watch.refresh();
+        }
+        let mut found = discovery::discover(&discovery::default_dirs());
         for (path, why) in &found.problems {
             eprintln!("tuna-shell-gtk: extension {}: {why}", path.display());
         }
-        let actions = self
-            .registry
-            .borrow_mut()
-            .reconcile(found, self.read_settings());
+        let mut settings = self.read_settings();
+        self.load_development(&mut found, &mut settings);
+        let actions = self.registry.borrow_mut().reconcile(found, settings);
         self.run(actions);
         self.changed();
+    }
+
+    fn load_development(self: &Rc<Self>, found: &mut discovery::Found, settings: &mut Settings) {
+        let mut sessions = self.development.borrow_mut();
+        sessions.retain(|id, _| {
+            !settings.disable_user_extensions && !found.extensions.contains_key(id)
+        });
+        if let Some(dir) = self.dev_dir.borrow().as_ref() {
+            for path in dev::pending(dir) {
+                let (installed, mut lease) = match dev::accept(&path) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        eprintln!("tuna-shell-gtk: extension development request: {error}");
+                        continue;
+                    }
+                };
+                let id = &installed.manifest.id;
+                if settings.disable_user_extensions {
+                    lease.reject("User extensions are disabled");
+                } else if found.extensions.contains_key(id) || sessions.contains_key(id) {
+                    lease.reject(
+                        "An extension with this ID is already installed or under development",
+                    );
+                } else if lease.accept().is_ok() {
+                    let weak = Rc::downgrade(self);
+                    let id = id.clone();
+                    let session_id = id.clone();
+                    lease.on_disconnect(move || {
+                        if let Some(host) = weak.upgrade() {
+                            host.development.borrow_mut().remove(&session_id);
+                            host.reload();
+                        }
+                    });
+                    sessions.insert(id, Development { installed, lease });
+                }
+            }
+        }
+        for (id, session) in sessions.iter() {
+            settings.developing.insert(id.clone());
+            found
+                .extensions
+                .insert(id.clone(), session.installed.clone());
+        }
     }
 
     /// Carry GNOME Shell's `enabled-extensions` over once
@@ -457,12 +644,16 @@ impl Host {
                         }
                     });
                 }
-                Action::Notice { title, body } => {
-                    self.notify.post("Extensions", NOTICE_ICON, &title, &body);
-                }
+                Action::Notice { id, title, body } => self.notice(&id, &title, &body),
                 Action::TrayRules(rules) => crate::tray::set_superseding(rules),
             }
         }
+        let registry = self.registry.borrow();
+        self.binary_watches.borrow_mut().retain(|id, _| {
+            registry.entry(id).is_some_and(|entry| {
+                entry.developing || matches!(entry.state, State::Starting | State::Running)
+            })
+        });
     }
 
     fn launch(self: &Rc<Self>, id: &str, generation: u64) {
@@ -471,7 +662,15 @@ impl Host {
         };
         let manifest = &entry.installed.manifest;
         let revoked = self.registry.borrow().revoked(id);
-        let launched = match supervisor::launch(manifest) {
+        self.watch_binary(id, &manifest.exec);
+        let launched = match self.development.borrow().get(id) {
+            Some(session) => session
+                .lease
+                .stderr()
+                .and_then(|stderr| supervisor::launch_with_stderr(manifest, stderr)),
+            None => supervisor::launch(manifest),
+        };
+        let launched = match launched {
             Ok(launched) => launched,
             Err(e) => {
                 let id = id.to_owned();
@@ -562,12 +761,76 @@ impl Host {
         }
     }
 
+    /// "“X” was turned off", with Restart (a fresh budget, as the
+    /// Extensions window's button) and Details (the Extensions window at
+    /// that extension, with its logs).
+    fn notice(self: &Rc<Self>, id: &str, title: &str, body: &str) {
+        // About no one extension (safe mode): nothing to restart or show.
+        if id.is_empty() {
+            self.notify.post("Extensions", NOTICE_ICON, title, body);
+            return;
+        }
+        let _ = tuna_extension::journal::line(
+            id,
+            tuna_extension::journal::WARNING,
+            &format!("tuna-shell-gtk: {title}"),
+        );
+        let actions = [
+            ("restart".to_owned(), "Restart".to_owned()),
+            ("details".to_owned(), "Details".to_owned()),
+        ];
+        let Some(notice) = self.notify.post_with_actions(
+            "Extensions",
+            NOTICE_ICON,
+            title,
+            body,
+            &actions,
+            tuna_shell_host::notifications::Urgency::Normal,
+            None,
+        ) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let restart_id = id.to_owned();
+        self.notify.on_notification_action(
+            notice,
+            "restart",
+            Rc::new(move || {
+                if let Some(host) = weak.upgrade() {
+                    let actions = host.registry.borrow_mut().manual_restart(&restart_id);
+                    host.run(actions);
+                    host.changed();
+                }
+            }),
+        );
+        let details_id = id.to_owned();
+        self.notify.on_notification_action(
+            notice,
+            "details",
+            Rc::new(move || open_extensions_window(&details_id)),
+        );
+    }
+
     fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
-        eprintln!("tuna-shell-gtk: extension {id} {fault}");
         let actions = self
             .registry
             .borrow_mut()
             .failed(id, generation, &fault, Instant::now());
+        if actions.is_empty() {
+            return;
+        }
+        eprintln!("tuna-shell-gtk: extension {id} {fault}");
+        // The extension's own log (its journal identifier) says why the
+        // shell stopped it, beside what the extension printed.
+        let _ = tuna_extension::journal::line(
+            id,
+            tuna_extension::journal::WARNING,
+            &format!("tuna-shell-gtk: the extension {fault}"),
+        );
+        if let Some(dev) = self.development.borrow().get(id) {
+            dev.lease
+                .report_failure(&format!("tuna-extensions: {id} {fault}"));
+        }
         self.run(actions);
         self.changed();
     }
@@ -621,7 +884,14 @@ impl Host {
                 self.changed();
             }
             Ok(Outcome::Reply(event)) => self.send(id, &event),
-            Ok(Outcome::Notify { title, body, icon }) => {
+            Ok(Outcome::Notify {
+                title,
+                body,
+                icon,
+                id: key,
+                actions,
+            }) => {
+                self.mark(id);
                 let name = self
                     .registry
                     .borrow()
@@ -629,9 +899,47 @@ impl Host {
                     .map(|e| e.installed.manifest.name.clone())
                     .unwrap_or_else(|| id.to_owned());
                 let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
-                self.notify.post(&name, icon, &title, &body);
+                if key.is_empty() {
+                    self.notify.post(&name, icon, &title, &body);
+                    return;
+                }
+                // A resend with the same key replaces the live one.
+                let slot = (id.to_owned(), key.clone());
+                let replaces = self.notices.borrow().get(&slot).copied();
+                if let Some(old) = replaces {
+                    self.notify.drop_notification_actions(old);
+                }
+                let listed: Vec<(String, String)> = actions
+                    .iter()
+                    .map(|a| (a.id.clone(), a.label.clone()))
+                    .collect();
+                let posted = self.notify.post_with_actions(
+                    &name,
+                    icon,
+                    &title,
+                    &body,
+                    &listed,
+                    tuna_shell_host::notifications::Urgency::Normal,
+                    replaces,
+                );
+                let Some(notice) = posted else { return };
+                self.notices.borrow_mut().insert(slot, notice);
+                for action in &actions {
+                    let host = Rc::downgrade(self);
+                    let (owner, key, action) = (id.to_owned(), key.clone(), action.id.clone());
+                    self.notify.on_notification_action(
+                        notice,
+                        &action.clone(),
+                        Rc::new(move || {
+                            if let Some(host) = host.upgrade() {
+                                host.notification_action(&owner, &key, &action);
+                            }
+                        }),
+                    );
+                }
             }
             Ok(Outcome::Removed(key)) => {
+                self.mark(id);
                 let drawn = self
                     .conns
                     .borrow_mut()
@@ -642,8 +950,33 @@ impl Host {
                 }
                 self.relayout();
             }
-            Ok(Outcome::Upsert(key)) => self.draw(id, &key),
+            Ok(Outcome::Upsert(key)) => {
+                self.mark(id);
+                self.draw(id, &key);
+            }
         }
+    }
+
+    /// `id`'s data is being applied or drawn: name it in the breadcrumb
+    /// until [`crash_guard::WINDOW`] after its last change.
+    fn mark(self: &Rc<Self>, id: &str) {
+        self.breadcrumb.borrow_mut().touch(id, Instant::now());
+        if !self.breadcrumb_timer.replace(true) {
+            self.arm_breadcrumb_expiry(crash_guard::WINDOW);
+        }
+    }
+
+    fn arm_breadcrumb_expiry(self: &Rc<Self>, after: Duration) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(after, move || {
+            let Some(host) = weak.upgrade() else { return };
+            let now = Instant::now();
+            let next = host.breadcrumb.borrow_mut().expire(now);
+            match next {
+                Some(next) => host.arm_breadcrumb_expiry(next.saturating_duration_since(now)),
+                None => host.breadcrumb_timer.set(false),
+            }
+        });
     }
 
     fn undraw(&self, drawn: Drawn) {
@@ -1026,6 +1359,7 @@ impl Host {
     }
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
+        self.mark(id);
         let event = self
             .conns
             .borrow()
@@ -1036,7 +1370,19 @@ impl Host {
         }
     }
 
+    fn notification_action(self: &Rc<Self>, id: &str, notification: &str, action: &str) {
+        let event = self
+            .conns
+            .borrow()
+            .get(id)
+            .and_then(|c| c.session.notification_action(notification, action));
+        if let Some(event) = event {
+            self.send(id, &event);
+        }
+    }
+
     fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str) {
+        self.mark(id);
         let event = self
             .conns
             .borrow()
@@ -1089,10 +1435,10 @@ impl Host {
                     "license": m.license,
                     "url": m.url,
                     "path": e.installed.path,
-                    "origin": if e.installed.origin == Origin::System { "system" } else { "user" },
+                    "origin": if e.developing { "development" } else if e.installed.origin == Origin::System { "system" } else { "user" },
                     "enabled": e.enabled,
                     "state": e.state.name(),
-                    "error": match &e.state { State::Failed(why) => Some(why.clone()), _ => e.last_error.clone() },
+                    "error": e.state.held().map(str::to_owned).or_else(|| e.last_error.clone()),
                     "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
                         "name": c.as_str(),
                         "description": c.describe(),
@@ -1154,6 +1500,7 @@ impl Host {
                             }
                             "Restart" => {
                                 let id = params.child_value(0).str().unwrap_or("").to_owned();
+                                crash_guard::release(host.guard_dir.as_deref(), &id);
                                 let actions = host.registry.borrow_mut().manual_restart(&id);
                                 host.run(actions);
                                 host.changed();
@@ -1177,6 +1524,14 @@ impl Host {
             |_, _| {},
             |_, _| eprintln!("tuna-shell-gtk: {BUS_NAME} is owned elsewhere"),
         );
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(source) = self.watch_timeout.take() {
+            source.remove();
+        }
     }
 }
 

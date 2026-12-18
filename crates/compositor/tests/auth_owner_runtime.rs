@@ -10,7 +10,10 @@ use tuna_compositor::control::{ControlConn, ControlError};
 use tuna_shell_control::{CommandKind, CommandStatus, Message, Secret, CURRENT_VERSION};
 
 const ROLE: &str = "TUNA_AUTH_OWNER_CLIENT";
-const LIMIT: Duration = Duration::from_secs(5);
+// How long a proof waits for something it expects. Only a failing run
+// waits this long; 5 s expired on loaded CI runners (#1951) while the
+// same proof finishes in about 1 s locally.
+const LIMIT: Duration = Duration::from_secs(30);
 fn wait(mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + LIMIT;
     while !ready() {

@@ -339,8 +339,12 @@ const DEFAULT_HEIGHT: i32 = 800;
 /// Nested session configuration: socket identity plus output geometry.
 #[derive(Debug, Clone)]
 pub struct NestedSession {
-    /// Private Wayland socket name, e.g. `tuna-nested-<pid>`.
-    pub socket_name: String,
+    /// Wayland socket name (`--socket`). `None` binds the first free
+    /// `wayland-N` under `XDG_RUNTIME_DIR`, as Mutter does
+    /// (`wl_display_add_socket_auto`): `wayland-0` for a login session,
+    /// `wayland-1` for a nested run inside one. The runtime then uses the
+    /// bound name everywhere.
+    pub socket_name: Option<String>,
     /// Output width in physical pixels.
     pub width: i32,
     /// Output height in physical pixels.
@@ -440,7 +444,7 @@ impl NestedSession {
     /// Session with an explicit socket name and size.
     pub fn new(socket_name: String, width: i32, height: i32) -> Self {
         Self {
-            socket_name,
+            socket_name: Some(socket_name),
             width,
             height,
             scale: 1.0,
@@ -454,13 +458,12 @@ impl NestedSession {
         }
     }
 
-    /// Default session: unique socket name from our pid, default size.
-    pub fn default_for_pid() -> Self {
-        Self::new(
-            format!("tuna-nested-{}", std::process::id()),
-            DEFAULT_WIDTH,
-            DEFAULT_HEIGHT,
-        )
+    /// Default session: the first free `wayland-N` socket, default size.
+    pub fn first_free_socket() -> Self {
+        Self {
+            socket_name: None,
+            ..Self::new(String::new(), DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        }
     }
 }
 
@@ -869,6 +872,14 @@ mod shell_bin_tests {
     }
 
     #[test]
+    fn the_overview_blur_is_bounded_like_the_blur_style() {
+        let blur = OverviewBlur::from_wire(15, 600);
+        assert_eq!((blur.sigma, blur.brightness), (15.0, 0.6));
+        let wild = OverviewBlur::from_wire(u32::MAX, u32::MAX);
+        assert_eq!((wild.sigma, wild.brightness), (100.0, 1.0));
+    }
+
+    #[test]
     fn initial_setup_supervises_the_greeter_as_a_panel_it_can_lose() {
         // #1442: GNOME's initial-setup mode keeps a panel; the greeter
         // draws it when told so, and the login screen gets no mode.
@@ -1016,6 +1027,9 @@ pub struct Runtime {
     dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
     /// Which windows the shell asked to blur behind as a whole.
     blur_policy: crate::background_effect::WindowBlurPolicy,
+    /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
+    /// blurred behind the overview, or `None` for GNOME's flat backdrop.
+    overview_blur: Option<OverviewBlur>,
     /// Dash to Dock's pressure threshold the shell asked for (0: off), and
     /// the barriers for backends without relative motion.
     dock_pressure_threshold: u32,
@@ -1026,6 +1040,9 @@ pub struct Runtime {
     manager: WindowManager,
     control: ControlHub,
     shell: ShellDriver,
+    /// The bound Wayland socket's name (`WAYLAND_DISPLAY`): `--socket`, or
+    /// the first free `wayland-N`.
+    socket_name: String,
     /// [`NestedSession::greeter`]: the login screen, not a user session.
     greeter: bool,
     /// [`NestedSession::initial_setup`]: the greeter is only a panel.
@@ -1435,10 +1452,6 @@ impl Runtime {
             Display::new().map_err(|e| RuntimeError::Loop(e.to_string()))?;
         let dh = display.handle();
         let mut state = State::new(&dh);
-        state
-            .protocols
-            .bell
-            .set_wayland_display(&session.socket_name);
         if let Some(path) = crate::xdg_session::default_store_path() {
             state.window_sessions_mut().attach_store(path);
         }
@@ -1654,7 +1667,32 @@ impl Runtime {
         let manager = WindowManager::new(&mut state);
         native_keyboard_observer::enable(&state);
         let tokens = std::rc::Rc::new(TokenStore::new());
-        let control_path = control_socket_path(&session.socket_name)
+        let backend = match backend {
+            Some(backend) => backend,
+            None => {
+                let (backend, winit_loop) = winit::init::<GlesRenderer>()
+                    // Smithay's Display omits the underlying Winit error.
+                    // Retain it so missing runtime libraries/display errors
+                    // can be distinguished from candidate render failures.
+                    .map_err(|e| RuntimeError::Backend(format!("{e:?}")))?;
+                event_loop
+                    .handle()
+                    .insert_source(winit_loop, |event, _, runtime: &mut Runtime| {
+                        runtime.on_winit_event(event);
+                    })
+                    .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                Backend::Winit(Box::new(backend))
+            }
+        };
+        // The Wayland socket, once the backend is up: the first free
+        // wayland-N unless --socket names one. Binding is what decides a
+        // name is free, so the bound name is the one every consumer below
+        // (bell, control socket, shell, IME, Orca, session environment) uses.
+        let (listener, socket_name) = crate::client_listener::bind(session.socket_name.as_deref())
+            .map_err(|e| RuntimeError::Socket(e.to_string()))?;
+        println!("tuna-compositor: Wayland socket {socket_name}");
+        state.protocols.bell.set_wayland_display(&socket_name);
+        let control_path = control_socket_path(&socket_name)
             .ok_or_else(|| RuntimeError::Socket("XDG_RUNTIME_DIR is unset".to_owned()))?;
         let control = ControlHub::bind(control_path.clone(), tokens, crate::SEAT_NAME)
             .map_err(|e| RuntimeError::Socket(e.to_string()))?;
@@ -1678,7 +1716,7 @@ impl Runtime {
             } else {
                 resolve_shell_bin(session.shell_bin.as_deref())
             },
-            session.socket_name.clone(),
+            socket_name.clone(),
             control_path,
         );
         // GNOME Initial Setup's session supervises the greeter as its
@@ -1688,23 +1726,6 @@ impl Runtime {
         }
         let overlay = Overlay::new(shell_policy.max_attempts);
 
-        let backend = match backend {
-            Some(backend) => backend,
-            None => {
-                let (backend, winit_loop) = winit::init::<GlesRenderer>()
-                    // Smithay's Display omits the underlying Winit error.
-                    // Retain it so missing runtime libraries/display errors
-                    // can be distinguished from candidate render failures.
-                    .map_err(|e| RuntimeError::Backend(format!("{e:?}")))?;
-                event_loop
-                    .handle()
-                    .insert_source(winit_loop, |event, _, runtime: &mut Runtime| {
-                        runtime.on_winit_event(event);
-                    })
-                    .map_err(|e| RuntimeError::Loop(e.to_string()))?;
-                Backend::Winit(Box::new(backend))
-            }
-        };
         {
             // Accepted clients also wake the nested backend, independently of
             // host window input. The scheduler separately accounts for active work.
@@ -1721,7 +1742,7 @@ impl Runtime {
         // the socket instead of ending the session (#203).
         crate::client_listener::listen(
             &event_loop.handle(),
-            &session.socket_name,
+            listener,
             |stream, runtime: &mut Runtime| {
                 let mut client_data = ClientState::native_connection(&stream);
                 // Layer-shell is the supervised shell's alone (#1048).
@@ -1987,6 +2008,7 @@ impl Runtime {
             layer_reserved: (0, 0, 0, 0),
             dock_rects: Default::default(),
             blur_policy: Default::default(),
+            overview_blur: None,
             dock_pressure_threshold: 0,
             dock_pressure: Default::default(),
             display,
@@ -1995,12 +2017,13 @@ impl Runtime {
             manager,
             control,
             shell,
+            socket_name: socket_name.clone(),
             greeter: session.greeter,
             initial_setup: session.initial_setup,
             greeter_ready_sent: false,
             ime: crate::login_services::Service::IbusBridge
                 .runs(session.greeter)
-                .then(|| crate::ime::ImeBridge::configured(&session.socket_name))
+                .then(|| crate::ime::ImeBridge::configured(&socket_name))
                 .flatten(),
             overlay,
             wallpaper: Wallpaper::new(),
@@ -2103,7 +2126,7 @@ impl Runtime {
             touch: touch::RuntimeTouch::default(),
             dnd_escape_held: false,
             dnd_overview: Default::default(),
-            orca: crate::orca::Reader::new(&session.socket_name, a11y_keyboard.clone()),
+            orca: crate::orca::Reader::new(&socket_name, a11y_keyboard.clone()),
             a11y_keyboard,
             pipewire: None,
             casts: Vec::new(),
@@ -2145,7 +2168,7 @@ impl Runtime {
             // gnome-session owns the name at the login screen.
             session_manager: if crate::login_services::Service::SessionManager.runs(session.greeter)
             {
-                crate::session_manager::start(&session.socket_name)
+                crate::session_manager::start(&socket_name)
             } else {
                 crate::session_manager::Share::default()
             },
@@ -2243,7 +2266,9 @@ impl Runtime {
         // GNOME Shell greets a login with the overview. Mark the shell for
         // the matching one-shot `runStartupAnimation`; a session that starts
         // on the desktop must not replay it on the first manual overview.
-        let starts_in_overview = startup_overview(session.startup_overview, session.greeter);
+        // Dash to Dock's disable-overview-on-startup starts on the desktop.
+        let starts_in_overview = startup_overview(session.startup_overview, session.greeter)
+            && !crate::dock_startup::DockStartup::read().skips_overview();
         runtime.shell.set_env(
             tuna_shell_control::STARTUP_OVERVIEW_ENV,
             if starts_in_overview {
@@ -3515,6 +3540,9 @@ impl Runtime {
         let x11_ready = self.state.xwm.is_some();
         #[cfg(not(feature = "xwayland"))]
         let x11_ready = false;
+        let overview_blur_json = self
+            .overview_blur
+            .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
         let mut doc = serde_json::json!({
             "rendered_frames": self.stats.frames,
             "x11_display": self.x11_display.map(|d| format!(":{d}")),
@@ -3693,6 +3721,9 @@ impl Runtime {
                 "workspace": at, "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
             })),
             "overview_progress": progress,
+            // Blur my Shell's overview backdrop (`SetOverviewBlur`), or
+            // null for GNOME's flat grey.
+            "overview_blur": overview_blur_json,
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -5203,6 +5234,7 @@ impl Runtime {
         }
         let blank_alpha = self.blank_alpha();
         let overview = (self.overview_motion.progress() > 0.0).then(|| self.overview_layout());
+        let overview_blur = self.overview_blur_frame(overview.is_some());
         let cards = overview
             .as_ref()
             .filter(|_| !self.overview_motion.search_covers());
@@ -5336,6 +5368,7 @@ impl Runtime {
             overview.is_none(),
             cards,
             None,
+            overview_blur,
         );
         let full = Rectangle::from_size(size);
         self.zoom_targets.set_hdr(&output_name, hdr_requested);
@@ -7142,6 +7175,11 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        if let Some(blur) = outcome.overview_blur {
+            self.overview_blur =
+                blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
+            eprintln!("tuna-compositor: overview blur: {:?}", self.overview_blur);
+        }
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
             self.dock_pressure_threshold = threshold;
@@ -8135,6 +8173,14 @@ impl Runtime {
     /// unmistakable. While locked nothing beneath the lock surface may
     /// show — no windows, no layer-shell chrome (panel, notifications),
     /// no wallpaper — over a dark lock background.
+    /// The overview blur to draw this frame with the overview's progress
+    /// as its fade, when the overview shows (`shown`) and the shell asked
+    /// for it.
+    fn overview_blur_frame(&self, shown: bool) -> Option<(OverviewBlur, f32)> {
+        let blur = self.overview_blur.filter(|_| shown)?;
+        Some((blur, self.overview_motion.progress().clamp(0.0, 1.0) as f32))
+    }
+
     fn render(&mut self) -> Result<(), RuntimeError> {
         let result = self.render_frame();
         if result.is_err() {
@@ -8281,6 +8327,7 @@ impl Runtime {
             None => night_tint.clone(),
         };
         let overview = (show_content && !overlay_visible && drawn).then(|| self.overview_layout());
+        let overview_blur = self.overview_blur_frame(overview.is_some());
         // While search shows results, the workspace view steps aside.
         let cards = overview
             .as_ref()
@@ -8486,6 +8533,7 @@ impl Runtime {
                         show_paper,
                         cards,
                         lock_curtain,
+                        overview_blur,
                     );
                     elements.effects = self.transitions.overlay(
                         renderer,
@@ -8944,6 +8992,7 @@ impl Runtime {
                         show_paper,
                         cards,
                         lock_curtain,
+                        overview_blur,
                     );
                     elements.effects = self.transitions.overlay(
                         renderer,
@@ -10630,6 +10679,7 @@ fn background_geometry(
 /// What lies under the windows on one output, in physical pixels: the
 /// wallpaper on the desktop, or in the overview GNOME's workspace cards
 /// (the wallpaper below the bar, rounded, over a shadow).
+#[allow(clippy::too_many_arguments)]
 fn backdrop(
     wallpaper: &mut Wallpaper,
     renderer: &mut GlesRenderer,
@@ -10638,6 +10688,7 @@ fn backdrop(
     show_paper: bool,
     cards: Option<&crate::overview::OverviewLayout>,
     curtain: Option<crate::transitions::CurtainFrame>,
+    overview_blur: Option<(OverviewBlur, f32)>,
 ) -> Vec<smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>>
 {
     let size = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
@@ -10661,8 +10712,20 @@ fn backdrop(
     if show_paper {
         return wallpaper.element(renderer, size.w, size.h, geometry);
     }
+    // Under the cards (front to back: last), Blur my Shell's overview
+    // backdrop, fading in with the overview over its flat grey.
+    let blurred = overview_blur.and_then(|(blur, alpha)| {
+        wallpaper.overview_element(
+            renderer,
+            (size.w, size.h),
+            geometry,
+            blur.sigma * view.scale as f32,
+            blur.brightness,
+            alpha,
+        )
+    });
     let Some(layout) = cards else {
-        return Vec::new();
+        return blurred.into_iter().collect();
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
@@ -10688,7 +10751,28 @@ fn backdrop(
                 renderer, output, work_top, rect, settled, card.alpha, geometry,
             )
         })
+        .chain(blurred)
         .collect()
+}
+
+/// Blur my Shell's overview backdrop as the shell set it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OverviewBlur {
+    /// Gaussian sigma, logical pixels.
+    sigma: f32,
+    /// What the blurred wallpaper is multiplied by.
+    brightness: f32,
+}
+
+impl OverviewBlur {
+    /// From `SetOverviewBlur`: sigma at most 100, brightness in
+    /// thousandths at most 1.
+    fn from_wire(sigma: u32, brightness_milli: u32) -> Self {
+        Self {
+            sigma: sigma.min(100) as f32,
+            brightness: brightness_milli.min(1000) as f32 / 1000.0,
+        }
+    }
 }
 
 /// Clear, wallpaper (own pass: mixing element types in one list needs
@@ -11427,7 +11511,7 @@ fn run_loop(
     #[cfg(feature = "drm")]
     let _session_services = if matches!(runtime.backend, Backend::Drm(_)) {
         Some(crate::session_services::publish(
-            &session.socket_name,
+            &runtime.socket_name,
             session.greeter,
         ))
     } else {

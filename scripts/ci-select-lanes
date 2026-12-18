@@ -262,6 +262,11 @@ OWNED = [
     # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
     ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
+    # G-DICTATION-* (#1915): the dictation IBus engine on a private
+    # ibus-daemon, its libibus driver and the component file it registers.
+    ("scripts/tuna-dictation-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
     # G-OSK-* (the IBus source path included, #981; surrounding-text
@@ -395,6 +400,12 @@ OWNED = [
     ("scripts/lib/release-deb-ownership*", ["journey"]),
     ("scripts/lib/transition-package-policy*", ["journey"]),
     ("scripts/lib/legacy-upgrade-*", ["journey"]),
+    # The Tailscale extension's Nautilus plugin: check runs its suite on the
+    # source, journey on the copy in the built .deb, and the
+    # Arch package ships it too.
+    ("share/nautilus-python/*", ["journey", "arch-package"]),
+    ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
+    ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
@@ -553,6 +564,9 @@ NO_LANE = [
     "scripts/lib/corral_*.py",
     "scripts/tuna-variant-qualification",
     "scripts/tuna-hero-media",
+    # The real-Chromium xdg_toplevel_drag stage (#1742): run by hand against an
+    # already isolated nested session; check runs its unit tests.
+    "scripts/tuna-toplevel-drag-proof",
     "scripts/tuna-coverage-report",
     "scripts/tuna-stress",
     "scripts/lib/vm_release*",

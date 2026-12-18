@@ -468,5 +468,52 @@ class RampBreakDuration(unittest.TestCase):
                 f'ramp needs; the break ends mid-ramp and the fade reads 1.0')
 
 
+
+
+class TransientCloseWaitsForDrawnMenu(unittest.TestCase):
+    """G-TRANSIENT-CLOSE-CLOCK closes only a menu the compositor holds.
+
+    The shell plays BoxPointer.open on its own read of the proof clock,
+    and at opacity 0 GTK draws no buffer at all, so a menu (re)opened on
+    the frozen clock has no frame until the shell ticks after anim_clock
+    (which waits only for the compositor's clock). An Escape or outside
+    click sent before then closes a menu the compositor never retained,
+    with nothing to draw the close from: merge-group runs 49795657623
+    (second Escape) and 49762500139 (outside click). Every close input
+    in the gate must follow a menu_drawn wait made since the menu last
+    opened and the clock last moved.
+    """
+
+    def gate(self):
+        text = proof_text()
+        start = text.index('# BoxPointer.close (#501)')
+        end = text.index('pass G-TRANSIENT-CLOSE-CLOCK', start)
+        return text[start:end].splitlines()
+
+    def test_menu_drawn_waits_for_a_retained_menu(self):
+        body = '\n'.join(self.gate())
+        match = re.search(r'^menu_drawn\(\) \{\n(.*?)^\}', body,
+                          re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, 'menu_drawn() went missing from the gate')
+        self.assertIn('.menu_close.retained == 1', match.group(1))
+
+    def test_every_close_input_follows_menu_drawn(self):
+        inputs = 0
+        drawn = False
+        for line in self.gate():
+            stripped = line.strip()
+            if stripped.startswith(('open_calendar', 'anim_clock ')):
+                drawn = False
+            elif stripped.startswith('menu_drawn ||'):
+                drawn = True
+            elif stripped == 'xdotool key Escape' or (
+                    stripped.startswith('xdotool mousemove') and 'click 1' in stripped
+                    and '$a11y_button' not in stripped):
+                inputs += 1
+                self.assertTrue(drawn, f'close input sent before menu_drawn: {stripped}')
+                drawn = False
+        self.assertEqual(inputs, 3, 'first Escape, second Escape, outside click')
+
+
 if __name__ == '__main__':
     unittest.main()

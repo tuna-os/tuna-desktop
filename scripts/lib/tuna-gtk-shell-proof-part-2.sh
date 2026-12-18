@@ -1029,6 +1029,17 @@ pass G-ANIMATION-CLOCK "a proof-driven clock freezes compositor animation time a
 menu_ghost() {
     printf '(.menu_close.closing | length) == 1 and (.menu_close.closing[0] | %s)' "$1"
 }
+# The compositor draws a close from the last frame of the menu it
+# retained, and the shell plays BoxPointer.open on its own read of the
+# proof clock: a menu reopened on the frozen clock stands at opacity 0
+# (GTK draws no buffer at all) until the shell's next tick after
+# anim_clock, which waits only for the compositor's clock. An Escape or
+# click sent before that frame lands closes a menu the compositor never
+# saw, so there is nothing to draw the close from. Wait for the
+# compositor to hold the drawn menu before the input that closes it.
+menu_drawn() {
+    cstate '.menu_close.retained == 1 and (.menu_close.closing | length) == 0' "menu drawn" 10
+}
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-close-open.json" 20 ||
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
@@ -1037,6 +1048,8 @@ showing "$ARTIFACTS/a11y-menu-close-open.json" "Previous month" ||
 anim_clock 0
 cstate '.animation_clock_manual and (.menu_close.closing | length) == 0' "frozen clock, no close" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the clock did not freeze or a close was already running"
+menu_drawn ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the open date menu never drew a frame the compositor could close from"
 xdotool key Escape
 cstate "$(menu_ghost '.elapsed_ms == 0 and .duration_ms == 150 and .frame.alpha == 1 and .frame.dy == 0 and .frame.scale == 1 and .motion and (.fade_only | not)')" "frozen menu close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "Escape did not start a frozen 150 ms BoxPointer close"
@@ -1062,6 +1075,8 @@ snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-reopen-frozen.json"
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
 anim_clock 300
 snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-reopen-300ms.json"
+menu_drawn ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the reopened menu never drew a frame on the proof clock"
 xdotool key Escape
 cstate "$(menu_ghost '.elapsed_ms == 0')" "second frozen close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "the second Escape did not start a close"
@@ -1070,6 +1085,8 @@ cstate '(.menu_close.closing | length) == 0' "reopen drops the close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "reopening the menu left its close drawn"
 # Same again for the outside click: let the reopened menu finish opening.
 anim_clock 450
+menu_drawn ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the menu reopened for the outside click never drew a frame on the proof clock"
 # An outside click closes on the first click and still animates.
 xdotool mousemove --window "$WID" 40 $((HEIGHT - 40)) click 1
 cstate "$(menu_ghost '.elapsed_ms == 0 and .motion')" "outside-click close" 5 ||
@@ -1202,6 +1219,169 @@ if jq -e 'any(.[]; .name == "Screen Time Limit Reached")' "$ARTIFACTS/a11y-wellb
     fail G-WELLBEING-LIMIT "the limit notice outlived the limit in the message list"
 fi
 pass G-WELLBEING-LIMIT "the spent daily limit posts its high-urgency notice without a 10 minute warning, requests grayscale live, and is removed when the limit is off"
+
+# Wellbeing bedtime limits (#1640, gnome-shell !4140): a controlled wall clock
+# covers entering, 10 min warning, reaching (Time for bed + grayscale) and
+# leaving bedtime at 03:00, combined with a daily limit (earliest wins).
+bed_times="$("$PY" - <<'PYBEDTIME'
+from datetime import datetime, timedelta
+local_tz = datetime.now().astimezone().tzinfo
+base = datetime.now(local_tz).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+def ts(days, h, m):
+    return int((base + timedelta(days=days)).replace(hour=h, minute=m, second=0).timestamp())
+print(ts(0, 20, 0), ts(0, 21, 50), ts(0, 22, 0), ts(1, 3, 0), ts(1, 3, 10), ts(1, 3, 20))
+PYBEDTIME
+)" || fail G-WELLBEING-BEDTIME "could not compute controlled bedtime timestamps"
+read -r BED_ENTER BED_WARN BED_REACH BED_LEAVE BED_DL_WARN BED_DL_REACH <<EOF
+$bed_times
+EOF
+
+gsettings set org.gnome.desktop.screen-time-limits history-enabled false ||
+    fail G-WELLBEING-BEDTIME "could not pause history before controlled clock"
+end=$(($(date +%s) + 15))
+while [ -f "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
+[ ! -f "$HISTORY_FILE" ] || fail G-WELLBEING-BEDTIME "history file stayed before bedtime gate"
+wellbeing_clock "$BED_ENTER"
+gsettings reset org.gnome.desktop.screen-time-limits history-enabled ||
+    fail G-WELLBEING-BEDTIME "could not resume history on controlled clock"
+end=$(($(date +%s) + 15))
+while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
+[ -s "$HISTORY_FILE" ] || fail G-WELLBEING-BEDTIME "history did not start on controlled clock"
+xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2)) ||
+    fail G-WELLBEING-BEDTIME "keep-alive failed"
+
+# 1) Entering bedtime with a later 3 h daily limit (23:00 vs 22:00 bedtime):
+#    tracker stays Active with neutral effects and no notice.
+bed_enter_mark="$(log_mark)"
+gsettings set org.gnome.desktop.screen-time-limits daily-limit-seconds 10800 ||
+    fail G-WELLBEING-BEDTIME "could not set daily-limit-seconds"
+gsettings set org.gnome.desktop.screen-time-limits daily-limit-enabled true ||
+    fail G-WELLBEING-BEDTIME "could not enable daily-limit-enabled"
+gsettings set org.gnome.desktop.screen-time-limits grayscale true ||
+    fail G-WELLBEING-BEDTIME "could not enable grayscale"
+gsettings set org.gnome.desktop.bedtime bedtime-hour 22 ||
+    fail G-WELLBEING-BEDTIME "could not set bedtime-hour"
+gsettings set org.gnome.desktop.bedtime bedtime-minute 0 ||
+    fail G-WELLBEING-BEDTIME "could not set bedtime-minute"
+gsettings set org.gnome.desktop.bedtime bedtime-enabled true ||
+    fail G-WELLBEING-BEDTIME "could not enable bedtime-enabled"
+sleep 1
+cstate '.wellbeing_effects.desaturation == 0' "bedtime neutral on entry" 10 ||
+    fail G-WELLBEING-BEDTIME "grayscale engaged immediately on bedtime entry"
+if tail -c +"$((bed_enter_mark + 1))" "$LOG" | grep -q -E "Bedtime in|Time for bed"; then
+    fail G-WELLBEING-BEDTIME "bedtime notice fired 2 h before bedtime"
+fi
+
+# 2) Warning 600 s before bedtime ("Bedtime in 10 Minutes").
+bed_warn_mark="$(log_mark)"
+wellbeing_clock "$BED_WARN"
+log_wait "$bed_warn_mark" "wellbeing: limit notice .* urgency=high: Bedtime in 10 Minutes" 15 ||
+    fail G-WELLBEING-BEDTIME "no 10 minute bedtime warning at 21:50"
+BED_WARN_BANNER=""
+end=$(($(date +%s) + 10))
+while [ "$(date +%s)" -le "$end" ]; do
+    if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-bedtime-warn.json" 20 >/dev/null 2>&1; then
+        if showing "$ARTIFACTS/a11y-wellbeing-bedtime-warn.json" "Bedtime in 10 Minutes"; then
+            BED_WARN_BANNER=1
+            break
+        fi
+    fi
+    sleep 0.5
+done
+[ -n "$BED_WARN_BANNER" ] || fail G-WELLBEING-BEDTIME "no Bedtime in 10 Minutes banner"
+BED_NOTICE_ID="$(tail -c +"$((bed_warn_mark + 1))" "$LOG" | sed -n 's/.*wellbeing: limit notice \([0-9]*\) posted urgency=high: Bedtime in 10 Minutes$/\1/p' | head -n1)"
+[ -n "$BED_NOTICE_ID" ] || fail G-WELLBEING-BEDTIME "missing bedtime warning notice id"
+cstate '.wellbeing_effects.desaturation == 0' "bedtime neutral at warning" 5 ||
+    fail G-WELLBEING-BEDTIME "grayscale engaged at bedtime warning"
+
+# 3) Reaching bedtime ("Time for bed" updating the resident in place + grayscale).
+bed_reach_mark="$(log_mark)"
+wellbeing_clock "$BED_REACH"
+log_wait "$bed_reach_mark" "wellbeing: screen-time state LimitReached" 15 ||
+    fail G-WELLBEING-BEDTIME "bedtime did not transition to LimitReached at 22:00"
+log_wait "$bed_reach_mark" "wellbeing: limit notice $BED_NOTICE_ID updated urgency=high: Time for bed" 15 ||
+    fail G-WELLBEING-BEDTIME "bedtime reached notice did not update in place"
+log_wait "$bed_reach_mark" "wellbeing: effect grayscale=true" 15 ||
+    fail G-WELLBEING-BEDTIME "bedtime did not request grayscale"
+BED_REACH_BANNER=""
+end=$(($(date +%s) + 10))
+while [ "$(date +%s)" -le "$end" ]; do
+    if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-bedtime-reach.json" 20 >/dev/null 2>&1; then
+        if showing "$ARTIFACTS/a11y-wellbeing-bedtime-reach.json" "Time for bed"; then
+            BED_REACH_BANNER=1
+            break
+        fi
+    fi
+    sleep 0.5
+done
+[ -n "$BED_REACH_BANNER" ] || fail G-WELLBEING-BEDTIME "no Time for bed banner"
+cstate '.wellbeing_effects.desaturation > 0.99' "bedtime grayscale applied" 10 ||
+    fail G-WELLBEING-BEDTIME "compositor did not apply bedtime grayscale"
+
+# 4) Leaving bedtime at 03:00 local rollover: Active, notice removed, grayscale cleared.
+bed_leave_mark="$(log_mark)"
+wellbeing_clock "$BED_LEAVE"
+log_wait "$bed_leave_mark" "wellbeing: screen-time state Active" 15 ||
+    fail G-WELLBEING-BEDTIME "bedtime did not return to Active at 03:00"
+log_wait "$bed_leave_mark" "wellbeing: limit notice $BED_NOTICE_ID removed" 15 ||
+    fail G-WELLBEING-BEDTIME "leaving bedtime did not remove the notice"
+log_wait "$bed_leave_mark" "wellbeing: effect grayscale=false" 15 ||
+    fail G-WELLBEING-BEDTIME "leaving bedtime did not clear grayscale"
+cstate '.wellbeing_effects.desaturation == 0' "bedtime grayscale cleared" 10 ||
+    fail G-WELLBEING-BEDTIME "compositor kept grayscale after bedtime ended"
+open_calendar
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-bedtime-left.json" 20 ||
+    fail G-WELLBEING-BEDTIME "message list dump failed after bedtime ended"
+xdotool key Escape
+for bed_title in "Time for bed" "Bedtime in 10 Minutes"; do
+    if jq -e --arg n "$bed_title" 'any(.[]; .name == $n)' "$ARTIFACTS/a11y-wellbeing-bedtime-left.json" >/dev/null; then
+        fail G-WELLBEING-BEDTIME "\"$bed_title\" outlived bedtime in the message list"
+    fi
+done
+
+# 5) Combined with an earlier daily limit (20 min -> 03:20 beats 22:00 bedtime):
+#    daily limit owns the warning and reached notices.
+bed_dl_mark="$(log_mark)"
+gsettings set org.gnome.desktop.screen-time-limits daily-limit-seconds 1200 ||
+    fail G-WELLBEING-BEDTIME "could not shorten daily-limit-seconds"
+sleep 1
+wellbeing_clock "$BED_DL_WARN"
+log_wait "$bed_dl_mark" "wellbeing: limit notice .* urgency=high: Screen Time Limit in 10 Minutes" 15 ||
+    fail G-WELLBEING-BEDTIME "earlier daily limit did not post 10 minute warning"
+wellbeing_clock "$BED_DL_REACH"
+log_wait "$bed_dl_mark" "wellbeing: limit notice .* updated urgency=high: Screen Time Limit Reached" 15 ||
+    fail G-WELLBEING-BEDTIME "earlier daily limit did not win LimitReached"
+if tail -c +"$((bed_dl_mark + 1))" "$LOG" | grep -q -E "Bedtime in|Time for bed"; then
+    fail G-WELLBEING-BEDTIME "bedtime notice fired when daily limit was earlier"
+fi
+
+# Clean up: restore real wall clock and neutral settings before break gates.
+gsettings reset org.gnome.desktop.bedtime bedtime-enabled ||
+    fail G-WELLBEING-BEDTIME "could not reset bedtime-enabled"
+gsettings reset org.gnome.desktop.bedtime bedtime-hour ||
+    fail G-WELLBEING-BEDTIME "could not reset bedtime-hour"
+gsettings reset org.gnome.desktop.bedtime bedtime-minute ||
+    fail G-WELLBEING-BEDTIME "could not reset bedtime-minute"
+gsettings reset org.gnome.desktop.screen-time-limits daily-limit-enabled ||
+    fail G-WELLBEING-BEDTIME "could not reset daily-limit-enabled"
+gsettings reset org.gnome.desktop.screen-time-limits daily-limit-seconds ||
+    fail G-WELLBEING-BEDTIME "could not reset daily-limit-seconds"
+gsettings reset org.gnome.desktop.screen-time-limits grayscale ||
+    fail G-WELLBEING-BEDTIME "could not reset grayscale"
+gsettings set org.gnome.desktop.screen-time-limits history-enabled false ||
+    fail G-WELLBEING-BEDTIME "could not clear synthetic history after bedtime gate"
+end=$(($(date +%s) + 15))
+while [ -f "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
+[ ! -f "$HISTORY_FILE" ] || fail G-WELLBEING-BEDTIME "synthetic history survived cleanup"
+cstate '.wellbeing_effects.desaturation == 0' "bedtime cleanup neutral" 10 ||
+    fail G-WELLBEING-BEDTIME "grayscale stayed active after bedtime cleanup"
+wellbeing_clock_real
+gsettings reset org.gnome.desktop.screen-time-limits history-enabled ||
+    fail G-WELLBEING-BEDTIME "could not restore history-enabled after bedtime gate"
+end=$(($(date +%s) + 15))
+while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; done
+[ -s "$HISTORY_FILE" ] || fail G-WELLBEING-BEDTIME "real-clock history did not resume"
+pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching and leaving bedtime, combined with a daily limit"
 
 # Break reminders with correct timing: a 10 s eyesight interval shows the
 # OSD countdown, then the due notice; an idle user takes the break (fade

@@ -1,0 +1,10 @@
+[package]
+name = "tuna-agent"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "The opt-in default coding agent (docs/default-agent.md): the agent registry, terminal resolution and launch argv, shared by the shell and the crash service"
+
+# Toolkit-free on purpose (.crate-boundaries.toml "agent-registry"): callers
+# read GSettings and spawn; this crate only decides what to run.
+[dependencies]

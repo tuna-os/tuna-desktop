@@ -259,6 +259,7 @@ settings local builds need (`just` lists the recipes):
 | `just proof <name> [args]` | `scripts/tuna-<name> --artifacts <tmp>`, e.g. `just proof gtk-shell-proof` |
 | `just ci-artifacts <run> [name]` | downloads a CI run's artifacts and prints the directory |
 | `just clean` / `just gc` | deletes this worktree's target / frees disk (below) |
+| `just dev-box [--name N] [--replace]` | builds [`packaging/dev/Containerfile`](../packaging/dev/Containerfile) (Fedora 44 with the build and proof dependencies) and creates the `tuna-dev` distrobox from it; run recipes inside with `distrobox enter tuna-dev -- just …` |
 | `just disk-guard [--watch [s]]` | frees disk now, or keeps checking every `s` seconds (below) |
 
 The real-client native DnD regressions in
@@ -350,7 +351,10 @@ a pointer click on its Reply button must reach the app as
 `app.reply("thread-7")` (G-GTK-NOTIFY-PORTAL). What
 xdg-desktop-portal-gnome 51 forwards, a button naming no `app.` action, must
 come back as `ActionInvoked`, and `RemoveNotification` must take a
-notification away (G-GTK-NOTIFY-INVOKED). Needs `bubblewrap` and `flatpak`.
+notification away (G-GTK-NOTIFY-INVOKED). An `app.` action whose app owns no
+bus name and has no `.service` activation fails with `ServiceUnknown` and
+must fall back to opening the app once without replaying arguments
+(G-GTK-NOTIFY-NO-OWNER-OPEN, #1855). Needs `bubblewrap` and `flatpak`.
 `gtk-notify-portal.png` in DIR shows the expanded portal banner.
 
 `scripts/tuna-gtk-shell-proof --window-leak-only --artifacts DIR` runs
@@ -402,6 +406,16 @@ moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
 and leaves the window where it fell. CI runs the slice in the `gtk-shell`
 job; its `protocols/assertions.txt` feeds the ledger.
+
+`scripts/tuna-toplevel-drag-proof` (#1742) is the real-client counterpart:
+inside an already isolated nested session it drives a Chromium build with
+`WaylandXdgToplevelDrag` using xdotool input only, and asserts from the
+client's `WAYLAND_DEBUG` trace that `get_xdg_toplevel_drag` and `attach`
+were actually sent, a tab torn out of the strip follows the pointer, a
+release sends `dnd_drop_performed`, a drop over the original window's strip
+reattaches it, Escape sends `cancelled`, and the owner's exit releases the
+grab. It is not a CI lane (no Chromium in the lane images); its parsing and
+geometry checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`).
 
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)
@@ -1844,6 +1858,7 @@ connected output and preserved PCI checks remain unchanged.
 | `V-SHELL` | `tuna-shell-gtk: keybindings:` appears and shell supervision never logs `BudgetExhausted` |
 | `V-PANEL` | The session opens on the overview, where the panel is transparent. After Escape, a screendump shows a pure black strip at y=5 across at least 90 percent of the width (the top panel) over a desktop that is not one flat color |
 | `V-NOPANIC` | No `panicked` anywhere in the serial log |
+| `V-WAYLAND-0` | The login session's compositor listens on `wayland-0` and hands its shell `WAYLAND_DISPLAY=wayland-0`, as GNOME's login session does, so libwayland clients with no `WAYLAND_DISPLAY` reach it (source-built image only; published packages before it used `tuna-nested-<pid>`) |
 | `V-NO-UPDATER` | The test layer's masked updaters (uupd and its timer, bootc's and podman's auto-updaters) never started, uupd's failure notifier never ran, only vetted timers armed or fired, and the serial journal shows no updater or update notification, so no gate depends on the time of day ([vm-lifecycle.md](vm-lifecycle.md#no-updater-during-the-lane)) |
 
 The lane retains plymouth and makes five pristine snapshot boots. Tuna Desktop
@@ -1893,6 +1908,7 @@ click and key is QEMU input.
 | `V-INTROSPECT-SANDBOX` | After installing the local Flatpak, xdg-desktop-portal-gnome's `Background.GetAppState` omits an unsandboxed client claiming the app ID `org.tuna.VmSandbox`, reports the Flatpak-sandboxed one as running or active, and drops it after it exits |
 | `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) is denied `ServiceChannel.OpenWaylandServiceConnection` roles 1-3 and Introspect `GetWindows`, ScreenCast `CreateSession`, Screenshot and Screencast, while two ordinary tagged `OpenWaylandConnection` displays complete a real `wl_display.sync`. It then requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all seven denial controls while holding any name it did get. Refused or already-owned names ran no controls and are reported as such, not as passes. Source-built image only: it does not qualify the published image, wrong-type or bounds cases, disconnect/restart, locked capture or remote-input denial, GlobalShortcuts frontend identity, or document grants (#776 stays open for those); no result generalises to other variants (ADR 0008) |
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |
+| `V-SCALE-MIXED` | On the installed Marlin image with QEMU virtio-gpu hotplug (`scripts/lib/vm_app_integration.py`), exercises denied/unsupported `ApplyMonitorsConfig` scales (1.3, 2.0 on 1280x800, stale serial) and Revert Settings without writing `tuna/monitors.xml`; saves persistent 125% (single head) and mixed-DPI 150%+200% (two heads) to `tuna/monitors.xml` via `Keep Changes`; verifies `1280x720`+`960x540` logical geometry, `tuna-panel` at 150% (48 physical px tall in head-0 `screendump`), a GTK 4 Wayland client switching `wp_fractional_scale_v1` (1.5 -> 2.0 -> 1.5) when `Super+drag`ged across the 150%/200% boundary with matching logical pointer events and physical scanout pixels on both heads, a genuine X11 GTK 4 client painting and receiving clicks at 150%, and per-topology scale restoration across unplug/replug (`app-integration/scale-mixed.json`) |
 
 The artifact (`marlin-vm`) holds `serial.log`, `tuna-lines.log` (every
 `tuna-*` line), the boot frames, `V-OVERVIEW.png` (the login overview),
@@ -2162,6 +2178,23 @@ before traversing artifacts. A missing or failed retirement receipt fails
 closed; finalizer inode/type/ownership checks and the primary UI error stay
 unchanged. Real-process regressions cover delayed descendant teardown,
 abnormal compositor exit, and preserving an existing proof failure.
+
+## Dictation input method
+
+`just proof dictation-proof` (`scripts/tuna-dictation-proof`, which
+builds `tuna-dictation` first) runs the dictation IBus engine (#1915,
+[dictation.md](dictation.md)) on a private `ibus-daemon` inside
+`dbus-run-session`, with a stub `pw-record` on `PATH` and a stub
+OpenAI-compatible server on 127.0.0.1. A libibus input context
+(`scripts/lib/tuna-dictation-client.py`) checks that the component is
+listed (G-DICTATION-LISTED) and that ordinary keys pass through
+(G-DICTATION-KEYS). F9 must show "Listening…" and F9 again
+"Transcribing…", and the server's text must be committed from one
+multipart request (G-DICTATION-COMMIT). The properties must follow the
+state (G-DICTATION-PROPERTIES), focus-out must cancel without a request
+(G-DICTATION-CANCEL), and a non-loopback endpoint must be refused before
+recording (G-DICTATION-REMOTE). It needs `ibus`, `gir1.2-ibus-1.0` and
+`python3-gi`. No microphone or speech model is involved.
 
 ## One IBus daemon owner
 

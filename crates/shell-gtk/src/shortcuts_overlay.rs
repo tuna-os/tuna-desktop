@@ -339,6 +339,7 @@ fn describe(action: Action) -> (Category, String, bool) {
         Action::FocusPanel { backward: false } => s(C::Overview, "Switch system controls"),
         Action::FocusPanel { backward: true } => s(C::Overview, "Switch system controls backward"),
         Action::ShowKeyboardShortcuts => p(C::Overview, "Show keyboard shortcuts"),
+        Action::OpenAgent => s(C::Overview, "Open the default coding agent"),
         Action::SwitchMonitor => s(C::System, "Switch monitor"),
         Action::RotateMonitor => s(C::System, "Rotate monitor"),
         Action::LockScreen => p(C::System, "Lock screen"),
@@ -709,26 +710,43 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
         .collect()
 }
 
-/// The overlay's own bindings: [`KEY`] from [`SCHEMA`] when installed,
-/// else [`DEFAULT_ACCELERATOR`].
+/// [`SCHEMA`]'s key that opens the default coding agent (#1912); unbound
+/// by default.
+pub const OPEN_AGENT_KEY: &str = "open-agent";
+
+/// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
+/// [`DEFAULT_ACCELERATOR`]) and [`OPEN_AGENT_KEY`] (else none) when
+/// installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
-    let accels: Vec<String> = match settings.filter(|s| {
-        s.settings_schema()
-            .is_some_and(|schema| schema.has_key(KEY))
-    }) {
-        Some(s) => s.strv(KEY).iter().map(|a| a.to_string()).collect(),
-        None => vec![DEFAULT_ACCELERATOR.to_owned()],
+    let read = |key: &str, default: &[&str]| -> Vec<String> {
+        match settings.filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key(key))
+        }) {
+            Some(s) => s.strv(key).iter().map(|a| a.to_string()).collect(),
+            None => default.iter().map(|a| (*a).to_owned()).collect(),
+        }
     };
-    accels
-        .into_iter()
-        .filter(|a| !a.is_empty())
-        .map(|accelerator| Binding {
-            action: Action::ShowKeyboardShortcuts,
-            accelerator,
-            modes: MODE_NORMAL | MODE_OVERVIEW,
-            flags: 0,
-        })
-        .collect()
+    [
+        (
+            Action::ShowKeyboardShortcuts,
+            read(KEY, &[DEFAULT_ACCELERATOR]),
+        ),
+        (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
+    ]
+    .into_iter()
+    .flat_map(|(action, accels)| {
+        accels
+            .into_iter()
+            .filter(|a| !a.is_empty())
+            .map(move |accelerator| Binding {
+                action,
+                accelerator,
+                modes: MODE_NORMAL | MODE_OVERVIEW,
+                flags: 0,
+            })
+    })
+    .collect()
 }
 
 /// A schema's settings when installed.
@@ -1426,6 +1444,28 @@ mod tests {
         ));
         assert!(xml.contains(r#"<key name="show-keyboard-shortcuts" type="as">"#));
         assert!(xml.contains("<default>['&lt;Super&gt;question']</default>"));
+    }
+
+    #[test]
+    fn the_open_agent_key_is_unbound_by_default_and_follows_the_schema() {
+        // GNOME parity: no new default chord (#1912).
+        assert!(own_bindings(None)
+            .iter()
+            .all(|b| b.action != Action::OpenAgent));
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let key = xml
+            .split(r#"<key name="open-agent" type="as">"#)
+            .nth(1)
+            .expect("open-agent in org.tuna.shell.keybindings");
+        assert!(key.trim_start().starts_with("<default>[]</default>"));
+        // Listed for rebinding in Settings > Keyboard.
+        let keys =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        assert!(keys.contains(r#"<KeyListEntry name="open-agent""#));
+        assert_eq!(
+            describe(Action::OpenAgent).1,
+            "Open the default coding agent"
+        );
     }
 
     #[test]

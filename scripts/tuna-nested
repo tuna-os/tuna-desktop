@@ -7,10 +7,11 @@
 #   scripts/tuna-nested kill-shell --socket NAME
 #   scripts/tuna-nested --help
 #
-# `run` builds both binaries, starts tuna-compositor on a private socket,
-# and writes logs plus pid files under the artifacts dir. The compositor
-# supervises tuna-shell-gtk itself (finite restart budget, overlay while
-# the shell is absent). `kill-shell` / `shell-pid` drive the documented
+# `run` builds both binaries, starts tuna-compositor on the first free
+# wayland-N socket (wayland-1 inside a wayland-0 desktop, as nested Mutter
+# picks it; --socket names one instead), and writes logs plus pid files
+# under the artifacts dir. The compositor supervises tuna-shell-gtk itself
+# (finite restart budget, overlay while the shell is absent). `kill-shell` / `shell-pid` drive the documented
 # crash journey in docs/nested-session.md.
 #
 # Environment hygiene: only the compositor process and its shell child
@@ -20,12 +21,12 @@ set -eu
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 ARTIFACTS=""
-SOCKET="tuna-nested-$$"
+SOCKET=""
 SHELL_BIN=""
 CMD="run"
 
 usage() {
-    sed -n '2,16p' "$0"
+    sed -n '2,18p' "$0"
 }
 
 while [ $# -gt 0 ]; do
@@ -39,8 +40,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/tuna-nested"
 if [ -z "$ARTIFACTS" ]; then
-    ARTIFACTS="${XDG_STATE_HOME:-$HOME/.local/state}/tuna-nested/$SOCKET"
+    if [ -n "$SOCKET" ]; then
+        ARTIFACTS="$STATE_DIR/$SOCKET"
+    elif [ "$CMD" = run ]; then
+        # Named after the socket once the compositor has bound it (below).
+        ARTIFACTS="$STATE_DIR/run-$$"
+    else
+        echo "tuna-nested: $CMD needs --socket NAME (printed by run)" >&2
+        exit 1
+    fi
 fi
 mkdir -p "$ARTIFACTS"
 
@@ -54,13 +64,31 @@ case "$CMD" in
         if [ -z "$SHELL_BIN" ]; then
             SHELL_BIN="$ROOT/target/debug/tuna-shell-gtk"
         fi
-        echo "tuna-nested: socket $SOCKET, artifacts $ARTIFACTS"
+        echo "tuna-nested: artifacts $ARTIFACTS"
         echo "tuna-nested: shell $SHELL_BIN"
+        set -- --shell-bin "$SHELL_BIN"
+        if [ -n "$SOCKET" ]; then
+            set -- --socket "$SOCKET" "$@"
+        fi
         # shellcheck disable=SC2086
-        exec "$COMPOSITOR" --socket "$SOCKET" --shell-bin "$SHELL_BIN" \
-            >"$ARTIFACTS/nested.log" 2>&1 &
+        exec "$COMPOSITOR" "$@" >"$ARTIFACTS/nested.log" 2>&1 &
         echo $! >"$compositor_pid_file"
         echo "tuna-nested: compositor pid $(cat "$compositor_pid_file")"
+        if [ -z "$SOCKET" ]; then
+            # The compositor reports the wayland-N it bound; the artifacts
+            # dir is linked under that name for shell-pid and kill-shell.
+            tries=0
+            while [ "$tries" -lt 300 ] && kill -0 "$(cat "$compositor_pid_file")" 2>/dev/null; do
+                SOCKET=$(sed -n 's/^tuna-compositor: Wayland socket //p' "$ARTIFACTS/nested.log" | head -n 1)
+                [ -n "$SOCKET" ] && break
+                tries=$((tries + 1))
+                sleep 0.1
+            done
+            if [ -n "$SOCKET" ] && [ "$ARTIFACTS" = "$STATE_DIR/run-$$" ]; then
+                ln -sfn "run-$$" "$STATE_DIR/$SOCKET"
+            fi
+        fi
+        echo "tuna-nested: socket ${SOCKET:-unknown (see nested.log)}"
         echo "tuna-nested: log $ARTIFACTS/nested.log"
         echo "tuna-nested: kill the shell with: scripts/tuna-nested kill-shell --socket $SOCKET"
         wait

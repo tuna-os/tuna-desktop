@@ -198,6 +198,11 @@ proof name *args: _disk _sccache
         exit "$status"
     fi
 
+# Build packaging/dev/Containerfile (Fedora 44, build and proof dependencies)
+# and create the tuna-dev distrobox from it: `just dev-box`, `just dev-box --name x --replace`.
+dev-box *args:
+    scripts/tuna-dev-box {{args}}
+
 # Download a CI run's artifacts (optionally one by name) for inspection; they expire on `gc`.
 ci-artifacts run name="":
     #!/usr/bin/env bash
