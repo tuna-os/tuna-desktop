@@ -409,7 +409,6 @@ if ! { [ -s "$TUNA_INTROSPECT_FILE" ] && jq -e '.focused != null' "$TUNA_INTROSP
 fi
 assert_state J-WS-PREPEND-FOCUS '.focused != null' "the probe window is focused before Shift+Super+PageUp"
 xdotool key Shift+Super_L+Page_Up
-assert_state J-WS-PREPEND '.active_workspace == 0' "Shift+Super+PageUp keeps the window on a new workspace 0"
 # The active index is 0 before and after the chord, so the state check
 # cannot tell it landed: poll for the compositor's log line instead of
 # grepping once while the key is still in flight.

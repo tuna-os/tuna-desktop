@@ -208,6 +208,17 @@ pub fn prepends_on_move(
     target == Target::Left && fixed.is_none() && active == first
 }
 
+/// Workspace of a window for the switcher popup's occupied maximum after a
+/// prepend: the moved (focused) window lands on the new workspace 0 and every
+/// other window shifts down one.
+pub fn prepended_workspace(workspace: u32, moved: bool) -> u32 {
+    if moved {
+        0
+    } else {
+        workspace + 1
+    }
+}
+
 /// Which schema a key lives in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Schema {
@@ -976,6 +987,14 @@ pub fn volume_step(media: Option<&gio::Settings>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepend_popup_counts_moved_window_on_zero() {
+        // A lone window on workspace 0 moves to the new 0: no extra dot.
+        assert_eq!(prepended_workspace(0, true), 0);
+        assert_eq!(prepended_workspace(0, false), 1);
+        assert_eq!(prepended_workspace(2, false), 3);
+    }
 
     #[test]
     fn prepends_only_for_left_on_first_dynamic_workspace() {

@@ -4339,8 +4339,7 @@ fn build(app: &adw::Application) {
                                 .iter()
                                 .map(|w| {
                                     if prepend {
-                                        // Everything shifts down one.
-                                        w.workspace + 1
+                                        keybindings::prepended_workspace(w.workspace, w.active)
                                     } else if moved && w.active {
                                         workspace
                                     } else {
