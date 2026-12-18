@@ -6118,6 +6118,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-portal-accounts"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "zbus",
+]
+
+[[package]]
 name = "tuna-shell-control"
 version = "0.1.0"
 dependencies = [
