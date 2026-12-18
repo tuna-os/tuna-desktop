@@ -75,6 +75,10 @@ for key in picture-uri picture-uri-dark; do
     gsettings set org.gnome.desktop.background "$key" "file://$OUT/shell-stripes.png"
 done
 gsettings set org.gnome.desktop.background picture-options zoom
+# Writes while the shell runs wait until it has seen them (tuna_gsettings_set,
+# tuna_gsettings_reset); sourced before the shell starts so it serves the probe.
+# shellcheck disable=SC1091 # scripts/lib/tuna-settings.sh, mounted at /proof-lib
+. /proof-lib/tuna-settings.sh
 Xvfb "$DISPLAY" -screen 0 1920x1200x24 >"$OUT/shell-xvfb.log" 2>&1 &
 pids="$!"
 for _ in $(seq 1 50); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.2; done
@@ -124,7 +128,7 @@ wait_for "[$PANEL] | length == 1"
 capture off
 overview off-overview "$PANEL | .blur_region == null"
 stat -c %s "$OUT/shell-compositor.log" >"$OUT/shell-off.offset"
-gsettings set org.tuna.shell.blur enabled true
+tuna_gsettings_set org.tuna.shell.blur enabled true
 wait_for "$PANEL | .blur_region != null"
 capture on
 overview overview "($DASH | .blur_region != null) and ($PANEL | .blur_region == null)"
@@ -148,10 +152,10 @@ note="$(gdbus call --session --dest org.freedesktop.Notifications \
     sed -n 's/^(uint32 \([0-9]*\),)$/\1/p')"
 wait_for "$BANNER | .blur_region != null"
 capture banner
-gsettings set "$POPUP" blur-notifications false
+tuna_gsettings_set "$POPUP" blur-notifications false
 wait_for "[$BANNER] | length > 0 and all(.blur_region == null)"
 capture banner-off
-gsettings reset "$POPUP" blur-notifications
+tuna_gsettings_reset "$POPUP" blur-notifications
 gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.CloseNotification "$note" >/dev/null
 wait_for "[$BANNER] | all(.blur_region == null)"
@@ -168,10 +172,10 @@ xdotool windowfocus --sync "$wid"
 xdotool key --clearmodifiers alt+F2
 wait_for "$RUN | $AREA == .rect[2] * .rect[3]"
 capture dialog
-gsettings set "$POPUP" blur-behind-dialogs false
+tuna_gsettings_set "$POPUP" blur-behind-dialogs false
 wait_for "$RUN | $AREA > 0 and $AREA < .rect[2] * .rect[3]"
 capture dialog-behind-off
-gsettings reset "$POPUP" blur-behind-dialogs
+tuna_gsettings_reset "$POPUP" blur-behind-dialogs
 xdotool key --clearmodifiers Escape
 wait_for "[$RUN] | length == 0"
 # The screenshot UI's panel: GNOME's 32 px corners, then square.
@@ -179,43 +183,43 @@ SHOT='.layers[] | select(.namespace == "tuna-screenshot-ui")'
 xdotool key --clearmodifiers Print
 wait_for "[$SHOT | select(.blur_region != null)] | length == 1"
 capture screenshot
-gsettings set "$POPUP" override-corner-radii true
-gsettings set "$POPUP" screenshot-corner-radius 0
+tuna_gsettings_set "$POPUP" override-corner-radii true
+tuna_gsettings_set "$POPUP" screenshot-corner-radius 0
 wait_for "[$SHOT | select(.blur_region != null) | .blur_region | length] == [1]"
 capture screenshot-square
-gsettings reset "$POPUP" override-corner-radii
-gsettings reset "$POPUP" screenshot-corner-radius
+tuna_gsettings_reset "$POPUP" override-corner-radii
+tuna_gsettings_reset "$POPUP" screenshot-corner-radius
 xdotool key --clearmodifiers Escape
 wait_for "[$SHOT] | length == 0"
 # The lock screen's blur: GNOME's until Blur my Shell's lockscreen
 # pipeline is set, and GNOME's again with that component's blur off.
 LOCK=org.tuna.shell.blur-my-shell.lockscreen
 capture lock-default
-gsettings set org.tuna.shell.blur-my-shell pipelines \
+tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines \
     "{'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'e0'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>]>}, 'pipeline_lock': {'name': <'Lock'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'e1'>, 'params': <{'unscaled_radius': <50>, 'brightness': <0.5>}>}>]>}}"
-gsettings set "$LOCK" pipeline-auto-mode false
-gsettings set "$LOCK" pipeline pipeline_lock
+tuna_gsettings_set "$LOCK" pipeline-auto-mode false
+tuna_gsettings_set "$LOCK" pipeline pipeline_lock
 wait_for '.lock_blur.sigma == 25'
 capture lock-pipeline
-gsettings set "$LOCK" blur false
+tuna_gsettings_set "$LOCK" blur false
 wait_for '.lock_blur.sigma == 20'
 capture lock-off
-for key in blur pipeline pipeline-auto-mode; do gsettings reset "$LOCK" "$key"; done
-gsettings reset org.tuna.shell.blur-my-shell pipelines
+for key in blur pipeline pipeline-auto-mode; do tuna_gsettings_reset "$LOCK" "$key"; done
+tuna_gsettings_reset org.tuna.shell.blur-my-shell pipelines
 # The overview's components in Blur my Shell's light and dark styles.
-gsettings set org.tuna.shell.blur-my-shell.overview style-components 0
+tuna_gsettings_set org.tuna.shell.blur-my-shell.overview style-components 0
 overview components-light "$DASH | .blur_region != null"
-gsettings set org.tuna.shell.blur-my-shell.overview style-components 1
+tuna_gsettings_set org.tuna.shell.blur-my-shell.overview style-components 1
 overview components-dark "$DASH | .blur_region != null"
-gsettings reset org.tuna.shell.blur-my-shell.overview style-components
+tuna_gsettings_reset org.tuna.shell.blur-my-shell.overview style-components
 wait_for "$PANEL | .blur_region != null"
 # Blur my Shell's static blur: the dock over a white window. Windows
 # cannot go under the bar (its strip is outside the work area), but they
 # do under a dock that is always shown without a strut.
-gsettings set org.tuna.shell.blur panel-opaque-near-windows false
-gsettings set org.tuna.shell.dock intellihide false
-gsettings set org.tuna.shell.dock autohide false
-gsettings set org.tuna.shell.dock enabled true
+tuna_gsettings_set org.tuna.shell.blur panel-opaque-near-windows false
+tuna_gsettings_set org.tuna.shell.dock intellihide false
+tuna_gsettings_set org.tuna.shell.dock autohide false
+tuna_gsettings_set org.tuna.shell.dock enabled true
 wait_for "($DASH | .blur_region != null) and ($DASH | .blur_static) and ($PANEL | .blur_static)"
 capture_state() {
     jq '{layers, windows: [.windows[] | {app_id, rect}], static_blur}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
@@ -240,18 +244,18 @@ done
 sleep 1
 scrot -o "$OUT/shell-static-later.png"
 capture_state static-later
-gsettings set org.tuna.shell.blur-my-shell.panel static-blur false
-gsettings set org.tuna.shell.blur-my-shell.dash-to-dock static-blur false
+tuna_gsettings_set org.tuna.shell.blur-my-shell.panel static-blur false
+tuna_gsettings_set org.tuna.shell.blur-my-shell.dash-to-dock static-blur false
 wait_for "($DASH | .blur_static | not) and ($PANEL | .blur_static | not)"
 sleep 2
 scrot -o "$OUT/shell-dynamic.png"
 capture_state dynamic
 kill "$client"
 wait_for ".windows | length == 0"
-gsettings reset org.tuna.shell.blur-my-shell.panel static-blur
-gsettings reset org.tuna.shell.blur-my-shell.dash-to-dock static-blur
-gsettings reset org.tuna.shell.dock enabled
-gsettings set org.tuna.shell.blur enabled false
+tuna_gsettings_reset org.tuna.shell.blur-my-shell.panel static-blur
+tuna_gsettings_reset org.tuna.shell.blur-my-shell.dash-to-dock static-blur
+tuna_gsettings_reset org.tuna.shell.dock enabled
+tuna_gsettings_set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again
 grep -h 'tuna-shell-gtk: shell blur' "$OUT/shell-compositor.log" >"$OUT/shell-blur-states.txt" || true

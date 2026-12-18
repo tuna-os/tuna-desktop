@@ -35,7 +35,7 @@ night_light_pixels_gates() {
     nl_temp_before="$(gsettings get org.gnome.settings-daemon.plugins.color night-light-temperature)"
     nl_enabled_before="$(gsettings get org.gnome.settings-daemon.plugins.color night-light-enabled)"
 
-    gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled false
+    tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled false
     nl_wait_temp 6500 false ||
         fail G-NIGHT-LIGHT-PIXELS "Temperature did not settle at 6500 K before pixel check"
 
@@ -66,7 +66,7 @@ EOF_NL_REG
         fail G-NIGHT-LIGHT-PIXELS "neutral baseline pixels disagree with probe fixture"
 
     # Drive 2700 K via NightLightPreview (25 s), wait for the 5 s smooth ease to land.
-    gsettings set org.gnome.settings-daemon.plugins.color night-light-temperature 2700
+    tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-temperature 2700
     nl_color_call --method org.gnome.SettingsDaemon.Color.NightLightPreview 25 >/dev/null ||
         fail G-NIGHT-LIGHT-PIXELS "NightLightPreview(25) failed"
     nl_wait_temp 2700 true ||
@@ -103,8 +103,8 @@ EOF_NL_REG
     sleep 0.4
 
     # 2. Named theme cursor (TunaProof 24px default: solid (181,29,91), hotspot (1,1)).
-    gsettings set org.gnome.desktop.interface cursor-theme 'TunaProof'
-    gsettings set org.gnome.desktop.interface cursor-size 24
+    tuna_gsettings_set org.gnome.desktop.interface cursor-theme 'TunaProof'
+    tuna_gsettings_set org.gnome.desktop.interface cursor-size 24
     cursor_probe shape default G-NIGHT-LIGHT-PIXELS
     cstate '.cursor.theme == "TunaProof" and .cursor.kind == "named" and .cursor.name == "default" and .cursor.image == [24, 24]' \
         "night light named cursor" ||
@@ -150,9 +150,9 @@ EOF_NL_NAMED_REG
     cstate ".windows | length == $cursor_windows" "night light probe closed" ||
         fail G-NIGHT-LIGHT-PIXELS "the night light cursor probe did not close"
 
-    gsettings set org.gnome.desktop.interface cursor-theme "$nl_theme_before"
-    gsettings set org.gnome.desktop.interface cursor-size "$nl_size_before"
-    gsettings set org.gnome.settings-daemon.plugins.color night-light-temperature "$nl_temp_before"
-    gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled "$nl_enabled_before"
+    tuna_gsettings_set org.gnome.desktop.interface cursor-theme "$nl_theme_before"
+    tuna_gsettings_set org.gnome.desktop.interface cursor-size "$nl_size_before"
+    tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-temperature "$nl_temp_before"
+    tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled "$nl_enabled_before"
     pass G-NIGHT-LIGHT-PIXELS "2700 K Night Light tints window, client cursor surface and named theme cursor to colord blackbody within 2 levels, keeps saved screenshots untinted, and restores exact neutral pixels at 6500 K"
 }
