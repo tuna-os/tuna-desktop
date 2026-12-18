@@ -67,6 +67,8 @@ pub struct BlurStyle {
     pub radius: f64,
     /// What the blurred backdrop is multiplied by.
     pub brightness: f32,
+    /// Saturation, grain and colour tint of the composite.
+    pub effects: crate::background_blur::EffectParams,
 }
 
 impl Default for BlurStyle {
@@ -75,6 +77,7 @@ impl Default for BlurStyle {
         Self {
             radius: crate::background_blur::BLUR_RADIUS,
             brightness: 1.0,
+            effects: crate::background_blur::EffectParams::default(),
         }
     }
 }
@@ -87,6 +90,7 @@ impl BlurStyle {
         Self {
             radius: f64::from(sigma.min(100)) * 2.0,
             brightness: (brightness_milli.min(2000) as f32) / 1000.0,
+            effects: crate::background_blur::EffectParams::default(),
         }
     }
 }
@@ -310,6 +314,9 @@ impl BackgroundEffects {
                 if styled {
                     (self.style.radius.to_bits(), self.style.brightness.to_bits())
                         .hash(&mut hasher);
+                    let e = self.style.effects;
+                    (e.saturation.to_bits(), e.noise.to_bits(), e.blend_mode).hash(&mut hasher);
+                    e.color.map(f32::to_bits).hash(&mut hasher);
                 }
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),

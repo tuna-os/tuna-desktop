@@ -763,6 +763,28 @@ jobs:
     def test_a_job_that_selects_an_artifact_by_output_id_is_a_consumer(self):
         self.assertEqual(self.artifact_lanes("gtk-shell"), {"gtk-shell", "parity-ledger"})
 
+    def test_a_pattern_download_of_a_matrix_upload_is_a_consumer(self):
+        # The gtk-shell job merges its shards' gtk-shell-shard-N artifacts.
+        jobs = yaml.safe_load("""
+jobs:
+  gtk-shell-shard:
+    strategy: {matrix: {shard: [1, 2]}}
+    steps:
+      - uses: actions/upload-artifact@v1
+        with: {name: "gtk-shell-shard-${{ matrix.shard }}"}
+  gtk-shell:
+    needs: [gtk-shell-shard]
+    steps:
+      - uses: actions/download-artifact@v1
+        with: {pattern: gtk-shell-shard-*}
+  journey:
+    needs: [gtk-shell-shard]
+    steps:
+      - uses: actions/download-artifact@v1
+        with: {pattern: journey-shard-*}
+""")["jobs"]
+        self.assertEqual(m.artifact_consumers(jobs)["gtk-shell-shard"], {"gtk-shell"})
+
     def test_a_job_not_needing_the_producer_is_not_a_consumer(self):
         # journey downloads nothing and needs nothing from the others.
         self.assertEqual(self.artifact_lanes("journey"), {"journey"})
@@ -788,6 +810,11 @@ jobs:
         # The consolidated proofs' shots feed docs-shots; the smoke feeds nothing.
         self.assertEqual(lanes("desktop-proofs"), {"desktop-proofs", "docs-shots"})
         self.assertEqual(lanes("gtk-shell-smoke"), {"gtk-shell-smoke"})
+        # The shard jobs belong to their lanes and feed their aggregators'
+        # consumers.
+        self.assertEqual(lanes("gtk-shell-shard"), {"gtk-shell", "parity-ledger"})
+        self.assertEqual(lanes("journey-shard"), {"journey", "parity-ledger", "docs-shots"})
+        self.assertEqual(lanes("journey-package"), {"journey", "parity-ledger", "docs-shots"})
         # The smoke aliases gtk-shell's apt step: editing it reruns both.
         anchor = base.index("&gtk-shell-apt")
         end = base.index("\n", base.index("run:", anchor))
@@ -806,7 +833,7 @@ class WorkflowSync(unittest.TestCase):
 
 
     def test_journey_invokes_real_transition_package_suite(self):
-        commands = [step.get('run', '') for step in self.jobs['journey']['steps']]
+        commands = [step.get('run', '') for step in self.jobs['journey-package']['steps']]
         self.assertIn('python3 scripts/lib/transition-package-policy-tests.py', commands)
         installs = [command for command in commands if 'apt-get install' in command]
         self.assertTrue(any('build-essential' in command and 'desktop-file-utils' in command for command in installs))
@@ -816,7 +843,7 @@ class WorkflowSync(unittest.TestCase):
         # journey when edited, or it first runs after merge.
         tracked = subprocess.run(["git", "ls-files", "scripts/lib/*-tests.py"], cwd=ROOT, check=True,
                                  capture_output=True, text=True).stdout.split()
-        commands = [step.get('run', '') for step in self.jobs['journey']['steps']]
+        commands = [step.get('run', '') for step in self.jobs['journey-package']['steps']]
         run = [path for path in tracked if f'python3 {path}' in commands]
         self.assertIn('scripts/lib/deb-clean-install-tests.py', run)
         for path in run:
@@ -825,8 +852,9 @@ class WorkflowSync(unittest.TestCase):
 
     def test_journey_proves_the_installed_greeter(self):
         # The login screen from the installed .deb's own binaries, after
-        # the install step, gating even when an earlier proof failed.
-        steps = self.jobs['journey']['steps']
+        # the install step, gating even when an earlier proof failed: in
+        # journey-shard 5, which runs no part of the installed GTK proof.
+        steps = self.jobs['journey-shard']['steps']
         names = [step.get('name', '') for step in steps]
         install = names.index('Install exact Debian-format candidate and isolated companion fixtures')
         greeter = next(i for i, step in enumerate(steps)
@@ -834,7 +862,7 @@ class WorkflowSync(unittest.TestCase):
         self.assertGreater(greeter, install)
         step = steps[greeter]
         self.assertEqual(step['env']['TUNA_PROOF_BIN_DIR'], '/usr/bin')
-        self.assertEqual(step['if'], '${{ !cancelled() }}')
+        self.assertEqual(step['if'], '${{ matrix.shard == 5 && !cancelled() }}')
         self.assertEqual(step['timeout-minutes'], 10)
         self.assertIn('scripts/tuna-greeter-proof --artifacts journey-artifacts/greeter', step['run'])
         self.assertIn('dpkg-query -S /usr/bin/tuna-compositor /usr/bin/tuna-greeter', step['run'])
@@ -1032,7 +1060,7 @@ class WorkflowSync(unittest.TestCase):
         # the self-hosted image has it, a hosted ubuntu-26.04 runner (bot
         # pull requests) only if the job installs it.
         assert "gsd-xsettings" in (ROOT / "scripts/lib/tuna-x11-frames-proof.sh").read_text()
-        installs = [str(s.get("run", "")) for s in self.jobs["journey"]["steps"] if "apt-get" in str(s.get("run", ""))]
+        installs = [str(s.get("run", "")) for s in self.jobs["journey-shard"]["steps"] if "apt-get" in str(s.get("run", ""))]
         self.assertTrue(any(" gnome-settings-daemon " in run for run in installs))
 
     def test_orca_speech_installs_pil_for_the_greeter_fixtures(self):
@@ -1047,7 +1075,7 @@ class WorkflowSync(unittest.TestCase):
         # the full proof, whose build used to be the only one: they then
         # launched a compositor with no tuna-shell-gtk and all failed
         # A11Y-PANEL. Their binaries come from a build step of their own.
-        steps = self.jobs["gtk-shell"]["steps"]
+        steps = self.jobs["gtk-shell-shard"]["steps"]
         build = [s.get("id") for s in steps].index("proof-binaries")
         self.assertEqual(steps[build].get("if"), "${{ !cancelled() }}")
         proof = (ROOT / "scripts/tuna-gtk-shell-proof").read_text()
@@ -1055,15 +1083,18 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn(packages, steps[build]["run"])
         self.assertIn(packages, proof)
         full = next(i for i, s in enumerate(steps)
-                    if s.get("run", "").strip() == "scripts/tuna-gtk-shell-proof --artifacts gtk-shell-artifacts")
+                    if s.get("run", "").strip()
+                    == 'scripts/tuna-gtk-shell-proof --shard "$GTK_SHELL_SHARD" --artifacts gtk-shell-artifacts')
+        self.assertEqual(steps[full]["env"]["GTK_SHELL_SHARD"], "${{ matrix.shard }}")
         self.assertLess(build, full)
         slices = [(i, s) for i, s in enumerate(steps) if "TUNA_PROOF_BIN_DIR" in (s.get("env") or {})]
         self.assertGreaterEqual(len(slices), 5)
         for index, step in slices:
             with self.subTest(step=step.get("name")):
                 self.assertGreater(index, build)
-                self.assertEqual(step.get("if"),
-                                 "${{ !cancelled() && steps.proof-binaries.outcome == 'success' }}")
+                self.assertRegex(step.get("if"),
+                                 r"^\$\{\{ matrix\.shard == [1-5] && !cancelled\(\) "
+                                 r"&& steps\.proof-binaries\.outcome == 'success' \}\}$")
 
     def test_a_merge_group_runs_only_jobs_whose_needs_it_runs(self):
         # Every lane job is gated on its lane; on a merge group only
@@ -1095,14 +1126,16 @@ class WorkflowSync(unittest.TestCase):
         runs = [str(step.get("run", "")) for step in job["steps"]]
         self.assertTrue(any("scripts/tuna-gtk-shell-proof --smoke-only" in run for run in runs))
         self.assertIn("--smoke-only)", (ROOT / "scripts/tuna-gtk-shell-proof").read_text())
-        gtk = self.jobs["gtk-shell"]["steps"]
+        gtk = self.jobs["gtk-shell-shard"]["steps"]
         for step in job["steps"]:
             if "apt-get" in str(step.get("run", "")) or "Ubuntu archive" in str(step.get("name", "")):
                 self.assertIn(step, gtk)
         cache = next(s for s in job["steps"] if "rust-cache" in str(s.get("uses", "")))
         gtk_cache = next(s for s in gtk if "rust-cache" in str(s.get("uses", "")))
-        # rust-cache keys a job's cache `<key>-<job id>`: restore gtk-shell's.
-        self.assertEqual(cache["with"]["shared-key"], gtk_cache["with"]["key"] + "-gtk-shell")
+        # rust-cache keys a job's cache `<key>-<job id>`: restore the one the
+        # gtk-shell shards share (and the single gtk-shell job kept).
+        self.assertEqual(cache["with"]["shared-key"], gtk_cache["with"]["shared-key"])
+        self.assertTrue(cache["with"]["shared-key"].endswith("-gtk-shell"))
         self.assertEqual(cache["with"]["save-if"], "false")
 
     def test_desktop_proofs_keep_each_proof_and_artifact(self):
