@@ -119,6 +119,8 @@ struct Screen {
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
     other_user: gtk::Button,
+    /// The top bar's power menu (restart-enabled).
+    power_menu: gtk::MenuButton,
 }
 
 impl Screen {
@@ -223,6 +225,8 @@ pub struct LockUi {
     /// AccountsService and seat facts for the other-user button; none in
     /// a nested session, which has no GDM to switch to.
     user_switch: Option<Rc<crate::user_switch::Availability>>,
+    /// The end-session plumbing the lock power menu reuses.
+    power_ui: RefCell<Option<Rc<crate::power::PowerUi>>>,
 }
 
 impl LockUi {
@@ -258,6 +262,7 @@ impl LockUi {
             wake: RefCell::new(None),
             media: RefCell::new(None),
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
+            power_ui: RefCell::new(None),
         });
         if let Some(availability) = &ui.user_switch {
             use gio::prelude::SettingsExt;
@@ -289,6 +294,15 @@ impl LockUi {
                     move |_, _| {
                         if let Some(ui) = weak.upgrade() {
                             ui.sync_other_user();
+                        }
+                    },
+                );
+                let weak = Rc::downgrade(&ui);
+                screensaver.connect_changed(
+                    Some(crate::user_switch::KEY_RESTART_ENABLED),
+                    move |_, _| {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.sync_power_menu();
                         }
                     },
                 );
@@ -731,6 +745,36 @@ impl LockUi {
         })
     }
 
+    /// Hand the lock screen the shell's end-session plumbing.
+    pub fn set_power_ui(&self, power_ui: Rc<crate::power::PowerUi>) {
+        *self.power_ui.borrow_mut() = Some(power_ui);
+        self.sync_power_menu();
+    }
+
+    /// systemActions.js `_updatePowerOff`/`_updateReboot` while locked.
+    /// A nested session keeps the icon inert (no menu).
+    fn power_menu_visible(&self) -> bool {
+        !crate::power::is_nested()
+            && self.power_ui.borrow().is_some()
+            && crate::power::lock_power_actions_visible(
+                crate::user_switch::screensaver_restart_enabled(),
+                crate::power::action_allowed(
+                    crate::power::Action::Restart,
+                    crate::lockdown::read().entry_visibility().log_out,
+                ),
+            )
+    }
+
+    fn sync_power_menu(&self) {
+        let visible = self.power_menu_visible();
+        for screen in self.screens.borrow().iter() {
+            screen.power_menu.set_sensitive(visible);
+            if !visible {
+                screen.power_menu.popdown();
+            }
+        }
+    }
+
     fn sync_other_user(&self) {
         let visible = self.other_user_visible();
         for screen in self.screens.borrow().iter() {
@@ -943,10 +987,42 @@ impl LockUi {
         // power icon alone at the right.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("unlock-screen-panel");
-        let power = gtk::Image::from_icon_name("system-shutdown-symbolic");
+        let power = gtk::MenuButton::new();
+        power.set_icon_name("system-shutdown-symbolic");
         power.add_css_class("system-status-icon");
+        power.add_css_class("flat");
+        power.set_has_frame(false);
         power.set_hexpand(true);
         power.set_halign(gtk::Align::End);
+        power.set_focus_on_click(false);
+        power.update_property(&[gtk::accessible::Property::Label("Power")]);
+        power.set_sensitive(self.power_menu_visible());
+        {
+            let popover = gtk::Popover::new();
+            let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            for (action, label) in [
+                (crate::power::Action::Restart, "Restart…"),
+                (crate::power::Action::PowerOff, "Power Off…"),
+            ] {
+                let item = gtk::Button::with_label(label);
+                item.add_css_class("flat");
+                let (weak, popover) = (Rc::downgrade(self), popover.clone());
+                item.connect_clicked(move |_| {
+                    popover.popdown();
+                    if let Some(ui) = weak.upgrade() {
+                        if ui.power_menu_visible() {
+                            let power_ui = ui.power_ui.borrow().clone();
+                            if let Some(power_ui) = power_ui {
+                                power_ui.activate(action);
+                            }
+                        }
+                    }
+                });
+                rows.append(&item);
+            }
+            popover.set_child(Some(&rows));
+            power.set_popover(Some(&popover));
+        }
         bar.append(&power);
 
         let overlay = gtk::Overlay::new();
@@ -1509,6 +1585,7 @@ impl LockUi {
             _hint: hint_fade,
             notifications,
             other_user,
+            power_menu: power,
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);

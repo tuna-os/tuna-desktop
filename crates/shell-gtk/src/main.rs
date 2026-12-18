@@ -2974,7 +2974,7 @@ fn build(app: &adw::Application) {
                     .is_none_or(|s| s.boolean("enable-fingerprint-authentication"))
             }),
         };
-        lock::LockUi::new(
+        let ui = lock::LockUi::new(
             app.upcast_ref(),
             port,
             Box::new(move || {
@@ -2983,7 +2983,9 @@ fn build(app: &adw::Application) {
                     .map(|s| ClockFormat::from_setting(&s.string("clock-format")))
                     .unwrap_or(ClockFormat::TwentyFourHour)
             }),
-        )
+        );
+        ui.set_power_ui(power_ui.clone());
+        ui
     };
     // GNOME's lock screen lists unseen notifications by their policy
     // (unlockDialog.js NotificationsBox, #348), live while locked.

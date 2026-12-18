@@ -135,6 +135,18 @@ pub fn screensaver_user_switch_enabled() -> bool {
         .unwrap_or(true)
 }
 
+pub const KEY_RESTART_ENABLED: &str = "restart-enabled";
+
+/// `org.gnome.desktop.screensaver restart-enabled`, false (its default)
+/// when the schema or key is absent.
+pub fn screensaver_restart_enabled() -> bool {
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCREENSAVER_SCHEMA, true))
+        .filter(|schema| schema.has_key(KEY_RESTART_ENABLED))
+        .map(|_| gio::Settings::new(SCREENSAVER_SCHEMA).boolean(KEY_RESTART_ENABLED))
+        .unwrap_or(false)
+}
+
 /// The logind session properties libgdm and accountsservice read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionProps {
