@@ -77,6 +77,9 @@ pub struct ScaledSurface {
     placement: Placement,
     /// The half-size mipmapped copy to sample instead of the buffer.
     mipmap: Option<GlesTexture>,
+    /// Only the pixels inside this rectangle are drawn (a workspace
+    /// miniature's own bounds).
+    clip: Option<Rectangle<i32, Physical>>,
 }
 
 impl ScaledSurface {
@@ -86,7 +89,16 @@ impl ScaledSurface {
             element,
             placement,
             mipmap: None,
+            clip: None,
         }
+    }
+
+    /// Draw only the part of this surface inside `clip` (absolute
+    /// physical pixels), as GNOME clips a workspace's clones to its
+    /// thumbnail or card.
+    pub fn clipped(mut self, clip: Option<Rectangle<i32, Physical>>) -> Self {
+        self.clip = clip;
+        self
     }
 
     /// `element` drawn as it is.
@@ -164,9 +176,27 @@ impl ScaledSurface {
 
     /// Whether the draw leaves the surface as it is: unscaled, in place.
     fn unscaled(&self) -> bool {
-        self.placement.scale == Scale::from(1.0)
+        self.clip.is_none()
+            && self.placement.scale == Scale::from(1.0)
             && self.placement.origin == self.placement.anchor.to_f64()
     }
+
+    /// The pixels this draw shades: the scaled quad's, inside the clip.
+    fn shaded(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        drawn(self.exact(scale), self.clip)
+    }
+}
+
+/// [`covered`] by `exact`, cut to `clip`. Nothing (zero size) when the
+/// two do not meet.
+fn drawn(
+    exact: Rectangle<f64, Physical>,
+    clip: Option<Rectangle<i32, Physical>>,
+) -> Rectangle<i32, Physical> {
+    let rect = covered(exact);
+    let Some(clip) = clip else { return rect };
+    rect.intersection(clip)
+        .unwrap_or_else(|| Rectangle::new(rect.loc, (0, 0).into()))
 }
 
 /// The pixels GL shades for a quad: those whose centres fall inside it
@@ -198,7 +228,7 @@ impl Element for ScaledSurface {
         // crop of the buffer, so each pixel centre reads the texels it
         // reads in the whole quad.
         let exact = self.exact(self.placement.output_scale);
-        let drawn = covered(exact).to_f64();
+        let drawn = self.shaded(self.placement.output_scale).to_f64();
         if exact.size.w <= 0.0 || exact.size.h <= 0.0 || drawn.size.w <= 0.0 || drawn.size.h <= 0.0
         {
             return src;
@@ -226,7 +256,7 @@ impl Element for ScaledSurface {
         if self.unscaled() {
             return self.element.geometry(scale);
         }
-        covered(self.exact(scale))
+        self.shaded(scale)
     }
 
     fn transform(&self) -> Transform {
@@ -464,5 +494,35 @@ mod tests {
         assert_eq!(covered(quad(0.5, 0.5, 1.0, 1.0)).size, (1, 1).into());
         // Smaller than a pixel and between centres: nothing.
         assert_eq!(covered(quad(0.6, 0.6, 0.3, 0.3)).size, (0, 0).into());
+    }
+
+    fn pixels(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// #1674: a strip column off-screen to the left of a workspace
+    /// thumbnail is drawn only where it overlaps the thumbnail.
+    #[test]
+    fn a_clipped_draw_keeps_only_the_pixels_inside_the_clip() {
+        let clip = pixels(570, 102, 43, 26);
+        // Wholly outside (to the left of the thumbnail): nothing.
+        assert_eq!(
+            drawn(quad(520.0, 105.0, 30.0, 20.0), Some(clip)).size,
+            (0, 0).into()
+        );
+        // Straddling the left edge: cut at the clip.
+        assert_eq!(
+            drawn(quad(560.0, 105.0, 30.0, 20.0), Some(clip)),
+            pixels(570, 105, 20, 20)
+        );
+        // Inside: unchanged. No clip: unchanged.
+        assert_eq!(
+            drawn(quad(580.0, 105.0, 10.0, 10.0), Some(clip)),
+            pixels(580, 105, 10, 10)
+        );
+        assert_eq!(
+            drawn(quad(560.0, 105.0, 30.0, 20.0), None),
+            pixels(560, 105, 30, 20)
+        );
     }
 }
