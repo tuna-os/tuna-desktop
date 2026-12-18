@@ -198,8 +198,9 @@ action invokes its paired installer through `GITHUB_ACTION_PATH` and hashes
 those actual workflow-owned files, not similarly named candidate files.
 Older PR heads need not contain the cache action or staged installer.
 The required `check` job tests the PR merge ref and exports its actual
-`tested_sha`; GTK authentication and grid comparison proofs
-check out that exact revision. Admission separately validates the workflow
+`tested_sha`, which is the workflow event commit; GTK authentication and
+grid comparison proofs check out that same revision without waiting on
+`check`, and wait for its success only at admission. Admission separately validates the workflow
 event commit, checked output, clean checkout/tree and API triggering head,
 so a green job's `head_sha` is never mistaken for its tested merge tree.
 The tooling checkout remains separate and is never presented as tested source.
