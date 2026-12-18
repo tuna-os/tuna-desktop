@@ -435,18 +435,17 @@ popover.tuna-cal > contents {
   margin-left: 6px;
 }
 
-/* dateMenu.js gives the displays section St's .vfade: its cards fade
-   out towards an edge they continue beyond. GTK draws an undershoot
-   there, 40px deep where St fades over 68px; the gradient ends in the
-   menu's own background. */
-.tuna-cal .datemenu-displays-section > undershoot.top {
+/* dateMenu.js gives the displays section St's .vfade
+   (-st-vfade-offset: 68px): its cards fade out towards an edge they
+   continue beyond. calendar.rs sizes these overlays to the hidden
+   content, at most 68px; the gradient ends in the menu's own
+   background. */
+.tuna-cal .datemenu-fade-top {
   background: linear-gradient(to bottom, #36363a, rgba(54, 54, 58, 0));
-  box-shadow: none;
 }
 
-.tuna-cal .datemenu-displays-section > undershoot.bottom {
+.tuna-cal .datemenu-fade-bottom {
   background: linear-gradient(to top, #36363a, rgba(54, 54, 58, 0));
-  box-shadow: none;
 }
 
 .tuna-cal .datemenu-today-button,
