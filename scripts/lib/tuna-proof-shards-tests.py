@@ -148,5 +148,43 @@ class CheckedInManifest(unittest.TestCase):
             self.assertIn(argument, workflow)
 
 
+class MediaSourceMerge(unittest.TestCase):
+    """A re-run of failed jobs re-runs only the failed shard, so the shards'
+    media records can come from earlier attempts of the same run."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "scripts/lib"))
+        import gtk_media_source
+        self.merge = gtk_media_source.merge_shards
+        self.base = {"merged_commit": "a" * 40, "capture_commit": "b" * 40, "capture_tree": "c" * 40,
+                     "built_commit": "b" * 40, "built_tree": "c" * 40,
+                     "required_source_inputs_sha256": "d" * 64, "run_id": "50275485601"}
+
+    def record(self, attempt):
+        return dict(self.base, run_attempt=str(attempt))
+
+    def launch(self, attempt):
+        return dict(self.record(attempt), environment="nested-gtk", tracked_source_clean=True,
+                    launched_elfs={"tuna-compositor": {"pid": 1}, "tuna-shell-gtk": {"pid": 2}})
+
+    def test_a_rerun_shard_merges_under_this_attempt(self):
+        attempts = [1, 1, 2, 1]
+        current, merged = self.merge(self.record(2), [f"gtk-shell-shard-{n}" for n in range(1, 5)],
+                                     [self.record(a) for a in attempts], [self.launch(a) for a in attempts])
+        self.assertEqual(current["run_attempt"], "2")
+        self.assertEqual(merged["run_attempt"], "2")
+        self.assertEqual([shard["run_attempt"] for shard in merged["shards"]], ["1", "1", "2", "1"])
+
+    def test_other_source_run_or_later_attempt_is_refused(self):
+        for build in (dict(self.record(1), built_tree="e" * 40), dict(self.record(1), run_id="1"),
+                      self.record(3)):
+            with self.assertRaisesRegex(ValueError, "clean source"):
+                self.merge(self.record(2), ["gtk-shell-shard-1"], [build], [self.launch(1)])
+
+    def test_launch_must_match_its_own_shard_build(self):
+        with self.assertRaisesRegex(ValueError, "launch evidence"):
+            self.merge(self.record(2), ["gtk-shell-shard-1"], [self.record(2)], [self.launch(1)])
+
+
 if __name__ == "__main__":
     unittest.main()

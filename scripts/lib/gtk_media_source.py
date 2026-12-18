@@ -46,6 +46,39 @@ def process(pid, expected):
     return {"pid": int(pid), "start_ticks": int(fields[19]), "sha256": elf(executable)}
 
 
+def merge_shards(current, names, builds, launched):
+    """Check the gate shards' build and launch records and merge them.
+
+    A re-run of failed jobs re-runs only the failed shard, so shards may come
+    from earlier attempts of this same run. Every shard must still match this
+    run and clean source in all but run_attempt, and none may come from a later
+    attempt than this merge. The merge is sealed with this attempt and lists
+    each shard's own.
+    """
+    def same_run(value):
+        return {key: item for key, item in value.items() if key != "run_attempt"}
+
+    def attempt(value):
+        return int(value.get("run_attempt", 0))
+
+    if any(same_run(value) != same_run(current) or not 1 <= attempt(value) <= attempt(current)
+           for value in builds):
+        raise ValueError("the shards did not all build this clean source")
+    for value, shard_build in zip(launched, builds):
+        elfs = value.get("launched_elfs", {})
+        if (value.get("environment") != "nested-gtk" or value.get("tracked_source_clean") is not True or
+                set(elfs) != {"tuna-compositor", "tuna-shell-gtk"} or
+                {key: item for key, item in value.items()
+                 if key not in ("launched_elfs", "environment", "tracked_source_clean")} != shard_build):
+            raise ValueError("a shard's launch evidence differs from its clean build")
+    merged = dict(launched[0])
+    merged["run_attempt"] = current["run_attempt"]
+    merged["shards"] = [{"shard": name, "run_attempt": shard_build["run_attempt"],
+                         "launched_elfs": value["launched_elfs"]}
+                        for name, value, shard_build in zip(names, launched, builds)]
+    return current, merged
+
+
 def main():
     command, root, artifacts, *tail = sys.argv[1:]
     root, artifacts = Path(root), Path(artifacts)
@@ -66,20 +99,9 @@ def main():
         if not shards:
             raise ValueError("merge needs the gate shards' artifact directories")
         builds = [json.loads((shard / "media-build-source.json").read_text()) for shard in shards]
-        if any(value != builds[0] for value in builds) or source(root) != builds[0]:
-            raise ValueError("the shards did not all build this clean source")
         launched = [json.loads((shard / "media-source.json").read_text()) for shard in shards]
-        for value in launched:
-            elfs = value.get("launched_elfs", {})
-            if (value.get("environment") != "nested-gtk" or value.get("tracked_source_clean") is not True or
-                    set(elfs) != {"tuna-compositor", "tuna-shell-gtk"} or
-                    {key: item for key, item in value.items()
-                     if key not in ("launched_elfs", "environment", "tracked_source_clean")} != builds[0]):
-                raise ValueError("a shard's launch evidence differs from its clean build")
-        merged = dict(launched[0])
-        merged["shards"] = [{"shard": shard.name, "launched_elfs": value["launched_elfs"]}
-                            for shard, value in zip(shards, launched)]
-        build.write_text(json.dumps(builds[0], sort_keys=True) + "\n")
+        current, merged = merge_shards(source(root), [shard.name for shard in shards], builds, launched)
+        build.write_text(json.dumps(current, sort_keys=True) + "\n")
         (artifacts / "media-source.json").write_text(json.dumps(merged, sort_keys=True, indent=2) + "\n")
         command = "finish"
     if command == "begin":
