@@ -314,6 +314,8 @@ Each extension is confined by the OS, not only by the broker
   private directory under `$XDG_RUNTIME_DIR/tuna/extensions/<id>` and
   `$XDG_CACHE_HOME/tuna/extensions/<id>`. Everything else, including
   `$HOME`, is denied unless declared.
+  Only the manifest's `exec` file is granted, so a wrapper script must
+  declare in `fs-read` whatever it reads or execs.
 - TCP: bind and connect are denied (Landlock ABI 4, kernel 6.7 or later),
   except the ports in `net-connect`. Landlock filters by port only.
 - On an older kernel the extension still runs with whatever the ABI

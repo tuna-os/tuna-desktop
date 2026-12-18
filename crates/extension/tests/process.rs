@@ -270,3 +270,31 @@ fn loopback_connect_needs_net_connect() {
     let allow = format!("[sandbox]\nnet-connect = [\"127.0.0.1:{port}\"]\n");
     assert_eq!(probe(&id, &allow), 0);
 }
+
+#[test]
+fn a_wrapper_needs_fs_read_for_what_it_execs() {
+    if skip_without_landlock(tuna_extension::sandbox::landlock_abi() >= 1, "Landlock") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("wrapper");
+    std::fs::write(&wrapper, format!("#!/bin/sh\nexec \"{HELLO}\"\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin_dir = std::path::Path::new(HELLO).parent().unwrap();
+    // `Connect0` exits 3 once it runs (nothing listens on port 0), so 3
+    // means the wrapper got to exec it and 126 means the exec was refused.
+    let run = |sandbox: &str| {
+        let id = "org.tuna.test.Connect0";
+        let text = format!(
+            "id = \"{id}\"\nname = \"p\"\nexec = \"{}\"\napi = 1\n{sandbox}",
+            wrapper.display()
+        );
+        let m = Manifest::parse(&text, &PathBuf::from(format!("/t/{id}.toml")), true).unwrap();
+        let Launched { mut child, .. } = launch(&m).expect("launch");
+        child.wait().unwrap().code().unwrap_or(-1)
+    };
+    assert_eq!(run(""), 126);
+    let allow = format!("[sandbox]\nfs-read = [\"{}\"]\n", bin_dir.display());
+    assert_eq!(run(&allow), 3);
+}
