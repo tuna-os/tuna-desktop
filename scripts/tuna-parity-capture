@@ -19,6 +19,10 @@ if [ -z "${TUNA_PARITY_PRIVATE_BUS:-}" ]; then
     TUNA_PARITY_PRIVATE_BUS=1 exec "$(dirname -- "$0")/lib/tuna-proof-session" --bus -- "$0" "$@"
 fi
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 OUT="$ROOT/target/tuna-parity"
 INSERTION_ONLY=0
 WIDTH=1280
@@ -143,26 +147,26 @@ PIDS="$PIDS $!"
 for _ in $(seq 1 20); do grep -q ready "$WORK/calendar.log" 2>/dev/null && break; sleep 0.5; done
 
 # GNOME 51's defaults: the reference run exports its wallpapers.
-gsettings set org.gnome.desktop.background primary-color '#023c88'
+tuna_gsettings_set org.gnome.desktop.background primary-color '#023c88'
 # GNOME's defaults where the host's schemas may differ (Ubuntu: Yaru).
-gsettings set org.gnome.desktop.interface icon-theme Adwaita
+tuna_gsettings_set org.gnome.desktop.interface icon-theme Adwaita
 # GNOME 51's interface fonts (the host's schema may still say Cantarell),
 # so apps render text as they do under GNOME.
-gsettings set org.gnome.desktop.interface font-name 'Adwaita Sans 11'
-gsettings set org.gnome.desktop.interface document-font-name 'Adwaita Sans 11'
-gsettings set org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11'
-gsettings set org.gnome.shell favorite-apps "['org.mozilla.firefox.desktop', 'org.gnome.Calendar.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']"
+tuna_gsettings_set org.gnome.desktop.interface font-name 'Adwaita Sans 11'
+tuna_gsettings_set org.gnome.desktop.interface document-font-name 'Adwaita Sans 11'
+tuna_gsettings_set org.gnome.desktop.interface monospace-font-name 'Adwaita Mono 11'
+tuna_gsettings_set org.gnome.shell favorite-apps "['org.mozilla.firefox.desktop', 'org.gnome.Calendar.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']"
 # Search shows apps only, as in GNOME's reference (the host and the image
 # have different search providers).
-gsettings set org.gnome.desktop.search-providers disable-external true
-gsettings set org.gnome.desktop.background picture-options zoom
+tuna_gsettings_set org.gnome.desktop.search-providers disable-external true
+tuna_gsettings_set org.gnome.desktop.background picture-options zoom
 for variant in l d; do
     key=picture-uri
     [ "$variant" = d ] && key=picture-uri-dark
     if [ -f "$REF/adwaita-$variant.jxl" ]; then
-        gsettings set org.gnome.desktop.background "$key" "file://$REF/adwaita-$variant.jxl"
+        tuna_gsettings_set org.gnome.desktop.background "$key" "file://$REF/adwaita-$variant.jxl"
     else
-        gsettings set org.gnome.desktop.background "$key" ''
+        tuna_gsettings_set org.gnome.desktop.background "$key" ''
     fi
 done
 
@@ -451,7 +455,7 @@ park
 sleep 1
 # Record the lock state with an explicit URI, using the same exported
 # reference wallpaper so the comparison keeps its visual baseline.
-gsettings set org.gnome.desktop.screensaver picture-uri "$(gsettings get org.gnome.desktop.background picture-uri)"
+tuna_gsettings_set org.gnome.desktop.screensaver picture-uri "$(gsettings get org.gnome.desktop.background picture-uri)"
 gsettings get org.gnome.desktop.screensaver picture-uri >"$OUT/lock-background-uri.txt"
 sleep 0.5
 press "Lock Screen"

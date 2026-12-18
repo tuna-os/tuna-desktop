@@ -28,6 +28,10 @@ fi
 unset CDPATH
 
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 DISPLAY_ARG=""
 ARTIFACTS="$ROOT/capture-artifacts"
 SOCKET="tuna-capture-$$"
@@ -168,9 +172,9 @@ chmod 0700 "$XDG_RUNTIME_DIR"
 export XDG_CONFIG_HOME GSETTINGS_BACKEND XDG_RUNTIME_DIR
 # The GTK shell publishes this policy to the compositor, overriding its
 # developer timeout. Keep the tour unlocked until its final idle segment.
-gsettings set org.gnome.desktop.session idle-delay 300
-gsettings set org.gnome.desktop.screensaver lock-enabled true
-gsettings set org.gnome.desktop.screensaver lock-delay 0
+tuna_gsettings_set org.gnome.desktop.session idle-delay 300
+tuna_gsettings_set org.gnome.desktop.screensaver lock-enabled true
+tuna_gsettings_set org.gnome.desktop.screensaver lock-delay 0
 # Hermetic shell state: the notification queue (and any future shell
 # state) must resolve under the probe home, never the runner's real
 # ~/.local/state — otherwise ambient entries leak into the capture and
@@ -498,7 +502,7 @@ sleep 1
 # --- segment: lock-screen (last: the session stays locked) -----------------
 # Change the same GSettings policy a user controls, then require actual lock.
 record_start "lock-screen"
-gsettings set org.gnome.desktop.session idle-delay 10
+tuna_gsettings_set org.gnome.desktop.session idle-delay 10
 assert_state C-LOCK '.locked == true' "idle lock engaged" 45
 xdotool mousemove --window "$WID" 640 400 click 1
 assert_state C-WAKE '.locked == true and .idle_blank_alpha == 0' "locked screen awake"

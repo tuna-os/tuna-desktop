@@ -65,7 +65,7 @@ dock_setup() {
     export GSETTINGS_SCHEMA_DIR
     gsettings reset-recursively org.tuna.shell.dock
     # Each change lands at once: the frames show the settled dock.
-    gsettings set org.gnome.desktop.interface enable-animations false
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 }
 
 # dock_point NAME: the centre of the dock's button named NAME on screen,
@@ -131,7 +131,7 @@ dock_gates() {
     dock_window='.windows[] | select(.app_id == "tuna-test-delta")'
 
     dock_mark="$(dock_mark)"
-    gsettings set org.tuna.shell.dock enabled true
+    tuna_gsettings_set org.tuna.shell.dock enabled true
     cstate "[$DOCK_LAYER] | length == 1" "dock mapped" ||
         fail G-DOCK-VISIBLE "enabling the dock mapped no dash surface"
     cstate "($DOCK_LAYER | .rect[1] + .rect[3]) == $HEIGHT and ($DOCK_LAYER | (.rect[0] * 2 + .rect[2] - $WIDTH) | fabs <= 1)" "dock flush with the bottom, centred" ||
@@ -185,7 +185,7 @@ dock_gates() {
 
     # dock-fixed: a strut the maximized window keeps clear of.
     dock_mark="$(dock_mark)"
-    gsettings set org.tuna.shell.dock dock-fixed true
+    tuna_gsettings_set org.tuna.shell.dock dock-fixed true
     xdotool key --clearmodifiers super+Up
     dock_top="$(jq "$DOCK_LAYER | .rect[1]" "$CSTATE")"
     cstate "($dock_window | .rect[1] + .rect[3]) == ($DOCK_LAYER | .rect[1]) and ($dock_window | .rect[1]) == 32" "maximized above the fixed dock" ||
@@ -194,39 +194,39 @@ dock_gates() {
         fail G-DOCK-STRUT "the fixed dock hid"
     dock_frame fixed
     xdotool key --clearmodifiers super+Down
-    gsettings set org.tuna.shell.dock dock-fixed false
+    tuna_gsettings_set org.tuna.shell.dock dock-fixed false
     pass G-DOCK-STRUT "with dock-fixed the dock stays shown and the maximized window spans y 32 to the dock's top at y $dock_top"
 
     # Positions and panel mode.
-    gsettings set org.tuna.shell.dock dock-position LEFT
+    tuna_gsettings_set org.tuna.shell.dock dock-position LEFT
     cstate "($DOCK_LAYER | .rect[0]) == 0 and ($DOCK_LAYER | .rect[3] > .rect[2]) and ($DOCK_LAYER | .rect[1]) >= 32" "dock on the left" ||
         fail G-DOCK-POSITION "dock-position LEFT did not put a vertical dock on the left edge: $(dock_rect)"
     dock_frame left
-    gsettings set org.tuna.shell.dock dock-position RIGHT
+    tuna_gsettings_set org.tuna.shell.dock dock-position RIGHT
     cstate "($DOCK_LAYER | .rect[0] + .rect[2]) == $WIDTH and ($DOCK_LAYER | .rect[3] > .rect[2])" "dock on the right" ||
         fail G-DOCK-POSITION "dock-position RIGHT did not put a vertical dock on the right edge: $(dock_rect)"
     dock_frame right
-    gsettings set org.tuna.shell.dock dock-position LEFT
-    gsettings set org.tuna.shell.dock extend-height true
+    tuna_gsettings_set org.tuna.shell.dock dock-position LEFT
+    tuna_gsettings_set org.tuna.shell.dock extend-height true
     cstate "($DOCK_LAYER | .rect[0]) == 0 and ($DOCK_LAYER | .rect[1]) == 32 and ($DOCK_LAYER | .rect[3]) == $HEIGHT - 32" "panel mode spans the edge" ||
         fail G-DOCK-POSITION "extend-height did not span the left edge below the bar: $(dock_rect)"
     dock_frame panel-mode
-    gsettings set org.tuna.shell.dock extend-height false
-    gsettings set org.tuna.shell.dock dock-position BOTTOM
+    tuna_gsettings_set org.tuna.shell.dock extend-height false
+    tuna_gsettings_set org.tuna.shell.dock dock-position BOTTOM
     cstate "($DOCK_LAYER | .rect[1] + .rect[3]) == $HEIGHT" "back at the bottom" ||
         fail G-DOCK-POSITION "dock-position BOTTOM did not bring the dock back: $(dock_rect)"
     pass G-DOCK-POSITION "LEFT and RIGHT dock vertically on their edges below the bar, and extend-height spans the left edge from y 32 to the bottom"
 
-    gsettings set org.tuna.shell.dock dash-max-icon-size 32
+    tuna_gsettings_set org.tuna.shell.dock dash-max-icon-size 32
     cstate "($DOCK_LAYER | .rect[1] + .rect[3]) == $HEIGHT" "32 px dock placed" || fail G-DOCK-ICON-SIZE "the dock left the bottom edge"
     sleep 1
     dock_small="$(jq "$DOCK_LAYER | .rect[3]" "$CSTATE")"
     dock_frame icons-32
-    gsettings set org.tuna.shell.dock dash-max-icon-size 64
+    tuna_gsettings_set org.tuna.shell.dock dash-max-icon-size 64
     cstate "($DOCK_LAYER | .rect[3]) == $((dock_small + 32))" "64 px dock 32 px thicker" ||
         fail G-DOCK-ICON-SIZE "64 px icons did not make the dock 32 px thicker than 32 px ones ($dock_small): $(dock_rect)"
     dock_frame icons-64
-    gsettings reset org.tuna.shell.dock dash-max-icon-size
+    tuna_gsettings_reset org.tuna.shell.dock dash-max-icon-size
     pass G-DOCK-ICON-SIZE "dash-max-icon-size 32 and 64 make the dock $dock_small and $((dock_small + 32)) px thick"
 
     # A second window of the app.
@@ -245,7 +245,7 @@ dock_gates() {
     dock_click "Tuna Dock Delta" || fail G-DOCK-CLICK "the app's dock item has no bounds"
     cstate ".focused == $dock_first" "cycled back" ||
         fail G-DOCK-CLICK "a second click did not cycle back to the first window"
-    gsettings set org.tuna.shell.dock click-action minimize
+    tuna_gsettings_set org.tuna.shell.dock click-action minimize
     dock_click "Tuna Dock Delta" || fail G-DOCK-CLICK "the app's dock item has no bounds"
     cstate "(.minimized | sort) == $dock_ids" "both windows minimized" ||
         fail G-DOCK-CLICK "click-action minimize did not minimize both windows: $(jq -c .minimized "$CSTATE")"
@@ -253,10 +253,10 @@ dock_gates() {
     dock_click "Tuna Dock Delta" || fail G-DOCK-CLICK "the app's dock item has no bounds"
     cstate "(.minimized | length) < 2 and (.focused as \$f | $dock_ids | index(\$f) != null)" "a window raised" ||
         fail G-DOCK-CLICK "a click on the minimized app did not raise a window"
-    gsettings reset org.tuna.shell.dock click-action
+    tuna_gsettings_reset org.tuna.shell.dock click-action
     pass G-DOCK-CLICK "cycle-windows moves the focus from window $dock_first to $dock_other and back; minimize minimizes both and the next click raises one"
 
-    gsettings set org.tuna.shell.dock scroll-action switch-workspace
+    tuna_gsettings_set org.tuna.shell.dock scroll-action switch-workspace
     dock_workspace="$(jq .active_workspace "$CSTATE")"
     dock_at="$(dock_point "Show Apps")" || fail G-DOCK-SCROLL "Show Apps has no bounds"
     dock_x=${dock_at% *}
@@ -270,15 +270,15 @@ dock_gates() {
     xdotool click 4
     cstate ".active_workspace == $dock_workspace" "scrolled back up" ||
         fail G-DOCK-SCROLL "scrolling up over the dock did not switch back"
-    gsettings reset org.tuna.shell.dock scroll-action
+    tuna_gsettings_reset org.tuna.shell.dock scroll-action
     pass G-DOCK-SCROLL "scroll-action switch-workspace: scrolling over the dock goes from workspace $dock_workspace to $((dock_workspace + 1)) and back"
 
     dock_mark="$(dock_mark)"
-    gsettings set org.tuna.shell.dock running-indicator-style DOTS
+    tuna_gsettings_set org.tuna.shell.dock running-indicator-style DOTS
     dock_wait "$dock_mark" "dock indicator app:tuna-test-delta style=Dots marks=2" ||
         fail G-DOCK-INDICATOR "DOTS did not draw two marks for the app's two windows"
     dock_frame dots
-    gsettings reset org.tuna.shell.dock running-indicator-style
+    tuna_gsettings_reset org.tuna.shell.dock running-indicator-style
     pass G-DOCK-INDICATOR "running-indicator-style DOTS draws two marks under the app with two windows"
 
     # Unity LauncherEntry (launcher_entry.rs): an app on the bus sends a
@@ -308,27 +308,27 @@ dock_gates() {
         fail G-DOCK-PLACES "accessibility dump failed"
     showing "$ARTIFACTS/a11y-dock-places.json" Trash ||
         fail G-DOCK-PLACES "show-trash (on by default) put no Trash on the dock"
-    gsettings set org.tuna.shell.dock show-trash false
+    tuna_gsettings_set org.tuna.shell.dock show-trash false
     sleep 1
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dock-no-trash.json" 20 ||
         fail G-DOCK-PLACES "accessibility dump failed"
     showing "$ARTIFACTS/a11y-dock-no-trash.json" Trash &&
         fail G-DOCK-PLACES "show-trash false left Trash on the dock"
-    gsettings set org.tuna.shell.dock show-apps-at-top true
+    tuna_gsettings_set org.tuna.shell.dock show-apps-at-top true
     sleep 1
     dock_apps_x="$(dock_point "Show Apps" | cut -d' ' -f1)"
     dock_app_x="$(dock_point "Tuna Dock Delta" | cut -d' ' -f1)"
     [ -n "$dock_apps_x" ] && [ -n "$dock_app_x" ] && [ "$dock_apps_x" -lt "$dock_app_x" ] ||
         fail G-DOCK-PLACES "show-apps-at-top did not put Show Apps ($dock_apps_x) before the app ($dock_app_x)"
     dock_frame apps-at-top
-    gsettings reset org.tuna.shell.dock show-apps-at-top
-    gsettings reset org.tuna.shell.dock show-trash
+    tuna_gsettings_reset org.tuna.shell.dock show-apps-at-top
+    tuna_gsettings_reset org.tuna.shell.dock show-trash
     kill "$dock_pid2" 2>/dev/null || true
     pass G-DOCK-PLACES "Trash shows by default and leaves with show-trash false; show-apps-at-top puts Show Apps (x $dock_apps_x) before the app (x $dock_app_x)"
 
     # animation-time: the fade over 400 ms, then none with animations off.
-    gsettings set org.gnome.desktop.interface enable-animations true
-    gsettings set org.tuna.shell.dock animation-time 0.4
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_set org.tuna.shell.dock animation-time 0.4
     sleep 1
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
     dock_mark="$(dock_mark)"
@@ -347,17 +347,17 @@ dock_gates() {
         fail G-DOCK-ANIMATION "restoring the window did not fade the dock in over 400 ms"
     dock_wait "$dock_mark" "dock fade show settle" ||
         fail G-DOCK-ANIMATION "the fade in never settled"
-    gsettings set org.gnome.desktop.interface enable-animations false
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations false
     sleep 1
     dock_mark="$(dock_mark)"
     xdotool key --clearmodifiers super+Up
     dock_wait "$dock_mark" "dock fade hide start from=1.00 ms=0" ||
         fail G-DOCK-ANIMATION "with animations off the dock did not hide at once"
     xdotool key --clearmodifiers super+Down
-    gsettings reset org.tuna.shell.dock animation-time
+    tuna_gsettings_reset org.tuna.shell.dock animation-time
     pass G-DOCK-ANIMATION "with animations on the dock fades out and in over animation-time's 400 ms, drawing intermediate frames; with them off it hides at once"
 
-    gsettings set org.tuna.shell.dock enabled false
+    tuna_gsettings_set org.tuna.shell.dock enabled false
     cstate "([$DOCK_LAYER] | length == 0) and ([$DOCK_EDGE] | length == 0)" "dock gone" ||
         fail G-DOCK-OFF "disabling the dock left the dash outside the overview"
     kill "$dock_pid" 2>/dev/null || true

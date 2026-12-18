@@ -10,7 +10,7 @@ cstate '.cursor.name == "default" and .cursor.source == "client" and .cursor.sca
 cp "$CSTATE" "$ARTIFACTS/cursor-scale-125.json"
 "$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-scale-125.png" 30 0.625 0.625 25,173,125 --tolerance 1 ||
     fail G-CURSOR-SCALE "the 48px legacy image is not drawn as 30 physical px at its scaled hotspot"
-gsettings set org.gnome.desktop.interface cursor-theme TunaProofSvg
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme TunaProofSvg
 cstate '.cursor.image_theme == "TunaProofSvg" and .cursor.image == [30, 30] and .cursor.logical == [24, 24]' "scalable cursor at 125%" ||
     fail G-CURSOR-SCALE "at 125% the scalable theme did not rasterize directly at 30 physical px: $(jq -c .cursor "$CSTATE")"
 "$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-scale-125-svg.png" 30 5 7.5 49,95,199 --tolerance 1 ||
@@ -27,13 +27,13 @@ cstate ".windows | length == $cursor_windows" "scale cursor probe closed" ||
 # BEFORE and vanishes when the ripple clock advances to 415 ms.
 cstate "(.animation_clock_manual | not) and (.window_lifecycle.history | any(.window == $ripple_scale_probe_id and .effect == \"destroy\" and .outcome == \"completed\"))" "scale cursor destroy completed" 5 ||
     fail G-LOCATE-RIPPLE-PIXELS "the scale cursor's destroy effect did not finish before freezing the ripple baseline"
-gsettings set org.gnome.desktop.interface cursor-theme "$cursor_theme_before"
-gsettings set org.gnome.desktop.interface cursor-size "$cursor_size_before"
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme "$cursor_theme_before"
+tuna_gsettings_set org.gnome.desktop.interface cursor-size "$cursor_size_before"
 pass G-CURSOR-SCALE "at 125% a size-24 cursor uses a 48px legacy image or a 30px SVG raster; both draw 30 physical px at the scaled hotspot"
 ripple_pixels 1.25
 cursor_scale 1 "$WIDTH"
 pass G-LOCATE-RIPPLE-PIXELS "locate-pointer ripples draw GNOME's 1.1875x first ring at 415 ms (32 px at 100%, 40 px at 125%) towards the lightened accent and leave no residue"
-gsettings set org.gnome.desktop.interface locate-pointer false
+tuna_gsettings_set org.gnome.desktop.interface locate-pointer false
 cstate '.cursor.locate_pointer.enabled | not' "locate-pointer off after 125%" ||
     fail G-LOCATE-RIPPLE-PIXELS "locate-pointer false did not reach the compositor"
 
@@ -132,14 +132,6 @@ floor_wait() { # PRIMARY OTHER
     [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
         [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ]
 }
-# The proof's keyfile GSettings backend tells the shell about a write only
-# when its file monitor fires, tens of milliseconds later; a key pressed or
-# a call made at once still meets the old value (a Cycle from 1010 then
-# wraps to GNOME's 10 and climbs, and dimming takes the old idle-brightness).
-floor_set() { # SCHEMA KEY VALUE
-    gsettings set "$1" "$2" "$3" || return 1
-    sleep 1
-}
 floor_dimming() {
     end=$(($(date +%s) + 10))
     until gdbus call --session --dest org.gnome.Shell.Brightness \
@@ -149,12 +141,12 @@ floor_dimming() {
         sleep 0.1
     done
 }
-floor_set org.tuna.shell.brightness floor minimum ||
+tuna_gsettings_set org.tuna.shell.brightness floor minimum ||
     fail G-BRIGHTNESS-FLOOR "org.tuna.shell.brightness floor is not installed"
 echo 1010 >"$BACKLIGHT/brightness"
 floor_press XF86MonBrightnessCycle '[ "$(cat "$BACKLIGHT/brightness")" = 1 ]' ||
     fail G-BRIGHTNESS-FLOOR "floor=minimum: cycle wrapped to $(cat "$BACKLIGHT/brightness"), not raw 1"
-floor_set org.tuna.shell.brightness floor off
+tuna_gsettings_set org.tuna.shell.brightness floor off
 floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
     fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down left $(cat "$BACKLIGHT/brightness"), not 0"
 [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] ||
@@ -164,24 +156,24 @@ floor_press XF86MonBrightnessUp '[ "$(cat "$BACKLIGHT/brightness")" != 0 ]' ||
 floor_lit="$(cat "$BACKLIGHT/brightness")"
 [ "$floor_lit" = 51 ] || fail G-BRIGHTNESS-FLOOR "floor=off: one step up from 0 is $floor_lit, not 51 (a twentieth of 0..1010)"
 floor_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
-floor_set org.gnome.settings-daemon.plugins.power idle-brightness 0
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness 0
 floor_dimming true || fail G-BRIGHTNESS-FLOOR "SetDimming(true) refused"
 floor_wait 1 1 ||
     fail G-BRIGHTNESS-FLOOR "floor=off, idle-brightness 0: dimming reached $(cat "$BACKLIGHT/brightness")/$(cat "$ARTIFACTS/backlight/aaa-other/brightness"), not the minimum 1/1"
 floor_dimming false || fail G-BRIGHTNESS-FLOOR "SetDimming(false) refused"
 floor_wait "$floor_lit" 700 ||
     fail G-BRIGHTNESS-FLOOR "undimming did not restore $floor_lit/700"
-floor_set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
 floor_wait "$floor_lit" 700 || fail G-BRIGHTNESS-FLOOR "restoring idle-brightness moved the backlight"
 floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
     fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down did not return to 0"
-gsettings set org.tuna.shell.brightness floor gnome
+tuna_gsettings_set org.tuna.shell.brightness floor gnome
 floor_wait 10 700 ||
     fail G-BRIGHTNESS-FLOOR "floor=gnome did not lift a black panel to GNOME's floor 10 at once (left $(cat "$BACKLIGHT/brightness"))"
-gsettings reset org.tuna.shell.brightness floor
+tuna_gsettings_reset org.tuna.shell.brightness floor
 pass G-BRIGHTNESS-FLOOR "opt-in floor: minimum cycles to raw 1, off steps to 0 and back up, dimming stops at 1, gnome lifts 0 to GNOME's floor live; synthetic sysfs/logind only"
 for key in screen-brightness-up-monitor screen-brightness-down-monitor screen-brightness-cycle-monitor; do
-    gsettings reset org.gnome.shell.keybindings "$key"
+    tuna_gsettings_reset org.gnome.shell.keybindings "$key"
 done
 # Controlled backlight/logind policy test; no physical brightness claim.
 # Global brightness is the maximum user level across outputs. The controller
@@ -299,7 +291,7 @@ EOF
 # the shell's live idle transaction is observed to land before teardown.
 [ "$power_restored_other" != "$power_dimmed_other" ] ||
     fail G-POWER-SAVE-MODE "idle-brightness $power_idle and 1 dim aaa-other alike ($power_dimmed_other)"
-gsettings set org.gnome.settings-daemon.plugins.power idle-brightness 1
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness 1
 [ "$(power_save_get)" = "(<0>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode did not start on"
 end=$(($(date +%s) + 10))
 until power_dim_error="$(gdbus call --session --dest org.gnome.Shell.Brightness \
@@ -341,7 +333,7 @@ cstate ".power_save_mode == 0 and .rendered_frames > $power_frames" "unblanked r
 # and rewrites every backlight. Waiting for the restored dim level means that
 # write landed before the fixture is removed below (CI 40822050751 removed
 # aaa-other while that write's brightness.tmp was being created).
-gsettings set org.gnome.settings-daemon.plugins.power idle-brightness "$power_idle"
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness "$power_idle"
 end=$(($(date +%s) + 10))
 until [ "$(cat "$power_other/brightness")" = "$power_restored_other" ] &&
     [ "$(cat "$BACKLIGHT/brightness")" = "$power_restored_primary" ] ||
@@ -375,7 +367,7 @@ if [ "$(gsettings get org.gnome.desktop.notifications show-banners)" = false ]; 
     sleep 0.5
 fi
 [ "$(gsettings get org.gnome.desktop.notifications show-banners)" = true ] || fail G-NOTIFICATION-FOCUS-KEY "banners remain disabled"
-gsettings set org.gnome.shell.keybindings focus-active-notification "['<Super>F6']"
+tuna_gsettings_set org.gnome.shell.keybindings focus-active-notification "['<Super>F6']"
 sleep 1.5
 notify "Focus Proof Banner" "Keyboard focus" || fail G-NOTIFICATION-FOCUS-KEY "Notify failed"
 for _attempt in 1 2 3 4 5 6 7 8 9 10; do
@@ -391,7 +383,7 @@ kr_until 'any(.[]; .showing and .focused and .name == "Focus Proof Banner")' 5 \
     "$ARTIFACTS/a11y-notification-focus.json" ||
     fail G-NOTIFICATION-FOCUS-KEY "the banner did not get keyboard focus"
 xdotool key Escape
-gsettings reset org.gnome.shell.keybindings focus-active-notification
+tuna_gsettings_reset org.gnome.shell.keybindings focus-active-notification
 pass G-NOTIFICATION-FOCUS-KEY "the rebound key focuses the active banner; Escape restores client input"
 keyboard_notification_proof
 
@@ -399,7 +391,7 @@ keyboard_notification_proof
 # once: the OSD, a banner and a panel menu each log "instant".
 transient_off_start=$(($(wc -l < "$LOG") + 1))
 menu_close_before="$(jq -c '.menu_close.history[-1]' "$CSTATE")"
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 sleep 1
 xdotool key XF86MonBrightnessUp
 notify "Instant Banner" "Animations off" || fail G-TRANSIENT-OFF "Notify failed"
@@ -417,12 +409,12 @@ done
 # The compositor draws no menu close either.
 [ "$(jq -c '.menu_close.history[-1]' "$CSTATE")" = "$menu_close_before" ] ||
     fail G-TRANSIENT-OFF "a panel menu close was drawn with animations off"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 sleep 1
 # Reduced Motion keeps the fades (GNOME 51): the OSD still fades in,
 # and a panel menu fades in without BoxPointer's rise and growth.
 transient_reduced_start=$(($(wc -l < "$LOG") + 1))
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 sleep 1
 xdotool key XF86MonBrightnessUp
 open_calendar
@@ -440,7 +432,7 @@ grep -q "tuna-shell-gtk: transient menu settled after [0-9]* ms of 150 ms" "$ART
     fail G-TRANSIENT-OFF "Reduced Motion dropped the panel menu's fade"
 cstate '.menu_close.history[-1] | .outcome == "started" and (.motion | not) and (.fade_only | not) and .duration_ms == 150' "reduced menu close" 5 ||
     fail G-TRANSIENT-OFF "Reduced Motion did not close the panel menu with BoxPointer's fade alone"
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
 sleep 1
 pass G-TRANSIENT-OFF "with animations off the OSD, banners and panel menus show and close at once; Reduced Motion keeps the OSD and panel-menu open/close fades and drops the menu's rise"
 
@@ -556,7 +548,7 @@ wait "$MODAL_POLKIT_PID" 2>/dev/null || true
 hidden "$ARTIFACTS/a11y-modal-closed.json" "Authenticate" ||
     { real_clock; fail G-TRANSIENT-MODAL-CLOCK "modal remained visible after hide"; }
 # Reduced Motion keeps the 100 ms fade.
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 real_clock || fail G-TRANSIENT-MODAL-CLOCK "could not resume real clock"
 cstate '.motion_policy == "fade-only"' "reduced modal policy" 5 ||
     fail G-TRANSIENT-MODAL-CLOCK "reduced motion did not reach compositor"
@@ -578,12 +570,12 @@ wait_log "$modal_red_mark" '^tuna-shell-gtk: transient modal settled after 100 m
 xdotool key Escape
 anim_clock 200
 wait "$MODAL_POLKIT_PID" 2>/dev/null || true
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
 real_clock || fail G-TRANSIENT-MODAL-CLOCK "could not resume real clock"
 cstate '.motion_policy == "full"' "full modal policy" 5 ||
     fail G-TRANSIENT-MODAL-CLOCK "full motion policy did not return"
 # Animations off shows and hides the modal + lightbox at once.
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '.motion_policy == "off"' "off modal policy" 5 ||
     fail G-TRANSIENT-MODAL-CLOCK "animations-off policy did not apply"
 modal_off_mark=$(($(wc -l < "$LOG") + 1))
@@ -604,7 +596,7 @@ showing "$ARTIFACTS/a11y-modal-off.json" "Authenticate" ||
     fail G-TRANSIENT-MODAL-CLOCK "modal did not show with animations off"
 xdotool key Escape
 wait "$MODAL_POLKIT_PID" 2>/dev/null || true
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "restored full modal policy" 5 ||
     fail G-TRANSIENT-MODAL-CLOCK "full motion policy did not return"
 pass G-TRANSIENT-MODAL-CLOCK "modal dialogs and their lightbox fade 0->0.75->1.0 in and 1.0->0.25->0 out over 100 ms ease-out-quad (pixels + frozen clock), keep the fade under Reduced Motion, and appear/hide at once with animations off"
@@ -692,7 +684,7 @@ until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11
 showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "list did not empty after close zoom-out"; }
 # Reduced Motion keeps item fades and drops zoom/group height motion.
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
 cstate '.motion_policy == "fade-only"' "reduced message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not apply"
@@ -721,12 +713,12 @@ wait_log "$grp_red_mark" '^tuna-shell-gtk: transient message-group instant$' 5 |
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not snap group expansion"; }
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-red-clear.json" 20 --press "Clear" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "could not clear reduced notifications"; }
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
 real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
 cstate '.motion_policy == "full"' "full message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "full policy did not return"
 # Animations off snaps message addition at once.
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '.motion_policy == "off"' "off message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "animations-off policy did not apply"
 msg_off_mark=$(($(wc -l < "$LOG") + 1))
@@ -736,7 +728,7 @@ wait_log "$msg_off_mark" '^tuna-shell-gtk: transient message instant$' 5 ||
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-off-clear.json" 20 --press "Clear" ||
     fail G-TRANSIENT-MESSAGE-CLOCK "could not clear off notifications"
 xdotool key Escape
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "restored full message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "full policy did not return"
 pass G-TRANSIENT-MESSAGE-CLOCK "message list items zoom in/out over 100 ms ease-out-quad and groups expand/collapse over 200 ms on the proof clock; Reduced Motion keeps item fades and snaps group height; animations off are instant"
@@ -1262,7 +1254,7 @@ for label in "Suspend" "Restart…" "Power Off…" "Log Out…"; do
     showing "$ARTIFACTS/a11y-lockdown-menu.json" "$label" ||
         fail G-LOCKDOWN-LOG-OUT "baseline power menu lacks '$label'"
 done
-gsettings set org.gnome.desktop.lockdown disable-log-out true
+tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
 sleep 1.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-logout.json" 20 ||
     fail G-LOCKDOWN-LOG-OUT "accessibility dump failed"
@@ -1273,7 +1265,7 @@ for label in "Restart…" "Power Off…" "Log Out…"; do
 done
 showing "$ARTIFACTS/a11y-lockdown-logout.json" "Suspend" ||
     fail G-LOCKDOWN-LOG-OUT "disable-log-out hid Suspend, which GNOME keeps"
-gsettings reset org.gnome.desktop.lockdown disable-log-out
+tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
 sleep 1.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lockdown-logout-restored.json" 20 ||
     fail G-LOCKDOWN-LOG-OUT "accessibility dump failed"
@@ -1286,7 +1278,7 @@ pass G-LOCKDOWN-LOG-OUT "disable-log-out removes Log Out…, Restart… and Powe
 
 # disable-lock-screen: idle never locks, the compositor backstop denies Lock,
 # the Lock button hides, Super+L and ScreenSaver.Lock leave the session unlocked.
-gsettings set org.gnome.desktop.lockdown disable-lock-screen true
+tuna_gsettings_set org.gnome.desktop.lockdown disable-lock-screen true
 cstate '(.lock_screen_allowed | not) and .idle_timeout_ms > 1e18 and (.locked | not)' "lock screen disabled" ||
     fail G-LOCKDOWN-LOCK "disable-lock-screen did not reach the idle lock and the compositor backstop"
 open_qs
@@ -1308,7 +1300,7 @@ fi
 sleep 2
 jq -e '(.locked | not) and (.lock_screen_allowed | not)' "$CSTATE" >/dev/null ||
     fail G-LOCKDOWN-LOCK "the session locked with disable-lock-screen: $(jq -c '{locked, lock_screen_allowed}' "$CSTATE")"
-gsettings reset org.gnome.desktop.lockdown disable-lock-screen
+tuna_gsettings_reset org.gnome.desktop.lockdown disable-lock-screen
 cstate '.lock_screen_allowed and .idle_timeout_ms < 1e18 and (.locked | not)' "lock screen allowed again" ||
     fail G-LOCKDOWN-LOCK "resetting disable-lock-screen did not restore the idle lock and the backstop"
 open_qs
@@ -1339,7 +1331,7 @@ sleep 1
 lockdown_dump run-ran || fail G-LOCKDOWN-COMMAND-LINE "accessibility dump failed"
 hidden "$ARTIFACTS/a11y-lockdown-run-ran.json" "Run a Command" ||
     fail G-LOCKDOWN-COMMAND-LINE "the dialog stayed open after a successful run"
-gsettings set org.gnome.desktop.lockdown disable-command-line true
+tuna_gsettings_set org.gnome.desktop.lockdown disable-command-line true
 sleep 1.5
 lockdown_mark=$(log_mark)
 xdotool key alt+F2
@@ -1349,7 +1341,7 @@ sleep 1
 lockdown_dump run-denied || fail G-LOCKDOWN-COMMAND-LINE "accessibility dump failed"
 hidden "$ARTIFACTS/a11y-lockdown-run-denied.json" "Run a Command" ||
     fail G-LOCKDOWN-COMMAND-LINE "Alt+F2 opened the dialog with disable-command-line"
-gsettings reset org.gnome.desktop.lockdown disable-command-line
+tuna_gsettings_reset org.gnome.desktop.lockdown disable-command-line
 sleep 1.5
 xdotool key alt+F2
 sleep 1.5
@@ -1368,7 +1360,7 @@ pass G-LOCKDOWN-COMMAND-LINE "Alt+F2 opens Run a Command and runs a line; disabl
 # the installed portal's org.gnome.Shell.Screenshot is refused, and
 # screencasts refuse to start.
 shots_before="$(find "$XDG_PICTURES_DIR/Screenshots" -name 'Screenshot From *.png' 2>/dev/null | wc -l)"
-gsettings set org.gnome.desktop.lockdown disable-save-to-disk true
+tuna_gsettings_set org.gnome.desktop.lockdown disable-save-to-disk true
 sleep 1.5
 lockdown_mark=$(log_mark)
 xdotool key shift+Print
@@ -1422,7 +1414,7 @@ if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
         fail G-LOCKDOWN-SAVE-TO-DISK "D-Bus Screencast unexpectedly accepted: $cast_reply"
     case "$cast_reply" in *AccessDenied*) ;; *) fail G-LOCKDOWN-SAVE-TO-DISK "unexpected D-Bus Screencast refusal: $cast_reply" ;; esac
 fi
-gsettings reset org.gnome.desktop.lockdown disable-save-to-disk
+tuna_gsettings_reset org.gnome.desktop.lockdown disable-save-to-disk
 sleep 0.5
 rm -f "$ARTIFACTS/portal-probe-lockdown-restored.png"
 portal_probe lockdown-restored org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-lockdown-restored.png')"
@@ -1470,7 +1462,7 @@ ffmpeg -loglevel error -y -f lavfi -i color=c=0x00ff00:s=64x64 -frames:v 1 -thre
     "$ARTIFACTS/lock café %20.png"
 lock_background_uri=$("$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$ARTIFACTS/lock café %20.png")
 printf '%s\n' "$lock_background_uri" > "$ARTIFACTS/lock-background-file-uri.txt"
-gsettings set org.gnome.desktop.screensaver picture-uri "$lock_background_uri"
+tuna_gsettings_set org.gnome.desktop.screensaver picture-uri "$lock_background_uri"
 sleep 1
 # A live, explicitly consented recording must be revoked when lock engages.
 if [ -n "$PW_PIDS" ] && command -v gst-launch-1.0 >/dev/null 2>&1; then
@@ -1630,7 +1622,7 @@ EOF
     if [ "$peek_role" != "password text" ] || [ "$peek_vis" != "1" ] || [ "$peek_cx" -le 0 ] || [ "$peek_cy" -le 0 ]; then
         fail G-LOCKDOWN-SHOW-PASSWORD "peek icon vanished after revealing the password: $peek_shown"
     fi
-    gsettings set org.gnome.desktop.lockdown disable-show-password true
+    tuna_gsettings_set org.gnome.desktop.lockdown disable-show-password true
     sleep 1
     peek_locked="$(peek_probe locked)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump under disable-show-password failed"
     case "$peek_locked" in "password text|0|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "disable-show-password did not hide peek icon and re-mask text: $peek_locked" ;; esac
@@ -1638,7 +1630,7 @@ EOF
     sleep 0.5
     peek_blocked="$(peek_probe blocked)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after denied peek click failed"
     case "$peek_blocked" in "password text|0|"*) ;; *) fail G-LOCKDOWN-SHOW-PASSWORD "password revealed while disable-show-password was true: $peek_blocked" ;; esac
-    gsettings reset org.gnome.desktop.lockdown disable-show-password
+    tuna_gsettings_reset org.gnome.desktop.lockdown disable-show-password
     sleep 1
     peek_restored="$(peek_probe restored)" || fail G-LOCKDOWN-SHOW-PASSWORD "accessibility dump after reset failed"
     IFS='|' read -r peek_role peek_vis peek_cx peek_cy peek_label <<EOF
@@ -1769,7 +1761,7 @@ EOF
     fi
     pass G-LOCK-KEY "Super+L locks; PAM unlocks; ActiveChanged publishes both transitions; the unlock wakes the screen first"
     # With animations off the curtain moves at once, both ways.
-    gsettings set org.gnome.desktop.interface enable-animations false
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations false
     cstate '(.animations_enabled | not)' "still curtain" ||
         fail G-LOCK-SLIDE "enable-animations false did not reach the compositor"
     curtain_started=$(tval lock_curtain started)
@@ -1779,7 +1771,7 @@ EOF
     anim_clock 20000
     cstate '.animation_clock_manual and (.locked | not)' "locate privacy clock" ||
         fail G-POINTER-TRACE-PRIVATE "could not freeze the unlocked animation clock"
-    gsettings set org.gnome.desktop.interface locate-pointer true
+    tuna_gsettings_set org.gnome.desktop.interface locate-pointer true
     cstate '.cursor.locate_pointer.enabled' "locate privacy enabled" ||
         fail G-POINTER-TRACE-PRIVATE "locate-pointer did not enable"
     locate_lock_frames=$(jq '.cursor.locate_pointer.frames' "$CSTATE")
@@ -1824,18 +1816,18 @@ EOF
         fail G-LOCK-FIRST-PRINTABLE "first wake character was lost, duplicated, or could not authenticate"
     tsettled lock_curtain "$curtain_started" "$curtain_frames" same ||
         fail G-LOCK-SLIDE "with animations off the curtain did not lift at once"
-    gsettings set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
     cstate '.motion_policy == "full"' "curtain motion restored" ||
         fail G-LOCK-SLIDE "enable-animations true did not reach the compositor"
     pass G-LOCK-FIRST-PRINTABLE "a printable wake key becomes exactly one password character and PAM unlocks"
     cstate '(.locked | not) and (.cursor.locate_pointer.active | not) and .cursor.locate_pointer.at == null and .cursor.locate_pointer.count == 0 and .cursor.locate_pointer.frames == 0' "unlock retains no prior ripple" ||
         fail G-POINTER-TRACE-PRIVATE "unlock resurrected pre-lock cursor activity/history"
     snapshot_state "$CSTATE" "$ARTIFACTS/locate-after-dbus-unlock.json"
-    gsettings set org.gnome.desktop.interface locate-pointer false
+    tuna_gsettings_set org.gnome.desktop.interface locate-pointer false
     pass G-POINTER-TRACE-PRIVATE "D-Bus lock during an actual rendered frozen-clock ripple redacts cursor diagnostics; unlock retains no activity/history"
     lock_with_menu_gate
     # Reduced Motion keeps GNOME's opacity change and drops the slide.
-    gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+    tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
     cstate '.motion_policy == "fade-only"' "reduced curtain" ||
         fail G-LOCK-SLIDE "Reduced Motion did not reach the compositor"
     curtain_started=$(tval lock_curtain started)
@@ -1869,7 +1861,7 @@ EOF
         fail G-LOCK-SLIDE "the reduced-motion lock did not unlock"
     cstate '(.transitions.lock_curtain.active | not) and .transitions.lock_curtain.value == null' "reduced curtain gone" 5 ||
         fail G-LOCK-SLIDE "the reduced-motion curtain did not fade off"
-    gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+    tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
     cstate '.motion_policy == "full"' "full motion after the curtain" ||
         fail G-LOCK-SLIDE "the full motion policy did not return"
     pass G-LOCK-SLIDE "the curtain lowers on lock and lifts only after PAM on GNOME's exact curves; fades only under Reduced Motion; instant with animations off"
@@ -1945,7 +1937,7 @@ EOF
 
     # Reduced Motion keeps the opacity change and drops the translation
     # and scale; with animations off the pages switch at once.
-    gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+    tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
     cstate '.motion_policy == "fade-only"' "reduced unlock dialog" ||
         fail G-LOCK-CURTAIN-POLICY "Reduced Motion did not reach the session"
     curtain_here
@@ -1968,10 +1960,10 @@ EOF
     curtain_after 150
     curtain line "settled page=clock progress=0.0000" ||
         fail G-LOCK-CURTAIN-POLICY "the reduced-motion clock did not settle"
-    gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+    tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
     cstate '.motion_policy == "full"' "full unlock dialog motion" ||
         fail G-LOCK-CURTAIN-POLICY "the full motion policy did not return"
-    gsettings set org.gnome.desktop.interface enable-animations false
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations false
     cstate '(.animations_enabled | not)' "unlock dialog without animations" ||
         fail G-LOCK-CURTAIN-POLICY "enable-animations false did not reach the session"
     curtain_here
@@ -1986,7 +1978,7 @@ EOF
         fail G-LOCK-CURTAIN-POLICY "with animations off the clock did not come back at once"
     curtain line "settled page=clock progress=0.0000" ||
         fail G-LOCK-CURTAIN-POLICY "with animations off the clock did not settle at once"
-    gsettings set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
     cstate '.motion_policy == "full"' "unlock dialog motion restored" ||
         fail G-LOCK-CURTAIN-POLICY "enable-animations true did not reach the session"
     pass G-LOCK-CURTAIN-POLICY "Reduced Motion keeps the unlock dialog's 300 ms fade without motion; with animations off it switches at once"
@@ -2147,7 +2139,7 @@ EOF
         fail G-LOCK-CURTAIN-HINT "the hint did not settle 300 ms after the watch"
     # power-save-mode-changed hides it at once; it shows again only after
     # the next input and another 4 s.
-    gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+    tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
     cstate '.motion_policy == "fade-only"' "reduced hint" ||
         fail G-LOCK-CURTAIN-HINT "Reduced Motion did not reach the session"
     curtain_here
@@ -2165,8 +2157,8 @@ EOF
     curtain_after 150
     curtain line "hint settled opacity=1.000" ||
         fail G-LOCK-CURTAIN-HINT "under Reduced Motion the hint did not settle"
-    gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-    gsettings set org.gnome.desktop.interface enable-animations false
+    tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations false
     cstate '(.animations_enabled | not)' "hint without animations" ||
         fail G-LOCK-CURTAIN-HINT "enable-animations false did not reach the session"
     curtain_here
@@ -2180,7 +2172,7 @@ EOF
         fail G-LOCK-CURTAIN-HINT "with animations off the hint did not show at once"
     curtain line "hint settled opacity=1.000" ||
         fail G-LOCK-CURTAIN-HINT "with animations off the hint did not settle at once"
-    gsettings set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
     cstate '.motion_policy == "full"' "hint motion restored" ||
         fail G-LOCK-CURTAIN-HINT "the full motion policy did not return"
     pass G-LOCK-CURTAIN-HINT "the hint stays hidden until 4 s of idle, then fades in over 300 ms ease-out cubic on the frozen clock; a power-save change hides it at once; Reduced Motion keeps the fade and animations off show it at once"
@@ -2189,7 +2181,7 @@ EOF
     # three-finger swipe (natural scrolling: fingers up lift the curtain)
     # and a two-finger scroll ended by the axis stop, over
     # TOUCHPAD_BASE_HEIGHT, released on the touchpad thresholds.
-    gsettings set org.gnome.desktop.peripherals.touchpad natural-scroll true
+    tuna_gsettings_set org.gnome.desktop.peripherals.touchpad natural-scroll true
     scroll_phase() {
         swipe_sequence=$((swipe_sequence + 1))
         printf '{"phase":"scroll","dx":0,"dy":%s,"stop":%s,"sequence":%s}\n' \
@@ -2250,14 +2242,14 @@ EOF
     cstate '(.locked | not)' "touchpad-lifted prompt unlocked through PAM" 15 ||
         fail G-LOCK-CURTAIN-TOUCHPAD "the prompt a touchpad scroll lifted did not unlock through PAM"
     real_clock || fail G-LOCK-CURTAIN-TOUCHPAD "removing the clock file did not resume real time"
-    gsettings reset org.gnome.desktop.peripherals.touchpad natural-scroll
+    tuna_gsettings_reset org.gnome.desktop.peripherals.touchpad natural-scroll
     pass G-LOCK-CURTAIN-TOUCHPAD "an injected three-finger swipe and a two-finger scroll ended by the axis stop lift the curtain and settle on swipeTracker.js's touchpad projection; the lifted prompt unlocks through PAM"
 
     # A short idle policy must fade, cancel on activity, then latch only
     # after the configured lock delay. Waking the blank stage cannot unlock.
-    gsettings set org.gnome.desktop.interface enable-animations true
-    gsettings set org.gnome.desktop.screensaver lock-delay 15
-    gsettings set org.gnome.desktop.session idle-delay 2
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_set org.gnome.desktop.screensaver lock-delay 15
+    tuna_gsettings_set org.gnome.desktop.session idle-delay 2
     cstate '.idle_timeout_ms == 17000' "short idle policy" 5 || fail G-IDLE-FADE "idle policy not applied"
     xdotool mousemove --window "$WID" 20 $((HEIGHT - 20))
     cstate '(.locked | not) and .idle_blank_alpha > 0.25 and .idle_blank_alpha < 0.95' "idle fade" 10 ||
@@ -2278,9 +2270,9 @@ EOF
     xdotool type --delay 30 "$UNLOCK_PASSWORD"
     xdotool key Return
     cstate '(.locked | not)' "idle lock authenticated" 15 || fail G-IDLE-FADE "idle lock failed to unlock through PAM"
-    gsettings set org.gnome.desktop.session idle-delay 300
-    gsettings set org.gnome.desktop.screensaver lock-delay 0
-    gsettings reset org.gnome.desktop.screensaver picture-uri
+    tuna_gsettings_set org.gnome.desktop.session idle-delay 300
+    tuna_gsettings_set org.gnome.desktop.screensaver lock-delay 0
+    tuna_gsettings_reset org.gnome.desktop.screensaver picture-uri
     pass G-IDLE-FADE "idle fade cancels on activity, blanks before lock-delay, and wake keeps PAM mandatory"
     # Include every lock wake, rejection and accepted unlock above, while
     # keeping the evidence separate from unrelated authentication dialogs.

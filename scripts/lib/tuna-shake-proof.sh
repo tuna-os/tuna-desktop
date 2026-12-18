@@ -16,7 +16,7 @@
 #                    in-between sizes
 
 shake_setup() {
-    gsettings reset org.tuna.shell.pointer shake-to-find
+    tuna_gsettings_reset org.tuna.shell.pointer shake-to-find
 }
 
 # shake_pointer: eight quick 300 px strokes over the bare desktop.
@@ -40,8 +40,8 @@ shake_drawn() {
 
 shake_gates() {
     "$PY" "$ROOT/scripts/lib/cursor-proof-theme.py" "$XDG_DATA_HOME/icons"
-    gsettings set org.gnome.desktop.interface cursor-theme 'TunaProof'
-    gsettings set org.gnome.desktop.interface cursor-size 24
+    tuna_gsettings_set org.gnome.desktop.interface cursor-theme 'TunaProof'
+    tuna_gsettings_set org.gnome.desktop.interface cursor-size 24
     xdotool mousemove --window "$WID" 300 450
     cstate '.cursor.theme == "TunaProof" and .cursor.image_theme == "TunaProofBase" and .cursor.drawn == [24, 24]' "24px proof cursor" ||
         fail G-SHAKE-OFF "the proof cursor theme did not draw its 24px image"
@@ -57,7 +57,7 @@ shake_gates() {
         fail G-SHAKE-OFF "the actual cursor is not the 24px image"
     pass G-SHAKE-OFF "off by default, as GNOME 51 has no shake to find: a shake leaves the 24px cursor"
 
-    gsettings set org.tuna.shell.pointer shake-to-find true
+    tuna_gsettings_set org.tuna.shell.pointer shake-to-find true
     cstate '.cursor.shake.enabled' "shake to find on" ||
         fail G-SHAKE-GROW "the compositor did not take shake-to-find"
     anim_clock 1000
@@ -94,7 +94,7 @@ shake_gates() {
         fail G-SHAKE-DRAG "a drag counted as a shake"
     pass G-SHAKE-DRAG "shaking with a button held does not enlarge the cursor"
 
-    gsettings set org.gnome.desktop.interface enable-animations false
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations false
     sleep 1
     anim_clock 5000
     shake_pointer
@@ -102,13 +102,13 @@ shake_gates() {
         fail G-SHAKE-REDUCED "the shake was not detected with animations off"
     shake_drawn 3 72 "jumped to 3x" ||
         fail G-SHAKE-REDUCED "with animations off the cursor did not jump to 3x at once"
-    gsettings reset org.gnome.desktop.interface enable-animations
+    tuna_gsettings_reset org.gnome.desktop.interface enable-animations
     pass G-SHAKE-REDUCED "with animations off the cursor jumps to 3x with no in-between size"
 
     real_clock
-    gsettings reset org.tuna.shell.pointer shake-to-find
+    tuna_gsettings_reset org.tuna.shell.pointer shake-to-find
     cstate '.cursor.shake.enabled == false and .cursor.shake.magnification == 1' "shake to find off" ||
         fail G-SHAKE-REDUCED "turning shake to find off left the cursor enlarged"
-    gsettings reset org.gnome.desktop.interface cursor-theme
-    gsettings reset org.gnome.desktop.interface cursor-size
+    tuna_gsettings_reset org.gnome.desktop.interface cursor-theme
+    tuna_gsettings_reset org.gnome.desktop.interface cursor-size
 }

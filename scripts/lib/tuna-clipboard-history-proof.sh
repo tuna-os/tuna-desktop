@@ -137,7 +137,7 @@ clipboard_history_proof() {
     pass G-CLIPBOARD-OFF "with org.tuna.shell.clipboard off (GNOME 51 has no clipboard history) a copy shows no indicator and Super+Shift+V opens nothing"
 
     # G-CLIPBOARD-HISTORY
-    gsettings set org.tuna.shell.clipboard enabled true
+    tuna_gsettings_set org.tuna.shell.clipboard enabled true
     clip_log "clipboard history on" 10 ||
         fail G-CLIPBOARD-HISTORY "the compositor never turned the history on"
     sleep 1
@@ -349,7 +349,7 @@ clipboard_history_proof() {
         fail G-CLIPBOARD-CLEAR "pasting after Clear clipboard still returned content"
     pass G-CLIPBOARD-CLEAR "Clear All empties History while keeping the current clipboard, and Clear clipboard hides the indicator and leaves nothing to paste"
 
-    gsettings reset org.tuna.shell.clipboard enabled
+    tuna_gsettings_reset org.tuna.shell.clipboard enabled
     kill "$CLIP_PID" 2>/dev/null || true
     wait "$CLIP_PID" 2>/dev/null || true
 }
