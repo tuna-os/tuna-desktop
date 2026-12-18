@@ -4,8 +4,9 @@ pull request reaches them with the `self-hosted` label, and the rest of the
 repository's own runs only while CI_RUNNERS is `karnataka`. Fork pull
 requests never reach them, and drafts and bot pull requests only with the label.
 
-One job is the exception: gtk-shell always runs on the pool, because its
-shellcheck of the monolith proof starves GitHub-hosted runners. Its
+One job is the exception: gtk-shell-shard (the gtk-shell lane's shards)
+always runs on the pool, because its shellcheck of the monolith proof
+starves GitHub-hosted runners. Its
 dedicated expression keeps the same safeguards (no fork pull requests, no
 merge groups, CI_RUNNERS=hosted still keeps it hosted) and is evaluated
 against its own matrix below.
@@ -78,10 +79,10 @@ def runs_on_lines():
 
 def gtk_shell_runs_on():
     lines = WORKFLOW.read_text().splitlines()
-    for line in lines[lines.index('  gtk-shell:'):]:
+    for line in lines[lines.index('  gtk-shell-shard:'):]:
         if line.strip().startswith('runs-on:'):
             return line.split('runs-on:', 1)[1].strip()
-    raise AssertionError('the gtk-shell job has no runs-on')
+    raise AssertionError('the gtk-shell-shard job has no runs-on')
 
 
 def expressions():

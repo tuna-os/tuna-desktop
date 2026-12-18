@@ -214,18 +214,24 @@ class RetentionTests(unittest.TestCase):
         return result
 
     def prepare_journey(self):
-        step = next(step for step in self.jobs['journey']['steps']
+        step = next(step for step in self.jobs['journey-shard']['steps']
                     if step.get('run', '').startswith('scripts/ci-prepare-artifacts '))
         self.assertEqual(step['if'], 'always()')
         result = subprocess.run(['sh', '-ec', step['run']], cwd=self.root,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def upload_root(self, job, name):
+    def upload_root(self, job, name, path=None):
+        # A shard's upload may hold several roots (journey-shard uploads
+        # journey-artifacts/ and package-artifacts/installed/); the
+        # aggregator merges them into the journey-shots and gtk-shell
+        # artifacts at the same relative paths.
         step = next(step for step in self.jobs[job]['steps']
                     if step.get('with', {}).get('name') == name)
         self.assertEqual(step['if'], 'always()')
-        return self.root / step['with']['path']
+        paths = step['with']['path'].split()
+        self.assertIn(path or paths[0], paths)
+        return self.root / (path or paths[0])
 
     def test_failed_matcher_preserves_output_trace_and_status_in_both_uploads(self):
         text = switch_log(times=(0.0, 300.0))
@@ -251,12 +257,13 @@ class RetentionTests(unittest.TestCase):
         (controls / 'private-state.txt').write_text('unrelated fixture state')
         os.mkfifo(controls / 'audio-events')
         self.prepare_journey()
-        journey = self.upload_root('journey', 'journey-shots') / 'installed-controls'
+        journey = self.upload_root('journey-shard', 'journey-shard-${{ matrix.shard }}',
+                                   'journey-artifacts/') / 'installed-controls'
         self.assertEqual({p.name for p in journey.iterdir()},
                          {'nested.log', 'grid-anim-samples-next-again.txt'})
         for name in ('nested.log', 'grid-anim-samples-next-again.txt'):
             self.assertEqual((journey / name).read_bytes(), (controls / name).read_bytes())
-            gtk = self.upload_root('gtk-shell', 'gtk-shell')
+            gtk = self.upload_root('gtk-shell-shard', 'gtk-shell-shard-${{ matrix.shard }}')
             self.assertTrue((gtk / name).is_file())
         self.assertFalse((controls / 'audio-events').exists())
 

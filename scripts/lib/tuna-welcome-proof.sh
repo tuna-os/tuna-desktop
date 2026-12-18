@@ -80,11 +80,11 @@ welcome_proof() {
     welcome_restart G-WELCOME-ONCE
     welcome_layer_is false 5 || fail G-WELCOME-ONCE "the dialog came back for a recorded version"
     # 40.0 is after 40.beta: not due. Anything before it is.
-    gsettings set org.gnome.shell "$WELCOME_KEY" "'40.0'"
+    tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "'40.0'"
     welcome_restart G-WELCOME-ONCE
     welcome_layer_is false 5 || fail G-WELCOME-ONCE "40.0 showed the dialog"
     [ "$(welcome_key)" = "'40.0'" ] || fail G-WELCOME-ONCE "a not-due session rewrote the key to $(welcome_key)"
-    gsettings set org.gnome.shell "$WELCOME_KEY" "'3.38'"
+    tuna_gsettings_set org.gnome.shell "$WELCOME_KEY" "'3.38'"
     welcome_restart G-WELCOME-ONCE
     welcome_layer_is true 10 || fail G-WELCOME-ONCE "3.38 predates 40.beta but did not show the dialog"
     [ "$(welcome_key)" = "'51.0'" ] || fail G-WELCOME-ONCE "the key is $(welcome_key) after showing"
@@ -100,7 +100,7 @@ welcome_proof() {
 
     # No gnome-tour: nothing opens, yet GNOME still records the version.
     rm -f "$tour_marker" "$ARTIFACTS/tour-share/applications/org.gnome.Tour.desktop"
-    gsettings reset org.gnome.shell "$WELCOME_KEY"
+    tuna_gsettings_reset org.gnome.shell "$WELCOME_KEY"
     welcome_restart G-WELCOME-NO-TOUR
     welcome_layer_is false 5 || fail G-WELCOME-NO-TOUR "the dialog opened without gnome-tour"
     [ "$(welcome_key)" = "'51.0'" ] ||

@@ -54,12 +54,12 @@ port_start() {
     chmod +x "$port_dir/wrapper"
     sed "s|^exec = .*|exec = \"$port_dir/wrapper\"|" \
         "$ROOT/share/tuna/extensions/$port_id.toml" >"$port_manifest"
-    gsettings set org.tuna.shell.extensions enabled-extensions "['$port_id']"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$port_id']"
 }
 
 port_stop() {
     xdotool key Escape
-    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$port_manifest"
 }
 
