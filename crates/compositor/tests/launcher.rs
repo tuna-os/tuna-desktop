@@ -802,6 +802,62 @@ fn verified_launcher_takes_focus_with_token_and_returns_focus_on_close_or_unfocu
     assert_eq!(manager.model().focused(), Some(first_id));
 }
 
+/// GTK's `gtk_window_present` mints a token for each of the shell's own
+/// surfaces (the workspace switcher popup on Super+Page_Down, OSDs,
+/// menus) and activates the surface with it. The supervised shell's
+/// token still activates (the launcher above), but it starts no startup
+/// sequence: a busy cursor there redraws the output under the pointer, a
+/// secondary GNOME's MonitorGroup leaves untouched (drm-dual
+/// `D-WORKSPACE-SLIDE-MULTI`).
+#[test]
+fn shell_minted_tokens_never_show_the_busy_cursor() {
+    let mut comp = TestCompositor::new();
+    comp.state.add_output("DP-1", None, 1280, 800);
+    let mut manager = comp.window_manager();
+    let mut shell = connect_shell(&mut comp);
+    let mut app = connect_host(&mut comp);
+    pump(&mut comp, &mut manager, &mut [&mut shell, &mut app]);
+    let _win = create_window(&mut app, "App", Some("org.example.App"), Some((400, 300)));
+    pump(&mut comp, &mut manager, &mut [&mut shell, &mut app]);
+    let app_id = window_id_by_title(&manager, "App");
+    assert_eq!(manager.model().focused(), Some(app_id));
+
+    // The popup's surface: the shell holds neither keyboard focus nor an
+    // input serial, as when its key grab fires.
+    let qh = shell.queue.handle();
+    let popup = shell
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    popup.commit();
+    let tok = shell
+        .client
+        .activation
+        .as_ref()
+        .unwrap()
+        .get_activation_token(&qh, ());
+    tok.set_surface(&popup);
+    tok.commit();
+    pump(&mut comp, &mut manager, &mut [&mut shell, &mut app]);
+    let token = shell.client.token.take().expect("shell minted token");
+    assert!(
+        !comp.state.startup.pending(std::time::Instant::now()),
+        "a shell-minted token starts no startup sequence"
+    );
+    shell
+        .client
+        .activation
+        .as_ref()
+        .unwrap()
+        .activate(token, &popup);
+    pump(&mut comp, &mut manager, &mut [&mut shell, &mut app]);
+    assert!(!comp.state.startup.pending(std::time::Instant::now()));
+    assert_eq!(manager.model().focused(), Some(app_id));
+    assert!(!manager.demands_attention(app_id));
+}
+
 #[test]
 fn host_client_and_mismatched_sandbox_claiming_launcher_id_are_refused() {
     let mut comp = TestCompositor::new();
