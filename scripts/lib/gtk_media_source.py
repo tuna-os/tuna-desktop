@@ -56,6 +56,32 @@ def main():
             (artifacts / filename).unlink(missing_ok=True)
         return
     build = artifacts / "media-build-source.json"
+    if command == "merge":
+        # The sharded proof (scripts/tuna-gtk-shell-proof --shard N): every
+        # gate shard built the same clean source and launched its own
+        # session; ARTIFACTS holds their merged frames and assertions
+        # (scripts/lib/tuna-proof-shards.py merge). Record each shard's
+        # launched ELFs, then seal the merged frames once, as finish does.
+        shards = [Path(shard) for shard in tail]
+        if not shards:
+            raise ValueError("merge needs the gate shards' artifact directories")
+        builds = [json.loads((shard / "media-build-source.json").read_text()) for shard in shards]
+        if any(value != builds[0] for value in builds) or source(root) != builds[0]:
+            raise ValueError("the shards did not all build this clean source")
+        launched = [json.loads((shard / "media-source.json").read_text()) for shard in shards]
+        for value in launched:
+            elfs = value.get("launched_elfs", {})
+            if (value.get("environment") != "nested-gtk" or value.get("tracked_source_clean") is not True or
+                    set(elfs) != {"tuna-compositor", "tuna-shell-gtk"} or
+                    {key: item for key, item in value.items()
+                     if key not in ("launched_elfs", "environment", "tracked_source_clean")} != builds[0]):
+                raise ValueError("a shard's launch evidence differs from its clean build")
+        merged = dict(launched[0])
+        merged["shards"] = [{"shard": shard.name, "launched_elfs": value["launched_elfs"]}
+                            for shard, value in zip(shards, launched)]
+        build.write_text(json.dumps(builds[0], sort_keys=True) + "\n")
+        (artifacts / "media-source.json").write_text(json.dumps(merged, sort_keys=True, indent=2) + "\n")
+        command = "finish"
     if command == "begin":
         (artifacts / "media-source.json").unlink(missing_ok=True)
         (artifacts / "media-capture.json").unlink(missing_ok=True)
@@ -82,7 +108,8 @@ def main():
         (artifacts / "media-capture.json").write_text(json.dumps(capture, sort_keys=True, indent=2) + "\n")
         return
     if command != "launch" or len(tail) != 1:
-        raise ValueError("expected begin|finish ROOT ARTIFACTS or launch ROOT ARTIFACTS COMPOSITOR_PID")
+        raise ValueError("expected begin|finish ROOT ARTIFACTS, launch ROOT ARTIFACTS COMPOSITOR_PID "
+                         "or merge ROOT ARTIFACTS SHARD...")
     expected = json.loads(build.read_text())
     if source(root) != expected:
         raise ValueError("source changed between actual media build and launch")
