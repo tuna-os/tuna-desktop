@@ -83,7 +83,11 @@ mod tests {
 
     #[test]
     fn identifies_sandbox_and_host() {
-        let dir = std::env::temp_dir().join(format!("tuna-portal-caller-{}", std::process::id()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("tuna-portal-caller-{}-{nanos}", std::process::id()));
         let root = dir.join("7/root");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(dir.join("8/root")).unwrap();
