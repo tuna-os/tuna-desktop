@@ -49,7 +49,7 @@ pub enum Service {
 }
 
 impl Service {
-    pub const ALL: [Service; 14] = [
+    pub const ALL: [Service; 15] = [
         Service::DisplayConfig,
         Service::MutterX11,
         Service::IdleMonitor,
