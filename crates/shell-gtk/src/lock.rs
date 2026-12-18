@@ -1021,6 +1021,16 @@ impl LockUi {
                 rows.append(&item);
             }
             popover.set_child(Some(&rows));
+            // Closing the menu must not leave keyboard focus on the power
+            // button: typing keeps going to the password prompt.
+            {
+                let entry = entry.clone();
+                popover.connect_closed(move |_| {
+                    if entry.current().is_sensitive() && entry.current().is_mapped() {
+                        entry.focus();
+                    }
+                });
+            }
             power.set_popover(Some(&popover));
         }
         bar.append(&power);
