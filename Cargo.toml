@@ -17,6 +17,7 @@ members = [
     "crates/dictation",
     "crates/osk",
     "crates/output",
+    "crates/portal-accounts",
     "crates/shell-control-schema",
     "crates/shell-host",
     "crates/shell-gtk",
