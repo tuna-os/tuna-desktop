@@ -30,6 +30,10 @@ fi
 
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 DISPLAY_ARG=""
 ARTIFACTS="$ROOT/journey-artifacts"
 SOCKET="tuna-journey-$$"
@@ -276,8 +280,8 @@ shot "01-baseline.png"
 
 # A desktop key changes while the shell runs; assert its live panel clock.
 # A private keyfile backend avoids writing the host user's preferences.
-gsettings set org.gnome.desktop.interface clock-show-date false
-gsettings set org.gnome.desktop.interface clock-format '12h'
+tuna_gsettings_set org.gnome.desktop.interface clock-show-date false
+tuna_gsettings_set org.gnome.desktop.interface clock-format '12h'
 clock_12h_ok=0
 for _ in $(seq 1 20); do
     if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-settings-live.json" 10 >/dev/null 2>&1 &&
@@ -297,7 +301,7 @@ else
 fi
 keep_state 01b-settings-live
 shot "01b-settings-live.png"
-gsettings set org.gnome.desktop.interface clock-format '24h'
+tuna_gsettings_set org.gnome.desktop.interface clock-format '24h'
 clock_24h_ok=0
 for _ in $(seq 1 20); do
     if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-settings-restore.json" 10 >/dev/null 2>&1 &&

@@ -844,6 +844,10 @@ if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ]; then
 fi
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 # shellcheck source=scripts/lib/tuna-state-snapshot.sh
 . "$ROOT/scripts/lib/tuna-state-snapshot.sh"
 DISPLAY_ARG=""
@@ -1381,7 +1385,7 @@ grid_hover_proof() {
 # place, and the grid is saved to org.gnome.shell app-picker-layout.
 # The earlier folder drop persisted its catalog. Give this reorder proof
 # an explicit starting order before asserting exact positions 0, 1 and 2.
-gsettings set org.gnome.shell app-picker-layout "[{'tuna-move-One.desktop': <{'position': <0>}>, 'tuna-move-Three.desktop': <{'position': <1>}>, 'tuna-move-Two.desktop': <{'position': <2>}>}]"
+tuna_gsettings_set org.gnome.shell app-picker-layout "[{'tuna-move-One.desktop': <{'position': <0>}>, 'tuna-move-Three.desktop': <{'position': <1>}>, 'tuna-move-Two.desktop': <{'position': <2>}>}]"
 for n in One Two Three; do
     printf '[Desktop Entry]\nName=AAA Move %s\nExec=true\nType=Application\n' "$n" \
         >"$XDG_DATA_HOME/applications/tuna-move-$n.desktop"
@@ -1741,7 +1745,7 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.tray || \
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
     export GSETTINGS_SCHEMA_DIR
 fi
-gsettings set org.tuna.shell.tray enabled true
+tuna_gsettings_set org.tuna.shell.tray enabled true
 # Installed older Shell schemas can lack newer monitor bindings even though
 # org.gnome.shell exists. Preserve their bindings in a private fixture overlay.
 "$PY" "$ROOT/scripts/lib/tuna-keybinding-schema.py" "$ARTIFACTS/schemas"
@@ -1772,7 +1776,7 @@ if [ "$APP_MENU_ONLY" = 1 ]; then
     # G-APP-MENU-FLATPAK: a Flatpak installation and a recording flatpak.
     am_seed_flatpak
 else
-    gsettings set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
 fi
 # G-EXT-RESTORE: a GNOME home Tiling Shell left behind (himachal,
 # migrated from Bluefin): maximize and toggle-tiled-left cleared, the
@@ -1802,12 +1806,12 @@ case ":${GSETTINGS_SCHEMA_DIR:-}:" in
 *) GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}" ;;
 esac
 export GSETTINGS_SCHEMA_DIR
-gsettings set org.gnome.shell.extensions.tilingshell overridden-settings \
+tuna_gsettings_set org.gnome.shell.extensions.tilingshell overridden-settings \
     '{"org.gnome.mutter.keybindings":{"toggle-tiled-right":"['"'"'<Super>Right'"'"']","toggle-tiled-left":"['"'"'<Super>Left'"'"']"},"org.gnome.desktop.wm.keybindings":{"maximize":"['"'"'<Super>Up'"'"']","unmaximize":"['"'"'<Super>Down'"'"']"}}'
-gsettings set org.gnome.desktop.wm.keybindings maximize "[]"
-gsettings set org.gnome.mutter.keybindings toggle-tiled-left "[]"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "[]"
+tuna_gsettings_set org.gnome.mutter.keybindings toggle-tiled-left "[]"
 # Changed by the user since: kept.
-gsettings set org.gnome.desktop.wm.keybindings unmaximize "['<Super>Down', '<Alt>F5']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings unmaximize "['<Super>Down', '<Alt>F5']"
 # Media settings are also exercised on lean hosts without gsd's schema.
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.settings-daemon.plugins.media-keys; then
     mkdir -p "$ARTIFACTS/schemas"
@@ -1906,7 +1910,7 @@ if ! gsettings range org.gnome.desktop.a11y.interface reduced-motion >/dev/null 
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
 # Tuna Desktop's own keys (scroll mode, #1497) for the compositor and shell
 # under test, whether or not the host has the package's schema installed.
 if ! gsettings range org.tuna.shell.strip focus-indicator >/dev/null 2>&1; then
@@ -1932,7 +1936,7 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.shell.world-clocks;
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
-gsettings reset org.gnome.shell.world-clocks locations
+tuna_gsettings_reset org.gnome.shell.world-clocks locations
 # Wellbeing schemas for hosts without gsettings-desktop-schemas 51/52 (#354, #1640).
 # The shell reads them live from startup, so they must exist before the
 # nested session launches; after that the gates drive the real keys.
@@ -1953,9 +1957,9 @@ if [ -n "$wellbeing_fixtures" ]; then
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
-gsettings reset org.gnome.desktop.calendar week-start-day
-gsettings reset org.gnome.desktop.calendar show-weekdate
-gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled false
+tuna_gsettings_reset org.gnome.desktop.calendar week-start-day
+tuna_gsettings_reset org.gnome.desktop.calendar show-weekdate
+tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled false
 # GNOME's welcome dialog (#1196) opens on a fresh session; every other
 # slice starts as if it had been shown, and --welcome-only starts fresh
 # with gnome-tour (a stub that records its launch) installed.
@@ -1976,21 +1980,21 @@ NoDisplay=true
 DESKTOP
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
-    gsettings reset org.gnome.shell welcome-dialog-last-shown-version
+    tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version
 else
-    gsettings set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
+    tuna_gsettings_set org.gnome.shell welcome-dialog-last-shown-version "'99999'"
 fi
 # Candidate and thumbnail pixel gates assume GNOME's blue accent; pin it so
 # a vendor default (orange on Ubuntu) cannot move the highlight (#566).
 # Hosts without the key fall back to libadwaita's built-in blue.
 if gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
-    gsettings set org.gnome.desktop.interface accent-color 'blue'
+    tuna_gsettings_set org.gnome.desktop.interface accent-color 'blue'
 fi
 # An out-of-process Settings portal would read the runner's own dconf
 # database rather than this proof's keyfile; pin blue there as well.
 # Ephemeral CI workers only; never fail the proof on it.
 env -u GSETTINGS_BACKEND -u XDG_CONFIG_HOME GSETTINGS_BACKEND=dconf \
-    gsettings set org.gnome.desktop.interface accent-color 'blue' >/dev/null 2>&1 || true
+    tuna_gsettings_set org.gnome.desktop.interface accent-color 'blue' >/dev/null 2>&1 || true
 echo "tuna-gtk-shell-proof: accent setup: keyfile: $(gsettings get org.gnome.desktop.interface accent-color 2>&1) gtk-theme: $(gsettings get org.gnome.desktop.interface gtk-theme 2>&1) host-dconf: $(env -u GSETTINGS_BACKEND -u XDG_CONFIG_HOME GSETTINGS_BACKEND=dconf gsettings get org.gnome.desktop.interface accent-color 2>&1)"
 # Quick-settings daemons: stubs on a private "system" bus (#55), a fake
 # backlight, and a fake wpctl that records the sink volume.
@@ -2279,7 +2283,7 @@ fi
 # Persist the disabled policy before the GTK publisher starts. The portal
 # probe must observe it on first acquisition, before testing live toggles.
 if [ "$ONLY_NO_CAMERA_POLICY" = 0 ]; then
-    gsettings set org.gnome.desktop.privacy disable-camera true
+    tuna_gsettings_set org.gnome.desktop.privacy disable-camera true
 fi
 if [ -n "$PAM_ON" ]; then
     env IBUS_ADDRESS="unix:path=$ARTIFACTS/not-the-private-ibus" \
@@ -2908,13 +2912,13 @@ xwayland_grab_gate() {
 # keeps focus. The probe reads the shell's keyboard layer (tuna-osk) from
 # the state file, as tuna-osk-proof does.
 osk_input_panel_gate() {
-    gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+    tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
     # GSettings' keyfile backend reaches the shell through file monitoring.
     sleep 3
     protocol_probe G-OSK-INPUT-PANEL text-input-v2
     cstate 'all(.layers[]; .namespace != "tuna-osk")' "keyboard gone with the field" 5 ||
         fail G-OSK-INPUT-PANEL "the keyboard outlived the probe's field"
-    gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+    tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
     pass G-OSK-INPUT-PANEL "zwp_text_input_manager_v3 2 with the on-screen keyboard enabled: a focused field opens no keyboard until show_input_panel; hide_input_panel closes it while the field keeps focus; show_input_panel opens it again; set_available_actions([none]) raises invalid_action ($(grep '^ok zwp' "$ARTIFACTS/protocol-text-input-v2.log" | sed 's/.*: //'))"
 }
 
@@ -3771,7 +3775,7 @@ EXT
     EXT_TRAY_PID=$!
     ext_retry ext_shows showing "Tuna Desktop Tray Probe" || ext_fail "the tray probe never showed"
     EXT_ENABLED="['$EXT_ID', '$EXT_OTHER_ID']"
-    gsettings set org.tuna.shell.extensions enabled-extensions "$EXT_ENABLED"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "$EXT_ENABLED"
     # The host has processed this settings change when the witness runs.
     # The sample does not exist yet, and nothing reloads or toggles settings
     # after the sample manifest is installed.
@@ -3857,7 +3861,7 @@ EXT
         ext_fail "the tray item did not come back when the manifest was removed"
     [ "$(wc -l <"$EXT_OTHER_STARTS")" = 1 ] &&
         ext_shows showing "Extension witness" || ext_fail "sample changes disturbed the witness"
-    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     ext_retry ext_field "$EXT_OTHER_ID" state off &&
         ext_retry ext_shows hidden "Extension witness" || ext_fail "the witness did not stop when disabled"
     rm -f "$EXT_OTHER_MANIFEST"
@@ -3956,11 +3960,11 @@ capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification
 EXT
     done
     guard_fail() {
-        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
         rm -f "$ext_dir/org.tuna.extensions.Ticker.toml" "$ext_dir/org.tuna.extensions.Idle.toml"
         fail G-EXTENSIONS-CRASH-GUARD "$1"
     }
-    gsettings set org.tuna.shell.extensions enabled-extensions \
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions \
         "['org.tuna.extensions.Ticker', 'org.tuna.extensions.Idle']"
     ext_guard_wait org.tuna.extensions.Ticker running || guard_fail "Ticker never ran"
     ext_guard_wait org.tuna.extensions.Idle running || guard_fail "Idle never ran"
@@ -3995,7 +3999,7 @@ EXT
         --method org.tuna.Shell.Extensions.Restart org.tuna.extensions.Ticker >/dev/null ||
         guard_fail "Restart did not answer"
     ext_guard_wait org.tuna.extensions.Ticker running || guard_fail "Restart did not bring the extension back"
-    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$ext_dir/org.tuna.extensions.Ticker.toml" "$ext_dir/org.tuna.extensions.Idle.toml"
     pass G-EXTENSIONS-CRASH-GUARD "a shell killed while drawing a busy extension restarts with that extension held back and an idle one running; Restart brings it back"
 }
@@ -4020,7 +4024,7 @@ valent_gate() {
     VALENT_PID=$!
     valent_fail() {
         kill "$VALENT_PID" 2>/dev/null || true
-        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
         xdotool key Escape
         fail G-VALENT-QS "$1"
     }
@@ -4031,7 +4035,7 @@ valent_gate() {
     printf '[Desktop Entry]\nType=Application\nName=Valent\nExec=true\nNoDisplay=true\n' \
         >"$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
     sed "s|^exec = .*|exec = \"$VALENT_BIN\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
-    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
     # Open Quick Settings, then the tile's menu.
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     sleep 2
@@ -4086,7 +4090,7 @@ valent_gate() {
     showing "$VALENT_DUMP" "Off" || valent_fail "the tile did not show Off once Valent stopped"
     xdotool key Escape
     kill "$VALENT_PID" 2>/dev/null || true
-    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$VALENT_MANIFEST" "$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
     pass G-VALENT-QS "Valent's tile names the connected device; its menu lists both devices with battery and connection, every action reaches Valent's D-Bus API, and the tile stops the service"
 }
@@ -4128,14 +4132,14 @@ command_menu_gate() {
     cmd_centre() { jq -r --arg n "$1" '[.[] | select(.showing and .name == $n and .bounds != null) | .bounds] | .[0] | "\(.[0] + (.[2] / 2 | floor)) \(.[1] + (.[3] / 2 | floor))"' "$CMD_DUMP"; }
     cmd_fail() {
         xdotool key Escape
-        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
         fail G-PANEL-EXT-PLACEMENT "$1"
     }
     # common's 04-bluefin-custom-command-menu, label menu so it has a name.
     cmd_set menuoptions-setting 0
     cmd_set menulocation-setting 1
     cmd_set menuposition-setting 0
-    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.CommandMenu']"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.CommandMenu']"
     for _ in $(seq 1 30); do
         cmd_dump
         [ -n "$(cmd_x Commands)" ] && break
@@ -4184,7 +4188,7 @@ EOF_CENTRE
     done
     [ -n "$menu_x" ] && [ -n "$clock_x" ] && [ "$menu_x" -gt "$clock_x" ] ||
         cmd_fail "right, position 0 left the menu at x=$menu_x (clock at x=$clock_x)"
-    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     gsettings --schemadir "$CMD_SCHEMAS" reset-recursively org.gnome.shell.extensions.custom-command-list
     rm -f "$CMD_MANIFEST"
     pass G-PANEL-EXT-PLACEMENT "Custom Command Menu's left, position 0 puts it ahead of Activities, where a press opens the menu and Activities still toggles the overview; moving it to the right box moves it past the clock live"
@@ -4285,7 +4289,7 @@ tailscale_gate() {
         kill "$TS_PID" 2>/dev/null || true
         ts_cleanup_sock
         ts_restore_user_dirs
-        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
         fail "${2:-G-TAILSCALE-INDICATOR}" "$1"
     }
     # Wait until the bookmarks file has (`yes`) or lacks (`no`) our line.
@@ -4314,7 +4318,7 @@ tailscale_gate() {
     # The logo, where an image installs it under its data dir.
     mkdir -p "$TS_ICONS"
     cp -a "$ROOT/share/tuna/extensions/icons/." "$TS_ICONS/"
-    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Tailscale']"
     # Wait (polls come every 5 s) until `$1` (showing|hidden) holds for `$2`.
     ts_wait() {
         for _ in $(seq 1 40); do
@@ -4382,7 +4386,7 @@ tailscale_gate() {
     jq '.WantRunning = true' "$TS_DIR/prefs.json" >"$TS_DIR/prefs.next" && mv "$TS_DIR/prefs.next" "$TS_DIR/prefs.json"
     ts_wait showing "Tailscale" || ts_fail "the Tailscale icon did not come back once Tailscale was on"
     ts_bookmark yes || ts_fail "the Tailnet bookmark did not come back once Tailscale was on" G-TAILSCALE-FILES
-    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     ts_wait hidden "Tailscale" || ts_fail "the Tailscale icon stayed after the extension was disabled"
     ts_bookmark no || ts_fail "the Tailnet bookmark stayed after the extension was disabled" G-TAILSCALE-FILES
     grep -qxF 'file:///srv/mine Mine' "$TS_BOOKMARKS" ||
@@ -4436,7 +4440,7 @@ EXT
     }
     dec_fail() {
         scrot "$ARTIFACTS/03i-decorate-fail.png" >/dev/null 2>&1 || true
-        gsettings set org.tuna.shell.extensions enabled-extensions "[]" || true
+        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
         xdotool key Escape
         dec_battery '<false>' || true
         rm -f "$DEC_MANIFEST"
@@ -4466,7 +4470,7 @@ EXT
     jq -e 'any(.[]; (.role == "button" or .role == "push button") and .showing and (.name | test("^[0-9]+%$")))' "$DEC_DUMP" >/dev/null ||
         dec_fail "the Quick Settings power button never showed"
     dec_wait absent "marked by Decorate, count 3" || dec_fail "the power button was decorated before the extension ran"
-    gsettings set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Decorate']"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Decorate']"
     dec_wait present "marked by Decorate, count 3" ||
         dec_fail "the power button's accessible description never named the extension and its count"
     scrot "$ARTIFACTS/03i-decorate-power.png" >/dev/null
@@ -4480,7 +4484,7 @@ EXT
         --method org.tuna.Shell.Extensions.Restart org.tuna.extensions.Decorate >/dev/null ||
         dec_fail "Restart did not answer"
     dec_wait present "marked by Decorate, count 3" || dec_fail "the decoration did not return after Restart"
-    gsettings set org.tuna.shell.extensions enabled-extensions "[]"
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     dec_wait absent "marked by Decorate, count 3" ||
         dec_fail "the decoration stayed after the extension was disabled"
     xdotool key Escape
@@ -4563,19 +4567,19 @@ RGB
     write_bluefin_xml "$xml_dir/light.xml" "$day" "$night" 3600 28800.0 7200.0 43200.0
     write_bluefin_xml "$xml_dir/dark.xml" "$day" "$night" 43200 28800.0 7200.0 43200.0
     write_bluefin_xml "$xml_dir/overlay.xml" "$day" "$night" 32400 28800.0 7200.0 43200.0
-    gsettings set org.gnome.desktop.background primary-color '#ff00ff'
-    gsettings set org.gnome.desktop.background color-shading-type solid
-    gsettings set org.gnome.desktop.background picture-options zoom
-    gsettings set org.gnome.desktop.interface color-scheme default
-    gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/light.xml")"
-    gsettings set org.gnome.desktop.background picture-uri-dark "$(file_uri "$xml_dir/dark.xml")"
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff00ff'
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type solid
+    tuna_gsettings_set org.gnome.desktop.background picture-options zoom
+    tuna_gsettings_set org.gnome.desktop.interface color-scheme default
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/light.xml")"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$(file_uri "$xml_dir/dark.xml")"
     wallpaper_near light-day 42 127 212 4 ||
         fail G-WALLPAPER-GNOME-XML "the light XML's 6300x2700 ICC JPEG XL day picture did not paint (magenta is the colour fallback): $near_rgb"
-    gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+    tuna_gsettings_set org.gnome.desktop.interface color-scheme prefer-dark
     wallpaper_near dark-night 212 106 42 4 ||
         fail G-WALLPAPER-GNOME-XML "picture-uri-dark's XML night picture did not paint under prefer-dark: $near_rgb"
-    gsettings set org.gnome.desktop.interface color-scheme default
-    gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/overlay.xml")"
+    tuna_gsettings_set org.gnome.desktop.interface color-scheme default
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/overlay.xml")"
     # Day (42,127,212) half-way to night (212,106,42); the sample refreshes
     # every 113 s of a 7200 s overlay, so progress stays within 0.5 +- 0.03.
     wallpaper_near overlay-midpoint 127 116 127 10 ||
@@ -4587,26 +4591,26 @@ RGB
         printf '<svg xmlns="http://www.w3.org/2000/svg" width="5652" height="3000"><rect width="5652" height="3000" fill="rgb(%s)"/></svg>\n' "$rgb" >"$xml_dir/$name.svg"
     done
     write_bluefin_xml "$xml_dir/november.xml" "$xml_dir/day.svg" "$xml_dir/night.svg" 3600 37800.0 0 48600.0
-    gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/november.xml")"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/november.xml")"
     wallpaper_near november-svg 30 160 90 4 ||
         fail G-WALLPAPER-GNOME-XML "the XML's 5652x3000 SVG picture did not paint: $near_rgb"
     # Plain large pictures in the other GNOME formats, set directly.
     for format in png jpg webp; do
         ffmpeg -loglevel error -y -f lavfi -i color=c=0x2a7fd4:s=6300x2700 -frames:v 1 -threads 1 "$xml_dir/large.$format"
-        gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/large.$format")"
+        tuna_gsettings_set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/large.$format")"
         wallpaper_near "large-$format" 42 127 212 6 ||
             fail G-WALLPAPER-GNOME-XML "a 6300x2700 $format picture did not paint: $near_rgb"
         # The next format must repaint from the colour, not this picture.
-        gsettings set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/november.xml")"
+        tuna_gsettings_set org.gnome.desktop.background picture-uri "$(file_uri "$xml_dir/november.xml")"
         wallpaper_near "between-$format" 30 160 90 4 ||
             fail G-WALLPAPER-GNOME-XML "the SVG slideshow did not return after the $format picture: $near_rgb"
     done
-    gsettings set org.gnome.desktop.background primary-color "$xml_before_primary"
-    gsettings set org.gnome.desktop.background color-shading-type "$xml_before_shading"
-    gsettings set org.gnome.desktop.interface color-scheme "$xml_before_scheme"
-    gsettings set org.gnome.desktop.background picture-uri "$xml_before_uri"
-    gsettings set org.gnome.desktop.background picture-uri-dark "$xml_before_dark"
-    gsettings set org.gnome.desktop.background picture-options "$xml_before_options"
+    tuna_gsettings_set org.gnome.desktop.background primary-color "$xml_before_primary"
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type "$xml_before_shading"
+    tuna_gsettings_set org.gnome.desktop.interface color-scheme "$xml_before_scheme"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$xml_before_uri"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$xml_before_dark"
+    tuna_gsettings_set org.gnome.desktop.background picture-options "$xml_before_options"
     sleep 1
     pass G-WALLPAPER-GNOME-XML "Bluefin-shaped light/dark XML slideshows over 6300x2700 ICC JPEG XL (static and overlay transition), 5652x3000 SVG and large PNG/JPEG/WebP pictures paint, never the colour fallback"
 }
@@ -4677,7 +4681,7 @@ fi
     fail G-PRIVACY-PORTAL "actual GTK publisher/real portal camera gate failed"
 pass G-PRIVACY-PORTAL "GTK owns Lockdown; real portal denies camera and readmits requests on restore (no hardware qualification)"
 # Return this owned startup fixture to the schema default for later stages.
-gsettings reset org.gnome.desktop.privacy disable-camera
+tuna_gsettings_reset org.gnome.desktop.privacy disable-camera
 
 panel_strip_gate
 # The comparison slice runs old binaries that predate the transitions.
@@ -4698,9 +4702,9 @@ ffmpeg -loglevel error -y -f lavfi -i color=c=0x0000ff:s=64x64 -frames:v 1 -thre
 ffmpeg -loglevel error -y -f lavfi -i color=c=0xff0000:s=64x64 -frames:v 1 -threads 1 "$wallpaper_decoy"
 wallpaper_uri=$("$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$wallpaper_fixture")
 printf '%s\n' "$wallpaper_uri" > "$ARTIFACTS/wallpaper-file-uri.txt"
-gsettings set org.gnome.desktop.background picture-options zoom
-gsettings set org.gnome.desktop.background picture-uri "$wallpaper_uri"
-gsettings set org.gnome.desktop.background picture-uri-dark "$wallpaper_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-options zoom
+tuna_gsettings_set org.gnome.desktop.background picture-uri "$wallpaper_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$wallpaper_uri"
 end=$(($(date +%s) + 15))
 while :; do
     scrot -o "$ARTIFACTS/01b-wallpaper-file-uri.png" >/dev/null
@@ -4737,8 +4741,8 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     anim_clock 0
     cstate '.animation_clock_manual' "frozen wallpaper clock" ||
         fail G-WALLPAPER-CROSSFADE "the clock file did not freeze animation time"
-    gsettings set org.gnome.desktop.background picture-uri "$decoy_uri"
-    gsettings set org.gnome.desktop.background picture-uri-dark "$decoy_uri"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$decoy_uri"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$decoy_uri"
     cstate ".transitions.wallpaper_crossfade.started > $fade_started and .transitions.wallpaper_crossfade.active" "crossfade began" ||
         fail G-WALLPAPER-CROSSFADE "the new background did not start a crossfade"
     tvalue wallpaper_crossfade 1 || fail G-WALLPAPER-CROSSFADE "the old picture was not fully shown at the start"
@@ -4750,24 +4754,24 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
         fail G-WALLPAPER-CROSSFADE "the new background did not crossfade and settle"
     real_clock || fail G-WALLPAPER-CROSSFADE "removing the clock file did not resume real time"
     wait_wallpaper_rgb red || fail G-WALLPAPER-CROSSFADE "the crossfade did not end on the new picture"
-    gsettings set org.gnome.desktop.interface enable-animations false
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations false
     cstate '(.animations_enabled | not)' "still wallpaper" ||
         fail G-WALLPAPER-CROSSFADE "enable-animations false did not reach the compositor"
     fade_started=$(tval wallpaper_crossfade started)
     fade_frames=$(tval wallpaper_crossfade animated_frames)
-    gsettings set org.gnome.desktop.background picture-uri "$wallpaper_uri"
-    gsettings set org.gnome.desktop.background picture-uri-dark "$wallpaper_uri"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri "$wallpaper_uri"
+    tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$wallpaper_uri"
     tsettled wallpaper_crossfade "$fade_started" "$fade_frames" same ||
         fail G-WALLPAPER-CROSSFADE "with animations off the swap was not instant"
     wait_wallpaper_rgb blue || fail G-WALLPAPER-CROSSFADE "the instant swap did not show the new picture"
-    gsettings set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
     cstate '.animations_enabled' "wallpaper motion restored" ||
         fail G-WALLPAPER-CROSSFADE "enable-animations true did not reach the compositor"
     pass G-WALLPAPER-CROSSFADE "a new background crossfades over the old one, then nothing animates; instant with animations off"
 fi
-gsettings set org.gnome.desktop.background picture-uri "$wallpaper_before_uri"
-gsettings set org.gnome.desktop.background picture-uri-dark "$wallpaper_before_dark"
-gsettings set org.gnome.desktop.background picture-options "$wallpaper_before_options"
+tuna_gsettings_set org.gnome.desktop.background picture-uri "$wallpaper_before_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$wallpaper_before_dark"
+tuna_gsettings_set org.gnome.desktop.background picture-options "$wallpaper_before_options"
 sleep 1
 pass G-WALLPAPER-URI "spaces, Unicode and literal percent escapes identify the actual selected wallpaper pixels"
 
@@ -4837,7 +4841,7 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     if button_showing "$ARTIFACTS/a11y-qs.json" '37%'; then
         fail G-BATTERY "battery is visible on a desktop without one"
     fi
-    gsettings set org.gnome.desktop.interface show-battery-percentage false
+    tuna_gsettings_set org.gnome.desktop.interface show-battery-percentage false
     battery_set IsPresent '<true>'
     battery_dump
     battery_pill "$ARTIFACTS/a11y-battery.json" '37%' '1 hour 30 minutes remaining' ||
@@ -4849,7 +4853,7 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     if battery_label_showing "$ARTIFACTS/a11y-battery.json" '37%'; then
         fail G-BATTERY "panel percentage ignored disabled setting"
     fi
-    gsettings set org.gnome.desktop.interface show-battery-percentage true
+    tuna_gsettings_set org.gnome.desktop.interface show-battery-percentage true
     battery_dump
     battery_label_showing "$ARTIFACTS/a11y-battery.json" '37%' || fail G-BATTERY "percentage setting did not update live"
     battery_set State '<uint32 1>'
@@ -4869,7 +4873,7 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     battery_set ChargeThresholdEnabled '<false>'
     battery_set State '<uint32 2>'
     battery_set Percentage '<37.0>'
-    gsettings set org.gnome.desktop.interface show-battery-percentage false
+    tuna_gsettings_set org.gnome.desktop.interface show-battery-percentage false
     battery_set IsPresent '<false>'
     battery_dump
     if button_showing "$ARTIFACTS/a11y-battery.json" '60%' || button_showing "$ARTIFACTS/a11y-battery.json" '37%'; then
@@ -4902,7 +4906,7 @@ rm -f "$TRAY_MARKER"
 # switch and always draw the tray, as with the tray gates below. The
 # slice still runs G-TRAY, which the old binaries pass.
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
-    gsettings set org.tuna.shell.tray enabled false
+    tuna_gsettings_set org.tuna.shell.tray enabled false
 fi
 "$PY" "$ROOT/scripts/lib/tuna-tray-item-stub.py" "$TRAY_MARKER" >"$ARTIFACTS/tray.log" 2>&1 &
 TRAY_PID=$!
@@ -4912,12 +4916,12 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-tray-off.json" 20 >/dev/null 2>&1
     if showing "$ARTIFACTS/a11y-tray-off.json" "Tuna Desktop Tray Probe"; then
         kill "$TRAY_PID" 2>/dev/null || true
-        gsettings set org.tuna.shell.tray enabled true
+        tuna_gsettings_set org.tuna.shell.tray enabled true
         fail G-TRAY-OFF "a registered item showed with the tray switched off"
     fi
     pass G-TRAY-OFF "with org.tuna.shell.tray off (GNOME 51's default) a registered item is not drawn"
 fi
-gsettings set org.tuna.shell.tray enabled true
+tuna_gsettings_set org.tuna.shell.tray enabled true
 for _ in $(seq 1 20); do
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-tray.json" 20 >/dev/null 2>&1
     showing "$ARTIFACTS/a11y-tray.json" "Tuna Desktop Tray Probe" && break
@@ -5160,7 +5164,7 @@ if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     # org.gnome.mutter edge-tiling off (P-WM-08; mutter 51 meta-window-drag.c
     # tiles only under meta_prefs_get_edge_tiling): the same drag held at the
     # left edge shows no preview and drops the window floating at its size.
-    gsettings set org.gnome.mutter edge-tiling false
+    tuna_gsettings_set org.gnome.mutter edge-tiling false
     cstate '.multitasking.edge_tiling == false' "edge tiling off" ||
         fail G-EDGE-TILING-OFF "the compositor never received edge-tiling=false"
     read -r bx by bw bh <<EOF2
@@ -5223,7 +5227,7 @@ EOF2
         ! cstate ".interactive_move_window == null and .pointer_position == [$((restore_px + bx - restore_wx)), $((restore_py + by - restore_wy))] and (.windows[] | select(.app_id == \"tuna-test-beta\") | .rect[0] >= 0 and .rect[1] >= 32)" "beta restored" "$restore_wait"; then
         fail G-EDGE-TILING-OFF "could not drag the window back into the work area"
     fi
-    gsettings reset org.gnome.mutter edge-tiling
+    tuna_gsettings_reset org.gnome.mutter edge-tiling
     cstate '.multitasking.edge_tiling' "edge tiling restored" ||
         fail G-EDGE-TILING-OFF "resetting edge-tiling did not reach the compositor"
     pass G-EDGE-TILING-OFF "with edge-tiling off a drag to the left edge shows no preview and drops floating at its size"
@@ -5265,12 +5269,12 @@ new_alpha="$(jq -r .focused "$CSTATE")"
 # Rebound window-only and direct-cycle keys (#216), with two windows
 # from Alpha proving that window switching does not group by app.
 grab_mark="$(wc -c <"$LOG")"
-gsettings set org.gnome.desktop.wm.keybindings cycle-group "['<Super>F1']"
-gsettings set org.gnome.desktop.wm.keybindings cycle-group-backward "['<Super><Shift>F1']"
-gsettings set org.gnome.desktop.wm.keybindings cycle-windows "['<Super>F2']"
-gsettings set org.gnome.desktop.wm.keybindings cycle-windows-backward "['<Super><Shift>F2']"
-gsettings set org.gnome.desktop.wm.keybindings switch-windows "['<Control>k']"
-gsettings set org.gnome.desktop.wm.keybindings switch-windows-backward "['<Control><Shift>k']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings cycle-group "['<Super>F1']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings cycle-group-backward "['<Super><Shift>F1']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings cycle-windows "['<Super>F2']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings cycle-windows-backward "['<Super><Shift>F2']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-windows "['<Control>k']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-windows-backward "['<Control><Shift>k']"
 # The session bus can deliver the settings change notifications late; wait
 # for the shell's actual re-grab line before sending the rebound keys.
 grab_end=$(($(date +%s) + 30))
@@ -5485,7 +5489,7 @@ EOF2
         fail G-SWITCHER-WORKSPACE "the window switcher listed Gamma from another workspace"
     cstate ".active_workspace == $mt_home" "cancelled" ||
         fail G-SWITCHER-WORKSPACE "Escape did not cancel the window switcher"
-    gsettings set org.gnome.shell.window-switcher current-workspace-only false
+    tuna_gsettings_set org.gnome.shell.window-switcher current-workspace-only false
     sleep 1
     xdotool keydown Control_L key k
     cstate '.switcher_thumbnails == 4' "every workspace's windows" ||
@@ -5507,7 +5511,7 @@ EOF2
     xdotool key Escape keyup Alt_L
     [ "$(jq '[.[] | select(.role == "list item" and .showing)] | length' "$ARTIFACTS/a11y-app-switcher-all.json")" = 3 ] ||
         fail G-SWITCHER-WORKSPACE "the app switcher did not list all 3 apps by default"
-    gsettings set org.gnome.shell.app-switcher current-workspace-only true
+    tuna_gsettings_set org.gnome.shell.app-switcher current-workspace-only true
     sleep 1
     xdotool keydown Alt_L key Tab
     sleep 1
@@ -5519,8 +5523,8 @@ EOF2
         fail G-SWITCHER-WORKSPACE "app-switcher current-workspace-only still listed the app on another workspace"
     jq -e '[.[] | select(.role == "list item" and .showing and (.name | test("Gamma")))] | length == 0' "$ARTIFACTS/a11y-app-switcher-current.json" >/dev/null ||
         fail G-SWITCHER-WORKSPACE "the limited app switcher listed Gamma"
-    gsettings reset org.gnome.shell.app-switcher current-workspace-only
-    gsettings reset org.gnome.shell.window-switcher current-workspace-only
+    tuna_gsettings_reset org.gnome.shell.app-switcher current-workspace-only
+    tuna_gsettings_reset org.gnome.shell.window-switcher current-workspace-only
     # Bring Gamma home, so the journey continues on one workspace.
     xdotool key super+Page_Down
     cstate ".active_workspace == $mt_away and .focused == $mt_gamma" "gamma again" ||
@@ -5536,8 +5540,8 @@ EOF2
     # one (meta_workspace_manager_update_num_workspaces), and turning
     # dynamic back on compacts to the occupied ones plus one empty
     # (gnome-shell 51.0 windowManager.js WorkspaceTracker).
-    gsettings set org.gnome.desktop.wm.preferences num-workspaces 4
-    gsettings set org.gnome.mutter dynamic-workspaces false
+    tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 4
+    tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
     cstate '.multitasking.dynamic_workspaces == false and .multitasking.num_workspaces == 4 and (.workspaces | length) == 4' "four fixed workspaces" ||
         fail G-WS-FIXED "dynamic-workspaces off did not keep 4 fixed workspaces"
     cstate ".focused == $mt_gamma" "gamma focused for fixed" ||
@@ -5546,12 +5550,12 @@ EOF2
     cstate ". as \$s | any(.windows[]; .id == $mt_gamma and .workspace == \$s.workspaces[3]) and .active_workspace == .workspaces[3]" "gamma on the last fixed workspace" ||
         fail G-WS-FIXED "Super+Shift+End did not move Gamma to the 4th fixed workspace"
     snapshot_state "$CSTATE" "$ARTIFACTS/workspaces-fixed-4.json"
-    gsettings set org.gnome.desktop.wm.preferences num-workspaces 2
+    tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 2
     cstate ". as \$s | (.workspaces | length) == 2 and any(.windows[]; .id == $mt_gamma and .workspace == \$s.workspaces[1]) and any(.workspaces[]; . == \$s.active_workspace) and ([.windows[] | select(.id != $mt_gamma)] | all(.workspace == \$s.workspaces[0]))" "shrunk to two" ||
         fail G-WS-FIXED "shrinking num-workspaces did not move Gamma to the new last workspace"
     snapshot_state "$CSTATE" "$ARTIFACTS/workspaces-fixed-2.json"
-    gsettings set org.gnome.mutter dynamic-workspaces true
-    gsettings reset org.gnome.desktop.wm.preferences num-workspaces
+    tuna_gsettings_set org.gnome.mutter dynamic-workspaces true
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences num-workspaces
     cstate ". as \$s | .multitasking.dynamic_workspaces and (.workspaces | length) == 3 and any(.windows[]; .id == $mt_gamma and .workspace == \$s.workspaces[1])" "dynamic again" ||
         fail G-WS-FIXED "dynamic-workspaces on did not compact to two occupied workspaces and one empty"
     snapshot_state "$CSTATE" "$ARTIFACTS/workspaces-dynamic-again.json"
@@ -5562,7 +5566,7 @@ EOF2
     cstate ". as \$s | (.workspaces | length) == 2 and all(.windows[]; .workspace == \$s.workspaces[0]) and .active_workspace == .workspaces[0]" "gamma home from fixed" ||
         fail G-WS-FIXED "Super+Shift+Home did not bring Gamma back to the first workspace"
     mt_home="$(jq .active_workspace "$CSTATE")"
-    gsettings reset org.gnome.mutter dynamic-workspaces
+    tuna_gsettings_reset org.gnome.mutter dynamic-workspaces
     pass G-WS-FIXED "num-workspaces fixes the count live, shrinking moves windows to the last slot, and dynamic workspaces compact again"
 
     # org.gnome.mutter center-new-windows (P-WM-08; mutter 51 place.c): on
@@ -5572,7 +5576,7 @@ EOF2
     cstate ". as \$s | .active_workspace != $mt_home and ([.windows[] | select(.workspace == \$s.active_workspace)] | length) == 0" "empty workspace" ||
         fail G-CENTER-NEW-WINDOWS "Super+Page_Down did not reach an empty workspace"
     for mt_center in true false; do
-        gsettings set org.gnome.mutter center-new-windows "$mt_center"
+        tuna_gsettings_set org.gnome.mutter center-new-windows "$mt_center"
         cstate ".multitasking.center_new_windows == $mt_center" "center-new-windows=$mt_center" ||
             fail G-CENTER-NEW-WINDOWS "center-new-windows=$mt_center never reached the compositor"
         WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" \
@@ -5600,7 +5604,7 @@ EOF2
         cstate 'all(.windows[]; .app_id != "tuna-test-delta")' "delta gone" ||
             fail G-CENTER-NEW-WINDOWS "the test window did not close"
     done
-    gsettings reset org.gnome.mutter center-new-windows
+    tuna_gsettings_reset org.gnome.mutter center-new-windows
     xdotool key super+Page_Up
     cstate ".active_workspace == $mt_home" "home after placement" ||
         fail G-CENTER-NEW-WINDOWS "could not return to the home workspace"
@@ -5616,7 +5620,7 @@ EOF2
     am_work_area="[0, 32, $WIDTH, $((HEIGHT - 32))]"
     for am_on in true false; do
         if [ "$am_on" = false ]; then
-            gsettings set org.gnome.mutter auto-maximize false
+            tuna_gsettings_set org.gnome.mutter auto-maximize false
             cstate '.multitasking.auto_maximize == false' "auto-maximize off" ||
                 fail G-AUTO-MAXIMIZE "auto-maximize=false never reached the compositor"
         fi
@@ -5641,7 +5645,7 @@ EOF2
         cstate 'all(.windows[]; .app_id != "tuna-test-delta")' "large window gone" ||
             fail G-AUTO-MAXIMIZE "the test window did not close"
     done
-    gsettings reset org.gnome.mutter auto-maximize
+    tuna_gsettings_reset org.gnome.mutter auto-maximize
     cstate '.multitasking.auto_maximize == true' "auto-maximize restored" ||
         fail G-AUTO-MAXIMIZE "resetting auto-maximize did not reach the compositor"
     xdotool key super+Page_Up
@@ -5650,7 +5654,7 @@ EOF2
     pass G-AUTO-MAXIMIZE "a first map over 80% of the work area opens maximized to it; with auto-maximize off the same window floats at its own size"
 fi
 for key in cycle-group cycle-group-backward cycle-windows cycle-windows-backward switch-windows switch-windows-backward; do
-    gsettings reset org.gnome.desktop.wm.keybindings "$key"
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "$key"
 done
 sleep 1
 # Restore the precise new Alpha fixture before the original group-switch
