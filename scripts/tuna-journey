@@ -404,7 +404,18 @@ xdotool key Super_L+Page_Up
 assert_state J-WS-PREV '.active_workspace == 0' "Super+PageUp returns to workspace 0"
 xdotool key Shift+Super_L+Page_Up
 assert_state J-WS-PREPEND '.active_workspace == 0' "Shift+Super+PageUp keeps the window on a new workspace 0"
-if grep -q "tuna-compositor: workspace prepended" "$LOG"; then
+# The active index is 0 before and after the chord, so the state check
+# cannot tell it landed: poll for the compositor's log line instead of
+# grepping once while the key is still in flight.
+prepended=0
+for _ in $(seq 1 100); do
+    if grep -q "tuna-compositor: workspace prepended" "$LOG"; then
+        prepended=1
+        break
+    fi
+    sleep 0.2
+done
+if [ "$prepended" = 1 ]; then
     echo "J-WS-PREPEND pass compositor logged the prepended workspace" >>"$ASSERTIONS"
 else
     echo "J-WS-PREPEND fail compositor logged no prepended workspace" >>"$ASSERTIONS"
