@@ -25,7 +25,8 @@ const CARD_MARGIN: f64 = 4.0;
 
 /// St's `.vfade` offset as recalled from GNOME Shell's stylesheet
 /// (`-st-vfade-offset: 68px`). NOT yet checked against the 51
-/// stylesheet (none is available to the build); P-PN-04 records that.
+/// stylesheet (none is available to the build); #1072 checks it with
+/// the paired GNOME 51 frames, and P-PN-04 records that.
 const VFADE_OFFSET: f64 = 68.0;
 
 /// How deep the top and bottom fades are for a scroll position: at
