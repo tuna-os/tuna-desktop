@@ -580,44 +580,4 @@ mod tests {
         // Nothing to scroll: no fade at all.
         assert_eq!(fade_extents(0.0, 200.0, 200.0), (0.0, 0.0));
     }
-
-    #[test]
-    fn overlay_fades_follow_the_scroll_position_and_never_take_the_pointer() {
-        if gtk::init().is_err() {
-            return; // no display: the datemenu proof covers this in CI
-        }
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.set_size_request(100, 600);
-        let section = gtk::ScrolledWindow::builder()
-            .child(&content)
-            .vscrollbar_policy(gtk::PolicyType::External)
-            .build();
-        section.set_size_request(100, 200);
-        let overlay = fade_overlay(&section);
-        let window = gtk::Window::new();
-        window.set_child(Some(&overlay));
-        window.present();
-        let ctx = gtk::glib::MainContext::default();
-        while ctx.iteration(false) {}
-        let fades = |name: &str| -> gtk::Widget {
-            let mut child = overlay.first_child();
-            while let Some(widget) = child {
-                if widget.has_css_class(name) {
-                    return widget;
-                }
-                child = widget.next_sibling();
-            }
-            panic!("no {name} overlay");
-        };
-        let (top, bottom) = (fades("datemenu-fade-top"), fades("datemenu-fade-bottom"));
-        assert!(!top.is_visible() && bottom.is_visible());
-        assert_eq!(bottom.height_request(), 68);
-        section.vadjustment().set_value(100.0);
-        assert!(top.is_visible() && bottom.is_visible());
-        assert_eq!(top.height_request(), 68);
-        section.vadjustment().set_value(400.0);
-        assert!(top.is_visible() && !bottom.is_visible());
-        assert!(!top.can_target() && !bottom.can_target());
-        assert!(section.is_visible());
-    }
 }
