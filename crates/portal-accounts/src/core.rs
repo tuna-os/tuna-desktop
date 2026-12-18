@@ -124,8 +124,9 @@ impl<B: Backend> Portal<B> {
         ]))
     }
 
-    /// One entry per query, in order. Unknown people are omitted from the
-    /// reply's `user-id` by an empty string and `verified` false.
+    /// The reply has one entry per query, in order. A person who is not
+    /// known gets an entry with an empty user id, an empty display name and
+    /// `verified` false.
     pub async fn resolve_collaborators(
         &self,
         caller: &Caller,
@@ -244,6 +245,25 @@ pub(crate) mod tests {
 
     fn run<T>(f: impl Future<Output = T>) -> T {
         futures_lite::future::block_on(f)
+    }
+
+    #[test]
+    fn resolve_rejects_more_than_256_queries() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        let q = |n: usize| vec!["@bob:example.org".to_string(); n];
+        assert!(matches!(
+            run(portal.resolve_collaborators(&app(), &q(257))),
+            Err(PortalError::Failed(_))
+        ));
+        assert_eq!(
+            run(portal.resolve_collaborators(&app(), &q(256)))
+                .unwrap()
+                .len(),
+            256
+        );
     }
 
     #[test]
