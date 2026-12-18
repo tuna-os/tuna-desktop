@@ -1616,14 +1616,17 @@ jobs:
       # verified wp_security_context_v1 client in org.tuna.shell.launcher app-ids
       # floats centred, stays out of strip/Mosaic/overview, refuses host spoofing,
       # and returns focus on close.
+      # It drives the compositor the native-minimize proof froze, which
+      # runs on shard 5 only.
       - name: Prove the launcher placement rule (#1686)
+        if: matrix.shard == 5
         run: |
           cargo build --locked -p tuna-compositor --example tuna-launcher-bridge
           /usr/bin/python3 scripts/tuna-launcher-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --bridge-bin "${{ github.workspace }}/target/debug/examples/tuna-launcher-bridge" --artifacts "$RUNNER_TEMP/launcher" --display :122
           mkdir -p gtk-shell-artifacts/launcher
           cp "$RUNNER_TEMP/launcher/assertions.txt" "$RUNNER_TEMP/launcher/manifest.json" gtk-shell-artifacts/launcher/
       - uses: actions/upload-artifact@v7.0.2
-        if: ${{ failure() || github.event_name != 'pull_request' }}
+        if: ${{ matrix.shard == 5 && (failure() || github.event_name != 'pull_request') }}
         with:
           name: launcher-proof
           path: ${{ runner.temp }}/launcher/
