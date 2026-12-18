@@ -1347,6 +1347,84 @@ mod tests {
         drop(renderer);
     }
 
+    /// A grey 64x64 frame through `draw_behind` with `effects`: the centre
+    /// pixel (RGBA in memory).
+    #[cfg(feature = "drm")]
+    fn draw_tinted(
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        effects: &EffectParams,
+    ) -> [u8; 4] {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
+        use smithay::utils::{Buffer, Size, Transform};
+        let buffer: Size<i32, Buffer> = (64, 64).into();
+        let mut target: smithay::backend::renderer::gles::GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, buffer).unwrap();
+        let mut bound = renderer.bind(&mut target).unwrap();
+        {
+            let mut frame = renderer
+                .render(&mut bound, (64, 64).into(), Transform::Normal)
+                .unwrap();
+            let full = rect(0, 0, 64, 64);
+            frame
+                .clear(Color32F::new(0.5, 0.5, 0.5, 1.0), &[full])
+                .unwrap();
+            draw_behind(&mut frame, &[full], 8.0, 1.0, 1.0, effects, full).unwrap();
+            let _ = frame.finish().unwrap();
+        }
+        let mapping = renderer
+            .copy_framebuffer(&bound, Rectangle::from_size(buffer), Fourcc::Abgr8888)
+            .unwrap();
+        let bytes = renderer.map_texture(&mapping).unwrap().to_vec();
+        let offset = (32 * 64 + 32) * 4;
+        [
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]
+    }
+
+    /// The composite's colour tint on the GPU: the default leaves grey
+    /// grey, Normal red paints red, Multiply black paints black.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn a_colour_tint_draws_through_the_composite() {
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let grey = draw_tinted(&mut renderer, &EffectParams::default());
+        let spread = grey[..3].iter().max().unwrap() - grey[..3].iter().min().unwrap();
+        assert!(spread <= 3, "default tinted the grey: {grey:?}");
+        let red = draw_tinted(
+            &mut renderer,
+            &EffectParams {
+                color: [1.0, 0.0, 0.0, 1.0],
+                blend_mode: 0,
+                ..EffectParams::default()
+            },
+        );
+        assert!(
+            red[0] >= 250 && red[1] <= 5 && red[2] <= 5,
+            "Normal red drew {red:?}"
+        );
+        let black = draw_tinted(
+            &mut renderer,
+            &EffectParams {
+                color: [0.0, 0.0, 0.0, 1.0],
+                blend_mode: 1,
+                ..EffectParams::default()
+            },
+        );
+        assert!(
+            black[0] <= 5 && black[1] <= 5 && black[2] <= 5,
+            "Multiply black drew {black:?}"
+        );
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
     #[cfg(feature = "drm")]
     #[test]
     fn fp16_blur_preserves_negative_and_above_one_channels_after_sdr_cache_use() {
