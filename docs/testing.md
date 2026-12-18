@@ -2385,6 +2385,16 @@ captures.
 `scripts/lib/tuna-parity-compare.py`. CI does not run it. The workflow and
 the states are in [pixel parity with GNOME 51](gnome-parity.md).
 
+`scripts/tuna-gnome-reference --orca` records a real GNOME 51 Orca session on
+a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
+turned on through `screen-reader-enabled` and driven by
+`tests/gnome-reference/orca.js` through the dash, the app grid, the calendar
+and a held Ctrl+Alt+Tab. `target/gnome-reference-orca/spoken.log` holds what it
+said, one `=== <step>` mark per step, and `image.txt` the package versions. It
+asserts nothing and CI does not run it yet; its `spoken.log` is the reference
+for future `G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
+`scripts/tuna-orca-speech-proof`.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`
