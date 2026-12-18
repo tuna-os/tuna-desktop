@@ -701,22 +701,18 @@ cycle_chord() {
     # `xdotool key`: xdotool resolves F-keys behind an Alt level on
     # this server's keymap and taps Alt around every press, which the
     # compositor rejects as a near-miss (mods=72) instead of cycling.
-    # shellcheck disable=SC2086 # intentional word splitting of the modifier list
-    for _cmod in $1; do xdotool keydown "$_cmod"; done
+    xdo_mods keydown "$1"
     sleep 0.3
     "$PY" "$ROOT/scripts/lib/xkeycode-tap.py" "$DISPLAY" "$2" >&2 || fail G-CYCLE-KEYS "key tap for $2 failed"
-    # shellcheck disable=SC2086 # intentional word splitting of the modifier list
-    for _cmod in $1; do xdotool keyup "$_cmod"; done
+    xdo_mods keyup "$1"
     if cstate "$3" "$4" 10; then return 0; fi
     echo "tuna-gtk-shell-proof: G-CYCLE-KEYS resync: '$1+$2' missed, releasing all modifiers and pressing again" >&2
     xdotool keyup Alt_L Super_L Shift_L Control_L
     sleep 0.5
-    # shellcheck disable=SC2086 # intentional word splitting of the modifier list
-    for _cmod in $1; do xdotool keydown "$_cmod"; done
+    xdo_mods keydown "$1"
     sleep 0.3
     "$PY" "$ROOT/scripts/lib/xkeycode-tap.py" "$DISPLAY" "$2" >&2 || fail G-CYCLE-KEYS "key tap for $2 failed"
-    # shellcheck disable=SC2086 # intentional word splitting of the modifier list
-    for _cmod in $1; do xdotool keyup "$_cmod"; done
+    xdo_mods keyup "$1"
     cstate "$3" "$4" || fail G-CYCLE-KEYS "$5"
 }
 original="$(jq -r .focused "$CSTATE")"

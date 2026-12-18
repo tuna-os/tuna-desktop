@@ -4743,6 +4743,12 @@ open_qs() {
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     sleep 2
 }
+# xdo_mods ACTION MODS: xdotool ACTION (keydown or keyup) for each
+# keysym in the space-separated list MODS, in order; nothing for an
+# empty list. POSIX sh has no arrays, so xargs splits the list.
+xdo_mods() {
+    printf '%s\n' "$2" | xargs -r -n1 xdotool "$1"
+}
 # Tap a function key by raw keycode while holding $1 (space-separated
 # modifier keysyms, possibly empty). $2 is the F-key keysym hex
 # (F1 = ffbe ... F10 = ffc7). `xdotool key F8` taps Alt around the
@@ -4750,19 +4756,16 @@ open_qs() {
 # Super-chorded F-key binding never matches. Every F-key chord after
 # this point goes through here instead.
 fkey_tap() {
-    # shellcheck disable=SC2086 # intentional word splitting of the modifier list
-    for _fmod in $1; do xdotool keydown "$_fmod"; done
+    xdo_mods keydown "$1"
     [ -z "$1" ] || sleep 0.3
     "$PY" "$ROOT/scripts/lib/xkeycode-tap.py" "$DISPLAY" "$2" >&2 || return 1
-    # shellcheck disable=SC2086 # intentional word splitting of the modifier list
-    for _fmod in $1; do xdotool keyup "$_fmod"; done
+    xdo_mods keyup "$1"
 }
 # cursor_probe MODE ARG: map the probe window and put the pointer on it.
 # The calling part counts the windows before it (cursor_windows).
-# shellcheck disable=SC2154
 cursor_probe() {
     [ -z "$CURSOR_PID" ] || { kill "$CURSOR_PID" 2>/dev/null || true; wait "$CURSOR_PID" 2>/dev/null || true; }
-    cstate ".windows | length == $cursor_windows" "cursor probe gone" ||
+    cstate ".windows | length == ${cursor_windows:?}" "cursor probe gone" ||
         fail "$3" "the previous cursor probe did not close"
     xdotool mousemove --window "$WID" $((WIDTH / 2)) 16
     WAYLAND_DISPLAY="$SOCKET_NAME" "$ARTIFACTS/cursor-client/tuna-cursor-client" "$1" "$2" \
@@ -4910,10 +4913,11 @@ identity_probe_build() {
 }
 
 # The shell executable the identity gates of parts 1 and 3 expect.
-# shellcheck disable=SC2034 # read by the sourced parts
+# Exported only so shellcheck, which does not follow the sourced parts,
+# sees it used.
 privacy_expected_shell="${TUNA_PROOF_SHELL_BIN:-${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-shell-gtk}"
-# shellcheck disable=SC2034 # read by the sourced parts
 [ "$INSTALLED_PACKAGE" != 1 ] || privacy_expected_shell=/usr/bin/tuna-shell-gtk
+export privacy_expected_shell
 
 # A11Y-GOLDEN: the panel, calendar, quick-settings and overview dumps
 # part 1 writes, against their goldens in tests/a11y/.
@@ -5095,10 +5099,10 @@ shard_after_part_1() {
     # The cursor client and theme G-CURSOR-SIZE set up, and the theme and
     # size it found, which G-CURSOR-SCALE (part 3) restores.
     cursor_proof_setup
-    # shellcheck disable=SC2034
     cursor_theme_before="$(gsettings get org.gnome.desktop.interface cursor-theme)"
-    # shellcheck disable=SC2034
     cursor_size_before="$(gsettings get org.gnome.desktop.interface cursor-size)"
+    # Exported only so shellcheck, which does not follow part 3, sees them used.
+    export cursor_theme_before cursor_size_before
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
 }
 shard_enter_2() {
