@@ -128,7 +128,7 @@ everything. The other PR-time workflows are reusable (`workflow_call`) and
 | `vm-release` | `vm-release.yml` | the VM release scripts |
 | `perf-baseline` | `performance-baseline.yml` | performance scripts and budgets |
 | `stress` | `stress.yml` | the stress harness |
-| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates |
+| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
 
@@ -212,8 +212,8 @@ untracked candidate source remains visible to Git-based source checks.
 The same writer policy and native-platform separation apply to measured
 coverage, fuzzing, nested stress and visual capture. Workflows without a
 main-push trigger seed on their existing scheduled or manual main runs;
-their branch runs remain restore-only. The two fuzz targets retain their
-shared nightly dependency cache, separate from other jobs and profiles.
+their branch runs remain restore-only. The fuzz targets retain their shared
+nightly dependency cache, separate from other jobs and profiles.
 
 Ubuntu keys include the native distro ID/version in addition to the
 pinned cache action's compiler, architecture, environment and dependency
@@ -2670,17 +2670,20 @@ separate lanes.
 
 ## Control decoder fuzzing
 
-The `control decoder fuzz` workflow exercises both arbitrary length-prefixed
-frames and mutated postcard bodies with a generated valid length prefix.
-Successful decodes must re-encode into another valid frame. Seed inputs
-include a Hello, a truncated varint, and an oversized declared frame.
+The `control decoder fuzz` workflow runs the control decoder targets and
+the extension request-sequence target. The decoder targets exercise both
+arbitrary length-prefixed frames and mutated postcard bodies with a
+generated valid length prefix. Successful decodes must re-encode into
+another valid frame. Their seed inputs include a Hello, a truncated
+varint, and an oversized declared frame.
 
 Pull requests touching the decoder or fuzz harness run each target for
 60 seconds; the nightly lane runs each for 600 seconds. The address
 sanitizer, five-second per-input timeout and 2 GiB RSS limit turn crashes,
 hangs and runaway allocation into failures. Logs, the resulting corpus,
 and crash artifacts are retained for 14 days. A found crash needs a small
-regression test in the protocol crate before its fix is merged.
+regression test in the protocol crate before its fix is merged. The
+third target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
 
 To reproduce locally, install the pinned tool and toolchain, then run:
 
@@ -2692,3 +2695,41 @@ cargo +nightly-2026-11-13 fuzz run control_body -- -max_total_time=60 -max_len=1
 
 This covers the control decoders of #203; Wayland request handlers are
 fuzzed live by the nested stress suite's `protocol` phase.
+
+## Extension request-sequence fuzzing
+
+The `extension_sequence` target (#1904) fuzzes what the shell does after
+a valid hello instead of the frame decoder. It builds arbitrary
+sequences of extension requests plus shell-side events (settings/registry
+rescans, revocation, restart timers, manual restart, heartbeats and clock
+jumps) and drives them through the real broker `Session` and the real
+`crates/shell-gtk/src/extensions/registry.rs` lifecycle. After every
+operation it asserts the shell's bounds hold: at most 8 live
+contributions, at most 32 menu rows, bounded text and themed icon names,
+a granted capability behind every contribution, and tray-superseding
+rules only from running extensions that declared and still hold the
+grant. A panic is a finding.
+
+The target uses `arbitrary` for structured inputs and keeps the
+broker/registry model in `fuzz/src/extension_sequences.rs`; the shell's
+registry stays toolkit-free so the fuzz crate compiles it directly
+(the GNOME `enabled-extensions` GVariant parse lives in the GTK module
+that calls it). Pull requests touching `fuzz/`, `crates/extension/`,
+the shell lifecycle registry, or the fuzz workflow run it for 60 seconds;
+the nightly lane runs it for 600 seconds. The seed corpus includes an
+empty input and named seeds for hello, contributions, quota, tray and
+revocation.
+
+Widgets are not fuzzed in the fuzz process (the GTK stack needs a
+display). The `gtk-shell` lane's "Prove extension request sequences stay
+bounded in GTK" step runs the `extensions::tests::headless_host_*` tests
+under private X11/D-Bus. They build the real indicator, panel menu and
+Quick Settings toggle widgets, including updates, moves between panel
+boxes, area changes and removals, and drive a hostile sequence of quota
+pressure, invalid icons/text/menus and 512 arbitrary updates. To run them
+locally:
+
+```sh
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+  cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --test-threads=1 --nocapture
+```

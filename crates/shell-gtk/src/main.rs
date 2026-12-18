@@ -1643,13 +1643,24 @@ fn quick_settings_popover(
         .sync_create()
         .invert_boolean()
         .build();
+    let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
+    let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
+    // Room for a `decorate-shell` badge on a machine with no battery.
+    let power_badge = gtk::Label::new(None);
+    power_badge.set_visible(false);
+    let power_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    power_box.set_halign(gtk::Align::Center);
+    power_box.append(&gtk::Image::from_icon_name("system-shutdown-symbolic"));
+    power_box.append(&power_badge);
+    power.set_child(Some(&power_box));
+    // What `from_icon_name` gave it, which the theme sizes by.
+    power.add_css_class("image-button");
     extension_host.attach_decoration_target(extensions::DecorationTarget {
         anchor: tuna_extension::decoration::Anchor::QuickSettingsPower,
         control: power_item.clone().upcast(),
         badge: power_item_badge,
+        fallback: Some((power.clone().upcast(), power_badge)),
     });
-    let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
-    let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
     top.append(&power_item);
     top.append(&laptop_spacer);
     top.append(&screenshot);
@@ -3621,6 +3632,10 @@ fn build(app: &adw::Application) {
         switcheroo::Switcheroo::new(),
         Rc::new(ShellActions(shell.clone())),
     );
+    {
+        let overview = overview_ui.clone();
+        extension_host.set_show_applications(move || overview::OverviewUi::show_apps(&overview));
+    }
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
     let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     let switcher_ui = switcher::SwitcherUi::new(app.upcast_ref(), apps.clone());

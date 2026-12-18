@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""The extensions' listing pictures (docs/extensions.md, "Screenshots").
+
+scripts/tuna-gtk-shell-proof takes them inside the extension gates, into
+ARTIFACTS/extension-screenshots/<id>/<name>.png. Then:
+
+  tuna-extension-screenshots check ARTIFACTS
+      fail unless the run took exactly the pictures the manifests name;
+  tuna-extension-screenshots collect ARTIFACTS
+      check, then copy the changed ones into share/tuna/extensions.
+
+A picture counts as changed only outside the top bar's clock, so a new
+day is not a new picture.
+"""
+
+import shutil
+import sys
+import tomllib
+from pathlib import Path
+
+EXTENSIONS = Path(__file__).resolve().parent.parent / "share/tuna/extensions"
+# The clock, in each of the three 800-pixel cuts of a 1280-pixel screen.
+CLOCK = [(x, 0, x + 120, 32) for x in (100, 340, 580)]
+# Antialiasing noise: fewer strongly different pixels than this is no change.
+NOISE_PIXELS = 200
+
+
+def declared():
+    out = set()
+    for manifest in EXTENSIONS.glob("*.toml"):
+        with manifest.open("rb") as f:
+            out.update(s["file"] for s in tomllib.load(f).get("screenshot", []))
+    return out
+
+
+def changed(old, new):
+    from PIL import Image, ImageChops, ImageDraw
+
+    if not old.exists():
+        return True
+    a, b = Image.open(old).convert("RGB"), Image.open(new).convert("RGB")
+    if a.size != b.size:
+        return True
+    diff = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 32 else 0)
+    draw = ImageDraw.Draw(diff)
+    for box in CLOCK:
+        draw.rectangle(box, fill=0)
+    return diff.histogram()[255] > NOISE_PIXELS
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in ("check", "collect"):
+        sys.exit(__doc__)
+    command, taken_dir = sys.argv[1], Path(sys.argv[2]) / "extension-screenshots"
+    want = declared()
+    taken = {p.relative_to(taken_dir).as_posix() for p in taken_dir.glob("*/*.png")}
+    for name in sorted(want - taken):
+        print(f"named by a manifest but not taken: {name}", file=sys.stderr)
+    for name in sorted(taken - want):
+        print(f"taken but named by no manifest: {name}", file=sys.stderr)
+    if want != taken:
+        sys.exit(1)
+    if command == "collect":
+        store = EXTENSIONS / "screenshots"
+        for name in sorted(want):
+            if changed(store / name, taken_dir / name):
+                (store / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(taken_dir / name, store / name)
+                print(f"updated {name}")
+        for old in store.glob("*/*.png"):
+            if old.relative_to(store).as_posix() not in want:
+                old.unlink()
+                print(f"removed {old.relative_to(store)}")
+
+
+if __name__ == "__main__":
+    main()

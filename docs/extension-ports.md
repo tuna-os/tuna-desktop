@@ -239,9 +239,23 @@ Dakota enables the extension.
 A Quick Settings toggle titled Tailscale, over the LocalAPI
 (`/run/tailscale/tailscaled.sock`, `GET /localapi/v0/status`,
 `/localapi/v0/prefs`, `PATCH /localapi/v0/prefs` with `…Set` keys),
-polled every 5 s as Ohio's patch does. The menu lists exit nodes, the
-Accept Routes / Accept DNS / Allow LAN Access / Shields Up switches,
-and "Set up Tailscale…". Setup launches
+polled every 5 s as Ohio's patch does. The menu has:
+
+- **Exit Node**: None, the current node, the daemon's suggestion and the
+  tailnet's own exit nodes.
+- **Mullvad**: a submenu of countries, each a submenu of cities, as
+  Tailscale's own apps list them. A city is one row (its current server,
+  else its highest-priority online one), so hundreds of servers fit.
+- **Devices** (upstream's "Nodes"): each device with its address;
+  choosing one copies it (`set-clipboard`). Upstream copies on a long
+  press.
+- The Accept Routes / Accept DNS / Allow LAN Access / Shields Up / SSH
+  Server switches.
+- **Profiles**: the login profiles, switched with
+  `POST /localapi/v0/profiles/<id>`.
+- The tailnet file rows, and "Set up Tailscale…".
+
+Setup launches
 `org.projectbluefin.dakota.TailscaleSetup.desktop` when the operator is
 not the user or the backend needs login, as Ohio's patch does.
 In the top bar it shows the extension's `TailscaleIndicator` as
@@ -262,7 +276,7 @@ installed unmodified as
 "Icons"). Running under another operator still shows the logo, as
 upstream's `running` doesn't depend on the operator.
 Capabilities: `add-indicator`, `add-quick-settings-toggle`,
-`send-notification` and `supersede-tray-items`. The manifest supersedes
+`send-notification`, `set-clipboard` and `supersede-tray-items`. The manifest supersedes
 `tailscale systray`'s StatusNotifier item (`Id` `tailscale`, process
 `tailscale`). Hiding it needs no change to the systray process, and the
 icon returns when the extension is off or crashes.
@@ -412,6 +426,11 @@ The tile:
 - **Per-device actions.** Under each connected device: Ring, Send Files…,
   Share Clipboard, Messages, Browse Files and Ping. Each is offered only
   while the device enables it.
+- **Device indicators.** GSConnect's `show-indicators`, off by default:
+  a top-bar button for each connected device (at most five), with its
+  battery and actions. The switch is in the Extensions window
+  (`org.tuna.extensions.valent`; `add-panel-menu`). GSConnect's keyboard
+  shortcuts for device actions are not ported.
 - **Footer.** Pair New Device… opens Valent's main window. Valent
   Settings uses `app.preferences`. The tuna-os fork adds that action;
   with stock Valent, which lacks it, the main window opens instead.
@@ -475,13 +494,10 @@ the extension's label grammar:
 - `---Text` / `~~~Text`: a separator plus a section label.
 - `---` / `~~~` / `───`: a separator. Leading, trailing and doubled
   separators are dropped, as GNOME's menus hide them.
-- `*Item`: an item in the submenu named by the row above it. Submenus
-  are flattened to a header, since v1 has no nested menus.
+- `*Item`: an item in the submenu named by the row above it.
 - `$(cmd)`: substituted once with a 2 s timeout.
-- `##showapplications`: opens the app grid.
+- `##showapplications`: the shell shows the app grid.
 - Any other command runs as `bash -c <command>`.
-
-Rows stop at 32, and a final "…" marks any cut.
 
 The menu goes where the upstream extension's `enable()` adds it with
 `Main.panel.addToStatusArea`, from `menulocation-setting` and
@@ -499,10 +515,8 @@ ahead of Activities are the menu's: the shell reports where it drew
 Activities (control `SetActivitiesBounds`) and only that span toggles the
 overview (G-PANEL-EXT-PLACEMENT).
 
-Known gaps:
+Known gap:
 
-- `##showapplications` calls `org.gnome.Shell.ShowApplications`. Tuna's
-  shell answers that only for allowlisted callers, so it does nothing.
 - With `menuoptions-setting` 0 or 1, the button shows
   `utilities-terminal-symbolic` beside the label.
 
@@ -520,14 +534,15 @@ Known gaps:
   This follows Ohio's startup patch.
 - `ServiceVersion` must be `0.0.1`.
 - One top-bar menu shows, per device:
-  - a header with its alias and battery levels;
-  - the two toggle sets, as radio rows;
-  - the visible options box's check and radio rows.
+  - its alias;
+  - a round gauge per battery;
+  - the two toggle sets, as linked buttons;
+  - the visible options box's slider, check and radio rows.
 - The panel label is the battery level when `enable-battery-indicator-text`
   is set. Rows call `UiAction` on the device.
 - With no device, there is no menu.
-- Not ported: sliders, the circular widgets, custom level colours and
-  the hover popup. Declarative v1 cannot draw them.
+- Not ported: custom level colours, the hover popup and the system-tray
+  indicator mode.
 - Upstream schema shipped unchanged:
   `share/tuna/extensions/schemas/org.gnome.shell.extensions.BudsLink-Companion.gschema.xml`.
 
@@ -550,6 +565,8 @@ Known gaps:
 - "Sharing Settings…" opens the web UI.
 - A failed start or stop posts "Unable to Change File Sharing".
 - Polls every 60 s, and every 2 s while a change settles.
+- Upstream's sharing controls, metered-network pause and
+  start-on-login belong to its Quadlet mode.
 - Only `start-stop-only` (Dakota's default) is ported. Quadlet
   provisioning, folder setup and the metered-network pause
   (`resume-when-unmetered`) are not.
@@ -564,7 +581,9 @@ Done: `tuna-ext-power-status`, manifest
 description of the upstream behaviour alone, since upstream declares no
 licence.
 
-A top-bar menu appears only when a restart is due:
+Only when a restart is due, Quick Settings' power button turns yellow
+(pending) or red (overdue), as upstream's does, and a top-bar menu says
+why:
 
 - **Pending** (`system-reboot-symbolic`, "Restart to finish updating"):
   `/run/reboot-required` or `/var/run/reboot-required` exists, or
@@ -575,9 +594,9 @@ A top-bar menu appears only when a restart is due:
 
 Files and uptime are checked every 30 s, and `bootc` every 5 minutes.
 The menu's "Restart…" row calls `org.gnome.SessionManager.Reboot`,
-which shows the shell's own restart confirmation. The port can no
-longer recolour the power button: v1 has no capability for restyling
-shell widgets. Off by default, as in Dakota.
+which shows the shell's own restart confirmation. Capabilities:
+`add-panel-menu` and `decorate-shell`. Off by default, as in
+Dakota.
 
 ### Agent Quota (Tuna extension)
 

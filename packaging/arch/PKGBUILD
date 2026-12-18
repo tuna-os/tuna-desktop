@@ -190,6 +190,9 @@ package() {
     # nautilus-python where it is installed and inert while the extension is off.
     install -Dm0644 "$root/share/nautilus-python/extensions/tuna-tailscale.py" \
         "$pkgdir/usr/share/nautilus-python/extensions/tuna-tailscale.py"
+    # Listing pictures the manifests name (docs/extensions.md, "Screenshots").
+    install -d "$pkgdir/usr/share/tuna/extensions/screenshots"
+    cp -a "$root/share/tuna/extensions/screenshots/." "$pkgdir/usr/share/tuna/extensions/screenshots/"
     install -Dm0644 "$root/share/wayland-sessions/tuna.desktop" \
         "$pkgdir/usr/share/wayland-sessions/tuna.desktop"
     # Retained regular bridge; NoDisplay hides it without invalidating saved IDs.
