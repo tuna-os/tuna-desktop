@@ -2846,6 +2846,9 @@ impl WindowManager {
             OpenWindowPosition::Left => focused_column().or(after_focused.map(|index| index + 1)),
             OpenWindowPosition::Start => first_of(columns.first()),
             OpenWindowPosition::End => None,
+            // Into the focused column, under or over the focused window.
+            OpenWindowPosition::Below => after_focused.map(|index| index + 1),
+            OpenWindowPosition::Above => after_focused,
         }
     }
 
@@ -2859,6 +2862,24 @@ impl WindowManager {
             .map(|focused| self.strip_anchor(focused))
             .and_then(|focused| self.stacking.iter().position(|other| *other == focused));
         if !self.stacking.contains(&id) {
+            // Below/above join the focused window's column.
+            if !launcher
+                && self.mode == SessionMode::Scroll
+                && matches!(
+                    self.open_position,
+                    OpenWindowPosition::Below | OpenWindowPosition::Above
+                )
+            {
+                let column = self
+                    .model
+                    .focused()
+                    .map(|focused| self.strip_anchor(focused))
+                    .and_then(|focused| self.windows.get(&focused))
+                    .map(|window| window.strip_column);
+                if let (Some(column), Some(window)) = (column, self.windows.get_mut(&id)) {
+                    window.strip_column = column;
+                }
+            }
             let slot = if launcher || self.mode != SessionMode::Scroll {
                 None
             } else {
@@ -13889,6 +13910,10 @@ pub enum OpenWindowPosition {
     Start,
     /// A new last column.
     End,
+    /// Into the focused column, below the focused window.
+    Below,
+    /// Into the focused column, above the focused window.
+    Above,
 }
 
 impl OpenWindowPosition {
@@ -13898,7 +13923,9 @@ impl OpenWindowPosition {
             Self::Right => Self::Left,
             Self::Left => Self::Start,
             Self::Start => Self::End,
-            Self::End => Self::Right,
+            Self::End => Self::Below,
+            Self::Below => Self::Above,
+            Self::Above => Self::Right,
         }
     }
 }

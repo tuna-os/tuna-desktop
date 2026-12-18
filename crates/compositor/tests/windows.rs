@@ -9802,6 +9802,36 @@ fn open_window_position_places_new_column() {
         open_position_order(OpenWindowPosition::End, true),
         vec![a.clone(), b.clone(), g()]
     );
+    // Below and above join the focused column, so the strip keeps two
+    // columns and gamma shares a's.
+    for position in [OpenWindowPosition::Below, OpenWindowPosition::Above] {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.set_open_window_position(position);
+        let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+        f.manager.reconcile(&mut f.comp.state);
+        let gamma = f
+            .manager
+            .model()
+            .windows()
+            .find(|w| w.title == "gamma")
+            .unwrap()
+            .id;
+        let (ga, gg, gb) = (
+            f.manager.geometry(f.id_a).unwrap(),
+            f.manager.geometry(gamma).unwrap(),
+            f.manager.geometry(f.id_b).unwrap(),
+        );
+        assert_eq!(ga.loc.x, gg.loc.x, "{position:?} shares a's column");
+        assert!(gb.loc.x > ga.loc.x, "{position:?} leaves b in its column");
+        if position == OpenWindowPosition::Below {
+            assert!(gg.loc.y > ga.loc.y);
+        } else {
+            assert!(gg.loc.y < ga.loc.y);
+        }
+    }
     // Focus on b (last): left lands between a and b.
     assert_eq!(
         open_position_order(OpenWindowPosition::Left, false),
@@ -9817,7 +9847,7 @@ fn super_shift_w_cycles_open_window_position() {
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     let mut seen = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..6 {
         press(&mut f.manager, &mut f.comp, W_KEYCODE);
         release(&mut f.manager, &mut f.comp, W_KEYCODE);
         seen.push(f.manager.open_window_position());
@@ -9828,6 +9858,8 @@ fn super_shift_w_cycles_open_window_position() {
             OpenWindowPosition::Left,
             OpenWindowPosition::Start,
             OpenWindowPosition::End,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
             OpenWindowPosition::Right
         ]
     );
