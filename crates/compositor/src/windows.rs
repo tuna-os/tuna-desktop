@@ -762,6 +762,8 @@ pub struct WindowManager {
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
     focus_indicator: FocusIndicator,
+    /// Where scroll mode opens new windows (PaperWM `open-window-position`).
+    open_position: OpenWindowPosition,
     /// `org.gnome.desktop.a11y.interface high-contrast`.
     high_contrast: bool,
     /// The PaperWM-style selection: the window it marks and its spring in
@@ -1111,6 +1113,7 @@ impl WindowManager {
             strip_edge_first_frame: false,
             strip_widths: HashMap::new(),
             focus_indicator: FocusIndicator::default(),
+            open_position: OpenWindowPosition::default(),
             high_contrast: false,
             selection: None,
             mode_writes: Vec::new(),
@@ -2822,6 +2825,30 @@ impl WindowManager {
 
     /// Shared tail of every map path (native and X11): stacking slot,
     /// scroll-mode membership, initial configure, and focus.
+    /// Stacking index a new strip window is inserted at under the
+    /// open-window-position setting; `None` appends. `after_focused` is the
+    /// stacking index of the focused column's anchor.
+    fn open_slot(&self, after_focused: Option<usize>) -> Option<usize> {
+        let workspace = self.model.active_workspace();
+        let columns = self.strip_columns_on(workspace);
+        let first_of = |column: Option<&(u64, Vec<u64>)>| {
+            column
+                .and_then(|(_, members)| members.iter().copied().next())
+                .and_then(|id| self.stacking.iter().position(|other| *other == id))
+        };
+        let focused_column = || {
+            let focused = self.strip_anchor(self.model.focused()?);
+            let (column, _) = Self::strip_locate(&columns, focused)?;
+            first_of(columns.get(column))
+        };
+        match self.open_position {
+            OpenWindowPosition::Right => after_focused.map(|index| index + 1),
+            OpenWindowPosition::Left => focused_column().or(after_focused.map(|index| index + 1)),
+            OpenWindowPosition::Start => first_of(columns.first()),
+            OpenWindowPosition::End => None,
+        }
+    }
+
     fn finish_map(&mut self, state: &mut State, id: u64) {
         let launcher = self.is_launcher(id);
         // niri opens a new column right of the focused one; floating
@@ -2832,8 +2859,13 @@ impl WindowManager {
             .map(|focused| self.strip_anchor(focused))
             .and_then(|focused| self.stacking.iter().position(|other| *other == focused));
         if !self.stacking.contains(&id) {
-            match after_focused {
-                Some(index) => self.stacking.insert(index + 1, id),
+            let slot = if launcher || self.mode != SessionMode::Scroll {
+                None
+            } else {
+                self.open_slot(after_focused)
+            };
+            match slot {
+                Some(index) => self.stacking.insert(index, id),
                 None => self.stacking.push(id),
             }
         }
@@ -8524,6 +8556,16 @@ impl WindowManager {
         self.focus_indicator
     }
 
+    /// Where scroll mode opens new windows.
+    pub fn open_window_position(&self) -> OpenWindowPosition {
+        self.open_position
+    }
+
+    /// Set where scroll mode opens new windows.
+    pub fn set_open_window_position(&mut self, position: OpenWindowPosition) {
+        self.open_position = position;
+    }
+
     /// Apply `org.tuna.shell.strip focus-indicator`.
     pub fn set_focus_indicator(&mut self, indicator: FocusIndicator) {
         self.focus_indicator = indicator;
@@ -12010,6 +12052,15 @@ impl WindowManager {
                     self.resize_column_width(state, step);
                 }
             }
+            // PaperWM's `switch-open-window-position`.
+            W_KEYCODE if shift && !ctrl && !alt => {
+                self.open_position = self.open_position.next();
+                // Greppable end-to-end signal for the CI proof.
+                eprintln!(
+                    "tuna-compositor: open-window-position now {:?}",
+                    self.open_position
+                );
+            }
             // Cycle width presets (Alt: backwards), Shift for heights.
             R_KEYCODE if !ctrl => {
                 let direction = if alt { -1 } else { 1 };
@@ -13824,4 +13875,30 @@ fn x11_size_requests_preserve_unspecified_and_invalid_dimensions() {
         requested_x11_size((1, 1).into(), Some(1100), Some(700)),
         (1100, 700).into()
     );
+}
+
+/// Where scroll mode opens a new window (PaperWM `open-window-position`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenWindowPosition {
+    /// A new column right of the focused one.
+    #[default]
+    Right,
+    /// A new column left of the focused one.
+    Left,
+    /// A new first column.
+    Start,
+    /// A new last column.
+    End,
+}
+
+impl OpenWindowPosition {
+    /// The next value in the Super+Shift+W cycle.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Right => Self::Left,
+            Self::Left => Self::Start,
+            Self::Start => Self::End,
+            Self::End => Self::Right,
+        }
+    }
 }
