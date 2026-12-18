@@ -935,8 +935,9 @@ pass G-END-SESSION-POWEROFF "Power Off… asks org.gnome.SessionManager.Shutdown
 TUNA_STUB_SERVICES=accounts "$PY" "$ROOT/scripts/lib/tuna-service-stubs.py" "$BACKLIGHT" \
     >"$ARTIFACTS/stubs-accounts.log" 2>&1 &
 ACCOUNTS_PID=$!
-for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/stubs-accounts.log" && break; sleep 0.3; done
-grep -q ready "$ARTIFACTS/stubs-accounts.log" || fail G-END-SESSION-REALNAME "the AccountsService stub did not start"
+# Anchored: a GLib traceback ("An object is already exported") also says "ready".
+for _ in $(seq 1 20); do grep -qx 'tuna-service-stubs: ready' "$ARTIFACTS/stubs-accounts.log" && break; sleep 0.3; done
+grep -qx 'tuna-service-stubs: ready' "$ARTIFACTS/stubs-accounts.log" || fail G-END-SESSION-REALNAME "the AccountsService stub did not start"
 # $1 tag, $2 menu row, $3 jq filter the open dialog must meet.
 end_open() {
     end_bus_mark=$(($(wc -l <"$END_BUS_LOG") + 1))
@@ -984,8 +985,8 @@ for row in "Restart…" "Power Off…"; do
     if [ "$tag" = "users-restart" ]; then
         [ "$(yellow_pixels "$ARTIFACTS/22-end-session-$tag.png")" -lt 100 ] ||
             fail G-END-SESSION-USERS "alice showed a non-default avatar before IconFile was set"
-        accounts_set /org/freedesktop/Accounts/User1001 IconFile "<'$ALICE_AVATAR'>"
-        accounts_set /org/freedesktop/Accounts/User1002 RealName "<'Robert Builder'>"
+        accounts_set /org/freedesktop/Accounts/User2001 IconFile "<'$ALICE_AVATAR'>"
+        accounts_set /org/freedesktop/Accounts/User2002 RealName "<'Robert Builder'>"
         end_dump_until users-restart-live 'any(.[]; .showing and .name == "Robert Builder (console)")' 5 ||
             fail G-END-SESSION-USERS "live RealName update did not reach the open session row"
         avatar_until=$(($(date +%s) + 5))
@@ -998,8 +999,8 @@ for row in "Restart…" "Power Off…"; do
                 fail G-END-SESSION-USERS "live IconFile update did not paint alice's 64 px avatar ($avatar_px px)"
             sleep 0.2
         done
-        accounts_set /org/freedesktop/Accounts/User1001 IconFile "<''>"
-        accounts_set /org/freedesktop/Accounts/User1002 RealName "<'Bob Builder'>"
+        accounts_set /org/freedesktop/Accounts/User2001 IconFile "<''>"
+        accounts_set /org/freedesktop/Accounts/User2002 RealName "<'Bob Builder'>"
         end_dump_until users-restart-restored 'any(.[]; .showing and .name == "Bob Builder (console)")' 5 ||
             fail G-END-SESSION-USERS "live RealName restore did not reach the open session row"
         avatar_until=$(($(date +%s) + 5))
