@@ -191,8 +191,8 @@ impl CalendarUi {
 
         // dateMenu.js `_displaysSection`: the cards in a box
         // ($base_padding apart) inside a scroll view without a
-        // scrollbar (`St.PolicyType.EXTERNAL`). Its `.vfade` is the
-        // undershoot gradient in style.css.
+        // scrollbar (`St.PolicyType.EXTERNAL`). Its `.vfade` is approximated
+        // by the overlay gradients built by `fade_overlay()`.
         let displays = gtk::Box::new(gtk::Orientation::Vertical, 6);
         displays.add_css_class("datemenu-displays-box");
         displays.append(&events);
