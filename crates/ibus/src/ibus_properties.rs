@@ -172,6 +172,46 @@ pub fn parse_property(value: &glib::Variant) -> Result<Property, InvalidProperty
         },
     )
 }
+/// A serialized IBusPropList (`v` holding `(sa{sv}av)`), as an engine's
+/// `RegisterProperties` sends it. The inverse of [`parse_list`].
+pub fn list_variant(items: &[Property]) -> glib::Variant {
+    use glib::variant::ToVariant;
+    glib::Variant::from_variant(&glib::Variant::tuple_from_iter([
+        "IBusPropList".to_variant(),
+        glib::VariantDict::new(None).end(),
+        glib::Variant::array_from_iter_with_type(
+            glib::VariantTy::VARIANT,
+            items.iter().map(property_variant),
+        ),
+    ]))
+}
+
+/// A serialized IBusProperty (`v` holding `(sa{sv}suvsvbbuvv)`), as an
+/// engine's `UpdateProperty` sends it. The inverse of [`parse_property`].
+pub fn property_variant(item: &Property) -> glib::Variant {
+    use glib::variant::ToVariant;
+    let kind: u32 = match item.kind {
+        Kind::Action => 0,
+        Kind::Toggle => 1,
+        Kind::Radio => 2,
+        Kind::Menu => 3,
+        Kind::Separator => 4,
+    };
+    glib::Variant::from_variant(&glib::Variant::tuple_from_iter([
+        "IBusProperty".to_variant(),
+        glib::VariantDict::new(None).end(),
+        item.key.to_variant(),
+        kind.to_variant(),
+        crate::text_variant(&item.label),
+        "".to_variant(),
+        crate::text_variant(&item.tooltip),
+        item.sensitive.to_variant(),
+        item.visible.to_variant(),
+        item.state.to_variant(),
+        list_variant(&item.children),
+        crate::text_variant(item.symbol.as_deref().unwrap_or("")),
+    ]))
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
     pub epoch: u64,
@@ -551,5 +591,55 @@ mod tests {
         state.register(vec![]);
         assert!(state.activate(&token).is_empty());
         assert!(state.exhausted);
+    }
+    #[test]
+    fn serialized_properties_parse_back_unchanged() {
+        let items = vec![
+            Property {
+                key: "InputMode".into(),
+                kind: Kind::Action,
+                label: "Dictation: listening".into(),
+                symbol: Some("●".into()),
+                tooltip: "tip".into(),
+                sensitive: true,
+                visible: true,
+                state: 0,
+                children: vec![],
+            },
+            Property {
+                key: "menu".into(),
+                kind: Kind::Menu,
+                label: "Menu".into(),
+                symbol: None,
+                tooltip: String::new(),
+                sensitive: false,
+                visible: true,
+                state: 0,
+                children: vec![Property {
+                    key: "toggle".into(),
+                    kind: Kind::Toggle,
+                    label: "Toggle".into(),
+                    symbol: None,
+                    tooltip: String::new(),
+                    sensitive: true,
+                    visible: false,
+                    state: 1,
+                    children: vec![],
+                }],
+            },
+        ];
+        let wire = list_variant(&items);
+        assert_eq!(wire.as_variant().unwrap().type_().as_str(), "(sa{sv}av)");
+        let mut parsed = parse_list(&wire).unwrap();
+        // An absent symbol travels as empty text, as libibus sends it.
+        parsed[1].symbol = None;
+        parsed[1].children[0].symbol = None;
+        assert_eq!(parsed, items);
+        let one = property_variant(&items[0]);
+        assert_eq!(
+            one.as_variant().unwrap().type_().as_str(),
+            "(sa{sv}suvsvbbuvv)"
+        );
+        assert_eq!(parse_property(&one).unwrap(), items[0]);
     }
 }

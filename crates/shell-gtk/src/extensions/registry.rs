@@ -26,6 +26,10 @@ pub enum State {
     /// The restart budget is spent: off until the next login or a
     /// manual restart.
     Failed(String),
+    /// Held back after a shell crash (#1900): the crashed shell's
+    /// breadcrumb named it, or the session is in safe mode. Off until a
+    /// manual restart or the next login.
+    Quarantined(String),
 }
 
 impl State {
@@ -36,6 +40,15 @@ impl State {
             State::Running => "running",
             State::Restarting => "restarting",
             State::Failed(_) => "failed",
+            State::Quarantined(_) => "quarantined",
+        }
+    }
+
+    /// Why an extension is held back for the session, if it is.
+    pub fn held(&self) -> Option<&str> {
+        match self {
+            State::Failed(why) | State::Quarantined(why) => Some(why),
+            _ => None,
         }
     }
 
@@ -48,6 +61,7 @@ impl State {
 pub struct Entry {
     pub installed: Installed,
     pub enabled: bool,
+    pub developing: bool,
     pub state: State,
     /// Bumped on every launch: messages from an older connection are
     /// ignored.
@@ -74,8 +88,10 @@ pub enum Action {
         generation: u64,
         delay: Duration,
     },
-    /// Tell the user (a crash that turned an extension off).
+    /// Tell the user that the restart budget turned `id` off; the
+    /// notice offers Restart and Details (#1924).
     Notice {
+        id: String,
         title: String,
         body: String,
     },
@@ -83,10 +99,15 @@ pub enum Action {
     TrayRules(Vec<SupersedeRule>),
 }
 
+/// Fixed reasons, shown in Extensions.
+pub const QUARANTINE_REASON: &str = "was being shown when the shell crashed";
+pub const SAFE_MODE_REASON: &str = "is held back: the shell is in safe mode after repeated crashes";
+
 /// The user's settings (`org.tuna.shell.extensions`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub enabled: BTreeSet<String>,
+    pub developing: BTreeSet<String>,
     pub disable_user_extensions: bool,
     pub revoked: BTreeMap<String, BTreeSet<Capability>>,
 }
@@ -94,9 +115,16 @@ pub struct Settings {
 #[derive(Debug, Default)]
 pub struct Registry {
     entries: BTreeMap<String, Entry>,
+    next_generation: u64,
     settings: Settings,
     problems: Vec<(std::path::PathBuf, String)>,
     tray_rules: Vec<SupersedeRule>,
+    /// Ids to hold back when first seen (#1900).
+    quarantine: BTreeSet<String>,
+    safe_mode: bool,
+    /// Ids whose crash notice is still to be posted.
+    blamed: BTreeSet<String>,
+    safe_mode_noticed: bool,
 }
 
 impl Registry {
@@ -119,7 +147,16 @@ impl Registry {
     fn wanted(&self, e: &Entry) -> bool {
         e.enabled
             && !(self.settings.disable_user_extensions && e.installed.origin == Origin::User)
-            && !matches!(e.state, State::Failed(_))
+            && e.state.held().is_none()
+    }
+
+    /// Apply a starting shell's crash recovery. Call before the first
+    /// [`reconcile`](Self::reconcile), which holds back what it names
+    /// as the entries are first seen.
+    pub fn recover(&mut self, recovery: &super::crash_guard::Recovery) {
+        self.safe_mode = recovery.safe_mode;
+        self.quarantine.clone_from(&recovery.quarantined);
+        self.blamed.clone_from(&recovery.blamed);
     }
 
     /// Apply a fresh scan and the user's settings.
@@ -127,12 +164,16 @@ impl Registry {
         let mut actions = Vec::new();
         let old_revoked = std::mem::replace(&mut self.settings, settings).revoked;
         self.problems = found.problems;
-        // Extensions that vanished from disk stop.
+        // A development session and a subsequently installed copy must
+        // not share state or a budget, even when their manifests match.
         let gone: Vec<String> = self
             .entries
-            .keys()
-            .filter(|id| !found.extensions.contains_key(*id))
-            .cloned()
+            .iter()
+            .filter(|(id, entry)| {
+                !found.extensions.contains_key(*id)
+                    || entry.developing != self.settings.developing.contains(*id)
+            })
+            .map(|(id, _)| id.clone())
             .collect();
         for id in gone {
             if let Some(e) = self.entries.remove(&id) {
@@ -145,23 +186,33 @@ impl Registry {
             }
         }
         for (id, installed) in found.extensions {
-            let enabled = self.settings.enabled.contains(&id);
+            let developing = self.settings.developing.contains(&id);
+            let enabled = developing || self.settings.enabled.contains(&id);
+            let is_new = !self.entries.contains_key(&id);
             let entry = self.entries.entry(id.clone()).or_insert_with(|| Entry {
                 installed: installed.clone(),
                 enabled,
+                developing,
                 state: State::Off,
                 generation: 0,
                 budget: RestartBudget::new(),
                 last_error: None,
             });
-            let changed_binary = entry.installed != installed;
+            if is_new {
+                if self.quarantine.remove(&id) {
+                    entry.state = State::Quarantined(QUARANTINE_REASON.to_owned());
+                } else if self.safe_mode && enabled {
+                    entry.state = State::Quarantined(SAFE_MODE_REASON.to_owned());
+                }
+            }
+            let manifest_changed = entry.installed != installed;
             entry.installed = installed;
             entry.enabled = enabled;
             let revoked_changed = old_revoked.get(&id) != self.settings.revoked.get(&id);
             let live = entry.state.live();
             let generation = entry.generation;
             let wanted = self.wanted(&self.entries[&id]);
-            if live && (!wanted || changed_binary || revoked_changed) {
+            if live && (!wanted || manifest_changed || revoked_changed) {
                 // Off, or relaunch with the new manifest or grant.
                 actions.push(Action::Stop {
                     id: id.clone(),
@@ -176,7 +227,42 @@ impl Registry {
                 self.set_state(&id, State::Off);
             }
         }
+        actions.extend(self.recovery_notices());
         actions.extend(self.tray_changed());
+        actions
+    }
+
+    /// The notices a recovering shell owes the user, once each.
+    fn recovery_notices(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for id in std::mem::take(&mut self.blamed) {
+            let name = self
+                .entries
+                .get(&id)
+                .map_or_else(|| id.clone(), |e| e.installed.manifest.name.clone());
+            actions.push(Action::Notice {
+                id: id.clone(),
+                title: format!("“{name}” was turned off"),
+                body: "The shell crashed while showing this extension. It stays off until \
+                       you log in again or restart it in Extensions."
+                    .to_owned(),
+            });
+        }
+        let held_by_safe_mode = self
+            .entries
+            .values()
+            .any(|e| matches!(&e.state, State::Quarantined(why) if why == SAFE_MODE_REASON));
+        if held_by_safe_mode && !self.safe_mode_noticed {
+            self.safe_mode_noticed = true;
+            actions.push(Action::Notice {
+                // About every extension, so no one extension's actions.
+                id: String::new(),
+                title: "Extensions are turned off".to_owned(),
+                body: "The shell crashed several times, so it started without extensions. \
+                       You can turn them back on one at a time in Extensions."
+                    .to_owned(),
+            });
+        }
         actions
     }
 
@@ -190,7 +276,8 @@ impl Registry {
         let Some(e) = self.entries.get_mut(id) else {
             return Vec::new();
         };
-        e.generation += 1;
+        self.next_generation += 1;
+        e.generation = self.next_generation;
         e.state = State::Starting;
         vec![Action::Launch {
             id: id.to_owned(),
@@ -237,6 +324,13 @@ impl Registry {
             id: id.to_owned(),
             generation,
         }];
+        if e.developing {
+            // Leave the lease and executable watch in place. A rebuild
+            // can recover even a binary that failed to launch.
+            e.state = State::Failed(reason);
+            actions.extend(self.tray_changed());
+            return actions;
+        }
         match e.budget.failed(now) {
             Decision::RestartAfter(delay) => {
                 e.state = State::Restarting;
@@ -249,10 +343,11 @@ impl Registry {
             Decision::Disable => {
                 e.state = State::Failed(reason.clone());
                 actions.push(Action::Notice {
+                    id: id.to_owned(),
                     title: format!("“{name}” was turned off"),
                     body: format!(
                         "The extension {reason} and kept failing. It stays off until you \
-                         log in again or restart it in Extensions."
+                         restart it or log in again."
                     ),
                 });
             }
@@ -285,6 +380,27 @@ impl Registry {
         };
         e.budget.reset();
         e.last_error = None;
+        self.relaunch(id)
+    }
+
+    /// A new image replaces the live process without charging or resetting
+    /// its budget. A failed development process waits for this update.
+    pub fn binary_updated(&mut self, id: &str) -> Vec<Action> {
+        if self
+            .entries
+            .get(id)
+            .is_some_and(|e| e.state.live() || e.developing)
+        {
+            return self.relaunch(id);
+        }
+        Vec::new()
+    }
+
+    fn relaunch(&mut self, id: &str) -> Vec<Action> {
+        let e = self.entries.get_mut(id).expect("known extension");
+        if e.developing {
+            e.last_error = None;
+        }
         let mut actions = Vec::new();
         if e.state.live() {
             actions.push(Action::Stop {
@@ -483,6 +599,96 @@ mod tests {
         assert!(launched(&a).is_some(), "relaunched with the reduced grant");
     }
 
+    fn two() -> Found {
+        found(vec![
+            installed("org.t.Tailscale", TAILSCALE, Origin::System),
+            installed("org.t.Other", "", Origin::User),
+        ])
+    }
+
+    fn notices(actions: &[Action]) -> Vec<String> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Notice { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #1900: the extension a crashed shell's breadcrumb named stays off,
+    /// with one notice; the others start; Restart brings it back.
+    #[test]
+    fn a_quarantined_extension_is_held_back_until_restarted() {
+        let mut r = Registry::default();
+        r.recover(&super::super::crash_guard::Recovery {
+            safe_mode: false,
+            quarantined: ["org.t.Tailscale".to_owned()].into(),
+            blamed: ["org.t.Tailscale".to_owned()].into(),
+        });
+        let a = r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]));
+        let launches: Vec<_> = a
+            .iter()
+            .filter_map(|a| match a {
+                Action::Launch { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(launches, ["org.t.Other"]);
+        assert_eq!(notices(&a), ["“org.t.Tailscale” was turned off"]);
+        let e = r.entry("org.t.Tailscale").unwrap();
+        assert_eq!(e.state.name(), "quarantined");
+        assert_eq!(e.state.held(), Some(QUARANTINE_REASON));
+        // Settings churn neither launches it nor repeats the notice.
+        let a = r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]));
+        assert!(launched(&a).is_none() && notices(&a).is_empty());
+        assert!(launched(&r.manual_restart("org.t.Tailscale")).is_some());
+    }
+
+    /// #1900: in safe mode nothing enabled starts, one notice says why,
+    /// and each extension can be restarted on its own.
+    #[test]
+    fn safe_mode_starts_nothing_until_each_is_restarted() {
+        let mut r = Registry::default();
+        r.recover(&super::super::crash_guard::Recovery {
+            safe_mode: true,
+            ..Default::default()
+        });
+        // Nothing enabled: nothing held back, so nothing to say.
+        assert!(notices(&r.reconcile(found(Vec::new()), Settings::default())).is_empty());
+        let a = r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]));
+        assert!(launched(&a).is_none());
+        assert_eq!(notices(&a), ["Extensions are turned off"]);
+        assert!(
+            notices(&r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]))).is_empty()
+        );
+        let a = r.manual_restart("org.t.Other");
+        assert!(launched(&a).is_some());
+        assert_eq!(
+            r.entry("org.t.Tailscale").unwrap().state.name(),
+            "quarantined"
+        );
+    }
+
+    /// An extension enabled later in a safe-mode session is the user's
+    /// choice and starts.
+    #[test]
+    fn safe_mode_holds_back_only_what_was_enabled_at_start() {
+        let mut r = Registry::default();
+        r.recover(&super::super::crash_guard::Recovery {
+            safe_mode: true,
+            ..Default::default()
+        });
+        assert!(launched(&r.reconcile(two(), enabled(&["org.t.Tailscale"]))).is_none());
+        assert!(
+            launched(&r.reconcile(two(), enabled(&["org.t.Tailscale", "org.t.Other"]))).is_some()
+        );
+        assert_eq!(
+            r.entry("org.t.Tailscale").unwrap().state.name(),
+            "quarantined"
+        );
+    }
+
     #[test]
     fn crash_loop_turns_off_with_a_notice_until_manual_restart() {
         let mut r = Registry::default();
@@ -521,7 +727,11 @@ mod tests {
         let body = a
             .iter()
             .find_map(|a| match a {
-                Action::Notice { body, .. } => Some(body.clone()),
+                Action::Notice { id, body, .. } => {
+                    // The notice's Restart and Details act on this one.
+                    assert_eq!(id, "org.t.Tailscale");
+                    Some(body.clone())
+                }
                 _ => None,
             })
             .expect("a notice once the budget is spent");
@@ -554,6 +764,84 @@ mod tests {
             )
             .is_empty());
         assert_eq!(rules(&r.welcomed("org.t.Tailscale", second)), Some(1));
+    }
+
+    #[test]
+    fn binary_update_restarts_only_its_owner_and_preserves_failure_history() {
+        let id = "org.t.Tailscale";
+        let peer = "org.t.Other";
+        let mut r = Registry::default();
+        let found = found(vec![
+            installed(id, TAILSCALE, Origin::System),
+            installed(peer, "", Origin::System),
+        ]);
+        r.reconcile(found, enabled(&[id, peer]));
+        let peer_generation = r.entry(peer).unwrap().generation;
+        let now = Instant::now();
+        let first = r.entry(id).unwrap().generation;
+        r.failed(id, first, &Fault::MissedHeartbeat, now);
+        let second = launched(&r.restart_due(id, first)).unwrap();
+        let update = r.binary_updated(id);
+        let third = launched(&update).unwrap();
+        assert_eq!(
+            update,
+            vec![
+                Action::Stop {
+                    id: id.into(),
+                    generation: second
+                },
+                Action::Launch {
+                    id: id.into(),
+                    generation: third
+                },
+            ]
+        );
+        assert_eq!(r.entry(peer).unwrap().generation, peer_generation);
+        assert!(r
+            .failed(id, second, &Fault::MissedHeartbeat, now)
+            .is_empty());
+        assert!(r.failed(id, third, &Fault::MissedHeartbeat, now).contains(
+            &Action::RestartAfter {
+                id: id.into(),
+                generation: third,
+                delay: Duration::from_secs(2),
+            }
+        ));
+    }
+
+    #[test]
+    fn failed_development_images_recover_on_rebuild_until_the_lease_ends() {
+        let id = "org.u.Dev";
+        let mut r = Registry::default();
+        let settings = Settings {
+            developing: [id.into()].into(),
+            ..Settings::default()
+        };
+        let find = || found(vec![installed(id, "", Origin::User)]);
+        let mut generation = launched(&r.reconcile(find(), settings)).unwrap();
+        let now = Instant::now();
+        for _ in 0..5 {
+            assert_eq!(
+                r.failed(id, generation, &Fault::MissedHeartbeat, now),
+                vec![Action::Stop {
+                    id: id.into(),
+                    generation
+                },]
+            );
+            generation = launched(&r.binary_updated(id)).unwrap();
+        }
+        assert_eq!(
+            r.reconcile(Found::default(), Settings::default()),
+            vec![Action::Stop {
+                id: id.into(),
+                generation
+            },]
+        );
+        let new = launched(&r.reconcile(find(), enabled(&[id]))).unwrap();
+        assert_ne!(new, generation);
+        assert!(r
+            .failed(id, generation, &Fault::MissedHeartbeat, now)
+            .is_empty());
     }
 
     #[test]

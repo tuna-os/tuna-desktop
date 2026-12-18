@@ -39,6 +39,10 @@ use crate::State;
 /// `META_EXT_BACKGROUND_EFFECT_V1_VERSION` in meta-wayland-versions.h.
 pub const VERSION: u32 = 1;
 
+/// A window blurred behind as a whole: its toplevel surface and its
+/// frame's region, surface-local.
+type WindowRegion = (Weak<WlSurface>, Vec<Rectangle<i32, Logical>>);
+
 /// The global, and every surface that ever took an effect object.
 pub(crate) struct BackgroundEffects {
     _global: GlobalId,
@@ -47,8 +51,8 @@ pub(crate) struct BackgroundEffects {
     blur_supported: bool,
     /// Windows blurred behind as a whole though their clients asked for
     /// nothing (Blur my Shell's applications, [`WindowBlurPolicy`]): each
-    /// toplevel surface with its window frame, surface-local.
-    windows: Vec<(Weak<WlSurface>, Rectangle<i32, Logical>)>,
+    /// toplevel surface with its window frame's region, surface-local.
+    windows: Vec<WindowRegion>,
     /// The shell's own surfaces, which take [`BlurStyle`] too.
     shell: Vec<Weak<WlSurface>>,
     style: BlurStyle,
@@ -117,6 +121,56 @@ impl WindowBlurPolicy {
     }
 }
 
+/// The corner radius of a client-decorated window's frame: libadwaita's
+/// `$window_radius` (`window.csd`, 15px since libadwaita 1.6), which
+/// Blueshell and Ghostty draw.
+pub const WINDOW_CORNER_RADIUS: i32 = 15;
+
+/// The blur region of a window blurred behind as a whole: its `frame`,
+/// with the corners rounded at `radius` when the client draws them
+/// rounded (a floating or strip window; maximized, tiled and fullscreen
+/// windows are square). A square region under a rounded window showed
+/// the blurred backdrop in a square around each corner, so the window
+/// read as square-cornered (#1871).
+///
+/// Like GTK 4.24's own rounded blur regions, each corner row is a
+/// rectangle; a row starts where the arc crosses the row's centre,
+/// rounded inward, so no blur reaches past the arc.
+pub fn frame_region(frame: Rectangle<i32, Logical>, radius: i32) -> Vec<Rectangle<i32, Logical>> {
+    let radius = radius.min(frame.size.w / 2).min(frame.size.h / 2).max(0);
+    if radius == 0 {
+        return vec![frame];
+    }
+    let r = f64::from(radius);
+    let inset = |row: i32| {
+        let dy = r - (f64::from(row) + 0.5);
+        (r - (r * r - dy * dy).max(0.0).sqrt()).ceil() as i32
+    };
+    let (x, y, w, h) = (frame.loc.x, frame.loc.y, frame.size.w, frame.size.h);
+    let mut top: Vec<Rectangle<i32, Logical>> = Vec::new();
+    for row in 0..radius {
+        let i = inset(row);
+        match top.last_mut() {
+            Some(last) if last.loc.x == x + i => last.size.h += 1,
+            _ => top.push(Rectangle::new(
+                (x + i, y + row).into(),
+                (w - 2 * i, 1).into(),
+            )),
+        }
+    }
+    let bottom = top.iter().rev().map(|band| {
+        let row = band.loc.y - y;
+        Rectangle::new((band.loc.x, y + h - row - band.size.h).into(), band.size)
+    });
+    let middle = Rectangle::new((x, y + radius).into(), (w, h - 2 * radius).into());
+    let mut region = top.clone();
+    if middle.size.h > 0 {
+        region.push(middle);
+    }
+    region.extend(bottom);
+    region
+}
+
 /// A committed blur region, as the renderer reads it.
 #[derive(Debug, Clone)]
 pub(crate) struct Blurred {
@@ -164,11 +218,11 @@ impl BackgroundEffects {
     }
 
     /// The windows blurred behind as a whole now: toplevel surfaces with
-    /// their window frames, surface-local. A surface with its own
-    /// committed region keeps that instead.
+    /// their window frames' regions ([`frame_region`]), surface-local. A
+    /// surface with its own committed region keeps that instead.
     pub(crate) fn set_blurred_windows(
         &mut self,
-        windows: Vec<(WlSurface, Rectangle<i32, Logical>)>,
+        windows: Vec<(WlSurface, Vec<Rectangle<i32, Logical>>)>,
     ) {
         self.windows = windows
             .into_iter()
@@ -224,7 +278,7 @@ impl BackgroundEffects {
         let windows = self
             .windows
             .iter()
-            .filter_map(|(weak, frame)| Some((weak.upgrade().ok()?, vec![*frame], true)))
+            .filter_map(|(weak, region)| Some((weak.upgrade().ok()?, region.clone(), true)))
             .filter(|(surface, _, _)| blur_region(surface).is_none());
         requested
             .chain(windows)
@@ -516,6 +570,72 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// Whether logical pixel (`px`, `py`) is in `region`.
+    fn covers(region: &[Rectangle<i32, Logical>], px: i32, py: i32) -> bool {
+        region.iter().any(|r| r.contains((px, py)))
+    }
+
+    #[test]
+    fn a_rounded_window_frame_blurs_nothing_past_its_corners() {
+        let frame = rect(26, 23, 600, 400);
+        let region = frame_region(frame, WINDOW_CORNER_RADIUS);
+        // Disjoint bands inside the frame.
+        for (i, a) in region.iter().enumerate() {
+            assert!(frame.contains_rect(*a), "{a:?} leaves the frame");
+            for b in &region[i + 1..] {
+                assert!(!a.overlaps(*b), "{a:?} overlaps {b:?}");
+            }
+        }
+        // The corner pixels themselves are not blurred (#1871) ...
+        let (right, bottom) = (26 + 600 - 1, 23 + 400 - 1);
+        for (px, py) in [(26, 23), (right, 23), (26, bottom), (right, bottom)] {
+            assert!(!covers(&region, px, py), "corner ({px}, {py}) blurred");
+        }
+        // ... nor any pixel whose centre lies outside the arc.
+        let r = f64::from(WINDOW_CORNER_RADIUS);
+        for dy in 0..WINDOW_CORNER_RADIUS {
+            for dx in 0..WINDOW_CORNER_RADIUS {
+                let (cx, cy) = (r - (f64::from(dx) + 0.5), r - (f64::from(dy) + 0.5));
+                if cx * cx + cy * cy > r * r {
+                    for (px, py) in [
+                        (26 + dx, 23 + dy),
+                        (right - dx, 23 + dy),
+                        (26 + dx, bottom - dy),
+                        (right - dx, bottom - dy),
+                    ] {
+                        assert!(!covers(&region, px, py), "({px}, {py}) past the arc");
+                    }
+                }
+            }
+        }
+        // The edges' middles and the whole interior still blur.
+        for (px, py) in [
+            (26 + 300, 23),
+            (26, 23 + 200),
+            (right, 23 + 200),
+            (26 + 300, bottom),
+        ] {
+            assert!(covers(&region, px, py), "({px}, {py}) unblurred");
+        }
+        let area: i32 = region.iter().map(|r| r.size.w * r.size.h).sum();
+        let lost = 600 * 400 - area;
+        // Four corners of 15px: a bit more than (4 - pi) r^2 = 193px.
+        assert!((193..=320).contains(&lost), "lost {lost}px");
+    }
+
+    #[test]
+    fn a_square_or_tiny_frame_stays_whole_or_bounded() {
+        let frame = rect(0, 0, 640, 480);
+        assert_eq!(frame_region(frame, 0), vec![frame]);
+        // A radius wider than half the window is bounded by it.
+        let tiny = rect(5, 5, 10, 6);
+        let region = frame_region(tiny, WINDOW_CORNER_RADIUS);
+        assert!(!region.is_empty());
+        assert!(region
+            .iter()
+            .all(|r| tiny.contains_rect(*r) && r.size.w > 0 && r.size.h > 0));
     }
 
     fn area(rects: &[Rectangle<i32, Logical>]) -> i64 {

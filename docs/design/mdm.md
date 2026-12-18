@@ -1,6 +1,6 @@
 # Device management (MDM): a future design
 
-Status: **research**, 2026-12-10. Design only. Nothing here is approved
+Status: **research**, 2026-12-10 (claims verified 2026-12-13). Design only. Nothing here is approved
 for implementation, and nothing is built. Tracking: #1752. The owner asked for it as a
 future direction:
 
@@ -10,9 +10,6 @@ future direction:
 Companions: [auth-primitives.md](auth-primitives.md) (our login stack and
 its coexistence with SSSD), and
 [accounts-cloud-login.md](accounts-cloud-login.md).
-
-Claims marked *(to verify)* come from memory of the projects, not from a
-check made for this document.
 
 ## What "MDM" would mean here
 
@@ -34,12 +31,12 @@ app policy.
 | Surface | Mechanism | Where it lives on Ohio | Notes |
 |---|---|---|---|
 | Desktop settings | dconf system databases and **locks**: `/etc/dconf/profile/user` (`user-db:user`, `system-db:local`), keyfiles in `/etc/dconf/db/local.d/`, locks in `/etc/dconf/db/local.d/locks/`, then `dconf update` | `/etc` (writable, merged on update) | Ohio layers Dakota's defaults through its own dconf databases already; a policy database sits above them |
-| Shell extensions | `org.gnome.shell` keys `allow-extension-installation`, `disable-user-extensions`, `enabled-extensions`, locked | dconf | An allowlist is "lock `enabled-extensions` and forbid installation" |
+| Shell extensions | `org.tuna.shell.extensions` keys `enabled-extensions`, `disable-user-extensions`, `revoked-capabilities`, plus built-in feature schemas (`org.tuna.shell.dock`, `org.tuna.shell.blur`, `org.tuna.shell.tray`) in `share/glib-2.0/schemas/org.tuna.shell.gschema.xml` | dconf | Tuna does not run GNOME Shell extensions or implement `org.gnome.shell`'s `allow-extension-installation`; `org.gnome.shell` `enabled-extensions` is only imported on first start (`gnome-migrated`) or matched for built-in ports. Locking `org.tuna.shell.extensions` (`enabled-extensions`, `disable-user-extensions=true`, `revoked-capabilities`) enforces an extension allowlist and capability bounds |
 | Privileged actions | polkit rules in `/etc/polkit-1/rules.d/` (JavaScript, duktape since polkit 126) | `/etc` | Admin is `wheel` membership; IdP groups map to it through our userdb provider or SSSD |
-| Apps | Flatpak remote filters (`flatpak remote-modify --filter`, allow and deny patterns); malcontent's per-user app filter | `/etc/flatpak`, `/var/lib/flatpak` | TunaOS images use flatpark as their only remote; a filter narrows it further |
-| App store | Bazaar's curated and blocklist configuration *(to verify the current file names and whether a system blocklist is honoured)* | image or `/etc` | Bazaar should hide what the Flatpak filter forbids, not only refuse to install it |
+| Apps | Flatpak remote filters (`flatpak remote-modify --filter`, allow and deny patterns, stored in `xa.filter`); malcontent's per-user app filter | `/etc/flatpak`, `/var/lib/flatpak` | TunaOS images use `flatpark` as their only remote; a filter narrows it further. `flatpak remote-modify --filter` writes a fallback copy at `/var/lib/flatpak/repo/<remote>.filter`, whereas `remotes.d` drop-ins require an explicit copy (`flatpark-filter-copy.service` in `projectbluefin/common`) for sandboxed stores to read |
+| App store | Bazaar (`io.github.kolunmi.Bazaar`) is built with `hardcoded_main_config_path=/run/host/etc/bazaar/bazaar.yaml`, `hardcoded_blocklist_path=/run/host/etc/bazaar/blocklist.txt` and `hardcoded_content_config_path=/run/host/etc/bazaar/config.yaml` (`kolunmi/bazaar`); Ohio mounts `filesystems=host-etc` via `/var/lib/flatpak/overrides/io.github.kolunmi.Bazaar`. `/etc/bazaar/bazaar.yaml` configures `yaml-blocklist-paths` (on Ohio: `/run/host/etc/bazaar/blocklist.yaml`), `txt-blocklist-paths` and `curated-config-paths` (`/run/host/etc/bazaar/tuna-curated.yaml`, `/run/host/etc/bazaar/curated.yaml`) | `/etc/bazaar/` | **Honours system blocklists** listed in `bazaar.yaml` or at `/etc/bazaar/blocklist.txt` (hides apps from search and browse only; already-installed apps still receive updates and CLI `flatpak` is unaffected; no `.d/` drop-in scan). **Reads Flatpak remote filters** via `libflatpak` (`flatpak_installation_list_remote_refs_sync`), provided the filter is visible inside Bazaar's sandbox (`/var/lib/flatpak/repo/<remote>.filter` or `/run/host/etc/...`) |
 | OS image and updates | bootc: the image reference and digest (`bootc switch IMAGE@sha256:…`), signature policy (`/etc/containers/policy.json`, sigstore), the update timer and its window | `/etc`, systemd timers | Pinning a digest stops updates; an MDM sets a channel and a window instead, and reports the booted digest |
-| Browsers | Firefox `policies.json`; Chromium managed policies (`/etc/chromium/policies/managed/`) | `/etc`, and for Flatpak browsers their system-config extensions *(to verify per browser)* | Needed for Kerberos SPNEGO allowlists and for extension and download policy |
+| Browsers | Firefox `policies.json`; Chromium/Chrome managed policies (`/etc/chromium/policies/managed/`, `/etc/opt/chrome/policies/managed/`) | `/etc`, and Flatpak-specific paths per browser | Needed for Kerberos SPNEGO allowlists and for extension and download policy. Flatpak Firefox (`org.mozilla.firefox`): `org.mozilla.firefox.systemconfig` extension at `/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/<arch>/stable/policies/policies.json`. Flatpak Chromium (`org.chromium.Chromium`): `org.chromium.Chromium.Extension` at `/var/lib/flatpak/extension/org.chromium.Chromium.Extension.<id>/<arch>/1/policies/managed/*.json`. Flatpak Chrome (`com.google.Chrome`): mounts `--filesystem=host-etc` and symlinks `/run/host/etc/opt/chrome/policies/{managed,recommended,enrollment}` at launch |
 | Network | NetworkManager connection profiles (Wi-Fi 802.1X, VPN) in `/etc/NetworkManager/system-connections/` | `/etc` | Certificates from the enrolment CA |
 | Login | our broker's `/etc/tuna/auth.d/*.toml` (providers, allowlist, admins); `sssd.conf` for directories | `/etc` | Already part of the login design |
 | Disk | LUKS with TPM2 (`systemd-cryptenroll`); recovery-key escrow | — | Escrow to the MDM server is a compliance feature, and a sensitive one |
@@ -53,8 +50,9 @@ app policy.
   Group Policy reaches Linux only as SSSD's GPO-based access control
   (`ad_gpo_access_control`); there is no GPO-to-dconf bridge in SSSD.
   *Fleet Commander* (GNOME/Fedora) once delivered dconf, GOA and
-  NetworkManager profiles through FreeIPA and SSSD; it appears dormant
-  *(to verify)*.
+  NetworkManager profiles through FreeIPA and SSSD; it is dormant
+  (`fleet-commander/fc-admin` last pushed 2022-05-06, `fc-client`
+  2021-06-21).
 - **With our broker.** The broker already registers one OAuth client per
   machine ("Tuna login on <hostname>", RFC 7591), so the IdP knows the
   machine. Enrolment would add a machine key generated in the TPM and a
@@ -67,15 +65,24 @@ app policy.
 ## Compliance and inventory
 
 - **osquery** (Apache-2.0 / GPL-2.0) exposes the machine as SQL tables and
-  is the de facto open agent. **Fleet** (MIT core, open source) manages
-  osquery fleets, and has Linux scripts and disk-encryption reporting
-  *(to verify its current Linux MDM features)*.
+  is the de facto open agent. **Fleet** (`fleetdm/fleet`, MIT core with
+  proprietary `ee/`) manages osquery fleets: MIT core gives inventory,
+  live queries, scheduled compliance policies (including osquery
+  `disk_encryption` and `mounts` tables) and Linux scripts; Fleet
+  Premium (`ee/`) adds Linux LUKS disk-encryption enforcement and
+  recovery-key escrow (prompting desktop users via `fleetd`/Orbit and
+  `zenity`).
 - **Wazuh** (GPL-2.0): security monitoring and configuration assessment on
   an osquery-like agent of its own.
-- Nothing in GNOME or Fedora reports compliance today *(to verify)*. Our
-  own facts worth reporting: the booted image digest and its signature
-  status (`bootc status --json`), pending updates, LUKS and TPM state,
-  Secure Boot, the Flatpak list, and whether the policy databases match.
+- GNOME itself has no compliance reporting daemon; on Fedora,
+  **OpenSCAP** (`oscap`) with **ComplianceAsCode** (`scap-security-guide`,
+  which includes `dconf_ini_file` checks for GNOME settings and locks)
+  and **complyctl** (`complyctl-openscap-plugin`, OSCAL/ARF reports)
+  provide point-in-time baseline scans rather than continuous fleet
+  telemetry. Our own facts worth reporting: the booted image digest and
+  its signature status (`bootc status --json`), pending updates, LUKS
+  and TPM state, Secure Boot, the Flatpak list, and whether the policy
+  databases match.
 
 ## Open protocols
 
@@ -94,11 +101,11 @@ made of the formats above, which are all open and documented.
 
 | Server | Licence | Fits | Gaps |
 |---|---|---|---|
-| Fleet | MIT (core) | osquery inventory and queries; scripts; Linux support | policy is scripts, not declarative desktop settings |
-| FreeIPA | GPL-3.0 | identity, host enrolment, HBAC, sudo; already in the SSSD path | no desktop settings since Fleet Commander went quiet |
+| Fleet | MIT (core); proprietary `ee/` | osquery inventory and queries; scripts; Linux support (LUKS escrow in `ee/`) | policy is scripts, not declarative desktop settings |
+| FreeIPA | GPL-3.0 | identity, host enrolment, HBAC, sudo; already in the SSSD path | no desktop settings since Fleet Commander went dormant |
 | Wazuh | GPL-2.0 | compliance checks, security events | heavy; not a settings manager |
 | Salt or Ansible (AWX) | Apache-2.0 / GPL-3.0 | declarative configuration of `/etc` | not an MDM: no enrolment, no user-facing state |
-| Canonical Landscape | *(to verify licence and Fedora support)* | Ubuntu fleet management | Ubuntu-centred |
+| Canonical Landscape | Client `GPL-2.0`, UI `AGPL-3.0`, server commercial (Ubuntu Pro / `license.txt`) | Ubuntu fleet management | Ubuntu/Debian-centred (`apt`/`dpkg`); no official Fedora or bootc support |
 
 ## What a first experiment would be (not approved)
 
@@ -115,5 +122,11 @@ made of the formats above, which are all open and documented.
 2. Which identity enrols a machine: the person, the organisation's IdP,
    or a FreeIPA host principal when there is one?
 3. Recovery-key escrow: where, and who may read it?
-4. Does Bazaar honour a system blocklist, and does it read Flatpak's
-   remote filters?
+4. **Answered (2026-12-13):** Does Bazaar honour a system blocklist, and
+   does it read Flatpak's remote filters? **Yes to both, with caveats**
+   (see the Apps and App store rows above): Bazaar honours blocklists
+   listed in `/etc/bazaar/bazaar.yaml` and `/etc/bazaar/blocklist.txt`
+   when `filesystems=host-etc` is set (UI search/browse hiding only, not
+   installed-app updates or CLI `flatpak`), and `libflatpak` enforces
+   remote filters in Bazaar as long as the `.filter` file is placed
+   inside `/var/lib/flatpak/repo/<remote>.filter` or `/run/host/etc/...`.

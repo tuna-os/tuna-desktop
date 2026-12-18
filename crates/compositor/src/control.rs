@@ -365,6 +365,9 @@ pub struct Session<'a> {
     wellbeing_effects: Option<(bool, bool)>,
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
+    /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
+    /// turning it off, when the shell changed it.
+    overview_blur: Option<Option<(u32, u32)>>,
     dock_pressure: Option<u32>,
     activities_bounds: Option<(u32, u32)>,
     clipboard_settings: Option<(bool, u32, u32, u32)>,
@@ -501,6 +504,7 @@ impl<'a> Session<'a> {
             wellbeing_effects: None,
             blur_windows: None,
             blur_style: None,
+            overview_blur: None,
             dock_pressure: None,
             activities_bounds: None,
             clipboard_settings: None,
@@ -775,14 +779,14 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send the clipboard and its history (#1556). Peers older than 0.75
-    /// cannot decode it and receive nothing.
+    /// Send the clipboard and its history (#1556). Peers older than 0.80
+    /// cannot decode the `ClipItem::thumbnail` field and receive nothing.
     pub fn send_clipboard_history(
         &mut self,
         current: &Option<tuna_shell_control::ClipItem>,
         items: &[tuna_shell_control::ClipItem],
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 74 {
+        if self.peer_minor < 80 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ClipboardHistory {
@@ -791,10 +795,11 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send a sensitive clipboard entry's text the shell asked to show.
-    /// Peers older than 0.75 cannot decode it and receive nothing.
+    /// Send a clipboard entry's text the shell asked to show (reveal or
+    /// Edit sub-view). Peers older than 0.75 cannot decode it and receive
+    /// nothing.
     pub fn send_clipboard_revealed(&mut self, id: u64, text: &str) -> Result<(), ControlError> {
-        if self.peer_minor < 74 {
+        if self.peer_minor < 75 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ClipboardRevealed {
@@ -1123,6 +1128,22 @@ impl<'a> Session<'a> {
                     },
             } => {
                 self.blur_style = Some((sigma, brightness_milli));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetOverviewBlur {
+                        enabled,
+                        sigma,
+                        brightness_milli,
+                    },
+            } => {
+                self.overview_blur = Some(enabled.then_some((sigma, brightness_milli)));
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -2066,6 +2087,7 @@ fn apply_command(
         | CommandKind::SetWellbeingEffects { .. }
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
+        | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
         | CommandKind::SetClipboardHistory { .. }
@@ -2131,6 +2153,9 @@ pub struct PollOutcome {
     pub blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     /// Blur my Shell's sigma and brightness (thousandths), when changed.
     pub blur_style: Option<(u32, u32)>,
+    /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
+    /// off), when changed.
+    pub overview_blur: Option<Option<(u32, u32)>>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
     /// Where the shell drew Activities (`start`, `width`), when sent.
@@ -3288,6 +3313,9 @@ impl ControlHub {
                     }
                     if let Some(style) = session.blur_style.take() {
                         outcome.blur_style = Some(style);
+                    }
+                    if let Some(blur) = session.overview_blur.take() {
+                        outcome.overview_blur = Some(blur);
                     }
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);

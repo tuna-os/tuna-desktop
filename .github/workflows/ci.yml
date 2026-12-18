@@ -269,6 +269,8 @@ jobs:
       - run: python3 scripts/tests/test_crate_boundaries.py
       # The locked wayland-protocols XML stager's integrity checks (#1744).
       - run: python3 scripts/tests/test_protocol_xml_stage.py
+      # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
+      - run: python3 scripts/tests/test_toplevel_drag_proof.py
       # Relative links and repo paths in the Markdown this change edits
       # resolve (#1219); a schedule run has no base and checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
@@ -296,6 +298,9 @@ jobs:
       - run: python3 scripts/tests/test_core_apps_autotz.py
       - run: python3 scripts/tests/test_core_apps_legs.py
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
+      # The Tailscale extension's Nautilus plugin against a fake LocalAPI;
+      # the system interpreter, so PyGObject's settings checks run where present.
+      - run: /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # The native-desktop driver's readiness verdict and late child
       # retirement under a fake guest and clock (#1013).
       - run: python3 scripts/tests/test_vm_native_desktop.py
@@ -527,6 +532,10 @@ jobs:
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
+      # The keyboard brings its own icons to a process without the shell's
+      # (the greeter): every key icon resolves on a real display.
+      - name: On-screen keyboard icons on a display
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test icons
       # Every listed test just passed: the parity-ledger job resolves
       # the ledger's cargo:<name> references against this list.
       - run: cargo test --workspace -q -- --list --format terse > test-list.txt
@@ -549,8 +558,8 @@ jobs:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
     runs-on: &runner-26 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-26.04' || 'ubuntu-26.04' }}
     # Runs beside check: runner minutes are free here, and a red check still
-    # fails ci-gate. (fprint-phase-proof, desktop-proofs and gtk-shell stay
-    # behind check: they check out its tested_sha output.)
+    # fails ci-gate. Every proof lane does the same; desktop-proofs and
+    # gtk-shell wait for check's success only at their admission steps.
     needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey')
     # Main runs took up to 51 min before the installed greeter proof (~2 min).
@@ -592,6 +601,14 @@ jobs:
       - run: python3 scripts/lib/transition-package-policy-tests.py
       - run: python3 scripts/lib/legacy-upgrade-evidence-tests.py
       - run: scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb
+      # The Tailscale extension's Nautilus plugin as the .deb installs it,
+      # against a fake LocalAPI (docs/extension-ports.md "Tailscale").
+      - name: Test the packaged Nautilus Tailscale plugin
+        run: |
+          plugin_root="$(mktemp -d)"
+          dpkg-deb -x package-artifacts/*.deb "$plugin_root"
+          TUNA_NAUTILUS_TAILSCALE_PLUGIN="$plugin_root/usr/share/nautilus-python/extensions/tuna-tailscale.py" \
+            /usr/bin/python3 scripts/tests/test_nautilus_tailscale.py
       # Install with declared dependencies in a clean distro image; runner
       # development libraries must not conceal missing package dependencies.
       - run: scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04
@@ -711,7 +728,7 @@ jobs:
     # Pinned to the 26.04 image: its 7.0 kernel has vkms configfs (Linux
     # 6.19+), which the two-output leg (scripts/tuna-drm-dual) needs.
     runs-on: ubuntu-26.04
-    needs: [select-lanes, check]
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke')
     timeout-minutes: 40
     steps:
@@ -996,7 +1013,7 @@ jobs:
     # H-* assertions feed the parity ledger; the nested stress workflow runs
     # the same storm nightly at 30 rounds. See docs/testing.md.
     runs-on: ubuntu-26.04
-    needs: [select-lanes, check]
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'hotplug')
     timeout-minutes: 60
     steps:
@@ -1063,10 +1080,10 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      TUNA_CI_CHECKED_SHA: ${{ needs.check.outputs.tested_sha }}
+      TUNA_CI_CHECKED_SHA: ${{ github.sha }}
       TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     runs-on: *runner-24
-    needs: [select-lanes, check]
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs')
     permissions:
       actions: read
@@ -1077,7 +1094,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.check.outputs.tested_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@v1
         with:
@@ -1129,6 +1146,23 @@ jobs:
           /usr/bin/python3 scripts/tests/test_grid_cancel_proof.py
           /usr/bin/python3 scripts/tests/test_grid_cancel_comparison.py
           shellcheck -S warning scripts/tuna-gtk-shell-proof
+      # This job starts beside check rather than after it. Admission below
+      # still requires this run attempt's check to have succeeded, so wait
+      # here for check to finish (bounded by check's own 45 min timeout).
+      - name: Wait for this run's check job to finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 100); do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "check")] | if length == 1 then .[0].status else "missing" end') || status=unknown
+            case "$status" in
+              completed|missing) echo "check: $status"; exit 0 ;;
+            esac
+            sleep 30
+          done
+          echo "check did not finish within 50 minutes" >&2
+          exit 1
       - name: Compare exact old observation and fixed native drag cancellation
         run: /usr/bin/python3 scripts/tuna-grid-cancel-comparison --artifacts "$RUNNER_TEMP/grid-cancel-comparison"
         env:
@@ -1204,8 +1238,10 @@ jobs:
     # and CI_RUNNERS=hosted still keeps the job hosted, so the rollback
     # switch in docs/ci-runners.md covers this job too.
     runs-on: ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
-    # Authentication callback admission requires this run's successful check.
-    needs: [select-lanes, check]
+    # Authentication callback admission requires this run's successful check;
+    # the job starts beside check and runs that step after the main proof
+    # session, waiting for check first if it is somehow still running.
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
     # Green runs on karnataka take 49-52 min, and the proofs alone reached
     # 55 min under load on 2026-11-19, so the job deadline cancelled the
@@ -1215,15 +1251,19 @@ jobs:
     # main runs took 77 min (run 46802984341), and the Initial Setup proof
     # (#1431) pushed main past 80 min in the overview journey step (run
     # 46903265797). Merge-group runs skip this lane, so the queue missed it.
-    timeout-minutes: 100
+    # By 2026-12-17 green runs took 96-99 min (runs 49968129234,
+    # 49930322152, 49875431512), so main's run 49970109342 and #1997's
+    # 50051904481 were cancelled in the greeter proof after every earlier
+    # gate passed.
+    timeout-minutes: 130
     env:
-      TUNA_CI_CHECKED_SHA: ${{ needs.check.outputs.tested_sha }}
+      TUNA_CI_CHECKED_SHA: ${{ github.sha }}
       TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ needs.check.outputs.tested_sha }}
+          ref: ${{ github.sha }}
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
@@ -1269,7 +1309,7 @@ jobs:
       - name: Shellcheck the gtk-shell proof scripts
         run: |
           shellcheck -S warning scripts/tuna-gtk-shell-proof
-          shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/lib/tuna-fade-match
+          shellcheck -x scripts/tuna-walkthrough scripts/tuna-gtk-accessibility-proof scripts/tuna-slow-portal-proof scripts/tuna-ibus-owner-proof scripts/tuna-dictation-proof scripts/lib/tuna-fade-match
       # docs/walkthrough.md must match its manifest (docs/walkthrough.tsv).
       - run: scripts/tuna-walkthrough check
       - name: Prove password origin and epoch ownership in the actual nested runtime
@@ -1473,10 +1513,6 @@ jobs:
           }, indent=2) + '\n')
           PY
           scripts/tuna-gtk-accessibility-proof gtk-shell-artifacts/a11y/bin/gtk-tests "$(git rev-parse HEAD)" gtk-shell-artifacts/a11y
-      - name: Prove GTK authentication transport reset callbacks
-        run: python3 scripts/tuna-auth-no-replay-gtk-proof
-        env:
-          GH_TOKEN: ${{ github.token }}
       # Multi-step and fingerprint lock authentication (#366, P-LK-02): the
       # nested session with a pam_wrapper password + OTP stack and a mock
       # fprintd on a private system bus, driven through real X11 input.
@@ -1640,6 +1676,29 @@ jobs:
           TUNA_REQUIRE_IBUS: "1"
           TUNA_REQUIRE_WAYLAND_INFO: "1"
           TUNA_REQUIRE_GSD_MEDIA_KEYS: "1"
+      # Authentication callback admission requires this run attempt's check
+      # to have succeeded. It runs here, after the long proof session, rather
+      # than with the other a11y-binary proofs: about 10 minutes in, it sat
+      # idle for 13 minutes waiting on check (run 50192099496). By now check
+      # has long finished, so the wait below normally returns at once.
+      - name: Wait for this run's check job to finish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 100); do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "check")] | if length == 1 then .[0].status else "missing" end') || status=unknown
+            case "$status" in
+              completed|missing) echo "check: $status"; exit 0 ;;
+            esac
+            sleep 30
+          done
+          echo "check did not finish within 50 minutes" >&2
+          exit 1
+      - name: Prove GTK authentication transport reset callbacks
+        run: python3 scripts/tuna-auth-no-replay-gtk-proof
+        env:
+          GH_TOKEN: ${{ github.token }}
       # G-INITIAL-SETUP (#1430, #1442, #1503): tuna-compositor --initial-setup
       # hosts GNOME Initial Setup's session with only GNOME's initial-setup
       # panel (tuna-greeter): its accessibility menu and effects,
@@ -1882,6 +1941,13 @@ jobs:
       # supervised child, or the session's unit, never both; session end
       # leaves no ibus-* process of the display behind.
       - run: scripts/tuna-ibus-owner-proof gtk-shell-artifacts/ibus-owner
+      # Dictation input method (#1915): the tuna-dictation IBus engine on a
+      # private ibus-daemon with a stub pw-record and a stub transcription
+      # server on 127.0.0.1; F9 records and commits the server's text,
+      # focus-out cancels, a non-loopback endpoint is refused before
+      # recording (G-DICTATION-*). Independent of the shell proofs.
+      - if: ${{ !cancelled() }}
+        run: scripts/tuna-dictation-proof gtk-shell-artifacts/dictation
       # Screen magnifier (#349): real GSettings writes, magnified pixels
       # in shell screenshot captures and live output frames. Independent
       # of the shell proof above, so it runs (and gates) even when that
@@ -2363,7 +2429,7 @@ jobs:
     # TunaOS Marlin is Arch-based: build, check, and install the Arch
     # package in a clean archlinux container (#69).
     runs-on: ubuntu-latest
-    needs: [select-lanes, check]
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'arch-package')
     timeout-minutes: 40
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
@@ -2445,7 +2511,7 @@ jobs:
     # pushed from main.
     runs-on: ubuntu-latest
     # Do not publish a package image before the workspace check succeeds.
-    needs: [select-lanes, check, arch-package]
+    needs: [select-lanes, arch-package]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request' && github.event_name != 'merge_group'
     timeout-minutes: 40
     permissions:
@@ -2492,7 +2558,7 @@ jobs:
 
   gdm51-native-package:
     # Private fixture only: one exact-source native build shared by both VM profiles.
-    needs: [select-lanes, check]
+    needs: [select-lanes]
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -3512,6 +3578,7 @@ jobs:
             --assertions ledger-in/gtk-shell/protocols/assertions.txt \
             --assertions ledger-in/gtk-shell/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/ibus-owner/assertions.txt \
+            --assertions ledger-in/gtk-shell/dictation/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \

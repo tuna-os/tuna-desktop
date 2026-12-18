@@ -69,6 +69,21 @@
     <value nick="niri" value="0"/>
     <value nick="gnome" value="1"/>
   </enum>
+  <!-- Tuna's top-level shell settings. -->
+  <schema id="org.tuna.shell" path="/org/tuna/shell/">
+    <key name="default-agent" type="s">
+      <default>''</default>
+      <summary>Default coding agent</summary>
+      <description>
+        The coding agent the desktop opens (docs/default-agent.md): a desktop
+        app (agents, claude-desktop, codex-desktop, antigravity) or a CLI
+        (omp, claude, codex, gemini, opencode, copilot, agy, crush, grok,
+        pi). Empty (the default) turns every agent feature off: the
+        open-agent shortcut does nothing and crashes are not offered for
+        diagnosis. Compass reads the same key on Tuna.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
@@ -162,6 +177,35 @@
         While blur is enabled, blur behind the quick settings menu.
       </description>
     </key>
+    <key name="popups" type="b">
+      <default>true</default>
+      <summary>Blur behind menus, notifications and pop-ups</summary>
+      <description>
+        While blur is enabled, blur behind the shell's other pop-ups, as
+        Blur my Shell's popup component does: the top bar's and the dash's
+        menus, the date menu, notification banners, on-screen displays,
+        the Alt+Tab switcher and the shell's dialogs. Each follows Blur my
+        Shell's own switch for it (blur-menus, blur-calendar,
+        blur-notifications, blur-osds, blur-switchers, blur-dialogs).
+      </description>
+    </key>
+    <key name="app-folder" type="b">
+      <default>true</default>
+      <summary>Blur behind app folders</summary>
+      <description>
+        While blur is enabled, blur behind an open app folder in the app
+        grid (Blur my Shell's appfolder component).
+      </description>
+    </key>
+    <key name="overview" type="b">
+      <default>true</default>
+      <summary>Blurred wallpaper behind the overview</summary>
+      <description>
+        While blur is enabled, the overview's backdrop is the wallpaper
+        blurred and dimmed (Blur my Shell's overview component) instead of
+        GNOME's flat dark grey.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.keybindings" path="/org/tuna/shell/keybindings/">
     <key name="show-keyboard-shortcuts" type="as">
@@ -172,6 +216,16 @@
         the compositor honor, as currently set, with the touch gestures
         and custom shortcuts. Super+? (Super+Shift+/ on a US layout) is
         free in GNOME 51 and in Bluefin's and Dakota's own bindings.
+      </description>
+    </key>
+    <key name="open-agent" type="as">
+      <default>[]</default>
+      <summary>Open the default coding agent</summary>
+      <description>
+        Open org.tuna.shell default-agent: a desktop app directly, a CLI in
+        a terminal. Unbound by default,
+        as GNOME 51 has no such shortcut; does nothing while default-agent
+        is empty.
       </description>
     </key>
   </schema>
@@ -200,6 +254,168 @@
         Blur my Shell's is 0.6.
       </description>
     </key>
+    <key name="pipelines" type="a{sa{sv}}">
+      <default>{}</default>
+      <summary>Blur my Shell's effect pipelines</summary>
+      <description>
+        Blur my Shell's pipelines, by id: each a name and a list of
+        effects. When any are set, the blur's radius and brightness come
+        from the first blur effect (dual_kawase_blur, or a gaussian) of
+        the pipeline the top bar uses, and sigma and brightness above are
+        not read, as Blur my Shell 2 and later ignore them. Other effects
+        (color, noise, luminosity, refraction, wave) are not drawn yet.
+        Empty by default: Tuna's own look.
+      </description>
+    </key>
+  </schema>
+  <!-- Blur my Shell's per-part keys, at the extension's dconf paths with
+       its key names, types and defaults, read with org.tuna.shell.blur's
+       own: a part is blurred when both say so. docs/dock-and-blur.md. -->
+  <schema id="org.tuna.shell.blur-my-shell.panel" path="/org/gnome/shell/extensions/blur-my-shell/panel/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur behind the top bar</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.blur-my-shell.dash-to-dock" path="/org/gnome/shell/extensions/blur-my-shell/dash-to-dock/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur behind the dash and dock</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+    <key name="static-blur" type="b">
+      <default>true</default>
+      <summary>Blur only the wallpaper (not read: Tuna's blur is live)</summary>
+    </key>
+    <key name="style-dash-to-dock" type="i">
+      <default>3</default>
+      <summary>The dock's style: 0 transparent, 1 light, 2 dark, 3 automatic</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.blur-my-shell.popup" path="/org/gnome/shell/extensions/blur-my-shell/popup/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur behind the shell's pop-ups</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+    <key name="blur-menus" type="b">
+      <default>true</default>
+      <summary>Blur behind menus</summary>
+    </key>
+    <key name="blur-quick-settings" type="b">
+      <default>true</default>
+      <summary>Blur behind quick settings</summary>
+    </key>
+    <key name="blur-calendar" type="b">
+      <default>true</default>
+      <summary>Blur behind the date menu</summary>
+    </key>
+    <key name="blur-notifications" type="b">
+      <default>true</default>
+      <summary>Blur behind notification banners</summary>
+    </key>
+    <key name="blur-osds" type="b">
+      <default>true</default>
+      <summary>Blur behind on-screen displays</summary>
+    </key>
+    <key name="blur-switchers" type="b">
+      <default>true</default>
+      <summary>Blur behind the Alt+Tab switcher</summary>
+    </key>
+    <key name="blur-dialogs" type="b">
+      <default>true</default>
+      <summary>Blur behind the shell's dialogs</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur behind app folders</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.blur-my-shell.overview" path="/org/gnome/shell/extensions/blur-my-shell/overview/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Blur the wallpaper behind the overview</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
   </schema>
   <!-- Blur my Shell's applications component, at the extension's dconf
        path with its key names and types: windows the compositor blurs
@@ -207,14 +423,15 @@
        blur-my-shell@aunetx is enabled). docs/dock-and-blur.md. -->
   <schema id="org.tuna.shell.blur-my-shell.applications" path="/org/gnome/shell/extensions/blur-my-shell/applications/">
     <key name="blur" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Blur behind application windows</summary>
       <description>
         Blur behind the windows of the apps in whitelist (or every app with
         enable-all), so a translucent window, such as a terminal with a
-        background opacity, shows its backdrop blurred. On by default in
-        Tuna (Blur my Shell's is off): the shell blur itself is off by
-        default. Apps that ask for a blur region themselves keep theirs.
+        background opacity, shows its backdrop blurred. Off by default, as
+        in Blur my Shell: a Blur my Shell user who never turned it on gets
+        no blur behind app windows (enable-all alone does not turn it on).
+        Apps that ask for a blur region themselves keep theirs.
       </description>
     </key>
     <key name="enable-all" type="b">
@@ -418,6 +635,15 @@
         DEFAULT and DOT draw GNOME's one dot; DOTS, SQUARES and DASHES one
         mark per window (up to four); SEGMENTED a bar split per window;
         SOLID one bar. CILIORA, METRO and BINARY draw as DOTS.
+      </description>
+    </key>
+    <key name="disable-overview-on-startup" type="b">
+      <default>false</default>
+      <summary>Start on the desktop, not the overview</summary>
+      <description>
+        While the dock is on, a login starts on the desktop instead of
+        GNOME's startup overview (Dash to Dock's "Show overview on
+        startup" off).
       </description>
     </key>
   </schema>

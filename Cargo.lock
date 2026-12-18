@@ -5890,6 +5890,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-agent"
+version = "0.1.0"
+
+[[package]]
 name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
@@ -5960,6 +5964,30 @@ dependencies = [
  "xkbcommon 0.9.0",
  "zbus",
  "zruntime",
+]
+
+[[package]]
+name = "tuna-crash-agent"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde_json",
+ "tuna-agent",
+]
+
+[[package]]
+name = "tuna-dictation"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "rustix 1.1.6",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "tuna-ibus",
+ "ureq",
+ "url",
 ]
 
 [[package]]
@@ -6057,6 +6085,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-mcp"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde_json",
+ "tempfile",
+ "tuna-extension",
+]
+
+[[package]]
 name = "tuna-osk"
 version = "0.1.0"
 dependencies = [
@@ -6109,8 +6148,10 @@ dependencies = [
  "roxmltree",
  "rustix 1.1.6",
  "serde_json",
+ "signal-hook",
  "svgtypes",
  "tempfile",
+ "tuna-agent",
  "tuna-auth-prompt",
  "tuna-background",
  "tuna-backlight",

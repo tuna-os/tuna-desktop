@@ -7,7 +7,7 @@ use std::{
     mem::MaybeUninit,
     ops::Deref,
     os::unix::io::{AsRawFd, FromRawFd, OwnedFd},
-    sync::{Arc, LazyLock, Mutex, Weak},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 use indexmap::IndexSet;
@@ -103,7 +103,19 @@ impl Deref for EGLDisplayHandle {
 impl Drop for EGLDisplayHandle {
     #[inline]
     fn drop(&mut self) {
-        if self.should_terminate {
+        if !self.should_terminate {
+            return;
+        }
+        // Terminate under DISPLAYS' lock, and not at all once a newer handle
+        // owns the same EGLDisplay: `EGLDisplay::new` can find this handle
+        // dying in the cache and take the display over, and terminating it
+        // after that would pull it out from under the new owner (tuna-desktop:
+        // parallel tests that create and drop displays raced here).
+        let displays = DISPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
+        let taken_over = displays
+            .iter()
+            .any(|entry| entry.ptr == self.handle && entry.handle.strong_count() != 0);
+        if !taken_over {
             unsafe {
                 // ignore errors on drop
                 ffi::egl::Terminate(self.handle);
@@ -228,13 +240,24 @@ impl EGLDisplay {
             });
             let weak_disp = WeakEGLDisplayHandle::from(new_display.clone());
 
-            let mut displays = DISPLAYS.lock().unwrap();
+            let mut displays = DISPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
             displays.retain(|handle| handle.handle.strong_count() != 0);
-            if displays.insert(weak_disp.clone()) {
-                new_display
-            } else {
-                Arc::try_unwrap(new_display).unwrap().should_terminate = false;
-                displays.get(&weak_disp).unwrap().handle.upgrade().unwrap()
+            // An entry whose last owner is dropping right now still matches
+            // but no longer upgrades: replace it, and that owner's drop leaves
+            // the display to us instead of terminating it.
+            let existing = displays.get(&weak_disp).and_then(|entry| entry.handle.upgrade());
+            match existing {
+                Some(existing) => {
+                    drop(displays);
+                    if let Ok(mut unused) = Arc::try_unwrap(new_display) {
+                        unused.should_terminate = false;
+                    }
+                    existing
+                }
+                None => {
+                    displays.replace(weak_disp);
+                    new_display
+                }
             }
         };
 

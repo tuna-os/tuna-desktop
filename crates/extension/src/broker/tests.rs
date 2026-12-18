@@ -90,10 +90,16 @@ fn each_request_succeeds_only_with_its_capability() {
         ),
         (toggle("t"), Capability::AddQuickSettingsToggle),
         (
+            decoration("d", "quick-settings-power", "accent", None),
+            Capability::DecorateShell,
+        ),
+        (
             Request::Notify {
                 title: "Hi".into(),
                 body: String::new(),
                 icon: String::new(),
+                id: String::new(),
+                actions: Vec::new(),
             },
             Capability::SendNotification,
         ),
@@ -164,7 +170,10 @@ fn tray_superseding_needs_welcome_and_grant() {
     let m = manifest(&[Capability::SupersedeTrayItems]);
     let mut s = Session::new(&m, &BTreeSet::new(), now);
     assert!(!s.supersedes_tray(), "not before hello");
-    s.handle_frame(&hello(), now).unwrap();
+    assert!(matches!(
+        s.handle_frame(&hello(), now),
+        Ok(Outcome::Welcome(_))
+    ));
     assert!(s.supersedes_tray());
     s.revoke(Capability::SupersedeTrayItems);
     assert!(!s.supersedes_tray(), "revoked");
@@ -392,6 +401,8 @@ fn notification_flood_is_refused_then_recovers() {
         title: "Hi".into(),
         body: "two\nlines ok".into(),
         icon: String::new(),
+        id: String::new(),
+        actions: Vec::new(),
     });
     for _ in 0..NOTIFY_BURST as usize {
         assert!(matches!(
@@ -405,6 +416,89 @@ fn notification_flood_is_refused_then_recovers() {
         s.handle_frame(&n, later),
         Ok(Outcome::Notify { .. })
     ));
+}
+
+fn notify_with(id: &str, actions: &[(&str, &str)]) -> Request {
+    Request::Notify {
+        title: "Received a file".into(),
+        body: String::new(),
+        icon: String::new(),
+        id: id.into(),
+        actions: actions
+            .iter()
+            .map(|(id, label)| NotifyAction {
+                id: (*id).into(),
+                label: (*label).into(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn notification_actions_are_reported_only_as_sent() {
+    let (mut s, now) = session(&[Capability::SendNotification]);
+    let sent = frame(&notify_with(
+        "taildrop",
+        &[("open", "Open"), ("show", "Show in Files")],
+    ));
+    assert!(matches!(
+        s.handle_frame(&sent, now),
+        Ok(Outcome::Notify { .. })
+    ));
+    assert_eq!(
+        s.notification_action("taildrop", "open"),
+        Some(Event::NotificationAction {
+            id: "taildrop".into(),
+            action: "open".into()
+        })
+    );
+    assert_eq!(s.notification_action("taildrop", "delete"), None);
+    assert_eq!(s.notification_action("other", "open"), None);
+    // A resend replaces the set; the old action is no longer reported.
+    let again = frame(&notify_with("taildrop", &[("show", "Show in Files")]));
+    assert!(matches!(
+        s.handle_frame(&again, now),
+        Ok(Outcome::Notify { .. })
+    ));
+    assert_eq!(s.notification_action("taildrop", "open"), None);
+    assert!(s.notification_action("taildrop", "show").is_some());
+}
+
+#[test]
+fn bad_notification_actions_are_refused() {
+    let (mut s, now) = session(&[Capability::SendNotification]);
+    let cases = [
+        notify_with("n", &[("a", "A"), ("b", "B"), ("c", "C"), ("d", "D")]),
+        notify_with("", &[("a", "A")]),
+        notify_with("bad id", &[("a", "A")]),
+        notify_with("n", &[("bad id", "A")]),
+        notify_with("n", &[("", "A")]),
+        notify_with("n", &[("a", "")]),
+        notify_with("n", &[("a", "line\nbreak")]),
+        notify_with("n", &[("a", "A"), ("a", "B")]),
+    ];
+    for (i, case) in cases.iter().enumerate() {
+        let later = now + Duration::from_secs(10 * (i as u64 + 1));
+        assert!(is_denied(&s.handle_frame(&frame(case), later)), "case {i}");
+    }
+    assert_eq!(s.notification_action("n", "a"), None);
+}
+
+#[test]
+fn notification_keys_are_bounded() {
+    let (mut s, now) = session(&[Capability::SendNotification]);
+    for i in 0..=MAX_NOTIFY_KEYS {
+        let later = now + Duration::from_secs(10 * (i as u64 + 1));
+        let sent = frame(&notify_with(&format!("n{i}"), &[("a", "A")]));
+        assert!(matches!(
+            s.handle_frame(&sent, later),
+            Ok(Outcome::Notify { .. })
+        ));
+    }
+    assert_eq!(s.notification_action("n0", "a"), None, "oldest forgotten");
+    assert!(s
+        .notification_action(&format!("n{MAX_NOTIFY_KEYS}"), "a")
+        .is_some());
 }
 
 // --- Heartbeat and events ----------------------------------------------------------
@@ -549,4 +643,114 @@ fn indicator_area_defaults_to_the_panel() {
     assert_eq!(area("a"), IndicatorArea::Panel);
     assert_eq!(area("b"), IndicatorArea::QuickSettings);
     assert_eq!(area("c"), IndicatorArea::Panel);
+}
+
+// --- Decorations -----------------------------------------------------------
+
+fn decoration(key: &str, anchor: &str, tone: &str, badge: Option<serde_json::Value>) -> Request {
+    Request::SetDecoration {
+        key: key.into(),
+        anchor: anchor.into(),
+        tone: tone.into(),
+        badge,
+    }
+}
+
+#[test]
+fn decorations_need_their_own_capability_and_hold_tone_and_badge() {
+    let r = decoration(
+        "d",
+        "quick-settings-power",
+        "warning",
+        Some(serde_json::json!(12)),
+    );
+    let (mut s, now) = session(&[Capability::AddIndicator]);
+    assert_eq!(
+        s.handle_frame(&frame(&r), now),
+        Err(Fault::Undeclared(Capability::DecorateShell))
+    );
+    let (mut s, now) = session(&[Capability::DecorateShell]);
+    assert_eq!(
+        s.handle_frame(&frame(&r), now),
+        Ok(Outcome::Upsert("d".into()))
+    );
+    assert_eq!(
+        s.contribution("d"),
+        Some(&Contribution::Decoration {
+            anchor: crate::decoration::Anchor::QuickSettingsPower,
+            tone: crate::decoration::Tone::Warning,
+            badge: Some(crate::decoration::Badge::Count(12)),
+        })
+    );
+    // Revoking removes it at once.
+    assert_eq!(s.revoke(Capability::DecorateShell), vec!["d".to_string()]);
+}
+
+#[test]
+fn decorations_outside_the_allowlist_are_refused_not_fatal() {
+    let (mut s, now) = session(&[Capability::DecorateShell]);
+    let cases = [
+        decoration("d", "clock", "accent", None),
+        decoration("d", "lock-screen", "accent", None),
+        decoration("d", "quick-settings-power", "red", None),
+        decoration(
+            "d",
+            "quick-settings-power",
+            "accent",
+            Some(serde_json::json!(100)),
+        ),
+        decoration(
+            "d",
+            "quick-settings-power",
+            "accent",
+            Some(serde_json::json!(0)),
+        ),
+        decoration(
+            "d",
+            "quick-settings-power",
+            "accent",
+            Some(serde_json::json!("lots")),
+        ),
+        decoration("bad key!", "quick-settings-power", "accent", None),
+    ];
+    for r in cases {
+        assert!(is_denied(&s.handle_frame(&frame(&r), now)), "{r:?}");
+    }
+    assert!(s.contributions().is_empty());
+    // A dot is fine.
+    let ok = decoration(
+        "d",
+        "quick-settings-power",
+        "error",
+        Some(serde_json::json!("dot")),
+    );
+    assert_eq!(
+        s.handle_frame(&frame(&ok), now),
+        Ok(Outcome::Upsert("d".into()))
+    );
+}
+
+#[test]
+fn one_decoration_per_anchor_within_a_session() {
+    let (mut s, now) = session(&[Capability::DecorateShell]);
+    let first = decoration("a", "quick-settings-power", "accent", None);
+    assert_eq!(
+        s.handle_frame(&frame(&first), now),
+        Ok(Outcome::Upsert("a".into()))
+    );
+    let second = decoration("b", "quick-settings-power", "error", None);
+    assert!(is_denied(&s.handle_frame(&frame(&second), now)));
+    // Resending the same key updates in place.
+    let update = decoration("a", "quick-settings-power", "error", None);
+    assert_eq!(
+        s.handle_frame(&frame(&update), now),
+        Ok(Outcome::Upsert("a".into()))
+    );
+    // Removing frees the anchor.
+    s.handle_frame(&frame(&Request::Remove { key: "a".into() }), now)
+        .unwrap();
+    assert_eq!(
+        s.handle_frame(&frame(&second), now),
+        Ok(Outcome::Upsert("b".into()))
+    );
 }

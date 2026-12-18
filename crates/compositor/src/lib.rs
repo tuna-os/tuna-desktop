@@ -112,6 +112,7 @@ mod dbus_signals;
 pub mod display_config;
 pub mod dnd_overview;
 pub mod dock_pressure;
+pub mod dock_startup;
 #[cfg(feature = "drm")]
 pub mod drm;
 pub mod edge_resistance;
@@ -323,6 +324,9 @@ pub struct State {
     /// The clipboard history (#1556); off until the shell turns it on.
     pub(crate) clipboard_history: clipboard_history::ClipboardHistory,
     pub(crate) panel_surfaces: Vec<layer::PanelSurface>,
+    /// Outputs a fullscreen window covers: their top bar is not drawn or
+    /// hit (#1894, [`State::set_fullscreen_outputs`]).
+    pub(crate) fullscreen_outputs: Vec<String>,
     /// Ids of `wl_surface`s whose layer-shell role was destroyed.
     /// Smithay 0.7 keeps validating them on commit against reset
     /// (unanchored, zero size) state and kills the client; see
@@ -1566,6 +1570,7 @@ impl State {
             clipboard_manager: Default::default(),
             clipboard_history: Default::default(),
             panel_surfaces: Vec::new(),
+            fullscreen_outputs: Vec::new(),
             dead_layer_surfaces: std::collections::HashSet::new(),
             committed: Default::default(),
             popups: smithay::desktop::PopupManager::default(),
@@ -2133,6 +2138,11 @@ impl TestCompositor {
             self.state.clipboard_history.current_item(),
             self.state.clipboard_history.items(),
         )
+    }
+
+    /// Pending `ClipboardRevealed` entries queued by `Reveal` / `PrepareEdit`.
+    pub fn clipboard_history_reveals(&mut self) -> Vec<(u64, String)> {
+        self.state.clipboard_history.take_reveals()
     }
 
     /// The security context each client accepted on a

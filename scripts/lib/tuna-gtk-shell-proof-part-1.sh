@@ -202,10 +202,10 @@ cstate '.overview_open | not' "closed" || fail G-APP-INSTALLED "overview stayed 
 grid_original_folders="$(gsettings get org.gnome.desktop.app-folders folder-children)"
 grid_long_folder=org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/ViewportProof/
 grid_long_name='Tuna Extremely Long Folder Name For Viewport Regression'
-gsettings set org.gnome.desktop.app-folders folder-children "['ViewportProof']"
-gsettings set "$grid_long_folder" name "$grid_long_name"
-gsettings set "$grid_long_folder" translate false
-gsettings set "$grid_long_folder" apps "['tuna-probe.desktop']"
+tuna_gsettings_set org.gnome.desktop.app-folders folder-children "['ViewportProof']"
+tuna_gsettings_set "$grid_long_folder" name "$grid_long_name"
+tuna_gsettings_set "$grid_long_folder" translate false
+tuna_gsettings_set "$grid_long_folder" apps "['tuna-probe.desktop']"
 
 # The app grid's animations trace their start and settle
 # (TUNA_GRID_TRACE): log_mark, then log_wait for a line after it.
@@ -227,16 +227,16 @@ settle_ms() {
 motion_policy() {
     case "$1" in
     Full)
-        gsettings set org.gnome.desktop.interface enable-animations true
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations true
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
         ;;
     Off)
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
-        gsettings set org.gnome.desktop.interface enable-animations false
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations false
         ;;
     FadesOnly)
-        gsettings set org.gnome.desktop.interface enable-animations true
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations true
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
         ;;
     esac
     case "$1" in
@@ -690,7 +690,7 @@ for name in "Next page preview" "Previous page preview"; do
     fi
 done
 pass G-GRID-DRAG-END "real app drag completion restores arrows and leaves no delayed preview or edge timer"
-gsettings set org.gnome.desktop.app-folders folder-children "$grid_original_folders"
+tuna_gsettings_set org.gnome.desktop.app-folders folder-children "$grid_original_folders"
 sleep 1
 xdotool key Escape
 cstate '.overview_open | not' "closed" || { xdotool key Escape; cstate '.overview_open | not' "closed" || fail G-APP-GRID-PAGES "overview stayed open"; }
@@ -705,7 +705,7 @@ grid_on_demand_proof
 # rebuild must respect those saved page boundaries instead of flattening.
 "$PY" "$ROOT/scripts/lib/grid-target-settled-tests.py" >"$ARTIFACTS/grid-target-settled-tests.log" 2>&1 ||
     fail G-GRID-SHORT-PAGES "settled target negative controls failed"
-gsettings set org.gnome.shell app-picker-layout "[{'tuna-move-One.desktop': <{'position': <0>}>, 'tuna-move-Three.desktop': <{'position': <1>}>}, {'tuna-move-Two.desktop': <{'position': <0>}>}]"
+tuna_gsettings_set org.gnome.shell app-picker-layout "[{'tuna-move-One.desktop': <{'position': <0>}>, 'tuna-move-Three.desktop': <{'position': <1>}>}, {'tuna-move-Two.desktop': <{'position': <0>}>}]"
 printf '[Desktop Entry]\nName=ZZZ Rebuild Probe\nExec=true\nType=Application\n' >"$XDG_DATA_HOME/applications/tuna-grid-rebuild.desktop"
 sleep 1.5
 xdotool key super+a
@@ -773,7 +773,7 @@ if grid_shown "$ARTIFACTS/a11y-grid-short-rebuilt.json" "AAA Move Two" || grid_s
 pass G-GRID-SHORT-PAGES "a cross-page drag leaves its source short and the saved boundary survives a catalog rebuild"
 xdotool key Escape
 cstate '.overview_open | not' "short grid closed" || fail G-GRID-SHORT-PAGES "overview stayed open"
-gsettings reset org.gnome.shell app-picker-layout
+tuna_gsettings_reset org.gnome.shell app-picker-layout
 rm -f "$XDG_DATA_HOME"/applications/tuna-grid-rebuild*.desktop
 rm -f "$XDG_DATA_HOME"/applications/tuna-move-*.desktop
 sleep 1.5
@@ -824,12 +824,12 @@ provider_reload_search() {
         cstate '.overview_open | not' "closed" || fail G-SEARCH-PROVIDER-RELOAD "overview would not close"
     fi
 }
-gsettings set org.gnome.desktop.search-providers disabled "['tuna-probe.desktop']"
+tuna_gsettings_set org.gnome.desktop.search-providers disabled "['tuna-probe.desktop']"
 sleep 1
 provider_reload_search a11y-provider-off
 hidden "$ARTIFACTS/a11y-provider-off.json" "Quarterly Report.odt" ||
     fail G-SEARCH-PROVIDER-RELOAD "the provider still answered after it was switched off"
-gsettings reset org.gnome.desktop.search-providers disabled
+tuna_gsettings_reset org.gnome.desktop.search-providers disabled
 sleep 1
 provider_reload_search a11y-provider-on
 showing "$ARTIFACTS/a11y-provider-on.json" "Quarterly Report.odt" ||
@@ -869,9 +869,9 @@ if ! cstate '.overview_open | not' "closed" 3; then
     cstate '.overview_open | not' "closed" || fail G-APP-FOLDERS "overview would not close"
 fi
 FOLDER=org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/ProbeTools/
-gsettings set org.gnome.desktop.app-folders folder-children "['ProbeTools']"
-gsettings set "$FOLDER" name 'Probe Tools'
-gsettings set "$FOLDER" apps "['tuna-probe.desktop']"
+tuna_gsettings_set org.gnome.desktop.app-folders folder-children "['ProbeTools']"
+tuna_gsettings_set "$FOLDER" name 'Probe Tools'
+tuna_gsettings_set "$FOLDER" apps "['tuna-probe.desktop']"
 xdotool key Super_L
 cstate '.overview_open' "overview" || fail G-APP-FOLDERS "overview did not open"
 sleep 1
@@ -891,16 +891,16 @@ folder_watch_observe() {
         --output "$ARTIFACTS/folder-watch-$1.json" --present "$2" --absent "$3" || \
         fail G-APP-FOLDERS "live settings change did not update the owned grid: $1"
 }
-gsettings set "$FOLDER" name 'Probe Tools Live'
+tuna_gsettings_set "$FOLDER" name 'Probe Tools Live'
 folder_watch_observe rename 'Probe Tools Live' 'Probe Tools'
-gsettings set "$FOLDER" apps "[]"
+tuna_gsettings_set "$FOLDER" apps "[]"
 folder_watch_observe child-remove 'Tuna Probe' 'Probe Tools Live'
-gsettings set "$FOLDER" apps "['tuna-probe.desktop']"
+tuna_gsettings_set "$FOLDER" apps "['tuna-probe.desktop']"
 folder_watch_observe child-readd 'Probe Tools Live' 'Tuna Probe'
-gsettings set org.gnome.desktop.app-folders folder-children "[]"
+tuna_gsettings_set org.gnome.desktop.app-folders folder-children "[]"
 folder_watch_observe remove 'Tuna Probe' 'Probe Tools Live'
-gsettings set "$FOLDER" name 'Probe Tools'
-gsettings set org.gnome.desktop.app-folders folder-children "['ProbeTools']"
+tuna_gsettings_set "$FOLDER" name 'Probe Tools'
+tuna_gsettings_set org.gnome.desktop.app-folders folder-children "['ProbeTools']"
 folder_watch_observe readd 'Probe Tools' 'Tuna Probe'
 folder_mark="$(log_mark)"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-folder-open.json" 20 --press "Probe Tools" ||
@@ -1245,6 +1245,108 @@ xdotool key Escape
 cstate '.overview_open | not' "dash overview closed" || fail G-DASH-MOTION "the overview would not close"
 pass G-DASH-MOTION "dash items zoom and fade in and out over 200 ms ease-out-quad, a leaving item reverses from where it stands, hover labels fade 150/100 ms after 300 ms; Reduced Motion only fades, off is instant"
 
+# GNOME 51's dash dims to opacity 128/255 and back over 125 ms
+# ease-out-quad while a window preview is dragged (`_onWindowDragBegin`/
+# `_onWindowDragEnd`, dash.js; wire 0.67 `OverviewWindowDrag`, #499).
+motion_policy Full
+xdotool key Super_L
+cstate '.overview_open and .overview_progress == 1' "overview for drag fade" ||
+    fail G-DASH-DRAG-FADE "the overview did not open"
+sleep 0.5
+dash_window Zeta '#3584e4'
+zeta_pid=$dash_pid
+cstate '.previews | any(.app_id == "tuna-test-zeta")' "Zeta preview" ||
+    fail G-DASH-DRAG-FADE "no preview for Zeta"
+drag_px="$(jq -r '[.previews[] | select(.app_id == "tuna-test-zeta")][0].rect | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+drag_x="${drag_px% *}"
+drag_y="${drag_px#* }"
+cstate '.layers | any(.namespace == "tuna-shell-dash")' "dash layer for drag" ||
+    fail G-DASH-DRAG-FADE "dash layer missing"
+dash_rect="$(jq -r '[.layers[] | select(.namespace == "tuna-shell-dash")][0].rect | "\(.[0] + 6) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+sleep 0.5
+scrot "$ARTIFACTS/dash-drag-before.png" >/dev/null
+dash_rect_x="${dash_rect% *}"
+dash_rect_y="${dash_rect#* }"
+dash_before_px="$(px "$ARTIFACTS/dash-drag-before.png" "$dash_rect_x" "$dash_rect_y")"
+anim_clock 0
+cstate '.animation_clock_manual' "frozen drag-fade clock" ||
+    fail G-DASH-DRAG-FADE "the clock file did not freeze animation time"
+dash_clock=0
+drag_mark="$(log_mark)"
+xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+sleep 0.2
+xdotool mousedown 1
+xdotool mousemove --window "$WID" $((drag_x + 24)) $((drag_y + 24))
+log_wait "$drag_mark" "dash drag-fade dim start from=1.0000 ms=125 motion=full clock=manual" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "dragging a preview did not start the dash's 125 ms dim"; }
+dash_after 62
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.6285" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "62 ms in, the dash was not on its ease-out-quad curve"; }
+dash_after 63
+log_wait "$drag_mark" "dash drag-fade settle opacity=0.5020" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "125 ms in, the dash did not settle at opacity 128/255"; }
+sleep 0.3
+scrot "$ARTIFACTS/dash-drag-dimmed.png" >/dev/null
+dash_dim_px="$(px "$ARTIFACTS/dash-drag-dimmed.png" "$dash_rect_x" "$dash_rect_y")"
+[ "$dash_dim_px" != "$dash_before_px" ] ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "the dash pixels did not dim on screen ($dash_before_px -> $dash_dim_px)"; }
+drag_mark="$(log_mark)"
+xdotool mouseup 1
+log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
+    { real_clock; fail G-DASH-DRAG-FADE "releasing the drag did not start the 125 ms restore"; }
+dash_after 62
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.8735" ||
+    { real_clock; fail G-DASH-DRAG-FADE "62 ms into restore, the dash was not on its ease-out-quad curve"; }
+dash_after 63
+log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
+    { real_clock; fail G-DASH-DRAG-FADE "125 ms into restore, the dash did not return to full opacity"; }
+# Wait out the compositor's 250 ms snap-back on the frozen clock so the
+# preview sits back in its resting rect for the policy checks.
+dash_after 250
+# Reduced Motion: dimming the dash is a fade, so it still runs over 125 ms.
+motion_policy FadesOnly
+drag_mark="$(log_mark)"
+xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+sleep 0.2
+xdotool mousedown 1
+xdotool mousemove --window "$WID" $((drag_x + 24)) $((drag_y + 24))
+log_wait "$drag_mark" "dash drag-fade dim start from=1.0000 ms=125 motion=fade-only clock=manual" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "Reduced Motion dropped the dash drag fade"; }
+dash_after 62
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.6285" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "62 ms in under Reduced Motion, the dash was not on its fade curve"; }
+dash_after 63
+log_wait "$drag_mark" "dash drag-fade settle opacity=0.5020" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "under Reduced Motion the dash did not settle at 128/255"; }
+drag_mark="$(log_mark)"
+xdotool mouseup 1
+log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=fade-only clock=manual" ||
+    { real_clock; fail G-DASH-DRAG-FADE "under Reduced Motion releasing the drag did not restore the dash"; }
+dash_after 125
+log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
+    { real_clock; fail G-DASH-DRAG-FADE "under Reduced Motion the dash did not finish restoring"; }
+# Animations off: both dim and restore land at once.
+motion_policy Off
+drag_mark="$(log_mark)"
+xdotool mousemove --window "$WID" "$drag_x" "$drag_y"
+sleep 0.2
+xdotool mousedown 1
+xdotool mousemove --window "$WID" $((drag_x + 24)) $((drag_y + 24))
+log_wait "$drag_mark" "dash drag-fade dim instant opacity=0.5020 motion=off" ||
+    { xdotool mouseup 1 || true; real_clock; fail G-DASH-DRAG-FADE "with animations off the dash dim did not land at once"; }
+drag_mark="$(log_mark)"
+xdotool mouseup 1
+log_wait "$drag_mark" "dash drag-fade restore instant opacity=1.0000 motion=off" ||
+    { real_clock; fail G-DASH-DRAG-FADE "with animations off the dash restore did not land at once"; }
+motion_policy Full
+real_clock || fail G-DASH-DRAG-FADE "removing the clock file did not resume real time"
+dash_windows=$(($(jq '.windows | length' "$CSTATE") - 1))
+dash_close "$zeta_pid"
+xdotool key Escape
+cstate '.overview_open | not' "drag-fade overview closed" ||
+    fail G-DASH-DRAG-FADE "the overview would not close"
+pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 and restores it over 125 ms ease-out-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
+
 # Notifications (#56). Close whatever the grid left open first (#97).
 xdotool key Escape
 if ! cstate '.overview_open | not' "closed" 3; then
@@ -1433,7 +1535,7 @@ POLICY_CHILDREN_BEFORE=$(gsettings get org.gnome.desktop.notifications applicati
 POLICY_BANNERS_BEFORE=$(gsettings get org.gnome.desktop.notifications show-banners)
 # Banners must be globally allowed for this gate; the key mirrors to the
 # DND toggle live, whatever the preceding gates left behind.
-gsettings set org.gnome.desktop.notifications show-banners true
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 sleep 1
 mkdir -p "$POLICY_DESKTOP_DIR"
 printf '[Desktop Entry]\nName=Tuna Proof Notes\nExec=true\nType=Application\n' >"$POLICY_DESKTOP_FILE"
@@ -1445,7 +1547,7 @@ showing "$ARTIFACTS/a11y-policy-first.json" "Policy First" ||
     fail G-NOTIFY-POLICY "no banner for a notification from an enabled app"
 gsettings get org.gnome.desktop.notifications application-children | grep -q "$POLICY_APP" ||
     fail G-NOTIFY-POLICY "the first notification did not register the app in application-children"
-gsettings set "org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/$POLICY_APP/" enable false
+tuna_gsettings_set "org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/$POLICY_APP/" enable false
 sleep 1
 notify_hinted "Policy Held" "Hidden while the app is disabled" || fail G-NOTIFY-POLICY "Notify call failed"
 sleep 1
@@ -1465,7 +1567,7 @@ for policy_title in "Policy First" "Policy Held"; do
     fi
 done
 # Enabled again, its source comes back with both notifications.
-gsettings set "org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/$POLICY_APP/" enable true
+tuna_gsettings_set "org.gnome.desktop.notifications.application:/org/gnome/desktop/notifications/application/$POLICY_APP/" enable true
 sleep 1.5
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-policy-restored.json" 20 ||
     fail G-NOTIFY-POLICY "accessibility dump failed"
@@ -1490,8 +1592,8 @@ showing "$ARTIFACTS/a11y-policy-cleared.json" "No Notifications" ||
     fail G-NOTIFY-POLICY "Clear did not empty the policy list"
 xdotool key Escape
 sleep 1
-gsettings set org.gnome.desktop.notifications application-children "$POLICY_CHILDREN_BEFORE"
-gsettings set org.gnome.desktop.notifications show-banners "$POLICY_BANNERS_BEFORE"
+tuna_gsettings_set org.gnome.desktop.notifications application-children "$POLICY_CHILDREN_BEFORE"
+tuna_gsettings_set org.gnome.desktop.notifications show-banners "$POLICY_BANNERS_BEFORE"
 rm -f "$POLICY_DESKTOP_FILE"
 
 # Quick-settings services (#55): each toggle is read back from its daemon.
@@ -1522,13 +1624,13 @@ keyboard_quick_settings_proof
 open_qs
 
 # An external writer must update both DND chrome and the banner policy.
-gsettings set org.gnome.desktop.notifications show-banners true
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-external-off.json" 20 ||
     fail G-SETTINGS-NOTIFICATIONS "DND off dump failed"
 jq -e 'any(.[]; .name == "Do Not Disturb" and .role == "toggle button" and .showing and (.checked | not))' \
     "$ARTIFACTS/a11y-dnd-external-off.json" >/dev/null || fail G-SETTINGS-NOTIFICATIONS "external true did not uncheck DND"
-gsettings set org.gnome.desktop.notifications show-banners false
+tuna_gsettings_set org.gnome.desktop.notifications show-banners false
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-external-on.json" 20 ||
     fail G-SETTINGS-NOTIFICATIONS "DND on dump failed"
@@ -1543,7 +1645,7 @@ sleep 1
 if showing "$ARTIFACTS/a11y-dnd-external-quiet.json" "External Quiet"; then
     fail G-SETTINGS-NOTIFICATIONS "external false allowed a banner"
 fi
-gsettings set org.gnome.desktop.notifications show-banners true
+tuna_gsettings_set org.gnome.desktop.notifications show-banners true
 sleep 1
 notify "External Banner" "External show-banners true" || fail G-SETTINGS-NOTIFICATIONS "Notify failed"
 sleep 1
@@ -1558,7 +1660,7 @@ open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-dnd-external-cleared.json" 20 --press "Clear" ||
     fail G-SETTINGS-NOTIFICATIONS "could not clear external proof notifications"
 xdotool key Escape
-gsettings set org.gnome.desktop.notifications show-banners false
+tuna_gsettings_set org.gnome.desktop.notifications show-banners false
 sleep 1
 open_qs
 pass G-SETTINGS-NOTIFICATIONS "external show-banners flips update DND toggle and suppress/allow banners"
@@ -1967,9 +2069,9 @@ for _ in $(seq 1 20); do
 done
 case "$avail" in *"Speakers – Built-in Audio Analog Stereo"*) ;; *)
     fail G-QS-SOUND-HIDE-RENAME "available-output-names does not list the outputs: $avail" ;; esac
-gsettings set org.tuna.shell.audio-devices excluded-output-names \
+tuna_gsettings_set org.tuna.shell.audio-devices excluded-output-names \
     "['Speakers – Built-in Audio Analog Stereo', 'Tuna Desktop HDMI Output']"
-gsettings set org.tuna.shell.audio-devices output-names-map "{'Tuna Desktop HDMI Output': 'Living Room TV'}"
+tuna_gsettings_set org.tuna.shell.audio-devices output-names-map "{'Tuna Desktop HDMI Output': 'Living Room TV'}"
 sleep 1
 open_qs
 qs_press "Open sound output menu" sound-menu-hidden || fail G-QS-SOUND-HIDE-RENAME "could not open the sound output menu"
@@ -1986,8 +2088,8 @@ hidden "$ARTIFACTS/a11y-qs-sound-hidden.json" "Tuna Desktop HDMI Output" ||
     fail G-QS-SOUND-HIDE-RENAME "the renamed output still shows its original name"
 scrot "$ARTIFACTS/15f-sound-hide-rename.png" >/dev/null 2>&1 || true
 qs_press "Living Room TV" sound-renamed || fail G-QS-SOUND-HIDE-RENAME "could not press the renamed output"
-gsettings reset org.tuna.shell.audio-devices excluded-output-names
-gsettings reset org.tuna.shell.audio-devices output-names-map
+tuna_gsettings_reset org.tuna.shell.audio-devices excluded-output-names
+tuna_gsettings_reset org.tuna.shell.audio-devices output-names-map
 pass G-QS-SOUND-HIDE-RENAME "hidden outputs leave the sound menu, renamed ones show their custom name, and the output in use stays"
 sleep 1
 open_qs
@@ -2074,7 +2176,7 @@ for path in call("/org/gnome/SessionManager", "org.gnome.SessionManager", "GetIn
 print(held)
 PY
 }
-gsettings set org.tuna.shell.caffeine show-toggle true
+tuna_gsettings_set org.tuna.shell.caffeine show-toggle true
 sleep 1
 qs_press "Caffeine" caffeine-on || fail G-QS-CAFFEINE "could not turn Caffeine on"
 sleep 1
@@ -2093,8 +2195,8 @@ qs_tile_checked() {
     jq -e --arg n "$2" --arg want "$3" 'any(.[]; .name == $n and .role == "toggle button"
         and .showing and (.checked | tostring) == $want)' "$1" >/dev/null
 }
-gsettings set org.gnome.desktop.interface color-scheme default
-gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled true
+tuna_gsettings_set org.gnome.desktop.interface color-scheme default
+tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled true
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-external-a.json" 20 ||
     fail G-QS-EXTERNAL-SYNC "accessibility dump failed"
@@ -2102,8 +2204,8 @@ qs_tile_checked "$ARTIFACTS/a11y-qs-external-a.json" "Dark Style" false ||
     fail G-QS-EXTERNAL-SYNC "Dark Style stayed on after color-scheme became default"
 qs_tile_checked "$ARTIFACTS/a11y-qs-external-a.json" "Night Light" true ||
     fail G-QS-EXTERNAL-SYNC "Night Light stayed off after night-light-enabled became true"
-gsettings set org.gnome.desktop.interface color-scheme prefer-dark
-gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled false
+tuna_gsettings_set org.gnome.desktop.interface color-scheme prefer-dark
+tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled false
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-external-b.json" 20 ||
     fail G-QS-EXTERNAL-SYNC "accessibility dump failed"
@@ -2140,7 +2242,7 @@ color_prop() {
 color_temp() {
     color_prop Temperature | sed -n 's/^(<uint32 \([0-9]*\)>,)$/\1/p'
 }
-gsettings set org.gnome.settings-daemon.plugins.color night-light-temperature 3000
+tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-temperature 3000
 # The tile just switched Night Light off: let any ease back finish.
 for _ in $(seq 1 70); do
     [ "$(color_temp)" = 6500 ] && break
@@ -2199,7 +2301,7 @@ night_signal Temperature '<uint32 3000>' ||
     fail G-QS-NIGHT "no PropertiesChanged Temperature=3000 during the preview"
 night_signal Temperature '<uint32 6500>' ||
     fail G-QS-NIGHT "no PropertiesChanged Temperature=6500 after the preview"
-gsettings reset org.gnome.settings-daemon.plugins.color night-light-temperature
+tuna_gsettings_reset org.gnome.settings-daemon.plugins.color night-light-temperature
 pass G-QS-NIGHT "the real tile toggles night-light-enabled; NightLightPreview eases Temperature to the key and back, announced by PropertiesChanged"
 
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-brightness.json" 20 \
@@ -2385,9 +2487,9 @@ sleep 1
 # under the Settings-owned master switch and ceiling (GNOME keeps the
 # switch in Settings, so the proof writes it like Settings does, as
 # the DND gate writes show-banners).
-gsettings set org.gnome.system.location enabled true ||
+tuna_gsettings_set org.gnome.system.location enabled true ||
     fail G-QS-LOCATION "could not switch location on"
-gsettings set org.gnome.system.location max-accuracy-level 'exact' ||
+tuna_gsettings_set org.gnome.system.location max-accuracy-level 'exact' ||
     fail G-QS-LOCATION "could not set the accuracy ceiling"
 # Re-appearing GeoClue gets a fresh registration: only post-mark
 # AddAgent lines prove the agent registers live.
@@ -2472,7 +2574,7 @@ auth=$(gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest "$shell_bus" \
     fail G-QS-LOCATION "AuthorizeApp call failed: $auth"
 echo "$auth" | grep -qE "\(true, (uint32 )?8\)" ||
     fail G-QS-LOCATION "stored EXACT grant answered $auth, not (true, 8)"
-gsettings set org.gnome.system.location max-accuracy-level 'city' ||
+tuna_gsettings_set org.gnome.system.location max-accuracy-level 'city' ||
     fail G-QS-LOCATION "could not lower the accuracy ceiling"
 ceiling=$(agent_ceiling 4) ||
     fail G-QS-LOCATION "the agent never reported the city ceiling: $ceiling"
@@ -2482,7 +2584,7 @@ auth=$(gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest "$shell_bus" \
     fail G-QS-LOCATION "AuthorizeApp call failed: $auth"
 echo "$auth" | grep -qE "\(true, (uint32 )?4\)" ||
     fail G-QS-LOCATION "city ceiling answered $auth, not (true, 4)"
-gsettings set org.gnome.system.location max-accuracy-level 'exact' ||
+tuna_gsettings_set org.gnome.system.location max-accuracy-level 'exact' ||
     fail G-QS-LOCATION "could not restore the accuracy ceiling"
 ceiling=$(agent_ceiling 8) ||
     fail G-QS-LOCATION "the agent never reported the exact ceiling: $ceiling"
@@ -2547,7 +2649,7 @@ echo "$auth" | grep -qE "\(false, (uint32 )?0\)" ||
     fail G-QS-LOCATION "unknown app answered $auth, not denied"
 # Switching off denies live: the stored grant stops authorizing and the
 # indicator stays dark even while GeoClue reports in use.
-gsettings set org.gnome.system.location enabled false ||
+tuna_gsettings_set org.gnome.system.location enabled false ||
     fail G-QS-LOCATION "could not switch location off"
 ceiling=$(agent_ceiling 0) ||
     fail G-QS-LOCATION "the agent never reported the switch off: $ceiling"
@@ -2579,13 +2681,13 @@ gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.GeoClue2 
     --object-path /org/freedesktop/GeoClue2/Manager --method org.freedesktop.DBus.Properties.Set \
     org.freedesktop.GeoClue2.Manager InUse "<false>" >/dev/null ||
     fail G-QS-LOCATION "could not clear GeoClue InUse"
-gsettings set org.gnome.system.location enabled true ||
+tuna_gsettings_set org.gnome.system.location enabled true ||
     fail G-QS-LOCATION "could not switch location back on"
 pass G-QS-LOCATION "the agent registers, InUse lights the panel, AuthorizeApp answers from the store under the switch and ceiling, and first use prompts with deny/allow flowing through"
 
 # Without GeoClue the indicator hides while the switch keeps gating
 # grants and unknown apps stay denied.
-gsettings set org.gnome.system.location enabled true ||
+tuna_gsettings_set org.gnome.system.location enabled true ||
     fail G-QS-LOCATION-ABSENT "could not switch location on"
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.tuna.Proof.WwanLocation \
     --object-path /org/tuna/Proof/WwanLocation --method org.tuna.Proof.WwanLocation.GeoCluePresent false >/dev/null ||
@@ -2601,7 +2703,7 @@ scrot "$ARTIFACTS/16f-location-absent.png" >/dev/null
 [ -n "$loc_dark" ] || fail G-QS-LOCATION-ABSENT "the Location indicator stayed with GeoClue gone"
 # The switch still gates the agent with the daemon gone: off denies the
 # stored grant, on restores it, and unknown apps stay denied throughout.
-gsettings set org.gnome.system.location enabled false ||
+tuna_gsettings_set org.gnome.system.location enabled false ||
     fail G-QS-LOCATION-ABSENT "could not switch location off"
 ceiling=$(agent_ceiling 0) ||
     fail G-QS-LOCATION-ABSENT "the agent never reported the switch off: $ceiling"
@@ -2611,7 +2713,7 @@ auth=$(gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest "$shell_bus" \
     fail G-QS-LOCATION-ABSENT "AuthorizeApp call failed: $auth"
 echo "$auth" | grep -qE "\(false, (uint32 )?0\)" ||
     fail G-QS-LOCATION-ABSENT "stored grant answered $auth with the switch off, not denied"
-gsettings set org.gnome.system.location enabled true ||
+tuna_gsettings_set org.gnome.system.location enabled true ||
     fail G-QS-LOCATION-ABSENT "could not switch location back on"
 ceiling=$(agent_ceiling 8) ||
     fail G-QS-LOCATION-ABSENT "the agent never reported the switch back on: $ceiling"
@@ -2875,31 +2977,31 @@ HINTS_PID=""
 pass G-WINDOW-ICONS "native SHM and X11 window icons reach PNG cache, overview chrome/dash and switcher"
 
 # GNOME's clock keys reach the panel clock within its 1 s tick.
-gsettings set org.gnome.desktop.interface clock-show-seconds true
+tuna_gsettings_set org.gnome.desktop.interface clock-show-seconds true
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-clock.json" 20 ||
     fail G-SETTINGS-CLOCK "accessibility dump failed"
 jq -e 'any(.[]; .role == "label" and (.name | test("[0-9]+:[0-9]{2}:[0-9]{2}")))' \
     "$ARTIFACTS/a11y-clock.json" >/dev/null ||
     fail G-SETTINGS-CLOCK "clock-show-seconds did not add seconds to the panel clock"
-gsettings set org.gnome.desktop.interface clock-show-seconds false
+tuna_gsettings_set org.gnome.desktop.interface clock-show-seconds false
 pass G-SETTINGS-CLOCK "GNOME's clock-show-seconds changes the panel clock"
 
 # CSS inherits GNOME's user font; text scale reaches GTK's Wayland settings.
 original_font="$(gsettings get org.gnome.desktop.interface font-name)"
 original_scale="$(gsettings get org.gnome.desktop.interface text-scaling-factor)"
-gsettings set org.gnome.desktop.interface font-name 'Sans 11'
-gsettings set org.gnome.desktop.interface text-scaling-factor 1.0
+tuna_gsettings_set org.gnome.desktop.interface font-name 'Sans 11'
+tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.0
 sleep 1
 scrot "$ARTIFACTS/settings-font-before.png" >/dev/null
-gsettings set org.gnome.desktop.interface font-name 'Monospace 20'
+tuna_gsettings_set org.gnome.desktop.interface font-name 'Monospace 20'
 sleep 1
 scrot "$ARTIFACTS/settings-font-after.png" >/dev/null
-gsettings set org.gnome.desktop.interface font-name 'Monospace Bold Italic Condensed 20'
+tuna_gsettings_set org.gnome.desktop.interface font-name 'Monospace Bold Italic Condensed 20'
 sleep 1
 scrot "$ARTIFACTS/settings-font-styled.png" >/dev/null
-gsettings set org.gnome.desktop.interface font-name 'Sans 11'
-gsettings set org.gnome.desktop.interface text-scaling-factor 1.75
+tuna_gsettings_set org.gnome.desktop.interface font-name 'Sans 11'
+tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.75
 sleep 1
 scrot "$ARTIFACTS/settings-scale-after.png" >/dev/null
 "$PY" - "$ARTIFACTS" <<'PYFONT' || fail G-SETTINGS-FONT "font or text scale did not change the live panel"
@@ -2921,8 +3023,8 @@ changed = sum(hist[25:]) / (280 * 32)
 assert changed > 0.01, ("styled font", changed)
 print(f"styled font changed {changed:.3%} of panel pixels")
 PYFONT
-gsettings set org.gnome.desktop.interface font-name "$original_font"
-gsettings set org.gnome.desktop.interface text-scaling-factor "$original_scale"
+tuna_gsettings_set org.gnome.desktop.interface font-name "$original_font"
+tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor "$original_scale"
 sleep 1
 pass G-SETTINGS-FONT "font-name family/size/style and text-scaling-factor change the running panel"
 
@@ -2940,9 +3042,9 @@ set_wallpaper_green="$ARTIFACTS/set-wallpaper-green.png"
 ffmpeg -loglevel error -y -f lavfi -i color=c=0x00ff00:s=64x64 -frames:v 1 -threads 1 "$set_wallpaper_green"
 set_wallpaper_uri=$("$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$set_wallpaper_green")
 printf '%s\n' "$set_wallpaper_uri" >"$ARTIFACTS/set-wallpaper-uri.txt"
-gsettings set org.gnome.desktop.background picture-options zoom
-gsettings set org.gnome.desktop.background picture-uri "$set_wallpaper_uri"
-gsettings set org.gnome.desktop.background picture-uri-dark "$set_wallpaper_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-options zoom
+tuna_gsettings_set org.gnome.desktop.background picture-uri "$set_wallpaper_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$set_wallpaper_uri"
 set_wallpaper_end=$(($(date +%s) + 15))
 while :; do
     set_wallpaper_drop_first=$(sed -n '1p' "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>/dev/null || true)
@@ -2975,7 +3077,7 @@ while :; do
     sleep 0.3
 done
 # Idempotent: writing the same URI again changes nothing observable.
-gsettings set org.gnome.desktop.background picture-uri "$set_wallpaper_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-uri "$set_wallpaper_uri"
 sleep 1
 [ "$(sed -n '1p' "$XDG_RUNTIME_DIR/tuna-wallpaper")" = "$set_wallpaper_uri" ] ||
     fail G-SET-WALLPAPER "re-setting the same wallpaper URI moved the drop file"
@@ -3003,8 +3105,8 @@ done
     fail G-SET-WALLPAPER "compositor lost the replaced wallpaper"
 # Negative control: a non-file URI is ignored as an image (identity
 # None, solid fallback) without crashing the shell or compositor.
-gsettings set org.gnome.desktop.background picture-uri 'http://example.invalid/set-wallpaper.png'
-gsettings set org.gnome.desktop.background picture-uri-dark 'http://example.invalid/set-wallpaper.png'
+tuna_gsettings_set org.gnome.desktop.background picture-uri 'http://example.invalid/set-wallpaper.png'
+tuna_gsettings_set org.gnome.desktop.background picture-uri-dark 'http://example.invalid/set-wallpaper.png'
 sleep 2
 kill -0 "$COMPOSITOR_PID" 2>/dev/null || fail G-SET-WALLPAPER "invalid wallpaper URI killed the compositor"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-set-wallpaper-invalid.json" 20 ||
@@ -3024,9 +3126,9 @@ set -- $set_wallpaper_rgb
 if [ "${1:-0}" -gt 220 ] && [ "${2:-255}" -lt 20 ] && [ "${3:-0}" -gt 220 ]; then
     fail G-SET-WALLPAPER "invalid wallpaper URI kept the magenta image: $set_wallpaper_rgb"
 fi
-gsettings set org.gnome.desktop.background picture-uri "$set_wallpaper_before_uri"
-gsettings set org.gnome.desktop.background picture-uri-dark "$set_wallpaper_before_dark"
-gsettings set org.gnome.desktop.background picture-options "$set_wallpaper_before_options"
+tuna_gsettings_set org.gnome.desktop.background picture-uri "$set_wallpaper_before_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$set_wallpaper_before_dark"
+tuna_gsettings_set org.gnome.desktop.background picture-options "$set_wallpaper_before_options"
 # The shell publishes the dark URI under the dark style, nothing when
 # picture-options is "none": expect exactly what it must publish. The
 # pre-proof file may not exist on the runner, so the revert asserts the
@@ -3061,17 +3163,17 @@ set_clock_before_format=$(gsettings get org.gnome.desktop.interface clock-format
 set_clock_before_date=$(gsettings get org.gnome.desktop.interface clock-show-date)
 set_clock_before_weekday=$(gsettings get org.gnome.desktop.interface clock-show-weekday)
 set_clock_before_seconds=$(gsettings get org.gnome.desktop.interface clock-show-seconds)
-gsettings set org.gnome.desktop.interface clock-show-weekday false
-gsettings set org.gnome.desktop.interface clock-show-date false
-gsettings set org.gnome.desktop.interface clock-show-seconds false
-gsettings set org.gnome.desktop.interface clock-format '12h'
+tuna_gsettings_set org.gnome.desktop.interface clock-show-weekday false
+tuna_gsettings_set org.gnome.desktop.interface clock-show-date false
+tuna_gsettings_set org.gnome.desktop.interface clock-show-seconds false
+tuna_gsettings_set org.gnome.desktop.interface clock-format '12h'
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-set-clock-12h.json" 20 ||
     fail G-SET-CLOCK "accessibility dump failed"
 scrot "$ARTIFACTS/set-clock-12h.png" >/dev/null
 "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" clock-check "$ARTIFACTS/a11y-set-clock-12h.json" --format 12h --date off ||
     fail G-SET-CLOCK "clock-format 12h without date did not reach the panel clock"
-gsettings set org.gnome.desktop.interface clock-show-date true
+tuna_gsettings_set org.gnome.desktop.interface clock-show-date true
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-set-clock-date.json" 20 ||
     fail G-SET-CLOCK "accessibility dump failed"
@@ -3094,10 +3196,10 @@ else
     "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" clock-check "$ARTIFACTS/a11y-set-clock-invalid.json" --format 12h --date on ||
         fail G-SET-CLOCK "rejected clock-format changed the panel clock"
 fi
-gsettings set org.gnome.desktop.interface clock-format "$set_clock_before_format"
-gsettings set org.gnome.desktop.interface clock-show-date "$set_clock_before_date"
-gsettings set org.gnome.desktop.interface clock-show-weekday "$set_clock_before_weekday"
-gsettings set org.gnome.desktop.interface clock-show-seconds "$set_clock_before_seconds"
+tuna_gsettings_set org.gnome.desktop.interface clock-format "$set_clock_before_format"
+tuna_gsettings_set org.gnome.desktop.interface clock-show-date "$set_clock_before_date"
+tuna_gsettings_set org.gnome.desktop.interface clock-show-weekday "$set_clock_before_weekday"
+tuna_gsettings_set org.gnome.desktop.interface clock-show-seconds "$set_clock_before_seconds"
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-set-clock-reverted.json" 20 ||
     fail G-SET-CLOCK "accessibility dump failed"
@@ -3128,8 +3230,8 @@ cstate '.windows | any(.app_id == "tuna-set-fonts-fixture")' "fonts fixture mapp
     { kill "$SET_FONTS_PID" 2>/dev/null || true; SET_FONTS_PID=""; fail G-SET-FONTS "GTK font fixture never mapped"; }
 sleep 1
 scrot "$ARTIFACTS/set-fonts-before.png" >/dev/null
-gsettings set org.gnome.desktop.interface document-font-name 'Serif 24'
-gsettings set org.gnome.desktop.interface monospace-font-name 'Monospace 24'
+tuna_gsettings_set org.gnome.desktop.interface document-font-name 'Serif 24'
+tuna_gsettings_set org.gnome.desktop.interface monospace-font-name 'Monospace 24'
 set_fonts_end=$(($(date +%s) + 20))
 while :; do
     if [ -s "$SET_FONTS_JSON" ]; then
@@ -3152,15 +3254,15 @@ set -- $set_fonts_rect
     "$1" "$2" "$3" "$4" --min-fraction 0.02 ||
     { kill "$SET_FONTS_PID" 2>/dev/null || true; SET_FONTS_PID=""; fail G-SET-FONTS "document/monospace change did not visibly repaint the GTK fixture"; }
 # Idempotent: writing the same fonts again keeps the same app read.
-gsettings set org.gnome.desktop.interface document-font-name 'Serif 24'
-gsettings set org.gnome.desktop.interface monospace-font-name 'Monospace 24'
+tuna_gsettings_set org.gnome.desktop.interface document-font-name 'Serif 24'
+tuna_gsettings_set org.gnome.desktop.interface monospace-font-name 'Monospace 24'
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" fonts-check "$SET_FONTS_JSON" \
     --document 'Serif 24' --monospace 'Monospace 24' ||
     { kill "$SET_FONTS_PID" 2>/dev/null || true; SET_FONTS_PID=""; fail G-SET-FONTS "re-setting the same fonts lost the app's font read"; }
 # Negative control: a bogus family falls back in Pango without killing
 # the app or its font read.
-gsettings set org.gnome.desktop.interface document-font-name 'NoSuchFontXYZ 24'
+tuna_gsettings_set org.gnome.desktop.interface document-font-name 'NoSuchFontXYZ 24'
 sleep 1
 kill -0 "$SET_FONTS_PID" 2>/dev/null || fail G-SET-FONTS "bogus document font killed the GTK fixture"
 cstate '.windows | any(.app_id == "tuna-set-fonts-fixture")' "fixture survives bogus font" ||
@@ -3169,8 +3271,8 @@ scrot "$ARTIFACTS/set-fonts-invalid.png" >/dev/null
 "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" fonts-check "$SET_FONTS_JSON" \
     --document 'NoSuchFontXYZ 24' --monospace 'Monospace 24' ||
     fail G-SET-FONTS "bogus document font broke the app's font read"
-gsettings set org.gnome.desktop.interface document-font-name "$set_fonts_before_doc"
-gsettings set org.gnome.desktop.interface monospace-font-name "$set_fonts_before_mono"
+tuna_gsettings_set org.gnome.desktop.interface document-font-name "$set_fonts_before_doc"
+tuna_gsettings_set org.gnome.desktop.interface monospace-font-name "$set_fonts_before_mono"
 set_fonts_end=$(($(date +%s) + 20))
 while :; do
     if [ -s "$SET_FONTS_JSON" ]; then
@@ -3190,7 +3292,7 @@ cstate ".windows | length == $set_fonts_count" "fonts fixture removed" ||
 pass G-SET-FONTS "document/monospace fonts reach GTK apps live with a visible repaint; a bogus family falls back, and revert restores"
 
 # GNOME's input settings (#60).
-gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
 cstate '.keyboard.layouts == ["English (US)", "German"]' "two sources" ||
     fail G-SETTINGS-INPUT "input sources did not become the keymap"
 xdotool key super+space
@@ -3208,7 +3310,7 @@ mru_wait() {
 mru_wait "[('xkb', 'de'), ('xkb', 'us')]" ||
     fail G-INPUT-SOURCE-MRU "the switch did not save mru-sources: $(gsettings get org.gnome.desktop.input-sources mru-sources)"
 # A third source joins after the remembered order; the front stays active.
-gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr')]"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de'), ('xkb', 'fr')]"
 cstate '.keyboard.layouts == ["English (US)", "German", "French"] and .keyboard.layout == "German"' "three sources" ||
     fail G-INPUT-SOURCE-MRU "a new source list did not keep the most recent source active"
 # Taps flip between the two most recent sources; position order would
@@ -3271,12 +3373,12 @@ pass G-INPUT-SOURCE-MRU "Super+Space flips between the two most recent sources, 
 
 # per-window: each window keeps its own source; a window seen for the
 # first time starts on the first one.
-gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
 cstate '.keyboard.layouts == ["English (US)", "German"]' "two sources again" ||
     fail G-INPUT-PER-WINDOW "the source list did not return to two"
 [ "$(jq '.windows | length' "$CSTATE")" -ge 2 ] ||
     fail G-INPUT-PER-WINDOW "the per-window check needs two windows"
-gsettings set org.gnome.desktop.input-sources per-window true
+tuna_gsettings_set org.gnome.desktop.input-sources per-window true
 sleep 1
 window_a="$(jq '.focused' "$CSTATE")"
 [ "$window_a" != null ] || fail G-INPUT-PER-WINDOW "no window has the focus"
@@ -3303,7 +3405,13 @@ cstate ".focused == $window_a and .keyboard.layout == \"German\"" "window A rest
 xdotool key alt+Tab
 cstate ".focused == $window_b and .keyboard.layout == \"English (US)\"" "window B restored" ||
     fail G-INPUT-PER-WINDOW "refocusing window B did not restore English (US)"
-gsettings set org.gnome.desktop.input-sources per-window false
+tuna_gsettings_set org.gnome.desktop.input-sources per-window false
+# The proof's keyfile GSettings backend tells the shell through a file
+# monitor, tens of milliseconds after the write; the Alt+Tab's focus
+# change takes a few. Seen first, the focus change rightly restores
+# window A's German while per-window is still on, so wait as the
+# per-window true step above does.
+sleep 1
 xdotool key alt+Tab
 cstate ".focused == $window_a" "window A again" ||
     fail G-INPUT-PER-WINDOW "Alt+Tab did not return to window A"
@@ -3311,6 +3419,47 @@ sleep 1
 jq -e '.keyboard.layout == "English (US)"' "$CSTATE" >/dev/null ||
     fail G-INPUT-PER-WINDOW "with per-window off the focus change still switched sources"
 pass G-INPUT-PER-WINDOW "with per-window each window restores its own source on focus, new windows start on the first, and turning it off stops following the focus"
+
+# The panel's keyboard indicator (keyboard.js InputSourceIndicator):
+# GNOME's "Keyboard" panel button shows the current source's short name
+# and lists the sources, most-recent order aside. Choosing one switches.
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
+sleep 1
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 ||
+    fail G-INPUT-PANEL "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-panel-input-source.json" "Keyboard" ||
+    fail G-INPUT-PANEL "the panel keyboard indicator showed with one source"
+tuna_gsettings_set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
+cstate '.keyboard.layouts == ["English (US)", "German"]' "two sources for the panel" ||
+    fail G-INPUT-PANEL "the two-source list did not become the keymap"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 ||
+    fail G-INPUT-PANEL "accessibility dump failed"
+showing "$ARTIFACTS/a11y-panel-input-source.json" "Keyboard" ||
+    fail G-INPUT-PANEL "the panel keyboard indicator did not show for two sources"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 --press "Keyboard" ||
+    fail G-INPUT-PANEL "could not open the panel keyboard menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-menu.json" 20 ||
+    fail G-INPUT-PANEL "accessibility dump failed"
+for name in "English (US)" "German" "Show Keyboard Layout" "Keyboard Settings"; do
+    showing "$ARTIFACTS/a11y-panel-input-menu.json" "$name" ||
+        fail G-INPUT-PANEL "the keyboard menu did not list $name"
+done
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-menu.json" 20 --press "German" ||
+    fail G-INPUT-PANEL "could not choose German in the panel keyboard menu"
+cstate '.keyboard.layout == "German"' "panel choice" ||
+    fail G-INPUT-PANEL "choosing German in the panel keyboard menu did not switch the source"
+mru_wait "[('xkb', 'de'), ('xkb', 'us')]" ||
+    fail G-INPUT-PANEL "the panel choice did not save mru-sources"
+# Back to English (US): G-NUMLOCK below asserts the layout a reload keeps.
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-source.json" 20 --press "Keyboard" ||
+    fail G-INPUT-PANEL "could not reopen the panel keyboard menu"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-panel-input-menu.json" 20 --press "English (US)" ||
+    fail G-INPUT-PANEL "could not choose English (US) in the panel keyboard menu"
+cstate '.keyboard.layout == "English (US)"' "panel choice back" ||
+    fail G-INPUT-PANEL "choosing English (US) in the panel keyboard menu did not switch the source"
+mru_wait "[('xkb', 'us'), ('xkb', 'de')]" ||
+    fail G-INPUT-PANEL "the second panel choice did not save mru-sources"
+pass G-INPUT-PANEL "the panel keyboard indicator hides for one source, lists the sources and actions, and picks a source"
 
 # Remembered Num Lock (mutter's maybe_save_numlock_state): every change is
 # saved while remember-numlock-state is set, nothing is saved without it,
@@ -3321,7 +3470,7 @@ numlock_wait() {
         [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
     [ "$(gsettings get org.gnome.desktop.peripherals.keyboard numlock-state)" = "$1" ]
 }
-gsettings set org.gnome.desktop.peripherals.keyboard remember-numlock-state true
+tuna_gsettings_set org.gnome.desktop.peripherals.keyboard remember-numlock-state true
 numlock_before="$(jq '.keyboard.num_lock' "$CSTATE")"
 if [ "$numlock_before" = true ]; then
     xdotool key Num_Lock
@@ -3334,17 +3483,17 @@ numlock_wait true || fail G-NUMLOCK "the compositor did not save numlock-state t
 # press and its release keeps the lock (Num Lock unlocks on release), so
 # a Num_Lock typed while the reset is still in flight can be lost.
 keymap_generation="$(jq '.keyboard.keymap_generation' "$CSTATE")"
-gsettings set org.gnome.desktop.input-sources xkb-options "['compose:ralt']"
+tuna_gsettings_set org.gnome.desktop.input-sources xkb-options "['compose:ralt']"
 cstate ".keyboard.keymap_generation > $keymap_generation and .keyboard.num_lock == true and .keyboard.layout == \"English (US)\"" "reload keeps Num Lock" ||
     fail G-NUMLOCK "a keymap reload dropped Num Lock or the active source"
 keymap_generation="$(jq '.keyboard.keymap_generation' "$CSTATE")"
-gsettings reset org.gnome.desktop.input-sources xkb-options
+tuna_gsettings_reset org.gnome.desktop.input-sources xkb-options
 cstate ".keyboard.keymap_generation > $keymap_generation and .keyboard.num_lock == true" "reset reload keeps Num Lock" ||
     fail G-NUMLOCK "resetting xkb-options did not reload the keymap with Num Lock kept"
 xdotool key Num_Lock
 cstate '.keyboard.num_lock == false' "Num Lock off again" || fail G-NUMLOCK "Num_Lock did not unlock Num Lock"
 numlock_wait false || fail G-NUMLOCK "the compositor did not save numlock-state false"
-gsettings set org.gnome.desktop.peripherals.keyboard remember-numlock-state false
+tuna_gsettings_set org.gnome.desktop.peripherals.keyboard remember-numlock-state false
 xdotool key Num_Lock
 cstate '.keyboard.num_lock == true' "Num Lock on unremembered" || fail G-NUMLOCK "Num_Lock did not lock Num Lock"
 sleep 2
@@ -3352,15 +3501,15 @@ sleep 2
     fail G-NUMLOCK "numlock-state was saved with remember-numlock-state off"
 xdotool key Num_Lock
 cstate '.keyboard.num_lock == false' "Num Lock off unremembered" || fail G-NUMLOCK "Num_Lock did not unlock Num Lock"
-gsettings reset org.gnome.desktop.peripherals.keyboard remember-numlock-state
-gsettings reset org.gnome.desktop.peripherals.keyboard numlock-state
+tuna_gsettings_reset org.gnome.desktop.peripherals.keyboard remember-numlock-state
+tuna_gsettings_reset org.gnome.desktop.peripherals.keyboard numlock-state
 pass G-NUMLOCK "Num Lock changes save numlock-state only while remember-numlock-state is set, and a keymap reload keeps the lock and the active source"
 
 # Back to the state G-SETTINGS-INPUT continues from: German active.
 xdotool key super+space
 cstate '.keyboard.layout == "German"' "German again" ||
     fail G-SETTINGS-INPUT "Super+Space did not return to German"
-gsettings set org.gnome.desktop.peripherals.keyboard repeat-interval 50
+tuna_gsettings_set org.gnome.desktop.peripherals.keyboard repeat-interval 50
 cstate '.keyboard.repeat_rate == 20' "repeat" ||
     fail G-SETTINGS-INPUT "repeat-interval 50 ms did not set 20 keys/s"
 # org.gnome.mutter overlay-key (#1191; mutter 51 prefs.c:1474-1526): the
@@ -3378,7 +3527,7 @@ overlay_stays_closed() {
 }
 cstate '.overview_open | not' "overview closed before overlay-key" ||
     fail G-OVERLAY-KEY "the overview was open before the overlay-key change"
-gsettings set org.gnome.mutter overlay-key 'Super_R'
+tuna_gsettings_set org.gnome.mutter overlay-key 'Super_R'
 cstate '.multitasking.overlay_key == "Super_R" and .multitasking.overlay_keycodes == [126]' "overlay-key Super_R" ||
     fail G-OVERLAY-KEY "overlay-key='Super_R' never reached the compositor as one key"
 xdotool key Super_L
@@ -3389,14 +3538,14 @@ cstate '.overview_open' "Super_R opens the overview" 5 ||
 xdotool key "$overlay_super_r"
 cstate '.overview_open | not' "Super_R closes the overview" 5 ||
     fail G-OVERLAY-KEY "a second Super_R tap did not close the overview"
-gsettings set org.gnome.mutter overlay-key ''
+tuna_gsettings_set org.gnome.mutter overlay-key ''
 cstate '.multitasking.overlay_key == "" and .multitasking.overlay_keycodes == []' "overlay-key disabled" ||
     fail G-OVERLAY-KEY "overlay-key='' never reached the compositor as no key"
 for overlay_tap in Super_L "$overlay_super_r"; do
     xdotool key "$overlay_tap"
     overlay_stays_closed || fail G-OVERLAY-KEY "key $overlay_tap toggled the overview with overlay-key ''"
 done
-gsettings reset org.gnome.mutter overlay-key
+tuna_gsettings_reset org.gnome.mutter overlay-key
 overlay_default="$(gsettings get org.gnome.mutter overlay-key | tr -d "'")"
 cstate ".multitasking.overlay_key == \"$overlay_default\" and (.multitasking.overlay_keycodes | length) >= 1" "overlay-key restored" ||
     fail G-OVERLAY-KEY "resetting overlay-key did not reach the compositor"
@@ -3407,7 +3556,7 @@ xdotool key Escape
 cstate '.overview_open | not' "overview closed after overlay-key" ||
     fail G-OVERLAY-KEY "the overview did not close"
 pass G-OVERLAY-KEY "overlay-key 'Super_R' moves the overview tap from Super_L to Super_R, '' disables it, and the reset brings Super_L back"
-gsettings set org.gnome.desktop.interface enable-hot-corners false
+tuna_gsettings_set org.gnome.desktop.interface enable-hot-corners false
 sleep 1
 xdotool mousemove --window "$WID" 1 1
 sleep 1
@@ -3417,7 +3566,7 @@ if jq -e '.overview_open' "$CSTATE" >/dev/null; then
     fail G-SETTINGS-INPUT "the hot corner opened the overview with enable-hot-corners off"
 fi
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
-gsettings set org.gnome.desktop.interface enable-hot-corners true
+tuna_gsettings_set org.gnome.desktop.interface enable-hot-corners true
 sleep 1
 ripples_started=$(tval hot_corner_ripples started)
 ripples_frames=$(tval hot_corner_ripples animated_frames)
@@ -3447,11 +3596,11 @@ pass G-HOT-CORNER "live GNOME disable rejects the corner; enable opens the actua
 # Ripples are motion: Reduced Motion drops them, as does animations off.
 for policy in reduce off; do
     if [ "$policy" = reduce ]; then
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
         cstate '.motion_policy == "fade-only"' "reduced corner" ||
             fail G-HOT-CORNER-RIPPLES "Reduced Motion did not reach the compositor"
     else
-        gsettings set org.gnome.desktop.interface enable-animations false
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations false
         cstate '.motion_policy == "off"' "still corner" ||
             fail G-HOT-CORNER-RIPPLES "enable-animations false did not reach the compositor"
     fi
@@ -3463,8 +3612,8 @@ for policy in reduce off; do
     xdotool key Escape
     cstate '(.overview_open | not) and .overview_progress == 0' "corner dismissed ($policy)" ||
         fail G-HOT-CORNER-RIPPLES "the corner-opened overview did not close"
-    gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-    gsettings set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
     cstate '.motion_policy == "full"' "corner motion restored" ||
         fail G-HOT-CORNER-RIPPLES "the full motion policy did not return"
 done

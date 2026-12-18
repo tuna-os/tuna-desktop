@@ -10,6 +10,10 @@ explain common keys and related Shell/Mutter/settings-daemon settings. The Marli
 establish functional compatibility: [the GNOME Settings audit](gnome-settings-audit.md)
 tracks ineffective controls and unqualified service integrations. Ledger row P-ST-01 tracks this page.
 
+The schemas below are also the allowlist of the coding-agent tools
+([agent-tools.md](agent-tools.md)): `tuna-mcp` reads and writes no other
+schema, and a unit test fails when this page and its list disagree.
+
 This page records that decision for R9 (knowledge entry
 `learnings/dconf-settings-interop.md`).
 
@@ -22,6 +26,14 @@ shell-control wire 0.56. The shell and compositor must ship together because
 - **Via GTK**: GTK or libadwaita reads the key for every app and for the
   shell, so nothing in Tuna Desktop has to.
 - **Ignored**: the key has no effect yet. The reason and owner are given.
+
+## Dictation settings
+
+`org.tuna.dictation` (`share/glib-2.0/schemas/org.tuna.dictation.gschema.xml`)
+configures the opt-in Dictation (Tuna) input source: `endpoint`, `model`,
+`language` and `allow-remote` (default false; a non-loopback endpoint is
+refused unless it is on). [dictation.md](dictation.md#settings) describes
+them.
 
 ## Tuna Desktop shell settings
 
@@ -59,6 +71,7 @@ and images can set vendor defaults with a dconf profile or schema override.
 | org.tuna.shell.caffeine user-enabled, restore-state, countdown-timer, duration-timer-list, show-indicator, show-notifications, show-timer | Honored | The Caffeine extension's keys with the same names and types: on/off (also written by the toggle), turning it back on at login, the countdown (0 = infinite) and the menu's presets, the panel icon (`only-active`, `always`, `never`), the on/off OSD and the countdown in the toggle's subtitle. On first start the shell copies a user's values from `/org/gnome/shell/extensions/caffeine/` once (`migrated`). Not ported: app and fullscreen triggers, Night Light control, the indicator position and the shortcut |
 | org.tuna.shell.clipboard enabled, max-items, max-age, sensitive-max-age, toggle-clipboard-history | Honored | Clipboard history (#1556, [design](design/clipboard-history.md)). Off by default (GNOME 51 has no clipboard history). On: the compositor keeps up to `max-items` copied texts in memory for `max-age` minutes (content a password manager marks sensitive masked, with a reveal button, for `sensitive-max-age` minutes and dropped on lock) and nothing while locked; the top bar shows the clipboard indicator and Super+Shift+V (`toggle-clipboard-history`, grabbed only while on, and taking its chord from GNOME's own bindings: Ohio sets Super+V) opens the history. Turning it off forgets it (`crates/compositor/src/clipboard_history.rs`, `crates/shell-gtk/src/clipboard.rs`) |
 | org.tuna.shell.launcher list-windows-allowed-clients, list-windows-denied-clients | Honored | The `list-windows` grant for Compass's window contract `org.tunaos.compass.Shell.Windows` (#1687, [compass-integration](design/compass-integration.md#windows)). Both default to `[]`, so every app is asked on first use (GNOME 51 has no such contract; Ohio pre-grants `org.tunaos.compass`). Read on each call by `crates/shell-gtk/src/compass_windows.rs`; the prompt (`windows_consent.rs`) saves Allow and Deny here, and removing an id revokes it on the next call |
+| org.tuna.shell default-agent, org.tuna.shell.keybindings open-agent | Honored | The opt-in default coding agent ([default-agent.md](default-agent.md), #1912, #1913). `default-agent` is empty by default, which turns every agent feature off; one of the shared ids (`claude`, `codex`, …) turns on the `open-agent` shortcut (unbound by default) and crash diagnosis by `tuna-crash-agent`. Read live by the shell and the service |
 
 Not offered: blur behind the overview's background. The overview backdrop
 is the compositor's flat #222226 under the window previews, and shell
@@ -169,7 +182,7 @@ Proof V-GSD-PLUGINS checks every started plugin's process, user, unit and bus na
 | ScreensaverProxy | services | Started by gsd (forwards `org.freedesktop.ScreenSaver` inhibits to the compositor's session manager) |
 | Sound | services | Started by gsd |
 | Wwan | services | Started by gsd |
-| XSettings | x11-services | Started by gsd when Xwayland is ready (`DISPLAY` published then); the X11 window manager leaves `_XSETTINGS_S0` to it, as Mutter does, so it publishes GTK settings (`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`, GTK modules) to X11 clients (G-XSETTINGS-SOUNDS); `org.gnome.Mutter.X11` is not served, so X11 scale falls back to 1 |
+| XSettings | x11-services | Started by gsd when Xwayland is ready (`DISPLAY` published then); the X11 window manager leaves `_XSETTINGS_S0` to it, as Mutter does, so it publishes GTK settings (`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`, GTK modules) to X11 clients (G-XSETTINGS-SOUNDS); the compositor serves `org.gnome.Mutter.X11` `UiScalingFactor` (the ceiling of the largest logical scale, announced on change, #1841), so X11 clients render at the monitor scale instead of falling back to 1 |
 | Color | services | Reimplemented by Tuna: the compositor owns the bus name (Night Light); ICC profiles are missing (P-DS-03) |
 | MediaKeys | basic-services | Started by gsd. The shell binds none of the media-keys schema's keys while gsd-media-keys owns its bus name, and serves what it calls: `org.gnome.Shell` `GrabAccelerators`, `UngrabAccelerators`, `ShowOSD`, `FocusSearch`, `AcceleratorActivated`; `org.gnome.ScreenSaver.Lock`; `org.gnome.Shell.AudioDeviceSelection`; and the end-session dialog through the compositor's `org.gnome.SessionManager`. The screen brightness keys are GNOME Shell's own in GNOME 51 and stay the shell's |
 | A11ySettings | basic-services | Reimplemented by Tuna: the compositor runs Orca and the shell sets `toolkit-accessibility`; gsd would start a second Orca |

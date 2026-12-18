@@ -198,8 +198,9 @@ action invokes its paired installer through `GITHUB_ACTION_PATH` and hashes
 those actual workflow-owned files, not similarly named candidate files.
 Older PR heads need not contain the cache action or staged installer.
 The required `check` job tests the PR merge ref and exports its actual
-`tested_sha`; GTK authentication and grid comparison proofs
-check out that exact revision. Admission separately validates the workflow
+`tested_sha`, which is the workflow event commit; GTK authentication and
+grid comparison proofs check out that same revision without waiting on
+`check`, and wait for its success only at admission. Admission separately validates the workflow
 event commit, checked output, clean checkout/tree and API triggering head,
 so a green job's `head_sha` is never mistaken for its tested merge tree.
 The tooling checkout remains separate and is never presented as tested source.
@@ -258,6 +259,7 @@ settings local builds need (`just` lists the recipes):
 | `just proof <name> [args]` | `scripts/tuna-<name> --artifacts <tmp>`, e.g. `just proof gtk-shell-proof` |
 | `just ci-artifacts <run> [name]` | downloads a CI run's artifacts and prints the directory |
 | `just clean` / `just gc` | deletes this worktree's target / frees disk (below) |
+| `just dev-box [--name N] [--replace]` | builds [`packaging/dev/Containerfile`](../packaging/dev/Containerfile) (Fedora 44 with the build and proof dependencies) and creates the `tuna-dev` distrobox from it; run recipes inside with `distrobox enter tuna-dev -- just …` |
 | `just disk-guard [--watch [s]]` | frees disk now, or keeps checking every `s` seconds (below) |
 
 The real-client native DnD regressions in
@@ -308,15 +310,24 @@ GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes
 on request. G-CLIPBOARD-OFF: at the default (off, as GNOME 51 has no
 history) a copy shows no indicator and Super+Shift+V opens nothing.
 G-CLIPBOARD-HISTORY: with `org.tuna.shell.clipboard enabled` on, three
-copies show the indicator, Super+Shift+V lists them newest first, typing
+copies show and flash the indicator, Super+Shift+V lists them newest first, typing
 narrows the list and Enter makes the pick the clipboard the client then
 pastes. G-CLIPBOARD-SENSITIVE: a copy offering
 `application/x-nspasteboard-concealed-type` still pastes and is kept masked
 (current row and history row read "Password, copied …, hidden"); pressing
 "Show password" shows its text, closing the history hides it again, and the
-nested log never holds it. With `org.tuna.shell.clipboard
+nested log never holds it. G-CLIPBOARD-EDIT: pressing Edit on Current Clipboard
+opens the Edit sub-view with the full text, auto-saves typed edits after the
+debounce, updates Current Clipboard, and serves the edited text to a pasting
+client. G-CLIPBOARD-IMAGE: copying an image renders a thumbnail, matches
+search by "Picture", and activating it serves the original 37x23 image back
+to the client. G-CLIPBOARD-LOCK: Super+Shift+V is ignored on the lock screen,
+copies attempted while locked are not recorded, ordinary history entries
+survive lock, and sensitive entries are dropped on lock. G-CLIPBOARD-CLEAR:
+Clear All empties History while keeping the current clipboard, and Clear
+clipboard hides the indicator and leaves nothing to paste. With `org.tuna.shell.clipboard
 toggle-clipboard-history` set to Super+V, the clipboard history takes that
-chord from GNOME's notification list (unit-tested in `keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
+chord from GNOME's notification list (unit-tested in `crates/shell-gtk/src/keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
 The same run then executes G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real
 GTK apps (`scripts/lib/tuna-clipboard-proof.sh`, and
 `scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`):
@@ -340,7 +351,10 @@ a pointer click on its Reply button must reach the app as
 `app.reply("thread-7")` (G-GTK-NOTIFY-PORTAL). What
 xdg-desktop-portal-gnome 51 forwards, a button naming no `app.` action, must
 come back as `ActionInvoked`, and `RemoveNotification` must take a
-notification away (G-GTK-NOTIFY-INVOKED). Needs `bubblewrap` and `flatpak`.
+notification away (G-GTK-NOTIFY-INVOKED). An `app.` action whose app owns no
+bus name and has no `.service` activation fails with `ServiceUnknown` and
+must fall back to opening the app once without replaying arguments
+(G-GTK-NOTIFY-NO-OWNER-OPEN, #1855). Needs `bubblewrap` and `flatpak`.
 `gtk-notify-portal.png` in DIR shows the expanded portal banner.
 
 `scripts/tuna-gtk-shell-proof --window-leak-only --artifacts DIR` runs
@@ -392,6 +406,16 @@ moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
 and leaves the window where it fell. CI runs the slice in the `gtk-shell`
 job; its `protocols/assertions.txt` feeds the ledger.
+
+`scripts/tuna-toplevel-drag-proof` (#1742) is the real-client counterpart:
+inside an already isolated nested session it drives a Chromium build with
+`WaylandXdgToplevelDrag` using xdotool input only, and asserts from the
+client's `WAYLAND_DEBUG` trace that `get_xdg_toplevel_drag` and `attach`
+were actually sent, a tab torn out of the strip follows the pointer, a
+release sends `dnd_drop_performed`, a drop over the original window's strip
+reattaches it, Escape sends `cancelled`, and the owner's exit releases the
+grab. It is not a CI lane (no Chromium in the lane images); its parsing and
+geometry checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`).
 
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)
@@ -1453,6 +1477,29 @@ The startup boundary regression tests use fake sudo/unshare/mount/setpriv
 and daemon commands, not a real privileged mount:
 `python3 -m unittest discover -s scripts/tests -p test_colord_startup.py`.
 
+## gtk-office-suite qualification lane
+
+[#1757](https://github.com/tuna-os/tuna-desktop/issues/1757) extends the
+Core matrix ([#397](https://github.com/tuna-os/tuna-desktop/issues/397)) with
+one cross-repo journey that also feeds gtk-office-suite#1209: preinstall on a
+fresh image, open docx/xlsx/pptx from Files (thumbnail, correct app, no
+default-app prompt loop), edit and save through the portal, Overview search,
+Lifafa/Mandelbrot notifications, and the Decks/Mandelbrot screen-share leg.
+`scripts/tuna-office-suite-lane --results FILE [--require-all]` validates a
+driver's per-leg results and prints the table to cite from both issues; a leg
+with no result is `not-run`, never `pass`
+(`python3 scripts/tests/test_office_suite_lane.py`).
+
+**Not yet qualified.** The driver that runs the real GTK apps (reusing the
+session-restore harness, #1631–#1634) is not written, and it depends on a
+beta.4+ image, the FlatPark search-provider/thumbnailer files, and #1636
+(ScreenCast v5) for the screen-share leg. This change adds the leg contract
+and reporting only; no leg has run. The script exits 2 on malformed input and
+1 when no leg has a result. CI wiring (a proof-lane assertion in
+`.github/workflows/ci.yml` and a `scripts/ci-select-lanes` route) is still
+owed and needs a change a worker cannot make; until then this unit test is
+not run by CI.
+
 ## GNOME Core applications: installed-image evidence
 
 `tuna-app-content` qualifies nested Chromium content, not the 28 Core
@@ -1811,6 +1858,7 @@ connected output and preserved PCI checks remain unchanged.
 | `V-SHELL` | `tuna-shell-gtk: keybindings:` appears and shell supervision never logs `BudgetExhausted` |
 | `V-PANEL` | The session opens on the overview, where the panel is transparent. After Escape, a screendump shows a pure black strip at y=5 across at least 90 percent of the width (the top panel) over a desktop that is not one flat color |
 | `V-NOPANIC` | No `panicked` anywhere in the serial log |
+| `V-WAYLAND-0` | The login session's compositor listens on `wayland-0` and hands its shell `WAYLAND_DISPLAY=wayland-0`, as GNOME's login session does, so libwayland clients with no `WAYLAND_DISPLAY` reach it (source-built image only; published packages before it used `tuna-nested-<pid>`) |
 | `V-NO-UPDATER` | The test layer's masked updaters (uupd and its timer, bootc's and podman's auto-updaters) never started, uupd's failure notifier never ran, only vetted timers armed or fired, and the serial journal shows no updater or update notification, so no gate depends on the time of day ([vm-lifecycle.md](vm-lifecycle.md#no-updater-during-the-lane)) |
 
 The lane retains plymouth and makes five pristine snapshot boots. Tuna Desktop
@@ -1856,10 +1904,11 @@ click and key is QEMU input.
 | `V-PICKER` | For an X11 (`GDK_BACKEND=x11`) and a native Wayland GTK 4 caller, each opening the installed GNOME FileChooser portal (Nautilus) through its own parent handle: the caller is allocated its requested 1100x700 (the X11 caller, with no title bar of its own, is framed by `tuna-x11-frames` and its managed rectangle is that size grown by the frame's `_NET_FRAME_EXTENTS`); for OpenFile and SaveFile, cancel (Escape) and accept (type-ahead and Enter), the dialog maps as the focused transient child of the caller, horizontally centred on it; a click on the exposed parent is blocked; the portal answers 1 with no URI or 0 with the chosen file (SaveFile's file is then written by the caller); focus returns to the caller and a real key and click reach it; an unrelated bystander app receives nothing |
 | `V-PICKER-LOCKED` | For the same X11 and native Wayland callers, with the Nautilus OpenFile dialog open as the focused modal child, the owner's `loginctl lock-session` locks the session; a real pointer click on the exposed parent and a real key reach neither the caller nor answer the picker; after `loginctl unlock-session` the same dialog is still the only focused modal child of the caller, Escape answers 1 with no URI, focus returns to the caller and a real key and click reach it. Multi-output, scale and Flatpak document-grant journeys remain under #404 |
 | `V-INTROSPECT-SCREEN` | A session-bus client subscribed to Introspect `PropertiesChanged` sees `ScreenSize` equal the union of Mutter `GetCurrentState` logical monitors initially (1280x800), after hotplugging a 1024x768 second head, after rotating it 90° through `ApplyMonitorsConfig`, and after unplugging it, with no notification that repeats an unchanged size |
-| `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, which keeps the top bar (`app-integration/multi-output.json`) |
+| `V-MULTI-OUTPUT` | During V-INTROSPECT-SCREEN's hotplug: with two outputs the compositor's snapshot shows GNOME 51's one top bar across the primary output and none on the new one (GNOME's `layout.js` keeps `panelBox` on the primary monitor); a GTK window fullscreened on the new output's connector (`tuna-vm-desktop-gates --window placed`) fills it; after the unplug it survives on the remaining output, still fullscreen as in Mutter, so the top bar is hidden while it covers that output (`layout.js` hides `panelBox` while its monitor is in fullscreen) (`app-integration/multi-output.json`) |
 | `V-INTROSPECT-SANDBOX` | After installing the local Flatpak, xdg-desktop-portal-gnome's `Background.GetAppState` omits an unsandboxed client claiming the app ID `org.tuna.VmSandbox`, reports the Flatpak-sandboxed one as running or active, and drops it after it exits |
 | `V-SERVICE-BOUNDARY` | On the installed Marlin image, the session user's ordinary app (`tuna-vm-service-boundary`, never the compositor or a portal) is denied `ServiceChannel.OpenWaylandServiceConnection` roles 1-3 and Introspect `GetWindows`, ScreenCast `CreateSession`, Screenshot and Screencast, while two ordinary tagged `OpenWaylandConnection` displays complete a real `wl_display.sync`. It then requests the forged names `org.freedesktop.impl.portal.desktop.gnome`, `org.gnome.Settings.GlobalShortcutsProvider` and `org.gnome.Nautilus`, records each as acquired/queued/already-owned/refused, and re-runs all seven denial controls while holding any name it did get. Refused or already-owned names ran no controls and are reported as such, not as passes. Source-built image only: it does not qualify the published image, wrong-type or bounds cases, disconnect/restart, locked capture or remote-input denial, GlobalShortcuts frontend identity, or document grants (#776 stays open for those); no result generalises to other variants (ADR 0008) |
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |
+| `V-SCALE-MIXED` | On the installed Marlin image with QEMU virtio-gpu hotplug (`scripts/lib/vm_app_integration.py`), exercises denied/unsupported `ApplyMonitorsConfig` scales (1.3, 2.0 on 1280x800, stale serial) and Revert Settings without writing `tuna/monitors.xml`; saves persistent 125% (single head) and mixed-DPI 150%+200% (two heads) to `tuna/monitors.xml` via `Keep Changes`; verifies `1280x720`+`960x540` logical geometry, `tuna-panel` at 150% (48 physical px tall in head-0 `screendump`), a GTK 4 Wayland client switching `wp_fractional_scale_v1` (1.5 -> 2.0 -> 1.5) when `Super+drag`ged across the 150%/200% boundary with matching logical pointer events and physical scanout pixels on both heads, a genuine X11 GTK 4 client painting and receiving clicks at 150%, and per-topology scale restoration across unplug/replug (`app-integration/scale-mixed.json`) |
 
 The artifact (`marlin-vm`) holds `serial.log`, `tuna-lines.log` (every
 `tuna-*` line), the boot frames, `V-OVERVIEW.png` (the login overview),
@@ -2073,6 +2122,29 @@ it after a Num Lock change and before the next `gsettings set`. The
 applied. Wait for it after changing the input sources or `xkb-options`
 and before typing.
 
+**Known pitfall: acting straight after `gsettings set`.** The keyfile
+backend tells the shell about a write only when its file monitor fires,
+tens of milliseconds later. A key pressed or a D-Bus call made at once
+can still meet the old value, and on a loaded runner it often does
+(#1809, and G-BRIGHTNESS-FLOOR on #1997 and #1951, where Cycle wrapped
+from the old floor). So proofs change settings with
+`tuna_gsettings_set SCHEMA KEY VALUE` and `tuna_gsettings_reset SCHEMA
+KEY` from `scripts/lib/tuna-settings.sh`, never plain `gsettings set` or
+`reset`. Each writes the key, then polls the shell's
+`org.tuna.Shell.SettingsProbe.Holds` until the shell's own GSettings
+backend holds what the keyfile holds, which means every `changed`
+handler in the shell has run (`crates/shell-gtk/src/settings_probe.rs`).
+Source the library before the shell starts: it exports
+`TUNA_SETTINGS_PROBE=1`, and the shell owns the probe only with it set.
+Without a shell on the session bus, or for a key the shell has no schema
+for, the write returns at once; if the shell has not caught up within
+`TUNA_SETTINGS_WAIT` seconds (default 10) it warns on stderr and goes on,
+so the next assertion reports the real failure. Plain `gsettings` is
+still right for a write meant to fail (an invalid value, a locked key),
+for `reset-recursively`, and for writes another process (the greeter,
+a reference GNOME session) reads rather than the shell. A `sleep` after
+the write is not a fix: it only makes the race rarer.
+
 ## Settings bindings in unit tests
 
 Shell unit tests that read GSettings use
@@ -2129,6 +2201,23 @@ before traversing artifacts. A missing or failed retirement receipt fails
 closed; finalizer inode/type/ownership checks and the primary UI error stay
 unchanged. Real-process regressions cover delayed descendant teardown,
 abnormal compositor exit, and preserving an existing proof failure.
+
+## Dictation input method
+
+`just proof dictation-proof` (`scripts/tuna-dictation-proof`, which
+builds `tuna-dictation` first) runs the dictation IBus engine (#1915,
+[dictation.md](dictation.md)) on a private `ibus-daemon` inside
+`dbus-run-session`, with a stub `pw-record` on `PATH` and a stub
+OpenAI-compatible server on 127.0.0.1. A libibus input context
+(`scripts/lib/tuna-dictation-client.py`) checks that the component is
+listed (G-DICTATION-LISTED) and that ordinary keys pass through
+(G-DICTATION-KEYS). F9 must show "Listening…" and F9 again
+"Transcribing…", and the server's text must be committed from one
+multipart request (G-DICTATION-COMMIT). The properties must follow the
+state (G-DICTATION-PROPERTIES), focus-out must cancel without a request
+(G-DICTATION-CANCEL), and a non-loopback endpoint must be refused before
+recording (G-DICTATION-REMOTE). It needs `ibus`, `gir1.2-ibus-1.0` and
+`python3-gi`. No microphone or speech model is involved.
 
 ## One IBus daemon owner
 

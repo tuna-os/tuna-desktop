@@ -59,6 +59,13 @@ pub use layer_namespaces::{
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
 
+/// The shell's exit status asking the compositor to start it again at
+/// once: GNOME's Alt+F2 `r` / `restart`. The compositor respawns it with
+/// no backoff and without spending the crash budget, so windows and the
+/// session stay up while the panel, dock and overlays come back fresh.
+/// `EX_TEMPFAIL` ("try again"), which no crash produces.
+pub const SHELL_RESTART_EXIT_CODE: i32 = 75;
+
 /// Set for the supervised shell when the session starts in the overview
 /// (`--startup-overview`, as a real login does). It is absent when the
 /// session starts on the desktop, so GNOME's one-shot login startup
@@ -345,9 +352,18 @@ impl ProtocolVersion {
     /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
     /// transform as a temporary display configuration. Positional postcard
     /// peers must ship together.
+    /// `0.80` appends `ClipboardHistoryAction::PrepareEdit`,
+    /// `ClipboardHistoryAction::Edit`, and `ClipItem::thumbnail`
+    /// (`Option<ClipThumbnail>`, <= 96x96 RGBA8) and raises
+    /// `MAX_CLIP_REVEAL` to 64 KiB so the Edit sub-view can load and
+    /// save full text (#1556). Positional postcard peers must ship
+    /// together.
+    /// `0.81` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
+    /// overview component, the wallpaper blurred behind the overview.
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 79,
+        minor: 81,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -725,6 +741,16 @@ pub enum CommandKind {
     /// step the built-in panel to its next transform as a temporary display
     /// configuration. Denied while locked.
     RotateMonitor,
+    /// Since 0.80: Blur my Shell's overview component. With `enabled`, the
+    /// overview's backdrop is the wallpaper blurred with a gaussian of
+    /// `sigma` logical pixels (clamped to 100) and multiplied by
+    /// `brightness_milli` thousandths (clamped to 1000), fading in with
+    /// the overview, instead of GNOME's flat `#overviewGroup` grey.
+    SetOverviewBlur {
+        enabled: bool,
+        sigma: u32,
+        brightness_milli: u32,
+    },
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -740,8 +766,9 @@ pub enum MonitorSwitchConfig {
     Builtin,
 }
 
-/// Since 0.75: what [`CommandKind::ClipboardHistory`] does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Since 0.75: what [`CommandKind::ClipboardHistory`] does. Its `Debug`
+/// shows the edited text's length, never its text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClipboardHistoryAction {
     /// Make the entry the clipboard again.
     Activate { id: u64 },
@@ -754,6 +781,32 @@ pub enum ClipboardHistoryAction {
     /// Show a sensitive entry's text once: the compositor answers with
     /// [`Message::ClipboardRevealed`].
     Reveal { id: u64 },
+    /// Since 0.80: ask for a non-sensitive text entry's full text to
+    /// open the Edit sub-view (#1556); the compositor answers with
+    /// [`Message::ClipboardRevealed`].
+    PrepareEdit { id: u64 },
+    /// Since 0.80: replace an entry's text from the Edit sub-view
+    /// (#1556); if it is the current clipboard, the compositor re-sets
+    /// the selection.
+    Edit { id: u64, text: String },
+}
+
+impl std::fmt::Debug for ClipboardHistoryAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Activate { id } => f.debug_struct("Activate").field("id", id).finish(),
+            Self::Remove { id } => f.debug_struct("Remove").field("id", id).finish(),
+            Self::Clear => f.write_str("Clear"),
+            Self::ClearCurrent => f.write_str("ClearCurrent"),
+            Self::Reveal { id } => f.debug_struct("Reveal").field("id", id).finish(),
+            Self::PrepareEdit { id } => f.debug_struct("PrepareEdit").field("id", id).finish(),
+            Self::Edit { id, text } => f
+                .debug_struct("Edit")
+                .field("id", id)
+                .field("text_len", &text.len())
+                .finish(),
+        }
+    }
 }
 
 /// Since 0.75: what a clipboard item holds, as far as the shell may know.
@@ -761,7 +814,7 @@ pub enum ClipboardHistoryAction {
 pub enum ClipKind {
     /// Text; `preview` holds its start.
     Text,
-    /// An image; no preview is sent.
+    /// An image; `thumbnail` holds a small RGBA preview when decoded.
     Image,
     /// Content its app marked sensitive (a password manager's hint): no
     /// preview is ever sent; the history keeps it masked for a few
@@ -769,6 +822,51 @@ pub enum ClipKind {
     Sensitive,
     /// Content of a type the history does not keep.
     Other,
+}
+
+/// Since 0.80: an image clipboard entry's decoded thumbnail, up to
+/// [`MAX_CLIP_THUMB_SIDE`] x [`MAX_CLIP_THUMB_SIDE`] straight RGBA8.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipThumbnail {
+    pub width: u16,
+    pub height: u16,
+    pub rgba: Vec<u8>,
+}
+
+impl ClipThumbnail {
+    /// Build a thumbnail when `width`, `height` and `rgba` fit the
+    /// protocol bounds and dimensions match `width * height * 4`.
+    pub fn new(width: u16, height: u16, rgba: Vec<u8>) -> Option<Self> {
+        let thumb = Self {
+            width,
+            height,
+            rgba,
+        };
+        thumb.is_valid().then_some(thumb)
+    }
+
+    /// Whether dimensions are non-zero, within [`MAX_CLIP_THUMB_SIDE`],
+    /// and match `rgba.len() == width * height * 4`.
+    pub fn is_valid(&self) -> bool {
+        self.width >= 1
+            && self.height >= 1
+            && self.width <= MAX_CLIP_THUMB_SIDE
+            && self.height <= MAX_CLIP_THUMB_SIDE
+            && usize::from(self.width)
+                .checked_mul(usize::from(self.height))
+                .and_then(|pixels| pixels.checked_mul(4))
+                == Some(self.rgba.len())
+    }
+}
+
+impl std::fmt::Debug for ClipThumbnail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipThumbnail")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("rgba_len", &self.rgba.len())
+            .finish()
+    }
 }
 
 /// Since 0.75: one clipboard item as the shell shows it. Its `Debug`
@@ -785,6 +883,9 @@ pub struct ClipItem {
     pub preview: String,
     /// When it was copied, in seconds since the Unix epoch.
     pub copied_at: i64,
+    /// Since 0.80: thumbnail for [`ClipKind::Image`] entries, at most
+    /// [`MAX_CLIP_THUMB_SIDE`] pixels per side.
+    pub thumbnail: Option<ClipThumbnail>,
 }
 
 impl std::fmt::Debug for ClipItem {
@@ -794,6 +895,10 @@ impl std::fmt::Debug for ClipItem {
             .field("kind", &self.kind)
             .field("preview_len", &self.preview.len())
             .field("copied_at", &self.copied_at)
+            .field(
+                "thumbnail",
+                &self.thumbnail.as_ref().map(|t| (t.width, t.height)),
+            )
             .finish()
     }
 }
@@ -803,7 +908,14 @@ pub const MAX_CLIP_ITEMS: usize = 100;
 /// The longest [`ClipItem::preview`], in bytes.
 pub const MAX_CLIP_PREVIEW: usize = 1024;
 /// The longest [`Message::ClipboardRevealed`] text, in bytes.
-pub const MAX_CLIP_REVEAL: usize = 4096;
+pub const MAX_CLIP_REVEAL: usize = 64 * 1024;
+/// The longest [`ClipboardHistoryAction::Edit`] text, in bytes.
+pub const MAX_CLIP_EDIT: usize = MAX_CLIP_REVEAL;
+/// The largest side of a [`ClipThumbnail`], in pixels.
+pub const MAX_CLIP_THUMB_SIDE: u16 = 96;
+/// Total thumbnail bytes a single [`Message::ClipboardHistory`] carries
+/// so a full list stays safely below [`MAX_FRAME_BYTES`].
+pub const MAX_CLIP_FRAME_THUMB_BYTES: usize = 768 * 1024;
 
 /// The longest [`CommandKind::SetBlurWindows`] lists.
 pub const MAX_BLUR_APPS: usize = 64;
@@ -1698,11 +1810,11 @@ pub enum Message {
     /// `output` by the `SetDockPressure` threshold: the dock shows. Sent
     /// once per push, only to peers advertising minor >= 73.
     DockPressure { output: String },
-    /// Since 0.75: the clipboard and its history, newest first, sent
-    /// whole on every change and in each handshake, only to peers
-    /// advertising minor >= 74. `current` is `None` when the clipboard is
-    /// empty; `items` is empty while the history is off. At most
-    /// [`MAX_CLIP_ITEMS`] items.
+    /// Since 0.75 (extended in 0.80 with [`ClipItem::thumbnail`]): the
+    /// clipboard and its history, newest first, sent whole on every
+    /// change and in each handshake, only to peers advertising minor >=
+    /// 80. `current` is `None` when the clipboard is empty; `items` is
+    /// empty while the history is off. At most [`MAX_CLIP_ITEMS`] items.
     ClipboardHistory {
         current: Option<ClipItem>,
         items: Vec<ClipItem>,
@@ -3036,6 +3148,17 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 },
             ..
         } => check_title(node)?,
+        Message::Command {
+            kind:
+                CommandKind::ClipboardHistory {
+                    action: ClipboardHistoryAction::Edit { text, .. },
+                },
+            ..
+        } if text.len() > MAX_CLIP_EDIT => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::Hello { .. }
         | Message::AcceleratorActivated { .. }
         | Message::AcceleratorDeactivated { .. }
@@ -3084,11 +3207,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                     max: MAX_CLIP_ITEMS,
                 });
             }
-            if current
-                .iter()
-                .chain(items)
-                .any(|item| item.preview.len() > MAX_CLIP_PREVIEW)
-            {
+            if current.iter().chain(items).any(|item| {
+                item.preview.len() > MAX_CLIP_PREVIEW
+                    || item
+                        .thumbnail
+                        .as_ref()
+                        .is_some_and(|thumb| !thumb.is_valid())
+            }) {
                 return Err(DecodeError::Malformed(
                     postcard::Error::DeserializeBadEncoding,
                 ));
@@ -3506,11 +3631,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_79() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 79));
-        // A 0.78 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 78).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_81() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 81));
+        // A 0.80 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 80).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5585,6 +5710,7 @@ mod input_panel_wire_tests {
             kind: ClipKind::Text,
             preview: preview.into(),
             copied_at: 1_765_000_000,
+            thumbnail: None,
         }
     }
 
@@ -5675,6 +5801,60 @@ mod input_panel_wire_tests {
                 .collect(),
         };
         assert_eq!(decode_frame(&encode_frame(&full)).unwrap(), full);
+
+        let edit = Message::Command {
+            id: 9,
+            kind: CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Edit {
+                    id: 7,
+                    text: "edited".into(),
+                },
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&edit)).unwrap(), edit);
+        assert!(!format!("{edit:?}").contains("edited"));
+        let too_long_edit = Message::Command {
+            id: 10,
+            kind: CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Edit {
+                    id: 7,
+                    text: "x".repeat(MAX_CLIP_EDIT + 1),
+                },
+            },
+        };
+        assert!(decode_frame(&encode_frame(&too_long_edit)).is_err());
+
+        let thumb = ClipThumbnail::new(2, 2, vec![255; 16]).unwrap();
+        let with_thumb = Message::ClipboardHistory {
+            current: Some(ClipItem {
+                id: 4,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: 1_765_000_000,
+                thumbnail: Some(thumb),
+            }),
+            items: Vec::new(),
+        };
+        assert_eq!(
+            decode_frame(&encode_frame(&with_thumb)).unwrap(),
+            with_thumb
+        );
+        let bad_thumb = Message::ClipboardHistory {
+            current: Some(ClipItem {
+                id: 5,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: 1_765_000_000,
+                thumbnail: Some(ClipThumbnail {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![0; 12],
+                }),
+            }),
+            items: Vec::new(),
+        };
+        assert!(decode_frame(&encode_frame(&bad_thumb)).is_err());
+        assert!(ClipThumbnail::new(MAX_CLIP_THUMB_SIDE + 1, 1, vec![0; 400]).is_none());
     }
 
     #[test]
@@ -5712,6 +5892,24 @@ mod input_panel_wire_tests {
         let mut buffer = [0u8; 64];
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
         let message = Message::Command { id: 4, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn set_overview_blur_follows_rotate_monitor_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let rotate = postcard::to_slice(&CommandKind::RotateMonitor, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetOverviewBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            rotate + 1
+        );
+        let message = Message::Command { id: 5, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }
