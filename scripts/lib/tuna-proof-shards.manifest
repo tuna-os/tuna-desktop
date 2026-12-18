@@ -738,6 +738,7 @@ journey-shots	assertions.txt	J-SETTINGS-RESTORE
 journey-shots	assertions.txt	J-SW-STEP
 journey-shots	assertions.txt	J-WS-NEXT
 journey-shots	assertions.txt	J-WS-PREPEND
+journey-shots	assertions.txt	J-WS-PREV
 journey-shots	greeter/assertions.txt	G-GREETER-A11Y-MENU
 journey-shots	greeter/assertions.txt	G-GREETER-CAPS-LOCK
 journey-shots	greeter/assertions.txt	G-GREETER-CHOICE-LIST
