@@ -816,15 +816,22 @@ def night_light_action(action, *args):
                           "org.gnome.SettingsDaemon.Color", "NightLightActive")
     applied_raw = gsd_call("--method", "org.freedesktop.DBus.Properties.Get",
                            "org.gnome.SettingsDaemon.Color", "Temperature")
-    applied_match = re.search(r"([0-9]+)", applied_raw)
-    if not applied_match:
-        raise RuntimeError(f"unexpected Temperature reply: {applied_raw}")
     return {
         "enabled": enabled,
         "temperature": int(temp_raw.split()[-1]),
         "active": "true" in active_raw.lower(),
-        "applied_kelvin": int(applied_match.group(1)),
+        "applied_kelvin": uint32_reply(applied_raw),
     }
+
+
+def uint32_reply(reply):
+    """The value of gdbus's printed `Properties.Get` reply for a `u`,
+    `(<uint32 6500>,)`: the number after the type annotation, never the
+    32 of `uint32` itself."""
+    match = re.fullmatch(r"\(<(?:uint32 )?([0-9]+)>,\)", reply.strip())
+    if not match:
+        raise RuntimeError(f"unexpected Temperature reply: {reply}")
+    return int(match.group(1))
 
 
 def a11y_client_gate(key):

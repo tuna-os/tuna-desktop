@@ -6,6 +6,7 @@ or framebuffer qualification; the marlin-vm lane proves the gates.
 """
 import ast
 import json
+import re
 import sys
 import tempfile
 import time
@@ -316,6 +317,15 @@ class A11yClient(unittest.TestCase):
         self.assertTrue(gates.a11y_client_problems(self.flips(compositor=(True, True))))
         self.assertTrue(gates.a11y_client_problems({"steps": []}))
         self.assertTrue(gates.a11y_client_problems({}))
+
+    def test_the_guest_reads_the_applied_temperature_not_uint32s_width(self):
+        scope = guest_scope("uint32_reply")
+        scope["re"] = re
+        self.assertEqual(scope["uint32_reply"]("(<uint32 6500>,)\n"), 6500)
+        self.assertEqual(scope["uint32_reply"]("(<uint32 2700>,)"), 2700)
+        self.assertEqual(scope["uint32_reply"]("(<4000>,)"), 4000)
+        with self.assertRaises(RuntimeError):
+            scope["uint32_reply"]("(<uint32>,)")
 
     def test_the_gate_is_run_and_the_guest_probe_serves_it(self):
         self.assertIn("V-A11Y-CLIENT", gates.GATES)
