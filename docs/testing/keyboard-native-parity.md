@@ -6,13 +6,13 @@ This bounded source audit covers the two inactivity-timeout settings and selecte
 
 The reference is the official [Mutter51.0 source archive](https://gitlab.gnome.org/api/v4/projects/GNOME%2Fmutter/repository/archive.tar.gz?sha=51.0), root `mutter-51.0/`, SHA256 `243f76255b7cd9a9ce56ac1d2e0fb01806d2814355a988477ebafd1a1bc2e7fc`. Paths and line numbers below refer to that archive, not legacy X11 implementations or an unpinned upstream branch.
 
-## Timeout settings stay Ignored
+## Timeout settings stay Ignored (unsupported legacy contract)
 
 `src/backends/meta-input-settings.c:1418` maps `timeout-enable` to `META_A11Y_TIMEOUT_ENABLED`; line1447 reads `disable-timeout` into `MetaKbdA11ySettings.timeout_delay`. Loading a setting does not establish native enforcement.
 
 A search of every C/header file in this pinned archive finds `timeout_delay` only in that loader and `src/backends/meta-input-settings-private.h:50`. `META_A11Y_TIMEOUT_ENABLED` occurs only in the loader and the enum documentation/definition in `src/meta/meta-enums.h`. The native aid engine has no consumer of either value: `src/backends/native/meta-keyboard-a11y.c:1131` applies the active aid settings, and line1180 processes key events, without an inactivity timer or a timeout disable action.
 
-Tuna's `crates/shell-gtk/src/kbd_a11y.rs::read` does not transport these keys, and `crates/compositor/src/input_aids.rs` has no inactivity-timeout action. Both inventory rows therefore remain **Ignored**, as compatibility limitations pending the enforcing-owner disposition in [#365](https://github.com/tuna-os/tuna-desktop/issues/365). Native GNOME51 does not supply a timeout behavior to copy. This audit adds no no-op protocol fields and does not claim the keys are Honored. An actual inactivity feature would need an explicit behavior decision about affected aids, restored holds and persisted choices.
+Tuna's `crates/shell-gtk/src/kbd_a11y.rs::read` does not transport these keys, and `crates/compositor/src/input_aids.rs` has no inactivity-timeout action. Both inventory rows therefore remain **Ignored**, as deprecated, unsupported legacy contracts. The owner decision under [#365](https://github.com/tuna-os/tuna-desktop/issues/365) is that Tuna does not implement them, because native Mutter 51 never applies them and there is no GNOME 51 timeout behavior to copy. This audit adds no no-op protocol fields and does not claim the keys are Honored. An actual inactivity feature would need an explicit behavior decision about affected aids, restored holds and persisted choices.
 
 The absence check is reproducible from the pinned archive without relying on names alone:
 
