@@ -1156,8 +1156,8 @@ EOF
     pass G-LOCKDOWN-SHOW-PASSWORD "disable-show-password hides the lock-screen peek icon and re-masks revealed text live, then restores the icon"
     # restart-enabled (systemActions.js _updatePowerOff/_updateReboot while
     # locked): the lock bar's "Power" menu button opens a menu offering
-    # Restart… and Power Off…; with the key false the button is inert, so a
-    # real click opens nothing; reset, it opens again.
+    # Restart… and Power Off…; with the key false (the default) the button is not
+    # shown at all and the bar keeps its static icon.
     lock_power_probe() {
         lockdown_dump "lockpower-$1" >/dev/null || return 1
         jq -r '
@@ -1188,11 +1188,10 @@ EOF
     sleep 0.5
     tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled false
     sleep 1
-    xdotool mousemove --window "$WID" "$lp_x" "$lp_y" click 1
-    sleep 0.7
     lock_power_probe denied >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump with restart-enabled false failed"
-    if lock_power_menu_shown denied; then
-        fail G-LOCK-POWER-MENU "restart-enabled=false still opened the lock power menu"
+    dxy="$(lock_power_probe denied)"
+    if [ "$dxy" != "0|0" ]; then
+        fail G-LOCK-POWER-MENU "restart-enabled=false still shows a lock 'Power' button ($dxy)"
     fi
     tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
     sleep 1
@@ -1205,7 +1204,11 @@ EOF
     sleep 0.5
     tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
     sleep 1
-    pass G-LOCK-POWER-MENU "the lock-screen Power button opens Restart… and Power Off… and goes inert live when restart-enabled is false, then reopens when re-enabled"
+    rxy="$(lock_power_probe reset)"
+    if [ "$rxy" != "0|0" ]; then
+        fail G-LOCK-POWER-MENU "resetting restart-enabled left a lock 'Power' button ($rxy)"
+    fi
+    pass G-LOCK-POWER-MENU "the lock-screen Power button opens Restart… and Power Off…, is absent when restart-enabled is false, reappears when re-enabled and is gone after reset"
     xdotool type --delay 30 "not-the-password"
     # Keypad Enter uses the same fail-closed submission as Return.
     xdotool key KP_Enter

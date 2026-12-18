@@ -121,6 +121,8 @@ struct Screen {
     other_user: gtk::Button,
     /// The top bar's power menu (restart-enabled).
     power_menu: gtk::MenuButton,
+    /// The static power icon main shows while the menu is off.
+    power_icon: gtk::Image,
 }
 
 impl Screen {
@@ -754,21 +756,23 @@ impl LockUi {
     /// systemActions.js `_updatePowerOff`/`_updateReboot` while locked.
     /// A nested session keeps the icon inert (no menu).
     fn power_menu_visible(&self) -> bool {
-        !crate::power::is_nested()
-            && self.power_ui.borrow().is_some()
-            && crate::power::lock_power_actions_visible(
-                crate::user_switch::screensaver_restart_enabled(),
-                crate::power::action_allowed(
-                    crate::power::Action::Restart,
-                    crate::lockdown::read().entry_visibility().log_out,
-                ),
-            )
+        crate::power::lock_power_widgets(
+            crate::power::is_nested(),
+            self.power_ui.borrow().is_some(),
+            crate::user_switch::screensaver_restart_enabled(),
+            crate::power::action_allowed(
+                crate::power::Action::Restart,
+                crate::lockdown::read().entry_visibility().log_out,
+            ),
+        )
+        .0
     }
 
     fn sync_power_menu(&self) {
         let visible = self.power_menu_visible();
         for screen in self.screens.borrow().iter() {
-            screen.power_menu.set_sensitive(visible);
+            screen.power_menu.set_visible(visible);
+            screen.power_icon.set_visible(!visible);
             if !visible {
                 screen.power_menu.popdown();
             }
@@ -987,6 +991,10 @@ impl LockUi {
         // power icon alone at the right.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("unlock-screen-panel");
+        let power_icon = gtk::Image::from_icon_name("system-shutdown-symbolic");
+        power_icon.add_css_class("system-status-icon");
+        power_icon.set_hexpand(true);
+        power_icon.set_halign(gtk::Align::End);
         let power = gtk::MenuButton::new();
         power.set_icon_name("system-shutdown-symbolic");
         power.add_css_class("system-status-icon");
@@ -996,7 +1004,9 @@ impl LockUi {
         power.set_halign(gtk::Align::End);
         power.set_focus_on_click(false);
         power.update_property(&[gtk::accessible::Property::Label("Power")]);
-        power.set_sensitive(self.power_menu_visible());
+        let menu_visible = self.power_menu_visible();
+        power.set_visible(menu_visible);
+        power_icon.set_visible(!menu_visible);
         {
             let popover = gtk::Popover::new();
             let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1033,6 +1043,7 @@ impl LockUi {
             }
             power.set_popover(Some(&popover));
         }
+        bar.append(&power_icon);
         bar.append(&power);
 
         let overlay = gtk::Overlay::new();
@@ -1596,6 +1607,7 @@ impl LockUi {
             notifications,
             other_user,
             power_menu: power,
+            power_icon,
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);
