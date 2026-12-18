@@ -554,6 +554,9 @@
 #   G-LOCKDOWN-SHOW-PASSWORD disable-show-password hides the lock-screen
 #                  peek icon and re-masks revealed text live, then
 #                  restores the icon on reset
+#   G-LOCK-POWER-MENU the lock screen's Power button opens Restart… and
+#                  Power Off…, goes inert live when restart-enabled is
+#                  false, and opens again on reset
 #   G-ACCEL        org.gnome.Shell: an allowlisted caller grabs a media key,
 #                  the key fires AcceleratorActivated, and ShowOSD shows
 #   G-GSD-MEDIA-OWNER the distribution's real gsd-media-keys owns
