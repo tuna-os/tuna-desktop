@@ -1588,6 +1588,7 @@ cstate "(.strip_swipe | not) and .focused != $swipe_first and .strip_offset > 0 
     fail G-SCROLL-SWIPE "a three-finger flick did not snap the strip and move focus"
 strip_whole "swipe-focused column whole" || fail G-SCROLL-SWIPE "the swipe-focused column is not whole"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-swipe-snapped.json"
+full_column="$(jq '.focused' "$ARTIFACTS/scroll-swipe-snapped.json")"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600
@@ -1610,7 +1611,12 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
 pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
-# niri's Mod+F maximize-column and Mod+C center-column (#1648).
+# niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
+# the overview gives focus back asynchronously ("overview focus
+# restored"), so wait for the column the swipe snapped to before reading
+# the width Super+F must give back.
+cstate ".focused == $full_column and .focused_rect != null" "focus back after the overview" ||
+    fail G-SCROLL-FULL-CENTER "focus did not return to column $full_column after the overview closed"
 full_before="$(jq '.focused_rect[2]' "$CSTATE")"
 xdotool key super+f
 cstate ".focused_rect[2] == $((WIDTH - 32)) and .focused_rect[0] == 16" "Super+F full width" ||
