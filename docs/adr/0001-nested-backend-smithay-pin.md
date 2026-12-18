@@ -17,7 +17,7 @@ calloop integration, and protocol revisions.
 
 ## Decision
 
-Build the nested developer preview on **smithay 0.7.0** with features
+Build the nested developer preview on **smithay 0.7.1** (re-vendored from 0.7.0 on 2026-12-18, #2041) with features
 `backend_winit`, `wayland_frontend`, `desktop`, on **calloop 0.14.4**,
 against **wayland-protocols 0.32.13**, **wayland-server 0.31.14**,
 **wayland-client 0.31.15** (transitively wayland-backend 0.3.17,
@@ -105,3 +105,14 @@ semver-less git pin and still not unblock #341.
   sessions under Xvfb with EGL, serving compositor, shm, xdg-shell,
   layer-shell, seat, and output globals; 130 workspace tests green
   with `clippy -D warnings`.
+
+## Amendment 2026-12-18: re-vendored at 0.7.1 (#2041)
+
+`third-party/smithay` is upstream 0.7.1 (tag `v0.7.1`) plus the local
+`*-PATCH.diff` set; the pin is `=0.7.1`. The 0.7.0 to 0.7.1 delta is one
+bounds-checked cursor copy in `backend/drm/compositor/mod.rs` that no local
+patch touches, so every patch re-applied unchanged and none was dropped.
+Details are in `third-party/smithay/ROOST-PATCH.md`. The "No Smithay release
+newer than 0.7.0" note above is superseded. Not yet done, tracked as
+follow-ups: a re-vendor cadence, upstreaming patches, a Renovate dashboard
+rule, and the other exact pins.
