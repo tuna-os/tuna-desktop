@@ -522,7 +522,7 @@ jobs:
           name: private-pam-helper-proof
           path: ${{ runner.temp }}/private-pam-helper-proof/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Shortcut inhibition consent proof
         run: scripts/tuna-shortcut-proof
       # ext-session-lock in the actual nested runtime (#729): a foreign
@@ -547,12 +547,12 @@ jobs:
         with:
           name: executed-test-strategy-report
           path: test-strategy-report.md
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: test-list
           path: test-list.txt
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   journey-package:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
@@ -654,12 +654,12 @@ jobs:
           name: legacy-upgrade-mechanisms
           path: upgrade-artifacts/legacy-upgrade-results.tar.gz
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tuna-deb
           path: package-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # The installed proof's companion fixtures, built once beside the
       # package and installed by every journey shard.
       - name: Build the isolated companion fixtures
@@ -682,7 +682,7 @@ jobs:
           name: journey-companions
           path: journey-companions/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - run: scripts/tuna-journey --artifacts journey-artifacts
       - if: always()
         run: scripts/ci-prepare-artifacts journey-artifacts
@@ -693,7 +693,7 @@ jobs:
             journey-artifacts/
             package-artifacts/installed/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   journey-shard:
     runs-on: *runner-26
@@ -793,7 +793,7 @@ jobs:
           path: |
             journey-artifacts/
             package-artifacts/installed/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   journey:
     # The journey lane's result and its journey-shots and
@@ -841,7 +841,7 @@ jobs:
         with:
           name: journey-shots
           path: journey-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
 
       - uses: actions/upload-artifact@v7.0.2
@@ -849,7 +849,7 @@ jobs:
         with:
           name: tuna-deb-installed-proof
           path: package-artifacts/installed/
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
   drm-smoke:
     # Hardware session (#52) on vkms, the kernel's virtual KMS device:
     # libseat (seatd), GBM/EGL scanout, page-flip pacing, shell attach.
@@ -1000,7 +1000,7 @@ jobs:
         with:
           name: drm-smoke
           path: drm-smoke-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   colour-native:
     # P-DS-03: actual emulated HDR KMS and independently signed native
@@ -1134,6 +1134,7 @@ jobs:
         with:
           name: colour-native
           path: colour-native-artifacts/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
   hotplug:
     # Output hotplug on real DRM (#203): scripts/tuna-hotplug-stress plugs
     # and unplugs the connectors of a vkms configfs instance under a
@@ -1194,7 +1195,7 @@ jobs:
         with:
           name: hotplug
           path: hotplug-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   desktop-proofs:
     # Three short nested-session proofs on one runner, checkout, toolchain
@@ -1310,7 +1311,7 @@ jobs:
             ${{ runner.temp }}/grid-cancel-comparison/fixed/
             ${{ runner.temp }}/gtk-atspi-root-proof/
             ${{ runner.temp }}/ci-tool-gtk4-atspi-root/usr/local/share/doc/tuna-ci-gtk4-atspi-root/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Headed Chromium as a Wayland client of the nested session, via
       # Playwright. The script asserts our compositor shows app content
       # (baseline-vs-app diff plus app-color pixel count), humans review
@@ -1328,7 +1329,7 @@ jobs:
         with:
           name: app-content-shots
           path: ${{ runner.temp }}/app-content-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Scroll-mode strip proof: three headed-Chromium windows via
       # Playwright, Super+Shift+T toggle, Super+R preset cycling, and
       # wheel scrolling, with gap-geometry pixel asserts. Humans review
@@ -1346,7 +1347,7 @@ jobs:
         with:
           name: scroll-proof-shots
           path: ${{ runner.temp }}/scroll-proof-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   gtk-shell-shard:
     permissions:
@@ -1454,7 +1455,7 @@ jobs:
         with:
           name: auth-owner-runtime-proof
           path: ${{ runner.temp }}/auth-owner-proof/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Prove shell state sync across simulated seat and sleep notifications
         if: matrix.shard == 4
         timeout-minutes: 10
@@ -1464,7 +1465,7 @@ jobs:
         with:
           name: session-sync-proof
           path: ${{ runner.temp }}/session-sync-proof/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Freeze source before live proofs create checkout-local artifacts.
       - name: Check native minimize freeze identity and failure handling
         if: matrix.shard == 5
@@ -1488,7 +1489,7 @@ jobs:
         with:
           name: native-minimize-proof
           path: ${{ runner.temp }}/native-minimize/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # A small failure-only subset can be retrieved without the full binaries.
       # The full upload retains the single frozen role set plus both mode proofs.
       - name: Collect bounded native minimize failure diagnostics
@@ -1501,7 +1502,7 @@ jobs:
           name: native-minimize-failure-diagnostics
           path: ${{ runner.temp }}/native-minimize-failure/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Check wellbeing proof admission
         if: matrix.shard == 5
         run: |
@@ -1515,7 +1516,7 @@ jobs:
         with:
           name: native-wellbeing-proof
           path: ${{ runner.temp }}/native-wellbeing/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Window motion paired with GNOME 51 (#493 #494 #495 #496 #498): the
       # same clients and actions as tests/gnome-reference/motion.js, sampled
       # on the frozen clock at GNOME's capture delays and compared with
@@ -1547,7 +1548,7 @@ jobs:
             ${{ runner.temp }}/window-lifecycle/
             ${{ runner.temp }}/x11-icon-geometry/
             ${{ runner.temp }}/mosaic/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Bound native privacy executor proof
         if: matrix.shard == 1
         run: cargo test -p tuna-shell-gtk --bin tuna-shell-gtk privacy::tests::live_pw::live_native_executor_mutes_restores_and_refuses_wrong_identity -- --exact --nocapture
@@ -1567,6 +1568,7 @@ jobs:
         with:
           name: auto-brightness-proof
           path: ${{ runner.temp }}/auto-brightness/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Ahead of GNOME (#1727, gnome-shell!4353): Super+Shift+scroll zooms
       # the magnifier, off by default; the shell stores the factor from
       # the compositor's zoom request file.
@@ -1581,6 +1583,7 @@ jobs:
         with:
           name: magnifier-scroll-proof
           path: ${{ runner.temp }}/magnifier-scroll/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Ahead of GNOME (#1724, os-mockups battery-status): the battery
       # gauge in the top bar and the quick-settings pill, off by default,
       # against the UPower stub on a private system bus.
@@ -1595,7 +1598,7 @@ jobs:
         with:
           name: battery-gauge-proof
           path: ${{ runner.temp }}/battery-gauge/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # GNOME 51 runStartupAnimation (#1452, overviewControls.js:798-860):
       # search falls and controls fade over 500 ms, then dash rises over
       # 500 ms (ease-out-quad), sampled on the frozen clock by pixels.
@@ -1610,7 +1613,7 @@ jobs:
         with:
           name: startup-animation-proof
           path: ${{ runner.temp }}/startup-animation/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Lockdown admin UX (#357): real GTK widgets follow the policy on a
       # display, and the memory-backend round trip runs against the
       # installed schema.
@@ -2043,7 +2046,7 @@ jobs:
           name: overview-demo
           path: overview-demo/
           if-no-files-found: error
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
       # #1063: the evidence (logs, frames, receipts; about 11 MB) is uploaded
       # first and alone. The unstripped executables beside it were 96 % of
       # the former 280 MB bundle, and on 2026-11-10 that one upload outlasted
@@ -2067,7 +2070,7 @@ jobs:
           name: gtk-shell-shard-${{ matrix.shard }}
           path: gtk-shell-artifacts/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Shard 1's binaries; the gtk-shell job adds the admitted GTK test
       # executable and uploads them as gtk-shell-binaries.
       - uses: actions/upload-artifact@v7.0.2
@@ -2327,7 +2330,7 @@ jobs:
         with:
           name: walkthrough
           path: walkthrough/
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
       # Shard 1's binaries and the admitted GTK test executable, detached
       # from the evidence as the single job did.
       - uses: actions/download-artifact@v8.0.2
@@ -2346,7 +2349,7 @@ jobs:
           name: gtk-shell
           path: gtk-shell-artifacts/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ failure() || github.event_name != 'pull_request' }}
         timeout-minutes: 10
@@ -2354,7 +2357,7 @@ jobs:
           name: gtk-shell-binaries
           path: gtk-shell-binaries/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   gtk-shell-smoke:
     # The merge queue's desktop proof: scripts/ci-select-lanes selects it,
@@ -2411,7 +2414,7 @@ jobs:
         with:
           name: gtk-shell-smoke
           path: gtk-shell-smoke-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   orca-speech:
     # What Orca says on the shell (P-A11Y-06): native Ubuntu Orca 50
@@ -2519,7 +2522,7 @@ jobs:
         with:
           name: orca-speech
           path: orca-speech-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   portal-security:
     needs: [select-lanes, arch-package]
@@ -2553,7 +2556,7 @@ jobs:
         with:
           name: portal-security
           path: ${{ runner.temp }}/portal-security
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
   remote-security:
     needs: [select-lanes, arch-package]
@@ -2585,7 +2588,7 @@ jobs:
         with:
           name: remote-security
           path: ${{ runner.temp }}/remote-security
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
   niri-parity:
     runs-on: *runner-26
@@ -2615,7 +2618,7 @@ jobs:
         with:
           name: niri-parity
           path: niri-parity-artifacts/
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
   # GNOME 51's rounded background blur (P-SY-09): GNOME Shell 51 headless
   # and the packaged compositor nested on Xvfb, in one Fedora 45 container,
@@ -2651,7 +2654,7 @@ jobs:
         with:
           name: blur-parity
           path: blur-parity-artifacts/
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
   # Window session restore with a real GTK app (P-SY-08, #1631). GNOME
   # 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped the
@@ -2701,7 +2704,7 @@ jobs:
         with:
           name: session-restore-gtk
           path: session-restore-gtk-artifacts/
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
   arch-package:
     # TunaOS Marlin is Arch-based: build, check, and install the Arch
@@ -2769,7 +2772,7 @@ jobs:
         with:
           name: tuna-arch
           path: arch-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Artifact zips drop file modes; the colour image admits the overlay's
       # executables as built (test -x), so carry the makepkg output as a tar.
       - name: Archive the native colour overlay with its modes
@@ -2781,7 +2784,7 @@ jobs:
           name: native-colour-overlay
           path: native-colour-overlay.tar
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   marlin-image:
     # Tuna Desktop layered on ghcr.io/tuna-os/marlin:gnome (GNOME 51 baseline
@@ -2822,7 +2825,7 @@ jobs:
         with:
           name: marlin-image-kernels
           path: marlin-image-kernels/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -3052,7 +3055,7 @@ jobs:
           name: gdm51-native-package
           path: gdm51-artifacts/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   marlin-vm:
     # Real-VM lane (#68): install the Marlin Tuna Desktop image (plus the CI-only
@@ -3435,14 +3438,14 @@ jobs:
           path: |
             vm-lane-artifacts/
             !vm-lane-artifacts/tour/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always() && matrix.profile == 'lifecycle'
         with:
           name: tuna-tour
           path: vm-lane-artifacts/tour/
           if-no-files-found: ignore
-          retention-days: 30
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 30 }}
       # Retention is not publication: only fully qualified trusted Main data is
       # uploaded, and readers also require success of the entire original run.
       - name: Retain the qualified native product data
@@ -3459,7 +3462,7 @@ jobs:
             /mnt/vm/native-product/native-base/
             /mnt/vm/native-product/gdm51/
           if-no-files-found: error
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
           compression-level: 0
       - name: Bind the native identity pointer to the actual data upload
         if: success() && matrix.profile == 'lifecycle' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'tuna-os/tuna-desktop'
@@ -3476,7 +3479,7 @@ jobs:
           name: native-product-distribution
           path: /mnt/vm/native-product/product-identity.json
           if-no-files-found: error
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
@@ -3562,7 +3565,7 @@ jobs:
         with:
           name: native-core-apps-image-evidence
           path: vm-lane-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   core-apps-leg:
     # One installed-session boot per leg, each running only its own domains
@@ -3636,13 +3639,13 @@ jobs:
         with:
           name: native-core-apps-receipt-${{ matrix.leg }}
           path: vm-lane-artifacts/core-apps-leg.json
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: native-core-apps-${{ matrix.leg }}
           path: vm-lane-artifacts/
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   native-core-apps:
     # The only place V-CORE-APPS is stated. Runs whenever the consumer was
@@ -3682,7 +3685,7 @@ jobs:
           name: native-core-apps
           path: native-core-apps/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   native-reference-context:
     # Artifact-only consumer of the two DEV members, not another VM producer.
@@ -3717,7 +3720,7 @@ jobs:
           name: native-reference-context
           path: native-reference-context/
           if-no-files-found: error
-          retention-days: 14
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   parity-ledger:
     timeout-minutes: 15
@@ -3916,7 +3919,7 @@ jobs:
         with:
           name: docs-shots
           path: /tmp/tuna-docs/shots/
-          retention-days: 90
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
   # Reusable workflows a pull request runs behind ci-gate, one job each,
   # picked by scripts/ci-select-workflows from the changed paths. Each was a
