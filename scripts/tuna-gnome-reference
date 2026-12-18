@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -13,6 +13,11 @@
 # animation times into DIR/motion.json and frames (default DIR
 # target/gnome-reference-motion); scripts/tuna-motion-reference turns them
 # into tests/gnome-reference/motion-reference.json.
+# --overview-motion runs overview-motion.js: the overview's open and close
+# sampled at fixed animation times into DIR/overview-motion.json and frames
+# (default DIR target/gnome-reference-overview-motion);
+# scripts/tuna-overview-motion-reference turns them into
+# tests/gnome-reference/overview-motion-reference.json.
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # with everything it says recorded in DIR/spoken.log (default DIR
@@ -27,14 +32,16 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --motion) SCRIPT=motion.js; DONE='GREF motion done'; shift ;;
+        --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,20p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
 if [ -z "$OUT" ]; then
     case "$SCRIPT" in
         motion.js) OUT="$ROOT/target/gnome-reference-motion" ;;
+        overview-motion.js) OUT="$ROOT/target/gnome-reference-overview-motion" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac

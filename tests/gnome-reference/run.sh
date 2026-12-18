@@ -54,7 +54,7 @@ sleep 1
 # gnome-shell-test-tool does, so llvmpipe shows hardware-session motion.
 export GREF_SCRIPT="${GREF_SCRIPT:-capture.js}"
 GREF_FLAGS=""
-[ "$GREF_SCRIPT" != motion.js ] || GREF_FLAGS="--force-animations"
+case "$GREF_SCRIPT" in motion.js | overview-motion.js) GREF_FLAGS="--force-animations" ;; esac
 export GREF_FLAGS
 # orca.js records what Orca says in GNOME 51: speech-dispatcher, which Orca
 # autospawns, gets one generic module whose "synthesis" appends the
@@ -84,7 +84,7 @@ CONF
 fi
 # shellcheck disable=SC2016 # expands in the inner shell
 exec dbus-run-session -- sh -c '
-  [ "$GREF_SCRIPT" = motion.js ] || gsettings set org.gnome.desktop.interface enable-animations false
+  case "$GREF_SCRIPT" in motion.js | overview-motion.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
   gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
