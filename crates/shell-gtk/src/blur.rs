@@ -878,6 +878,39 @@ fn compositor_offers_blur() -> bool {
     answered && probe.blur
 }
 
+/// What the compositor takes from the shell's control commands
+/// (`SetBlurWindows`, `SetBlurStyles`, `SetOverviewBlur`, `SetLockBlur`,
+/// `SetStaticBlur`), and who to tell when it changes. The shell sends
+/// these from its control sync, which a compositor frame runs; a settings
+/// change brings none, so it asks for a sync itself.
+#[derive(Default)]
+struct ControlWire {
+    last: std::cell::RefCell<Option<ControlValues>>,
+    changed: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+type ControlValues = (
+    WindowBlur,
+    Vec<PartBlurStyle>,
+    Option<(u32, u32)>,
+    Option<(u32, u32)>,
+    StaticParts,
+);
+
+impl ControlWire {
+    /// Record `now`; when it differs from what was recorded last, call
+    /// the watcher. The first values only record: the first sync sends them.
+    fn update(&self, now: ControlValues) {
+        let previous = self.last.replace(Some(now.clone()));
+        if previous.is_some_and(|previous| previous != now) {
+            let changed = self.changed.borrow().clone();
+            if let Some(changed) = changed {
+                changed();
+            }
+        }
+    }
+}
+
 /// The shell's blurred parts, kept to the settings, the overview and the
 /// compositor's window proximity.
 pub struct ShellBlur {
@@ -919,6 +952,8 @@ pub struct ShellBlur {
     me: OnceCell<Weak<Self>>,
     /// The [`css`] rules, once a part was blurred.
     style: OnceCell<gtk::CssProvider>,
+    /// The control commands' values, to ask for a sync when they change.
+    wire: ControlWire,
 }
 
 impl ShellBlur {
@@ -953,6 +988,7 @@ impl ShellBlur {
             probes: Cell::new(0),
             me: OnceCell::new(),
             style: OnceCell::new(),
+            wire: ControlWire::default(),
         });
         let weak: Weak<Self> = Rc::downgrade(&blur);
         let _ = blur.me.set(weak.clone());
@@ -1090,6 +1126,14 @@ impl ShellBlur {
         self.statics.get()
     }
 
+    /// Call `changed` when a value the control commands carry changes
+    /// ([`Self::window_blur`], [`Self::blur_styles`], [`Self::overview_blur`],
+    /// [`Self::lock_blur`], [`Self::static_blur`]): a settings change brings
+    /// no compositor frame to send it from.
+    pub fn on_control_change(&self, changed: Rc<dyn Fn()>) {
+        *self.wire.changed.borrow_mut() = Some(changed);
+    }
+
     /// The windows blurred behind as a whole now.
     pub fn window_blur(&self) -> WindowBlur {
         self.windows.borrow().clone()
@@ -1208,13 +1252,21 @@ impl ShellBlur {
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
+        let styles = self.blur_styles();
+        self.wire.update((
+            self.windows.borrow().clone(),
+            styles.clone(),
+            overview,
+            lock,
+            statics,
+        ));
         let look = Look {
             screenshot_radius: crate::blur_my_shell::corner_radius(
                 self.bms.popup.as_ref(),
                 "screenshot-corner-radius",
             ),
             ..Look::of(
-                &self.blur_styles(),
+                &styles,
                 crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
             )
         };
@@ -1294,6 +1346,37 @@ mod tests {
         popups: Popups::ALL,
         app_folder: true,
     };
+
+    #[test]
+    fn a_changed_control_value_asks_for_a_sync_once() {
+        let wire = ControlWire::default();
+        let calls = Rc::new(Cell::new(0));
+        *wire.changed.borrow_mut() = Some({
+            let calls = calls.clone();
+            Rc::new(move || calls.set(calls.get() + 1))
+        });
+        let values = |lock| {
+            (
+                WindowBlur::default(),
+                Vec::new(),
+                None,
+                lock,
+                StaticParts::default(),
+            )
+        };
+        // The first values are sent by the first sync anyway.
+        wire.update(values(None));
+        assert_eq!(calls.get(), 0);
+        wire.update(values(None));
+        assert_eq!(calls.get(), 0);
+        // Blur my Shell's lockscreen pipeline set while the compositor is idle.
+        wire.update(values(Some((25, 500))));
+        assert_eq!(calls.get(), 1);
+        wire.update(values(Some((25, 500))));
+        assert_eq!(calls.get(), 1);
+        wire.update(values(None));
+        assert_eq!(calls.get(), 2);
+    }
 
     #[test]
     fn the_default_blurs_nothing_like_gnome_51() {

@@ -4968,6 +4968,12 @@ fn build(app: &adw::Application) {
                 .borrow()
                 .watch_dock_prefs(Rc::new(move || resync_after(Duration::ZERO)));
         }
+        // So do Blur my Shell's pipelines, lock screen, overview and
+        // static blur: a sync sends what changed.
+        {
+            let resync_after = resync_after.clone();
+            shell_blur.on_control_change(Rc::new(move || resync_after(Duration::ZERO)));
+        }
         // The clipboard history's settings reach the compositor from a
         // sync, and its indicator follows `enabled` (#1556).
         if let Some(settings) = clipboard_settings.as_ref() {
