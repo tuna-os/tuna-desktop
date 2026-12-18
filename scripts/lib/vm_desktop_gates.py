@@ -27,6 +27,11 @@ The installed-image proof of rows the nested session already passes:
                                 reading Gtk.Settings) follows the session's
                                 enable-animations preference live, false then
                                 true, in step with the compositor's own state
+  V-NIGHT-LIGHT        P-DS-01  on the installed Marlin image's GL-tint path
+                                (virtio-gpu), 2700 K Night Light tints both a
+                                real GTK window and its custom wl_pointer
+                                cursor surface to colord's Planckian blackbody
+                                in QMP screendumps, and 6500 K restores neutral
 
 The guest probe packaging/marlin/vm-lane/tuna-vm-desktop-gates (gates-*
 actions through tuna-vm-lifecycle) launches real GTK clients and the nested
@@ -35,15 +40,18 @@ files, the compositor's state snapshot and the shell's AT-SPI tree. Every
 pointer move, click and key below is a QMP input event on the VM's own tablet
 and keyboard; the guest never synthesizes input.
 """
+import importlib.util
 import json
 import os
+from pathlib import Path
 import secrets
 import threading
 import time
 
 from vm_strip_acceptance import exposed_point
 
-GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-TRAY", "V-A11Y-CLIENT")
+GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION",
+         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -308,6 +316,45 @@ def a11y_client_problems(value):
             problems.append(f"the external client reported {step.get('client')!r} after {step['set']}")
         if step.get("compositor") is not want:
             problems.append(f"the compositor reported {step.get('compositor')!r} after {step['set']}")
+    return problems
+
+
+def _night_light_pixels_module():
+    spec = importlib.util.spec_from_file_location(
+        "tuna_night_light_pixels",
+        Path(__file__).with_name("tuna-night-light-pixels.py"),
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PpmImage:
+    def __init__(self, ppm_tuple):
+        self.width, self.height, self._px = ppm_tuple
+        self.size = (self.width, self.height)
+
+    def getpixel(self, xy):
+        offset = (xy[1] * self.width + xy[0]) * 3
+        return tuple(self._px[offset:offset + 3])
+
+
+def night_light_problems(neutral_ppm, warm_ppm, restored_ppm, regions, color_state):
+    """Check installed-image Night Light QMP screendumps against colord 2700 K blackbody."""
+    problems = []
+    if not isinstance(color_state, dict) or color_state.get("temperature") != 2700:
+        problems.append(f"warm compositor colour state is not 2700 K: {color_state}")
+    elif not any(c.get("tint_fallback") is True for c in (color_state.get("crtcs") or [])):
+        problems.append(f"installed virtio-gpu output did not report GL tint_fallback: {color_state}")
+    pixels = _night_light_pixels_module()
+    neutral = PpmImage(neutral_ppm)
+    warm = PpmImage(warm_ppm)
+    restored = PpmImage(restored_ppm)
+    for label, current, kelvin in (("neutral", neutral, 6500), ("warm", warm, 2700), ("restored", restored, 6500)):
+        try:
+            pixels.verify_regions(neutral, current, regions, kelvin, tolerance=3)
+        except AssertionError as error:
+            problems.append(f"{label} pixel check failed: {error}")
     return problems
 
 
@@ -743,6 +790,83 @@ class Gates:
                 "and the compositor's animations_enabled agreed after each change "
                 "(desktop-gates/a11y-client.json)")
 
+    # ---- V-NIGHT-LIGHT --------------------------------------------------
+    def night_light(self):
+        orig = self.guest("gates-night-light", "get")
+        try:
+            self.guest("gates-night-light", "set", "false", "6500")
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                now = self.guest("gates-night-light", "get")
+                scene = self.state()["scene"]
+                if (not now["active"] and now["applied_kelvin"] == 6500
+                        and (scene.get("color") or {}).get("temperature") == 6500):
+                    break
+                time.sleep(0.2)
+            else:
+                raise GateError("Night Light did not settle at 6500 K before V-NIGHT-LIGHT")
+            started = self.guest("gates-start", "nightlight", self.key)
+            fixture = started["fixture"]
+            window = started["window"]
+            ident = window["id"]
+            settled = self.wait(lambda v: v["scene"].get("focused") == ident
+                                and (v["scene"].get("stacking") or [ident])[-1] == ident, 10,
+                                "nightlight fixture window did not focus on top")
+            window = fixture_window(settled["scene"], fixture)
+            wx, wy = window["rect"][:2]
+            ax, ay, aw, ah = fixture["bounds"]["area"]
+            cx, cy = wx + ax + aw // 2, wy + ay + ah // 2
+            self.move(cx, cy)
+            hovered = self.wait(lambda v: (v["scene"].get("cursor") or {}).get("kind") == "surface"
+                                and isinstance(v["scene"].get("pointer_position"), list), 10,
+                                "hovering nightlight fixture never selected its client cursor surface")
+            px, py = (round(c) for c in hovered["scene"]["pointer_position"])
+            win_box = clip([wx + ax + 24, wy + ay + 24, 16, 16])
+            cursor_box = clip([px + 4, py + 4, 16, 16])
+            regions = [
+                {"name": "nightlight-window", "kind": "window", "rect": win_box, "baseline": [143, 63, 208]},
+                {"name": "nightlight-cursor", "kind": "cursor", "rect": cursor_box, "baseline": [224, 27, 36]},
+            ]
+            time.sleep(0.3)
+            neutral = self.frame("night-light-neutral")
+            self.guest("gates-night-light", "preview", "2700", "20")
+            warm_deadline = time.monotonic() + 20
+            warm_scene = None
+            while time.monotonic() < warm_deadline:
+                now = self.guest("gates-night-light", "get")
+                scene = self.state()["scene"]
+                if (now["active"] and now["applied_kelvin"] == 2700
+                        and (scene.get("color") or {}).get("temperature") == 2700):
+                    warm_scene = scene
+                    break
+                time.sleep(0.2)
+            if warm_scene is None:
+                raise GateError("Night Light preview never reached 2700 K in the installed VM")
+            time.sleep(0.4)
+            warm = self.frame("night-light-warm")
+            restore_deadline = time.monotonic() + 35
+            while time.monotonic() < restore_deadline:
+                now = self.guest("gates-night-light", "get")
+                scene = self.state()["scene"]
+                if (not now["active"] and now["applied_kelvin"] == 6500
+                        and (scene.get("color") or {}).get("temperature") == 6500):
+                    break
+                time.sleep(0.2)
+            else:
+                raise GateError("Night Light preview never restored 6500 K in the installed VM")
+            time.sleep(0.4)
+            restored = self.frame("night-light-restored")
+            problems = night_light_problems(neutral, warm, restored, regions, warm_scene.get("color"))
+            self.save("night-light.json", {"regions": regions, "color": warm_scene.get("color"),
+                                           "problems": problems})
+            if problems:
+                raise GateError("; ".join(problems))
+            return ("2700 K Night Light tinted the installed GTK window and custom wl_pointer cursor "
+                    "surface to colord's Planckian blackbody in QMP screendumps, and 6500 K restored "
+                    "neutral pixels (desktop-gates/night-light.json, night-light-*.png)")
+        finally:
+            self.guest("gates-night-light", "set", orig["enabled"], str(orig["temperature"]))
+
     def wait_tray(self, predicate, message):
         deadline = time.monotonic() + 30
         last = None
@@ -793,6 +917,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.recorded.add("V-WINDOW-BUTTONS")
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
+        gates.gate("V-NIGHT-LIGHT", gates.night_light)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

@@ -135,6 +135,31 @@ fn white_point_falls_back_to_ctm_then_to_the_renderer() {
 }
 
 #[test]
+fn bt2100_outputs_keep_night_light_off_crtc_and_clear_prior_lut() {
+    let caps = CrtcColorCaps {
+        gamma_lut_size: 4,
+        ctm: true,
+    };
+    let mut wp = WhitePoint::default();
+    assert!(!wp.take_hdr_reset());
+    assert!(matches!(
+        wp.update(caps, false, None, None, 2700),
+        WhitePointUpdate::Program(Programming::GammaLut(_))
+    ));
+    assert!(wp.take_hdr_reset());
+    assert!(!wp.take_hdr_reset());
+    // VT resume while in HDR triggers one more CRTC reset.
+    wp.invalidate();
+    assert!(wp.take_hdr_reset());
+    assert!(!wp.take_hdr_reset());
+    // Returning to SDR re-programs the white point on the CRTC.
+    assert!(matches!(
+        wp.update(caps, false, None, None, 2700),
+        WhitePointUpdate::Program(Programming::GammaLut(_))
+    ));
+}
+
+#[test]
 fn calibration_sessions_program_raw_ramps_at_the_default_temperature() {
     let caps = CrtcColorCaps {
         gamma_lut_size: 4,

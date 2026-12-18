@@ -100,6 +100,8 @@ pub enum Handled {
     PointerOutput,
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
+    /// Show or dismiss the clipboard-history access consent dialog (#1651).
+    ClipboardConsent(Option<(u64, String)>),
     /// Show GNOME's display-change confirmation with this countdown in
     /// seconds; a newer one replaces an open dialog.
     ConfirmDisplayChange(u32),
@@ -764,6 +766,36 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Update `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+    /// `clipboard-history-denied-clients` in the compositor (#1651). Returns the request id.
+    pub fn set_clipboard_history_clients(
+        &mut self,
+        allowed: Vec<String>,
+        denied: Vec<String>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
+        })?;
+        Ok(id)
+    }
+
+    /// Answer the compositor's pending clipboard-history consent request (#1651).
+    /// `allow` is `None` when the prompt was closed unanswered.
+    pub fn clipboard_consent(
+        &mut self,
+        request: u64,
+        allow: Option<bool>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::ClipboardConsent { request, allow },
+        })?;
+        Ok(id)
+    }
+
     /// Dash to Dock's pressure threshold for the hidden dock's edge (0:
     /// off). Returns the request id.
     pub fn set_dock_pressure(&mut self, threshold: u32) -> Result<u64, ControlError> {
@@ -804,9 +836,39 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Send each Blur my Shell part's look: its pipeline's blur and its
+    /// effects other than blur. Returns the request id.
+    pub fn set_blur_styles(
+        &mut self,
+        styles: Vec<tuna_shell_control::PartBlurStyle>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurStyles { styles },
+        })?;
+        Ok(id)
+    }
+
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
     /// dimmed to `brightness_milli` behind the overview, or GNOME's flat
     /// backdrop (`None`). Returns the request id.
+    /// Blur my Shell's lockscreen blur (`SetLockBlur`): sigma and
+    /// brightness in thousandths, or `None` for GNOME 51's.
+    pub fn set_lock_blur(&mut self, blur: Option<(u32, u32)>) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        let (sigma, brightness_milli) = blur.unwrap_or((0, 1000));
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetLockBlur {
+                enabled: blur.is_some(),
+                sigma,
+                brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
     pub fn set_overview_blur(&mut self, blur: Option<(u32, u32)>) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
         let (sigma, brightness_milli) = blur.unwrap_or((0, 1000));
@@ -816,6 +878,29 @@ impl ControlClient {
                 enabled: blur.is_some(),
                 sigma,
                 brightness_milli,
+            },
+        })?;
+        Ok(id)
+    }
+
+    /// Blur my Shell's `static-blur`: the parts the compositor draws the
+    /// wallpaper blurred once behind, instead of the live scene. Returns
+    /// the request id.
+    pub fn set_static_blur(
+        &mut self,
+        panel: bool,
+        dash: bool,
+        popups: bool,
+        windows: bool,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetStaticBlur {
+                panel,
+                dash,
+                popups,
+                windows,
             },
         })?;
         Ok(id)
@@ -1492,6 +1577,7 @@ impl ControlClient {
                 Ok(Handled::PointerOutput)
             }
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
+            Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
             Message::ConfirmDisplayChange { timeout_secs } => {
                 Ok(Handled::ConfirmDisplayChange(timeout_secs))
             }
@@ -1906,6 +1992,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::DockPressure { .. } => "DockPressure",
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
+        Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

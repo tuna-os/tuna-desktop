@@ -23,12 +23,28 @@
 //!   (`Occlusion::uncover`; Mutter likewise drops the sample area from the
 //!   surface's opaque region).
 //!
+//! - Blur my Shell's effects other than blur (`color` with its blend
+//!   modes, `noise`, `luminosity`) follow, in pipeline order, for the
+//!   shell's surfaces and the windows of its `applications`
+//!   ([`tuna_shell_control::blur_effect`] holds their CPU reference). With
+//!   a radius of 0 they are drawn over the backdrop unblurred.
+//! - Blur my Shell's static blur (`SetStaticBlur`) draws, instead, the
+//!   output's wallpaper blurred once (`Wallpaper::static_element`, the
+//!   overview backdrop's cached copy) where the region lies
+//!   ([`static_source`]): nothing beneath the surface shows through and
+//!   nothing is blurred per frame, so its damage does not spread
+//!   ([`Behind::is_static`]). Its part's saturation, grain and effects
+//!   then composite over that copy, as over a live blur, with a radius
+//!   of 0 (no blur).
+//!
 //! Nothing here runs unless a surface has a committed blur region.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use smithay::backend::renderer::gles::{ffi, Capability, GlesError, GlesFrame};
 use smithay::utils::{Logical, Physical, Rectangle};
+use tuna_shell_control::{BlurEffect, MAX_BLUR_EFFECTS};
 
 pub(crate) type PhysicalRect = Rectangle<i32, Physical>;
 
@@ -38,135 +54,29 @@ pub const BLUR_RADIUS: f64 = 24.0;
 pub const BLUR_SATURATION: f32 = 1.25;
 /// `DEFAULT_BACKGROUND_BLUR_NOISE`.
 pub const BLUR_NOISE: f32 = 0.015;
-/// How many colour blend modes exist (Blur my Shell's dropdown order,
-/// `src/effects/color/color.glsl`): 0 Normal, 1 Multiply, 2 Screen,
-/// 3 Overlay, 4 Darken, 5 Lighten, 6 Plus darker, 7 Plus lighter,
-/// 8 Color dodge, 9 Color burn, 10 Hard light, 11 Soft light,
-/// 12 Difference, 13 Exclusion. Hue and the rest are not built.
-pub const BLEND_MODES: u32 = 14;
-
-/// What the composite does to the blurred backdrop beyond the blur
-/// itself: saturation, grain, then a colour tint blended in.
-/// [`Default`] is Mutter's look (saturation 1.25, 0.015 grain, no tint).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct EffectParams {
-    pub saturation: f32,
-    pub noise: f32,
-    /// Straight RGBA tint; alpha 0 draws nothing.
-    pub color: [f32; 4],
-    /// Index into the blend modes; unsupported ones draw as Normal.
-    pub blend_mode: u32,
-}
-
-impl Default for EffectParams {
-    fn default() -> Self {
-        Self {
-            saturation: BLUR_SATURATION,
-            noise: BLUR_NOISE,
-            color: [0.0; 4],
-            blend_mode: 0,
-        }
-    }
-}
-
-/// `mode` as drawn: an unsupported index is Normal, logged once.
-pub(crate) fn resolve_blend_mode(mode: u32) -> u32 {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if mode < BLEND_MODES {
-        return mode;
-    }
-    if !LOGGED.swap(true, Ordering::Relaxed) {
-        eprintln!("tuna-compositor: blur colour blend mode {mode} is not supported; using Normal");
-    }
-    0
-}
-
-/// One channel of blend `mode` with backdrop `b` and source `s`, both
-/// in [0,1]; mirrors `blend_channel` in [`COMPOSITE`].
-#[cfg(test)]
-pub(crate) fn blend_channel(mode: u32, b: f32, s: f32) -> f32 {
-    let overlay = |b: f32, s: f32| {
-        if b < 0.5 {
-            2.0 * b * s
-        } else {
-            1.0 - 2.0 * (1.0 - b) * (1.0 - s)
-        }
-    };
-    let r = match mode {
-        1 => b * s,
-        2 => b + s - b * s,
-        3 => overlay(b, s),
-        4 => b.min(s),
-        5 => b.max(s),
-        6 => b + s - 1.0,
-        7 => b + s,
-        8 => {
-            if b == 0.0 {
-                0.0
-            } else if s >= 1.0 {
-                1.0
-            } else {
-                b / (1.0 - s)
-            }
-        }
-        9 => {
-            if b >= 1.0 {
-                1.0
-            } else if s <= 0.0 {
-                0.0
-            } else {
-                1.0 - (1.0 - b) / s
-            }
-        }
-        10 => overlay(s, b),
-        11 => {
-            if s <= 0.5 {
-                b - (1.0 - 2.0 * s) * b * (1.0 - b)
-            } else {
-                let d = if b <= 0.25 {
-                    ((16.0 * b - 12.0) * b + 4.0) * b
-                } else {
-                    b.sqrt()
-                };
-                b + (2.0 * s - 1.0) * (d - b)
-            }
-        }
-        12 => (b - s).abs(),
-        13 => b + s - 2.0 * b * s,
-        _ => s,
-    };
-    r.clamp(0.0, 1.0)
-}
-
-/// The tint over a backdrop colour: the blend, mixed in by alpha.
-#[cfg(test)]
-pub(crate) fn apply_color(mode: u32, backdrop: [f32; 3], tint: [f32; 4]) -> [f32; 3] {
-    let mode = if mode < BLEND_MODES { mode } else { 0 };
-    let a = tint[3].clamp(0.0, 1.0);
-    std::array::from_fn(|i| {
-        let blended = blend_channel(mode, backdrop[i], tint[i].clamp(0.0, 1.0));
-        backdrop[i] + (blended - backdrop[i]) * a
-    })
-}
-
-/// The grain added before `noise` scaling, for `r` in [0,1]; in
-/// [-0.5, 0.5]. Mirrors [`COMPOSITE`].
-#[cfg(test)]
-pub(crate) fn grain(r: f32) -> f32 {
-    let u = 2.0 * r - 1.0;
-    0.5 * u.signum() * (1.0 - (1.0 - u.abs()).max(0.0).sqrt())
-}
-
 /// clutter-blur.c's `MAX_SIGMA` and `MIN_DOWNSCALE_SIZE`.
 const MAX_SIGMA: f32 = 6.0;
 const MIN_DOWNSCALE_SIZE: f32 = 256.0;
 
+/// Live blur passes drawn so far ([`draw_behind`] with a radius; the
+/// radius-0 composite of a static blur's effects is not one), for the
+/// state document.
+static LIVE_PASSES: AtomicU64 = AtomicU64::new(0);
+
+/// How many live blur passes have been drawn.
+pub(crate) fn live_passes() -> u64 {
+    LIVE_PASSES.load(Ordering::Relaxed)
+}
+
 /// One blurred surface of a frame's scene.
 #[derive(Debug, Clone)]
 pub(crate) struct Behind {
-    /// The scene element (front to back) the blur is drawn under.
+    /// The scene element (front to back) whose blur region this is.
     pub index: usize,
+    /// The element the blur is drawn under: `index`, or for a window
+    /// blurred as a whole the back-most element of its subsurface tree
+    /// (`background_effect::Blurred::tree`).
+    pub under: usize,
     /// The blur region in frame pixels, within the surface.
     pub rects: Vec<PhysicalRect>,
     /// Blur radius in frame pixels.
@@ -176,8 +86,16 @@ pub(crate) struct Behind {
     /// What the blurred backdrop is multiplied by (Blur my Shell's
     /// `brightness`; 1 leaves Mutter's blur as it is).
     pub brightness: f32,
-    /// Saturation, grain and the colour tint.
-    pub effects: EffectParams,
+    /// Blur my Shell's other effects, drawn after the blur.
+    pub effects: Vec<BlurEffect>,
+    /// Blur my Shell's static blur was asked for.
+    pub wants_static: bool,
+    /// Drawn from the cached blurred wallpaper this frame (it is ready):
+    /// it reads nothing of the scene.
+    pub is_static: bool,
+    /// The region's hash (`Blurred::hash`), which its damage marker's
+    /// commit follows.
+    pub hash: usize,
 }
 
 impl Behind {
@@ -186,6 +104,31 @@ impl Behind {
     pub(crate) fn sample(&self) -> Option<PhysicalRect> {
         sample_area(&self.rects, self.radius)
     }
+
+    /// What the live blur reads of the scene beneath: nothing when static.
+    pub(crate) fn scene_sample(&self) -> Option<PhysicalRect> {
+        self.sample().filter(|_| !self.is_static)
+    }
+
+    /// The gaussian sigma of the static copy, in frame pixels: half the
+    /// radius, as clutter-blur.c's.
+    pub(crate) fn static_sigma(&self) -> f32 {
+        self.radius / 2.0
+    }
+}
+
+/// The part of the output's blurred wallpaper static blur draws for a
+/// region `rects` (frame pixels): their extents within `output`. The
+/// copy covers the output at its own pixels (buffer scale 1, drawn at the
+/// origin), so the same rectangle is both where it is drawn and where it
+/// is read from, at any output scale.
+pub(crate) fn static_source(rects: &[PhysicalRect], output: PhysicalRect) -> Option<PhysicalRect> {
+    rects
+        .iter()
+        .copied()
+        .reduce(Rectangle::merge)?
+        .intersection(output)
+        .filter(|r| !r.is_empty())
 }
 
 /// The extents of `rects` grown by the sample padding.
@@ -235,6 +178,21 @@ pub(crate) fn frame_rects(
         .collect()
 }
 
+/// The back-most of the elements (`ids`, front to back) that follow
+/// `index` without a break and belong to `tree`: where a blur beneath a
+/// whole surface tree is drawn. `index` itself when `tree` is empty.
+pub(crate) fn tree_end<'a, T: PartialEq + 'a>(
+    ids: impl Iterator<Item = &'a T>,
+    index: usize,
+    tree: &[T],
+) -> usize {
+    index
+        + ids
+            .skip(index + 1)
+            .take_while(|id| tree.contains(id))
+            .count()
+}
+
 /// `clutter_blur_calculate_downscale_factor`, Firefox's rule.
 pub(crate) fn downscale_factor(width: f32, height: f32, radius: f32) -> f32 {
     let mut factor = 1.0f32;
@@ -258,7 +216,7 @@ pub(crate) fn expand_damage(
 ) -> Vec<PhysicalRect> {
     let samples: Vec<PhysicalRect> = blurs
         .iter()
-        .filter_map(Behind::sample)
+        .filter_map(Behind::scene_sample)
         .filter_map(|sample| sample.intersection(output))
         .collect();
     if samples.is_empty() {
@@ -431,9 +389,10 @@ struct Programs {
     brightness: ffi::types::GLint,
     noise: ffi::types::GLint,
     noise_size: ffi::types::GLint,
-    tint: ffi::types::GLint,
-    blend_mode: ffi::types::GLint,
     extended_range: ffi::types::GLint,
+    effect_count: ffi::types::GLint,
+    effect_a: ffi::types::GLint,
+    effect_b: ffi::types::GLint,
 }
 
 struct CacheData(Arc<Mutex<Cache>>);
@@ -498,7 +457,10 @@ void main() {
 "#;
 
 /// The blur node's pipeline: opacity as a premultiplied colour, then
-/// clutter-paint-nodes.c's `blur_framebuffer_effect` snippet.
+/// clutter-paint-nodes.c's `blur_framebuffer_effect` snippet, then Blur
+/// my Shell's effects in order (`color.glsl`, `noise.glsl`,
+/// `luminosity.glsl`, mirrored by `tuna_shell_control::blur_effect`).
+/// `MAX_EFFECTS` is [`MAX_BLUR_EFFECTS`].
 const COMPOSITE: &str = r#"
 uniform sampler2D tex;
 uniform float alpha;
@@ -507,37 +469,80 @@ uniform float brightness;
 uniform float noise;
 uniform vec2 noise_size;
 uniform bool extended_range;
-uniform vec4 tint;
-uniform int blend_mode;
+const int MAX_EFFECTS = 8;
+uniform int effect_count;
+uniform vec4 effect_a[MAX_EFFECTS];
+uniform vec4 effect_b[MAX_EFFECTS];
 varying vec2 v_uv;
-float overlay_channel(float b, float s) {
-    return b < 0.5 ? 2.0 * b * s : 1.0 - 2.0 * (1.0 - b) * (1.0 - s);
-}
-float blend_channel(int mode, float b, float s) {
-    float r = s;
-    if (mode == 1) r = b * s;
-    else if (mode == 2) r = b + s - b * s;
-    else if (mode == 3) r = overlay_channel(b, s);
-    else if (mode == 4) r = min(b, s);
-    else if (mode == 5) r = max(b, s);
-    else if (mode == 6) r = b + s - 1.0;
-    else if (mode == 7) r = b + s;
-    else if (mode == 8) r = b == 0.0 ? 0.0 : (s >= 1.0 ? 1.0 : b / (1.0 - s));
-    else if (mode == 9) r = b >= 1.0 ? 1.0 : (s <= 0.0 ? 0.0 : 1.0 - (1.0 - b) / s);
-    else if (mode == 10) r = overlay_channel(s, b);
-    else if (mode == 11) {
-        if (s <= 0.5) r = b - (1.0 - 2.0 * s) * b * (1.0 - b);
-        else {
-            float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);
-            r = b + (2.0 * s - 1.0) * (d - b);
-        }
-    }
-    else if (mode == 12) r = abs(b - s);
-    else if (mode == 13) r = b + s - 2.0 * b * s;
-    return clamp(r, 0.0, 1.0);
-}
 float random_noise(vec2 position) {
     return fract(52.9829189 * fract(dot(position, vec2(0.06711056, 0.00583715))));
+}
+vec3 rgb_to_hsl(vec3 c) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-10;
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+vec3 hsl_to_rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+float soft_light_channel(float base, float blend) {
+    if (blend < 0.5) {
+        return base - (1.0 - 2.0 * blend) * base * (1.0 - base);
+    }
+    float d = base < 0.25 ? ((16.0 * base - 12.0) * base + 4.0) * base : sqrt(base);
+    return base + (2.0 * blend - 1.0) * (d - base);
+}
+vec3 hard(vec3 base, vec3 blend, vec3 by) {
+    return mix(2.0 * base * blend, 1.0 - 2.0 * (1.0 - base) * (1.0 - blend), step(0.5, by));
+}
+vec3 get_blend(vec3 base, vec3 blend, int mode) {
+    if (mode == 1) return base * blend;
+    if (mode == 2) return 1.0 - (1.0 - base) * (1.0 - blend);
+    if (mode == 3) return hard(base, blend, base);
+    if (mode == 4) return min(base, blend);
+    if (mode == 5) return max(base, blend);
+    if (mode == 6) return base + blend - vec3(1.0);
+    if (mode == 7) return base + blend;
+    if (mode == 8) return base / max(vec3(1e-6), 1.0 - blend);
+    if (mode == 9) return 1.0 - (1.0 - base) / max(vec3(1e-6), blend);
+    if (mode == 10) return hard(base, blend, blend);
+    if (mode == 11) {
+        return vec3(soft_light_channel(base.r, blend.r),
+            soft_light_channel(base.g, blend.g), soft_light_channel(base.b, blend.b));
+    }
+    if (mode == 12) return abs(base - blend);
+    if (mode == 13) return 0.5 - 2.0 * (base - 0.5) * (blend - 0.5);
+    if (mode >= 14 && mode <= 17) {
+        vec3 b = rgb_to_hsl(base);
+        vec3 c = rgb_to_hsl(blend);
+        if (mode == 14) return hsl_to_rgb(vec3(c.x, b.y, b.z));
+        if (mode == 15) return hsl_to_rgb(vec3(b.x, c.y, b.z));
+        if (mode == 16) return hsl_to_rgb(vec3(c.x, c.y, b.z));
+        return hsl_to_rgb(vec3(b.x, b.y, c.z));
+    }
+    return blend;
+}
+float noise_gen(vec2 xy) {
+    float r = fract(tan(distance(xy * 1.61803398874989484820459, xy) * 24.0) * xy.x);
+    return r != r ? 0.0 : r;
+}
+vec3 effect(vec3 color, vec4 a, vec4 b) {
+    if (b.w < 1.5) {
+        return mix(color, get_blend(color, a.rgb, int(b.x + 0.5)), a.a);
+    }
+    if (b.w < 2.5) {
+        return mix(color, vec3(a.y), a.x * (1.0 - noise_gen(gl_FragCoord.xy)));
+    }
+    vec3 hsl = rgb_to_hsl(color);
+    hsl.z = clamp(hsl.z * a.y, 0.0, 1.0);
+    hsl.z = clamp((hsl.z - a.w) * a.z + a.w + a.x, 0.0, 1.0);
+    hsl.y = clamp(hsl.y * b.x, 0.0, 1.0);
+    return hsl_to_rgb(hsl);
 }
 void main() {
     vec4 color_out = texture2D(tex, v_uv) * alpha;
@@ -551,14 +556,15 @@ void main() {
             float grain = 0.5 * sign(uniform_noise) * (1.0 - sqrt(1.0 - abs(uniform_noise)));
             color += vec3(grain * noise);
         }
-        if (tint.a > 0.0) {
-            vec3 base = clamp(color, vec3(0.0), vec3(1.0));
-            vec3 src = clamp(tint.rgb, vec3(0.0), vec3(1.0));
-            vec3 blended = vec3(
-                blend_channel(blend_mode, base.r, src.r),
-                blend_channel(blend_mode, base.g, src.g),
-                blend_channel(blend_mode, base.b, src.b));
-            color = base + (blended - base) * tint.a;
+        // Blur my Shell's effects work in [0, 1], as its framebuffers do.
+        if (effect_count > 0) {
+            color = clamp(color, vec3(0.0), vec3(1.0));
+            for (int i = 0; i < MAX_EFFECTS; i++) {
+                if (i >= effect_count) {
+                    break;
+                }
+                color = effect(color, effect_a[i], effect_b[i]);
+            }
         }
         // SDR retains Mutter's clamp. The FP16 scene carries extended
         // sRGB (including negative channels) until the final HDR pass.
@@ -646,9 +652,10 @@ unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
         brightness: uniform(&composite, c"brightness"),
         noise: uniform(&composite, c"noise"),
         noise_size: uniform(&composite, c"noise_size"),
-        tint: uniform(&composite, c"tint"),
-        blend_mode: uniform(&composite, c"blend_mode"),
         extended_range: uniform(&composite, c"extended_range"),
+        effect_count: uniform(&composite, c"effect_count"),
+        effect_a: uniform(&composite, c"effect_a"),
+        effect_b: uniform(&composite, c"effect_b"),
         blur,
         composite,
     })
@@ -810,14 +817,14 @@ const UNIT_QUAD: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
 
 /// Paint, under the surface about to be drawn, what the frame holds so
 /// far blurred, within `rects` (frame pixels: the blur region, less what
-/// is not repainted). `output` bounds the sample.
+/// is not repainted), then `effects`. `output` bounds the sample.
 pub(crate) fn draw_behind(
     frame: &mut GlesFrame<'_, '_>,
     rects: &[PhysicalRect],
     radius: f32,
     alpha: f32,
     brightness: f32,
-    effects: &EffectParams,
+    effects: &[BlurEffect],
     output: PhysicalRect,
 ) -> Result<(), GlesError> {
     if alpha <= 0.0 || rects.is_empty() {
@@ -926,17 +933,24 @@ pub(crate) fn draw_behind(
             UNIT_QUAD.as_ptr().cast(),
         );
 
-        // Vertical, then horizontal, as clutter-blur.c.
+        // Vertical, then horizontal, as clutter-blur.c. A radius of 0
+        // (a pipeline with effects but no blur) composites the copy.
         let sigma = radius / 2.0 / factor;
+        let blurred = if sigma > 0.0 { horizontal } else { copy };
+        if sigma > 0.0 {
+            LIVE_PASSES.fetch_add(1, Ordering::Relaxed);
+        }
         gl.UseProgram(programs.blur.id);
         gl.Uniform1i(programs.blur.tex, 0);
         gl.Uniform1f(programs.sigma, sigma);
         let full = [0.0, 0.0, 1.0, 1.0];
         let target_viewport = [0, 0, scaled.0, scaled.1];
-        for (from, to, direction, step) in [
+        let passes = [
             (copy, vertical, (0.0, 1.0), 1.0 / scaled.1 as f32),
             (vertical, horizontal, (1.0, 0.0), 1.0 / scaled.0 as f32),
-        ] {
+        ];
+        let passes = if sigma > 0.0 { &passes[..] } else { &[] };
+        for &(from, to, direction, step) in passes {
             gl.BindFramebuffer(ffi::FRAMEBUFFER, to.framebuffer);
             gl.Viewport(0, 0, scaled.0, scaled.1);
             gl.BindTexture(ffi::TEXTURE_2D, from.texture);
@@ -959,22 +973,35 @@ pub(crate) fn draw_behind(
         gl.UseProgram(programs.composite.id);
         gl.Uniform1i(programs.composite.tex, 0);
         gl.Uniform1f(programs.alpha, alpha.min(1.0));
-        gl.Uniform1f(programs.saturation, effects.saturation.clamp(0.0, 4.0));
+        gl.Uniform1f(programs.saturation, BLUR_SATURATION);
         gl.Uniform1f(programs.brightness, brightness.clamp(0.0, 2.0));
-        gl.Uniform1f(programs.noise, effects.noise.clamp(0.0, 1.0));
-        let [r, g, b, a] = effects.color;
-        gl.Uniform4f(programs.tint, r, g, b, a.clamp(0.0, 1.0));
-        gl.Uniform1i(
-            programs.blend_mode,
-            resolve_blend_mode(effects.blend_mode) as i32,
-        );
+        gl.Uniform1f(programs.noise, BLUR_NOISE);
         gl.Uniform1i(programs.extended_range, i32::from(format.floating()));
         gl.Uniform2f(
             programs.noise_size,
             source.size.w as f32,
             source.size.h as f32,
         );
-        gl.BindTexture(ffi::TEXTURE_2D, horizontal.texture);
+        let effects = &effects[..effects.len().min(MAX_BLUR_EFFECTS)];
+        let mut effect_a = [0.0f32; 4 * MAX_BLUR_EFFECTS];
+        let mut effect_b = [0.0f32; 4 * MAX_BLUR_EFFECTS];
+        for (i, effect) in effects.iter().enumerate() {
+            let (a, b) = effect.uniforms();
+            effect_a[i * 4..i * 4 + 4].copy_from_slice(&a);
+            effect_b[i * 4..i * 4 + 4].copy_from_slice(&b);
+        }
+        gl.Uniform1i(programs.effect_count, effects.len() as i32);
+        gl.Uniform4fv(
+            programs.effect_a,
+            MAX_BLUR_EFFECTS as i32,
+            effect_a.as_ptr(),
+        );
+        gl.Uniform4fv(
+            programs.effect_b,
+            MAX_BLUR_EFFECTS as i32,
+            effect_b.as_ptr(),
+        );
+        gl.BindTexture(ffi::TEXTURE_2D, blurred.texture);
         for rect in rects {
             let Some(rect) = rect.intersection(sample) else {
                 continue;
@@ -1016,81 +1043,6 @@ pub(crate) fn draw_behind(
 
 #[cfg(test)]
 mod tests {
-    const B: f32 = 0.6;
-    const S: f32 = 0.3;
-
-    #[test]
-    fn blend_modes_match_color_glsl_reference_values() {
-        let expected = [
-            0.3,                    // Normal
-            0.18,                   // Multiply
-            0.72,                   // Screen
-            1.0 - 2.0 * 0.4 * 0.7,  // Overlay (backdrop >= 0.5)
-            0.3,                    // Darken
-            0.6,                    // Lighten
-            0.0,                    // Plus darker
-            0.9,                    // Plus lighter
-            0.6 / 0.7,              // Color dodge
-            1.0 - 0.4 / 0.3,        // Color burn (clamped below)
-            2.0 * 0.3 * 0.6,        // Hard light (source < 0.5)
-            0.0,                    // Soft light (replaced below)
-            0.3,                    // Difference
-            0.6 + 0.3 - 2.0 * 0.18, // Exclusion
-        ];
-        for (mode, want) in expected.iter().enumerate() {
-            let want = match mode {
-                9 => 0.0,
-                11 => B - (1.0 - 2.0 * S) * B * (1.0 - B),
-                _ => *want,
-            };
-            let got = blend_channel(mode as u32, B, S);
-            assert!((got - want).abs() < 1e-5, "mode {mode}: {got} vs {want}");
-        }
-    }
-
-    #[test]
-    fn colour_effect_is_identity_at_alpha_zero_and_stays_in_range() {
-        let values = [0.0, 0.1, 0.25, 0.5, 0.75, 1.0];
-        for mode in 0..BLEND_MODES + 3 {
-            for &r in &values {
-                for &g in &values {
-                    let backdrop = [r, g, 0.5];
-                    assert_eq!(apply_color(mode, backdrop, [g, r, 1.0, 0.0]), backdrop);
-                    for c in apply_color(mode, backdrop, [g, r, 0.2, 1.0]) {
-                        assert!((0.0..=1.0).contains(&c), "mode {mode}: {c}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn unsupported_blend_modes_draw_as_normal() {
-        assert_eq!(
-            apply_color(99, [0.6; 3], [0.3, 0.3, 0.3, 1.0]),
-            apply_color(0, [0.6; 3], [0.3, 0.3, 0.3, 1.0])
-        );
-        assert_eq!(resolve_blend_mode(14), 0);
-        assert_eq!(resolve_blend_mode(13), 13);
-    }
-
-    #[test]
-    fn default_effects_are_mutters_look() {
-        let d = EffectParams::default();
-        assert_eq!(
-            (d.saturation, d.noise, d.color[3]),
-            (BLUR_SATURATION, BLUR_NOISE, 0.0)
-        );
-    }
-
-    #[test]
-    fn grain_stays_within_half_a_step() {
-        for i in 0..=1000 {
-            let g = grain(i as f32 / 1000.0);
-            assert!((-0.5..=0.5).contains(&g), "{g}");
-        }
-    }
-
     use super::*;
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> PhysicalRect {
@@ -1100,11 +1052,115 @@ mod tests {
     fn behind(rects: Vec<PhysicalRect>, radius: f32) -> Behind {
         Behind {
             brightness: 1.0,
-            effects: EffectParams::default(),
+            effects: Vec::new(),
             index: 0,
+            under: 0,
             rects,
             radius,
             alpha: 1.0,
+            wants_static: false,
+            is_static: false,
+            hash: 0,
+        }
+    }
+
+    #[test]
+    fn static_blur_reads_its_regions_extents_from_the_output_copy() {
+        let output = rect(0, 0, 1920, 1200);
+        // The bar's box: drawn and read at the same pixels.
+        assert_eq!(
+            static_source(&[rect(0, 0, 1920, 32)], output),
+            Some(rect(0, 0, 1920, 32))
+        );
+        // A rounded dock (a rectangle per corner row): its extents.
+        let dock = [
+            rect(708, 1100, 504, 1),
+            rect(704, 1101, 512, 2),
+            rect(702, 1103, 516, 81),
+        ];
+        assert_eq!(static_source(&dock, output), Some(rect(702, 1100, 516, 84)));
+        // At 150% a 32 px bar is 48 frame pixels: the copy is the output's
+        // physical size, so the rectangle is unchanged by scale.
+        assert_eq!(
+            static_source(&[rect(0, 0, 2880, 48)], rect(0, 0, 2880, 1800)),
+            Some(rect(0, 0, 2880, 48))
+        );
+        // Clipped to the output; nothing on it, nothing drawn.
+        assert_eq!(
+            static_source(&[rect(1900, -10, 100, 40)], output),
+            Some(rect(1900, 0, 20, 30))
+        );
+        assert_eq!(static_source(&[rect(2000, 0, 10, 10)], output), None);
+        assert_eq!(static_source(&[], output), None);
+        // The copy's sigma is half the radius, as the live blur's.
+        assert_eq!(behind(vec![rect(0, 0, 1, 1)], 30.0).static_sigma(), 15.0);
+    }
+
+    #[test]
+    fn a_static_blur_samples_nothing_so_its_damage_does_not_spread() {
+        let output = rect(0, 0, 1280, 800);
+        let mut bar = behind(vec![rect(0, 0, 1280, 32)], 24.0);
+        let near = vec![rect(600, 40, 4, 4)];
+        // Live: a clock ticking under the padding repaints the sample.
+        assert!(expand_damage(near.clone(), &[bar.clone()], output).len() > 1);
+        assert!(bar.scene_sample().is_some());
+        // Static: the copy does not change with the scene.
+        bar.is_static = true;
+        assert_eq!(expand_damage(near.clone(), &[bar.clone()], output), near);
+        assert_eq!(bar.scene_sample(), None);
+        assert!(bar.sample().is_some(), "still a marker for its own changes");
+    }
+
+    #[test]
+    fn a_whole_window_blur_goes_beneath_its_lowest_subsurface() {
+        // Front to back: a popup, the toplevel, GTK's offloaded content
+        // placed below it, its black backing, then another window.
+        let ids = ["popup", "toplevel", "offload", "backing", "other"];
+        let tree = ["toplevel", "offload", "backing"];
+        assert_eq!(tree_end(ids.iter(), 1, &tree), 3);
+        // A subsurface placed above the toplevel comes before it and does
+        // not move the blur.
+        assert_eq!(tree_end(ids.iter(), 1, &["above", "toplevel"]), 1);
+        // A client's own region stays beneath its surface.
+        assert_eq!(tree_end(ids.iter(), 1, &[] as &[&str]), 1);
+        // Never past the end of the scene.
+        assert_eq!(tree_end(ids.iter(), 4, &["other", "x"]), 4);
+    }
+
+    /// The composite's colour effect, through the CPU reference its GLSL
+    /// follows (`tuna_shell_control::blur_effect`), for backdrop 0.6 under
+    /// source 0.3 at full alpha: each of `color.glsl`'s first 14 modes
+    /// worked by hand, after the frame's clamp to [0, 1].
+    #[test]
+    fn blend_modes_match_color_glsl_reference_values() {
+        use tuna_shell_control::blur_effect::apply_all;
+        const B: f32 = 0.6;
+        const S: f32 = 0.3;
+        let expected = [
+            0.3,                                 // Normal
+            0.18,                                // Multiply
+            0.72,                                // Screen
+            1.0 - 2.0 * 0.4 * 0.7,               // Overlay (backdrop >= 0.5)
+            0.3,                                 // Darken
+            0.6,                                 // Lighten
+            0.0,                                 // Plus darker (-0.1, clamped)
+            0.9,                                 // Plus lighter
+            0.6 / 0.7,                           // Color dodge
+            0.0,                                 // Color burn (1 - 0.4 / 0.3, clamped)
+            2.0 * 0.3 * 0.6,                     // Hard light (source < 0.5)
+            B - (1.0 - 2.0 * S) * B * (1.0 - B), // Soft light (source < 0.5)
+            0.3,                                 // Difference
+            0.6 + 0.3 - 2.0 * 0.18,              // Exclusion
+        ];
+        for (mode, want) in expected.iter().enumerate() {
+            let effect = BlurEffect::Color {
+                rgba_milli: [300, 300, 300, 1000],
+                blend_mode: mode as u8,
+            };
+            let got = apply_all(&[effect], [B; 3], 0.0);
+            for c in got {
+                assert!((c - want).abs() < 1e-5, "mode {mode}: {c} vs {want}");
+            }
         }
     }
 
@@ -1219,6 +1275,21 @@ mod tests {
         alpha: f32,
         mark: Option<PhysicalRect>,
     ) -> Vec<u8> {
+        draw_with(renderer, size, transform, blur, (radius, alpha), &[], mark)
+    }
+
+    /// [`draw`] with Blur my Shell's `effects` after the blur, at
+    /// (radius, alpha).
+    #[cfg(feature = "drm")]
+    fn draw_with(
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        size: (i32, i32),
+        transform: smithay::utils::Transform,
+        blur: &[PhysicalRect],
+        (radius, alpha): (f32, f32),
+        effects: &[BlurEffect],
+        mark: Option<PhysicalRect>,
+    ) -> Vec<u8> {
         use smithay::backend::allocator::Fourcc;
         use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
         use smithay::utils::{Buffer, Size};
@@ -1238,16 +1309,7 @@ mod tests {
             frame
                 .clear(Color32F::new(1.0, 1.0, 1.0, 1.0), &stripes)
                 .unwrap();
-            draw_behind(
-                &mut frame,
-                blur,
-                radius,
-                alpha,
-                1.0,
-                &EffectParams::default(),
-                full,
-            )
-            .unwrap();
+            draw_behind(&mut frame, blur, radius, alpha, 1.0, effects, full).unwrap();
             if let Some(mark) = mark {
                 Frame::draw_solid(&mut frame, full, &[mark], Color32F::new(1.0, 0.0, 0.0, 1.0))
                     .unwrap();
@@ -1346,13 +1408,131 @@ mod tests {
         drop(renderer);
     }
 
+    /// Blur my Shell's effects on the GPU against their CPU reference
+    /// (`tuna_shell_control::blur_effect`): every blend mode of a colour
+    /// over the blurred grey, a luminosity and a noise, and a colour over
+    /// an unblurred backdrop (radius 0) changing only the region.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn effects_draw_as_their_cpu_reference_after_the_blur() {
+        use smithay::utils::Transform;
+        use tuna_shell_control::blur_effect::{apply_all, BLEND_MODES};
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let size = (160, 120);
+        let region = rect(40, 30, 64, 48);
+        let plain = draw(
+            &mut renderer,
+            size,
+            Transform::Normal,
+            &[region],
+            8.0,
+            1.0,
+            None,
+        );
+        // The middle of the region, where the stripes blur to an even grey.
+        let at = |frame: &[u8]| {
+            let i = ((30 + 24) * 160 + 40 + 32) * 4;
+            [0, 1, 2].map(|c| f32::from(frame[i + c]) / 255.0)
+        };
+        let grey = at(&plain);
+        let mut effects: Vec<BlurEffect> = (0..BLEND_MODES.len() as u8)
+            .map(|blend_mode| BlurEffect::Color {
+                rgba_milli: [900, 300, 100, 700],
+                blend_mode,
+            })
+            .collect();
+        effects.push(BlurEffect::Luminosity {
+            brightness_shift_milli: 100,
+            brightness_multiplicator_milli: 1200,
+            contrast_milli: 1300,
+            contrast_center_milli: 400,
+            saturation_multiplicator_milli: 1500,
+        });
+        for effect in effects {
+            let frame = draw_with(
+                &mut renderer,
+                size,
+                Transform::Normal,
+                &[region],
+                (8.0, 1.0),
+                &[effect],
+                None,
+            );
+            let want = apply_all(&[effect], grey, 0.0);
+            let got = at(&frame);
+            for c in 0..3 {
+                assert!(
+                    (got[c] - want[c]).abs() <= 3.0 / 255.0,
+                    "{effect:?}: {got:?} != {want:?} over {grey:?}"
+                );
+            }
+        }
+        // Noise toward black: never brighter, never darker than the
+        // amount allows, and not one flat change.
+        let noise = BlurEffect::Noise {
+            noise_milli: 500,
+            lightness_milli: 0,
+        };
+        let frame = draw_with(
+            &mut renderer,
+            size,
+            Transform::Normal,
+            &[region],
+            (8.0, 1.0),
+            &[noise],
+            None,
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for y in 40..70 {
+            for x in 50..90 {
+                let i = (y * 160 + x) * 4;
+                let (before, after) = (i32::from(plain[i]), i32::from(frame[i]));
+                assert!(
+                    after <= before + 1 && after >= before / 2 - 1,
+                    "{before} {after}"
+                );
+                seen.insert(after - before);
+            }
+        }
+        assert!(seen.len() > 4, "noise is a flat change: {seen:?}");
+        // Radius 0: the colour over the sharp stripes, only in the region.
+        let sharp = draw(&mut renderer, size, Transform::Normal, &[], 0.0, 1.0, None);
+        let red = BlurEffect::Color {
+            rgba_milli: [1000, 0, 0, 1000],
+            blend_mode: 0,
+        };
+        let tinted = draw_with(
+            &mut renderer,
+            size,
+            Transform::Normal,
+            &[region],
+            (0.0, 1.0),
+            &[red],
+            None,
+        );
+        let marked = draw(
+            &mut renderer,
+            size,
+            Transform::Normal,
+            &[],
+            0.0,
+            1.0,
+            Some(region),
+        );
+        assert_eq!(changed(&sharp, &tinted), changed(&sharp, &marked));
+        drop(renderer);
+    }
+
     /// A grey 64x64 frame through `draw_behind` with `effects`: the centre
     /// pixel (RGBA in memory).
     #[cfg(feature = "drm")]
     fn draw_tinted(
         renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
         grey: f32,
-        effects: &EffectParams,
+        effects: &[BlurEffect],
     ) -> [u8; 4] {
         use smithay::backend::allocator::Fourcc;
         use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
@@ -1385,8 +1565,8 @@ mod tests {
         ]
     }
 
-    /// The composite's colour tint on the GPU: the default leaves grey
-    /// grey, Normal red paints red, Multiply black paints black.
+    /// The composite's colour effect on the GPU: no effects leave grey
+    /// grey, a Normal red paints red, a Multiply black paints black.
     #[cfg(feature = "drm")]
     #[test]
     fn a_colour_tint_draws_through_the_composite() {
@@ -1394,17 +1574,16 @@ mod tests {
             eprintln!("background blur GL test skipped: no surfaceless EGL");
             return;
         };
-        let grey = draw_tinted(&mut renderer, 0.5, &EffectParams::default());
+        let grey = draw_tinted(&mut renderer, 0.5, &[]);
         let spread = grey[..3].iter().max().unwrap() - grey[..3].iter().min().unwrap();
-        assert!(spread <= 3, "default tinted the grey: {grey:?}");
+        assert!(spread <= 3, "no effects tinted the grey: {grey:?}");
         let red = draw_tinted(
             &mut renderer,
             0.5,
-            &EffectParams {
-                color: [1.0, 0.0, 0.0, 1.0],
+            &[BlurEffect::Color {
+                rgba_milli: [1000, 0, 0, 1000],
                 blend_mode: 0,
-                ..EffectParams::default()
-            },
+            }],
         );
         assert!(
             red[0] >= 250 && red[1] <= 5 && red[2] <= 5,
@@ -1413,11 +1592,10 @@ mod tests {
         let black = draw_tinted(
             &mut renderer,
             0.5,
-            &EffectParams {
-                color: [0.0, 0.0, 0.0, 1.0],
+            &[BlurEffect::Color {
+                rgba_milli: [0, 0, 0, 1000],
                 blend_mode: 1,
-                ..EffectParams::default()
-            },
+            }],
         );
         assert!(
             black[0] <= 5 && black[1] <= 5 && black[2] <= 5,
@@ -1427,48 +1605,56 @@ mod tests {
         drop(renderer);
     }
 
-    /// Every blend mode through the shader, against [`apply_color`]: a
-    /// wrong GLSL formula for any mode fails here, not only in the Rust
-    /// mirror. The backdrop is 102/255 grey (exact in 8 bits) with no
-    /// grain, and the tint has three different channels so each mode
-    /// gives a distinct colour.
+    /// Every blend mode through the shader against the CPU reference
+    /// (`tuna_shell_control::blur_effect::apply_all`): a wrong GLSL
+    /// formula for any mode fails here, not only in the Rust mirror. The
+    /// backdrop is a flat grey (the blur leaves it flat; its drawn value,
+    /// Mutter's grain included, is the reference's input), and the colour
+    /// has three different channels so each mode gives a distinct result.
+    /// Partial alpha exercises the mix; an index past the list (which
+    /// `decode_frame` rejects) draws as Normal.
     #[cfg(feature = "drm")]
     #[test]
     fn every_blend_mode_matches_the_reference_on_the_gpu() {
+        use tuna_shell_control::blur_effect::{apply_all, BLEND_MODES};
         let Some(mut renderer) = headless_renderer() else {
             eprintln!("background blur GL test skipped: no surfaceless EGL");
             return;
         };
-        let backdrop = 102.0 / 255.0;
-        let tint = [0.75, 0.25, 0.55];
-        let mut cases: Vec<(u32, u32, f32)> = (0..BLEND_MODES).map(|m| (m, m, 1.0)).collect();
-        // Partial alpha exercises the mix; an unsupported index draws as Normal.
-        cases.extend([(0, 0, 0.5), (1, 1, 0.5), (11, 11, 0.3), (99, 0, 1.0)]);
-        for (mode, reference_mode, alpha) in cases {
-            let drawn = draw_tinted(
-                &mut renderer,
-                backdrop,
-                &EffectParams {
-                    noise: 0.0,
-                    color: [tint[0], tint[1], tint[2], alpha],
-                    blend_mode: mode,
-                    ..EffectParams::default()
-                },
-            );
-            let expected = apply_color(
-                reference_mode,
-                [backdrop; 3],
-                [tint[0], tint[1], tint[2], alpha],
-            );
+        let grey = 102.0 / 255.0;
+        let plain = draw_tinted(&mut renderer, grey, &[]);
+        let backdrop = [0, 1, 2].map(|c| f32::from(plain[c]) / 255.0);
+        let tint = [750, 250, 550];
+        let mut cases: Vec<(u8, u16)> = (0..BLEND_MODES.len() as u8).map(|m| (m, 1000)).collect();
+        cases.extend([(0, 500), (1, 500), (11, 300), (99, 1000)]);
+        for (blend_mode, alpha) in cases {
+            let effect = BlurEffect::Color {
+                rgba_milli: [tint[0], tint[1], tint[2], alpha],
+                blend_mode,
+            };
+            let drawn = draw_tinted(&mut renderer, grey, &[effect]);
+            let expected = apply_all(&[effect], backdrop, 0.0);
             for channel in 0..3 {
                 let want = expected[channel] * 255.0;
                 assert!(
-                    (f32::from(drawn[channel]) - want).abs() <= 2.0,
-                    "mode {mode} alpha {alpha}: channel {channel} drew {drawn:?}, \
+                    (f32::from(drawn[channel]) - want).abs() <= 3.0,
+                    "mode {blend_mode} alpha {alpha}: channel {channel} drew {drawn:?}, \
                      reference {expected:?}"
                 );
             }
         }
+        let past = BlurEffect::Color {
+            rgba_milli: [750, 250, 550, 1000],
+            blend_mode: 99,
+        };
+        let normal = BlurEffect::Color {
+            rgba_milli: [750, 250, 550, 1000],
+            blend_mode: 0,
+        };
+        assert_eq!(
+            apply_all(&[past], backdrop, 0.0),
+            apply_all(&[normal], backdrop, 0.0)
+        );
         // Release the GL context before the surfaceless display drops.
         drop(renderer);
     }
@@ -1517,16 +1703,7 @@ mod tests {
                 Color32F::new(source[0], source[1], source[2], 1.0),
             )
             .unwrap();
-        draw_behind(
-            &mut frame,
-            &[full],
-            8.0,
-            1.0,
-            1.0,
-            &EffectParams::default(),
-            full,
-        )
-        .unwrap();
+        draw_behind(&mut frame, &[full], 8.0, 1.0, 1.0, &[], full).unwrap();
         let mut pixel = [0.0f32; 4];
         frame
             .with_context(|gl| unsafe {

@@ -31,8 +31,11 @@ use smithay::reexports::wayland_server::{
 };
 use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::compositor::{
-    get_region_attributes, with_states, Cacheable, RectangleKind, RegionAttributes,
+    get_region_attributes, with_states, with_surface_tree_downward, Cacheable, RectangleKind,
+    RegionAttributes, TraversalAction,
 };
+
+use tuna_shell_control::{BlurEffect, BlurPart, PartBlurStyle, MAX_BLUR_EFFECTS};
 
 use crate::State;
 
@@ -53,22 +56,51 @@ pub(crate) struct BackgroundEffects {
     /// nothing (Blur my Shell's applications, [`WindowBlurPolicy`]): each
     /// toplevel surface with its window frame's region, surface-local.
     windows: Vec<WindowRegion>,
-    /// The shell's own surfaces, which take [`BlurStyle`] too.
-    shell: Vec<Weak<WlSurface>>,
-    style: BlurStyle,
+    /// The shell's own surfaces, which take their part's [`BlurStyle`]
+    /// too.
+    shell: Vec<(Weak<WlSurface>, BlurPart)>,
+    /// Each Blur my Shell part's look, by [`BlurPart::index`].
+    styles: [BlurStyle; 5],
+    /// The parts drawn with Blur my Shell's static blur.
+    statics: StaticBlur,
 }
 
-/// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
+/// Blur my Shell's `static-blur` (the shell's `SetStaticBlur`): the parts
+/// drawn over the wallpaper blurred once instead of the live scene.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StaticBlur {
+    pub panel: bool,
+    pub dash: bool,
+    pub popups: bool,
+    pub windows: bool,
+}
+
+impl StaticBlur {
+    /// Whether a surface of `part` is drawn static. The app folder dialog
+    /// has no `static-blur` in Blur my Shell: always live.
+    pub fn of(&self, part: BlurPart) -> bool {
+        match part {
+            BlurPart::Panel => self.panel,
+            BlurPart::DashToDock => self.dash,
+            BlurPart::Popup => self.popups,
+            BlurPart::AppFolder => false,
+            BlurPart::Applications => self.windows,
+        }
+    }
+}
+
+/// Blur my Shell's look for one part (its pipeline's blur `sigma` and
+/// `brightness`, then its other effects), for the shell's surfaces and
 /// the windows blurred behind as a whole; other clients' regions keep
 /// Mutter's look.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlurStyle {
     /// Blur radius, logical pixels (twice the gaussian's sigma).
     pub radius: f64,
     /// What the blurred backdrop is multiplied by.
     pub brightness: f32,
-    /// Saturation, grain and colour tint of the composite.
-    pub effects: crate::background_blur::EffectParams,
+    /// Drawn in order after the blur (`background_blur::COMPOSITE`).
+    pub effects: Vec<BlurEffect>,
 }
 
 impl Default for BlurStyle {
@@ -77,7 +109,7 @@ impl Default for BlurStyle {
         Self {
             radius: crate::background_blur::BLUR_RADIUS,
             brightness: 1.0,
-            effects: crate::background_blur::EffectParams::default(),
+            effects: Vec::new(),
         }
     }
 }
@@ -90,8 +122,41 @@ impl BlurStyle {
         Self {
             radius: f64::from(sigma.min(100)) * 2.0,
             brightness: (brightness_milli.min(2000) as f32) / 1000.0,
-            effects: crate::background_blur::EffectParams::default(),
+            effects: Vec::new(),
         }
+    }
+
+    /// From one of `SetBlurStyles`' styles: as [`Self::from_wire`], with
+    /// its effects (at most [`MAX_BLUR_EFFECTS`], each valid).
+    pub fn from_part(style: &PartBlurStyle) -> Self {
+        Self {
+            effects: style
+                .effects
+                .iter()
+                .copied()
+                .filter(BlurEffect::valid)
+                .take(MAX_BLUR_EFFECTS)
+                .collect(),
+            ..Self::from_wire(style.sigma, style.brightness_milli)
+        }
+    }
+
+    fn hash_into(&self, hasher: &mut impl Hasher) {
+        (self.radius.to_bits(), self.brightness.to_bits()).hash(hasher);
+        self.effects.hash(hasher);
+    }
+}
+
+/// The Blur my Shell part a shell layer surface of `namespace` belongs
+/// to: the bar, the dash (and dock), the app folder dialog, or a pop-up
+/// (menus, banners, OSDs, switchers, dialogs and everything else).
+pub fn part_of_namespace(namespace: &str) -> BlurPart {
+    use tuna_shell_control::layer_namespaces as ns;
+    match namespace {
+        ns::GTK_PANEL_NAMESPACE | ns::PANEL_NAMESPACE => BlurPart::Panel,
+        ns::DASH_NAMESPACE | ns::DOCK_NAMESPACE => BlurPart::DashToDock,
+        ns::FOLDER_DIALOG_NAMESPACE => BlurPart::AppFolder,
+        _ => BlurPart::Popup,
     }
 }
 
@@ -188,9 +253,23 @@ pub(crate) struct Blurred {
     pub rects: Vec<Rectangle<i32, Logical>>,
     /// The surface's size (its viewport destination).
     pub size: Size<i32, Logical>,
-    /// The shell's own surface, or a window blurred behind as a whole:
-    /// drawn with the [`BlurStyle`].
-    pub styled: bool,
+    /// The look of the shell's own surface's part, or of a window
+    /// blurred behind as a whole (`applications`); `None` keeps Mutter's.
+    pub style: Option<BlurStyle>,
+    /// Drawn over the wallpaper blurred once ([`StaticBlur`]), not the
+    /// live scene. Only styled surfaces can be.
+    pub static_blur: bool,
+    /// The region's hash, for the renderer to change `commit` by.
+    pub hash: usize,
+    /// A window blurred behind as a whole (Blur my Shell's application
+    /// blur): the render element ids of its whole subsurface tree, so the
+    /// blur goes beneath all of it. GTK offloads a maximized or fullscreen
+    /// window's GL content (Ghostty, video) into a subsurface placed
+    /// *below* the toplevel and punches a hole for it; a blur drawn just
+    /// under the toplevel would cover that content with a blurred copy of
+    /// itself. Empty for a client's own blur region, which stays beneath
+    /// the surface that asked for it, as in Mutter.
+    pub tree: Vec<Id>,
 }
 
 impl BackgroundEffects {
@@ -202,23 +281,62 @@ impl BackgroundEffects {
             blur_supported: false,
             windows: Vec::new(),
             shell: Vec::new(),
-            style: BlurStyle::default(),
+            styles: Default::default(),
+            statics: StaticBlur::default(),
         }
     }
 
-    /// The shell's surfaces now (they take the [`BlurStyle`]).
-    pub(crate) fn set_shell_surfaces(&mut self, surfaces: Vec<WlSurface>) {
-        self.shell = surfaces.iter().map(|s| s.downgrade()).collect();
+    /// The shell's surfaces now, each with its part (they take its
+    /// [`BlurStyle`]).
+    pub(crate) fn set_shell_surfaces(&mut self, surfaces: Vec<(WlSurface, BlurPart)>) {
+        self.shell = surfaces
+            .iter()
+            .map(|(s, part)| (s.downgrade(), *part))
+            .collect();
     }
 
-    /// Blur my Shell's sigma and brightness.
+    /// Blur my Shell's static-blur parts.
+    pub(crate) fn set_static(&mut self, statics: StaticBlur) {
+        self.statics = statics;
+    }
+
+    /// The static-blur parts in force.
+    pub(crate) fn statics(&self) -> StaticBlur {
+        self.statics
+    }
+
+    /// Whether the shell surface `surface` is blurred static now (its
+    /// part's `static-blur`).
+    pub(crate) fn is_static(&self, surface: &WlSurface) -> bool {
+        self.shell
+            .iter()
+            .find(|(weak, _)| weak.upgrade().ok().as_ref() == Some(surface))
+            .is_some_and(|(_, part)| self.statics.of(*part))
+    }
+
+    /// Whether the window `surface` is blurred behind static now.
+    pub(crate) fn is_static_window(&self, surface: &WlSurface) -> bool {
+        self.statics.windows
+            && self
+                .windows
+                .iter()
+                .any(|(weak, _)| weak.upgrade().ok().as_ref() == Some(surface))
+    }
+
+    /// Blur my Shell's sigma and brightness for every part
+    /// (`SetBlurStyle`), without effects.
     pub(crate) fn set_style(&mut self, style: BlurStyle) {
-        self.style = style;
+        self.styles = std::array::from_fn(|_| style.clone());
     }
 
-    /// The style in force.
-    pub(crate) fn style(&self) -> BlurStyle {
-        self.style
+    /// One part's look (`SetBlurStyles`).
+    pub(crate) fn set_part_style(&mut self, part: BlurPart, style: BlurStyle) {
+        self.styles[part.index()] = style;
+    }
+
+    /// `part`'s style in force.
+    pub(crate) fn style(&self, part: BlurPart) -> &BlurStyle {
+        &self.styles[part.index()]
     }
 
     /// The windows blurred behind as a whole now: toplevel surfaces with
@@ -273,20 +391,32 @@ impl BackgroundEffects {
             .filter_map(|weak| weak.upgrade().ok())
             .filter_map(|surface| {
                 let rects = blur_region(&surface)?;
-                let styled = self
+                let part = self
                     .shell
                     .iter()
-                    .any(|weak| weak.upgrade().ok().as_ref() == Some(&surface));
-                Some((surface, rects, styled))
+                    .find(|(weak, _)| weak.upgrade().ok().as_ref() == Some(&surface))
+                    .map(|(_, part)| *part);
+                Some((surface, rects, part))
             });
         let windows = self
             .windows
             .iter()
-            .filter_map(|(weak, region)| Some((weak.upgrade().ok()?, region.clone(), true)))
-            .filter(|(surface, _, _)| blur_region(surface).is_none());
+            .filter_map(|(weak, region)| {
+                Some((
+                    weak.upgrade().ok()?,
+                    region.clone(),
+                    Some(BlurPart::Applications),
+                ))
+            })
+            .filter(|(surface, _, _)| blur_region(surface).is_none())
+            .map(|(surface, rects, part)| {
+                let tree = surface_tree(&surface);
+                (surface, rects, part, tree)
+            });
         requested
+            .map(|(surface, rects, part)| (surface, rects, part, Vec::new()))
             .chain(windows)
-            .filter_map(|(surface, rects, styled)| {
+            .filter_map(|(surface, rects, part, tree)| {
                 let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
@@ -310,25 +440,42 @@ impl BackgroundEffects {
                 for rect in &rects {
                     (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h).hash(&mut hasher);
                 }
-                // A new sigma or brightness repaints the styled blur.
-                if styled {
-                    (self.style.radius.to_bits(), self.style.brightness.to_bits())
-                        .hash(&mut hasher);
-                    let e = self.style.effects;
-                    (e.saturation.to_bits(), e.noise.to_bits(), e.blend_mode).hash(&mut hasher);
-                    e.color.map(f32::to_bits).hash(&mut hasher);
+                // A new look repaints the styled blur.
+                let style = part.map(|part| self.style(part).clone());
+                if let Some(style) = &style {
+                    style.hash_into(&mut hasher);
                 }
+                // Turning static blur on or off repaints it too.
+                let still = part.is_some_and(|part| self.statics.of(part));
+                still.hash(&mut hasher);
+                let hash = hasher.finish() as usize;
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
                     marker,
-                    commit: CommitCounter::from(hasher.finish() as usize),
+                    commit: CommitCounter::from(hash),
                     rects,
                     size,
-                    styled,
+                    style,
+                    static_blur: still,
+                    hash,
+                    tree,
                 })
             })
             .collect()
     }
+}
+
+/// The render element ids of `surface` and every subsurface beneath it.
+fn surface_tree(surface: &WlSurface) -> Vec<Id> {
+    let mut ids = Vec::new();
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |surface, _, _| ids.push(Id::from_wayland_resource(surface)),
+        |_, _, _| true,
+    );
+    ids
 }
 
 /// The surface's committed blur region, surface-local and unclipped
@@ -552,6 +699,38 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for State {
 mod tests {
 
     #[test]
+    fn static_blur_follows_each_parts_key() {
+        use super::{part_of_namespace, StaticBlur};
+        use tuna_shell_control::{
+            BlurPart, DASH_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
+        };
+        // Blur my Shell's defaults: the bar and the dock static, pop-ups
+        // and windows live.
+        let upstream = StaticBlur {
+            panel: true,
+            dash: true,
+            popups: false,
+            windows: false,
+        };
+        assert!(upstream.of(part_of_namespace(GTK_PANEL_NAMESPACE)));
+        assert!(upstream.of(part_of_namespace(DASH_NAMESPACE)));
+        assert!(!upstream.of(part_of_namespace(GTK_BANNERS_NAMESPACE)));
+        assert!(!upstream.of(BlurPart::Applications));
+        let all = StaticBlur {
+            panel: true,
+            dash: true,
+            popups: true,
+            windows: true,
+        };
+        assert!(all.of(BlurPart::Popup) && all.of(BlurPart::Applications));
+        // The app folder dialog has no static-blur key: always live.
+        assert!(!all.of(BlurPart::AppFolder));
+        for part in BlurPart::ALL {
+            assert!(!StaticBlur::default().of(part), "{part:?}");
+        }
+    }
+
+    #[test]
     fn window_blur_names_an_app_by_id_or_last_part_and_never_an_exception() {
         use super::WindowBlurPolicy;
         let policy = WindowBlurPolicy {
@@ -670,6 +849,50 @@ mod tests {
         }
         let clipped = clip(&rects, (120, 80).into());
         assert_eq!(area(&clipped), 100 * 80 - 10 * 10 + 20 * 30);
+    }
+
+    #[test]
+    fn each_shell_surface_takes_its_parts_style() {
+        use tuna_shell_control::layer_namespaces as ns;
+        assert_eq!(part_of_namespace(ns::GTK_PANEL_NAMESPACE), BlurPart::Panel);
+        assert_eq!(part_of_namespace(ns::DASH_NAMESPACE), BlurPart::DashToDock);
+        assert_eq!(
+            part_of_namespace(ns::FOLDER_DIALOG_NAMESPACE),
+            BlurPart::AppFolder
+        );
+        for popup in [
+            ns::OSD_NAMESPACE,
+            ns::GTK_BANNERS_NAMESPACE,
+            ns::SWITCHER_NAMESPACE,
+        ] {
+            assert_eq!(part_of_namespace(popup), BlurPart::Popup);
+        }
+        let color = BlurEffect::Color {
+            rgba_milli: [1000, 1000, 1000, 500],
+            blend_mode: 3,
+        };
+        let style = BlurStyle::from_part(&PartBlurStyle {
+            part: BlurPart::Panel,
+            sigma: 15,
+            brightness_milli: 1000,
+            effects: vec![
+                color,
+                BlurEffect::Color {
+                    rgba_milli: [0; 4],
+                    blend_mode: 99,
+                },
+            ],
+        });
+        assert_eq!(style.radius, 30.0);
+        assert_eq!(style.effects, vec![color], "an invalid effect is dropped");
+        let wild = BlurStyle::from_part(&PartBlurStyle {
+            part: BlurPart::Popup,
+            sigma: u32::MAX,
+            brightness_milli: u32::MAX,
+            effects: vec![color; 20],
+        });
+        assert_eq!((wild.radius, wild.brightness), (200.0, 2.0));
+        assert_eq!(wild.effects.len(), MAX_BLUR_EFFECTS);
     }
 
     #[test]

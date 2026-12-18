@@ -33,10 +33,12 @@
 //! same contrast ([`Tint::over_brightness`]): Blur my Shell's 0.6 shows
 //! much more of the blur, as it does in GNOME.
 
+use crate::blur_my_shell::ComponentStyle;
 use crate::gtk;
 use gtk::prelude::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
+use tuna_shell_control::{BlurPart, PartBlurStyle};
 
 /// Tuna's shell blur settings.
 pub const SCHEMA: &str = "org.tuna.shell.blur";
@@ -59,6 +61,7 @@ pub const DASH_SCHEMA: &str = "org.tuna.shell.blur-my-shell.dash-to-dock";
 pub const POPUP_SCHEMA: &str = "org.tuna.shell.blur-my-shell.popup";
 pub const APPFOLDER_SCHEMA: &str = "org.tuna.shell.blur-my-shell.appfolder";
 pub const OVERVIEW_SCHEMA: &str = "org.tuna.shell.blur-my-shell.overview";
+pub const LOCKSCREEN_SCHEMA: &str = "org.tuna.shell.blur-my-shell.lockscreen";
 /// GNOME's `color-scheme`: Blur my Shell's light or dark pipelines.
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 
@@ -132,6 +135,30 @@ pub fn window_blur(apps: Option<&gio::Settings>, on: bool) -> WindowBlur {
         except: list("blacklist"),
     }
 }
+/// Blur my Shell's `static-blur` per part, for `SetStaticBlur`: the
+/// compositor draws the wallpaper blurred once behind these instead of
+/// blurring the live scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StaticParts {
+    pub panel: bool,
+    pub dash: bool,
+    pub popups: bool,
+    pub windows: bool,
+}
+
+/// The `static-blur` keys of Blur my Shell's parts (`bms`) and its
+/// applications (`apps`), with the extension's defaults: the bar and
+/// the dock static, pop-ups and windows live.
+pub fn static_parts(bms: &BlurMyShell, apps: Option<&gio::Settings>) -> StaticParts {
+    use crate::blur_my_shell::flag;
+    StaticParts {
+        panel: flag(bms.panel.as_ref(), "static-blur", true),
+        dash: flag(bms.dash.as_ref(), "static-blur", true),
+        popups: flag(bms.popup.as_ref(), "static-blur", false),
+        windows: flag(apps, "static-blur", false),
+    }
+}
+
 /// GNOME's high contrast key lives here.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 /// The class a blurred part carries.
@@ -272,21 +299,61 @@ const FOLDER_TINT: Tint = Tint {
     alpha: 0.8,
 };
 
-/// How the blurred parts look besides what is blurred: Blur my Shell's
-/// `brightness` (what the compositor multiplies the backdrop by) and its
-/// transparent dock style.
+/// How the blurred parts look besides what is blurred: for each part the
+/// brightest backdrop it can show (white times Blur my Shell's
+/// `brightness`, then its pipeline's effects:
+/// [`tuna_shell_control::blur_effect::brightest`]), which its tint keeps
+/// white text readable over, and the transparent dock style.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    pub brightness: f64,
+    pub panel: f64,
+    pub dash: f64,
+    /// Quick settings and the other pop-ups.
+    pub popup: f64,
+    pub app_folder: f64,
     pub dash_transparent: bool,
+    /// The screenshot panel's corners (`screenshot-corner-radius` with
+    /// `override-corner-radii`), or `None` for GNOME's 32 px.
+    pub screenshot_radius: Option<u32>,
 }
 
 impl Default for Look {
     /// Mutter's blur, GNOME's colours.
     fn default() -> Self {
+        Self::uniform(1.0)
+    }
+}
+
+impl Look {
+    /// Every part's backdrop at most `brightest`.
+    pub fn uniform(brightest: f64) -> Self {
         Self {
-            brightness: 1.0,
+            panel: brightest,
+            dash: brightest,
+            popup: brightest,
+            app_folder: brightest,
             dash_transparent: false,
+            screenshot_radius: None,
+        }
+    }
+
+    /// From each part's look as sent to the compositor.
+    pub fn of(styles: &[PartBlurStyle], dash_transparent: bool) -> Self {
+        let brightest = |part: BlurPart| {
+            styles.iter().find(|s| s.part == part).map_or(1.0, |s| {
+                f64::from(tuna_shell_control::blur_effect::brightest(
+                    s.brightness_milli as f32 / 1000.0,
+                    &s.effects,
+                ))
+            })
+        };
+        Self {
+            panel: brightest(BlurPart::Panel),
+            dash: brightest(BlurPart::DashToDock),
+            popup: brightest(BlurPart::Popup),
+            app_folder: brightest(BlurPart::AppFolder),
+            dash_transparent,
+            screenshot_radius: None,
         }
     }
 }
@@ -301,12 +368,12 @@ fn css_for(blurred: &Blurred, look: Look) -> String {
     let blur = format!("backdrop-filter: blur({RADIUS_PX}px);");
     let [hover, open, open_hover] = PANEL_HIGHLIGHTS;
     let bar = "window.tuna-panel.tuna-blur";
-    let b = look.brightness;
     let dash = if look.dash_transparent {
-        transparent_dash(b)
+        transparent_dash(look.dash)
     } else {
-        DASH_TINT.over_brightness(b)
+        DASH_TINT.over_brightness(look.dash)
     };
+    let b = look.popup;
     let mut css = format!(
         "{bar} {{ background-color: transparent; }}
 window.tuna-panel > box {{
@@ -334,13 +401,13 @@ window.tuna-panel > box {{
 popover.tuna-qs.tuna-blur > contents {{ background-color: {qs}; {blur} }}
 popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed}; }}
 ",
-        panel = PANEL_TINT.over_brightness(b).css(),
+        panel = PANEL_TINT.over_brightness(look.panel).css(),
         dash = dash.css(),
         qs = QUICK_SETTINGS_TINT.over_brightness(b).css(),
         qs_dimmed = QUICK_SETTINGS_DIMMED_TINT.over_brightness(b).css(),
     );
     let popups = blurred.popups;
-    let mut rule = |on: bool, selector: &str, tint: Tint| {
+    let mut rule = |on: bool, selector: &str, tint: Tint, b: f64| {
         if on {
             css.push_str(&format!(
                 "{selector} {{ background-color: {}; {blur} }}\n",
@@ -352,30 +419,137 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
         popups.menus,
         "popover.tuna-shell-popover:not(.tuna-qs):not(.tuna-cal) > contents",
         MENU_TINT,
+        b,
     );
-    rule(popups.calendar, "popover.tuna-cal > contents", MENU_TINT);
+    rule(popups.calendar, "popover.tuna-cal > contents", MENU_TINT, b);
     rule(
         popups.notifications,
         "window.tuna-banners .message.banner",
         BANNER_TINT,
+        b,
     );
-    rule(popups.osds, "window.tuna-osd .osd-window", OSD_TINT);
+    rule(popups.osds, "window.tuna-osd .osd-window", OSD_TINT, b);
     rule(
         popups.switchers,
         ".tuna-switcher .switcher-list:not(.window-switcher)",
         OSD_TINT,
+        b,
     );
     rule(
         popups.dialogs,
         ".tuna-end-session .modal-dialog, .tuna-audio-device-selection .modal-dialog, .tuna-close-dialog .modal-dialog",
         MENU_TINT,
+        b,
     );
     rule(
         blurred.app_folder,
         "window.tuna-folder-dialog .app-folder-dialog",
         FOLDER_TINT,
+        look.app_folder,
     );
+    rule(
+        popups.candidates,
+        "window.tuna-ibus-candidates .candidate-popup-content",
+        MENU_TINT,
+        look.popup,
+    );
+    // The session's keyboard; the lock prompt's own stays opaque, as the
+    // extension's keyboard surface is the session's.
+    rule(
+        popups.keyboard,
+        "window.tuna-osk #keyboard",
+        OSD_TINT,
+        look.popup,
+    );
+    rule(
+        popups.screenshot,
+        "window.tuna-screenshot-ui .screenshot-ui-panel",
+        OSD_TINT,
+        look.popup,
+    );
+    if let (true, Some(radius)) = (popups.screenshot, look.screenshot_radius) {
+        css.push_str(&format!(
+            "window.tuna-screenshot-ui .screenshot-ui-panel {{ border-radius: {radius}px; }}\n"
+        ));
+    }
+    // GNOME's lightbox stays over the blur: the dialog windows' own
+    // background is the vignette, drawn over what they blur.
+    if popups.behind_dialogs {
+        css.push_str(&format!(
+            "window.tuna-end-session, window.tuna-audio-device-selection {{ {blur} }}\n"
+        ));
+    }
     css
+}
+
+/// The colours that keep white text at WCAG AA over the worst backdrop
+/// the overview shows, a white wallpaper times the overview's
+/// `brightness`: `tint` at the least alpha that does.
+fn text_safe(tint: [u8; 3], brightness: f64) -> Tint {
+    // White on a grey of luminance 1.05 / 4.5 - 0.05 is exactly 4.5:1.
+    let limit = grey_of_luminance(1.05 / 4.5 - 0.05) - 0.005;
+    let tint = Tint {
+        rgb: tint,
+        alpha: 1.0,
+    };
+    Tint {
+        alpha: round3(tint.alpha_within(brightness, [limit; 3])),
+        ..tint
+    }
+}
+
+/// Light components' white (Blur my Shell's 58%) under their dark text.
+const LIGHT_COMPONENT: Tint = Tint {
+    rgb: [0xff, 0xff, 0xff],
+    alpha: 0.58,
+};
+/// Their text: black at 85%.
+const LIGHT_COMPONENT_TEXT: &str = "rgba(0, 0, 0, 0.85)";
+/// Dark components keep GNOME's entry grey (#404045) as far as white
+/// text needs it; transparent ones only the black it needs.
+const DARK_COMPONENT: [u8; 3] = [0x40, 0x40, 0x45];
+const TRANSPARENT_COMPONENT: [u8; 3] = [0, 0, 0];
+
+/// Blur my Shell's `style-components` for the overview's search entry,
+/// search results and app folders over its blurred backdrop
+/// (`styles/overview.css`). Light is the extension's white at 58% with
+/// dark text; dark and transparent keep white text, over GNOME's entry
+/// grey or plain black at the least alpha that holds 4.5:1 over a white
+/// wallpaper at the overview's `brightness`.
+fn components_css(style: ComponentStyle, brightness: f64) -> String {
+    let entry = ".tuna-overview-search entry.search";
+    let results = ".tuna-overview-search .overview-providers";
+    let folder = ".tuna-overview-grid .grid-tile.app-folder";
+    match style {
+        ComponentStyle::Light => {
+            let bg = LIGHT_COMPONENT.css();
+            let text = LIGHT_COMPONENT_TEXT;
+            format!(
+                "{entry}, {entry}:hover, {entry}:not(.idle) {{ background-color: {bg}; color: {text}; }}
+{entry}:not(.idle) {{ background-color: rgba(255, 255, 255, 0.78); }}
+{entry} image, {entry}:not(.idle) image {{ color: rgba(0, 0, 0, 0.65); }}
+{results} {{ background-color: {bg}; color: {text}; }}
+{results} label {{ color: {text}; }}
+{folder} {{ background-color: {bg}; }}
+{folder} label {{ color: {text}; }}
+"
+            )
+        }
+        ComponentStyle::Dark | ComponentStyle::Transparent => {
+            let rgb = if style == ComponentStyle::Dark {
+                DARK_COMPONENT
+            } else {
+                TRANSPARENT_COMPONENT
+            };
+            let bg = text_safe(rgb, brightness).css();
+            format!(
+                "{entry}, {entry}:hover, {entry}:not(.idle) {{ background-color: {bg}; color: #ffffff; }}
+{results} {{ background-color: {bg}; }}
+{folder} {{ background-color: {bg}; }}
+"
+            )
+        }
+    }
 }
 
 /// The bar's, the dash's and quick settings' rules at Mutter's look.
@@ -402,6 +576,14 @@ pub struct Popups {
     pub osds: bool,
     pub switchers: bool,
     pub dialogs: bool,
+    /// The IBus candidate popup (`blur-candidates`).
+    pub candidates: bool,
+    /// The on-screen keyboard (`blur-keyboard`).
+    pub keyboard: bool,
+    /// The screenshot UI's panel (`blur-screenshot`).
+    pub screenshot: bool,
+    /// The dimmed screen behind modal dialogs (`blur-behind-dialogs`).
+    pub behind_dialogs: bool,
 }
 
 impl Popups {
@@ -412,6 +594,10 @@ impl Popups {
         osds: true,
         switchers: true,
         dialogs: true,
+        candidates: true,
+        keyboard: true,
+        screenshot: true,
+        behind_dialogs: true,
     };
     pub const NONE: Self = Self {
         menus: false,
@@ -420,6 +606,10 @@ impl Popups {
         osds: false,
         switchers: false,
         dialogs: false,
+        candidates: false,
+        keyboard: false,
+        screenshot: false,
+        behind_dialogs: false,
     };
 
     fn and(self, on: bool) -> Self {
@@ -430,6 +620,10 @@ impl Popups {
             osds: on && self.osds,
             switchers: on && self.switchers,
             dialogs: on && self.dialogs,
+            candidates: on && self.candidates,
+            keyboard: on && self.keyboard,
+            screenshot: on && self.screenshot,
+            behind_dialogs: on && self.behind_dialogs,
         }
     }
 }
@@ -480,6 +674,7 @@ pub struct BlurMyShell {
     pub popup: Option<gio::Settings>,
     pub appfolder: Option<gio::Settings>,
     pub overview: Option<gio::Settings>,
+    pub lockscreen: Option<gio::Settings>,
 }
 
 impl BlurMyShell {
@@ -490,6 +685,7 @@ impl BlurMyShell {
             popup: crate::settings(POPUP_SCHEMA),
             appfolder: crate::settings(APPFOLDER_SCHEMA),
             overview: crate::settings(OVERVIEW_SCHEMA),
+            lockscreen: crate::settings(LOCKSCREEN_SCHEMA),
         }
     }
 
@@ -500,6 +696,7 @@ impl BlurMyShell {
             &self.popup,
             &self.appfolder,
             &self.overview,
+            &self.lockscreen,
         ]
         .into_iter()
         .flatten()
@@ -555,6 +752,10 @@ impl Prefs {
                 osds: self.popups.osds && switch(popup, "blur-osds"),
                 switchers: self.popups.switchers && switch(popup, "blur-switchers"),
                 dialogs: self.popups.dialogs && switch(popup, "blur-dialogs"),
+                candidates: self.popups.candidates && switch(popup, "blur-candidates"),
+                keyboard: self.popups.keyboard && switch(popup, "blur-keyboard"),
+                screenshot: self.popups.screenshot && switch(popup, "blur-screenshot"),
+                behind_dialogs: self.popups.behind_dialogs && switch(popup, "blur-behind-dialogs"),
             }
             .and(popups),
             app_folder: self.app_folder && switch(bms.appfolder.as_ref(), "blur"),
@@ -677,6 +878,39 @@ fn compositor_offers_blur() -> bool {
     answered && probe.blur
 }
 
+/// What the compositor takes from the shell's control commands
+/// (`SetBlurWindows`, `SetBlurStyles`, `SetOverviewBlur`, `SetLockBlur`,
+/// `SetStaticBlur`), and who to tell when it changes. The shell sends
+/// these from its control sync, which a compositor frame runs; a settings
+/// change brings none, so it asks for a sync itself.
+#[derive(Default)]
+struct ControlWire {
+    last: std::cell::RefCell<Option<ControlValues>>,
+    changed: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+type ControlValues = (
+    WindowBlur,
+    Vec<PartBlurStyle>,
+    Option<(u32, u32)>,
+    Option<(u32, u32)>,
+    StaticParts,
+);
+
+impl ControlWire {
+    /// Record `now`; when it differs from what was recorded last, call
+    /// the watcher. The first values only record: the first sync sends them.
+    fn update(&self, now: ControlValues) {
+        let previous = self.last.replace(Some(now.clone()));
+        if previous.is_some_and(|previous| previous != now) {
+            let changed = self.changed.borrow().clone();
+            if let Some(changed) = changed {
+                changed();
+            }
+        }
+    }
+}
+
 /// The shell's blurred parts, kept to the settings, the overview and the
 /// compositor's window proximity.
 pub struct ShellBlur {
@@ -695,6 +929,13 @@ pub struct ShellBlur {
     /// The overview's blurred backdrop now, as `SetOverviewBlur` carries
     /// it (sigma, brightness in thousandths), or `None`.
     overview: Cell<Option<(u32, u32)>>,
+    /// The lock screen's blur, as `SetLockBlur` carries it, or `None` for
+    /// GNOME 51's.
+    lock: Cell<Option<(u32, u32)>>,
+    /// Blur my Shell's static-blur parts now, for `SetStaticBlur`.
+    statics: Cell<StaticParts>,
+    /// GIO's power profile: Power Saver pauses the blur (`power-saver`).
+    power: Option<gio::PowerProfileMonitor>,
     /// The [`css_for`] rules loaded now.
     css: std::cell::RefCell<String>,
     /// The windows blurred behind now ([`window_blur`]).
@@ -711,6 +952,8 @@ pub struct ShellBlur {
     me: OnceCell<Weak<Self>>,
     /// The [`css`] rules, once a part was blurred.
     style: OnceCell<gtk::CssProvider>,
+    /// The control commands' values, to ask for a sync when they change.
+    wire: ControlWire,
 }
 
 impl ShellBlur {
@@ -734,6 +977,9 @@ impl ShellBlur {
             bms: BlurMyShell::open(),
             interface: crate::settings(INTERFACE_SCHEMA),
             overview: Cell::new(None),
+            lock: Cell::new(None),
+            statics: Cell::default(),
+            power: Some(gio::PowerProfileMonitor::get_default()),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -742,6 +988,7 @@ impl ShellBlur {
             probes: Cell::new(0),
             me: OnceCell::new(),
             style: OnceCell::new(),
+            wire: ControlWire::default(),
         });
         let weak: Weak<Self> = Rc::downgrade(&blur);
         let _ = blur.me.set(weak.clone());
@@ -799,6 +1046,14 @@ impl ShellBlur {
                 });
             }
         }
+        if let Some(power) = &blur.power {
+            let weak = weak.clone();
+            power.connect_power_saver_enabled_notify(move |_| {
+                if let Some(blur) = weak.upgrade() {
+                    blur.apply();
+                }
+            });
+        }
         if let Some(a11y) = &blur.a11y {
             a11y.connect_changed(Some("high-contrast"), move |_, _| {
                 if let Some(blur) = weak.upgrade() {
@@ -810,26 +1065,73 @@ impl ShellBlur {
         blur
     }
 
-    /// Blur my Shell's sigma and brightness now, for `SetBlurStyle`: the
-    /// top bar's pipeline's blur when the extension has pipelines, else
-    /// the root `sigma` and `brightness`.
-    pub fn blur_style(&self) -> (u32, u32) {
-        self.part_style(self.bms.panel.as_ref())
+    /// Each Blur my Shell part's look now, for `SetBlurStyles`: its
+    /// pipeline's blur and effects when the extension has pipelines,
+    /// else the root `sigma` and `brightness` without effects.
+    pub fn blur_styles(&self) -> Vec<PartBlurStyle> {
+        BlurPart::ALL
+            .into_iter()
+            .map(|part| {
+                let settings = match part {
+                    BlurPart::Panel => self.bms.panel.as_ref(),
+                    BlurPart::DashToDock => self.bms.dash.as_ref(),
+                    BlurPart::Popup => self.bms.popup.as_ref(),
+                    BlurPart::AppFolder => self.bms.appfolder.as_ref(),
+                    BlurPart::Applications => self.apps.as_ref(),
+                };
+                self.part_look(settings, part)
+            })
+            .collect()
+    }
+
+    /// `part`'s pipeline's blur and effects, or the root keys without
+    /// pipelines.
+    fn part_look(&self, settings: Option<&gio::Settings>, part: BlurPart) -> PartBlurStyle {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        match crate::blur_my_shell::part_blur(self.style_settings.as_ref(), settings, dark) {
+            Some(pipeline) => pipeline.style(part),
+            None => {
+                let (sigma, brightness_milli) = blur_style(self.style_settings.as_ref());
+                PartBlurStyle {
+                    part,
+                    sigma,
+                    brightness_milli,
+                    effects: Vec::new(),
+                }
+            }
+        }
     }
 
     /// `part`'s pipeline's blur, or the root keys without pipelines.
     fn part_style(&self, part: Option<&gio::Settings>) -> (u32, u32) {
-        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
-        match crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark) {
-            Some(pipeline) => pipeline.wire(),
-            None => blur_style(self.style_settings.as_ref()),
-        }
+        let look = self.part_look(part, BlurPart::Panel);
+        (look.sigma, look.brightness_milli)
     }
 
     /// The overview's blurred backdrop now, for `SetOverviewBlur`:
     /// sigma and brightness (thousandths), or `None` for GNOME's flat one.
     pub fn overview_blur(&self) -> Option<(u32, u32)> {
         self.overview.get()
+    }
+
+    /// The lock screen's blur now, for `SetLockBlur`: Blur my Shell's
+    /// lockscreen pipeline (sigma, brightness in thousandths), or `None`
+    /// for GNOME 51's.
+    pub fn lock_blur(&self) -> Option<(u32, u32)> {
+        self.lock.get()
+    }
+
+    /// Blur my Shell's static-blur parts now, for `SetStaticBlur`.
+    pub fn static_blur(&self) -> StaticParts {
+        self.statics.get()
+    }
+
+    /// Call `changed` when a value the control commands carry changes
+    /// ([`Self::window_blur`], [`Self::blur_styles`], [`Self::overview_blur`],
+    /// [`Self::lock_blur`], [`Self::static_blur`]): a settings change brings
+    /// no compositor frame to send it from.
+    pub fn on_control_change(&self, changed: Rc<dyn Fn()>) {
+        *self.wire.changed.borrow_mut() = Some(changed);
     }
 
     /// The windows blurred behind as a whole now.
@@ -895,6 +1197,18 @@ impl ShellBlur {
         let mut prefs = Prefs::read(self.settings.as_ref()).with_blur_my_shell(&self.bms);
         prefs.enabled |=
             crate::dock::shell_extension_enabled(self.shell.as_ref(), &[EXTENSION_UUID]);
+        // Blur my Shell's power-saver: Power Saver turns every blur off.
+        let saving = self
+            .power
+            .as_ref()
+            .is_some_and(|power| power.is_power_saver_enabled());
+        if prefs.enabled && crate::blur_my_shell::paused(self.style_settings.as_ref(), saving) {
+            prefs.enabled = false;
+        }
+        let statics = static_parts(&self.bms, self.apps.as_ref());
+        if self.statics.replace(statics) != statics {
+            eprintln!("tuna-shell-gtk: static blur: {statics:?}");
+        }
         let mut now = self.now.get();
         now.high_contrast = self.a11y.as_ref().is_some_and(|a11y| {
             a11y.settings_schema()
@@ -916,15 +1230,57 @@ impl ShellBlur {
         if self.overview.replace(overview) != overview {
             eprintln!("tuna-shell-gtk: overview blur: {overview:?}");
         }
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let lock = prefs
+            .enabled
+            .then(|| {
+                crate::blur_my_shell::lock_blur(
+                    self.style_settings.as_ref(),
+                    self.bms.lockscreen.as_ref(),
+                    dark,
+                )
+            })
+            .flatten()
+            .map(|blur| blur.wire());
+        if self.lock.replace(lock) != lock {
+            eprintln!("tuna-shell-gtk: lock blur: {lock:?}");
+        }
+        // The overview's components, styled while its backdrop is blurred.
+        let components = overview.and_then(|_| {
+            crate::blur_my_shell::overview_components(self.bms.overview.as_ref(), dark)
+        });
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
+        let styles = self.blur_styles();
+        self.wire.update((
+            self.windows.borrow().clone(),
+            styles.clone(),
+            overview,
+            lock,
+            statics,
+        ));
         let look = Look {
-            brightness: f64::from(self.part_style(self.bms.panel.as_ref()).1) / 1000.0,
-            dash_transparent: crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+            screenshot_radius: crate::blur_my_shell::corner_radius(
+                self.bms.popup.as_ref(),
+                "screenshot-corner-radius",
+            ),
+            ..Look::of(
+                &styles,
+                crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+            )
         };
-        if blurred != Blurred::default() {
-            let rules = css_for(&blurred, look);
+        // The pop-ups' rules match without the blurred class, so turning
+        // everything off loads no rules at all rather than keeping them.
+        let mut rules = if blurred != Blurred::default() {
+            css_for(&blurred, look)
+        } else {
+            String::new()
+        };
+        if let (Some(style), Some((_, brightness))) = (components, overview) {
+            rules.push_str(&components_css(style, f64::from(brightness) / 1000.0));
+        }
+        if !rules.is_empty() || self.style.get().is_some() {
             let provider = self.style.get_or_init(|| {
                 let provider = gtk::CssProvider::new();
                 if let Some(display) = gtk::gdk::Display::default() {
@@ -990,6 +1346,37 @@ mod tests {
         popups: Popups::ALL,
         app_folder: true,
     };
+
+    #[test]
+    fn a_changed_control_value_asks_for_a_sync_once() {
+        let wire = ControlWire::default();
+        let calls = Rc::new(Cell::new(0));
+        *wire.changed.borrow_mut() = Some({
+            let calls = calls.clone();
+            Rc::new(move || calls.set(calls.get() + 1))
+        });
+        let values = |lock| {
+            (
+                WindowBlur::default(),
+                Vec::new(),
+                None,
+                lock,
+                StaticParts::default(),
+            )
+        };
+        // The first values are sent by the first sync anyway.
+        wire.update(values(None));
+        assert_eq!(calls.get(), 0);
+        wire.update(values(None));
+        assert_eq!(calls.get(), 0);
+        // Blur my Shell's lockscreen pipeline set while the compositor is idle.
+        wire.update(values(Some((25, 500))));
+        assert_eq!(calls.get(), 1);
+        wire.update(values(Some((25, 500))));
+        assert_eq!(calls.get(), 1);
+        wire.update(values(None));
+        assert_eq!(calls.get(), 2);
+    }
 
     #[test]
     fn the_default_blurs_nothing_like_gnome_51() {
@@ -1348,20 +1735,140 @@ mod tests {
             ".tuna-switcher .switcher-list:not(.window-switcher) {",
             ".tuna-close-dialog .modal-dialog {",
             "window.tuna-folder-dialog .app-folder-dialog {",
+            "window.tuna-ibus-candidates .candidate-popup-content {",
+            "window.tuna-osk #keyboard {",
+            "window.tuna-screenshot-ui .screenshot-ui-panel {",
+            "window.tuna-end-session, window.tuna-audio-device-selection {",
         ] {
             assert!(all.contains(selector), "{selector}");
         }
-        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 10);
+        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 14);
+        // GNOME's corners unless Blur my Shell overrides them.
+        assert!(!all.contains("border-radius"));
         // Brightness 0.6 thins the bar's black.
         let dim = css_for(
             &ALL,
             Look {
-                brightness: 0.6,
                 dash_transparent: true,
+                screenshot_radius: Some(0),
+                ..Look::uniform(0.6)
             },
+        );
+        assert!(
+            dim.contains("window.tuna-screenshot-ui .screenshot-ui-panel { border-radius: 0px; }")
         );
         assert!(!dim.contains("rgba(0, 0, 0, 0.72)"));
         assert!(dim.contains("rgba(0, 0, 0, 0.534)"), "{dim}");
+        // Each part's own look: only the bar's brightness thins the bar.
+        let bar_only = css_for(
+            &ALL,
+            Look {
+                panel: 0.6,
+                ..Look::default()
+            },
+        );
+        assert!(bar_only.contains("rgba(0, 0, 0, 0.534)"));
+        assert!(bar_only.contains("rgba(54, 54, 58, 0.8)"), "{bar_only}");
+    }
+
+    /// Blur my Shell's stock pipelines' effects change the brightest
+    /// backdrop each part shows, and its tint keeps white text at 4.5:1
+    /// over whatever the effects make of any backdrop.
+    #[test]
+    fn tints_keep_their_contrast_over_the_pipelines_effects() {
+        use tuna_shell_control::blur_effect::apply_all;
+        use tuna_shell_control::BlurEffect;
+        let pipelines: [(u32, Vec<BlurEffect>); 3] = [
+            // Default (Light mode): white overlay at half.
+            (
+                1000,
+                vec![BlurEffect::Color {
+                    rgba_milli: [1000, 1000, 1000, 500],
+                    blend_mode: 3,
+                }],
+            ),
+            // Classic Dark Background.
+            (
+                600,
+                vec![BlurEffect::Color {
+                    rgba_milli: [400, 400, 400, 350],
+                    blend_mode: 17,
+                }],
+            ),
+            // Liquid Glass (no blur), and a white Normal colour over a
+            // dimmed blur, which brings the worst case back to white.
+            (
+                1000,
+                vec![
+                    BlurEffect::Luminosity {
+                        brightness_shift_milli: 0,
+                        brightness_multiplicator_milli: 1000,
+                        contrast_milli: 1000,
+                        contrast_center_milli: 500,
+                        saturation_multiplicator_milli: 1100,
+                    },
+                    BlurEffect::Noise {
+                        noise_milli: 100,
+                        lightness_milli: 400,
+                    },
+                ],
+            ),
+        ];
+        let mut extra = pipelines.to_vec();
+        extra.push((
+            300,
+            vec![BlurEffect::Color {
+                rgba_milli: [1000; 4],
+                blend_mode: 0,
+            }],
+        ));
+        for (brightness_milli, effects) in extra {
+            let styles: Vec<PartBlurStyle> = BlurPart::ALL
+                .into_iter()
+                .map(|part| PartBlurStyle {
+                    part,
+                    sigma: 15,
+                    brightness_milli,
+                    effects: effects.clone(),
+                })
+                .collect();
+            let look = Look::of(&styles, false);
+            let b = f64::from(brightness_milli) / 1000.0;
+            for tint in [PANEL_TINT, MENU_TINT, BANNER_TINT, OSD_TINT, FOLDER_TINT] {
+                let thinned = tint.over_brightness(look.panel);
+                for step in 0..=10 {
+                    let grey = (b * f64::from(step) / 10.0) as f32;
+                    for random in [0.0, 1.0] {
+                        let shown = apply_all(&effects, [grey; 3], random).map(f64::from);
+                        let ratio = contrast(WHITE, tinted(thinned, shown));
+                        assert!(ratio >= 4.5, "{tint:?} over {effects:?}: {ratio}");
+                    }
+                }
+            }
+        }
+        // The light overlay keeps white white: GNOME's colours.
+        let light = Look::of(
+            &[PartBlurStyle {
+                part: BlurPart::Panel,
+                sigma: 15,
+                brightness_milli: 1000,
+                effects: pipelines[0].1.clone(),
+            }],
+            false,
+        );
+        assert_eq!(light.panel, 1.0);
+        // Classic dark darkens the brightest backdrop under 0.6.
+        let dark = Look::of(
+            &[PartBlurStyle {
+                part: BlurPart::Panel,
+                sigma: 15,
+                brightness_milli: 600,
+                effects: pipelines[1].1.clone(),
+            }],
+            false,
+        );
+        assert!(dark.panel < 0.6, "{dark:?}");
+        assert_eq!(dark.dash, 1.0, "a part not sent keeps Mutter's look");
     }
 
     #[test]
@@ -1375,6 +1882,7 @@ mod tests {
             popup: Some(fixture.settings(POPUP_SCHEMA)),
             appfolder: Some(fixture.settings(APPFOLDER_SCHEMA)),
             overview: Some(fixture.settings(OVERVIEW_SCHEMA)),
+            lockscreen: Some(fixture.settings(LOCKSCREEN_SCHEMA)),
         };
         // The extension's defaults leave every part on.
         assert_eq!(ON.with_blur_my_shell(&bms), ON);
@@ -1388,6 +1896,67 @@ mod tests {
         popup.set_boolean("blur-quick-settings", false).unwrap();
         let prefs = ON.with_blur_my_shell(&bms);
         assert!(!prefs.popups.osds && prefs.popups.menus && !prefs.quick_settings);
+        // The pop-ups Blur my Shell 2 added, each by its own switch.
+        for key in [
+            "blur-candidates",
+            "blur-keyboard",
+            "blur-screenshot",
+            "blur-behind-dialogs",
+        ] {
+            assert!(popup.boolean(key), "{key} defaults on");
+            popup.set_boolean(key, false).unwrap();
+        }
+        let prefs = ON.with_blur_my_shell(&bms);
+        assert!(
+            !prefs.popups.candidates
+                && !prefs.popups.keyboard
+                && !prefs.popups.screenshot
+                && !prefs.popups.behind_dialogs
+                && prefs.popups.menus
+        );
+        let only = |popups: Popups| {
+            css_for(
+                &Blurred {
+                    popups,
+                    ..Blurred::default()
+                },
+                Look::default(),
+            )
+        };
+        let none = only(Popups::NONE);
+        for (popups, selector) in [
+            (
+                Popups {
+                    candidates: true,
+                    ..Popups::NONE
+                },
+                ".candidate-popup-content {",
+            ),
+            (
+                Popups {
+                    keyboard: true,
+                    ..Popups::NONE
+                },
+                "#keyboard {",
+            ),
+            (
+                Popups {
+                    screenshot: true,
+                    ..Popups::NONE
+                },
+                ".screenshot-ui-panel {",
+            ),
+            (
+                Popups {
+                    behind_dialogs: true,
+                    ..Popups::NONE
+                },
+                "window.tuna-audio-device-selection {",
+            ),
+        ] {
+            assert!(only(popups).contains(selector), "{selector}");
+            assert!(!none.contains(selector), "{selector}");
+        }
         popup.set_boolean("blur", false).unwrap();
         let prefs = ON.with_blur_my_shell(&bms);
         assert_eq!(prefs.popups, Popups::NONE);
@@ -1412,6 +1981,41 @@ mod tests {
         let settings = fixture.settings(SCHEMA);
         settings.set_boolean("popups", false).unwrap();
         assert_eq!(Prefs::read(Some(&settings)).popups, Popups::NONE);
+    }
+
+    /// Blur my Shell's light components keep their dark text at AA over
+    /// a black backdrop; dark and transparent ones keep white text at AA
+    /// over a white wallpaper at any overview brightness.
+    #[test]
+    fn overview_components_keep_their_text_at_aa() {
+        let black = [0.0; 3];
+        let light = tinted(LIGHT_COMPONENT, black);
+        let text = over([0.0; 3], 0.85, light);
+        assert!(contrast(text, light) >= 4.5, "{}", contrast(text, light));
+        let text = over([0.0; 3], 0.85, tinted(LIGHT_COMPONENT, WHITE));
+        assert!(contrast(text, tinted(LIGHT_COMPONENT, WHITE)) >= 4.5);
+        for step in 0..=20 {
+            let b = f64::from(step) / 20.0;
+            for rgb in [DARK_COMPONENT, TRANSPARENT_COMPONENT] {
+                let tint = text_safe(rgb, b);
+                let ratio = contrast(WHITE, tinted(tint, [b; 3]));
+                assert!(ratio >= 4.5, "{rgb:?} at {b}: {ratio}");
+            }
+        }
+        // Blur my Shell's 0.6 leaves the black at about a quarter.
+        assert!(text_safe(TRANSPARENT_COMPONENT, 0.6).alpha < 0.25);
+        assert_eq!(text_safe(TRANSPARENT_COMPONENT, 0.4).alpha, 0.0);
+        for style in [
+            ComponentStyle::Light,
+            ComponentStyle::Dark,
+            ComponentStyle::Transparent,
+        ] {
+            let css = components_css(style, 0.6);
+            assert!(css.contains(".tuna-overview-search entry.search"));
+            assert!(css.contains(".tuna-overview-grid .grid-tile.app-folder {"));
+            assert!(!css.contains("backdrop-filter"), "no blur asked of GTK");
+        }
+        assert!(components_css(ComponentStyle::Light, 0.6).contains("rgba(0, 0, 0, 0.85)"));
     }
 
     #[test]

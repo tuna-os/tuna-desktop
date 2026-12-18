@@ -44,10 +44,12 @@ pub enum Service {
     SessionManager,
     /// `tuna-ibus-bridge` and the IBus daemon it starts.
     IbusBridge,
+    /// `org.tuna.Shell.ClipboardHistory` (#1651).
+    ClipboardHistory,
 }
 
 impl Service {
-    pub const ALL: [Service; 14] = [
+    pub const ALL: [Service; 15] = [
         Service::DisplayConfig,
         Service::MutterX11,
         Service::IdleMonitor,
@@ -62,6 +64,7 @@ impl Service {
         Service::SettingsDaemonColor,
         Service::SessionManager,
         Service::IbusBridge,
+        Service::ClipboardHistory,
     ];
 
     /// The bus name it owns, or the helper's name.
@@ -81,6 +84,7 @@ impl Service {
             Service::SettingsDaemonColor => "org.gnome.SettingsDaemon.Color",
             Service::SessionManager => "org.gnome.SessionManager",
             Service::IbusBridge => "tuna-ibus-bridge",
+            Service::ClipboardHistory => "org.tuna.Shell.ClipboardHistory",
         }
     }
 
@@ -107,6 +111,7 @@ impl Service {
             Service::SettingsDaemonColor => Some("GDM's login session runs no colour plugin"),
             Service::SessionManager => Some("gnome-session owns it"),
             Service::IbusBridge => Some("the login screen's input sources are XKB layouts"),
+            Service::ClipboardHistory => Some("clipboard history is off on the login screen"),
         }
     }
 }
@@ -162,6 +167,7 @@ mod tests {
             Service::SettingsDaemonColor,
             Service::SessionManager,
             Service::IbusBridge,
+            Service::ClipboardHistory,
         ] {
             assert!(!refused.runs(true), "{refused:?}");
         }

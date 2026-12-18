@@ -168,6 +168,7 @@ gtk-shell	assertions.txt	G-MEDIA-LOCK
 gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 gtk-shell	assertions.txt	G-MONITOR-TRANSITION
+gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
 gtk-shell	assertions.txt	G-NM-VPN
@@ -394,12 +395,15 @@ gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-STATES
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
+gtk-shell	blur-apps/assertions.txt	G-BLUR-EFFECTS
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE
 gtk-shell	blur-apps/assertions.txt	G-SHELL-CAIRO
 gtk-shell	blur-apps/assertions.txt	G-SHELL-STABLE
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-CLEAR
+gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-DBUS
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-EDIT
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-HISTORY
 gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-IMAGE
@@ -516,6 +520,11 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-EXCLUSION
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-FLOAT
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-FOCUS-RETURN
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-HOST-REFUSED
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-OFF
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-CANCEL
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-EXPIRED
@@ -926,6 +935,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-TRANSITION
+tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-VPN

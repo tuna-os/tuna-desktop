@@ -247,6 +247,7 @@ OWNED = [
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-clipboard-dbus-client.py", ["gtk-shell"]),
     # Sourced by it: G-CLIPBOARD-PERSIST (#1207), real GTK apps whose
     # copied text and image outlive them.
     ("scripts/lib/tuna-clipboard-proof.sh", ["gtk-shell", "journey"]),
@@ -332,6 +333,9 @@ OWNED = [
     # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
     ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
     ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),
+    # G-LAUNCHER-* (#1686): launcher placement rule against wp_security_context_v1.
+    ("scripts/tuna-launcher-proof", ["gtk-shell"]),
+    ("crates/compositor/examples/tuna-launcher-bridge.rs", ["gtk-shell"]),
     ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
@@ -376,6 +380,7 @@ OWNED = [
     # Sourced by it: the --blur-apps-only slice (G-BLUR-APPS*) and its windows.
     ("scripts/lib/tuna-blur-apps-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-blur-app-window.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-offload-window.c", ["gtk-shell"]),
     # Sourced by it: the --color-filter-only slice (G-COLOR-FILTER-*), its
     # window and its independent reference.
     ("scripts/lib/tuna-color-filter-proof.sh", ["gtk-shell", "journey"]),
@@ -389,6 +394,10 @@ OWNED = [
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
+    # Sourced by it (and V-NIGHT-LIGHT in marlin-vm): G-NIGHT-LIGHT-PIXELS
+    # rendered tint and cursor pixel gate against GNOME 51 / colord.
+    ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
     ("scripts/tuna-release", ["journey"]),

@@ -1,12 +1,14 @@
 #!/usr/bin/python3
 """The GTK 4.24 clients of the rounded-blur parity gate.
 
-Usage: blur-client.py stripes|frost
+Usage: blur-client.py stripes|frost|white
 
 stripes: a maximized, undecorated window of one-device-pixel black and
 white columns (a colour node per white column, on the surface's
 fractional scale), so every pixel the compositor shows of it is pure
 black or pure white.
+white: a maximized, undecorated, solid white window (static blur's
+high-contrast window under the dock).
 frost: an undecorated 480x320 window, clear, holding a box with
 `backdrop-filter: blur(24px)` and `border-radius: 32px` 16 px inside its
 edges: GTK 4.24 sends that rounded box as the surface's
@@ -63,6 +65,14 @@ def activate(app, kind):
     if kind == "stripes":
         window.set_child(Stripes())
         window.maximize()
+    elif kind == "white":
+        provider = Gtk.CssProvider()
+        provider.load_from_data(b"window.white { background: white; }")
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        window.add_css_class("white")
+        window.maximize()
     else:
         provider = Gtk.CssProvider()
         provider.load_from_data(FROST_CSS)
@@ -81,8 +91,8 @@ def activate(app, kind):
 
 def main():
     kind = sys.argv[1]
-    if kind not in ("stripes", "frost"):
-        sys.exit(f"unknown client {kind!r}: stripes or frost")
+    if kind not in ("stripes", "frost", "white"):
+        sys.exit(f"unknown client {kind!r}: stripes, frost or white")
     app = Gtk.Application(application_id=f"org.tuna.BlurProbe.{kind.capitalize()}")
     app.connect("activate", activate, kind)
     app.run([])

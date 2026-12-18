@@ -13,6 +13,11 @@
 #                     draws rounded (#1871)
 #   G-BLUR-APPS-LIST  out of the whitelist the window is sharp again;
 #                     enable-all blurs it, the blacklist wins over that
+#   G-BLUR-APPS-OFFLOAD a window laid out as GTK offloads a maximized
+#                     Ghostty (transparent toplevel, content in a
+#                     subsurface placed below it) is blurred behind, and its
+#                     content shows sharp: the blur goes beneath the whole
+#                     surface tree, not over the window's own content
 #   G-BLUR-STYLE      Blur my Shell's brightness 0.5 darkens the blurred
 #                     backdrop behind the window, and sigma 30 blurs with
 #                     radius 60, still smooth
@@ -20,6 +25,10 @@
 #                     win over the root sigma: the top bar's dark
 #                     pipeline, dual Kawase radius 30 at brightness 0.6,
 #                     still smooth
+#   G-BLUR-EFFECTS    the applications part's own pipeline with a red
+#                     `color` effect (Normal, alpha 0.8) tints the
+#                     blurred backdrop behind the window red, where the
+#                     effectless pipeline left it grey
 #   G-BLUR-OVERVIEW   the overview's backdrop is the wallpaper blurred
 #                     with the overview's pipeline (sigma 15, brightness
 #                     0.6); Blur my Shell's overview switch or Tuna's
@@ -38,11 +47,27 @@ blur_apps_setup() {
     gsettings reset-recursively org.tuna.shell.blur-my-shell
     gsettings reset-recursively org.tuna.shell.blur-my-shell.panel
     gsettings reset-recursively org.tuna.shell.blur-my-shell.overview
+    blur_apps_offload_build "$ARTIFACTS/offload" ||
+        fail G-BLUR-APPS-OFFLOAD "scripts/lib/tuna-offload-window.c does not build"
+}
+
+# blur_apps_offload_build DIR: the G-BLUR-APPS-OFFLOAD client, in DIR.
+blur_apps_offload_build() {
+    mkdir -p "$1"
+    blur_apps_xml="${WAYLAND_PROTOCOLS_DIR:-$(pkg-config --variable=pkgdatadir wayland-protocols)}/stable/xdg-shell/xdg-shell.xml"
+    wayland-scanner client-header "$blur_apps_xml" "$1/xdg-shell-client-protocol.h" || return 1
+    wayland-scanner private-code "$blur_apps_xml" "$1/xdg-shell-protocol.c" || return 1
+    # The proofs run under sh: xargs splits pkg-config's flags (no bash
+    # arrays) and appends them after the sources, where -l must go.
+    pkg-config --cflags --libs wayland-client >"$1/wayland-client.flags" || return 1
+    xargs cc -std=c11 -O2 -Wall -Wextra -Werror -I "$1" -o "$1/tuna-offload-window" \
+        "$ROOT/scripts/lib/tuna-offload-window.c" "$1/xdg-shell-protocol.c" \
+        <"$1/wayland-client.flags"
 }
 
 # Blur my Shell 2's pipelines as himachal's owner's GNOME session holds
 # them (the default dark one, a migrated radius 60 and a light one).
-BLUR_PIPELINES="{'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_000000000000'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>]>}, 'pipeline_migrated_dynamic_blur': {'name': <'Migrated dynamic blur'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_migrated_dynamic_blur'>, 'params': <{'unscaled_radius': <60>, 'brightness': <0.6>}>}>]>}, 'pipeline_default_light': {'name': <'Default (Light mode)'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_default_light_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <1>}>}>, <{'type': <'color'>, 'id': <'effect_default_light_color'>, 'params': <{'color': <(1.0, 1.0, 1.0, 0.5)>, 'blend_mode': <3>}>}>]>}}"
+BLUR_PIPELINES="{'pipeline_default': {'name': <'Default'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_000000000000'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>]>}, 'pipeline_migrated_dynamic_blur': {'name': <'Migrated dynamic blur'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_migrated_dynamic_blur'>, 'params': <{'unscaled_radius': <60>, 'brightness': <0.6>}>}>]>}, 'pipeline_default_light': {'name': <'Default (Light mode)'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_default_light_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <1>}>}>, <{'type': <'color'>, 'id': <'effect_default_light_color'>, 'params': <{'color': <(1.0, 1.0, 1.0, 0.5)>, 'blend_mode': <3>}>}>]>}, 'pipeline_tuna_red': {'name': <'Red'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_red_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <1.0>}>}>, <{'type': <'color'>, 'id': <'effect_red_color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 0.8)>, 'blend_mode': <0>}>}>]>}}"
 
 # blur_apps_luma STEP: the mean grey inside the translucent window in the
 # frame blur_apps_steps saved for STEP.
@@ -60,6 +85,21 @@ PY
 }
 
 BLUR_APP='.windows[] | select(.app_id == "org.tunaos.blueshell")'
+
+# blur_apps_red STEP: the mean red minus the mean green inside the
+# translucent window in the frame blur_apps_steps saved for STEP.
+blur_apps_red() {
+    "$PY" - "$ARTIFACTS/blur-apps-$1.png" "$(jq -c "[$BLUR_APP | .rect] | first" "$ARTIFACTS/blur-apps-$1.json")" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+x, y, w, h = json.loads(sys.argv[2])
+inset = 40
+pixels = [image.getpixel((px, py)) for py in range(y + inset, y + h - inset, 4)
+          for px in range(x + inset, x + w - inset, 4)]
+print(round(sum(p[0] - p[1] for p in pixels) / len(pixels), 1))
+PY
+}
 
 # blur_apps_steps STEP: the mean step between neighbouring pixels inside
 # the translucent window (away from its edges) and beside it, in frame
@@ -188,15 +228,41 @@ blur_apps_gates() {
     cstate "$BLUR_APP | .blur_style.radius == 30 and (.blur_style.brightness * 1000 | round) == 600" "pipeline_default applied" ||
         fail G-BLUR-PIPELINE "the compositor did not take pipeline_default's radius 30 and brightness 0.6 over sigma 30"
     blur_apps_expect G-BLUR-PIPELINE pipeline blurred
-    # Without auto mode the bar's own pipeline: the migrated radius 60.
+    # Without auto mode the windows' own pipeline (Blur my Shell's
+    # applications part): the migrated radius 60. The bar's pipeline no
+    # longer reaches them.
     tuna_gsettings_set org.tuna.shell.blur-my-shell.panel pipeline-auto-mode false
     tuna_gsettings_set org.tuna.shell.blur-my-shell.panel pipeline pipeline_migrated_dynamic_blur
-    cstate "$BLUR_APP | .blur_style.radius == 60" "the bar's own pipeline" ||
-        fail G-BLUR-PIPELINE "the bar's pipeline_migrated_dynamic_blur did not give radius 60"
+    sleep 1
+    jq -e "$BLUR_APP | .blur_style.radius == 30" "$CSTATE" >/dev/null ||
+        fail G-BLUR-PIPELINE "the bar's pipeline changed the windows' blur; they have their own part"
     gsettings reset-recursively org.tuna.shell.blur-my-shell.panel
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_migrated_dynamic_blur
+    cstate "$BLUR_APP | .blur_style.radius == 60" "the windows' own pipeline" ||
+        fail G-BLUR-PIPELINE "the applications pipeline_migrated_dynamic_blur did not give radius 60"
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline-auto-mode
     cstate "$BLUR_APP | .blur_style.radius == 30" "auto mode again" ||
         fail G-BLUR-PIPELINE "auto mode did not bring the dark pipeline back"
-    pass G-BLUR-PIPELINE "Blur my Shell's pipelines win over the root sigma: the bar's dark pipeline (pipeline_default) blurs with radius 30 at brightness 0.6, its own pipeline without auto mode with radius 60 ($blur_apps_last)"
+    pass G-BLUR-PIPELINE "Blur my Shell's pipelines win over the root sigma: the windows' dark pipeline (pipeline_default) blurs with radius 30 at brightness 0.6, the applications part's own pipeline without auto mode with radius 60, and the bar's pipeline leaves them alone ($blur_apps_last)"
+
+    # A colour effect after the blur (#1945): red, Normal, alpha 0.8.
+    blur_apps_expect G-BLUR-EFFECTS grey blurred
+    blur_apps_grey="$(blur_apps_red grey)"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_tuna_red
+    cstate "$BLUR_APP | .blur_style.effects[0].type == \"color\" and .blur_style.brightness == 1" "the red colour effect applied" ||
+        fail G-BLUR-EFFECTS "the compositor did not take pipeline_tuna_red's colour effect for the windows"
+    blur_apps_expect G-BLUR-EFFECTS red blurred
+    blur_apps_tint="$(blur_apps_red red)"
+    "$PY" -c 'import sys; g, r = map(float, sys.argv[1:]); sys.exit(0 if abs(g) < 20 and r > 100 else 1)' "$blur_apps_grey" "$blur_apps_tint" ||
+        fail G-BLUR-EFFECTS "red minus green inside the window went from $blur_apps_grey to $blur_apps_tint (want under 20 without the effect, over 100 with it)"
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline-auto-mode
+    cstate "$BLUR_APP | .blur_style.effects == []" "no effect again" ||
+        fail G-BLUR-EFFECTS "resetting the pipeline left the colour effect"
+    pass G-BLUR-EFFECTS "a pipeline's colour effect is drawn after the blur: red minus green behind the Blueshell window goes from $blur_apps_grey to $blur_apps_tint, still blurred ($blur_apps_last)"
 
     cstate '.overview_blur.sigma == 15 and (.overview_blur.brightness * 1000 | round) == 600' "overview blur from its pipeline" ||
         fail G-BLUR-OVERVIEW "the overview's backdrop did not take the overview pipeline's sigma 15 and brightness 0.6"
@@ -223,5 +289,19 @@ blur_apps_gates() {
     tuna_gsettings_reset org.tuna.shell.blur enabled
     cstate '.overview_blur == null' "blur off" ||
         fail G-BLUR-OVERVIEW "turning the shell blur off left the overview blurred"
-    kill "$blur_apps_window" "$blur_apps_stripes" 2>/dev/null || true
+    kill "$blur_apps_window" 2>/dev/null || true
+    tuna_gsettings_set org.tuna.shell.blur enabled true
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$ARTIFACTS/offload/tuna-offload-window" com.mitchellh.ghostty \
+        >"$ARTIFACTS/blur-apps-offload.log" 2>&1 &
+    blur_apps_offload=$!
+    BLUR_APP='.windows[] | select(.app_id == "com.mitchellh.ghostty")'
+    cstate "$BLUR_APP | .blur_behind" "the offloaded Ghostty-like window blurred behind" ||
+        fail G-BLUR-APPS-OFFLOAD "the window with its content below the toplevel never mapped blurred behind"
+    cstate ".windows | all(.app_id != \"org.tunaos.blueshell\")" "the translucent window gone" ||
+        fail G-BLUR-APPS-OFFLOAD "the translucent window did not close"
+    blur_apps_expect G-BLUR-APPS-OFFLOAD offload sharp
+    pass G-BLUR-APPS-OFFLOAD "blurred behind as a whole, a window whose content is in a subsurface below its transparent toplevel (GTK's offload of a maximized Ghostty) shows that content sharp ($blur_apps_last)"
+    tuna_gsettings_reset org.tuna.shell.blur enabled
+    BLUR_APP='.windows[] | select(.app_id == "org.tunaos.blueshell")'
+    kill "$blur_apps_offload" "$blur_apps_stripes" 2>/dev/null || true
 }

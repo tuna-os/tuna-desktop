@@ -938,6 +938,8 @@ pub struct RunStats {
     /// Greeter mode only: the greeter's restart budget ran out, so the
     /// session ended for GDM to restart the login screen.
     pub greeter_exhausted: bool,
+    /// Frames that drew a static blur (Blur my Shell's `static-blur`).
+    pub static_blur_frames: u64,
 }
 
 /// Ways the nested runtime can fail to start or run.
@@ -1237,6 +1239,10 @@ pub struct Runtime {
     pad_osd_labels_sent: Option<tuna_shell_control::PadOsdLabels>,
     /// Window list org.gnome.Shell.Introspect serves (window sharing).
     introspect: crate::introspect::Handle,
+    /// `org.tuna.Shell.ClipboardHistory1` D-Bus service (#1651).
+    clipboard_dbus: Option<crate::clipboard_dbus::Handle>,
+    clipboard_grants: crate::clipboard_dbus::ClipboardGrants,
+    pending_clipboard_paste: Option<PendingClipboardPaste>,
     /// The touchpad swipe the shell holds (#60, GNOME's
     /// `TouchpadSwipeGesture`) and the tracker it drives.
     shell_swipe: crate::touchpad_swipe::TouchpadSwipe,
@@ -1365,6 +1371,52 @@ pub struct Runtime {
     proof_swipe_sequence: Option<u64>,
     #[cfg(feature = "drm")]
     performance_trace: crate::performance_trace::Trace,
+}
+
+struct PendingClipboardPaste {
+    caller_app_id: String,
+    caller_pid: Option<u32>,
+    exclude_window: Option<u64>,
+    shift_app_ids: Vec<String>,
+    deadline: Instant,
+}
+
+fn app_ids_match(a: &str, b: &str) -> bool {
+    let a = a.strip_suffix(".desktop").unwrap_or(a);
+    let b = b.strip_suffix(".desktop").unwrap_or(b);
+    a.eq_ignore_ascii_case(b)
+}
+
+/// The focused window a clipboard `Paste` may type into: its id, its
+/// app id, its verified sandbox app id and its client's pid.
+type PasteTarget = (u64, Option<String>, Option<String>, Option<u32>);
+
+fn window_belongs_to_caller(
+    caller_app_id: &str,
+    caller_pid: Option<u32>,
+    win_app_id: Option<&str>,
+    win_sandboxed_app_id: Option<&str>,
+    win_pid: Option<u32>,
+) -> bool {
+    if caller_pid.is_some() && win_pid == caller_pid {
+        return true;
+    }
+    if caller_app_id.is_empty() {
+        return false;
+    }
+    win_sandboxed_app_id.is_some_and(|s| app_ids_match(s, caller_app_id))
+        || win_app_id.is_some_and(|s| app_ids_match(s, caller_app_id))
+}
+
+fn matches_shift_app(
+    shift_app_ids: &[String],
+    win_app_id: Option<&str>,
+    win_sandboxed_app_id: Option<&str>,
+) -> bool {
+    shift_app_ids.iter().any(|candidate| {
+        win_app_id.is_some_and(|w| app_ids_match(w, candidate))
+            || win_sandboxed_app_id.is_some_and(|w| app_ids_match(w, candidate))
+    })
 }
 
 /// Control socket path for a session: alongside the Wayland socket in the
@@ -1992,6 +2044,22 @@ impl Runtime {
         #[cfg(feature = "drm")]
         let privacy_screen_settings =
             hardware.then(|| crate::privacy_screen_settings::PrivacyScreenSettings::start(&wake));
+        let clipboard_dbus =
+            if crate::login_services::Service::ClipboardHistory.runs(session.greeter) {
+                let (handle, source) = crate::clipboard_dbus::start();
+                event_loop
+                    .handle()
+                    .insert_source(source, |event, _, rt: &mut Runtime| {
+                        if let calloop::channel::Event::Msg(request) = event {
+                            rt.on_clipboard_dbus_request(request);
+                        }
+                    })
+                    .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                Some(handle)
+            } else {
+                None
+            };
+
         let loop_handle = event_loop.handle();
         let state_path = std::env::var_os("TUNA_COMPOSITOR_STATE")
             .map(std::path::PathBuf::from)
@@ -2154,6 +2222,9 @@ impl Runtime {
             tablet_virtual_keys: Default::default(),
             pad_osd_labels_sent: None,
             introspect,
+            clipboard_dbus,
+            clipboard_grants: Default::default(),
+            pending_clipboard_paste: None,
             idle_since: Instant::now(),
             unlock_results,
             unlock_slot: crate::auth_owner::Slot::default(),
@@ -3543,6 +3614,26 @@ impl Runtime {
         let overview_blur_json = self
             .overview_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        let statics = self.state.protocols.background_effects.statics();
+        let static_blur_json = serde_json::json!({
+            "parts": {
+                "panel": statics.panel,
+                "dash": statics.dash,
+                "popups": statics.popups,
+                "windows": statics.windows,
+            },
+            "computed": self.wallpaper.static_blurs(),
+            "frames": self.stats.static_blur_frames,
+            "live_passes": crate::background_blur::live_passes(),
+        });
+        // Launcher placement rule (#1686): configured app ids, sorted.
+        let mut launcher_app_ids: Vec<&str> = self
+            .manager
+            .launcher_app_ids()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        launcher_app_ids.sort_unstable();
         let mut doc = serde_json::json!({
             "rendered_frames": self.stats.frames,
             "x11_display": self.x11_display.map(|d| format!(":{d}")),
@@ -3624,6 +3715,23 @@ impl Runtime {
                 .collect::<Vec<_>>(),
             // Mosaic (experiment): on, arranging, and its last layout.
             "mosaic": self.manager.mosaic_summary(),
+            // Launcher placement rule (#1686): configured app ids and live launchers.
+            "launcher_app_ids": launcher_app_ids,
+            "launchers": snapshot
+                .windows
+                .iter()
+                .filter(|w| self.manager.is_launcher(w.id))
+                .filter_map(|w| {
+                    let g = self.manager.geometry(w.id)?;
+                    Some(serde_json::json!({
+                        "id": w.id,
+                        "app_id": w.app_id,
+                        "focused": w.focused,
+                        "rect": [g.loc.x, g.loc.y, g.size.w, g.size.h],
+                        "layout": format!("{:?}", self.manager.window_layout(w.id)?),
+                    }))
+                })
+                .collect::<Vec<_>>(),
             "above": snapshot
                 .windows
                 .iter()
@@ -3698,10 +3806,12 @@ impl Runtime {
                     // Blurred behind as a whole at the shell's request
                     // (Blur my Shell's applications).
                     "blur_behind": self.blur_policy.blurs(app_of(w.id).as_deref()),
-                    "blur_style": {
-                        "radius": self.state.protocols.background_effects.style().radius,
-                        "brightness": self.state.protocols.background_effects.style().brightness,
-                    },
+                    // Drawn with Blur my Shell's static blur.
+                    "blur_static": self.manager.surface_of(w.id)
+                        .is_some_and(|s| self.state.protocols.background_effects.is_static_window(&s)),
+                    "blur_style": blur_style_json(self.state.protocols.background_effects.style(
+                        tuna_shell_control::BlurPart::Applications,
+                    )),
                     "blur_region": self.manager.surface_of(w.id)
                         .and_then(|s| crate::background_effect::blur_region(&s))
                         .map(|rects| rects.iter()
@@ -3724,6 +3834,17 @@ impl Runtime {
             // Blur my Shell's overview backdrop (`SetOverviewBlur`), or
             // null for GNOME's flat grey.
             "overview_blur": overview_blur_json,
+            // The lock screen's blur: GNOME 51's, or Blur my Shell's
+            // lockscreen pipeline (`SetLockBlur`).
+            "lock_blur": {
+                "sigma": self.wallpaper.lock_blur().0,
+                "brightness": self.wallpaper.lock_blur().1,
+            },
+            // Blur my Shell's static blur: the parts the shell asked for,
+            // the blurred copies made (one per picture, output size, look
+            // and scale), the frames that drew one and the live blur
+            // passes drawn, which static blur leaves alone.
+            "static_blur": static_blur_json,
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -3752,17 +3873,42 @@ impl Runtime {
                         .iter()
                         .find(|r| r.surface == *surface)?;
                     let size = crate::layer::placed_size(&self.state, surface)?;
-                    Some(serde_json::json!({
+                    // The committed ext-background-effect blur region,
+                    // surface-local (null: none), as for windows.
+                    let region = |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
+                        crate::background_effect::blur_region(surface).map(|rects| {
+                            rects
+                                .iter()
+                                .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                                .collect::<Vec<_>>()
+                        })
+                    };
+                    let mut entries = vec![serde_json::json!({
                         "namespace": record.namespace,
                         "rect": [x, y, size.w, size.h],
-                        // The committed ext-background-effect blur region,
-                        // surface-local (null: none), as for windows.
-                        "blur_region": crate::background_effect::blur_region(surface)
-                            .map(|rects| rects.iter()
-                                .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
-                                .collect::<Vec<_>>()),
-                    }))
+                        "blur_region": region(surface),
+                        // Blur my Shell's static blur for its part.
+                        "blur_static": self.state.protocols.background_effects.is_static(surface),
+                    })];
+                    // Its popups (menus, the date menu, quick settings),
+                    // as `<namespace>/popup` with their parent named.
+                    for popup in crate::popup::placed_popups(surface, (*x, *y).into(), false) {
+                        let r = popup.rect;
+                        entries.push(serde_json::json!({
+                            "namespace": format!("{}/popup", record.namespace),
+                            "parent": record.namespace,
+                            "rect": [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                            "blur_region": region(&popup.surface),
+                            "blur_static": self
+                                .state
+                                .protocols
+                                .background_effects
+                                .is_static(&popup.surface),
+                        }));
+                    }
+                    Some(entries)
                 })
+                .flatten()
                 .collect::<Vec<_>>(),
         });
         // Keep this nested object outside the large json! expansion so
@@ -5370,6 +5516,13 @@ impl Runtime {
             None,
             overview_blur,
         );
+        install_static_blur(
+            &mut elements,
+            &mut self.wallpaper,
+            renderer,
+            size,
+            background_geometry(size, view, desktop),
+        );
         let full = Rectangle::from_size(size);
         self.zoom_targets.set_hdr(&output_name, hdr_requested);
         let zoom_plan = self.magnifier.plan_for(
@@ -5400,6 +5553,7 @@ impl Runtime {
                     view.scale,
                     zoom_now,
                     &crate::cursor::CursorElements::default(),
+                    None,
                     |frame, damage| {
                         draw_scene(
                             frame,
@@ -5451,6 +5605,7 @@ impl Runtime {
                     plan,
                     zoom_program.as_ref(),
                     None,
+                    None,
                 )
                 .ok()?;
             } else {
@@ -5475,7 +5630,8 @@ impl Runtime {
                 )
                 .ok()?;
                 if let Some(sprite) = pointer_sprite.as_ref() {
-                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full]).ok()?;
+                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full], None)
+                        .ok()?;
                 }
             }
             let _ = frame.finish().ok()?;
@@ -6034,6 +6190,261 @@ impl Runtime {
         self.remote_input(session_id, grant, key(code, true));
         if let Some(held) = self.remote_held.get_mut(&session_id) {
             held.keysyms.insert(keysym, (code, modifier));
+        }
+    }
+
+    fn on_clipboard_dbus_request(&mut self, request: crate::clipboard_dbus::Request) {
+        use crate::clipboard_dbus::{Method, RpcError};
+        let locked = self.is_locked();
+        let enabled = self.state.clipboard_history.settings().enabled;
+        let auth = self
+            .clipboard_grants
+            .authorize(request.app_id.as_deref(), locked, enabled);
+        match request.method {
+            Method::List {
+                offset,
+                limit,
+                reply,
+            } => {
+                reply.send(auth.map(|()| self.state.clipboard_history.dbus_list(offset, limit)));
+            }
+            Method::Get {
+                id,
+                mime_type,
+                reply,
+            } => {
+                reply.send(auth.and_then(|()| {
+                    self.state
+                        .clipboard_history
+                        .dbus_get(id, &mime_type)
+                        .map(|b| b.to_vec())
+                        .ok_or(RpcError::NotFound)
+                }));
+            }
+            Method::Select { id, reply } => {
+                let res = auth.and_then(|()| {
+                    if !self.state.clipboard_history.contains_public(id) {
+                        return Err(RpcError::NotFound);
+                    }
+                    self.state.clipboard_history_action(
+                        tuna_shell_control::ClipboardHistoryAction::Activate { id },
+                    );
+                    Ok(())
+                });
+                reply.send(res);
+            }
+            Method::Paste {
+                id,
+                shift_app_ids,
+                reply,
+            } => {
+                let res = auth.and_then(|()| {
+                    if !self.state.clipboard_history.contains_public(id) {
+                        return Err(RpcError::NotFound);
+                    }
+                    self.state.clipboard_history_action(
+                        tuna_shell_control::ClipboardHistoryAction::Activate { id },
+                    );
+                    let caller_app_id = request.app_id.unwrap_or_default();
+                    self.start_clipboard_paste(caller_app_id, request.pid, shift_app_ids);
+                    Ok(())
+                });
+                reply.send(res);
+            }
+            Method::Delete { id, reply } => {
+                let res = auth.and_then(|()| {
+                    if self.state.clipboard_history.dbus_delete(id) {
+                        Ok(())
+                    } else {
+                        Err(RpcError::NotFound)
+                    }
+                });
+                reply.send(res);
+            }
+            Method::Clear { reply } => {
+                reply.send(auth.map(|()| self.state.clipboard_history.clear()));
+            }
+        }
+        self.sync_clipboard_dbus();
+    }
+
+    fn sync_clipboard_dbus(&mut self) {
+        if let Some(generation) = self.state.clipboard_history.take_dbus_changed() {
+            if let Some(handle) = &self.clipboard_dbus {
+                handle.emit_changed(generation);
+            }
+        }
+        if let Some(request) = self.clipboard_grants.take_consent_update() {
+            self.control
+                .queue_message(tuna_shell_control::Message::ClipboardConsent { request });
+        }
+    }
+
+    fn focused_clipboard_paste_target(&self) -> Option<PasteTarget> {
+        if self.is_locked() || self.control.overview_open() {
+            return None;
+        }
+        let kb_focus = self.state.seat.get_keyboard()?.current_focus()?;
+        let id = self.manager.model().focused()?;
+        let surface = self.manager.surface_of(id)?;
+        if surface != kb_focus {
+            return None;
+        }
+        let app_id = self
+            .manager
+            .model()
+            .window(id)
+            .and_then(|w| w.app_id.clone());
+        let sandboxed = self.state.authenticated_sandboxed_app_id(&surface);
+        let pid = self.state.authenticated_client_pid(&surface);
+        Some((id, app_id, sandboxed, pid))
+    }
+
+    fn start_clipboard_paste(
+        &mut self,
+        caller_app_id: String,
+        caller_pid: Option<u32>,
+        shift_app_ids: Vec<String>,
+    ) {
+        if let Some((id, app_id, sandboxed, pid)) = self.focused_clipboard_paste_target() {
+            if !window_belongs_to_caller(
+                &caller_app_id,
+                caller_pid,
+                app_id.as_deref(),
+                sandboxed.as_deref(),
+                pid,
+            ) {
+                let use_shift =
+                    matches_shift_app(&shift_app_ids, app_id.as_deref(), sandboxed.as_deref());
+                self.inject_clipboard_paste(use_shift);
+                self.pending_clipboard_paste = None;
+                return;
+            }
+            self.pending_clipboard_paste = Some(PendingClipboardPaste {
+                caller_app_id,
+                caller_pid,
+                exclude_window: Some(id),
+                shift_app_ids,
+                deadline: Instant::now() + Duration::from_secs(2),
+            });
+            return;
+        }
+        self.pending_clipboard_paste = Some(PendingClipboardPaste {
+            caller_app_id,
+            caller_pid,
+            exclude_window: None,
+            shift_app_ids,
+            deadline: Instant::now() + Duration::from_secs(2),
+        });
+    }
+
+    fn advance_pending_clipboard_paste(&mut self) {
+        if self.is_locked() {
+            self.pending_clipboard_paste = None;
+            return;
+        }
+        let Some(pending) = &self.pending_clipboard_paste else {
+            return;
+        };
+        if Instant::now() >= pending.deadline {
+            self.pending_clipboard_paste = None;
+            return;
+        }
+        let Some((id, app_id, sandboxed, pid)) = self.focused_clipboard_paste_target() else {
+            return;
+        };
+        if pending.exclude_window == Some(id)
+            || window_belongs_to_caller(
+                &pending.caller_app_id,
+                pending.caller_pid,
+                app_id.as_deref(),
+                sandboxed.as_deref(),
+                pid,
+            )
+        {
+            return;
+        }
+        let shift_app_ids = pending.shift_app_ids.clone();
+        self.pending_clipboard_paste = None;
+        let use_shift = matches_shift_app(&shift_app_ids, app_id.as_deref(), sandboxed.as_deref());
+        self.inject_clipboard_paste(use_shift);
+    }
+
+    fn inject_clipboard_paste(&mut self, use_shift: bool) {
+        use smithay::backend::input::KeyState;
+        use smithay::input::keyboard::{xkb::keysyms, Keycode};
+        use smithay::wayland::input_method::InputMethodKeyboardGrab;
+
+        let Some(keyboard) = self.state.seat.get_keyboard() else {
+            return;
+        };
+        let ctrl = self
+            .manager
+            .keycode_for_keysym(&mut self.state, keysyms::KEY_Control_L)
+            .map(|(code, _)| code)
+            .unwrap_or(crate::windows::CTRL_LEFT_KEYCODE);
+        let shift = self
+            .manager
+            .keycode_for_keysym(&mut self.state, keysyms::KEY_Shift_L)
+            .map(|(code, _)| code)
+            .unwrap_or(crate::windows::SHIFT_LEFT_KEYCODE);
+        let v_key = self
+            .manager
+            .keycode_for_keysym(&mut self.state, keysyms::KEY_v)
+            .map(|(code, _)| code)
+            .unwrap_or(47);
+
+        let pressed = keyboard.pressed_keys();
+        let ctrl_code = Keycode::from(ctrl + crate::windows::XKB_X11_OFFSET);
+        let shift_code = Keycode::from(shift + crate::windows::XKB_X11_OFFSET);
+        let v_code = Keycode::from(v_key + crate::windows::XKB_X11_OFFSET);
+        let press_ctrl = !pressed.contains(&ctrl_code);
+        let press_shift = use_shift && !pressed.contains(&shift_code);
+
+        let ime_grab = keyboard
+            .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().is_some())
+            .unwrap_or(false);
+        let time = self.lock_now_ms() as u32;
+
+        let mut sequence: Vec<(Keycode, KeyState)> = Vec::with_capacity(6);
+        if press_ctrl {
+            sequence.push((ctrl_code, KeyState::Pressed));
+        }
+        if press_shift {
+            sequence.push((shift_code, KeyState::Pressed));
+        }
+        sequence.push((v_code, KeyState::Pressed));
+        sequence.push((v_code, KeyState::Released));
+        if press_shift {
+            sequence.push((shift_code, KeyState::Released));
+        }
+        if press_ctrl {
+            sequence.push((ctrl_code, KeyState::Released));
+        }
+
+        for (code, key_state) in sequence {
+            let ((), mods_changed) =
+                keyboard.input_intercept(&mut self.state, code, key_state, |_, _, _| ());
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            if ime_grab {
+                keyboard.input_forward_to_focus(
+                    &mut self.state,
+                    code,
+                    key_state,
+                    serial,
+                    time,
+                    mods_changed,
+                );
+            } else {
+                keyboard.input_forward(
+                    &mut self.state,
+                    code,
+                    key_state,
+                    serial,
+                    time,
+                    mods_changed,
+                );
+            }
         }
     }
 
@@ -6765,6 +7176,8 @@ impl Runtime {
             self.manager.focus_deadline(),
             // The oldest clipboard history entry's expiry (#1556).
             self.state.clipboard_history.next_deadline(),
+            // Pending D-Bus `Paste` waiting for focus to move (#1651).
+            self.pending_clipboard_paste.as_ref().map(|p| p.deadline),
             // A client's drag resting on the Activities button or a
             // window preview (#1189).
             self.dnd_overview.deadline(),
@@ -6952,6 +7365,10 @@ impl Runtime {
         // Clipboard history (#1556): nothing is recorded while locked.
         let locked = self.is_locked();
         self.state.clipboard_history.set_locked(locked);
+        self.clipboard_grants.set_locked(locked);
+        if locked {
+            self.pending_clipboard_paste = None;
+        }
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
         // Entries past their age go; the shell hears of any change.
@@ -6962,6 +7379,7 @@ impl Runtime {
         for (id, text) in self.state.clipboard_history.take_reveals() {
             self.control.push_clipboard_reveal(id, text);
         }
+        self.sync_clipboard_dbus();
         self.admit_security_contexts();
         crate::grid_trace::event(&self.state, "flush_begin", format_args!("site=pre_render"));
         let flushed = self.display.flush_clients();
@@ -7175,10 +7593,38 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        if let Some(styles) = outcome.blur_styles {
+            for part in &styles {
+                let style = crate::background_effect::BlurStyle::from_part(part);
+                eprintln!(
+                    "tuna-compositor: blur style {}: radius {} brightness {} effects {:?}",
+                    part.part.name(),
+                    style.radius,
+                    style.brightness,
+                    style.effects
+                );
+                self.state
+                    .protocols
+                    .background_effects
+                    .set_part_style(part.part, style);
+            }
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
             eprintln!("tuna-compositor: overview blur: {:?}", self.overview_blur);
+        }
+        if let Some(blur) = outcome.lock_blur {
+            let look = blur.map(|(sigma, brightness)| {
+                let blur = OverviewBlur::from_wire(sigma, brightness);
+                (blur.sigma, blur.brightness)
+            });
+            eprintln!("tuna-compositor: lock blur: {look:?}");
+            self.wallpaper.set_lock_blur(look);
+        }
+        if let Some(parts) = outcome.static_blur {
+            eprintln!("tuna-compositor: static blur: {parts:?}");
+            self.state.protocols.background_effects.set_static(parts);
         }
         if let Some(threshold) = outcome.dock_pressure {
             eprintln!("tuna-compositor: dock pressure threshold {threshold}");
@@ -7206,10 +7652,22 @@ impl Runtime {
             self.state
                 .clipboard_history
                 .set_settings(settings, Instant::now());
+            self.clipboard_grants.set_enabled(settings.enabled);
+            if let Some(handle) = &self.clipboard_dbus {
+                handle.publish_settings(settings);
+            }
+        }
+        if let Some((allowed, denied)) = outcome.clipboard_clients {
+            self.clipboard_grants.set_clients(allowed, denied);
+        }
+        for (request, allow) in outcome.clipboard_consent {
+            self.clipboard_grants.answer_consent(request, allow, locked);
         }
         for action in outcome.clipboard_actions {
             self.state.clipboard_history_action(action);
         }
+        self.advance_pending_clipboard_paste();
+        self.sync_clipboard_dbus();
         if let Some(policy) = outcome.blur_windows {
             eprintln!(
                 "tuna-compositor: blur behind windows: apps {:?} all {} except {:?}",
@@ -8118,6 +8576,11 @@ impl Runtime {
                 self.active_at = now;
                 self.publish_state();
             }
+            // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
+            self.manager.set_launcher_app_ids(
+                &mut self.state,
+                raw.launcher_app_ids.as_deref().unwrap_or_default(),
+            );
             // A new look repaints at once, even with nothing else moving.
             if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {
                 self.active_at = now;
@@ -8247,7 +8710,7 @@ impl Runtime {
             // GNOME's lock screen dims the desktop to 65%; without a
             // picture that is the dimmed primary-color.
             let c = self.desktop_color();
-            let k = tuna_wallpaper::LOCK_BRIGHTNESS;
+            let k = self.wallpaper.lock_blur().1;
             Color32F::new(c.r() * k, c.g() * k, c.b() * k, 1.0)
         } else if overlay_visible {
             Color32F::new(0.20, 0.08, 0.10, 1.0)
@@ -8318,6 +8781,12 @@ impl Runtime {
         let night_tint = crate::wellbeing_effects::FrameColor::new(
             renderer,
             wellbeing,
+            night_gains.filter(|_| tint_needed),
+        );
+        // On outputs without a CRTC white point, the pointer cursor and
+        // locate ripples take Night Light's gains without wellbeing effects.
+        let cursor_night_tint = crate::wellbeing_effects::FrameColor::night_light(
+            renderer,
             night_gains.filter(|_| tint_needed),
         );
         // Outputs whose CRTC carries the white point draw untinted.
@@ -8535,6 +9004,15 @@ impl Runtime {
                         lock_curtain,
                         overview_blur,
                     );
+                    if install_static_blur(
+                        &mut elements,
+                        &mut self.wallpaper,
+                        renderer,
+                        size,
+                        background_geometry(size, view, desktop),
+                    ) {
+                        self.stats.static_blur_frames += 1;
+                    }
                     elements.effects = self.transitions.overlay(
                         renderer,
                         &mut self.wallpaper,
@@ -8699,6 +9177,7 @@ impl Runtime {
                                 view.scale,
                                 cursor_now,
                                 &cursor,
+                                cursor_night_tint.as_ref(),
                                 |frame, damage| {
                                     draw_scene(
                                         frame,
@@ -8744,6 +9223,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_night_tint.as_ref(),
                                 )
                                 .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
@@ -8766,8 +9246,14 @@ impl Runtime {
                                     &decor,
                                     &previews,
                                 )?;
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_night_tint.as_ref(),
+                                )
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
                             }
                         };
@@ -8914,10 +9400,15 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let output_tint = if out.tint_fallback {
-                        night_tint.as_ref()
+                    // BT.2100 outputs blend in gamma-2.2 extended sRGB and
+                    // apply Night Light in linear light during
+                    // HdrBuffer::present_with_night_light, never in draw_scene;
+                    // the cursor is blended into that buffer too, so it takes
+                    // no tint of its own there.
+                    let (output_tint, cursor_tint) = if !hdr && out.tint_fallback {
+                        (night_tint.as_ref(), cursor_night_tint.as_ref())
                     } else {
-                        plain_tint.as_ref()
+                        (plain_tint.as_ref(), None)
                     };
                     // Per-output scale from GNOME's monitors.xml (#59).
                     let view = View {
@@ -8994,6 +9485,15 @@ impl Runtime {
                         lock_curtain,
                         overview_blur,
                     );
+                    if install_static_blur(
+                        &mut elements,
+                        &mut self.wallpaper,
+                        renderer,
+                        logical,
+                        background_geometry(logical, view, desktop),
+                    ) {
+                        self.stats.static_blur_frames += 1;
+                    }
                     elements.effects = self.transitions.overlay(
                         renderer,
                         &mut self.wallpaper,
@@ -9172,6 +9672,7 @@ impl Runtime {
                             view.scale,
                             cursor_now,
                             &cursor,
+                            cursor_tint,
                             |frame, damage| {
                                 draw_scene(
                                     frame,
@@ -9225,6 +9726,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_tint,
                                 )
                                 .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
@@ -9251,8 +9753,14 @@ impl Runtime {
                                 )?;
                                 // The pointer on top (no host cursor on bare
                                 // hardware); hidden while locked (#342).
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_tint,
+                                )
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
                             }
                         };
@@ -9274,7 +9782,7 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present(&mut frame)
+                            .present_with_night_light(&mut frame, night_gains)
                             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                         frame
                             .finish()
@@ -9907,6 +10415,12 @@ struct Scene {
     /// Their sample areas, for damage tracking only (never drawn): a
     /// region that changes or moves repaints old and new areas.
     blur_markers: Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement>,
+    /// Static blurs ready this frame: the scene element each is drawn
+    /// under, and the part of the output's blurred wallpaper it shows.
+    statics: Vec<(
+        usize,
+        smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
+    )>,
 }
 
 /// A size-change snapshot, drawn at scale 1.
@@ -9935,6 +10449,7 @@ impl Scene {
             owners: vec![None; above],
             blur: Vec::new(),
             blur_markers: Vec::new(),
+            statics: Vec::new(),
         }
     }
 
@@ -9947,7 +10462,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -9960,22 +10474,28 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = if surface.styled {
-                (style.radius, style.brightness, style.effects)
-            } else {
-                (
-                    crate::background_blur::BLUR_RADIUS,
-                    1.0,
-                    crate::background_blur::EffectParams::default(),
-                )
+            let (radius, brightness, effects) = match &surface.style {
+                Some(style) => (style.radius, style.brightness, style.effects.clone()),
+                None => (crate::background_blur::BLUR_RADIUS, 1.0, Vec::new()),
             };
+            // A window blurred as a whole goes beneath its whole surface
+            // tree (its elements follow it, front to back).
+            let under = crate::background_blur::tree_end(
+                self.elements.iter().map(|e| e.id()),
+                index,
+                &surface.tree,
+            );
             let behind = crate::background_blur::Behind {
                 index,
+                under,
                 rects,
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
                 brightness,
                 effects,
+                wants_static: surface.static_blur,
+                is_static: false,
+                hash: surface.hash,
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -10665,6 +11185,7 @@ fn scene_elements(
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
         blur_markers: Vec::new(),
+        statics: Vec::new(),
     }
     .with_blur(state, view.scale)
 }
@@ -10771,6 +11292,67 @@ fn backdrop(
         })
         .chain(blurred)
         .collect()
+}
+
+/// A part's blur look in the state snapshot: radius, brightness and its
+/// effects as Blur my Shell names them, with their params.
+fn blur_style_json(style: &crate::background_effect::BlurStyle) -> serde_json::Value {
+    serde_json::json!({
+        "radius": style.radius,
+        "brightness": style.brightness,
+        "effects": style.effects.iter().map(|effect| {
+            let (a, b) = effect.uniforms();
+            serde_json::json!({ "type": effect.name(), "params": [a, b] })
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// Blur my Shell's static blur for `scene` on an output of `size`
+/// physical pixels: each blur that asked for it and whose blurred
+/// wallpaper is ready draws that instead of the live blur, and its
+/// damage marker changes so the frame that switches repaints it whole.
+/// Returns whether any did. Until the copy is ready (or without a
+/// picture) the blur stays live.
+fn install_static_blur(
+    scene: &mut Scene,
+    wallpaper: &mut Wallpaper,
+    renderer: &mut GlesRenderer,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    geometry: tuna_wallpaper::background::Geometry,
+) -> bool {
+    use smithay::backend::renderer::element::{solid::SolidColorRenderElement, Element};
+    scene.statics.clear();
+    let output = Rectangle::from_size(size);
+    for (k, blur) in scene.blur.iter_mut().enumerate() {
+        if !blur.wants_static {
+            continue;
+        }
+        let Some(source) = crate::background_blur::static_source(&blur.rects, output) else {
+            continue;
+        };
+        let Some(copy) = wallpaper.static_element(
+            renderer,
+            (size.w, size.h),
+            geometry,
+            (blur.static_sigma(), blur.brightness),
+            source,
+            blur.alpha,
+        ) else {
+            continue;
+        };
+        blur.is_static = true;
+        scene.statics.push((blur.index, copy));
+        if let Some(marker) = scene.blur_markers.get_mut(k) {
+            *marker = SolidColorRenderElement::new(
+                marker.id().clone(),
+                marker.geometry(1.0.into()),
+                smithay::backend::renderer::utils::CommitCounter::from(blur.hash.wrapping_add(1)),
+                Color32F::TRANSPARENT,
+                Kind::Unspecified,
+            );
+        }
+    }
+    !scene.statics.is_empty()
 }
 
 /// Blur my Shell's overview backdrop as the shell set it.
@@ -11011,6 +11593,7 @@ fn zoom_passes(
     scale: f64,
     now: Duration,
     ripples: &crate::cursor::CursorElements,
+    cursor_tint: Option<&crate::wellbeing_effects::FrameColor>,
     draw: impl FnOnce(
         &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
         &[Rectangle<i32, smithay::utils::Physical>],
@@ -11034,7 +11617,7 @@ fn zoom_passes(
             .render(&mut target, full.size, Transform::Normal)
             .map_err(error)?;
         let drawn = draw(&mut frame, &[full])?;
-        crate::cursor::draw_ripples(&mut frame, ripples, &[full]).map_err(error)?;
+        crate::cursor::draw_ripples(&mut frame, ripples, &[full], cursor_tint).map_err(error)?;
         let _ = frame.finish().map_err(error)?;
         drawn
     };
@@ -11052,6 +11635,7 @@ fn zoom_passes(
         &mut zoom,
         plan,
         sprite.as_ref().map(|sprite| (sprite, magnified)),
+        cursor_tint,
     )
     .map_err(error)?;
     Ok((scene, zoom, drawn))
@@ -11116,7 +11700,7 @@ fn plan_slots(
                         .blur
                         .iter()
                         .find(|blur| blur.index == index)
-                        .and_then(crate::background_blur::Behind::sample)
+                        .and_then(crate::background_blur::Behind::scene_sample)
                     {
                         occlusion.uncover(&[sample]);
                     }
@@ -11149,23 +11733,67 @@ fn draw_slots(
     opaque: bool,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use crate::occlusion::draw_planned;
+    // What each element repaints this frame, by element.
+    let repaints = |index: usize| {
+        slots
+            .iter()
+            .zip(plan)
+            .filter(move |(slot, _)| matches!(slot, SceneSlot::Element(i) if *i == index))
+            .flat_map(|(_, visible)| visible.iter().copied())
+    };
     for (slot, visible) in slots.iter().zip(plan).rev() {
         if let SceneSlot::Element(index) = *slot {
-            if let Some(blur) = scene.blur.iter().find(|blur| blur.index == index) {
+            if let Some(blur) = scene.blur.iter().find(|blur| blur.under == index) {
+                // Beneath every element of the blurred surface's tree, so
+                // wherever any of them repaints.
+                let repainted: Vec<_> = (blur.index..=blur.under).flat_map(repaints).collect();
                 let under: Vec<_> = blur
                     .rects
                     .iter()
-                    .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
+                    .flat_map(|rect| repainted.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(
-                    frame,
-                    &under,
-                    blur.radius,
-                    blur.alpha,
-                    blur.brightness,
-                    &blur.effects,
-                    output,
-                )?;
+                if let Some((_, copy)) = scene.statics.iter().find(|(at, _)| *at == blur.index) {
+                    // Static: the wallpaper blurred once, through the
+                    // frame's tint like the wallpaper itself, then the
+                    // part's saturation, grain and effects composited over
+                    // it as over a live blur (radius 0: nothing blurred).
+                    if !under.is_empty() {
+                        if let Some(tint) = tint {
+                            frame.override_default_tex_program(
+                                tint.program.clone(),
+                                tint.uniforms(1.0),
+                            );
+                        }
+                        let drawn = crate::occlusion::draw_planned::<GlesRenderer, _>(
+                            frame,
+                            1.0,
+                            std::slice::from_ref(copy),
+                            std::slice::from_ref(&under),
+                            false,
+                        );
+                        frame.clear_tex_program_override();
+                        drawn?;
+                        crate::background_blur::draw_behind(
+                            frame,
+                            &under,
+                            0.0,
+                            1.0,
+                            1.0,
+                            &blur.effects,
+                            output,
+                        )?;
+                    }
+                } else {
+                    crate::background_blur::draw_behind(
+                        frame,
+                        &under,
+                        blur.radius,
+                        blur.alpha,
+                        blur.brightness,
+                        &blur.effects,
+                        output,
+                    )?;
+                }
             }
         }
         let visible = std::slice::from_ref(visible);

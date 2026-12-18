@@ -116,7 +116,7 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE;
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE, G-BLUR-APPS-OFFLOAD;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
 #   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,
@@ -289,6 +289,9 @@
 #   G-QS-CAFFEINE    the Caffeine tile holds and releases a suspend+idle
 #                    SessionManager inhibitor
 #   G-QS-EXTERNAL-SYNC  Dark Style / Night Light follow keys written by gsettings
+#   G-NIGHT-LIGHT-PIXELS 2700 K Night Light tints window, client cursor surface
+#               and named theme cursor to colord blackbody within 2 levels,
+#               keeps saved screenshots untinted, and restores 6500 K
 #   G-QS-AUTOROTATE-HIDDEN  no built-in panel: the Auto Rotate toggle stays hidden
 #   G-QS-DIM-OPAQUE  an open toggle menu dims the grid; the panel stays opaque
 #   G-QS-BRIGHTNESS  the brightness slider sets the backlight via logind
@@ -1573,6 +1576,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
 . "$ROOT/scripts/lib/tuna-preview-close-proof.sh"
+. "$ROOT/scripts/lib/tuna-night-light-proof.sh"
 
 # A pointer drag from ($1, $2) to ($3, $4) in 20 steps: G-FOLDER-DND's
 # grid drags and part 3's G-SCROLL-LAYOUTS edge snap.
@@ -1757,7 +1761,8 @@ fi
 # default.
 if ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.tray || \
    ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.extensions || \
-   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.clipboard; then
+   ! gsettings list-schemas 2>/dev/null | grep -qx org.tuna.shell.clipboard || \
+   ! gsettings list-keys org.tuna.shell.launcher 2>/dev/null | grep -qx clipboard-history-allowed-clients; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas "$ARTIFACTS/schemas"
@@ -1890,6 +1895,11 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.settings-daemon.plu
 <schemalist>
   <schema id="org.gnome.settings-daemon.plugins.color" path="/org/gnome/settings-daemon/plugins/color/">
     <key name="night-light-enabled" type="b"><default>false</default></key>
+    <key name="night-light-temperature" type="u"><default>2700</default></key>
+    <key name="night-light-schedule-automatic" type="b"><default>true</default></key>
+    <key name="night-light-schedule-from" type="d"><default>20.0</default></key>
+    <key name="night-light-schedule-to" type="d"><default>6.0</default></key>
+    <key name="night-light-last-coordinates" type="(dd)"><default>(91.0, 181.0)</default></key>
   </schema>
 </schemalist>
 COLOR_SCHEMA

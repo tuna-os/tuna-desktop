@@ -156,6 +156,9 @@ struct ManagedWindow {
     /// former while the window still sits at the latter, so a monitor
     /// round trip returns it exactly.
     unconstrained: Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)>,
+    /// Verified app id from the client's `wp_security_context_v1` context,
+    /// read at map time; `None` for host and X11 windows (#1686).
+    security_app_id: Option<String>,
 }
 
 /// Compositor-side presentation layout (002 window actions).
@@ -857,6 +860,8 @@ pub struct WindowManager {
     attention: attention::Attention,
     /// Mosaic mode (experiment, `org.tuna.shell.mosaic`).
     mosaic: mosaic::Mosaic,
+    /// Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
+    launcher_app_ids: HashSet<String>,
 }
 
 impl WindowManager {
@@ -1161,7 +1166,142 @@ impl WindowManager {
             suspension: Default::default(),
             attention: Default::default(),
             mosaic: Default::default(),
+            launcher_app_ids: HashSet::new(),
         }
+    }
+
+    /// Update the configured `org.tuna.shell.launcher app-ids` set (#1686).
+    /// Re-evaluates mapped windows so live changes take effect at once.
+    pub fn set_launcher_app_ids<I, S>(&mut self, state: &mut State, ids: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let next: HashSet<String> = ids
+            .into_iter()
+            .map(|s| s.as_ref().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if next == self.launcher_app_ids {
+            return;
+        }
+        self.launcher_app_ids = next;
+        let ids: Vec<u64> = self.windows.keys().copied().collect();
+        for id in ids {
+            let launcher = self.is_launcher(id);
+            self.model.update(
+                id,
+                WindowUpdate {
+                    skip_taskbar: Some(launcher),
+                    ..Default::default()
+                },
+            );
+            if launcher {
+                self.focus_history.retain(|other| *other != id);
+                self.scroll_dialogs.remove(&id);
+                if self.window_layout(id) != Some(WindowLayout::Floating) {
+                    self.restore_layout(id);
+                }
+                if !self.windows.get(&id).is_some_and(|w| w.unplaced) {
+                    self.center_launcher(state, id);
+                }
+                self.configure(id, self.model.focused() == Some(id));
+            } else if self.mode == SessionMode::Scroll && !self.scroll_attached(id) {
+                self.apply_layout(state, id, WindowLayout::Strip);
+            }
+        }
+        self.keep_above_on_top();
+        if self.mode == SessionMode::Scroll {
+            self.relayout_strip(state);
+        }
+    }
+
+    /// Configured launcher app ids (`org.tuna.shell.launcher app-ids`).
+    pub fn launcher_app_ids(&self) -> &HashSet<String> {
+        &self.launcher_app_ids
+    }
+
+    /// Whether `id` qualifies as a verified launcher toplevel: its
+    /// `wp_security_context_v1` app id is in `launcher_app_ids` (#1686).
+    pub fn is_launcher(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .and_then(|w| w.security_app_id.as_deref())
+            .is_some_and(|app_id| self.launcher_app_ids.contains(app_id))
+    }
+
+    fn is_launcher_family(&self, id: u64, parents: &HashMap<u64, u64>) -> bool {
+        self.is_launcher(id)
+            || crate::transient_family::ancestors(id, parents)
+                .into_iter()
+                .any(|ancestor| self.is_launcher(ancestor))
+    }
+
+    /// Output containing the pointer, falling back to `new_window_output`.
+    fn pointer_output(&self, state: &State) -> Option<Rectangle<i32, Logical>> {
+        let pos = self
+            .pointer
+            .as_ref()
+            .map(|p| p.current_location())
+            .unwrap_or(self.pointer_pos);
+        state
+            .outputs
+            .iter()
+            .find(|entry| {
+                Rectangle::new(entry.loc.into(), entry.size)
+                    .to_f64()
+                    .contains(pos)
+            })
+            .or_else(|| state.new_window_output())
+            .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
+    }
+
+    fn center_on_work_area(
+        size: Size<i32, Logical>,
+        work: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let clamped: Size<i32, Logical> = (size.w.min(work.size.w), size.h.min(work.size.h)).into();
+        let x = (work.loc.x + (work.size.w - clamped.w) / 2).max(work.loc.x);
+        let y = (work.loc.y + (work.size.h - clamped.h) / 2).max(work.loc.y);
+        Rectangle::new((x, y).into(), clamped)
+    }
+
+    fn center_launcher(&mut self, state: &State, id: u64) {
+        let target = self.pointer_output(state);
+        let work = Self::placement_work_area(state, target);
+        if work.size.w <= 0 || work.size.h <= 0 {
+            return;
+        }
+        if let Some(window) = self.windows.get_mut(&id) {
+            let size = if window.geometry.size.w > 0 && window.geometry.size.h > 0 {
+                window.geometry.size
+            } else {
+                (DEFAULT_WIDTH, DEFAULT_HEIGHT).into()
+            };
+            window.geometry = Self::center_on_work_area(size, work);
+        }
+        self.note_preferred_output(state, id);
+    }
+
+    /// Previous visible non-launcher window on the active workspace, for
+    /// returning focus when a launcher closes or loses focus (#1686).
+    fn previous_visible_window(&self) -> Option<u64> {
+        let visible: HashSet<_> = self
+            .visible_entries()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
+        self.focus_history
+            .iter()
+            .copied()
+            .find(|id| visible.contains(id) && !self.is_launcher(*id))
+            .or_else(|| {
+                self.stacking
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|id| visible.contains(id) && !self.is_launcher(*id))
+            })
     }
 
     /// Record the hub overview flag (the runtime calls this each tick
@@ -1190,10 +1330,12 @@ impl WindowManager {
     }
 
     /// Every mapped window on every workspace, bottom to top, for the
-    /// overview (#54).
+    /// overview (#54). Excludes verified launcher windows (#1686).
     pub fn overview_windows(&self) -> Vec<crate::overview::OverviewWindow> {
+        let parents = self.transient_parents();
         self.stacking
             .iter()
+            .filter(|id| !self.is_launcher_family(**id, &parents))
             .filter_map(|id| {
                 let entry = self.model.window(*id)?;
                 let window = self.windows.get(id)?;
@@ -1392,7 +1534,7 @@ impl WindowManager {
             self.configure(id, focused);
         }
         for id in old.difference(&self.scroll_dialogs.clone()) {
-            if self.windows.contains_key(id) {
+            if self.windows.contains_key(id) && !self.is_launcher(*id) {
                 self.apply_layout(state, *id, WindowLayout::Strip);
             }
         }
@@ -2240,7 +2382,9 @@ impl WindowManager {
     /// [`reaches_panel`]. Minimized and hidden windows never do.
     pub fn window_near_panel(&self, panel: Rectangle<i32, Logical>) -> bool {
         self.visible_entries().iter().any(|(id, _, frame)| {
-            self.lifecycle_kind(*id).is_some() && reaches_panel(panel, *frame)
+            !self.is_launcher(*id)
+                && self.lifecycle_kind(*id).is_some()
+                && reaches_panel(panel, *frame)
         })
     }
 
@@ -2300,7 +2444,7 @@ impl WindowManager {
         let focused_app = focused.map(|id| (id, app_of(id)));
         let mut overlap = crate::control::DockOverlap::default();
         for (id, _, frame) in self.visible_entries() {
-            if self.lifecycle_kind(id).is_none() {
+            if self.is_launcher(id) || self.lifecycle_kind(id).is_none() {
                 continue;
             }
             let layout = self.windows.get(&id).map(|window| window.layout);
@@ -2499,7 +2643,12 @@ impl WindowManager {
             ) {
                 (Some(target), held) if held.as_ref() != Some(&target) => {
                     if held.is_none() {
-                        self.pre_overview_focus = self.model.focused();
+                        let pre = self
+                            .model
+                            .focused()
+                            .filter(|id| !self.is_launcher(*id))
+                            .or_else(|| self.focus_history.first().copied());
+                        self.pre_overview_focus = pre;
                         // Mutter keeps the focus window while the stage
                         // holds the keys: it stays activated.
                         self.overview_activated = self.model.focused();
@@ -2564,7 +2713,14 @@ impl WindowManager {
             .collect();
         let restore = self
             .pre_overview_focus
-            .filter(|id| visible.contains(id))
+            .filter(|id| visible.contains(id) && !self.is_launcher(*id))
+            .or_else(|| {
+                self.stacking
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|id| visible.contains(id) && !self.is_launcher(*id))
+            })
             .or_else(|| {
                 self.stacking
                     .iter()
@@ -2591,20 +2747,42 @@ impl WindowManager {
     fn map(&mut self, state: &mut State, surface: &ToplevelSurface) -> u64 {
         let title = read_title(surface).unwrap_or_else(|| "untitled".to_owned());
         let app_id = read_app_id(surface);
+        let security_app_id = surface
+            .wl_surface()
+            .client()
+            .and_then(|client| crate::ClientState::security_context_of(&client))
+            .and_then(|ctx| ctx.app_id)
+            .filter(|id| !id.is_empty());
+        let launcher = security_app_id
+            .as_deref()
+            .is_some_and(|id| self.launcher_app_ids.contains(id));
         let window = Window::new_wayland_window(surface.clone());
         // A launch of this app is over: its window is here (#1193).
         if let Some(app_id) = app_id.as_deref() {
             state.startup.window_mapped([app_id]);
         }
-        let id = self.insert_managed(&title, app_id.as_deref());
+        let id = self.insert_managed_skipped(&title, app_id.as_deref(), launcher);
         self.surface_index.insert(surface.wl_surface().clone(), id);
-        let target = state
-            .initial_outputs
-            .get(surface.wl_surface())
-            .and_then(|name| state.outputs.iter().find(|entry| &entry.name == name))
-            .or_else(|| state.new_window_output())
-            .map(|entry| Rectangle::new(entry.loc.into(), entry.size));
-        let geometry = self.placement_on(state, None, target, self.center_new_windows);
+        let target = if launcher {
+            self.pointer_output(state)
+        } else {
+            state
+                .initial_outputs
+                .get(surface.wl_surface())
+                .and_then(|name| state.outputs.iter().find(|entry| &entry.name == name))
+                .or_else(|| state.new_window_output())
+                .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
+        };
+        let geometry = if launcher {
+            let work = Self::placement_work_area(state, target);
+            if work.size.w > 0 && work.size.h > 0 {
+                Self::center_on_work_area((DEFAULT_WIDTH, DEFAULT_HEIGHT).into(), work)
+            } else {
+                self.cascade_geometry()
+            }
+        } else {
+            self.placement_on(state, None, target, self.center_new_windows)
+        };
         // With a real output the client chooses its size first (Mutter's
         // empty initial configure); headless tests keep the cascade.
         let unplaced = Self::work_area(state).size.w > 0;
@@ -2628,6 +2806,7 @@ impl WindowManager {
                 x11_parent: None,
                 preferred_output: None,
                 unconstrained: None,
+                security_app_id,
             },
         );
         self.place_transient(surface, id);
@@ -2644,9 +2823,10 @@ impl WindowManager {
     /// Shared tail of every map path (native and X11): stacking slot,
     /// scroll-mode membership, initial configure, and focus.
     fn finish_map(&mut self, state: &mut State, id: u64) {
+        let launcher = self.is_launcher(id);
         // niri opens a new column right of the focused one; floating
-        // windows go on top.
-        let after_focused = (self.mode == SessionMode::Scroll)
+        // windows (and launchers) go on top.
+        let after_focused = (!launcher && self.mode == SessionMode::Scroll)
             .then(|| self.model.focused())
             .flatten()
             .map(|focused| self.strip_anchor(focused))
@@ -2657,12 +2837,15 @@ impl WindowManager {
                 None => self.stacking.push(id),
             }
         }
+        if launcher || self.mode == SessionMode::Gnome {
+            self.keep_above_on_top();
+        }
         // Forced strip membership: windows mapped mid-scroll join the
         // strip as columns, except dialogs, which float centered on
-        // their parent above the strip (niri).
+        // their parent above the strip (niri), and verified launchers.
         if self.scroll_attached(id) {
             self.scroll_dialogs.insert(id);
-        } else if self.mode == SessionMode::Scroll {
+        } else if self.mode == SessionMode::Scroll && !launcher {
             self.apply_layout(state, id, WindowLayout::Strip);
         }
         // Minimized windows, and windows restored to another workspace,
@@ -2842,24 +3025,42 @@ impl WindowManager {
                 .get(&id)
                 .is_some_and(|w| w.layout == WindowLayout::Floating);
             if floating {
+                let launcher = self.is_launcher(id);
                 // Preserve the target selected before the first buffer, even
                 // if the pointer moved while the client was rendering it.
-                let target = self.windows.get(&id).and_then(|window| {
-                    state
-                        .outputs
-                        .iter()
-                        .find(|entry| {
-                            Rectangle::new(entry.loc.into(), entry.size)
-                                .contains(window.geometry.loc)
-                        })
-                        .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
-                });
+                let target = if launcher {
+                    self.pointer_output(state)
+                } else {
+                    self.windows.get(&id).and_then(|window| {
+                        state
+                            .outputs
+                            .iter()
+                            .find(|entry| {
+                                Rectangle::new(entry.loc.into(), entry.size)
+                                    .contains(window.geometry.loc)
+                            })
+                            .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
+                    })
+                };
                 let centered = self.center_new_windows;
                 // A window shown during its toplevel drag goes under the
                 // pointer (calc_origin_for_dragged_window).
-                let geometry = match self.place_toplevel_dragged(state, id) {
-                    Some(loc) => Rectangle::new(loc, size),
-                    None => self.placement_on(state, Some(size), target, centered),
+                let geometry = if launcher {
+                    let work = Self::placement_work_area(state, target);
+                    if work.size.w > 0 && work.size.h > 0 {
+                        Self::center_on_work_area(size, work)
+                    } else {
+                        let loc = self
+                            .windows
+                            .get(&id)
+                            .map_or((0, 0).into(), |window| window.geometry.loc);
+                        Rectangle::new(loc, size)
+                    }
+                } else {
+                    match self.place_toplevel_dragged(state, id) {
+                        Some(loc) => Rectangle::new(loc, size),
+                        None => self.placement_on(state, Some(size), target, centered),
+                    }
                 };
                 let maximize =
                     self.auto_maximizes(id, size, Self::placement_work_area(state, target));
@@ -2929,6 +3130,7 @@ impl WindowManager {
         work: Rectangle<i32, Logical>,
     ) -> bool {
         if !self.auto_maximize
+            || self.is_launcher(id)
             || self.mode == SessionMode::Scroll
             || work.size.w <= 0
             || work.size.h <= 0
@@ -3002,6 +3204,9 @@ impl WindowManager {
     /// none shows it any more), then its state. Minimized is not
     /// restored: Mutter 51's parser never reads it back.
     fn apply_session_restore(&mut self, state: &mut State, id: u64, saved: &ToplevelState) {
+        if self.is_launcher(id) {
+            return;
+        }
         if let Ok(workspace) = u32::try_from(saved.workspace) {
             self.model.update(
                 id,
@@ -3087,8 +3292,17 @@ impl WindowManager {
 
     /// Model insert on the active workspace. Returns the model id.
     fn insert_managed(&mut self, title: &str, app_id: Option<&str>) -> u64 {
+        self.insert_managed_skipped(title, app_id, false)
+    }
+
+    fn insert_managed_skipped(
+        &mut self,
+        title: &str,
+        app_id: Option<&str>,
+        skip_taskbar: bool,
+    ) -> u64 {
         self.model
-            .insert(title, app_id, self.model.active_workspace())
+            .insert_skipped(title, app_id, self.model.active_workspace(), skip_taskbar)
     }
 
     /// Register one X11 window: same model insert, cascade, configure,
@@ -3142,6 +3356,7 @@ impl WindowManager {
                 x11_parent: None,
                 preferred_output: None,
                 unconstrained: None,
+                security_app_id: None,
             },
         );
         if let Some(parent) = surface
@@ -3789,7 +4004,14 @@ impl WindowManager {
                 self.focus_history
                     .iter()
                     .copied()
-                    .find(|id| visible.contains(id))
+                    .find(|id| visible.contains(id) && !self.is_launcher(*id))
+            })
+            .or_else(|| {
+                self.stacking
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|id| visible.contains(id) && !self.is_launcher(*id))
             })
             .or_else(|| {
                 self.stacking
@@ -3847,9 +4069,26 @@ impl WindowManager {
                 }
                 WindowRequest::Move(..) | WindowRequest::Resize(..) => {}
                 WindowRequest::Activate => {
-                    // xdg-activation is META_CLIENT_TYPE_APPLICATION:
-                    // Mutter raises it only with raise-on-click.
-                    self.activate(state, Some(id), self.focus_policy.raise_on_click);
+                    if self.is_launcher(id) {
+                        let active = self.model.active_workspace();
+                        if self.model.window(id).is_some_and(|w| w.workspace != active) {
+                            self.model.update(
+                                id,
+                                WindowUpdate {
+                                    workspace: Some(active),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        if !self.windows.get(&id).is_some_and(|w| w.unplaced) {
+                            self.center_launcher(state, id);
+                        }
+                        self.activate(state, Some(id), true);
+                    } else {
+                        // xdg-activation is META_CLIENT_TYPE_APPLICATION:
+                        // Mutter raises it only with raise-on-click.
+                        self.activate(state, Some(id), self.focus_policy.raise_on_click);
+                    }
                 }
                 WindowRequest::DemandAttention => {
                     self.set_demands_attention(id);
@@ -4019,6 +4258,9 @@ impl WindowManager {
     }
 
     fn remember_focus(&mut self, id: u64) {
+        if self.is_launcher(id) {
+            return;
+        }
         if self.focus_history.first() == Some(&id) {
             return;
         }
@@ -4033,6 +4275,20 @@ impl WindowManager {
     /// Focus, raising the floating stack only when `raise` (GNOME's
     /// `raise-on-click` and pointer focus focus without raising).
     fn apply_focus_raise(&mut self, state: &mut State, id: Option<u64>, raise: bool) {
+        // When a launcher loses focus without another target window taking
+        // over, focus returns to the previous window without raising (#1686).
+        let (id, raise) = if id.is_none()
+            && !self.session_locked
+            && !self.overview_open
+            && self
+                .model
+                .focused()
+                .is_some_and(|prev| self.is_launcher(prev))
+        {
+            (self.previous_visible_window(), false)
+        } else {
+            (id, raise)
+        };
         // Focus moving to another window (Alt+Tab, a strip key, a click
         // through to another window, an activation) ends a popup grab
         // with its popups, as the popover's own window losing focus
@@ -4078,15 +4334,18 @@ impl WindowManager {
         // Compare the last applied activation too, so Alt+Tab follows the
         // selected column while ordinary reassertion preserves wheel panning.
         if self.mode == SessionMode::Scroll
-            && id.is_some()
+            && id.is_some_and(|id| !self.is_launcher(id))
             && (previous != id || self.activated != id)
         {
             self.follow_focus(state);
             self.relayout_strip(state);
         }
         if let Some(id) = id {
-            // Activation ends show-desktop on its workspace (mutter).
-            self.end_show_desktop_for(id);
+            // Activation ends show-desktop on its workspace (mutter), except
+            // for a launcher opening over the desktop (#1686).
+            if !self.is_launcher(id) {
+                self.end_show_desktop_for(id);
+            }
             // Activating a hidden window brings it back (GNOME).
             if let Some(window) = self.windows.get_mut(&id) {
                 window.minimized = false;
@@ -4394,16 +4653,22 @@ impl WindowManager {
 
     fn presentation_order(&self) -> Vec<u64> {
         let mut order = self.stacking.clone();
+        let parents = self.transient_parents();
         if self.mode == SessionMode::Scroll {
-            // Floating dialogs stay above every column. A dragged column
+            // Floating dialogs stay above every column, and launchers sit
+            // above normal windows and dialogs alike. A dragged column
             // rises with its dialogs, preserving their relative order.
             let dragged = self.grab.and_then(Self::strip_grab_owner);
             order.sort_by_key(|id| {
+                let launcher = self.is_launcher_family(*id, &parents);
                 (
-                    dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
-                    self.scroll_dialogs.contains(id),
+                    launcher,
+                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
+                    !launcher && self.scroll_dialogs.contains(id),
                 )
             });
+        } else {
+            order.sort_by_key(|id| self.is_launcher_family(*id, &parents));
         }
         order
     }
@@ -5129,7 +5394,7 @@ impl WindowManager {
             self.note_preferred_output(state, id);
             // A snapping move never tiles, and its release is ignored.
             let snapped = std::mem::take(&mut self.move_snapping);
-            if !self.workspace_policy.edge_tiling || snapped {
+            if !self.workspace_policy.edge_tiling || snapped || self.is_launcher(id) {
                 return;
             }
             match snap_target_for_outputs(point, &state.output_slices(), state.primary_size().w) {
@@ -5221,6 +5486,9 @@ impl WindowManager {
         let Some(PointerGrab::Move { id, .. }) = self.grab else {
             return None;
         };
+        if self.is_launcher(id) {
+            return None;
+        }
         let snap = snap_target_for_outputs(
             self.grab_point(),
             &state.output_slices(),
@@ -7083,30 +7351,39 @@ impl WindowManager {
             .focused()
             .is_some_and(|focused| self.hidden_by_minimize().contains(&focused))
         {
-            let workspace = self.model.active_workspace();
-            self.focus_topmost(state, workspace);
+            if self.is_launcher(id) {
+                let prev = self.previous_visible_window();
+                self.apply_focus_raise(state, prev, false);
+            } else {
+                let workspace = self.model.active_workspace();
+                self.focus_topmost(state, workspace);
+            }
         }
         self.sync_x11_iconic();
         true
     }
 
-    /// Always on Top windows stay above every other window: a stable
-    /// partition of the stacking order.
+    /// Always on Top windows stay above every other window, and verified
+    /// launchers stay above them too: a stable partition of the stacking
+    /// order.
     fn keep_above_on_top(&mut self) {
         self.pointer_scene_dirty.set(true);
+        let parents = self.transient_parents();
         let flags = self
             .windows
             .iter()
             .filter_map(|(id, w)| w.above.then_some(*id))
             .collect();
-        let inherited = crate::transient_family::inherit_flags(
-            &self.transient_parents(),
-            &flags,
-            self.windows.keys().copied(),
-        );
-        let (above, rest): (Vec<u64>, Vec<u64>) =
-            self.stacking.iter().partition(|id| inherited.contains(id));
-        self.stacking = rest.into_iter().chain(above).collect();
+        let inherited =
+            crate::transient_family::inherit_flags(&parents, &flags, self.windows.keys().copied());
+        let launchers: HashSet<u64> = self
+            .stacking
+            .iter()
+            .copied()
+            .filter(|id| self.is_launcher_family(*id, &parents))
+            .collect();
+        self.stacking
+            .sort_by_key(|id| (launchers.contains(id), inherited.contains(id)));
     }
 
     /// Whether `id` is on every workspace.
@@ -7307,6 +7584,9 @@ impl WindowManager {
     /// GNOME's `lower`: under every other window (Always on Top windows
     /// stay above it).
     fn lower(&mut self, id: u64) -> bool {
+        if self.is_launcher(id) {
+            return false;
+        }
         let parents = self.transient_parents();
         let family: Vec<u64> = self
             .stacking
@@ -7367,7 +7647,7 @@ impl WindowManager {
     /// axis back. A maximized window is restored instead, and the strip
     /// keeps its columns.
     fn toggle_partial_maximize(&mut self, state: &mut State, id: u64, vertical: bool) -> bool {
-        if self.mode == SessionMode::Scroll {
+        if self.mode == SessionMode::Scroll || self.is_launcher(id) {
             return false;
         }
         match self.window_layout(id) {
@@ -7996,6 +8276,7 @@ impl WindowManager {
                 .window(*id)
                 .is_some_and(|entry| entry.workspace == workspace)
                 || self.scroll_attached(*id)
+                || self.is_launcher(*id)
             {
                 continue;
             }
@@ -9210,6 +9491,9 @@ impl WindowManager {
             self.snap_strip_view();
             let ids: Vec<u64> = self.windows.keys().copied().collect();
             for id in ids {
+                if self.is_launcher(id) {
+                    continue;
+                }
                 if !self.scroll_attached(id) {
                     self.apply_layout(state, id, WindowLayout::Strip);
                 } else if self.scroll_dialogs.insert(id) {
@@ -9285,6 +9569,9 @@ impl WindowManager {
     /// Maximize a window into the work area, stashing its floating
     /// geometry for restore. Idempotent; false for unknown ids.
     pub fn set_maximized(&mut self, state: &mut State, id: u64, maximized: bool) -> bool {
+        if self.is_launcher(id) {
+            return false;
+        }
         // Forced strip membership: in scroll mode both directions
         // resolve to a column (un-maximizing mid-scroll stays a
         // column); the stashed floating geometry survives underneath
@@ -9306,6 +9593,9 @@ impl WindowManager {
     /// with it, stashing its floating geometry. Idempotent; false for
     /// unknown ids.
     pub fn set_fullscreen(&mut self, state: &mut State, id: u64, fullscreen: bool) -> bool {
+        if self.is_launcher(id) {
+            return false;
+        }
         // Forced strip membership, like maximize: fullscreen changes
         // mid-scroll stay columns instead of covering the screen.
         if self.mode == SessionMode::Scroll
@@ -9327,6 +9617,9 @@ impl WindowManager {
     /// covers it. No output, or one that is gone, fullscreens the window
     /// where it is. False for unknown ids.
     fn set_fullscreen_on(&mut self, state: &mut State, id: u64, output: Option<&str>) -> bool {
+        if self.is_launcher(id) {
+            return false;
+        }
         if self.mode != SessionMode::Scroll {
             if let Some(name) = output {
                 self.move_to_output(state, id, name);
@@ -9377,6 +9670,9 @@ impl WindowManager {
     /// Tile a window into one work-area half, stashing its floating
     /// geometry. Idempotent; false for unknown ids.
     pub fn set_tiled(&mut self, state: &mut State, id: u64, side: TileSide) -> bool {
+        if self.is_launcher(id) {
+            return false;
+        }
         // Forced strip membership: tiling mid-scroll is already a
         // column, so re-resolve instead of splitting the work area.
         if self.mode == SessionMode::Scroll
@@ -9428,6 +9724,9 @@ impl WindowManager {
         layout: WindowLayout,
         only_changes: bool,
     ) -> bool {
+        if self.is_launcher(id) && layout != WindowLayout::Floating {
+            return false;
+        }
         // A floating window still waiting on its first commit has no
         // rectangle of its own yet: remember that with the stash when it
         // becomes a strip column. Only scroll mode: a window born
@@ -9951,7 +10250,7 @@ impl WindowManager {
     /// Focus the topmost window on `workspace`, or unfocus when empty.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
         let hidden = self.hidden_by_minimize();
-        let topmost = self.stacking.iter().rev().copied().find(|id| {
+        let on_ws = |id: &u64| {
             (self
                 .model
                 .window(*id)
@@ -9959,7 +10258,14 @@ impl WindowManager {
                 || self.on_all_workspaces(*id))
                 && self.windows.contains_key(id)
                 && !hidden.contains(id)
-        });
+        };
+        let topmost = self
+            .stacking
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| on_ws(id) && !self.is_launcher(*id))
+            .or_else(|| self.stacking.iter().rev().copied().find(on_ws));
         // In the overview a workspace switch moves the activated look
         // and the window restored on close; the keys stay with the
         // overview.

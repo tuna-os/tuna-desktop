@@ -119,6 +119,7 @@ mod calendar;
 mod captive_portal;
 mod cli;
 mod clipboard;
+mod clipboard_consent;
 mod close_dialog;
 mod compass_windows;
 mod ctrl_alt_tab;
@@ -273,6 +274,10 @@ fn is_would_block(e: &ControlError) -> bool {
         || matches!(e, ControlError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
 }
 
+/// The `read-clipboard-history` grant lists last sent to the compositor,
+/// with the connection they went to: `(generation, allowed, denied)`.
+type SentClipboardClients = (u64, Vec<String>, Vec<String>);
+
 /// What one drain of the control socket brought that the views act on
 /// once the model is current.
 #[derive(Default)]
@@ -288,6 +293,7 @@ struct Drained {
     accelerators: Vec<(u32, u32, u32, bool)>,
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
     consent: Option<Option<(u64, String)>>,
+    clipboard_consent: Option<Option<(u64, String)>>,
     /// The latest display-change confirmation countdown, in seconds.
     display_change: Option<u32>,
     /// Close dialogs over windows that stopped answering pings, in order.
@@ -438,6 +444,7 @@ fn drain(
             }
             Handled::WindowMenu(request) => out.menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
+            Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
             Handled::ConfirmDisplayChange(secs) => out.display_change = Some(secs),
             Handled::ShowCloseDialog(request) => {
                 out.close_dialogs.push(close_dialog::Update::Show(request));
@@ -594,11 +601,14 @@ struct Shell {
     pill_state: Vec<bool>,
 }
 
-/// The blur style last sent: connection generation, sigma, brightness.
-type SentBlurStyle = (u64, (u32, u32));
+/// The blur styles last sent: connection generation, each part's look.
+type SentBlurStyles = (u64, Vec<tuna_shell_control::PartBlurStyle>);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
+
+/// The static-blur parts last sent: connection generation, parts.
+type SentStaticBlur = (u64, blur::StaticParts);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -4778,6 +4788,18 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    let clipboard_consent = {
+        let shell = shell.clone();
+        clipboard_consent::Consent::new(
+            app.upcast_ref(),
+            clipboard_consent::settings(),
+            Rc::new(move |request, allow| {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    let _ = control.clipboard_consent(request, allow);
+                }
+            }),
+        )
+    };
     let display_change_dialog = {
         let shell = shell.clone();
         display_change::DisplayChange::new(
@@ -4886,10 +4908,13 @@ fn build(app: &adw::Application) {
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
-        let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let blur_styles_sent: Rc<std::cell::RefCell<Option<SentBlurStyles>>> = Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
+        let lock_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
+        let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
+        let clipboard_clients_sent: Rc<RefCell<Option<SentClipboardClients>>> = Rc::default();
         let activities_button = activities.clone();
         // Where Activities is, for the compositor's Activities press:
         // after each panel frame (an extension menu placed ahead of it
@@ -4946,6 +4971,12 @@ fn build(app: &adw::Application) {
                 .borrow()
                 .watch_dock_prefs(Rc::new(move || resync_after(Duration::ZERO)));
         }
+        // So do Blur my Shell's pipelines, lock screen, overview and
+        // static blur: a sync sends what changed.
+        {
+            let resync_after = resync_after.clone();
+            shell_blur.on_control_change(Rc::new(move || resync_after(Duration::ZERO)));
+        }
         // The clipboard history's settings reach the compositor from a
         // sync, and its indicator follows `enabled` (#1556).
         if let Some(settings) = clipboard_settings.as_ref() {
@@ -4955,6 +4986,12 @@ fn build(app: &adw::Application) {
                 clipboard_ui.set_enabled(clipboard::wire_settings(Some(settings)).0);
                 resync_after(Duration::ZERO);
             });
+        }
+        // So do the clipboard history's grant lists (#1651): a revocation
+        // takes effect on the client's next call.
+        {
+            let resync_after = resync_after.clone();
+            clipboard_consent.watch(move || resync_after(Duration::ZERO));
         }
         let sync: Rc<dyn Fn(Drained)> = {
             let (chrome, notify, switcher_ui) =
@@ -4969,8 +5006,11 @@ fn build(app: &adw::Application) {
             let gnome_shell = gnome_shell.clone();
             let window_attention = window_attention.clone();
             let brightness_controller = brightness_controller.clone();
-            let (clipboard_ui, clipboard_settings) =
-                (clipboard_ui.clone(), clipboard_settings.clone());
+            let (clipboard_ui, clipboard_settings, clipboard_consent) = (
+                clipboard_ui.clone(),
+                clipboard_settings.clone(),
+                clipboard_consent.clone(),
+            );
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4978,6 +5018,7 @@ fn build(app: &adw::Application) {
                     accelerators,
                     menus,
                     consent,
+                    clipboard_consent: clipboard_consent_update,
                     display_change,
                     close_dialogs: close_dialog_updates,
                     popups,
@@ -5155,8 +5196,14 @@ fn build(app: &adw::Application) {
                 }
                 if locked {
                     shortcut_consent.dismiss();
-                } else if let Some(request) = consent {
-                    shortcut_consent.sync(request);
+                    clipboard_consent.dismiss();
+                } else {
+                    if let Some(request) = consent {
+                        shortcut_consent.sync(request);
+                    }
+                    if let Some(request) = clipboard_consent_update {
+                        clipboard_consent.sync(request);
+                    }
                 }
                 // Compass's WindowsChanged, once per batch (#1687).
                 gnome_shell.sync_compass_windows();
@@ -5282,12 +5329,13 @@ fn build(app: &adw::Application) {
                             {
                                 *blur_windows_sent.borrow_mut() = Some(key);
                             }
-                            let style = shell_blur.blur_style();
-                            let key = (control.connection_generation(), style);
-                            if blur_style_sent.get() != Some(key)
-                                && control.set_blur_style(style.0, style.1).is_ok()
+                            // Each Blur my Shell part's pipeline: its
+                            // blur and its other effects.
+                            let key = (control.connection_generation(), shell_blur.blur_styles());
+                            if blur_styles_sent.borrow().as_ref() != Some(&key)
+                                && control.set_blur_styles(key.1.clone()).is_ok()
                             {
-                                blur_style_sent.set(Some(key));
+                                *blur_styles_sent.borrow_mut() = Some(key);
                             }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
@@ -5296,6 +5344,28 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Blur my Shell's lockscreen pipeline, or GNOME's.
+                            let key = (control.connection_generation(), shell_blur.lock_blur());
+                            if lock_blur_sent.get() != Some(key)
+                                && control.set_lock_blur(key.1).is_ok()
+                            {
+                                lock_blur_sent.set(Some(key));
+                            }
+                            // Blur my Shell's static-blur parts.
+                            let parts = shell_blur.static_blur();
+                            let key = (control.connection_generation(), parts);
+                            if static_blur_sent.get() != Some(key)
+                                && control
+                                    .set_static_blur(
+                                        parts.panel,
+                                        parts.dash,
+                                        parts.popups,
+                                        parts.windows,
+                                    )
+                                    .is_ok()
+                            {
+                                static_blur_sent.set(Some(key));
                             }
                         }
                     }
@@ -5333,6 +5403,18 @@ fn build(app: &adw::Application) {
                                 .is_ok()
                         {
                             clipboard_sent.set(Some(key));
+                        }
+                        let (allowed, denied) = clipboard_consent.clients();
+                        let clients_key = (control.connection_generation(), allowed, denied);
+                        if clipboard_clients_sent.borrow().as_ref() != Some(&clients_key)
+                            && control
+                                .set_clipboard_history_clients(
+                                    clients_key.1.clone(),
+                                    clients_key.2.clone(),
+                                )
+                                .is_ok()
+                        {
+                            *clipboard_clients_sent.borrow_mut() = Some(clients_key);
                         }
                     }
                 }
