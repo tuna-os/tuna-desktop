@@ -517,6 +517,11 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-EXCLUSION
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-FLOAT
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-FOCUS-RETURN
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-HOST-REFUSED
+gtk-shell	launcher/assertions.txt	G-LAUNCHER-OFF
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-CANCEL
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-EXPIRED
