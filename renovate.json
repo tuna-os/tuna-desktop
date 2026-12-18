@@ -1,8 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended",
-    "local>tuna-os/.github:throttle"
+    "local>tuna-os/.github"
   ],
   "packageRules": [
     {
@@ -13,11 +12,12 @@
       "enabled": false
     },
     {
-      "description": "Wait 7 days before taking a new action release (supply-chain cooldown).",
-      "matchManagers": [
-        "github-actions"
+      "description": "smithay and reis come from the patched copies in third-party/ ([patch.crates-io]); bumping the version string alone breaks the build. Upgrades are a manual re-vendor (#2041); approve on the dependency dashboard to open a starting-point PR.",
+      "matchPackageNames": [
+        "smithay",
+        "reis"
       ],
-      "minimumReleaseAge": "7 days"
+      "dependencyDashboardApproval": true
     }
   ]
 }
