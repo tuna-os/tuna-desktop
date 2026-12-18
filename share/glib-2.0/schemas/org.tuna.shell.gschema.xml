@@ -1212,7 +1212,7 @@
       </description>
     </key>
   </schema>
-  <!-- Compass and other launchers (#1687, docs/design/compass-integration.md).
+  <!-- Compass and other launchers (#1686, #1687, docs/design/compass-integration.md).
        Tuna ships the grant empty; an image pre-grants its launcher. -->
   <schema id="org.tuna.shell.launcher" path="/org/tuna/shell/launcher/">
     <key name="list-windows-allowed-clients" type="as">
@@ -1234,6 +1234,42 @@
         Application ids the user refused list-windows. Their calls are
         refused without asking again. Any other app is refused and the
         user is asked once.
+      </description>
+    </key>
+    <!-- The read-clipboard-history grant (#1651): kept here with the other
+         launcher grants, not in org.tuna.shell.clipboard, so a tool that
+         may change clipboard preferences cannot grant itself access. -->
+    <key name="clipboard-history-allowed-clients" type="as">
+      <default>[]</default>
+      <summary>Clients allowed to use the clipboard history</summary>
+      <description>
+        Application ids (from Flatpak metadata or the systemd app scope,
+        never from the client's own claim) granted read-clipboard-history:
+        listing, reading, copying, pasting and removing entries through
+        org.tuna.Shell.ClipboardHistory1. Removing an app id revokes it on
+        the next call. Sensitive copies are never served, and nothing is
+        served while locked.
+      </description>
+    </key>
+    <key name="clipboard-history-denied-clients" type="as">
+      <default>[]</default>
+      <summary>Clients denied the clipboard history</summary>
+      <description>
+        Application ids the user refused read-clipboard-history. Their
+        calls are refused without asking again. Any other app is refused
+        and the user is asked once.
+      </description>
+    </key>
+    <key name="app-ids" type="as">
+      <default>[]</default>
+      <summary>Verified launcher app ids</summary>
+      <description>
+        Application ids (matched against wp_security_context_v1, never
+        the client's own set_app_id) whose xdg_toplevel windows use
+        launcher placement: floating, centred on the pointer's output,
+        above normal windows and below shell popups and the lock screen,
+        and excluded from the scroll strip, Alt+Tab, the overview and
+        the dock. Empty by default: GNOME 51 has no third-party launcher.
       </description>
     </key>
   </schema>

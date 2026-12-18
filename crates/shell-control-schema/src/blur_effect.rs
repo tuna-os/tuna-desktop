@@ -1,5 +1,5 @@
 //! Blur my Shell's per-part looks: each part's blur and the effects other
-//! than blur its pipeline holds (`CommandKind::SetBlurStyles`, 0.83).
+//! than blur its pipeline holds (`CommandKind::SetBlurStyles`, 0.84).
 //!
 //! The shell reads a pipeline (`a{sa{sv}}` at the extension's root) and
 //! sends each part's blur radius and brightness with its `color`, `noise`

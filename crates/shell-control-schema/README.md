@@ -175,19 +175,25 @@ before decoding.
   brightness_milli }` (peers >=81) has the compositor draw the wallpaper
   blurred and dimmed behind the overview, as Blur my Shell's overview
   component does (`org.tuna.shell.blur overview`).
-- Lock blur (0.82): `CommandKind::SetLockBlur { enabled, sigma,
-  brightness_milli }` (peers >=82) has the compositor blur the lock
+- Clipboard history D-Bus grants (0.82):
+  `CommandKind::SetClipboardHistoryClients { allowed, denied }` keeps the
+  compositor synced with `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+  `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
+  shell to prompt for `read-clipboard-history` access (peers >=82), and
+  `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
+- Lock blur (0.83): `CommandKind::SetLockBlur { enabled, sigma,
+  brightness_milli }` (peers >=83) has the compositor blur the lock
   screen with Blur my Shell's lockscreen pipeline; disabled, GNOME 51's
   sigma 20 and brightness 0.65.
-- Blur styles (0.83): `CommandKind::SetBlurStyles { styles }` (peers >=83)
+- Blur styles (0.84): `CommandKind::SetBlurStyles { styles }` (peers >=84)
   carries one look per Blur my Shell part (`BlurPart`: panel,
   dash-to-dock, popup, appfolder, applications): its pipeline's blur sigma
   and brightness and its `color`, `noise` and `luminosity` effects
   (`BlurEffect`, at most `MAX_BLUR_EFFECTS`), which the compositor draws
   after the blur. `blur_effect` holds the CPU reference of the effects'
   math. Out-of-range values are rejected at decode.
-- Static blur (0.84): `CommandKind::SetStaticBlur { panel, dash, popups,
-  windows }` (peers >=84) has the compositor draw the wallpaper blurred
+- Static blur (0.85): `CommandKind::SetStaticBlur { panel, dash, popups,
+  windows }` (peers >=85) has the compositor draw the wallpaper blurred
   once behind those parts instead of the live scene, as Blur my Shell's
   `static-blur` does.
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,

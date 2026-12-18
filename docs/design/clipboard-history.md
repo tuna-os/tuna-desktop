@@ -303,9 +303,11 @@ additions within version 1 only append.
   <property name="MaxAge" type="u" access="read"/>    <!-- seconds, 0 = none -->
   <property name="MaxItemSize" type="u" access="read"/> <!-- 1 MiB -->
 
-  <!-- Newest first. Each item: id, kind ("text", "url", "image"),
-       copy time (Unix seconds), preview (at most 1 KiB of text), and
-       a{sv} extras (e.g. "mime-type", "size", later "pinned"). -->
+  <!-- Newest first. Each item: id, kind ("text" or "url"; "image" is
+       reserved: picture entries stay in the shell's history and are
+       not listed yet), copy time (Unix seconds), preview (at most 1 KiB
+       of text), and a{sv} extras (e.g. "mime-type", "size", later
+       "pinned"). -->
   <method name="List">
     <arg type="u" name="offset" direction="in"/>
     <arg type="u" name="limit" direction="in"/>
@@ -375,27 +377,39 @@ a named grant, given by the user, revocable, and denied by default.
   same user could start itself under another app's scope. That is the
   same limit the portals have for host apps, and the doc says so rather
   than pretending otherwise.
-- **Grants.** These are new keys in `org.tuna.shell.clipboard`:
+- **Grants.** These are keys in `org.tuna.shell.launcher`, next to the
+  `list-windows` grant ([Compass integration](compass-integration.md#windows),
+  #1940), and not in `org.tuna.shell.clipboard`. The clipboard
+  preferences are ordinary settings that tools such as an agent's
+  settings tools may change. The grants are not, so that no such tool
+  can grant itself access:
 
   | Key | Default | Meaning |
   |---|---|---|
-  | `allowed-clients` | `[]` | App ids granted `read-clipboard-history` |
-  | `denied-clients` | `[]` | App ids the user refused. They get `NotAllowed` with no prompt |
+  | `clipboard-history-allowed-clients` | `[]` | App ids granted `read-clipboard-history` |
+  | `clipboard-history-denied-clients` | `[]` | App ids the user refused. They get `NotAllowed` with no prompt |
 
   The first call from an app id in neither list fails with `NotAllowed`,
   and the GTK shell asks once: "Allow “Compass” to see and paste your
   clipboard history?" with Deny and Allow. The answer is stored in one
-  of the two lists, and the app retries. Revoking means removing the app
-  id from `allowed-clients`, from the extensions window's permissions
-  list or with `gsettings`. A revoked client gets `NotAllowed` on its
-  next call. Ohio may pre-grant Compass (`allowed-clients=['<Compass app
-  id>']`) in its override, if the owner wants Compass to work without a
-  prompt.
+  of the two lists, and the app retries. Escape is Deny. Closing the
+  prompt any other way, or locking the screen, stores nothing, and the
+  app is asked again on its next call. Revoking means removing the app
+  id from `clipboard-history-allowed-clients` with `gsettings`. A
+  revoked client gets `NotAllowed` on its next call. Ohio may pre-grant
+  Compass (`clipboard-history-allowed-clients=['org.tunaos.compass']`
+  under `[org/tuna/shell/launcher]`) in its override, if the owner
+  wants Compass to work without a prompt.
 - **What a client never gets.**
-  - Sensitive or concealed items: they are never in the store, so they
-    cannot be listed.
+  - Sensitive items. The store keeps them masked for
+    `sensitive-max-age` minutes and drops them on lock, for the shell's
+    own popover. Over D-Bus they are never listed, read, selected,
+    pasted or deleted, and they never bump `Changed`. Concealed copies
+    are never stored.
   - The current clipboard, unless it is a history entry.
-  - Anything while the screen is locked or the history is off.
+  - Anything while the screen is locked or the history is off. While
+    locked, a granted app gets `Locked`, and any other app gets
+    `NotAllowed` with no prompt.
   - More than `MaxItemSize` bytes per `Get`.
   - More than 20 calls a second per client (`TooBusy`).
 - **Tuna extensions.** A Tuna extension manifest may later declare
@@ -619,7 +633,8 @@ lacks, off by default) pointing at these gates.
    remaining gates.
 3. **Slice 3:** image entries with thumbnails.
 4. **Slice 4 (D-Bus client API):** `org.tuna.Shell.ClipboardHistory1`
-   with the grant prompt, `allowed-clients` and `denied-clients`, and
+   with the grant prompt, `clipboard-history-allowed-clients` and
+   `clipboard-history-denied-clients`, and
    compositor-sent `Paste`; then Compass's Tuna backend. Not small: it
    needs caller identification, a consent prompt over the control
    socket, key injection and a D-Bus proof gate: [#1651](https://github.com/tuna-os/tuna-desktop/issues/1651); Compass side [tuna-os/compass#480](https://github.com/tuna-os/compass/issues/480).
@@ -654,8 +669,9 @@ The owner answered the open questions below on 2026-12-09:
    - Flatpak apps use the GNOME runtime's GTK, which needs the same
      change upstream.
    - An upstream GTK proposal is drafted for the owner to file.
-6. **Compass is pre-granted in Ohio.** Once #1651 defines
-   `allowed-clients`, Ohio sets it to Compass's app id
+6. **Compass is pre-granted in Ohio.** #1651 defines
+   `org.tuna.shell.launcher clipboard-history-allowed-clients`, and
+   Ohio sets it to Compass's app id
    (`org.tunaos.compass`). Compass still treats Tuna's history as an
    optional backend.
 
