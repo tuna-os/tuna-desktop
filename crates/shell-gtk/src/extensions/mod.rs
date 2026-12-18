@@ -2176,8 +2176,14 @@ mod tests {
     fn no_display() -> bool {
         // GTK belongs to the thread that first initialized it; another
         // test thread that got there first counts as no display here.
-        let elsewhere = gtk::is_initialized() && !gtk::is_initialized_main_thread();
-        if !elsewhere && gtk::init().is_ok() {
+        // That is not a missing display, so TUNA_REQUIRE_DISPLAY does not
+        // fail it: whole-workspace runs (measured coverage) share GTK
+        // between test threads, and ci.yml runs this test on its own.
+        if gtk::is_initialized() && !gtk::is_initialized_main_thread() {
+            eprintln!("extension widget tests: GTK belongs to another test thread, skipped");
+            return true;
+        }
+        if gtk::init().is_ok() {
             return false;
         }
         assert!(
