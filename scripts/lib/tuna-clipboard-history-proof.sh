@@ -185,7 +185,7 @@ clipboard_history_proof() {
     pass G-CLIPBOARD-OFF "with org.tuna.shell.clipboard off (GNOME 51 has no clipboard history) a copy shows no indicator and Super+Shift+V opens nothing"
 
     # G-CLIPBOARD-HISTORY
-    gsettings set org.tuna.shell.clipboard enabled true
+    tuna_gsettings_set org.tuna.shell.clipboard enabled true
     clip_log "clipboard history on" 10 ||
         fail G-CLIPBOARD-HISTORY "the compositor never turned the history on"
     sleep 1
@@ -530,7 +530,7 @@ clipboard_history_proof() {
     hidden "$ARTIFACTS/a11y-clipboard-dbus-locked-no-prompt.json" "$clip_other_question" ||
         fail G-CLIPBOARD-DBUS "a call made while locked opened the consent dialog"
 
-    gsettings reset org.tuna.shell.launcher clipboard-history-allowed-clients
+    tuna_gsettings_reset org.tuna.shell.launcher clipboard-history-allowed-clients
     sleep 0.3
     clip_reask="$(clip_sandbox "$clip_info" "$PY" "$clip_dbus_client" list 0 10 2>&1 || true)"
     printf '%s\n' "$clip_reask" | jq -e '.error == "org.tuna.Shell.ClipboardHistory.Error.NotAllowed"' >/dev/null ||
@@ -563,9 +563,9 @@ clipboard_history_proof() {
 
     pass G-CLIPBOARD-DBUS "org.tuna.Shell.ClipboardHistory1 serves properties, enforces caller identity and the Allow/Deny grant, hides concealed items, serves List/Get/Delete/Clear, delivers Paste as Ctrl+V or Ctrl+Shift+V, and refuses every call while locked without prompting"
 
-    gsettings reset org.tuna.shell.launcher clipboard-history-allowed-clients
-    gsettings reset org.tuna.shell.launcher clipboard-history-denied-clients
-    gsettings reset org.tuna.shell.clipboard enabled
+    tuna_gsettings_reset org.tuna.shell.launcher clipboard-history-allowed-clients
+    tuna_gsettings_reset org.tuna.shell.launcher clipboard-history-denied-clients
+    tuna_gsettings_reset org.tuna.shell.clipboard enabled
     kill "$CLIP_PID" 2>/dev/null || true
     wait "$CLIP_PID" 2>/dev/null || true
 }

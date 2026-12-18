@@ -137,6 +137,10 @@
 set -eu
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 # shellcheck source=scripts/lib/colord-startup.sh
 . "$ROOT/scripts/lib/colord-startup.sh"
 # shellcheck source=scripts/lib/tuna-state-snapshot.sh
@@ -1136,36 +1140,36 @@ MOUSE_KEYS=org.gnome.desktop.peripherals.mouse
 PAD_KEYS=org.gnome.desktop.peripherals.touchpad
 TRACKBALL_KEYS=org.gnome.desktop.peripherals.trackball
 STICK_KEYS=org.gnome.desktop.peripherals.pointingstick
-gsettings set $MOUSE_KEYS speed 0.5
-gsettings set $MOUSE_KEYS natural-scroll true
-gsettings set $MOUSE_KEYS left-handed true
-gsettings set $MOUSE_KEYS accel-profile flat
-gsettings set $MOUSE_KEYS middle-click-emulation true
-gsettings set $MOUSE_KEYS scroll-wheel-emulation-button 2
-gsettings set $MOUSE_KEYS scroll-wheel-emulation-button-lock true
-gsettings set $TRACKBALL_KEYS accel-profile custom
-gsettings set $TRACKBALL_KEYS custom-accel-config "{'pointer-step': <0.25>, 'pointer-speeds': <@ad [0.0, 0.5, 1.0]>}"
-gsettings set $TRACKBALL_KEYS middle-click-emulation true
-gsettings set $TRACKBALL_KEYS scroll-wheel-emulation-button 8
-gsettings set $STICK_KEYS speed -0.5
-gsettings set $STICK_KEYS accel-profile flat
-gsettings set $STICK_KEYS scroll-method none
-gsettings set $PAD_KEYS tap-to-click false
-gsettings set $PAD_KEYS natural-scroll false
-gsettings set $PAD_KEYS speed -0.25
-gsettings set $PAD_KEYS disable-while-typing false
-gsettings set $PAD_KEYS disable-while-typing-timeout 1500
-gsettings set $PAD_KEYS left-handed right
-gsettings set $PAD_KEYS send-events disabled-on-external-mouse
-gsettings set $PAD_KEYS click-method areas
-gsettings set $PAD_KEYS two-finger-scrolling-enabled false
-gsettings set $PAD_KEYS edge-scrolling-enabled true
-gsettings set $PAD_KEYS tap-and-drag false
-gsettings set $PAD_KEYS tap-and-drag-lock true
-gsettings set $PAD_KEYS tap-button-map lmr
-gsettings set $PAD_KEYS middle-click-emulation true
-gsettings set $PAD_KEYS accel-profile custom
-gsettings set $PAD_KEYS custom-accel-config "{'pointer-step': <2.0>, 'pointer-speeds': <@ad [0.0, 4.0]>}"
+tuna_gsettings_set $MOUSE_KEYS speed 0.5
+tuna_gsettings_set $MOUSE_KEYS natural-scroll true
+tuna_gsettings_set $MOUSE_KEYS left-handed true
+tuna_gsettings_set $MOUSE_KEYS accel-profile flat
+tuna_gsettings_set $MOUSE_KEYS middle-click-emulation true
+tuna_gsettings_set $MOUSE_KEYS scroll-wheel-emulation-button 2
+tuna_gsettings_set $MOUSE_KEYS scroll-wheel-emulation-button-lock true
+tuna_gsettings_set $TRACKBALL_KEYS accel-profile custom
+tuna_gsettings_set $TRACKBALL_KEYS custom-accel-config "{'pointer-step': <0.25>, 'pointer-speeds': <@ad [0.0, 0.5, 1.0]>}"
+tuna_gsettings_set $TRACKBALL_KEYS middle-click-emulation true
+tuna_gsettings_set $TRACKBALL_KEYS scroll-wheel-emulation-button 8
+tuna_gsettings_set $STICK_KEYS speed -0.5
+tuna_gsettings_set $STICK_KEYS accel-profile flat
+tuna_gsettings_set $STICK_KEYS scroll-method none
+tuna_gsettings_set $PAD_KEYS tap-to-click false
+tuna_gsettings_set $PAD_KEYS natural-scroll false
+tuna_gsettings_set $PAD_KEYS speed -0.25
+tuna_gsettings_set $PAD_KEYS disable-while-typing false
+tuna_gsettings_set $PAD_KEYS disable-while-typing-timeout 1500
+tuna_gsettings_set $PAD_KEYS left-handed right
+tuna_gsettings_set $PAD_KEYS send-events disabled-on-external-mouse
+tuna_gsettings_set $PAD_KEYS click-method areas
+tuna_gsettings_set $PAD_KEYS two-finger-scrolling-enabled false
+tuna_gsettings_set $PAD_KEYS edge-scrolling-enabled true
+tuna_gsettings_set $PAD_KEYS tap-and-drag false
+tuna_gsettings_set $PAD_KEYS tap-and-drag-lock true
+tuna_gsettings_set $PAD_KEYS tap-button-map lmr
+tuna_gsettings_set $PAD_KEYS middle-click-emulation true
+tuna_gsettings_set $PAD_KEYS accel-profile custom
+tuna_gsettings_set $PAD_KEYS custom-accel-config "{'pointer-step': <2.0>, 'pointer-speeds': <@ad [0.0, 4.0]>}"
 # Mutter: trackballs and pointing sticks take the mouse's natural scroll
 # and handedness; trackballs its speed, sticks their own; the touchpad's
 # `right` overrides the mouse's left-handedness.
@@ -1216,16 +1220,16 @@ pass D-POINTER-SETTINGS "a restarted native session finds the plugged mouse, tra
 
 for key in speed natural-scroll left-handed accel-profile middle-click-emulation \
     scroll-wheel-emulation-button scroll-wheel-emulation-button-lock; do
-    gsettings reset $MOUSE_KEYS "$key"
+    tuna_gsettings_reset $MOUSE_KEYS "$key"
 done
 for key in accel-profile custom-accel-config middle-click-emulation scroll-wheel-emulation-button; do
-    gsettings reset $TRACKBALL_KEYS "$key"
+    tuna_gsettings_reset $TRACKBALL_KEYS "$key"
 done
-for key in speed accel-profile scroll-method; do gsettings reset $STICK_KEYS "$key"; done
+for key in speed accel-profile scroll-method; do tuna_gsettings_reset $STICK_KEYS "$key"; done
 for key in tap-to-click natural-scroll speed disable-while-typing disable-while-typing-timeout left-handed \
     send-events click-method two-finger-scrolling-enabled edge-scrolling-enabled tap-and-drag \
     tap-and-drag-lock tap-button-map middle-click-emulation accel-profile custom-accel-config; do
-    gsettings reset $PAD_KEYS "$key"
+    tuna_gsettings_reset $PAD_KEYS "$key"
 done
 pointer_defaults || fail D-POINTER-SETTINGS "resetting the keys did not restore GNOME 51's defaults: $(jq -c '.input_devices' "$CSTATE")"
 pass D-POINTER-SETTINGS "resetting every key restores GNOME 51's defaults on each device"
@@ -1258,9 +1262,9 @@ mkdir -p "$ARTIFACTS/config-corner"
 GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas-pointer${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
 XDG_CONFIG_HOME="$ARTIFACTS/config-corner"
 export GSETTINGS_SCHEMA_DIR XDG_CONFIG_HOME
-gsettings set org.gnome.desktop.peripherals.mouse accel-profile flat
-gsettings set org.gnome.desktop.peripherals.mouse speed 0
-gsettings set org.gnome.desktop.interface enable-hot-corners true
+tuna_gsettings_set org.gnome.desktop.peripherals.mouse accel-profile flat
+tuna_gsettings_set org.gnome.desktop.peripherals.mouse speed 0
+tuna_gsettings_set org.gnome.desktop.interface enable-hot-corners true
 LOG="$CORNER_LOG"
 # corner_run DIRECTION PHASE [LOCALE]
 corner_run() {
@@ -1460,9 +1464,9 @@ emu() {
 }
 TPATH=/org/gnome/desktop/peripherals/tablets/056a:00fa/
 SPATH=/org/gnome/desktop/peripherals/stylus/2f4a1c3/
-tset() { gsettings set "org.gnome.desktop.peripherals.tablet:$TPATH" "$@"; }
-sset() { gsettings set "org.gnome.desktop.peripherals.tablet.stylus:$SPATH" "$@"; }
-pset() { gsettings set "org.gnome.desktop.peripherals.tablet.pad-button:$TPATH$1/" "$2" "$3"; }
+tset() { tuna_gsettings_set "org.gnome.desktop.peripherals.tablet:$TPATH" "$@"; }
+sset() { tuna_gsettings_set "org.gnome.desktop.peripherals.tablet.stylus:$SPATH" "$@"; }
+pset() { tuna_gsettings_set "org.gnome.desktop.peripherals.tablet.pad-button:$TPATH$1/" "$2" "$3"; }
 
 state '(.tablets.tablets | length == 1) and (.tablets.pads | length == 1)' 15 ||
     fail D-TABLET "the emulated pen and pad did not appear"
@@ -1894,7 +1898,7 @@ emu_gate=D-TOUCH
 emu_sent=0
 TS_PATH=/org/gnome/desktop/peripherals/touchscreens/1234:5678/
 TS='first(.touchscreens[] | select(.name == "Tuna Proof Touchscreen"))'
-tsset() { gsettings set "org.gnome.desktop.peripherals.touchscreen:$TS_PATH" output "$1"; }
+tsset() { tuna_gsettings_set "org.gnome.desktop.peripherals.touchscreen:$TS_PATH" output "$1"; }
 
 # Mutter's input mapper: nothing configured and nothing matching by EDID
 # name or size, the touchscreen goes to the built-in panel (score 0).
@@ -1913,7 +1917,7 @@ state "$TS | .output == \"$CONNECTOR\" and .score == 0" ||
     fail D-TOUCH "an unknown monitor did not fall back to the built-in panel: $(jq -c "$TS" "$CSTATE")"
 tsset "$EDID"
 state "$TS | .score == 32" || fail D-TOUCH "output $EDID did not map by EDID again"
-gsettings reset "org.gnome.desktop.peripherals.touchscreen:$TS_PATH" output
+tuna_gsettings_reset "org.gnome.desktop.peripherals.touchscreen:$TS_PATH" output
 state "$TS | .output == \"$CONNECTOR\" and .score == 0" ||
     fail D-TOUCH "resetting the output key did not return to automatic mapping: $(jq -c "$TS" "$CSTATE")"
 pass D-TOUCH "touchscreen 1234:5678 at $TS_PATH; automatic -> built-in $CONNECTOR (score 0), output $EDID -> $CONNECTOR (score 32), unknown monitor -> built-in, reset -> automatic"
@@ -2093,13 +2097,13 @@ pass D-TOUCH "transform 1: the client became ${H0}x${W0}; touches at (0.25, 0.1)
 # orientation-lock releases the accelerometer and keeps the rotation;
 # unlocking claims it again and follows the sensor.
 releases=$(sensor_count '^release ')
-gsettings set "$LOCK_SCHEMA" orientation-lock true
+tuna_gsettings_set "$LOCK_SCHEMA" orientation-lock true
 state '.orientation.locked' || fail D-ORIENT "orientation-lock did not reach the compositor"
 sensor_wait '^release ' $((releases + 1)) || fail D-ORIENT "locking did not release the accelerometer: $(cat "$SENSOR_OUT")"
 sensor orientation right-up
 hold 1 2 || fail D-ORIENT "the locked panel rotated: $(jq -c "$MONITOR" "$CSTATE")"
 claims=$(sensor_count '^claim ')
-gsettings set "$LOCK_SCHEMA" orientation-lock false
+tuna_gsettings_set "$LOCK_SCHEMA" orientation-lock false
 state '.orientation.locked | not' || fail D-ORIENT "unlocking did not reach the compositor"
 sensor_wait '^claim ' $((claims + 1)) || fail D-ORIENT "unlocking did not claim the accelerometer again: $(cat "$SENSOR_OUT")"
 state "$MONITOR | .transform == 3" ||
@@ -2248,7 +2252,7 @@ python3 "$A11Y_DUMP" tuna-shell-gtk "$ARTIFACTS/a11y-rotate-close.json" 20 --pre
     fail D-ROTATE-MONITOR "could not close quick settings over AT-SPI"
 a11y_wait "$ARTIFACTS/a11y-rotate-closed.json" 'any(.[]; .name == "Auto Rotate" and .showing) | not' ||
     fail D-ROTATE-MONITOR "quick settings did not close before rotate-monitor"
-gsettings set "$LOCK_SCHEMA" orientation-lock true
+tuna_gsettings_set "$LOCK_SCHEMA" orientation-lock true
 state '.orientation.locked' || fail D-ROTATE-MONITOR "orientation-lock did not reach the compositor"
 ROTATE_KB_OUT="$ARTIFACTS/rotate-keyboard.log"
 mkfifo "$ARTIFACTS/rotate-keyboard.fifo"
@@ -2273,7 +2277,7 @@ echo quit >&7
 exec 7>&-
 wait "$KEYBOARD_EMU_PID" 2>/dev/null || true
 KEYBOARD_EMU_PID=""
-gsettings set "$LOCK_SCHEMA" orientation-lock false
+tuna_gsettings_set "$LOCK_SCHEMA" orientation-lock false
 pass D-ROTATE-MONITOR "XF86RotateWindows cycled $CONNECTOR through transforms 0 -> 1 -> 2 -> 3 -> 0 without confirmation while orientation-locked"
 
 # The compositor, shell and AT-SPI inherited the pipes' write ends, so
@@ -2582,8 +2586,8 @@ pass D-TOUCHPAD-SWIPE "a long swipe from the desktop stopped at the window picke
 # fingers (WorkspacesView, workspacesView.js:960-1002), across as many as
 # they travel (long swipes, :876), and the release eases out-cubic on the
 # projected velocity. Four fixed workspaces give the strip room.
-gsettings set org.gnome.mutter dynamic-workspaces false
-gsettings set org.gnome.desktop.wm.preferences num-workspaces 4
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces 4
 state '.workspaces | length == 4' 5 || fail D-TOUCHPAD-SWIPE "four fixed workspaces did not reach the compositor: $(jq -c .workspaces "$CSTATE")"
 FIRST_WS="$(jq -r '.workspaces[0]' "$CSTATE")"
 [ "$FIRST_WS" = "$HOME_WS" ] || fail D-TOUCHPAD-SWIPE "the session's workspace is not the first of four"
@@ -2636,8 +2640,8 @@ done
 state ".active_workspace == $HOME_WS and .overview_motion.scroll == null" 10 || fail D-TOUCHPAD-SWIPE "could not come back to the first workspace"
 tp swipe 3 0 25 250
 at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "could not close the overview after the sideways swipes"
-gsettings set org.gnome.mutter dynamic-workspaces true
-gsettings reset org.gnome.desktop.wm.preferences num-workspaces
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces true
+tuna_gsettings_reset org.gnome.desktop.wm.preferences num-workspaces
 state '.workspaces | length <= 2' 5 || fail D-TOUCHPAD-SWIPE "dynamic workspaces did not come back"
 pass D-TOUCHPAD-SWIPE "the overview's workspaces followed held fingers ($strip_held, $strip_held_more) and settled on release at $strip_settled; a fast flick crossed several ($strip_flick)"
 
@@ -2655,7 +2659,7 @@ pass D-TOUCHPAD-SWIPE "four-finger swipes open and close the overview; no three-
 
 # Natural scrolling off reverses scrolling and every gesture
 # (swipeTracker.js:188-189).
-gsettings set org.gnome.desktop.peripherals.touchpad natural-scroll false
+tuna_gsettings_set org.gnome.desktop.peripherals.touchpad natural-scroll false
 state ".input_devices | any(.name == \"$TP_NAME\" and .natural_scroll == false)" ||
     fail D-TOUCHPAD-SWIPE "natural-scroll false did not reach libinput"
 sleep 0.5
@@ -2672,7 +2676,7 @@ tp swipe 3 30 0 300
 at_rest 0 $((HOME_WS + 1)) || fail D-TOUCHPAD-SWIPE "with natural scrolling off, fingers right did not go to the next workspace"
 tp swipe 3 -30 0 300
 at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "with natural scrolling off, fingers left did not come back"
-gsettings set org.gnome.desktop.peripherals.touchpad natural-scroll true
+tuna_gsettings_set org.gnome.desktop.peripherals.touchpad natural-scroll true
 state ".input_devices | any(.name == \"$TP_NAME\" and .natural_scroll == true)" ||
     fail D-TOUCHPAD-SWIPE "natural-scroll true did not come back"
 sleep 0.5
@@ -2681,7 +2685,7 @@ pass D-TOUCHPAD-SWIPE "natural-scroll off reversed the scroll, the overview gest
 # Reduced motion leaves GNOME's swipes alone: the held overview follows
 # and the release eases. Animations off still follow; the release lands
 # at once (animationUtils.js:23-33).
-gsettings set org.gnome.desktop.a11y.interface reduced-motion reduce
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion reduce
 state '.motion_policy == "fade-only"' || fail D-TOUCHPAD-SWIPE "reduced motion did not reach the compositor"
 prev_release="$(last_release)"
 tp down 3
@@ -2694,8 +2698,8 @@ released '.target == 1 and .duration_ms > 0' || fail D-TOUCHPAD-SWIPE "under red
 at_rest 1 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "under reduced motion the overview did not open"
 tp swipe 3 0 25 250
 at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "under reduced motion the overview did not close"
-gsettings set org.gnome.desktop.a11y.interface reduced-motion no-preference
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion no-preference
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 state '.motion_policy == "off"' || fail D-TOUCHPAD-SWIPE "animations off did not reach the compositor"
 prev_release="$(last_release)"
 tp down 3
@@ -2708,7 +2712,7 @@ released '.target == 1 and .duration_ms == 0' || fail D-TOUCHPAD-SWIPE "with ani
 state '.overview_open and .overview_progress == 1' 2 || fail D-TOUCHPAD-SWIPE "with animations off the overview did not land open at once"
 tp swipe 3 0 25 250
 at_rest 0 "$HOME_WS" || fail D-TOUCHPAD-SWIPE "with animations off the overview did not close"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 state '.motion_policy == "full"' || fail D-TOUCHPAD-SWIPE "could not restore animations"
 pass D-TOUCHPAD-SWIPE "reduced motion: held swipe followed and the release eased; animations off: followed, landed at once"
 
@@ -2768,8 +2772,8 @@ mkdir -p "$XDG_CONFIG_HOME"
 export XDG_CONFIG_HOME GSETTINGS_BACKEND
 # GNOME's plain primary colour behind the desktop: settled, the scanout
 # below the top bar is that one colour.
-gsettings set org.gnome.desktop.background picture-uri ''
-gsettings set org.gnome.desktop.background picture-uri-dark ''
+tuna_gsettings_set org.gnome.desktop.background picture-uri ''
+tuna_gsettings_set org.gnome.desktop.background picture-uri-dark ''
 dbus-daemon --session --fork --print-address=1 --print-pid=1 >"$ARTIFACTS/dbus-overview-exit.txt"
 DBUS_SESSION_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/dbus-overview-exit.txt")"
 DBUS_PID="$(sed -n 2p "$ARTIFACTS/dbus-overview-exit.txt")"
@@ -2918,10 +2922,10 @@ cp "$ROOT/crates/wallpaper/tests/fixtures/bluefin-shaped-night.jxl" "$xml_dir/ni
 python3 "$ROOT/scripts/lib/tuna-bluefin-xml.py" "$xml_dir/12-bluefin.xml" \
     "$xml_dir/day.jxl" "$xml_dir/night.jxl" 3600 28800.0 7200.0 43200.0
 xml_uri="file://$xml_dir/12-bluefin.xml"
-gsettings set org.gnome.desktop.background primary-color '#ff00ff'
-gsettings set org.gnome.desktop.background picture-options zoom
-gsettings set org.gnome.desktop.background picture-uri "$xml_uri"
-gsettings set org.gnome.desktop.background picture-uri-dark "$xml_uri"
+tuna_gsettings_set org.gnome.desktop.background primary-color '#ff00ff'
+tuna_gsettings_set org.gnome.desktop.background picture-options zoom
+tuna_gsettings_set org.gnome.desktop.background picture-uri "$xml_uri"
+tuna_gsettings_set org.gnome.desktop.background picture-uri-dark "$xml_uri"
 wallpaper_scanout="$ARTIFACTS/wallpaper-xml-scanout.rgb"
 end=$(($(date +%s) + 60))
 while :; do

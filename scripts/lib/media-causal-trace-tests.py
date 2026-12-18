@@ -96,7 +96,7 @@ class TraceTests(unittest.TestCase):
 
     def test_timing_application_and_lock_contract(self):
         proof = proof_text()
-        section = proof.split('media_mark static-disable-before', 1)[1].split('gsettings set "$MEDIA_SCHEMA" volume-up "', 1)[0]
+        section = proof.split('media_mark static-disable-before', 1)[1].split('tuna_gsettings_set "$MEDIA_SCHEMA" volume-up "', 1)[0]
         self.assertEqual(section.count('sleep 0.7'), 2)
         self.assertEqual(section.count('xdotool key XF86AudioRaiseVolume'), 1)
         self.assertIn('[ "$(cat "$VOLUME_FILE")" = 0.4200 ] || fail G-MEDIA-VOLUME', section)

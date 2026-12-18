@@ -178,10 +178,10 @@ blur_apps_gates() {
     blur_apps_expect G-BLUR-APPS-OFF off sharp
     pass G-BLUR-APPS-OFF "with org.tuna.shell.blur unset nothing is blurred behind the translucent Blueshell window ($blur_apps_last)"
 
-    gsettings set org.tuna.shell.blur enabled true
+    tuna_gsettings_set org.tuna.shell.blur enabled true
     cstate "$BLUR_APP | .blur_behind == false" "applications blur off by default" ||
         fail G-BLUR-APPS "the shell blur alone blurred behind Blueshell; applications blur is off by default, as in Blur my Shell"
-    gsettings set org.tuna.shell.blur-my-shell.applications blur true
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications blur true
     cstate "$BLUR_APP | .blur_behind" "Blueshell blurred behind" ||
         fail G-BLUR-APPS "enabling the shell blur did not blur behind Blueshell"
     blur_apps_expect G-BLUR-APPS on blurred
@@ -191,32 +191,32 @@ blur_apps_gates() {
         fail G-BLUR-APPS "mean step $blur_apps_corner_step in the window's corners (want > 128, sharp): the blur fills the square frame past the rounded corners"
     pass G-BLUR-APPS "off by default as in Blur my Shell; turned on live, the compositor blurs behind the whole Blueshell window, which asked for no region ($blur_apps_last), and not in its rounded-off corners (step $blur_apps_corner_step)"
 
-    gsettings set org.tuna.shell.blur-my-shell.applications whitelist "['com.mitchellh.ghostty']"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications whitelist "['com.mitchellh.ghostty']"
     cstate "$BLUR_APP | .blur_behind == false" "out of the whitelist" ||
         fail G-BLUR-APPS-LIST "a window off the whitelist stayed blurred"
     blur_apps_expect G-BLUR-APPS-LIST unlisted sharp
-    gsettings set org.tuna.shell.blur-my-shell.applications enable-all true
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications enable-all true
     cstate "$BLUR_APP | .blur_behind" "enable-all" ||
         fail G-BLUR-APPS-LIST "enable-all did not blur the window"
     blur_apps_expect G-BLUR-APPS-LIST all blurred
-    gsettings set org.tuna.shell.blur-my-shell.applications blacklist "['Blueshell']"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications blacklist "['Blueshell']"
     cstate "$BLUR_APP | .blur_behind == false" "blacklisted" ||
         fail G-BLUR-APPS-LIST "the blacklist did not win over enable-all"
     blur_apps_expect G-BLUR-APPS-LIST blacklisted sharp
     gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
-    gsettings set org.tuna.shell.blur-my-shell.applications blur true
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications blur true
     pass G-BLUR-APPS-LIST "off the whitelist the window is sharp, enable-all blurs it and the blacklist entry 'Blueshell' (its id's last part) wins over that"
 
     cstate "$BLUR_APP | .blur_behind" "Blueshell blurred again" ||
         fail G-BLUR-STYLE "resetting the lists did not blur Blueshell again"
-    gsettings set org.tuna.shell.blur-my-shell brightness 0.5
+    tuna_gsettings_set org.tuna.shell.blur-my-shell brightness 0.5
     cstate "$BLUR_APP | .blur_style.brightness == 0.5" "brightness 0.5 applied" ||
         fail G-BLUR-STYLE "the compositor did not take brightness 0.5"
     blur_apps_expect G-BLUR-STYLE dimmed blurred
     blur_apps_dim="$(blur_apps_luma dimmed)"
     "$PY" -c 'import sys; b, d = map(float, sys.argv[1:]); sys.exit(0 if d < b - 30 else 1)' "$blur_apps_bright" "$blur_apps_dim" ||
         fail G-BLUR-STYLE "brightness 0.5 left the window's backdrop at grey $blur_apps_dim (it was $blur_apps_bright)"
-    gsettings set org.tuna.shell.blur-my-shell sigma 30
+    tuna_gsettings_set org.tuna.shell.blur-my-shell sigma 30
     cstate "$BLUR_APP | .blur_style.radius == 60" "sigma 30 applied" ||
         fail G-BLUR-STYLE "the compositor did not blur with radius 60 for sigma 30"
     blur_apps_expect G-BLUR-STYLE sigma-30 blurred
@@ -224,25 +224,25 @@ blur_apps_gates() {
 
     # Pipelines (Blur my Shell 2) win over the root sigma 30 and
     # brightness 0.5 still set: the top bar's dark pipeline.
-    gsettings set org.tuna.shell.blur-my-shell pipelines "$BLUR_PIPELINES"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$BLUR_PIPELINES"
     cstate "$BLUR_APP | .blur_style.radius == 30 and (.blur_style.brightness * 1000 | round) == 600" "pipeline_default applied" ||
         fail G-BLUR-PIPELINE "the compositor did not take pipeline_default's radius 30 and brightness 0.6 over sigma 30"
     blur_apps_expect G-BLUR-PIPELINE pipeline blurred
     # Without auto mode the windows' own pipeline (Blur my Shell's
     # applications part): the migrated radius 60. The bar's pipeline no
     # longer reaches them.
-    gsettings set org.tuna.shell.blur-my-shell.panel pipeline-auto-mode false
-    gsettings set org.tuna.shell.blur-my-shell.panel pipeline pipeline_migrated_dynamic_blur
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.panel pipeline-auto-mode false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.panel pipeline pipeline_migrated_dynamic_blur
     sleep 1
     jq -e "$BLUR_APP | .blur_style.radius == 30" "$CSTATE" >/dev/null ||
         fail G-BLUR-PIPELINE "the bar's pipeline changed the windows' blur; they have their own part"
     gsettings reset-recursively org.tuna.shell.blur-my-shell.panel
-    gsettings set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
-    gsettings set org.tuna.shell.blur-my-shell.applications pipeline pipeline_migrated_dynamic_blur
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_migrated_dynamic_blur
     cstate "$BLUR_APP | .blur_style.radius == 60" "the windows' own pipeline" ||
         fail G-BLUR-PIPELINE "the applications pipeline_migrated_dynamic_blur did not give radius 60"
-    gsettings reset org.tuna.shell.blur-my-shell.applications pipeline
-    gsettings reset org.tuna.shell.blur-my-shell.applications pipeline-auto-mode
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline-auto-mode
     cstate "$BLUR_APP | .blur_style.radius == 30" "auto mode again" ||
         fail G-BLUR-PIPELINE "auto mode did not bring the dark pipeline back"
     pass G-BLUR-PIPELINE "Blur my Shell's pipelines win over the root sigma: the windows' dark pipeline (pipeline_default) blurs with radius 30 at brightness 0.6, the applications part's own pipeline without auto mode with radius 60, and the bar's pipeline leaves them alone ($blur_apps_last)"
@@ -250,16 +250,16 @@ blur_apps_gates() {
     # A colour effect after the blur (#1945): red, Normal, alpha 0.8.
     blur_apps_expect G-BLUR-EFFECTS grey blurred
     blur_apps_grey="$(blur_apps_red grey)"
-    gsettings set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
-    gsettings set org.tuna.shell.blur-my-shell.applications pipeline pipeline_tuna_red
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_tuna_red
     cstate "$BLUR_APP | .blur_style.effects[0].type == \"color\" and .blur_style.brightness == 1" "the red colour effect applied" ||
         fail G-BLUR-EFFECTS "the compositor did not take pipeline_tuna_red's colour effect for the windows"
     blur_apps_expect G-BLUR-EFFECTS red blurred
     blur_apps_tint="$(blur_apps_red red)"
     "$PY" -c 'import sys; g, r = map(float, sys.argv[1:]); sys.exit(0 if abs(g) < 20 and r > 100 else 1)' "$blur_apps_grey" "$blur_apps_tint" ||
         fail G-BLUR-EFFECTS "red minus green inside the window went from $blur_apps_grey to $blur_apps_tint (want under 20 without the effect, over 100 with it)"
-    gsettings reset org.tuna.shell.blur-my-shell.applications pipeline
-    gsettings reset org.tuna.shell.blur-my-shell.applications pipeline-auto-mode
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications pipeline-auto-mode
     cstate "$BLUR_APP | .blur_style.effects == []" "no effect again" ||
         fail G-BLUR-EFFECTS "resetting the pipeline left the colour effect"
     pass G-BLUR-EFFECTS "a pipeline's colour effect is drawn after the blur: red minus green behind the Blueshell window goes from $blur_apps_grey to $blur_apps_tint, still blurred ($blur_apps_last)"
@@ -273,24 +273,24 @@ blur_apps_gates() {
         xdotool key Super_L
         cstate '.overview_open | not' "overview closed" 10 || xdotool key Escape
     fi
-    gsettings set org.tuna.shell.blur-my-shell.overview blur false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.overview blur false
     cstate '.overview_blur == null' "Blur my Shell's overview switch off" ||
         fail G-BLUR-OVERVIEW "Blur my Shell's overview blur=false left the backdrop blurred"
-    gsettings reset org.tuna.shell.blur-my-shell.overview blur
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.overview blur
     cstate '.overview_blur != null' "overview blur again" ||
         fail G-BLUR-OVERVIEW "resetting the switch did not blur the backdrop again"
-    gsettings set org.tuna.shell.blur overview false
+    tuna_gsettings_set org.tuna.shell.blur overview false
     cstate '.overview_blur == null' "Tuna's overview key off" ||
         fail G-BLUR-OVERVIEW "org.tuna.shell.blur overview=false left the backdrop blurred"
-    gsettings reset org.tuna.shell.blur overview
+    tuna_gsettings_reset org.tuna.shell.blur overview
     pass G-BLUR-OVERVIEW "the overview's backdrop is the wallpaper blurred with sigma 15 at brightness 0.6 (frame blur-apps-overview.png); Blur my Shell's overview switch and Tuna's overview key each turn it off live"
 
     gsettings reset-recursively org.tuna.shell.blur-my-shell
-    gsettings reset org.tuna.shell.blur enabled
+    tuna_gsettings_reset org.tuna.shell.blur enabled
     cstate '.overview_blur == null' "blur off" ||
         fail G-BLUR-OVERVIEW "turning the shell blur off left the overview blurred"
     kill "$blur_apps_window" 2>/dev/null || true
-    gsettings set org.tuna.shell.blur enabled true
+    tuna_gsettings_set org.tuna.shell.blur enabled true
     WAYLAND_DISPLAY="$SOCKET_NAME" "$ARTIFACTS/offload/tuna-offload-window" com.mitchellh.ghostty \
         >"$ARTIFACTS/blur-apps-offload.log" 2>&1 &
     blur_apps_offload=$!
@@ -301,7 +301,7 @@ blur_apps_gates() {
         fail G-BLUR-APPS-OFFLOAD "the translucent window did not close"
     blur_apps_expect G-BLUR-APPS-OFFLOAD offload sharp
     pass G-BLUR-APPS-OFFLOAD "blurred behind as a whole, a window whose content is in a subsurface below its transparent toplevel (GTK's offload of a maximized Ghostty) shows that content sharp ($blur_apps_last)"
-    gsettings reset org.tuna.shell.blur enabled
+    tuna_gsettings_reset org.tuna.shell.blur enabled
     BLUR_APP='.windows[] | select(.app_id == "org.tunaos.blueshell")'
     kill "$blur_apps_offload" "$blur_apps_stripes" 2>/dev/null || true
 }
