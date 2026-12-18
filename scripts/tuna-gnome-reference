@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -17,8 +17,12 @@
 # sampled at fixed animation times into DIR/overview-motion.json and frames
 # (default DIR target/gnome-reference-overview-motion);
 # scripts/tuna-overview-motion-reference turns them into
-# tests/gnome-reference/overview-motion-reference.json. PODMAN overrides the
-# podman command (e.g. PODMAN="sudo -n podman").
+# tests/gnome-reference/overview-motion-reference.json.
+# --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
+# through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
+# with everything it says recorded in DIR/spoken.log (default DIR
+# target/gnome-reference-orca); the reference for G-ORCA-SPEECH gates.
+# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT=""
@@ -29,7 +33,8 @@ while [ $# -gt 0 ]; do
         --out) OUT="$2"; shift 2 ;;
         --motion) SCRIPT=motion.js; DONE='GREF motion done'; shift ;;
         --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
-        --help|-h) sed -n '2,22p' "$0"; exit 0 ;;
+        --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
+        --help|-h) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -37,6 +42,7 @@ if [ -z "$OUT" ]; then
     case "$SCRIPT" in
         motion.js) OUT="$ROOT/target/gnome-reference-motion" ;;
         overview-motion.js) OUT="$ROOT/target/gnome-reference-overview-motion" ;;
+        orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac
 fi
@@ -48,11 +54,11 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 IMAGE=localhost/tuna-gnome51-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/gnome-reference" >/dev/null
-rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share"
+rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/speechd"
 # The image identity and GNOME package versions behind these frames.
 {
     printf 'image %s\n' "$("${podman[@]}" image inspect --format '{{.Id}}' "$IMAGE")"
-    "${podman[@]}" run --rm "$IMAGE" rpm -q gnome-shell mutter gtk4 mesa-dri-drivers
+    "${podman[@]}" run --rm "$IMAGE" rpm -q gnome-shell mutter gtk4 mesa-dri-drivers orca speech-dispatcher at-spi2-core
 } >"$OUT/image.txt"
 # The unlock prompt shows the user's name; use the one Tuna Desktop's lock
 # screen will show for whoever runs the comparison (GECOS, else login).
@@ -82,4 +88,8 @@ grep -q "$DONE" "$OUT/gnome-shell.log" || {
     echo "tuna-gnome-reference: capture incomplete; see $OUT/gnome-shell.log" >&2
     exit 1
 }
+if [ "$SCRIPT" = orca.js ]; then
+    echo "tuna-gnome-reference: GNOME 51 Orca session in $OUT/spoken.log ($(grep -c '^=== ' "$OUT/spoken.log" || true) steps)"
+    exit 0
+fi
 echo "tuna-gnome-reference: $(find "$OUT" -maxdepth 1 -name '*.png' | wc -l) GNOME 51 frames in $OUT"
