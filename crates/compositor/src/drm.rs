@@ -48,6 +48,7 @@ use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
 use crate::windows::ManagerInput;
 
 pub mod color;
+pub mod cursor_thread;
 pub mod input_drain;
 pub mod lease;
 pub mod libinput;
