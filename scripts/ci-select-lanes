@@ -575,11 +575,9 @@ NO_LANE = [
     "scripts/lib/vm_firstboot_diagnosis.py",
     "scripts/tuna-site",
     "site/*",
-    # The GNOME 51 reference capture tooling: run by hand on a host with
-    # podman and KVM (P-AN-07's overview motion, #1748); check runs the
-    # validator's unit tests.
-    "scripts/tuna-gnome-reference",
-    "scripts/tuna-overview-motion-reference",
+    # The GNOME 51 overview capture sampler and its container runner: run
+    # by hand on a host with podman and KVM (P-AN-07's overview motion,
+    # #1748).
     "tests/gnome-reference/run.sh",
     "tests/gnome-reference/overview-motion.js",
 ]
