@@ -21,13 +21,13 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, FocusIndicator, ManagerInput, Scroll, ScrollSource, SessionMode, TileSide,
-    WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE,
-    ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
-    DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE,
-    HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE,
-    PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE,
-    TAB_KEYCODE, T_KEYCODE,
+    AxisStop, FocusIndicator, ManagerInput, OpenWindowPosition, Scroll, ScrollSource, SessionMode,
+    TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE,
+    ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE,
+    C_KEYCODE, DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE,
+    GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE,
+    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
+    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -9745,4 +9745,90 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
         Some(WindowLayout::Floating)
     );
     assert_centered_on(&f.manager, dialog, f.id_a);
+}
+
+/// Titles of the strip's windows left to right, a, b then the new "gamma"
+/// mapped under `position` (focus is on b, the last of two columns... a
+/// is first).
+fn open_position_order(position: OpenWindowPosition, focus_a: bool) -> Vec<String> {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    if focus_a {
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    }
+    f.manager.set_open_window_position(position);
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let mut windows: Vec<_> = f
+        .manager
+        .model()
+        .windows()
+        .map(|w| (w.id, w.title.clone()))
+        .collect();
+    windows.sort_by_key(|(id, _)| f.manager.geometry(*id).unwrap().loc.x);
+    windows.into_iter().map(|(_, title)| title).collect()
+}
+
+#[test]
+fn open_window_position_places_new_column() {
+    let title = |f: &Fixture, id| {
+        f.manager
+            .model()
+            .windows()
+            .find(|w| w.id == id)
+            .unwrap()
+            .title
+            .clone()
+    };
+    let f = layout_windows();
+    let (a, b) = (title(&f, f.id_a), title(&f, f.id_b));
+    drop(f);
+    let g = || "gamma".to_string();
+    // Focus on a (first column).
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Right, true),
+        vec![a.clone(), g(), b.clone()]
+    );
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Left, true),
+        vec![g(), a.clone(), b.clone()]
+    );
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Start, false),
+        vec![g(), a.clone(), b.clone()]
+    );
+    assert_eq!(
+        open_position_order(OpenWindowPosition::End, true),
+        vec![a.clone(), b.clone(), g()]
+    );
+    // Focus on b (last): left lands between a and b.
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Left, false),
+        vec![a, g(), b]
+    );
+}
+
+#[test]
+fn super_shift_w_cycles_open_window_position() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(f.manager.open_window_position(), OpenWindowPosition::Right);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        press(&mut f.manager, &mut f.comp, W_KEYCODE);
+        release(&mut f.manager, &mut f.comp, W_KEYCODE);
+        seen.push(f.manager.open_window_position());
+    }
+    assert_eq!(
+        seen,
+        vec![
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Start,
+            OpenWindowPosition::End,
+            OpenWindowPosition::Right
+        ]
+    );
 }
