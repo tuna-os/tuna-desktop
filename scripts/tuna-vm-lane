@@ -2968,15 +2968,24 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                  or shell[1] == menu_compositor_pid else
                                  [c for c in observed["end_session"] if c["index"] >= menu_mark["session_count"]
                                   and c["member"] == "Suspend" and c["sender"] == shell[0]])
-                logind_calls = [c for c in observed["system"] if c["index"] >= menu_mark["system_count"]
-                                and c["member"] == "SuspendWithFlags" and c["sender_pid"] == menu_compositor_pid
+                # Every logind power call since the mark, unfiltered, so a
+                # miss shows whether the member, the sender's PID (resolved
+                # after resume, so the sender's connection must still be on
+                # the bus) or the flags differed.
+                logind_seen = [c for c in observed["system"] if c["index"] >= menu_mark["system_count"]]
+                logind_calls = [c for c in logind_seen
+                                if c["member"] == "SuspendWithFlags" and c["sender_pid"] == menu_compositor_pid
                                 and c["args"] == ["uint64 16"]]
                 prepare_calls = [p for p in observed["prepare"] if p["index"] >= menu_mark["system_count"]
                                  and p["member"] == "PrepareForSleep" and p["args"] == ["boolean true"]]
                 menu_route_ok = len(suspend_calls) == 1 and len(logind_calls) == 1 and len(prepare_calls) >= 1
                 with open(os.path.join(evidence, f"{label}suspend-request.json"), "w") as stream:
                     json.dump({"method": "power menu Suspend", "session": suspend_calls,
-                               "logind": logind_calls, "prepare": prepare_calls, "ok": menu_route_ok}, stream, indent=2)
+                               "logind": logind_calls, "prepare": prepare_calls, "ok": menu_route_ok,
+                               "compositor_pid": menu_compositor_pid, "owners": observed["owners"],
+                               "session_seen": [c for c in observed["end_session"]
+                                                if c["index"] >= menu_mark["session_count"]],
+                               "logind_seen": logind_seen}, stream, indent=2)
             finally:
                 agent.run("power-button-stop")
         # QEMU's inactive-output placeholder differs from the desktop too. While

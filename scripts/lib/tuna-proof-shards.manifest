@@ -678,6 +678,7 @@ gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL
 gtk-shell	slow-portal/assertions.txt	P-SHELL-NAME
 gtk-shell	slow-portal/assertions.txt	P-SLOW-PORTAL
+gtk-shell	sound-alerts/assertions.txt	G-QS-SOUND-MIXER
 gtk-shell	sound-alerts/assertions.txt	G-QS-VOLUME-FEEDBACK
 gtk-shell	sound-alerts/assertions.txt	G-SHELL-CAIRO
 gtk-shell	sound-alerts/assertions.txt	G-VISUAL-BELL
