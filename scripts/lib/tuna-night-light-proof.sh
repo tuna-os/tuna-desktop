@@ -1,4 +1,4 @@
-# Sourced by tuna-gtk-shell-proof (via part 2): rendered-pixel gate for
+# Sourced by tuna-gtk-shell-proof (via part 1): rendered-pixel gate for
 # Night Light (P-DS-01, #1204). Checks actual framebuffer pixels of a window,
 # a client cursor surface, and a named theme cursor against GNOME 51 / colord's
 # 2700 K Planckian blackbody, verifies compositor screenshots stay untinted,

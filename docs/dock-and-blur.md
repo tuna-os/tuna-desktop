@@ -261,9 +261,11 @@ The shell sends each part's look with `SetBlurStyles` (control protocol
 0.84): sigma, brightness and at most 8 effects, every value in
 thousandths and within upstream's bounds, or the frame is rejected. The
 CPU reference of the math is `tuna_shell_control::blur_effect`, unit-
-tested against the extension's formulas; the GPU test
-`effects_draw_as_their_cpu_reference_after_the_blur` draws every mode
-against it. Each part's tint keeps white text at 4.5:1 over the
+tested against the extension's formulas; the GPU tests
+`effects_draw_as_their_cpu_reference_after_the_blur` and
+`every_blend_mode_matches_the_reference_on_the_gpu` draw every mode
+against it, the latter also at partial alpha and with an index past the
+list, which draws as Normal. Each part's tint keeps white text at 4.5:1 over the
 brightest backdrop its pipeline's effects can show (`Look::of`), so a
 light overlay keeps GNOME's opaque colours and a darkening one thins
 them.

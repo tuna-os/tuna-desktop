@@ -1127,6 +1127,43 @@ mod tests {
         assert_eq!(tree_end(ids.iter(), 4, &["other", "x"]), 4);
     }
 
+    /// The composite's colour effect, through the CPU reference its GLSL
+    /// follows (`tuna_shell_control::blur_effect`), for backdrop 0.6 under
+    /// source 0.3 at full alpha: each of `color.glsl`'s first 14 modes
+    /// worked by hand, after the frame's clamp to [0, 1].
+    #[test]
+    fn blend_modes_match_color_glsl_reference_values() {
+        use tuna_shell_control::blur_effect::apply_all;
+        const B: f32 = 0.6;
+        const S: f32 = 0.3;
+        let expected = [
+            0.3,                                 // Normal
+            0.18,                                // Multiply
+            0.72,                                // Screen
+            1.0 - 2.0 * 0.4 * 0.7,               // Overlay (backdrop >= 0.5)
+            0.3,                                 // Darken
+            0.6,                                 // Lighten
+            0.0,                                 // Plus darker (-0.1, clamped)
+            0.9,                                 // Plus lighter
+            0.6 / 0.7,                           // Color dodge
+            0.0,                                 // Color burn (1 - 0.4 / 0.3, clamped)
+            2.0 * 0.3 * 0.6,                     // Hard light (source < 0.5)
+            B - (1.0 - 2.0 * S) * B * (1.0 - B), // Soft light (source < 0.5)
+            0.3,                                 // Difference
+            0.6 + 0.3 - 2.0 * 0.18,              // Exclusion
+        ];
+        for (mode, want) in expected.iter().enumerate() {
+            let effect = BlurEffect::Color {
+                rgba_milli: [300, 300, 300, 1000],
+                blend_mode: mode as u8,
+            };
+            let got = apply_all(&[effect], [B; 3], 0.0);
+            for c in got {
+                assert!((c - want).abs() < 1e-5, "mode {mode}: {c} vs {want}");
+            }
+        }
+    }
+
     #[test]
     fn samples_reach_twice_the_radius_past_the_region() {
         assert_eq!(sample_padding(24.0), 48);
@@ -1486,6 +1523,139 @@ mod tests {
             Some(region),
         );
         assert_eq!(changed(&sharp, &tinted), changed(&sharp, &marked));
+        drop(renderer);
+    }
+
+    /// A grey 64x64 frame through `draw_behind` with `effects`: the centre
+    /// pixel (RGBA in memory).
+    #[cfg(feature = "drm")]
+    fn draw_tinted(
+        renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        grey: f32,
+        effects: &[BlurEffect],
+    ) -> [u8; 4] {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
+        use smithay::utils::{Buffer, Size, Transform};
+        let buffer: Size<i32, Buffer> = (64, 64).into();
+        let mut target: smithay::backend::renderer::gles::GlesTexture =
+            renderer.create_buffer(Fourcc::Abgr8888, buffer).unwrap();
+        let mut bound = renderer.bind(&mut target).unwrap();
+        {
+            let mut frame = renderer
+                .render(&mut bound, (64, 64).into(), Transform::Normal)
+                .unwrap();
+            let full = rect(0, 0, 64, 64);
+            frame
+                .clear(Color32F::new(grey, grey, grey, 1.0), &[full])
+                .unwrap();
+            draw_behind(&mut frame, &[full], 8.0, 1.0, 1.0, effects, full).unwrap();
+            let _ = frame.finish().unwrap();
+        }
+        let mapping = renderer
+            .copy_framebuffer(&bound, Rectangle::from_size(buffer), Fourcc::Abgr8888)
+            .unwrap();
+        let bytes = renderer.map_texture(&mapping).unwrap().to_vec();
+        let offset = (32 * 64 + 32) * 4;
+        [
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ]
+    }
+
+    /// The composite's colour effect on the GPU: no effects leave grey
+    /// grey, a Normal red paints red, a Multiply black paints black.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn a_colour_tint_draws_through_the_composite() {
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let grey = draw_tinted(&mut renderer, 0.5, &[]);
+        let spread = grey[..3].iter().max().unwrap() - grey[..3].iter().min().unwrap();
+        assert!(spread <= 3, "no effects tinted the grey: {grey:?}");
+        let red = draw_tinted(
+            &mut renderer,
+            0.5,
+            &[BlurEffect::Color {
+                rgba_milli: [1000, 0, 0, 1000],
+                blend_mode: 0,
+            }],
+        );
+        assert!(
+            red[0] >= 250 && red[1] <= 5 && red[2] <= 5,
+            "Normal red drew {red:?}"
+        );
+        let black = draw_tinted(
+            &mut renderer,
+            0.5,
+            &[BlurEffect::Color {
+                rgba_milli: [0, 0, 0, 1000],
+                blend_mode: 1,
+            }],
+        );
+        assert!(
+            black[0] <= 5 && black[1] <= 5 && black[2] <= 5,
+            "Multiply black drew {black:?}"
+        );
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
+    /// Every blend mode through the shader against the CPU reference
+    /// (`tuna_shell_control::blur_effect::apply_all`): a wrong GLSL
+    /// formula for any mode fails here, not only in the Rust mirror. The
+    /// backdrop is a flat grey (the blur leaves it flat; its drawn value,
+    /// Mutter's grain included, is the reference's input), and the colour
+    /// has three different channels so each mode gives a distinct result.
+    /// Partial alpha exercises the mix; an index past the list (which
+    /// `decode_frame` rejects) draws as Normal.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn every_blend_mode_matches_the_reference_on_the_gpu() {
+        use tuna_shell_control::blur_effect::{apply_all, BLEND_MODES};
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let grey = 102.0 / 255.0;
+        let plain = draw_tinted(&mut renderer, grey, &[]);
+        let backdrop = [0, 1, 2].map(|c| f32::from(plain[c]) / 255.0);
+        let tint = [750, 250, 550];
+        let mut cases: Vec<(u8, u16)> = (0..BLEND_MODES.len() as u8).map(|m| (m, 1000)).collect();
+        cases.extend([(0, 500), (1, 500), (11, 300), (99, 1000)]);
+        for (blend_mode, alpha) in cases {
+            let effect = BlurEffect::Color {
+                rgba_milli: [tint[0], tint[1], tint[2], alpha],
+                blend_mode,
+            };
+            let drawn = draw_tinted(&mut renderer, grey, &[effect]);
+            let expected = apply_all(&[effect], backdrop, 0.0);
+            for channel in 0..3 {
+                let want = expected[channel] * 255.0;
+                assert!(
+                    (f32::from(drawn[channel]) - want).abs() <= 3.0,
+                    "mode {blend_mode} alpha {alpha}: channel {channel} drew {drawn:?}, \
+                     reference {expected:?}"
+                );
+            }
+        }
+        let past = BlurEffect::Color {
+            rgba_milli: [750, 250, 550, 1000],
+            blend_mode: 99,
+        };
+        let normal = BlurEffect::Color {
+            rgba_milli: [750, 250, 550, 1000],
+            blend_mode: 0,
+        };
+        assert_eq!(
+            apply_all(&[past], backdrop, 0.0),
+            apply_all(&[normal], backdrop, 0.0)
+        );
+        // Release the GL context before the surfaceless display drops.
         drop(renderer);
     }
 
