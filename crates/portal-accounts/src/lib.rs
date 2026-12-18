@@ -4,14 +4,16 @@
 //!
 //! The caller is identified from `/proc/<pid>/root/.flatpak-info` ([`caller`]);
 //! the decisions live in [`core`]; [`service`] is the bus interface.
-//! Follow-ups: the shell consent dialog, the Settings → Apps revocation
-//! row, the browser OAuth device flow behind `SignIn`, and the Flatpak
-//! test-app journey. Today only the `Backend` trait and a test fake exist;
-//! a real backend, a binary and the D-Bus activation file come later, and
-//! no binary or proof lane links this crate yet.
+//! The binary serves the interface with [`host::HostBackend`], which fails
+//! closed: every sandboxed app is refused and no account is reported.
+//! Follow-ups: the shell consent dialog, the permission-store grants, the
+//! Settings → Apps revocation row, the browser OAuth device flow behind
+//! `SignIn`, and the Flatpak test-app journey. No proof lane runs the
+//! binary yet.
 
 pub mod caller;
 pub mod core;
+pub mod host;
 pub mod service;
 
 pub use service::{BUS_NAME, INTERFACE, OBJECT_PATH};
