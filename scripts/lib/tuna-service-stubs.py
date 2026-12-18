@@ -42,7 +42,8 @@ starts), just enough of each daemon behind GNOME 51's quick settings:
   CanRebootToBootLoaderMenu answers "yes"; SetRebootToBootLoaderMenu is
   logged to POWER_LOG like the power calls.
 - AccountsService (opt-in, "accounts"): FindUserByName for this user
-  (RealName "Proof Person") and bob ("Bob Builder"); others are unknown.
+  (RealName "Proof Person"), alice (no RealName) and bob ("Bob Builder");
+  others are unknown. RealName and IconFile are writable and emit Changed.
 
 - polkit: the Authority's RegisterAuthenticationAgent, recording the
   agent's bus name and object path in $TUNA_STUB_POLKIT_LOG (one line,
@@ -196,8 +197,9 @@ XML = """
   </interface>
   <interface name="org.freedesktop.Accounts.User">
     <property name="UserName" type="s" access="read"/>
-    <property name="RealName" type="s" access="read"/>
-    <property name="IconFile" type="s" access="read"/>
+    <property name="RealName" type="s" access="readwrite"/>
+    <property name="IconFile" type="s" access="readwrite"/>
+    <signal name="Changed"/>
   </interface>
   <interface name="org.freedesktop.PolicyKit1.Authority">
     <method name="RegisterAuthenticationAgent">
@@ -270,20 +272,26 @@ KBD_LEVEL = [0]
 SESSION = "/org/freedesktop/login1/session/auto"
 ME = os.environ.get("USER") or __import__("pwd").getpwuid(os.getuid()).pw_name
 OWN_SESSION = os.environ.get("XDG_SESSION_ID") or "c1"
-# id, uid, user, seat, path, class, state, type, remote
+# id, uid, user, seat, path, class, state, type, remote. The other users'
+# uids sit outside the 1000s that real login accounts take (GitHub's runner
+# user is 1001), so a fixture never shares a uid, or an AccountsService
+# object path, with the user running the proof.
 SESSIONS = [
     (OWN_SESSION, os.getuid(), ME, "seat0", SESSION, "user", "active", "wayland", False),
-    ("c2", 1001, "alice", "seat0", "/org/freedesktop/login1/session/c2", "user", "online", "wayland", False),
-    ("c3", 1002, "bob", "seat0", "/org/freedesktop/login1/session/c3", "user", "online", "tty", False),
-    ("c4", 1003, "carol", "", "/org/freedesktop/login1/session/c4", "user", "active", "tty", True),
+    ("c2", 2001, "alice", "seat0", "/org/freedesktop/login1/session/c2", "user", "online", "wayland", False),
+    ("c3", 2002, "bob", "seat0", "/org/freedesktop/login1/session/c3", "user", "online", "tty", False),
+    ("c4", 2003, "carol", "", "/org/freedesktop/login1/session/c4", "user", "active", "tty", True),
     ("c5", 60578, "gdm-greeter", "seat0", "/org/freedesktop/login1/session/c5", "greeter", "online", "wayland", False),
-    ("c6", 1004, "dave", "seat0", "/org/freedesktop/login1/session/c6", "user", "closing", "wayland", False),
+    ("c6", 2004, "dave", "seat0", "/org/freedesktop/login1/session/c6", "user", "closing", "wayland", False),
 ]
 # path, user, real name
 ACCOUNTS = [
     ("/org/freedesktop/Accounts/User" + str(os.getuid()), ME, "Proof Person"),
-    ("/org/freedesktop/Accounts/User1002", "bob", "Bob Builder"),
+    ("/org/freedesktop/Accounts/User2001", "alice", ""),
+    ("/org/freedesktop/Accounts/User2002", "bob", "Bob Builder"),
 ]
+if len({path for path, *_ in ACCOUNTS}) != len(ACCOUNTS):
+    sys.exit(f"tuna-service-stubs: uid {os.getuid()} collides with a fixture account")
 
 # (path, interface) -> {property: GLib.Variant}
 state = {
@@ -688,6 +696,8 @@ def set_property(c, sender, path, iface, prop, value):
                 fh.write(f"{time.time():.3f} WwanEnabled {str(value.unpack()).lower()}\n")
     c.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                   GLib.Variant("(sa{sv}as)", (iface, {prop: value}, [])))
+    if iface == "org.freedesktop.Accounts.User":
+        c.emit_signal(None, path, iface, "Changed", None)
     return True
 
 

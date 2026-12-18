@@ -3,14 +3,14 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/tuna-os/tuna-desktop/main/scripts/try-tuna-desktop | bash
 #
-# Downloads Corral (verified), boots a digest-pinned, cosign-verified Tuna
+# Downloads Corral (verified), boots a digest-pinned, cosign-verified Ohio
 # image in local QEMU, and opens the desktop in a browser tab over noVNC.
 # Nothing is installed on your machine: stop with Ctrl-C (or `stop`) and no
 # QEMU process, disk lock, or listening port remains.
 #
 # Options (env vars):
-#   TRY_TUNA_IMAGE   OCI tag to try (default: ghcr.io/tuna-os/marlin:tuna,
-#                    the v1 release tag).
+#   TRY_TUNA_IMAGE   OCI tag to try (default: ghcr.io/tuna-os/ohio:stable,
+#                    the published stable Ohio build).
 #                    The tag is resolved to a digest after pulling, the digest
 #                    is cosign-verified, and the VM boots image@digest — never
 #                    a floating tag.
@@ -30,11 +30,11 @@
 # scripts/install.sh). Everything it puts on your machine afterwards is
 # verified: the corral binary against published SHA256SUMS (via install.sh),
 # the bootc plugin against marketplace artifact checksums
-# (`corral plugin install`), and the Tuna image by digest + cosign signature
-# from the TunaOS image pipeline before it boots.
+# (`corral plugin install`), and the Ohio image by digest + cosign signature
+# from the Ohio image pipeline before it boots.
 set -euo pipefail
 
-IMAGE="${TRY_TUNA_IMAGE:-ghcr.io/tuna-os/marlin:tuna}"
+IMAGE="${TRY_TUNA_IMAGE:-ghcr.io/tuna-os/ohio:stable}"
 VM="${TRY_TUNA_VM:-try-tuna}"
 MEM="${TRY_TUNA_MEM:-4G}"
 CPUS="${TRY_TUNA_CPUS:-4}"
@@ -125,7 +125,7 @@ if ! corral plugin list 2>/dev/null | grep -q '^bootc'; then
   note "installing corral bootc plugin (checksum-verified)..."
   corral plugin install bootc || die "bootc plugin install failed"
 fi
-# Marlin needs the composefs-capable plugin (0.3.0+); update is a no-op when
+# Ohio needs the composefs-capable plugin (0.3.0+); update is a no-op when
 # already current. Pinned installs are left alone.
 if ! corral plugin list 2>/dev/null | grep -q 'pinned'; then
   corral plugin update bootc >/dev/null 2>&1 || true
@@ -168,7 +168,7 @@ fi
 # The pinned digest check below is authoritative. The remote tag check first
 # is a fast gate: a build the pipeline published without signatures can never
 # pass the pinned check, so fail in seconds instead of after a multi-GB pull.
-COSIGN_IDENTITY="https://github.com/tuna-os/tunaOS/.github/workflows/reusable-build-image.yml@refs/heads/main"
+COSIGN_IDENTITY="https://github.com/tuna-os/ohio/.github/workflows/build-ohio.yml@refs/heads/testing"
 COSIGN_ISSUER="https://token.actions.githubusercontent.com"
 note "checking published signatures for $IMAGE..."
 COSIGN_OUT="$(mktemp "${TMPDIR:-/tmp}/try-tuna-cosign.XXXXXX")"
@@ -179,7 +179,7 @@ if cosign verify "$IMAGE" \
 else
   if grep -q "no signatures found" "$COSIGN_OUT"; then
     rm -f "$COSIGN_OUT"
-    die "no signatures published for $IMAGE — the pipeline published this build unsigned (see the latest tuna-os/tunaOS Build Marlin run), so it cannot pass verification; refusing a multi-GB download of an image that cannot boot. Retry when a signed build publishes, or set TRY_TUNA_IMAGE to a signed build."
+    die "no signatures published for $IMAGE — the pipeline published this build unsigned (see the latest tuna-os/ohio Build Ohio run), so it cannot pass verification; refusing a multi-GB download of an image that cannot boot. Retry when a signed build publishes, or set TRY_TUNA_IMAGE to a signed build."
   fi
   note "warning: pre-pull signature check was inconclusive — proceeding; the pinned digest is still verified after download."
 fi
@@ -248,7 +248,7 @@ if [[ "$NEED_CREATE" == "1" ]]; then
     note "build interrupted (attempt $attempt/3) — resuming..."
     RESUME_ARGS=(--resume)
   done
-  [[ "${CREATED:-0}" == "1" ]] || { corral delete "$VM" >/dev/null 2>&1 || true; die "VM creation failed after 3 attempts — inspect with: corral logs $VM (same layer every time: clear both image caches, podman rmi $IMAGE and sudo podman rmi $IMAGE, and re-run; still failing with fresh pulls means the published image is not installable — report its digest, see tuna-os/tunaOS#3378)"; }
+  [[ "${CREATED:-0}" == "1" ]] || { corral delete "$VM" >/dev/null 2>&1 || true; die "VM creation failed after 3 attempts — inspect with: corral logs $VM (same layer every time: clear both image caches, podman rmi $IMAGE and sudo podman rmi $IMAGE, and re-run; still failing with fresh pulls means the published image is not installable — report its digest on tuna-os/ohio)"; }
   note "starting $VM..."
   corral start "$VM" >/dev/null 2>&1 || true
   sleep 3
@@ -296,7 +296,7 @@ EOF
 # --- auto-login (optional) -----------------------------------------------------
 # Types the greeter credentials over the emulated keyboard and checks the
 # result with a screenshot. The greeter takes username, then password on the
-# next screen; the session dropdown defaults to Tuna Desktop.
+# next screen. Ohio ships Tuna Desktop as its only session.
 if [[ -n "${TRY_TUNA_USER:-}" ]]; then
   note "waiting for the greeter..."
   GREETER_UP=0

@@ -1369,6 +1369,39 @@ pub fn logind_session_is_ours() -> bool {
 /// `SD_LOGIND_SKIP_INHIBITORS`, gnome-session's suspend flag.
 const SD_LOGIND_SKIP_INHIBITORS: u64 = 1 << 4;
 
+/// The system bus connection logind power requests go out on, opened
+/// once and held for the session as `gsm-systemd.c` holds its system bus
+/// connection. A connection opened per request leaves the bus as soon as
+/// logind answers, so nothing can tell afterwards which process asked
+/// logind to power off, reboot or suspend; on this one the request keeps
+/// the compositor's unique name and PID (V-SUSPEND-UNLOCKED resolves the
+/// sender of `SuspendWithFlags` after resume). A failed request drops the
+/// connection, so the next one reconnects.
+static LOGIND_SYSTEM_BUS: Mutex<Option<zbus::Connection>> = Mutex::new(None);
+
+async fn logind_system_bus() -> zbus::Result<zbus::Connection> {
+    let held = LOGIND_SYSTEM_BUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(system) = held {
+        return Ok(system);
+    }
+    let system = zbus::Connection::system().await?;
+    Ok(LOGIND_SYSTEM_BUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert(system)
+        .clone())
+}
+
+fn forget_logind_system_bus() {
+    LOGIND_SYSTEM_BUS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+}
+
 /// Carry `act` out: `gsm-systemd.c` powers off and reboots through
 /// logind interactively and suspends with `SuspendWithFlags`. A logout
 /// ends this compositor, the session leader, as gnome-session's exit
@@ -1399,7 +1432,7 @@ fn perform(act: Act) {
         Act::Suspend => ("SuspendWithFlags", Some(SD_LOGIND_SKIP_INHIBITORS)),
     };
     let result = zbus::block_on(async {
-        let system = zbus::Connection::system().await?;
+        let system = logind_system_bus().await?;
         let logind = zbus::Proxy::new(
             &system,
             "org.freedesktop.login1",
@@ -1422,7 +1455,10 @@ fn perform(act: Act) {
     });
     match result {
         Ok(()) => eprintln!("tuna-compositor: session manager: logind {method} sent"),
-        Err(e) => eprintln!("tuna-compositor: session manager: {act:?} failed: {e}"),
+        Err(e) => {
+            forget_logind_system_bus();
+            eprintln!("tuna-compositor: session manager: {act:?} failed: {e}");
+        }
     }
 }
 

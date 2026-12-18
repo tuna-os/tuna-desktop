@@ -133,30 +133,44 @@ impl AudioState {
             })
     }
 
-    /// The owned feedback player must actually be running and linked to
-    /// the current default sink; an alive player or a different output
-    /// does not establish playback on this sink.
-    pub fn default_sink_has_running_process(&self, pid: u32) -> bool {
-        let Some(name) = self.default_name("default.audio.sink") else {
-            return false;
-        };
-        let Some((&sink, _)) = self.objects.iter().find(|(_, object)| {
-            object["info"]["props"]["media.class"] == "Audio/Sink"
-                && object["info"]["props"]["node.name"] == name
-        }) else {
-            return false;
-        };
-        self.objects.iter().any(|(&stream, object)| {
-            object["info"]["state"] == "running"
-                && object["info"]["props"]["media.class"] == "Stream/Output/Audio"
-                && number(&object["info"]["props"]["application.process.id"])
-                    == Some(u64::from(pid))
-                && self.objects.values().any(|link| {
-                    number(&link["info"]["output-node-id"]) == Some(stream)
-                        && number(&link["info"]["input-node-id"]) == Some(sink)
-                        && link["info"]["state"] == "active"
-                })
+    fn default_sink_id(&self) -> Option<u64> {
+        let name = self.default_name("default.audio.sink")?;
+        self.objects.iter().find_map(|(&sink, object)| {
+            (object["info"]["props"]["media.class"] == "Audio/Sink"
+                && object["info"]["props"]["node.name"] == name)
+                .then_some(sink)
         })
+    }
+
+    fn stream_linked_to_sink(&self, stream: u64, object: &Value, sink: u64) -> bool {
+        object["info"]["state"] == "running"
+            && object["info"]["props"]["media.class"] == "Stream/Output/Audio"
+            && self.objects.values().any(|link| {
+                number(&link["info"]["output-node-id"]) == Some(stream)
+                    && number(&link["info"]["input-node-id"]) == Some(sink)
+                    && link["info"]["state"] == "active"
+            })
+    }
+
+    /// True only while `pid` has a running output stream actively linked
+    /// to the current default sink and no other stream is running there,
+    /// so feedback never plays over concurrent external audio.
+    pub fn default_sink_only_has_running_process(&self, pid: u32) -> bool {
+        let Some(sink) = self.default_sink_id() else {
+            return false;
+        };
+        let mut own_running = false;
+        for (&stream, object) in &self.objects {
+            if !self.stream_linked_to_sink(stream, object, sink) {
+                continue;
+            }
+            if number(&object["info"]["props"]["application.process.id"]) == Some(u64::from(pid)) {
+                own_running = true;
+            } else {
+                return false;
+            }
+        }
+        own_running
     }
 
     /// Fold the current graph against the privacy kill-switches:
@@ -237,7 +251,7 @@ impl AudioState {
     /// A video capture stream captures the camera while a link feeds
     /// it from a `Video/Source` node (data flows output node to
     /// input node, as in
-    /// [`AudioState::default_sink_has_running_process`]).
+    /// [`AudioState::default_sink_only_has_running_process`]).
     fn video_stream_captures_camera(&self, stream: u64) -> bool {
         self.objects.values().any(|object| {
             let info = &object["info"];
@@ -263,7 +277,14 @@ impl AudioState {
                 && object["info"]["state"] == "running"
                 && !property_bool(&props["stream.monitor"])
                 && !property_bool(&props["node.passive"])
-                && !["pavucontrol", "gnome-volume-control"].iter().any(|name| {
+                && ![
+                    "pavucontrol",
+                    "org.PulseAudio.pavucontrol",
+                    "gnome-volume-control",
+                    "org.gnome.VolumeControl",
+                ]
+                .iter()
+                .any(|name| {
                     props["application.id"].as_str() == Some(name)
                         || props["application.name"].as_str() == Some("PulseAudio Volume Control")
                 })
@@ -302,16 +323,20 @@ impl AudioState {
             let device_id = number(&props["device.id"]);
             let profile_device = number(&props["card.profile.device"]);
             let mut routes = Vec::new();
+            let mut has_output_routes = false;
             if let (Some(device_id), Some(profile_device)) = (device_id, profile_device) {
                 if let Some(device) = self.objects.get(&device_id) {
                     let params = &device["info"]["params"];
                     for route in params["EnumRoute"].as_array().into_iter().flatten() {
                         if route["direction"] != "Output"
-                            || route["available"] == "no"
                             || !route["devices"].as_array().is_some_and(|ids| {
                                 ids.iter().any(|v| number(v) == Some(profile_device))
                             })
                         {
+                            continue;
+                        }
+                        has_output_routes = true;
+                        if route["available"] == "no" {
                             continue;
                         }
                         let Some(index) = number(&route["index"]) else {
@@ -338,7 +363,7 @@ impl AudioState {
                     }
                 }
             }
-            if routes.is_empty() {
+            if routes.is_empty() && (!has_output_routes || is_default_sink) {
                 routes.push(Output {
                     sink: id,
                     device: None,
@@ -376,10 +401,17 @@ fn node_level(node: &Value) -> Option<(f64, bool)> {
     let props = node["info"]["params"]["Props"].as_array()?.first()?;
     let volume = props["channelVolumes"]
         .as_array()
-        .and_then(|channels| channels.first())
-        .and_then(Value::as_f64)
-        .or_else(|| props["volume"].as_f64())?;
-    // WirePlumber's mixer API exposes the cubic (perceptual) scale.
+        .and_then(|channels| {
+            channels
+                .iter()
+                .filter_map(Value::as_f64)
+                .filter(|v| v.is_finite())
+                .reduce(f64::max)
+        })
+        .or_else(|| props["volume"].as_f64().filter(|v| v.is_finite()))?;
+    // WirePlumber's mixer API exposes the cubic (perceptual) scale;
+    // multi-channel balance/fade/subwoofer report the loudest channel
+    // (PulseAudio `pa_cvolume_max` / GNOME `gvc_mixer_stream_get_volume`).
     Some((
         volume.max(0.0).cbrt().mul_add(100.0, 0.0),
         props["mute"].as_bool().unwrap_or(false),
@@ -479,26 +511,26 @@ mod tests {
                 {"id":5,"info":{"state":"active","output-node-id":4,"input-node-id":2}}
             ]),
         );
-        assert!(state.default_sink_has_running_process(42));
-        assert!(!state.default_sink_has_running_process(43));
+        assert!(state.default_sink_only_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(43));
         feed(
             &mut state,
             json!([{"id":5,"info":{"state":"active","output-node-id":4,"input-node-id":3}}]),
         );
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
         feed(
             &mut state,
             json!([{"id":5,"info":{"state":"paused","output-node-id":4,"input-node-id":2}}]),
         );
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
         feed(
             &mut state,
             json!([{"id":5,"info":{"state":"active","output-node-id":4,"input-node-id":2}},
             {"id":4,"info":{"state":"idle","props":{"media.class":"Stream/Output/Audio","application.process.id":42}}}]),
         );
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
         feed(&mut state, json!([{"id":4,"info":null}]));
-        assert!(!state.default_sink_has_running_process(42));
+        assert!(!state.default_sink_only_has_running_process(42));
     }
 
     #[test]
@@ -700,5 +732,88 @@ mod tests {
         });
         assert_eq!(scan.mute_required, BTreeSet::from([50]));
         assert!(scan.muted_now.is_empty());
+    }
+
+    #[test]
+    fn balance_fade_and_subwoofer_report_loudest_channel() {
+        for channels in [
+            json!([0.0, 0.512]),
+            json!([0.0, 0.0, 0.512, 0.512]),
+            json!([0.0, 0.0, 0.0, 0.0, 0.0, 0.512]),
+        ] {
+            let node =
+                json!({"info":{"params":{"Props":[{"channelVolumes":channels,"mute":false}]}}});
+            let (percent, muted) = node_level(&node).unwrap();
+            assert!((percent - 80.0).abs() < 0.000001);
+            assert!(!muted);
+        }
+    }
+
+    #[test]
+    fn unavailable_output_routes_hide_unselected_sinks_but_keep_portless_and_default() {
+        let mut s = AudioState::default();
+        feed(
+            &mut s,
+            json!([
+                {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[
+                    {"subject":0,"key":"default.audio.sink","value":{"name":"analog"}}]},
+                {"id":48,"info":{"props":{"media.class":"Audio/Sink","node.name":"analog","node.description":"Built-in"}}},
+                {"id":49,"info":{"props":{"media.class":"Audio/Sink","node.name":"hdmi","node.description":"HDMI","device.id":"40","card.profile.device":0}}},
+                {"id":40,"info":{"params":{"EnumRoute":[
+                    {"index":1,"direction":"Output","description":"HDMI Out","available":"no","devices":[0]}]}}}
+            ]),
+        );
+        let outputs = s.snapshot().outputs;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].name, "Built-in");
+        assert!(outputs[0].selected);
+
+        // If the only available route is missing and it becomes default, keep it.
+        feed(
+            &mut s,
+            json!([{"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[
+                {"subject":0,"key":"default.audio.sink","value":{"name":"hdmi"}}]}]),
+        );
+        let outputs = s.snapshot().outputs;
+        assert_eq!(outputs.len(), 2);
+        assert!(outputs.iter().any(|o| o.name == "HDMI" && o.selected));
+    }
+
+    #[test]
+    fn settings_volume_control_monitor_stream_does_not_trigger_recording() {
+        let mut s = AudioState::default();
+        for app_id in ["org.gnome.VolumeControl", "org.PulseAudio.pavucontrol"] {
+            feed(
+                &mut s,
+                json!([
+                    {"id":70,"info":{"state":"running","props":{"media.class":"Stream/Input/Audio","application.id":app_id}}}
+                ]),
+            );
+            assert!(!s.snapshot().recording, "{app_id}");
+        }
+    }
+
+    #[test]
+    fn concurrent_external_stream_blocks_owned_feedback_exemption() {
+        let mut s = AudioState::default();
+        feed(
+            &mut s,
+            json!([
+                {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"subject":0,"key":"default.audio.sink","value":{"name":"main"}}]},
+                {"id":2,"info":{"props":{"media.class":"Audio/Sink","node.name":"main"}}},
+                {"id":4,"info":{"state":"running","props":{"media.class":"Stream/Output/Audio","application.process.id":"42"}}},
+                {"id":5,"info":{"state":"active","output-node-id":4,"input-node-id":2}}
+            ]),
+        );
+        assert!(s.default_sink_only_has_running_process(42));
+        // Another app playing on the same default sink blocks feedback.
+        feed(
+            &mut s,
+            json!([
+                {"id":6,"info":{"state":"running","props":{"media.class":"Stream/Output/Audio","application.process.id":"99"}}},
+                {"id":7,"info":{"state":"active","output-node-id":6,"input-node-id":2}}
+            ]),
+        );
+        assert!(!s.default_sink_only_has_running_process(42));
     }
 }
