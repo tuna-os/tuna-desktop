@@ -395,6 +395,28 @@ pub fn action_allowed(action: Action, logout_allowed: bool) -> bool {
     action == Action::Suspend || logout_allowed
 }
 
+/// Whether the lock screen's power menu offers `action`. gnome-shell 51.0
+/// `js/misc/systemActions.js` `_updatePowerOff` / `_updateReboot`
+/// (lines 371-377 and 393-399) disable Power Off… and Restart… while the
+/// session is locked unless `org.gnome.desktop.screensaver restart-enabled`
+/// is on, and only when the session manager can do them: `disable-log-out`
+/// makes gnome-session answer `CanShutdown`/`CanReboot` `UNAVAILABLE`
+/// ([`action_allowed`]). Suspend and Log Out are not offered while locked.
+///
+/// Not mirrored: the same functions also hide the row while the session
+/// manager answers `CHALLENGE` (`_powerOffNeedsAuth` / `_rebootNeedsAuth`).
+/// The shell makes no `CanShutdown`/`CanReboot` query, so that case is
+/// left to gnome-session refusing the request (#365).
+pub fn lock_power_action_visible(
+    action: Action,
+    restart_enabled: bool,
+    logout_allowed: bool,
+) -> bool {
+    matches!(action, Action::Restart | Action::PowerOff)
+        && restart_enabled
+        && action_allowed(action, logout_allowed)
+}
+
 /// Whether a pending end-session dialog must die under the live policy:
 /// a Log Out, Restart or Power Off countdown open when `disable-log-out`
 /// engages (gnome-session refuses to leave the Running phase then).
@@ -1678,6 +1700,28 @@ mod tests {
     use super::*;
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn lock_power_actions_follow_restart_enabled() {
+        for action in [Action::Restart, Action::PowerOff] {
+            assert!(!lock_power_action_visible(action, false, true));
+            assert!(lock_power_action_visible(action, true, true));
+        }
+    }
+
+    #[test]
+    fn lock_power_actions_stay_hidden_under_log_out_lockdown() {
+        for action in [Action::Restart, Action::PowerOff] {
+            assert!(!lock_power_action_visible(action, true, false));
+            assert!(!lock_power_action_visible(action, false, false));
+        }
+    }
+
+    #[test]
+    fn lock_power_menu_offers_only_restart_and_power_off() {
+        assert!(!lock_power_action_visible(Action::Suspend, true, true));
+        assert!(!lock_power_action_visible(Action::LogOut, true, true));
+    }
 
     #[test]
     fn a_process_running_the_compositor_binary_is_recognised_by_its_comm() {

@@ -2967,6 +2967,12 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // The lock screen's Restart… / Power Off… (`restart-enabled`) go
+    // through the same end-session plumbing as the unlocked power menu.
+    {
+        let power_ui = power_ui.clone();
+        lock_ui.set_power(Rc::new(move |action| power_ui.activate(action)));
+    }
     // GNOME's lock screen lists unseen notifications by their policy
     // (unlockDialog.js NotificationsBox, #348), live while locked.
     {
