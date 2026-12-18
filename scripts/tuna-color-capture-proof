@@ -387,7 +387,7 @@ def _hdr_srgb_to_bt2020_matrix():
 _SRGB_TO_BT2020 = _hdr_srgb_to_bt2020_matrix()
 # colord 1.4.7 cd-color.c `blackbody_data_d65plankian` entry for 2700 K (and 6500 K neutral).
 _BLACKBODY_RGB = {
-    2700: (1.0000, 0.6605, 0.3187),
+    2700: (1.0000, 0.6765, 0.3479),
     6500: (1.0000, 1.0000, 1.0000),
 }
 
