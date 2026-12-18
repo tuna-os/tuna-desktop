@@ -24,7 +24,7 @@ media_baseline 0.98
 media_key XF86AudioRaiseVolume
 media_volume 1.0000 || fail G-MEDIA-AMPLIFICATION "live disable did not restore the ordinary limit"
 media_mark amplification-reset-before
-gsettings reset "$SOUND_SCHEMA" allow-volume-above-100-percent
+tuna_gsettings_reset "$SOUND_SCHEMA" allow-volume-above-100-percent
 media_mark amplification-reset-after
 media_baseline 0.4200
 media_mark baseline-written
@@ -33,7 +33,7 @@ pass G-MEDIA-AMPLIFICATION "same shell follows live opt-in and reset; native VM 
 # Live rebinding and an empty static array must take effect without restart.
 MEDIA_SCHEMA=org.gnome.settings-daemon.plugins.media-keys
 media_mark static-disable-before
-gsettings set "$MEDIA_SCHEMA" volume-up-static '[]'
+tuna_gsettings_set "$MEDIA_SCHEMA" volume-up-static '[]'
 media_mark static-disable-after
 sleep 0.7
 media_mark disabled-key-before
@@ -44,17 +44,17 @@ sleep 0.7
 media_mark disabled-check
 snapshot_state "$CSTATE" "$ARTIFACTS/media-after-disabled-key.json"
 [ "$(cat "$VOLUME_FILE")" = 0.4200 ] || fail G-MEDIA-VOLUME "an explicitly disabled hardware key still changed volume"
-gsettings set "$MEDIA_SCHEMA" volume-up "['F8']"
-gsettings set "$MEDIA_SCHEMA" volume-step 10
+tuna_gsettings_set "$MEDIA_SCHEMA" volume-up "['F8']"
+tuna_gsettings_set "$MEDIA_SCHEMA" volume-step 10
 sleep 0.7
 MEDIA_SINCE="$("$PY" -c 'import time; print(time.monotonic_ns())')"
 MEDIA_KIND=key
 fkey_tap "" ffc5 || fail G-MEDIA-VOLUME "F8 tap failed"
 media_wait
 media_volume 0.5200 || fail G-MEDIA-VOLUME "live rebound volume key ignored the configured step"
-gsettings reset "$MEDIA_SCHEMA" volume-up
-gsettings reset "$MEDIA_SCHEMA" volume-up-static
-gsettings reset "$MEDIA_SCHEMA" volume-step
+tuna_gsettings_reset "$MEDIA_SCHEMA" volume-up
+tuna_gsettings_reset "$MEDIA_SCHEMA" volume-up-static
+tuna_gsettings_reset "$MEDIA_SCHEMA" volume-step
 sleep 0.7
 media_baseline 0.4200
 scrot "$ARTIFACTS/media-volume-osd.png" >/dev/null
@@ -307,22 +307,22 @@ WWW_DESKTOP
     gsd_old_terminal=""
     if gsettings range org.gnome.settings-daemon.plugins.media-keys terminal >/dev/null 2>&1; then
         gsd_old_terminal=1
-        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal "[]"
-        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal-static "[]" 2>/dev/null || true
+        tuna_gsettings_set org.gnome.settings-daemon.plugins.media-keys terminal "[]"
+        tuna_gsettings_set org.gnome.settings-daemon.plugins.media-keys terminal-static "[]" 2>/dev/null || true
         sleep 1
     fi
-    gsettings set "$gsd_custom" name 'Terminal'
-    gsettings set "$gsd_custom" command "touch $gsd_custom_marker"
-    gsettings set "$gsd_custom" binding '<Control><Alt>t'
-    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$gsd_custom_path']"
+    tuna_gsettings_set "$gsd_custom" name 'Terminal'
+    tuna_gsettings_set "$gsd_custom" command "touch $gsd_custom_marker"
+    tuna_gsettings_set "$gsd_custom" binding '<Control><Alt>t'
+    tuna_gsettings_set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$gsd_custom_path']"
     sleep 2
     xdotool key ctrl+alt+t
     gsd_until 10 test -e "$gsd_custom_marker" ||
         fail G-GSD-CUSTOM "Ctrl+Alt+T did not run the custom shortcut's command"
-    gsettings reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+    tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
     if [ -n "$gsd_old_terminal" ]; then
-        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal
-        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal-static 2>/dev/null || true
+        tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys terminal
+        tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys terminal-static 2>/dev/null || true
     fi
     pass G-GSD-CUSTOM "Bluefin's Ctrl+Alt+T custom shortcut runs its command through gsd-media-keys' grab"
 
@@ -485,8 +485,8 @@ keyboard_panel_menu_proof
 keyboard_ctrl_alt_tab_proof
 keyboard_grid_home_end_proof
 # Both directions are rebound, then walk every overview state.
-gsettings set org.gnome.shell.keybindings shift-overview-up "['<Super>F8']"
-gsettings set org.gnome.shell.keybindings shift-overview-down "['<Super>F7']"
+tuna_gsettings_set org.gnome.shell.keybindings shift-overview-up "['<Super>F8']"
+tuna_gsettings_set org.gnome.shell.keybindings shift-overview-down "['<Super>F7']"
 sleep 1.5
 fkey_tap Super_L ffc5 || fail G-OVERVIEW-STATE-KEYS "Super+F8 tap failed"
 cstate '.overview_open and (.overview_app_grid | not)' "picker" || fail G-OVERVIEW-STATE-KEYS "up did not open the picker"
@@ -496,8 +496,8 @@ fkey_tap Super_L ffc4 || fail G-OVERVIEW-STATE-KEYS "Super+F7 tap failed"
 cstate '.overview_open and (.overview_app_grid | not)' "picker again" || fail G-OVERVIEW-STATE-KEYS "down did not return to picker"
 fkey_tap Super_L ffc4 || fail G-OVERVIEW-STATE-KEYS "Super+F7 tap failed"
 cstate '(.overview_open | not)' "session" || fail G-OVERVIEW-STATE-KEYS "down did not return to session"
-gsettings reset org.gnome.shell.keybindings shift-overview-up
-gsettings reset org.gnome.shell.keybindings shift-overview-down
+tuna_gsettings_reset org.gnome.shell.keybindings shift-overview-up
+tuna_gsettings_reset org.gnome.shell.keybindings shift-overview-down
 pass G-OVERVIEW-STATE-KEYS "rebound up/down keys walk session, picker, apps and back"
 
 # GNOME's window menu on a header bar's right click: Always on Top, then
@@ -593,8 +593,8 @@ pass G-EXT-RESTORE "Tiling Shell's cleared maximize and toggle-tiled-left came b
 # G-WM-KEYS-PARITY: GNOME 51's other window keys, bound the way Dakota
 # binds show-desktop (Super+D) and as a user binds toggle-fullscreen.
 parity_mark="$(log_mark)"
-gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
-gsettings set org.gnome.desktop.wm.keybindings toggle-fullscreen "['<Super>F11']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-fullscreen "['<Super>F11']"
 log_wait "$parity_mark" "tuna-shell-gtk: keybindings:" 10 ||
     fail G-WM-KEYS-PARITY "the shell did not regrab after show-desktop and toggle-fullscreen were bound"
 sleep 1
@@ -611,8 +611,8 @@ cstate ".focused_rect[2] == $WIDTH and .focused_rect[3] == $HEIGHT and .focused_
     fail G-WM-KEYS-PARITY "Super+F11 (toggle-fullscreen) did not fullscreen"
 fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
 cstate ".focused_rect[3] != $HEIGHT" "restored" || fail G-WM-KEYS-PARITY "Super+F11 again did not leave fullscreen"
-gsettings reset org.gnome.desktop.wm.keybindings show-desktop
-gsettings reset org.gnome.desktop.wm.keybindings toggle-fullscreen
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings show-desktop
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings toggle-fullscreen
 sleep 1
 pass G-WM-KEYS-PARITY "Super+D shows the desktop and brings it back; a bound toggle-fullscreen fullscreens and restores"
 
@@ -620,7 +620,7 @@ pass G-WM-KEYS-PARITY "Super+D shows the desktop and brings it back; a bound tog
 # compositor's defaults standing aside: rebinding maximize moves it.
 cstate ".focused_rect[2] != $WIDTH" "not maximized" ||
     fail G-WM-REBIND "the focused window is maximized before the test"
-gsettings set org.gnome.desktop.wm.keybindings maximize "['<Super>F9']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "['<Super>F9']"
 for _ in $(seq 1 20); do grep -qF 'maximize on ["<Super>F9"]' "$LOG" && break; sleep 0.3; done
 sleep 0.5
 xdotool key super+Up
@@ -631,7 +631,7 @@ fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
 cstate ".focused_rect[2] == $WIDTH" "rebound" || fail G-WM-REBIND "Super+F9 did not maximize"
 xdotool key super+Down
 cstate ".focused_rect[2] != $WIDTH" "restored" || fail G-WM-REBIND "Super+Down did not restore"
-gsettings reset org.gnome.desktop.wm.keybindings maximize
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
 sleep 1
 pass G-WM-REBIND "GNOME's maximize key rebinds: the old chord stops and the new one maximizes"
 
@@ -722,7 +722,7 @@ cstate '.animation_clock_manual | not' "size change clock released" ||
     fail G-SIZE-CHANGE-ANIM "removing the clock file did not resume real time"
 # Reduced motion (fade-only): the window is in place at once and only
 # the old frame fades, still 250 ms.
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 cstate '.motion_policy == "fade-only"' "size change fade-only" ||
     fail G-SIZE-CHANGE-ANIM "Reduced Motion did not reach the compositor"
 size_change_faded() {
@@ -736,11 +736,11 @@ size_change_faded maximize-fade ||
 size_change super+Down unmaximize-fade || fail G-SIZE-CHANGE-ANIM "Super+Down under Reduced Motion left no record"
 size_change_faded unmaximize-fade ||
     fail G-SIZE-CHANGE-ANIM "Reduced Motion unmaximize moved instead of fading: $(cat "$ARTIFACTS/size-change-unmaximize-fade.json")"
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
 cstate '.motion_policy == "full"' "size change full motion" ||
     fail G-SIZE-CHANGE-ANIM "resetting Reduced Motion did not restore full motion"
 # Animations off: the layout lands at once and the change is skipped.
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not)' "size change animations off" ||
     fail G-SIZE-CHANGE-ANIM "enable-animations false did not reach the compositor"
 size_change super+Up maximize-off || fail G-SIZE-CHANGE-ANIM "Super+Up with animations off left no record"
@@ -751,7 +751,7 @@ size_change super+Down unmaximize-off || fail G-SIZE-CHANGE-ANIM "Super+Down wit
 jq -e '.outcome == "skipped" and .reason == "animations-off"' \
     "$ARTIFACTS/size-change-unmaximize-off.json" >/dev/null ||
     fail G-SIZE-CHANGE-ANIM "with animations off the unmaximize was not instant"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled' "size change animations on" ||
     fail G-SIZE-CHANGE-ANIM "enable-animations true did not reach the compositor"
 snapshot_state "$CSTATE" "$ARTIFACTS/size-change.json"
@@ -759,7 +759,7 @@ pass G-SIZE-CHANGE-ANIM "maximize, unmaximize and half-tiling ease 250 ms from t
 
 # The switcher's keys rebind too: switch-applications on Ctrl+J steps
 # and commits on Control's release, and Alt+Tab is left to apps.
-gsettings set org.gnome.desktop.wm.keybindings switch-applications "['<Control>j']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-applications "['<Control>j']"
 sleep 1.5
 steps="$(grep -c 'switcher Step' "$LOG")"
 xdotool key alt+Tab
@@ -776,7 +776,7 @@ sleep 1
     fail G-SWITCHER-REBIND "Ctrl+J did not step the switcher"
 [ "$(grep -c 'switcher Commit' "$LOG")" -gt "$commits" ] ||
     fail G-SWITCHER-REBIND "releasing Control did not commit the switcher"
-gsettings reset org.gnome.desktop.wm.keybindings switch-applications
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings switch-applications
 sleep 1
 pass G-SWITCHER-REBIND "GNOME's switch-applications rebinds: Ctrl+J steps and commits, Alt+Tab goes to apps"
 
@@ -815,7 +815,7 @@ EOF
     [ -n "$fp_dy" ] || fail "$1" "no bare desktop point to move the pointer to"
     xdotool mousemove --window "$WID" "$fp_dx" "$fp_dy"
 }
-gsettings set org.gnome.desktop.wm.preferences focus-mode sloppy
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-mode sloppy
 fp_policy '.focus_mode == "sloppy"' "sloppy" G-FOCUS-SLOPPY "focus-mode sloppy never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -841,8 +841,8 @@ $("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_top")
 EOF
 xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
 cstate ".focused == $fp_top" "top focused" || fail G-FOCUS-AUTORAISE "sloppy focus did not return to the top window"
-gsettings set org.gnome.desktop.wm.preferences auto-raise-delay 600
-gsettings set org.gnome.desktop.wm.preferences auto-raise true
+tuna_gsettings_set org.gnome.desktop.wm.preferences auto-raise-delay 600
+tuna_gsettings_set org.gnome.desktop.wm.preferences auto-raise true
 fp_policy '.auto_raise and .auto_raise_delay_ms == 600' "auto-raise" G-FOCUS-AUTORAISE "auto-raise never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -856,11 +856,11 @@ fp_ms=$((($(date +%s%N) - fp_t0) / 1000000))
 # Observed by polling, so never earlier than the raise itself; the 100 ms
 # margin covers the enter preceding the clock read.
 [ "$fp_ms" -ge 500 ] || fail G-FOCUS-AUTORAISE "raised after ${fp_ms} ms, before the 600 ms auto-raise-delay"
-gsettings reset org.gnome.desktop.wm.preferences auto-raise
-gsettings reset org.gnome.desktop.wm.preferences auto-raise-delay
+tuna_gsettings_reset org.gnome.desktop.wm.preferences auto-raise
+tuna_gsettings_reset org.gnome.desktop.wm.preferences auto-raise-delay
 pass G-FOCUS-AUTORAISE "auto-raise lifts the sloppily focused window after auto-raise-delay (${fp_ms} ms observed)"
 
-gsettings set org.gnome.desktop.wm.preferences focus-mode mouse
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-mode mouse
 fp_policy '.focus_mode == "mouse" and (.auto_raise | not)' "mouse" G-FOCUS-MOUSE "focus-mode mouse never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -872,8 +872,8 @@ fp_desktop G-FOCUS-MOUSE
 cstate '.focused == null' "mouse desktop" || fail G-FOCUS-MOUSE "mouse focus kept focus over the desktop"
 pass G-FOCUS-MOUSE "mouse focus focuses the entered window and drops focus over the desktop"
 
-gsettings set org.gnome.desktop.wm.preferences focus-mode click
-gsettings set org.gnome.desktop.wm.preferences raise-on-click false
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-mode click
+tuna_gsettings_set org.gnome.desktop.wm.preferences raise-on-click false
 fp_policy '.focus_mode == "click" and (.raise_on_click | not)' "no raise" G-FOCUS-RAISE-ON-CLICK "raise-on-click false never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -887,7 +887,7 @@ cstate ".focused == $fp_id" "clicked" || fail G-FOCUS-RAISE-ON-CLICK "the click 
 sleep 1
 cstate ".focused == $fp_id and .stacking[-1] != $fp_id" "clicked beneath" 2 ||
     fail G-FOCUS-RAISE-ON-CLICK "raise-on-click false still raised the clicked window"
-gsettings reset org.gnome.desktop.wm.preferences raise-on-click
+tuna_gsettings_reset org.gnome.desktop.wm.preferences raise-on-click
 fp_policy '.raise_on_click' "raise" G-FOCUS-RAISE-ON-CLICK "raise-on-click true never reached the compositor"
 xdotool click 1
 cstate ".stacking[-1] == $fp_id" "click raised" ||
@@ -897,7 +897,7 @@ pass G-FOCUS-RAISE-ON-CLICK "raise-on-click false focuses the clicked window ben
 # mouse-button-modifier '<Alt>': Super+drag is an ordinary client drag,
 # Alt+drag moves the window; resize-with-right-button: Alt+right resizes
 # from the pressed third and Alt+middle opens the window menu.
-gsettings set org.gnome.desktop.wm.preferences mouse-button-modifier '<Alt>'
+tuna_gsettings_set org.gnome.desktop.wm.preferences mouse-button-modifier '<Alt>'
 fp_policy '.modifier == 8' "alt modifier" G-FOCUS-MODIFIER "mouse-button-modifier <Alt> never reached the compositor"
 fp_rect() {
     jq -r ".windows[] | select(.id == $fp_id) | .rect | \"\(.[0]) \(.[1]) \(.[2]) \(.[3])\"" "$CSTATE"
@@ -921,7 +921,7 @@ xdotool mousemove_relative -- 40 30
 xdotool mouseup 1 keyup Alt_L
 cstate ".windows | any(.id == $fp_id and .rect[0] == $((fp_rx + 40)) and .rect[1] == $((fp_ry + 30)))" "alt drag" ||
     fail G-FOCUS-MODIFIER "Alt+drag did not move the window by the drag distance"
-gsettings set org.gnome.desktop.wm.preferences resize-with-right-button true
+tuna_gsettings_set org.gnome.desktop.wm.preferences resize-with-right-button true
 fp_policy '.resize_with_right_button' "right resize" G-FOCUS-MODIFIER "resize-with-right-button never reached the compositor"
 read -r fp_x fp_y <<EOF
 $("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_id" br)
@@ -942,7 +942,7 @@ xdotool key Escape
 sleep 1
 pass G-FOCUS-MODIFIER "mouse-button-modifier <Alt> moves windows (Super no longer does); resize-with-right-button resizes on the right button and shows the menu on the middle one"
 for fp_key in focus-mode auto-raise auto-raise-delay raise-on-click mouse-button-modifier resize-with-right-button; do
-    gsettings reset org.gnome.desktop.wm.preferences "$fp_key"
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences "$fp_key"
 done
 fp_policy '.focus_mode == "click" and .raise_on_click and .modifier == 64 and (.resize_with_right_button | not) and (.auto_raise | not)' \
     "defaults" G-FOCUS-MODIFIER "the focus policy did not return to GNOME's defaults"
@@ -1331,17 +1331,17 @@ fw="$(jq -r '.focused_rect[2]' "$CSTATE")"
 # ring (focus-indicator 'ring') changes the 4px beside it.
 cstate '.focus_indicator == "paperwm" and .selection_rect == .focused_rect' "selection on the focused column" ||
     fail G-SCROLL-SELECTION "the PaperWM selection does not frame the focused column: $(jq -c '{focus_indicator, selection_rect, focused_rect}' "$CSTATE")"
-gsettings set org.tuna.shell.strip focus-indicator none
+tuna_gsettings_set org.tuna.shell.strip focus-indicator none
 cstate '.focus_indicator == "none" and .selection_rect == null' "no indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'none' was not applied live"
 sleep 0.5
 scrot "$ARTIFACTS/24j-scroll-none.png" >/dev/null
-gsettings set org.tuna.shell.strip focus-indicator ring
+tuna_gsettings_set org.tuna.shell.strip focus-indicator ring
 cstate '.focus_indicator == "ring"' "ring indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'ring' was not applied live"
 sleep 0.5
 scrot "$ARTIFACTS/24j-scroll-ring.png" >/dev/null
-gsettings set org.tuna.shell.strip focus-indicator paperwm
+tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
 # Summed |RGB| difference between pixel $3,$4 of frame $1 and $5,$6 of $2.
@@ -1617,10 +1617,10 @@ strip_key() {
     done
 }
 strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
-gsettings set org.tuna.shell.strip enabled true
+tuna_gsettings_set org.tuna.shell.strip enabled true
 cstate '.session_mode == "scroll"' "scroll from the key" ||
     fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
-gsettings set org.tuna.shell.strip enabled false
+tuna_gsettings_set org.tuna.shell.strip enabled false
 cstate '.session_mode == "gnome"' "floating from the key" ||
     fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -1763,13 +1763,13 @@ pass G-WS-DOTS-CLOCK "the Activities dots match panel.js 51 at 0/125/250 ms of a
 ws_clock=2000
 for ws_policy in reduce off; do
     if [ "$ws_policy" = reduce ]; then
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
         cstate '.motion_policy == "fade-only"' "reduced popup" ||
             fail G-WS-POPUP-POLICY "Reduced Motion did not reach the session"
         ws_fade=100
     else
-        gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-        gsettings set org.gnome.desktop.interface enable-animations false
+        tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations false
         cstate '.motion_policy == "off"' "popup animations off" ||
             fail G-WS-POPUP-POLICY "enable-animations false did not reach the session"
         ws_fade=0
@@ -1797,7 +1797,7 @@ for ws_policy in reduce off; do
     anim_clock "$ws_clock"
     ws_check line "ws-popup hidden" || fail G-WS-POPUP-POLICY "$ws_policy: the second popup did not hide"
 done
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "popup motion restored" || fail G-WS-POPUP-POLICY "could not restore motion"
 real_clock || fail G-WS-POPUP-CLOCK "removing the clock file did not resume real time"
 pass G-WS-POPUP-POLICY "Reduced Motion keeps the popup's 100 ms fade, animations off show and hide it at once"
@@ -1861,8 +1861,8 @@ fi
 slide_dynamic="$(gsettings get org.gnome.mutter dynamic-workspaces)"
 slide_num="$(gsettings get org.gnome.desktop.wm.preferences num-workspaces)"
 slide_count="$(jq '.workspaces | length' "$CSTATE")"
-gsettings set org.gnome.desktop.wm.preferences num-workspaces $((slide_home + 3))
-gsettings set org.gnome.mutter dynamic-workspaces false
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces $((slide_home + 3))
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
 cstate ".multitasking.dynamic_workspaces == false and (.workspaces | length) == $((slide_home + 3)) and .active_workspace == $slide_home" "fixed slide workspaces" ||
     fail G-WORKSPACE-SLIDE "could not hold $((slide_home + 3)) fixed workspaces for the double press"
 anim_clock 11000
@@ -1899,12 +1899,12 @@ while [ "$(jq -r '.active_workspace' "$CSTATE")" != "$slide_home" ]; do
     anim_clock "$slide_clock"
     cstate '.workspace_slide.in_flight == null' "stepped home" || fail G-WORKSPACE-SLIDE "the slide back did not settle"
 done
-gsettings set org.gnome.mutter dynamic-workspaces "$slide_dynamic"
-gsettings set org.gnome.desktop.wm.preferences num-workspaces "$slide_num"
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces "$slide_dynamic"
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces "$slide_num"
 cstate ".multitasking.dynamic_workspaces == $slide_dynamic and (.workspaces | length) == $slide_count and .active_workspace == $slide_home" "slide workspaces restored" ||
     fail G-WORKSPACE-SLIDE "could not restore the workspaces after the double press"
 # Reduced motion keeps fades: the workspaces crossfade in place.
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 cstate '.motion_policy == "fade-only"' "fade-only slide" ||
     fail G-WORKSPACE-SLIDE "reduced motion did not reach the compositor"
 anim_clock 14000
@@ -1930,8 +1930,8 @@ if ! slide_settled "$slide_home" "crossfade back"; then
     anim_clock 15100
     slide_settled "$slide_home" "crossfade back" || fail G-WORKSPACE-SLIDE "could not crossfade back"
 fi
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not)' "slide animations off" ||
     fail G-WORKSPACE-SLIDE "enable-animations false did not reach the compositor"
 xdotool key super+Page_Down
@@ -1941,7 +1941,7 @@ jq -e '.motion == "off" and .frames == 0 and .elapsed_ms == 0' "$ARTIFACTS/works
     fail G-WORKSPACE-SLIDE "the switch animated with animations off: $(cat "$ARTIFACTS/workspace-slide-off.json")"
 xdotool key super+Page_Up
 slide_settled "$slide_home" "instant back" || fail G-WORKSPACE-SLIDE "could not return home with animations off"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled and .motion_policy == "full"' "slide animations restored" ||
     fail G-WORKSPACE-SLIDE "could not restore animations"
 rm -f "$TUNA_ANIMATION_CLOCK"
@@ -2099,12 +2099,12 @@ anim_clock "$ws_clock"
 pass G-WS-DOTS-SWIPE "the Activities dots follow a held swipe (0.25, 0.4 of a workspace) and settle on its release with the strip's own ease-out-cubic time, back on a slow lift and over on a flick"
 for ws_policy in reduce off; do
     if [ "$ws_policy" = reduce ]; then
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
         cstate '.motion_policy == "fade-only"' "reduced swipe dots" ||
             fail G-WS-DOTS-SWIPE-POLICY "Reduced Motion did not reach the session"
     else
-        gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-        gsettings set org.gnome.desktop.interface enable-animations false
+        tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations false
         cstate '.motion_policy == "off"' "swipe dots animations off" ||
             fail G-WS-DOTS-SWIPE-POLICY "enable-animations false did not reach the session"
     fi
@@ -2127,7 +2127,7 @@ for ws_policy in reduce off; do
     anim_clock "$ws_clock"
     slide_settled "$gesture_home" "$ws_policy: settled" || fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: the swipe did not settle"
 done
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "swipe dots motion restored" || fail G-WS-DOTS-SWIPE-POLICY "could not restore motion"
 real_clock || fail G-WS-DOTS-SWIPE "removing the clock file did not resume real time"
 pass G-WS-DOTS-SWIPE-POLICY "under Reduced Motion and animations off a held swipe still slides the strip and moves the dots with the fingers; the release snaps the dots (and, with animations off, the strip)"
@@ -2135,7 +2135,7 @@ pass G-WS-DOTS-SWIPE-POLICY "under Reduced Motion and animations off a held swip
 # GNOME sets the overview's state adjustment straight from a held swipe
 # (overview.js:359-380), so it follows the fingers with animations off
 # too; only the release's ease drops to 0 ms (animationUtils.js:23-33).
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not) and .overview_progress == 0' "animations-off swipe ready" ||
     fail G-SWIPE-REDUCED-MOTION "live animations setting did not arrive"
 swipe_phase begin 0 0
@@ -2154,7 +2154,7 @@ snapshot_state "$CSTATE" "$ARTIFACTS/swipe-reduced-motion-held-down.json"
 swipe_phase end 0 0
 cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.release.duration_ms == 0' "animations-off down released" ||
     fail G-SWIPE-REDUCED-MOTION "downward release did not close the overview at once"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled' "gesture animations restored" ||
     fail G-SWIPE-REDUCED-MOTION "could not restore animation setting"
 pass G-SWIPE-REDUCED-MOTION "with animations off up/down gestures follow the fingers while held and land at once"
@@ -2909,7 +2909,7 @@ done
 cp "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml"
 scrot "$ARTIFACTS/24-scale-125.png" >/dev/null
 wait_size_marker scaled || fail G-INTROSPECT-SIZE "scaled property and notification did not reach the real client"
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not)' "still monitors" ||
     fail G-MONITOR-TRANSITION "enable-animations false did not reach the compositor"
 screen_started=$(tval monitor_change started)
@@ -2923,7 +2923,7 @@ if ! { cstate '(.display_config.awaiting_confirmation | not)' "temporary" 5 &&
     cmp -s "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml"; }; then
     fail G-DISPLAY-SETTINGS "a temporary change asked for confirmation or was saved"
 fi
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled' "monitor motion restored" ||
     fail G-MONITOR-TRANSITION "enable-animations true did not reach the compositor"
 pass G-MONITOR-TRANSITION "a monitor change fades the old screen out over 750 ms, then nothing animates; none with animations off"
@@ -2966,13 +2966,13 @@ pass G-DISPLAY-SETTINGS "GetCurrentState lists Mutter's modes and scales; verify
 # the monitor to 640x400: G-IME-CANDIDATES' popup then flips above the
 # cursor (run 43561022552). G-DISPLAY-SETTINGS above leaves scale 1.
 cursor_windows="$(jq '.windows | length' "$CSTATE")"
-gsettings set org.gnome.desktop.interface locate-pointer true
+tuna_gsettings_set org.gnome.desktop.interface locate-pointer true
 cstate '.cursor.locate_pointer.enabled' "locate-pointer on at 125%" ||
     fail G-LOCATE-RIPPLE-PIXELS "locate-pointer true did not reach the compositor"
 # Mutter 51's legacy cursor renderer at 125%: the sprite loads at the
 # ceiled output scale (48px for size 24) and draws 24 logical = 30 physical
 # px. SVG instead rasterizes at ceil(24 * 1.25) = 30px, with a scaled hotspot.
-gsettings set org.gnome.desktop.interface cursor-theme 'TunaProof'
-gsettings set org.gnome.desktop.interface cursor-size 24
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme 'TunaProof'
+tuna_gsettings_set org.gnome.desktop.interface cursor-size 24
 cursor_probe shape default G-CURSOR-SCALE
 cursor_scale 1.25 1024

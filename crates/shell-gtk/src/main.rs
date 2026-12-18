@@ -197,6 +197,7 @@ mod screenshot_selection;
 mod screenshot_ui;
 mod search_nav;
 mod services;
+mod settings_probe;
 mod shell_dbus;
 mod shortcut_consent;
 mod shortcuts_overlay;
@@ -3048,6 +3049,8 @@ fn build(app: &adw::Application) {
             }
         });
     }
+    // Proofs only: answers which value of a setting the shell has seen.
+    settings_probe::start();
     let brightness_policy_settings =
         settings("org.gnome.settings-daemon.plugins.power").filter(|s| {
             s.settings_schema()

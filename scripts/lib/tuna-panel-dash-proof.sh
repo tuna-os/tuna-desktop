@@ -33,7 +33,7 @@ panel_dash_setup() {
         printf '[Desktop Entry]\nName=Tuna Dash %s\nExec=%s %s/scripts/lib/tuna-test-window.py %s\nType=Application\n' \
             "$panel_dash_app" "$PY" "$ROOT" "$panel_dash_app" >"$XDG_DATA_HOME/applications/$panel_dash_id.desktop"
     done
-    gsettings set org.gnome.shell favorite-apps "['tuna-test-zeta.desktop', 'org.tuna.ProofMissing.desktop', 'tuna-test-epsilon.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['tuna-test-zeta.desktop', 'org.tuna.ProofMissing.desktop', 'tuna-test-epsilon.desktop']"
 }
 
 # G-PANEL-LAYOUT (P-PN-01): the bar's accessible tree reads Activities,

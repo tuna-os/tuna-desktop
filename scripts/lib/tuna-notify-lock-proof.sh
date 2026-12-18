@@ -140,13 +140,13 @@ notify_lock_proof() {
     nl_children_before=$(gsettings get "$NL_SCHEMA" application-children)
     nl_banners_before=$(gsettings get "$NL_SCHEMA" show-banners)
     nl_event_sounds_before=$(gsettings get org.gnome.desktop.sound event-sounds)
-    gsettings set "$NL_SCHEMA" show-banners true
-    gsettings set "$NL_SCHEMA" show-in-lock-screen true
-    gsettings set org.gnome.desktop.sound event-sounds true
-    gsettings set "$(nl_app tuna-lock-detailed)" details-in-lock-screen true
-    gsettings set "$(nl_app tuna-lock-hidden)" show-in-lock-screen false
-    gsettings set "$(nl_app tuna-lock-off)" enable false
-    gsettings set "$(nl_app tuna-sound-muted)" enable-sound-alerts false
+    tuna_gsettings_set "$NL_SCHEMA" show-banners true
+    tuna_gsettings_set "$NL_SCHEMA" show-in-lock-screen true
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds true
+    tuna_gsettings_set "$(nl_app tuna-lock-detailed)" details-in-lock-screen true
+    tuna_gsettings_set "$(nl_app tuna-lock-hidden)" show-in-lock-screen false
+    tuna_gsettings_set "$(nl_app tuna-lock-off)" enable false
+    tuna_gsettings_set "$(nl_app tuna-sound-muted)" enable-sound-alerts false
     sleep 1
     nl_ids=""
 
@@ -207,14 +207,14 @@ notify_lock_proof() {
     nl_shot replaced
     nl_band_same "$ARTIFACTS/notify-lock-redacted.png" "$ARTIFACTS/notify-lock-replaced.png" "$nl_top" ||
         fail G-NOTIFY-LOCK-PIXELS "the redacted source's pixels changed with its text"
-    gsettings set "$(nl_app tuna-lock-private)" details-in-lock-screen true
+    tuna_gsettings_set "$(nl_app tuna-lock-private)" details-in-lock-screen true
     nl_until detailed 'any(.[]; .showing and .name == "Replaced With A Much Longer Title WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW MMMMMMMMMMMMMMMMMMMMMMMMMM")' G-NOTIFY-LOCK-PIXELS ||
         fail G-NOTIFY-LOCK-PIXELS "details-in-lock-screen on did not show the details at once"
     nl_shot detailed
     if nl_band_same "$ARTIFACTS/notify-lock-replaced.png" "$ARTIFACTS/notify-lock-detailed.png" "$nl_top"; then
         fail G-NOTIFY-LOCK-PIXELS "allowing details did not change the lock screen's pixels"
     fi
-    gsettings set "$(nl_app tuna-lock-private)" details-in-lock-screen false
+    tuna_gsettings_set "$(nl_app tuna-lock-private)" details-in-lock-screen false
     nl_until redacted-again '(any(.[]; .showing and .name == "Tuna Lock Private")) and (any(.[]; (.name // "") | contains("Much Longer")) | not)' G-NOTIFY-LOCK-PIXELS ||
         fail G-NOTIFY-LOCK-PIXELS "details-in-lock-screen off did not take the details back"
     nl_shot redacted-again
@@ -231,7 +231,7 @@ notify_lock_proof() {
     nl_hint0=$(nl_hint "$nl_tree" '.[1]')
     [ -n "$nl_hint0" ] || fail G-NOTIFY-LOCK-PUSH "no clock hint on the lock screen"
     nl_shot push-before
-    gsettings set "$(nl_app tuna-lock-push)" details-in-lock-screen true
+    tuna_gsettings_set "$(nl_app tuna-lock-push)" details-in-lock-screen true
     for nl_n in $(seq 1 16); do
         nl_notify tuna-lock-push "Push Note $nl_n" "Push body $nl_n" 1 >/dev/null ||
             fail G-NOTIFY-LOCK-PUSH "Notify failed"
@@ -252,7 +252,7 @@ notify_lock_proof() {
         fail G-NOTIFY-LOCK-PUSH "the list (top $nl_list_top) reaches over the clock (bottom $nl_hint_bottom)"
     nl_shot push-after
     # Off the lock screen, the clock goes back down.
-    gsettings set "$(nl_app tuna-lock-push)" show-in-lock-screen false
+    tuna_gsettings_set "$(nl_app tuna-lock-push)" show-in-lock-screen false
     nl_until push-back "[.[] | select(.showing and .name == \"Click or press a key\" and .bounds != null) | .bounds[1]][0] == $nl_hint0" G-NOTIFY-LOCK-PUSH ||
         fail G-NOTIFY-LOCK-PUSH "the clock did not come back down with the list"
     pass G-NOTIFY-LOCK-PUSH "a list taller than the room under the clock raises it, at most to a tenth of the height from the top, never overlapping it; it settles back when the list shrinks"
@@ -263,10 +263,10 @@ notify_lock_proof() {
     nl_ids="$nl_ids $nl_second"
     nl_until arrival 'any(.[]; .showing and .name == "Detailed Second Second body")' G-NOTIFY-LOCK-LIVE ||
         fail G-NOTIFY-LOCK-LIVE "a notification arriving while locked did not reach the lock screen"
-    gsettings set "$NL_SCHEMA" show-in-lock-screen false
+    tuna_gsettings_set "$NL_SCHEMA" show-in-lock-screen false
     nl_until global-off '(any(.[]; .showing and ((.name // "") | startswith("Tuna Lock") or startswith("Detailed")))) | not' G-NOTIFY-LOCK-LIVE ||
         fail G-NOTIFY-LOCK-LIVE "the global show-in-lock-screen off left sources on the lock screen"
-    gsettings set "$NL_SCHEMA" show-in-lock-screen true
+    tuna_gsettings_set "$NL_SCHEMA" show-in-lock-screen true
     nl_until global-on 'any(.[]; .showing and .name == "Tuna Lock Private")' G-NOTIFY-LOCK-LIVE ||
         fail G-NOTIFY-LOCK-LIVE "the global show-in-lock-screen on did not bring the sources back"
     [ "$(nl_sounds)" = "$nl_sounds_locked" ] ||
@@ -275,15 +275,15 @@ notify_lock_proof() {
     # Wake: let the locked screen blank, then notify without input.
     nl_idle_before=$(gsettings get org.gnome.desktop.session idle-delay)
     nl_animations_before=$(gsettings get org.gnome.desktop.interface enable-animations)
-    gsettings set org.gnome.desktop.interface enable-animations true
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations true
     gdbus monitor --session --dest org.gnome.ScreenSaver >"$ARTIFACTS/notify-wake-dbus.log" 2>&1 &
     nl_monitor=$!
-    gsettings set org.gnome.desktop.session idle-delay 3
+    tuna_gsettings_set org.gnome.desktop.session idle-delay 3
     cstate '.locked and .idle_blank_alpha == 1' "locked screen blanked" 30 ||
         fail G-NOTIFY-WAKE "the locked screen did not blank"
     # Banners off (GNOME's NotificationsBox reads show-banners): the
     # list follows, the screen stays dark.
-    gsettings set "$NL_SCHEMA" show-banners false
+    tuna_gsettings_set "$NL_SCHEMA" show-banners false
     sleep 1
     nl_wake_quiet=$(nl_notify tuna-lock-private "Private Quiet" "PRIVATE-BODY-QUIET" 1) ||
         fail G-NOTIFY-WAKE "Notify failed"
@@ -294,7 +294,7 @@ notify_lock_proof() {
         fail G-NOTIFY-WAKE "a notification woke the screen with show-banners off"
     grep -q 'WakeUpScreen' "$ARTIFACTS/notify-wake-dbus.log" &&
         fail G-NOTIFY-WAKE "WakeUpScreen was sent with show-banners off"
-    gsettings set "$NL_SCHEMA" show-banners true
+    tuna_gsettings_set "$NL_SCHEMA" show-banners true
     sleep 1
     nl_wake=$(nl_notify tuna-lock-private "Private Wake" "PRIVATE-BODY-WAKE" 1) ||
         fail G-NOTIFY-WAKE "Notify failed"
@@ -311,8 +311,8 @@ notify_lock_proof() {
     wait "$nl_monitor" 2>/dev/null || true
     showing "$nl_tree" "Private Wake" && fail G-NOTIFY-WAKE "waking revealed a redacted title"
     cstate '.locked' "still locked after waking" 2 || fail G-NOTIFY-WAKE "waking unlocked the session"
-    gsettings set org.gnome.desktop.session idle-delay "$nl_idle_before"
-    gsettings set org.gnome.desktop.interface enable-animations "$nl_animations_before"
+    tuna_gsettings_set org.gnome.desktop.session idle-delay "$nl_idle_before"
+    tuna_gsettings_set org.gnome.desktop.interface enable-animations "$nl_animations_before"
     pass G-NOTIFY-WAKE "a notification reaching the lock screen's list wakes the blanked screen and sends WakeUpScreen, not with show-banners off, and never unlocks"
 
     # Media players list above the sources (mpris.js, MediaMessage).
@@ -338,10 +338,10 @@ notify_lock_proof() {
         fail G-NOTIFY-LOCK-MEDIA "the control did not turn to Pause once the player played"
     gsettings get "$NL_SCHEMA" application-children | grep -q "'tuna-proof-player'" ||
         fail G-NOTIFY-LOCK-MEDIA "the player's app was not registered in application-children"
-    gsettings set "$(nl_app tuna-proof-player)" show-in-lock-screen false
+    tuna_gsettings_set "$(nl_app tuna-proof-player)" show-in-lock-screen false
     nl_until media-off '(any(.[]; .showing and .name == "Tuna Proof Track")) | not' G-NOTIFY-LOCK-MEDIA ||
         fail G-NOTIFY-LOCK-MEDIA "the app's show-in-lock-screen off left the player on the lock screen"
-    gsettings set "$(nl_app tuna-proof-player)" show-in-lock-screen true
+    tuna_gsettings_set "$(nl_app tuna-proof-player)" show-in-lock-screen true
     nl_until media-on 'any(.[]; .showing and .name == "Tuna Proof Track")' G-NOTIFY-LOCK-MEDIA ||
         fail G-NOTIFY-LOCK-MEDIA "the app's show-in-lock-screen on did not bring the player back"
     kill "$nl_player" 2>/dev/null || true
@@ -351,7 +351,7 @@ notify_lock_proof() {
     cstate '.locked' "still locked after the media controls" 2 ||
         fail G-NOTIFY-LOCK-MEDIA "the media controls unlocked the session"
     for nl_key in show-in-lock-screen application-id; do
-        gsettings reset "$(nl_app tuna-proof-player)" "$nl_key"
+        tuna_gsettings_reset "$(nl_app tuna-proof-player)" "$nl_key"
     done
     rm -f "$nl_desktop_dir/tuna-proof-player.desktop"
     pass G-NOTIFY-LOCK-MEDIA "a player that can play lists above the sources with its app, track and artist; its controls drive it while locked; its app's show-in-lock-screen and leaving the bus take it away"
@@ -399,11 +399,11 @@ notify_lock_proof() {
         "a banner with sound-file played nothing"
     tail -1 "$ARTIFACTS/canberra-calls" | grep -q -- '--file /usr/share/sounds/tuna-proof.oga --description Notification sound' ||
         fail G-NOTIFY-SOUND "sound-file did not play the file"
-    gsettings set org.gnome.desktop.sound event-sounds false
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds false
     sleep 1
     nl_sound_step tuna-sound-on "Quiet Sound" "'sound-name': <'dialog-information'>" 0 \
         "event-sounds off still played a notification sound"
-    gsettings set org.gnome.desktop.sound event-sounds true
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds true
     pass G-NOTIFY-SOUND "a banner plays its sound-name, else its sound-file, through the event-sound player as it shows; enable-sound-alerts or event-sounds off keeps it silent"
 
     # CloseNotification dismissed the earlier banners but retained history,
@@ -423,7 +423,7 @@ notify_lock_proof() {
         fail G-NOTIFY-RESTORE "the date menu does not list the history"
     nl_mentions "$nl_tree" "Off Again" &&
         fail G-NOTIFY-RESTORE "a disabled app's notification reached the list"
-    gsettings set "$(nl_app tuna-lock-off)" enable true
+    tuna_gsettings_set "$(nl_app tuna-lock-off)" enable true
     nl_until restored '[.[] | select(.showing)] | (any(.name == "Clear") and any(.name == "Off Again"))' G-NOTIFY-RESTORE ||
         fail G-NOTIFY-RESTORE "enabling the app did not bring its notification back to the list"
     nl_shot restored
@@ -437,7 +437,7 @@ notify_lock_proof() {
     nl_close "$nl_off_again"
     pass G-NOTIFY-RESTORE "a disabled app's notification stays out of the list; enabling the app brings it back at once, with no banner"
     # Expanded banners: collapsed is one body line and no actions.
-    gsettings set "$(nl_app tuna-expand-forced)" force-expanded true
+    tuna_gsettings_set "$(nl_app tuna-expand-forced)" force-expanded true
     nl_long="A long body that runs on well past the single line a collapsed banner keeps, so only an expanded banner shows the rest of it."
     nl_body_h() { # tree: the body label's height
         jq -r --arg b "$nl_long" '[.[] | select(.showing and .name == $b and .role == "label" and .bounds != null) | .bounds[3]][0] // empty' "$1"
@@ -488,7 +488,7 @@ notify_lock_proof() {
     nl_close "$nl_id"
     sleep 1
     # The key is read as each banner shows.
-    gsettings set "$(nl_app tuna-expand-forced)" force-expanded false
+    tuna_gsettings_set "$(nl_app tuna-expand-forced)" force-expanded false
     sleep 1
     nl_expand_step tuna-expand-forced "Unforced Banner" 1 collapsed "force-expanded off still opened expanded"
     nl_close "$nl_id"
@@ -525,10 +525,10 @@ notify_lock_proof() {
     done
     nl_until calendar-media-playing 'any(.[]; .showing and .name == "Pause" and (.role == "push button" or .role == "button"))' G-NOTIFY-CALENDAR-MEDIA ||
         fail G-NOTIFY-CALENDAR-MEDIA "the control did not turn to Pause once the player played"
-    gsettings set "$(nl_app tuna-proof-player)" enable false
+    tuna_gsettings_set "$(nl_app tuna-proof-player)" enable false
     nl_until calendar-media-off '(any(.[]; .showing and .name == "Tuna Proof Track")) | not' G-NOTIFY-CALENDAR-MEDIA ||
         fail G-NOTIFY-CALENDAR-MEDIA "the app's enable off left the player in the date menu"
-    gsettings set "$(nl_app tuna-proof-player)" enable true
+    tuna_gsettings_set "$(nl_app tuna-proof-player)" enable true
     nl_until calendar-media-on 'any(.[]; .showing and .name == "Tuna Proof Track")' G-NOTIFY-CALENDAR-MEDIA ||
         fail G-NOTIFY-CALENDAR-MEDIA "the app's enable on did not bring the player back"
     kill "$nl_player" 2>/dev/null || true
@@ -539,7 +539,7 @@ notify_lock_proof() {
     sleep 1
     nl_close "$nl_below"
     for nl_key in enable application-id; do
-        gsettings reset "$(nl_app tuna-proof-player)" "$nl_key"
+        tuna_gsettings_reset "$(nl_app tuna-proof-player)" "$nl_key"
     done
     rm -f "$nl_desktop_dir/tuna-proof-player.desktop"
     pass G-NOTIFY-CALENDAR-MEDIA "a player that can play lists in the date menu above the notifications with its app, track and artist; its controls drive it; its app's enable and leaving the bus take it away"
@@ -547,12 +547,12 @@ notify_lock_proof() {
     # As found for the gates after.
     for nl_id in $NL_APPS; do
         for nl_key in enable enable-sound-alerts show-in-lock-screen details-in-lock-screen force-expanded application-id; do
-            gsettings reset "$(nl_app "$nl_id")" "$nl_key"
+            tuna_gsettings_reset "$(nl_app "$nl_id")" "$nl_key"
         done
         rm -f "$nl_desktop_dir/$nl_id.desktop"
     done
-    gsettings set "$NL_SCHEMA" application-children "$nl_children_before"
-    gsettings reset "$NL_SCHEMA" show-in-lock-screen
-    gsettings set "$NL_SCHEMA" show-banners "$nl_banners_before"
-    gsettings set org.gnome.desktop.sound event-sounds "$nl_event_sounds_before"
+    tuna_gsettings_set "$NL_SCHEMA" application-children "$nl_children_before"
+    tuna_gsettings_reset "$NL_SCHEMA" show-in-lock-screen
+    tuna_gsettings_set "$NL_SCHEMA" show-banners "$nl_banners_before"
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds "$nl_event_sounds_before"
 }

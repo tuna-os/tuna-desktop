@@ -2122,6 +2122,29 @@ it after a Num Lock change and before the next `gsettings set`. The
 applied. Wait for it after changing the input sources or `xkb-options`
 and before typing.
 
+**Known pitfall: acting straight after `gsettings set`.** The keyfile
+backend tells the shell about a write only when its file monitor fires,
+tens of milliseconds later. A key pressed or a D-Bus call made at once
+can still meet the old value, and on a loaded runner it often does
+(#1809, and G-BRIGHTNESS-FLOOR on #1997 and #1951, where Cycle wrapped
+from the old floor). So proofs change settings with
+`tuna_gsettings_set SCHEMA KEY VALUE` and `tuna_gsettings_reset SCHEMA
+KEY` from `scripts/lib/tuna-settings.sh`, never plain `gsettings set` or
+`reset`. Each writes the key, then polls the shell's
+`org.tuna.Shell.SettingsProbe.Holds` until the shell's own GSettings
+backend holds what the keyfile holds, which means every `changed`
+handler in the shell has run (`crates/shell-gtk/src/settings_probe.rs`).
+Source the library before the shell starts: it exports
+`TUNA_SETTINGS_PROBE=1`, and the shell owns the probe only with it set.
+Without a shell on the session bus, or for a key the shell has no schema
+for, the write returns at once; if the shell has not caught up within
+`TUNA_SETTINGS_WAIT` seconds (default 10) it warns on stderr and goes on,
+so the next assertion reports the real failure. Plain `gsettings` is
+still right for a write meant to fail (an invalid value, a locked key),
+for `reset-recursively`, and for writes another process (the greeter,
+a reference GNOME session) reads rather than the shell. A `sleep` after
+the write is not a fix: it only makes the race rarer.
+
 ## Settings bindings in unit tests
 
 Shell unit tests that read GSettings use

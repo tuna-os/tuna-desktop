@@ -9992,12 +9992,24 @@ fn previews_to_elements(
             scale: scale.into(),
             output_scale: view.scale.into(),
         };
+        // A miniature stays inside its own thumbnail or card (#1674).
+        let clip = preview.clip.map(|clip| {
+            let from = view.physical(f64::from(clip.loc.x), f64::from(clip.loc.y));
+            let to = view.physical(
+                f64::from(clip.loc.x + clip.size.w),
+                f64::from(clip.loc.y + clip.size.h),
+            );
+            smithay::utils::Rectangle::from_extremities(from, to)
+        });
         for element in
             surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, preview.alpha)
         {
-            out.push(crate::scaled_surface::ScaledSurface::minified(
-                element, placement, renderer, mipmaps,
-            ));
+            out.push(
+                crate::scaled_surface::ScaledSurface::minified(
+                    element, placement, renderer, mipmaps,
+                )
+                .clipped(clip),
+            );
         }
     }
     crate::layer::front_to_back(out)
@@ -10149,6 +10161,7 @@ fn switcher_preview(
         scale,
         active: false,
         alpha: f32::from(t.opacity) / 255.0,
+        clip: None,
     }
 }
 
