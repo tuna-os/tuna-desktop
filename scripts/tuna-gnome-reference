@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -12,7 +12,12 @@
 # --motion runs motion.js instead: GNOME's window effects sampled at fixed
 # animation times into DIR/motion.json and frames (default DIR
 # target/gnome-reference-motion); scripts/tuna-motion-reference turns them
-# into tests/gnome-reference/motion-reference.json. PODMAN overrides the
+# into tests/gnome-reference/motion-reference.json.
+# --overview-motion runs overview-motion.js: the overview's open and close
+# sampled at fixed animation times into DIR/overview-motion.json and frames
+# (default DIR target/gnome-reference-overview-motion);
+# scripts/tuna-overview-motion-reference turns them into
+# tests/gnome-reference/overview-motion-reference.json. PODMAN overrides the
 # podman command (e.g. PODMAN="sudo -n podman").
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -23,11 +28,18 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --out) OUT="$2"; shift 2 ;;
         --motion) SCRIPT=motion.js; DONE='GREF motion done'; shift ;;
-        --help|-h) sed -n '2,17p' "$0"; exit 0 ;;
+        --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
+        --help|-h) sed -n '2,22p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
-[ -n "$OUT" ] || if [ "$SCRIPT" = motion.js ]; then OUT="$ROOT/target/gnome-reference-motion"; else OUT="$ROOT/target/gnome-reference"; fi
+if [ -z "$OUT" ]; then
+    case "$SCRIPT" in
+        motion.js) OUT="$ROOT/target/gnome-reference-motion" ;;
+        overview-motion.js) OUT="$ROOT/target/gnome-reference-overview-motion" ;;
+        *) OUT="$ROOT/target/gnome-reference" ;;
+    esac
+fi
 PODMAN="${PODMAN:-podman}"
 # PODMAN may carry a wrapper such as sudo: split it into words once.
 read -ra podman <<<"$PODMAN"

@@ -1,0 +1,125 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 overview capture into tests/gnome-reference/overview-motion-reference.json.
+
+Usage: tuna-overview-motion-reference [--capture DIR] [--out FILE]
+
+DIR is the output of `scripts/tuna-gnome-reference --overview-motion`
+(overview-motion.json, its frames and image.txt; default
+target/gnome-reference-overview-motion). The reference keeps, for the open
+and the close, GNOME's transition durations and easing modes and the
+workspace card's rectangle, corner clip radius and box-shadow at each
+sampled animation time and once settled. Input with a missing direction,
+sample, frame or field is rejected, so a partial capture cannot become the
+measured reference for P-AN-07.
+"""
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+DELAYS = [0, 25, 50, 100, 150, 200, 250]
+DIRECTIONS = ("open", "close")
+CARD_FIELDS = ("rect", "corner_radius", "clip_radius", "box_shadow")
+SHADOW_FIELDS = ("x", "y", "blur", "spread", "color")
+TRANSITION_FIELDS = ("property", "duration_ms", "mode")
+
+
+def fail(message):
+    raise SystemExit(f"tuna-overview-motion-reference: {message}")
+
+
+def card(where, record):
+    c = record.get("card") if isinstance(record, dict) else None
+    if not isinstance(c, dict):
+        fail(f"{where}: no workspace card recorded")
+    for field in CARD_FIELDS:
+        if field not in c:
+            fail(f"{where}: card is missing {field}")
+    if len(c["rect"]) != 4 or any(not isinstance(v, (int, float)) for v in c["rect"]):
+        fail(f"{where}: card rect is not four numbers")
+    if c["clip_radius"] is None and not any(c["corner_radius"]):
+        fail(f"{where}: card has neither a clip radius nor a corner radius")
+    shadow = c["box_shadow"]
+    # GNOME draws no shadow on the card at some times; that is recorded as
+    # null, a present but incomplete shadow is not.
+    if shadow is not None:
+        for field in SHADOW_FIELDS:
+            if field not in shadow:
+                fail(f"{where}: box-shadow is missing {field}")
+    return {field: c[field] for field in CARD_FIELDS}
+
+
+def distil(capture, directory):
+    for field in ("gnome_shell", "monitor", "transitions", "samples", "settled"):
+        if field not in capture:
+            fail(f"capture is missing {field}")
+    out = {}
+    for name in DIRECTIONS:
+        transitions = capture["transitions"].get(name)
+        if not transitions:
+            fail(f"{name}: no transitions recorded")
+        for t in transitions:
+            for field in TRANSITION_FIELDS:
+                if field not in t:
+                    fail(f"{name}: transition is missing {field}")
+        samples = capture["samples"].get(name, [])
+        got = [s.get("t_ms") for s in samples]
+        if got != DELAYS:
+            fail(f"{name}: samples at {got}, expected {DELAYS}")
+        rows = []
+        for s in samples:
+            where = f"{name} {s['t_ms']} ms"
+            if not s.get("png") or not (directory / s["png"]).is_file():
+                fail(f"{where}: frame {s.get('png')} is missing")
+            rows.append({"t_ms": s["t_ms"], **card(where, s)})
+        settled = capture["settled"].get(name)
+        if not settled or not (directory / settled.get("png", "")).is_file():
+            fail(f"{name}: settled frame is missing")
+        out[name] = {
+            "transitions": [{f: t[f] for f in TRANSITION_FIELDS} | {"target": t.get("target")}
+                            for t in transitions],
+            "samples": rows,
+            "settled": card(f"{name} settled", settled),
+        }
+    return out
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-overview-motion")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/overview-motion-reference.json")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "overview-motion.json").read_text())
+        image = (a.capture / "image.txt").read_text().split()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    reference = {
+        "gnome": {
+            "gnome_shell": capture.get("gnome_shell"),
+            "monitor": capture.get("monitor"),
+            "image": image,
+            "overview_motion_js_sha256": hashlib.sha256(
+                (root / "tests/gnome-reference/overview-motion.js").read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/overview.js",
+        },
+        "directions": distil(capture, a.capture),
+    }
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(rounded(reference), indent=1) + "\n")
+    print(f"tuna-overview-motion-reference: GNOME {capture['gnome_shell']} open and close -> {a.out}")
+
+
+main(sys.argv[1:])
