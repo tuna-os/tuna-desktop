@@ -1088,7 +1088,6 @@ mod tests {
         for i in 0..=1000 {
             let g = grain(i as f32 / 1000.0);
             assert!((-0.5..=0.5).contains(&g), "{g}");
-            assert!((g * BLUR_NOISE).abs() <= 0.5 * BLUR_NOISE);
         }
     }
 
@@ -1352,6 +1351,7 @@ mod tests {
     #[cfg(feature = "drm")]
     fn draw_tinted(
         renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+        grey: f32,
         effects: &EffectParams,
     ) -> [u8; 4] {
         use smithay::backend::allocator::Fourcc;
@@ -1367,7 +1367,7 @@ mod tests {
                 .unwrap();
             let full = rect(0, 0, 64, 64);
             frame
-                .clear(Color32F::new(0.5, 0.5, 0.5, 1.0), &[full])
+                .clear(Color32F::new(grey, grey, grey, 1.0), &[full])
                 .unwrap();
             draw_behind(&mut frame, &[full], 8.0, 1.0, 1.0, effects, full).unwrap();
             let _ = frame.finish().unwrap();
@@ -1394,11 +1394,12 @@ mod tests {
             eprintln!("background blur GL test skipped: no surfaceless EGL");
             return;
         };
-        let grey = draw_tinted(&mut renderer, &EffectParams::default());
+        let grey = draw_tinted(&mut renderer, 0.5, &EffectParams::default());
         let spread = grey[..3].iter().max().unwrap() - grey[..3].iter().min().unwrap();
         assert!(spread <= 3, "default tinted the grey: {grey:?}");
         let red = draw_tinted(
             &mut renderer,
+            0.5,
             &EffectParams {
                 color: [1.0, 0.0, 0.0, 1.0],
                 blend_mode: 0,
@@ -1411,6 +1412,7 @@ mod tests {
         );
         let black = draw_tinted(
             &mut renderer,
+            0.5,
             &EffectParams {
                 color: [0.0, 0.0, 0.0, 1.0],
                 blend_mode: 1,
@@ -1421,6 +1423,52 @@ mod tests {
             black[0] <= 5 && black[1] <= 5 && black[2] <= 5,
             "Multiply black drew {black:?}"
         );
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
+    /// Every blend mode through the shader, against [`apply_color`]: a
+    /// wrong GLSL formula for any mode fails here, not only in the Rust
+    /// mirror. The backdrop is 102/255 grey (exact in 8 bits) with no
+    /// grain, and the tint has three different channels so each mode
+    /// gives a distinct colour.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn every_blend_mode_matches_the_reference_on_the_gpu() {
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let backdrop = 102.0 / 255.0;
+        let tint = [0.75, 0.25, 0.55];
+        let mut cases: Vec<(u32, u32, f32)> = (0..BLEND_MODES).map(|m| (m, m, 1.0)).collect();
+        // Partial alpha exercises the mix; an unsupported index draws as Normal.
+        cases.extend([(0, 0, 0.5), (1, 1, 0.5), (11, 11, 0.3), (99, 0, 1.0)]);
+        for (mode, reference_mode, alpha) in cases {
+            let drawn = draw_tinted(
+                &mut renderer,
+                backdrop,
+                &EffectParams {
+                    noise: 0.0,
+                    color: [tint[0], tint[1], tint[2], alpha],
+                    blend_mode: mode,
+                    ..EffectParams::default()
+                },
+            );
+            let expected = apply_color(
+                reference_mode,
+                [backdrop; 3],
+                [tint[0], tint[1], tint[2], alpha],
+            );
+            for channel in 0..3 {
+                let want = expected[channel] * 255.0;
+                assert!(
+                    (f32::from(drawn[channel]) - want).abs() <= 2.0,
+                    "mode {mode} alpha {alpha}: channel {channel} drew {drawn:?}, \
+                     reference {expected:?}"
+                );
+            }
+        }
         // Release the GL context before the surfaceless display drops.
         drop(renderer);
     }
