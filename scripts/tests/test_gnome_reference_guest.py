@@ -2109,5 +2109,8 @@ class AdmissionGreeterTeardown(unittest.TestCase):
         self.assertEqual(environment, {'WAYLAND_DISPLAY': 'wayland-0'})
 
 
+from test_overview_motion_reference import OverviewMotionReference  # noqa: F401  (P-AN-07 validator, #1748; run by the check job through this file)
+
+
 if __name__ == '__main__':
     unittest.main()
