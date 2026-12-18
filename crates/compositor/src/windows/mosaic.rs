@@ -161,6 +161,7 @@ impl WindowManager {
             && !window.unplaced
             && !window.minimized
             && window.surface.alive()
+            && !self.is_launcher(id)
             && self.transient_parent(id).is_none()
     }
 

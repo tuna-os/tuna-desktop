@@ -182,6 +182,18 @@ impl Settings {
     }
 }
 
+/// One public history item as `org.tuna.Shell.ClipboardHistory1.List`
+/// returns it (never sensitive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DbusClipItem {
+    pub id: u64,
+    pub kind: &'static str,
+    pub copied_at: i64,
+    pub preview: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+
 struct Entry {
     id: u64,
     mime_type: String,
@@ -265,6 +277,9 @@ pub(crate) struct ClipboardHistory {
     locked: bool,
     /// Whether the shell has to be told.
     dirty: bool,
+    /// Bumped whenever non-sensitive history items change (#1651).
+    dbus_generation: u64,
+    dbus_dirty: bool,
     /// Sensitive texts the shell asked to show, not yet sent.
     reveals: Vec<(u64, String)>,
 }
@@ -279,13 +294,14 @@ impl Default for ClipboardHistory {
             pending: None,
             locked: false,
             dirty: true,
+            dbus_generation: 0,
+            dbus_dirty: false,
             reveals: Vec::new(),
         }
     }
 }
 
 impl ClipboardHistory {
-    #[cfg(test)]
     pub(crate) fn settings(&self) -> Settings {
         self.settings
     }
@@ -447,6 +463,8 @@ impl ClipboardHistory {
             .position(|e| e.mime_type == mime_type && e.data == data)
         {
             let mut entry = self.entries.remove(index).expect("index from position");
+            let was_visible = dbus_visible(&entry);
+            entry.mime_type = mime_type;
             entry.copied_at = copied_at;
             entry.recorded = now;
             // Once marked sensitive, the same content stays masked.
@@ -456,12 +474,18 @@ impl ClipboardHistory {
             } else if entry.thumbnail.is_none() {
                 entry.thumbnail = thumbnail;
             }
+            if was_visible || dbus_visible(&entry) {
+                self.dbus_dirty = true;
+            }
             let id = entry.id;
             self.entries.push_front(entry);
             return id;
         }
         let id = self.next_id;
         self.next_id += 1;
+        if !sensitive && !is_image_mime(&mime_type) {
+            self.dbus_dirty = true;
+        }
         self.entries.push_front(Entry {
             id,
             mime_type,
@@ -487,6 +511,9 @@ impl ClipboardHistory {
     }
 
     fn forget_entry(&mut self, entry: Entry) {
+        if dbus_visible(&entry) {
+            self.dbus_dirty = true;
+        }
         if self.current == Current::Entry(entry.id) {
             // Still the clipboard (the compositor serves it): show it,
             // outside the history, masked when sensitive.
@@ -601,6 +628,7 @@ impl ClipboardHistory {
         self.entries[index].copied_at = SystemTime::now();
         self.entries[index].recorded = now;
         self.dirty = true;
+        self.dbus_dirty = true;
         self.trim();
         Some(self.current == Current::Entry(id))
     }
@@ -632,6 +660,69 @@ impl ClipboardHistory {
         self.current = Current::Entry(id);
         self.dirty = true;
         Some(data)
+    }
+
+    /// Whether a non-sensitive text entry with `id` exists for D-Bus
+    /// clients.
+    pub(crate) fn contains_public(&self, id: u64) -> bool {
+        self.entries.iter().any(|e| e.id == id && dbus_visible(e))
+    }
+
+    /// Non-sensitive text entries newest first for
+    /// `org.tuna.Shell.ClipboardHistory1.List`. Images stay in the
+    /// shell's history only: the interface serves `text` and `url`.
+    pub(crate) fn dbus_list(&self, offset: u32, limit: u32) -> Vec<DbusClipItem> {
+        let limit = (limit as usize).min(MAX_CLIP_ITEMS);
+        self.entries
+            .iter()
+            .filter(|e| dbus_visible(e))
+            .skip(offset as usize)
+            .take(limit)
+            .map(|e| DbusClipItem {
+                id: e.id,
+                kind: if is_url_bytes(&e.data) { "url" } else { "text" },
+                copied_at: unix_secs(e.copied_at),
+                preview: preview(&e.data),
+                mime_type: e.mime_type.clone(),
+                size: e.data.len() as u64,
+            })
+            .collect()
+    }
+
+    /// One non-sensitive entry's bytes in `mime_type`, for D-Bus `Get`.
+    pub(crate) fn dbus_get(&self, id: u64, mime_type: &str) -> Option<Arc<[u8]>> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.id == id && dbus_visible(e))?;
+        if entry.mime_type == mime_type || OFFERED_TEXT_TYPES.contains(&mime_type) {
+            (entry.data.len() <= MAX_ENTRY_BYTES).then(|| entry.data.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Delete one non-sensitive entry for D-Bus `Delete`.
+    pub(crate) fn dbus_delete(&mut self, id: u64) -> bool {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|e| e.id == id && dbus_visible(e))
+        else {
+            return false;
+        };
+        let entry = self.entries.remove(index).expect("index from position");
+        self.forget_entry(entry);
+        true
+    }
+
+    /// Next D-Bus `Changed` generation if non-sensitive items changed.
+    pub(crate) fn take_dbus_changed(&mut self) -> Option<u64> {
+        if !std::mem::take(&mut self.dbus_dirty) {
+            return None;
+        }
+        self.dbus_generation += 1;
+        Some(self.dbus_generation)
     }
 
     /// The MIME type and bytes of entry `id`, plus whether it is sensitive.
@@ -720,6 +811,29 @@ impl ClipboardHistory {
             }),
         }
     }
+}
+
+/// Whether `org.tuna.Shell.ClipboardHistory1` shows `entry`: text that
+/// is not sensitive (#1651). Images are not served there.
+fn dbus_visible(entry: &Entry) -> bool {
+    !entry.sensitive && !is_image_mime(&entry.mime_type)
+}
+
+/// One line of text that is a web, FTP or mail address.
+pub(crate) fn is_url(text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return false;
+    }
+    ["http://", "https://", "ftp://", "mailto:"]
+        .iter()
+        .any(|scheme| {
+            text.len() > scheme.len() && text[..scheme.len()].eq_ignore_ascii_case(scheme)
+        })
+}
+
+fn is_url_bytes(data: &[u8]) -> bool {
+    std::str::from_utf8(data).is_ok_and(is_url)
 }
 
 fn bounded_utf8(data: &[u8], limit: usize) -> String {
@@ -1220,5 +1334,99 @@ mod tests {
         history.prepare_edit(plain_id);
         assert!(history.take_reveals().is_empty());
         assert_eq!(history.edit(plain_id, "locked".into(), now), None);
+    }
+
+    #[test]
+    fn dbus_list_get_delete_and_changed_exclude_sensitive_and_non_history() {
+        let mut history = on();
+        let now = Instant::now();
+        copy(&mut history, 1, TEXT, "alpha", now);
+        copy(&mut history, 2, TEXT, "https://tunaos.org", now);
+        let gen1 = history.take_dbus_changed().unwrap();
+        assert_eq!(gen1, 1);
+
+        // Sensitive entry never enters D-Bus view and never bumps generation.
+        copy(&mut history, 3, SECRET, "hunter2", now);
+        assert_eq!(history.take_dbus_changed(), None);
+
+        let all = history.dbus_list(0, 10);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].kind, "url");
+        assert_eq!(all[0].preview, "https://tunaos.org");
+        assert_eq!(all[0].mime_type, "text/plain;charset=utf-8");
+        assert_eq!(all[0].size, "https://tunaos.org".len() as u64);
+        assert_eq!(all[1].kind, "text");
+        assert_eq!(all[1].preview, "alpha");
+
+        // Pagination.
+        assert_eq!(history.dbus_list(1, 1).len(), 1);
+        assert_eq!(history.dbus_list(1, 1)[0].preview, "alpha");
+        assert!(history.dbus_list(5, 10).is_empty());
+
+        // Sensitive id is invisible to Get, contains_public, and Delete.
+        let secret_id = history.items()[0].id;
+        assert_eq!(history.items()[0].kind, ClipKind::Sensitive);
+        assert!(!history.contains_public(secret_id));
+        assert!(history
+            .dbus_get(secret_id, "text/plain;charset=utf-8")
+            .is_none());
+        assert!(!history.dbus_delete(secret_id));
+
+        // Ordinary entry Get checks offered MIME types.
+        let url_id = all[0].id;
+        assert_eq!(
+            history
+                .dbus_get(url_id, "text/plain;charset=utf-8")
+                .as_deref(),
+            Some(&b"https://tunaos.org"[..])
+        );
+        assert_eq!(
+            history.dbus_get(url_id, "text/plain").as_deref(),
+            Some(&b"https://tunaos.org"[..])
+        );
+        assert!(history.dbus_get(url_id, "image/png").is_none());
+
+        // Oversize copy is current clipboard outside history, never in dbus_list.
+        let big = "x".repeat(MAX_ENTRY_BYTES + 1);
+        copy(&mut history, 4, TEXT, &big, now);
+        assert_eq!(history.dbus_list(0, 10).len(), 2);
+
+        // Delete removes public entry and bumps generation.
+        assert!(history.dbus_delete(url_id));
+        assert!(history.take_dbus_changed().is_some());
+        assert_eq!(history.dbus_list(0, 10).len(), 1);
+    }
+
+    #[test]
+    fn dbus_serves_text_only_while_the_shell_keeps_images_and_edits() {
+        let mut history = on();
+        let now = Instant::now();
+        copy(&mut history, 1, TEXT, "draft", now);
+        let text_id = history.items()[0].id;
+        history.take_dbus_changed();
+
+        // An image stays in the shell's history but never reaches D-Bus.
+        let png: Arc<[u8]> = png_bytes(8, 8, [0, 0, 0, 0xff]).into();
+        history.client_selection(2, Some(&types(&["image/png"])));
+        history.copied(2, "image/png", &png, now);
+        let image_id = history.items()[0].id;
+        assert_eq!(history.items()[0].kind, ClipKind::Image);
+        assert_eq!(history.take_dbus_changed(), None);
+        let listed = history.dbus_list(0, 10);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, text_id);
+        assert!(!history.contains_public(image_id));
+        assert!(history.dbus_get(image_id, "image/png").is_none());
+        assert!(!history.dbus_delete(image_id));
+        assert_eq!(history.items().len(), 2);
+
+        // An edit from the shell changes what D-Bus clients read.
+        assert_eq!(history.edit(text_id, "final".into(), now), Some(false));
+        assert!(history.take_dbus_changed().is_some());
+        assert_eq!(history.dbus_list(0, 10)[0].preview, "final");
+        assert_eq!(
+            history.dbus_get(text_id, "text/plain").as_deref(),
+            Some(&b"final"[..])
+        );
     }
 }

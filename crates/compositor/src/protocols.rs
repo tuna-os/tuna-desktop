@@ -741,18 +741,32 @@ impl XdgActivationHandler for State {
         &mut self.protocols.activation_state
     }
 
-    /// Only the client holding keyboard focus, with an input serial, gets
+    /// Only the client holding keyboard focus, with an input serial, or
+    /// the supervised shell itself (e.g. for GlobalShortcuts
+    /// `AcceleratorActivated`, notifications and tray activations), gets
     /// a token that activates: a background app cannot mint its way to
     /// focus. Mutter (`token_commit`) keeps every committed token and
     /// asks `token_can_activate` only at activation, where a refused one
     /// demands attention; the refused ones are kept too, until they
-    /// expire as the rest do. A token that activates starts a startup
-    /// sequence, as mutter's `token_commit` does: the busy cursor until
-    /// a window activates with it or it times out (#1193).
+    /// expire as the rest do. A token the focused client mints starts a
+    /// startup sequence, as mutter's `token_commit` does: the busy cursor
+    /// until a window activates with it or it times out (#1193).
+    ///
+    /// A token only the shell's supervision lets activate starts none.
+    /// GTK mints one for every `gtk_window_present` of the shell's own
+    /// surfaces (`gdk_wayland_toplevel_focus`): the workspace switcher
+    /// popup, OSDs, menus. A sequence there flashes the busy cursor for
+    /// the few milliseconds until the surface activates with it, redrawing
+    /// whichever output holds the pointer; GNOME Shell's own actors never
+    /// make startup sequences.
     fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
-        let minted = data.serial.is_some()
+        let focus_minted = data.serial.is_some()
             && data.client_id.is_some()
             && data.client_id == self.keyboard_client();
+        let shell_minted = !focus_minted
+            && data.client_id.clone().is_some_and(|id| {
+                crate::ClientState::privileged_id(&self.dh, id, |s| s.supervised_shell)
+            });
         let protocols = &mut self.protocols;
         protocols
             .activation_state
@@ -761,13 +775,13 @@ impl XdgActivationHandler for State {
         protocols
             .refused_tokens
             .retain(|token| known.data_for_token(token).is_some());
-        if minted {
+        if focus_minted {
             self.startup.add_token(
                 token.to_string(),
                 data.app_id.clone(),
                 std::time::Instant::now(),
             );
-        } else {
+        } else if !shell_minted {
             protocols.refused_tokens.insert(token);
         }
         true
@@ -935,6 +949,9 @@ impl State {
         protocols.foreign_revision = Some(revision);
         let mut live = HashSet::new();
         for window in windows {
+            if window.skip_taskbar {
+                continue;
+            }
             live.insert(window.id);
             let app_id = window.app_id.as_deref().unwrap_or_default();
             match protocols.foreign_handles.get(&window.id) {
