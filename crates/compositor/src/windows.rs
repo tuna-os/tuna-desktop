@@ -9837,6 +9837,24 @@ impl WindowManager {
             return false;
         };
         let current = entry.workspace;
+        // GNOME 51 windowManager.js:1824-1829: moving a window up from the
+        // first workspace prepends a new one (dynamic workspaces only; a
+        // lone window still triggers it). The new workspace is index 0 and
+        // the old ones shift down; the window lands on it and we follow.
+        if delta < 0
+            && self.model.active_workspace() == 0
+            && self.model.fixed_workspace_count().is_none()
+            && self.insert_workspace_and_move(state, id, 0)
+        {
+            // The insert shifted the active workspace to 1; follow the
+            // window to 0, leasing the departed slot for the slide.
+            if !self.activate_workspace(0) {
+                return false;
+            }
+            self.apply_focus(state, Some(id));
+            eprintln!("tuna-compositor: workspace prepended");
+            return true;
+        }
         let target = if delta < 0 {
             current.saturating_sub(delta.unsigned_abs())
         } else {

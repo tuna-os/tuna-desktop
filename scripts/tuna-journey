@@ -396,6 +396,20 @@ assert_state J-WS-NEXT '.active_workspace == 1' "Super+PageDown activates worksp
 keep_state 06-workspace
 shot "06-workspace.png"
 
+# Back to the first workspace, then Shift+Super+Page_Up there: GNOME 51
+# prepends a workspace and carries the focused window onto it
+# (windowManager.js:1824-1829). The probe window stays focused, so the
+# compositor logs the prepend and the active workspace remains index 0.
+xdotool key Super_L+Page_Up
+assert_state J-WS-PREV '.active_workspace == 0' "Super+PageUp returns to workspace 0"
+xdotool key Shift+Super_L+Page_Up
+assert_state J-WS-PREPEND '.active_workspace == 0' "Shift+Super+PageUp keeps the window on a new workspace 0"
+if grep -q "tuna-compositor: workspace prepended" "$LOG"; then
+    echo "J-WS-PREPEND pass compositor logged the prepended workspace" >>"$ASSERTIONS"
+else
+    echo "J-WS-PREPEND fail compositor logged no prepended workspace" >>"$ASSERTIONS"
+fi
+
 # Alt+Tab chord: the compositor queues a switcher step on the Tab
 # tap and a commit on Alt release. The probe window is the only app
 # window, so the switcher may show a single tile; the "switcher Step" log line is the

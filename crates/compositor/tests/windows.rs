@@ -1502,6 +1502,44 @@ fn move_focused_relative_moves_window_and_follows() {
     assert!(!f.manager.move_focused_relative(&mut f.comp.state, 1));
 }
 
+#[test]
+fn move_focused_up_from_first_workspace_prepends_under_dynamic_workspaces() {
+    // GNOME 51 windowManager.js:1824-1829: Shift+Super+Page_Up on workspace
+    // 0 inserts a workspace at index 0, moves the window there and follows.
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert!(f.manager.move_focused_relative(&mut f.comp.state, -1));
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
+    // Alpha shifted down with the old workspace 0.
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 1);
+    assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.focused(), Some(f.id_b));
+    assert!(model.workspaces().contains(&0) && model.workspaces().contains(&1));
+    // Indices stay consistent: every window sits on a known workspace.
+    for id in [f.id_a, f.id_b] {
+        assert!(model
+            .workspaces()
+            .contains(&model.window(id).unwrap().workspace));
+    }
+    assert_eq!(f.manager.visible_windows().len(), 1);
+}
+
+#[test]
+fn move_focused_up_from_first_workspace_does_not_prepend_under_fixed_workspaces() {
+    let mut f = two_windows();
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    // The existing clamp at index 0 stays: nothing is inserted or shifted.
+    f.manager.move_focused_relative(&mut f.comp.state, -1);
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 0);
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
+    assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.workspaces().len(), 3);
+}
+
 fn press(manager: &mut WindowManager, comp: &mut TestCompositor, keycode: u32) {
     manager.on_input(
         &mut comp.state,
