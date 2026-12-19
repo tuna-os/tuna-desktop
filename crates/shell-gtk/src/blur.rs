@@ -825,6 +825,40 @@ impl ShellBlur {
             .map_or(tuna_shell_control::BlurEffects::NEUTRAL, |p| p.effects)
     }
 
+    /// Every part's own style now, for `SetBlurPartStyle`: its pipeline's
+    /// blur, colour, noise and luminosity, or the root keys' look without
+    /// pipelines (then nothing differs between parts).
+    pub fn part_styles(&self) -> Vec<tuna_shell_control::BlurPartStyle> {
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle};
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        [
+            (BlurPart::Panel, self.bms.panel.as_ref()),
+            (BlurPart::DashToDock, self.bms.dash.as_ref()),
+            (BlurPart::Popup, self.bms.popup.as_ref()),
+            (BlurPart::AppFolder, self.bms.appfolder.as_ref()),
+            (BlurPart::Applications, self.apps.as_ref()),
+        ]
+        .into_iter()
+        .map(|(part, settings)| {
+            let pipeline =
+                crate::blur_my_shell::part_blur(self.style_settings.as_ref(), settings, dark);
+            let ((sigma, brightness_milli), effects) = match pipeline {
+                Some(pipeline) => (pipeline.wire(), pipeline.effects),
+                None => (
+                    blur_style(self.style_settings.as_ref()),
+                    BlurEffects::NEUTRAL,
+                ),
+            };
+            BlurPartStyle {
+                part,
+                sigma,
+                brightness_milli,
+                effects,
+            }
+        })
+        .collect()
+    }
+
     /// `part`'s pipeline's blur, or the root keys without pipelines.
     fn part_style(&self, part: Option<&gio::Settings>) -> (u32, u32) {
         let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());

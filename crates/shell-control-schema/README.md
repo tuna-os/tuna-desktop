@@ -186,6 +186,11 @@ before decoding.
   Blur my Shell's dropdown order), noise and saturation of the bar's
   pipeline; every field is bounded (`BlurEffects::is_valid`) and
   `BlurEffects::NEUTRAL` draws nothing (#1945).
+- Per-part blur (0.84): `CommandKind::SetBlurPartStyle { style: BlurPartStyle }`
+  (peers >=84) gives one shell part (`BlurPart`: panel, dash-to-dock, popup,
+  appfolder, applications) its sigma, brightness and `BlurEffects`; layer
+  surfaces are classed by namespace (`BlurPart::of_namespace`); a part never
+  sent keeps the `SetBlurStyle` look (#1945).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

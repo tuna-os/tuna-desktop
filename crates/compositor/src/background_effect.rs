@@ -34,6 +34,8 @@ use smithay::wayland::compositor::{
     get_region_attributes, with_states, Cacheable, RectangleKind, RegionAttributes,
 };
 
+use tuna_shell_control::{BlurPart, BlurPartStyle};
+
 use crate::State;
 
 /// `META_EXT_BACKGROUND_EFFECT_V1_VERSION` in meta-wayland-versions.h.
@@ -54,8 +56,10 @@ pub(crate) struct BackgroundEffects {
     /// toplevel surface with its window frame's region, surface-local.
     windows: Vec<WindowRegion>,
     /// The shell's own surfaces, which take [`BlurStyle`] too.
-    shell: Vec<Weak<WlSurface>>,
+    shell: Vec<(Weak<WlSurface>, BlurPart)>,
     style: BlurStyle,
+    /// Styles of single shell parts, over `style`.
+    parts: std::collections::HashMap<BlurPart, BlurStyle>,
 }
 
 /// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
@@ -190,7 +194,7 @@ pub(crate) struct Blurred {
     pub size: Size<i32, Logical>,
     /// The shell's own surface, or a window blurred behind as a whole:
     /// drawn with the [`BlurStyle`].
-    pub styled: bool,
+    pub style: Option<BlurStyle>,
 }
 
 impl BackgroundEffects {
@@ -203,12 +207,33 @@ impl BackgroundEffects {
             windows: Vec::new(),
             shell: Vec::new(),
             style: BlurStyle::default(),
+            parts: std::collections::HashMap::new(),
         }
     }
 
     /// The shell's surfaces now (they take the [`BlurStyle`]).
-    pub(crate) fn set_shell_surfaces(&mut self, surfaces: Vec<WlSurface>) {
-        self.shell = surfaces.iter().map(|s| s.downgrade()).collect();
+    pub(crate) fn set_shell_surfaces(&mut self, surfaces: Vec<(WlSurface, BlurPart)>) {
+        self.shell = surfaces
+            .iter()
+            .map(|(s, part)| (s.downgrade(), *part))
+            .collect();
+    }
+
+    /// The style of one shell part (`SetBlurPartStyle`).
+    pub(crate) fn set_part_style(&mut self, style: BlurPartStyle) {
+        self.parts.insert(
+            style.part,
+            BlurStyle {
+                radius: f64::from(style.sigma.min(100)) * 2.0,
+                brightness: (style.brightness_milli.min(2000) as f32) / 1000.0,
+                effects: crate::background_blur::EffectParams::from_wire(&style.effects),
+            },
+        );
+    }
+
+    /// The style `part` draws with: its own, else the one in force.
+    pub(crate) fn style_of(&self, part: BlurPart) -> BlurStyle {
+        self.parts.get(&part).copied().unwrap_or(self.style)
     }
 
     /// Blur my Shell's sigma and brightness.
@@ -282,20 +307,27 @@ impl BackgroundEffects {
             .filter_map(|weak| weak.upgrade().ok())
             .filter_map(|surface| {
                 let rects = blur_region(&surface)?;
-                let styled = self
+                let style = self
                     .shell
                     .iter()
-                    .any(|weak| weak.upgrade().ok().as_ref() == Some(&surface));
-                Some((surface, rects, styled))
+                    .find(|(weak, _)| weak.upgrade().ok().as_ref() == Some(&surface))
+                    .map(|(_, part)| self.style_of(*part));
+                Some((surface, rects, style))
             });
         let windows = self
             .windows
             .iter()
-            .filter_map(|(weak, region)| Some((weak.upgrade().ok()?, region.clone(), true)))
+            .filter_map(|(weak, region)| {
+                Some((
+                    weak.upgrade().ok()?,
+                    region.clone(),
+                    Some(self.style_of(BlurPart::Applications)),
+                ))
+            })
             .filter(|(surface, _, _)| blur_region(surface).is_none());
         requested
             .chain(windows)
-            .filter_map(|(surface, rects, styled)| {
+            .filter_map(|(surface, rects, style)| {
                 let (size, marker) = with_states(&surface, |states| {
                     let size = states
                         .data_map
@@ -320,10 +352,9 @@ impl BackgroundEffects {
                     (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h).hash(&mut hasher);
                 }
                 // A new sigma or brightness repaints the styled blur.
-                if styled {
-                    (self.style.radius.to_bits(), self.style.brightness.to_bits())
-                        .hash(&mut hasher);
-                    let e = self.style.effects;
+                if let Some(style) = style {
+                    (style.radius.to_bits(), style.brightness.to_bits()).hash(&mut hasher);
+                    let e = style.effects;
                     (e.saturation.to_bits(), e.noise.to_bits(), e.blend_mode).hash(&mut hasher);
                     e.color.map(f32::to_bits).hash(&mut hasher);
                 }
@@ -333,7 +364,7 @@ impl BackgroundEffects {
                     commit: CommitCounter::from(hasher.finish() as usize),
                     rects,
                     size,
-                    styled,
+                    style,
                 })
             })
             .collect()
@@ -559,6 +590,36 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, Weak<WlSurface>> for State {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one() {
+        use super::{BackgroundEffects, BlurStyle};
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle};
+        let display = smithay::reexports::wayland_server::Display::<crate::State>::new().unwrap();
+        let mut effects = BackgroundEffects::new(&display.handle());
+        effects.set_style(BlurStyle::from_wire(12, 1000));
+        let tint = BlurEffects {
+            color_rgba_milli: [1000, 0, 0, 500],
+            blend_mode: 3,
+            ..BlurEffects::NEUTRAL
+        };
+        effects.set_part_style(BlurPartStyle {
+            part: BlurPart::DashToDock,
+            sigma: 20,
+            brightness_milli: 600,
+            effects: tint,
+        });
+        let dock = effects.style_of(BlurPart::DashToDock);
+        assert_eq!((dock.radius, dock.brightness), (40.0, 0.6));
+        assert_eq!(dock.effects.blend_mode, 3);
+        assert_eq!(dock.effects.color[3], 0.5);
+        for part in [BlurPart::Panel, BlurPart::Popup, BlurPart::Applications] {
+            assert_eq!(effects.style_of(part), effects.style(), "{part:?}");
+        }
+        // A later global style leaves the part's alone.
+        effects.set_style(BlurStyle::from_wire(30, 500));
+        assert_eq!(effects.style_of(BlurPart::DashToDock), dock);
+        assert_eq!(effects.style_of(BlurPart::Panel).radius, 60.0);
+    }
 
     #[test]
     fn window_blur_names_an_app_by_id_or_last_part_and_never_an_exception() {
