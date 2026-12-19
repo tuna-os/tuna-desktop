@@ -1662,6 +1662,13 @@ impl Runtime {
                         // Until then DRM owns the accumulated position; using
                         // the stale manager position would lose relative moves
                         // delivered before the next frame.
+                        // A pointer lock/confine or the lock screen hands
+                        // motion back to the main loop (#1931).
+                        let constrained = rt.is_locked()
+                            || rt.manager.pointer_constraint_owns_motion(&rt.state);
+                        if let Backend::Drm(drm) = &mut rt.backend {
+                            drm.set_pointer_constrained(constrained);
+                        }
                         if !rt.motion_queue.pending() {
                             let pos = rt.manager.pointer_pos();
                             if let Backend::Drm(drm) = &mut rt.backend {
