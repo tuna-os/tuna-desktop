@@ -21,7 +21,8 @@
 //! The compositor draws the pointer itself on top of each frame
 //! (`crate::cursor::draw`, called from `runtime.rs`): cursor themes,
 //! requested shapes and client cursor surfaces. No KMS cursor plane is
-//! used.
+//! used yet; [`cursor_thread::SharedPointer`] mirrors the position for the
+//! cursor thread (#1931) that will drive one.
 
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
@@ -595,6 +596,8 @@ pub struct DrmBackend {
     wake_scanout_blocked: bool,
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
+    /// Position mirror for the cursor thread (#1931).
+    shared_pointer: cursor_thread::SharedPointer,
     corner_pressure: crate::corner_pressure::CornerPressure,
     /// Dash to Dock's pressure barriers, and the outputs whose hidden
     /// dock a push revealed since the runtime last looked.
@@ -1014,6 +1017,7 @@ impl DrmBackend {
             wake_scanout_blocked: false,
             wake_event_traces: 0,
             pointer: (0.0, 0.0).into(),
+            shared_pointer: cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new()),
             vt_chord: VtChord::default(),
             devices: Vec::new(),
             keyboard_leds: Default::default(),
@@ -2100,6 +2104,8 @@ impl DrmBackend {
                 if !rects.is_empty() {
                     self.pointer = clamp_to_outputs(attempt, &rects);
                 }
+                self.shared_pointer.set_outputs(rects);
+                self.shared_pointer.resync(self.pointer);
                 let mut inputs = vec![
                     ManagerInput::Motion {
                         pos: self.pointer,
@@ -2354,6 +2360,7 @@ impl DrmBackend {
     fn observe_motion(&mut self, pos: Point<f64, Logical>) {
         self.corner_pressure.observe_position(pos);
         self.pointer = pos;
+        self.shared_pointer.resync(pos);
     }
 
     /// The touchscreens' monitors, retaken when the layout moved.
@@ -2580,6 +2587,18 @@ impl DrmBackend {
             self.corner_pressure.observe_position(pos);
         }
         self.pointer = pos;
+        self.shared_pointer.resync(pos);
+    }
+
+    /// Handle the cursor thread reads the pointer position through (#1931).
+    pub fn shared_pointer(&self) -> cursor_thread::SharedPointer {
+        self.shared_pointer.clone()
+    }
+
+    /// A pointer lock/confine or the lock screen began or ended: the cursor
+    /// thread declines motion while this is set.
+    pub fn set_pointer_constrained(&self, constrained: bool) {
+        self.shared_pointer.set_constrained(constrained);
     }
 
     fn primary_size(&self) -> Size<i32, Logical> {
