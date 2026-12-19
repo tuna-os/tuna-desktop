@@ -146,6 +146,9 @@ struct Conn {
     generation: u64,
     session: Session,
     child: Option<Child>,
+    /// What containment the process launched with; the Extensions window
+    /// will list it. Until then it is named in fault logs.
+    sandbox: tuna_extension::sandbox::Status,
     out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
     /// Its system indicators, GNOME's one `SystemIndicator` per
@@ -749,6 +752,7 @@ impl Host {
                 generation,
                 session: Session::new(manifest, &revoked, Instant::now()),
                 child: Some(launched.child),
+                sandbox: launched.sandbox,
                 out: out_tx,
                 drawn: BTreeMap::new(),
                 status: None,
@@ -866,6 +870,12 @@ impl Host {
     }
 
     fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
+        let sandbox = self
+            .conns
+            .borrow()
+            .get(id)
+            .map(|c| c.sandbox.describe())
+            .unwrap_or_else(|| "no connection".into());
         let actions = self
             .registry
             .borrow_mut()
@@ -873,7 +883,7 @@ impl Host {
         if actions.is_empty() {
             return;
         }
-        eprintln!("tuna-shell-gtk: extension {id} {fault}");
+        eprintln!("tuna-shell-gtk: extension {id} {fault} ({sandbox})");
         // The extension's own log (its journal identifier) says why the
         // shell stopped it, beside what the extension printed.
         let _ = tuna_extension::journal::line(
@@ -2076,6 +2086,7 @@ mod tests {
                 generation: 0,
                 session,
                 child: None,
+                sandbox: tuna_extension::sandbox::Status::default(),
                 out: tx,
                 drawn: BTreeMap::new(),
                 status: None,

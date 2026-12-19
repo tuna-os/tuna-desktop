@@ -145,6 +145,7 @@ fn installed(path: PathBuf) -> io::Result<Installed> {
             gnome_uuids: Vec::new(),
             supersedes_tray_items: Vec::new(),
             settings: None,
+            sandbox: None,
             screenshots: Vec::new(),
         }
     };

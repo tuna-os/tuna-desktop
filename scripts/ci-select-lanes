@@ -18,8 +18,12 @@ also needs a change to its source, guest observers or image transport
 (tuna-desktop#1881): they have never passed, and on push they kept main's
 ci-gate red. The nightly schedule keeps reporting them.
 
-push, schedule and workflow_dispatch run every lane but the merge queue's
-gtk-shell-smoke, whose gates their full gtk-shell job proves. A merge group
+push runs every lane but the merge queue's gtk-shell-smoke, whose gates
+its full gtk-shell job proves -- batched (#2062): ci.yml passes
+--push-battery light when a full push battery already ran in the last
+3 hours, and a light push runs the merge queue's fast battery (check
+plus gtk-shell-smoke) instead. schedule and workflow_dispatch always
+run every lane but the smoke. A merge group
 (merge_group) runs MERGE_QUEUE only: check plus one GTK session, the fast
 battery the queue waits for; every other lane runs on the push to main the
 group becomes. A pull_request runs
@@ -205,6 +209,9 @@ SELF = "scripts/ci-select-lanes"
 # The reusable-workflow selector: check runs its tests too, and the
 # workflows it picks are no proof lane.
 WORKFLOW_SELECTOR = "scripts/ci-select-workflows"
+# Pipelines-as-Code (.tekton/) and the runner of ci.yml jobs it calls: they
+# run check on the cluster (its tests are check's), never a proof lane.
+PAC = [".tekton/*", "scripts/ci-pac-*"]
 
 PACKAGE_CONSUMERS = ["arch-package", "portal-security", "remote-security",
                      "niri-parity", "marlin-image", "marlin-vm"]
@@ -568,10 +575,11 @@ NO_LANE = [
     # Products and workflows of their own, never run by a ci.yml lane
     # (WorkflowSync.test_no_lane_scripts_are_not_run_by_a_lane keeps this
     # true): corral installed-image tooling, variant qualification, hero
-    # media, the stress, coverage and VM-release workflows, the GitHub
-    # Pages site generator and its assets (pages.yml runs its tests), and the
-    # contributor-facing try script and justfile. Each is covered by the
-    # always-on check job or by its own workflow's path filter.
+    # media, the stress, coverage, VM-release and bench-vs-gnome
+    # workflows, the GitHub Pages site generator and its assets (pages.yml
+    # runs its tests), and the contributor-facing try script and justfile.
+    # Each is covered by the always-on check job or by its own workflow's
+    # path filter.
     "justfile",
     "scripts/try-tuna-desktop*",
     "scripts/tuna-corral-*",
@@ -587,6 +595,9 @@ NO_LANE = [
     "scripts/lib/vm_firstboot_diagnosis.py",
     "scripts/tuna-site",
     "site/*",
+    "scripts/bench-vs-gnome",
+    "scripts/himachal-bench.sh",
+    "scripts/lib/bench_*.py",
     # The GNOME 51 container runner and the overview motion sampler it
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).
     "tests/gnome-reference/run.sh",
@@ -601,6 +612,9 @@ WORKFLOW_JOB_LANE = {
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
+    # A pull request's cargo test list for the ledger when check ran on
+    # Pipelines-as-Code (.tekton/check.yaml).
+    "pr-test-list": "parity-ledger",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
@@ -728,7 +742,7 @@ def workflow_texts(base):
     return old.stdout, new.stdout
 
 
-def select(event, run_number, size, changed, wf_lanes=None):
+def select(event, run_number, size, changed, wf_lanes=None, push_battery="full"):
     """Return (lanes in LANES order, human-readable reason).
 
     wf_lanes: lanes touched by this change's ci.yml edit (workflow_lanes);
@@ -736,6 +750,9 @@ def select(event, run_number, size, changed, wf_lanes=None):
     """
     if event == "merge_group":
         return list(MERGE_QUEUE), "merge_group: the merge queue's fast battery; every lane runs on main"
+    if event == "push" and push_battery == "light":
+        return list(MERGE_QUEUE), ("push (light, batched #2062): a full push battery ran "
+                                    "in the last 3h; fast battery only")
     if event != "pull_request":
         return [lane for lane in LANES if lane not in MERGE_QUEUE], f"{event}: every lane"
     chosen, reasons, code = set(), [], []
@@ -750,7 +767,12 @@ def select(event, run_number, size, changed, wf_lanes=None):
         if path == WORKFLOW_SELECTOR:
             reasons.append(f"{path}: reusable-workflow selector; check runs its tests")
             continue
-        if matches(path, FULL):
+        if matches(path, PAC):
+            reasons.append(f"{path}: Pipelines-as-Code check runner; no proof lane")
+            continue
+        # Markdown docs under third-party/ (e.g. ROOST-PATCH.md) are not runtime inputs;
+        # let them fall through to NO_LANE's "*.md" rule instead of forcing every lane.
+        if matches(path, FULL) and not matches(path, ["third-party/*.md"]):
             return list(LANES), f"{path} is shared CI input: every lane"
         owned = next((lanes for pattern, lanes in OWNED
                       if fnmatch.fnmatchcase(path, pattern)), None)
@@ -824,6 +846,8 @@ def main():
                         "(default: git diff HEAD^1 HEAD on pull_request)")
     parser.add_argument("--base", help="pull request base revision; with it, an edit to "
                         "ci.yml selects only the lanes whose job definition changed")
+    parser.add_argument("--push-battery", choices=("full", "light"), default="full",
+                        help="push only: light runs the fast battery (batched, #2062)")
     parser.add_argument("--draft", action="store_true",
                         help="a draft pull request: no proof lane until it is ready for review")
     args = parser.parse_args()
@@ -834,7 +858,7 @@ def main():
         wf_lanes = None
         if args.event == "pull_request" and args.base and WORKFLOW in changed:
             wf_lanes = workflow_lanes(*workflow_texts(args.base))
-        lanes, reason = select(args.event, args.run_number, args.size, changed, wf_lanes)
+        lanes, reason = select(args.event, args.run_number, args.size, changed, wf_lanes, args.push_battery)
     print("lanes=" + json.dumps(lanes, separators=(",", ":")))
     print("vm_matrix=" + json.dumps(vm_matrix(args.event), separators=(",", ":")))
     core = core_apps(args.event, lanes, changed)

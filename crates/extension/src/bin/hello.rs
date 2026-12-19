@@ -84,6 +84,24 @@ fn main() -> io::Result<()> {
             std::process::Command::new("sleep").arg("5").spawn()?;
             Ok(())
         }
+        // Sandbox probes: exit 0 when the action was allowed, 3 when
+        // it was refused.
+        "ReadHome" => {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            std::process::exit(if std::fs::read_dir(home).is_ok() {
+                0
+            } else {
+                3
+            });
+        }
+        last if last.strip_prefix("Connect").is_some() => {
+            let port: u16 = last
+                .strip_prefix("Connect")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0);
+            let ok = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+            std::process::exit(if ok { 0 } else { 3 });
+        }
         _ => hello(&id),
     }
 }
