@@ -451,10 +451,12 @@ gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
 gtk-shell	dock/assertions.txt	G-SHELL-CAIRO
 gtk-shell	dock/assertions.txt	G-SHELL-STABLE
 gtk-shell	greeter/assertions.txt	G-GREETER-A11Y-MENU
+gtk-shell	greeter/assertions.txt	G-GREETER-ACCESS-DENIED
 gtk-shell	greeter/assertions.txt	G-GREETER-CAPS-LOCK
 gtk-shell	greeter/assertions.txt	G-GREETER-CHOICE-LIST
 gtk-shell	greeter/assertions.txt	G-GREETER-CONFLICT
 gtk-shell	greeter/assertions.txt	G-GREETER-CONFLICT-TIMEOUT
+gtk-shell	greeter/assertions.txt	G-GREETER-FALLBACK-SESSION
 gtk-shell	greeter/assertions.txt	G-GREETER-GIVE-UP
 gtk-shell	greeter/assertions.txt	G-GREETER-HYGIENE
 gtk-shell	greeter/assertions.txt	G-GREETER-I18N
