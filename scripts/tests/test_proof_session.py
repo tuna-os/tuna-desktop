@@ -329,6 +329,7 @@ OWNED_PROOFS = [
     "tuna-capture", "tuna-minimize-proof", "tuna-modal-dim-proof", "tuna-window-lifecycle-proof",
     "tuna-workspace-topology-proof", "tuna-wellbeing-proof", "tuna-session-restore-proof",
     "tuna-screenshot-flash-proof", "tuna-motion-barriers-proof", "tuna-stress",
+    "tuna-startup-animation-proof",
     "tuna-media-completion-proof", "lib/tuna-sound-consumers-proof.py", "tuna-shell-memory-profile",
 ]
 # dbus-run-session stays only where something else owns every process:
@@ -382,6 +383,66 @@ class Preflight(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("FAIL", result.stderr)
         self.assertIn("fs.inotify.max_user_instances", result.stderr)
+
+
+class TunaXvfb(unittest.TestCase):
+    def test_defaults_to_noreset_and_stops_server_ignoring_first_sigterm(self):
+        with tempfile.TemporaryDirectory(prefix="tuna-xvfb-test.") as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            args_file = root / "args.txt"
+            pid_file = root / "xvfb.pid"
+            stub = bindir / "Xvfb"
+            stub.write_text(
+                f"#!/usr/bin/env python3\n"
+                f"import os, pathlib, signal, sys, time\n"
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+                f"pathlib.Path({str(args_file)!r}).write_text(' '.join(sys.argv[1:]))\n"
+                f"terms = 0\n"
+                f"def on_term(signum, frame):\n"
+                f"    global terms\n"
+                f"    terms += 1\n"
+                f"    if terms >= 2:\n"
+                f"        sys.exit(0)\n"
+                f"signal.signal(signal.SIGTERM, on_term)\n"
+                f"rfd = int(sys.argv[sys.argv.index('-displayfd') + 1])\n"
+                f"os.write(rfd, (sys.argv[1].lstrip(':') + '\\n').encode())\n"
+                f"while True:\n"
+                f"    time.sleep(1)\n"
+            )
+            stub.chmod(0o755)
+            display = 700 + (os.getpid() % 200)
+            lock = Path(f"/tmp/.X{display}-lock")
+            self.addCleanup(lambda: lock.unlink(missing_ok=True))
+            r_fd, w_fd = os.pipe()
+            env = dict(os.environ, PATH=f"{bindir}:{os.environ.get('PATH', '')}",
+                       TUNA_XVFB_FIRST=str(display))
+            proc = subprocess.Popen(
+                [str(ROOT / "scripts/lib/tuna-xvfb"), "-displayfd", str(w_fd), "-screen", "0", "1280x800x24"],
+                env=env, pass_fds=(w_fd,), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            os.close(w_fd)
+            self.addCleanup(lambda: (proc.kill(), proc.wait()) if proc.poll() is None else None)
+            try:
+                num = b""
+                deadline = time.monotonic() + 10
+                while not num.endswith(b"\n"):
+                    self.assertLess(time.monotonic(), deadline, "tuna-xvfb did not report a display")
+                    chunk = os.read(r_fd, 64)
+                    if not chunk:
+                        break
+                    num += chunk
+            finally:
+                os.close(r_fd)
+            self.assertEqual(num.decode().strip(), str(display))
+            self.assertIn("-noreset", args_file.read_text().split())
+            xvfb_pid = int(pid_file.read_text().strip())
+            self.addCleanup(lambda: os.kill(xvfb_pid, signal.SIGKILL) if start_ticks(xvfb_pid) else None)
+            proc.terminate()
+            proc.wait(timeout=10)
+            self.assertIsNone(start_ticks(xvfb_pid), "stub Xvfb survived tuna-xvfb cleanup")
+            self.assertFalse(lock.exists(), "tuna-xvfb left its lock file behind")
 
 
 if __name__ == "__main__":

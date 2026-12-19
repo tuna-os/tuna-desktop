@@ -37,7 +37,7 @@ struct Harness {
 impl Harness {
     fn start(name: &str, caps: &[Capability]) -> Self {
         let m = manifest(name, caps);
-        let Launched { child, socket } = launch(&m).expect("launch");
+        let Launched { child, socket, .. } = launch(&m).expect("launch");
         socket
             .set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
@@ -99,7 +99,7 @@ impl Drop for Harness {
     }
 }
 
-const ALL: [Capability; 5] = Capability::ALL;
+const ALL: [Capability; 7] = Capability::ALL;
 
 #[test]
 fn sample_runs_reacts_and_exits_on_shutdown() {
@@ -217,4 +217,92 @@ fn an_oversized_frame_from_a_raw_process_is_refused() {
         Err(FrameError::TooLarge(_))
     ));
     drop(m);
+}
+
+/// Run a probe extension to completion: its exit code.
+fn probe(id_last: &str, sandbox: &str) -> i32 {
+    let id = format!("org.tuna.test.{id_last}");
+    let text = format!("id = \"{id}\"\nname = \"p\"\nexec = \"{HELLO}\"\napi = 1\n{sandbox}");
+    let m = Manifest::parse(&text, &PathBuf::from(format!("/t/{id}.toml")), true).unwrap();
+    let Launched { mut child, .. } = launch(&m).expect("launch");
+    child.wait().unwrap().code().unwrap_or(-1)
+}
+
+fn landlock_net() -> bool {
+    tuna_extension::sandbox::landlock_abi() >= 4
+}
+
+/// Skip when the kernel lacks the Landlock ABI a test needs, unless
+/// `TUNA_REQUIRE_LANDLOCK=1`, which makes the missing ABI a failure.
+fn skip_without_landlock(have: bool, what: &str) -> bool {
+    if have {
+        return false;
+    }
+    assert!(
+        std::env::var("TUNA_REQUIRE_LANDLOCK").as_deref() != Ok("1"),
+        "TUNA_REQUIRE_LANDLOCK=1 but the kernel lacks {what}"
+    );
+    eprintln!("skipped: no {what}");
+    true
+}
+
+#[test]
+fn home_is_unreadable_without_fs_read_and_readable_with_it() {
+    if skip_without_landlock(tuna_extension::sandbox::landlock_abi() >= 1, "Landlock") {
+        return;
+    }
+    if std::env::var_os("HOME").is_none() {
+        return;
+    }
+    assert_eq!(probe("ReadHome", "[sandbox]\n"), 3);
+    assert_eq!(probe("ReadHome", "[sandbox]\nfs-read = [\"~/\"]\n"), 0);
+}
+
+#[test]
+fn an_extension_without_a_sandbox_table_is_not_confined() {
+    if std::env::var_os("HOME").is_none() {
+        return;
+    }
+    assert_eq!(probe("ReadHome", ""), 0);
+}
+
+#[test]
+fn loopback_connect_needs_net_connect() {
+    if skip_without_landlock(landlock_net(), "Landlock TCP rules (ABI 4)") {
+        return;
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let id = format!("Connect{port}");
+    assert_eq!(probe(&id, "[sandbox]\n"), 3);
+    let allow = format!("[sandbox]\nnet-connect = [\"127.0.0.1:{port}\"]\n");
+    assert_eq!(probe(&id, &allow), 0);
+}
+
+#[test]
+fn a_wrapper_needs_fs_read_for_what_it_execs() {
+    if skip_without_landlock(tuna_extension::sandbox::landlock_abi() >= 1, "Landlock") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("wrapper");
+    std::fs::write(&wrapper, format!("#!/bin/sh\nexec \"{HELLO}\"\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin_dir = std::path::Path::new(HELLO).parent().unwrap();
+    // `Connect0` exits 3 once it runs (nothing listens on port 0), so 3
+    // means the wrapper got to exec it and 126 means the exec was refused.
+    let run = |sandbox: &str| {
+        let id = "org.tuna.test.Connect0";
+        let text = format!(
+            "id = \"{id}\"\nname = \"p\"\nexec = \"{}\"\napi = 1\n{sandbox}",
+            wrapper.display()
+        );
+        let m = Manifest::parse(&text, &PathBuf::from(format!("/t/{id}.toml")), true).unwrap();
+        let Launched { mut child, .. } = launch(&m).expect("launch");
+        child.wait().unwrap().code().unwrap_or(-1)
+    };
+    assert_eq!(run("[sandbox]\n"), 126);
+    let allow = format!("[sandbox]\nfs-read = [\"{}\"]\n", bin_dir.display());
+    assert_eq!(run(&allow), 3);
 }

@@ -9,3 +9,58 @@ capabilities = ["add-panel-menu"]
 license = "GPL-3.0-or-later"
 url = "https://github.com/StorageB/custom-command-menu"
 gnome-uuid = ["custom-command-list@storageb.github.com"]
+
+# The Extensions window's settings page (docs/extensions.md): only keys
+# the port reads (`refresh-enabled-setting` is unused).
+[settings]
+schema = "org.gnome.shell.extensions.custom-command-list"
+
+[[settings.row]]
+key = "menuoptions-setting"
+title = "Top Bar Button"
+group = "Top Bar Button"
+choices = [
+  { value = "0", label = "Commands" },
+  { value = "1", label = "Custom Text" },
+  { value = "2", label = "Icon" },
+]
+
+[[settings.row]]
+key = "menutitle-setting"
+title = "Button Text"
+group = "Top Bar Button"
+subtitle = "Shown when the button is set to custom text"
+
+[[settings.row]]
+key = "menuicon-setting"
+title = "Button Icon"
+group = "Top Bar Button"
+subtitle = "An icon name, shown when the button is set to icon"
+
+[[settings.row]]
+key = "menulocation-setting"
+title = "Menu Location"
+group = "Top Bar Button"
+choices = [
+  { value = "0", label = "Default" },
+  { value = "1", label = "Left" },
+  { value = "2", label = "Right" },
+]
+
+[[settings.row]]
+key = "menuposition-setting"
+title = "Menu Position"
+group = "Top Bar Button"
+subtitle = "Order within the chosen panel box (ignored for Default)"
+min = 0.0
+max = 20.0
+step = 1.0
+
+[[settings.row]]
+widget = "command-list"
+title = "Commands"
+
+# Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
+[[screenshot]]
+file = "org.tuna.extensions.CommandMenu/menu.png"
+caption = "Your own commands and submenus in a top bar menu"

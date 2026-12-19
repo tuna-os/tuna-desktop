@@ -54,11 +54,37 @@ sleep 1
 # gnome-shell-test-tool does, so llvmpipe shows hardware-session motion.
 export GREF_SCRIPT="${GREF_SCRIPT:-capture.js}"
 GREF_FLAGS=""
-[ "$GREF_SCRIPT" != motion.js ] || GREF_FLAGS="--force-animations"
+case "$GREF_SCRIPT" in motion.js | overview-motion.js) GREF_FLAGS="--force-animations" ;; esac
 export GREF_FLAGS
+# orca.js records what Orca says in GNOME 51: speech-dispatcher, which Orca
+# autospawns, gets one generic module whose "synthesis" appends the
+# utterance to /out/spoken.log (the configuration of
+# scripts/tuna-orca-speech-proof: UTF-8 throughout, no audio device).
+if [ "$GREF_SCRIPT" = orca.js ]; then
+    SPOKEN=/out/spoken.log
+    : >"$SPOKEN"
+    SD_CONF=/root/.config/speech-dispatcher
+    mkdir -p "$SD_CONF/modules" /out/speechd
+    cat >"$SD_CONF/speechd.conf" <<CONF
+LogLevel 3
+LogDir "/out/speechd"
+AudioOutputMethod "alsa"
+AddModule "tunalog" "sd_generic" "tunalog.conf"
+DefaultModule tunalog
+DefaultLanguage "en"
+CONF
+    cat >"$SD_CONF/modules/tunalog.conf" <<CONF
+GenericExecuteSynth "printf '%s\\\\n' \\'\$DATA\\' >> $SPOKEN"
+GenericLanguage "en" "en" "UTF-8"
+GenericDefaultCharset "UTF-8"
+AddVoice "en" "MALE1" "tuna"
+DefaultVoice "tuna"
+CONF
+    printf 'pcm.!default { type null }\nctl.!default { type null }\n' >/root/.asoundrc
+fi
 # shellcheck disable=SC2016 # expands in the inner shell
 exec dbus-run-session -- sh -c '
-  [ "$GREF_SCRIPT" = motion.js ] || gsettings set org.gnome.desktop.interface enable-animations false
+  case "$GREF_SCRIPT" in motion.js | overview-motion.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
   gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"

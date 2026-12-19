@@ -173,6 +173,35 @@ pub fn decode_cover_argb(bytes: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(argb)
 }
 
+/// Decode a raster image (`image` crate only; never invokes the external
+/// SVG helper) and scale it to fit within `max_side` x `max_side` while
+/// preserving aspect ratio, returning `(width, height, straight_rgba8)`.
+/// Returns `None` on unsupported, malformed or oversized images.
+pub fn decode_raster_thumbnail(bytes: &[u8], max_side: u32) -> Option<(u16, u16, Vec<u8>)> {
+    if max_side == 0 || is_jxl(bytes) || !is_raster(bytes) {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    reader.limits(strict_limits());
+    let decoder = reader.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    let _guard = large_decode_guard(admit_source(w, h)?);
+    let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
+    let (dw, dh) = decoded.dimensions();
+    admit_source(dw, dh)?;
+    // `DynamicImage::thumbnail` upscales images smaller than `max_side`,
+    // whereas thumbnails must only shrink oversized images.
+    let thumb = if dw <= max_side && dh <= max_side {
+        decoded.to_rgba8()
+    } else {
+        decoded.thumbnail(max_side, max_side).to_rgba8()
+    };
+    let (tw, th) = thumb.dimensions();
+    let tw = u16::try_from(tw).ok().filter(|&v| v > 0)?;
+    let th = u16::try_from(th).ok().filter(|&v| v > 0)?;
+    Some((tw, th, thumb.into_raw()))
+}
+
 /// Whether an in-process raster codec (JPEG XL, or a format `image`
 /// recognizes by its signature AND can read in this build) owns
 /// `bytes`. Everything else, SVG and also AVIF/HEIF (which `image`
@@ -956,6 +985,35 @@ mod tests {
     fn garbage_is_none() {
         assert!(decode_cover_argb(b"not an image", 8, 8).is_none());
         assert!(decode_cover_argb(&[0xff, 0x0a, 1, 2, 3], 8, 8).is_none());
+    }
+
+    #[test]
+    fn clipboard_thumbnail_scales_preserving_aspect_and_rejects_garbage() {
+        let big = image::RgbaImage::from_pixel(200, 100, image::Rgba([0x35, 0x84, 0xe4, 0xff]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(big)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let (w, h, rgba) = decode_raster_thumbnail(&png, 96).unwrap();
+        assert_eq!((w, h), (96, 48));
+        assert_eq!(rgba.len(), 96 * 48 * 4);
+        assert_eq!(&rgba[..4], &[0x35, 0x84, 0xe4, 0xff]);
+
+        let small = image::RgbaImage::from_pixel(37, 23, image::Rgba([10, 20, 30, 255]));
+        let mut small_png = Vec::new();
+        image::DynamicImage::ImageRgba8(small)
+            .write_to(
+                &mut std::io::Cursor::new(&mut small_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let (sw, sh, srgba) = decode_raster_thumbnail(&small_png, 96).unwrap();
+        assert_eq!((sw, sh), (37, 23));
+        assert_eq!(srgba.len(), 37 * 23 * 4);
+
+        assert!(decode_raster_thumbnail(b"not an image", 96).is_none());
+        assert!(decode_raster_thumbnail(b"<svg/>", 96).is_none());
+        assert!(decode_raster_thumbnail(&png, 0).is_none());
     }
 
     #[test]

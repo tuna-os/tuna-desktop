@@ -17,7 +17,7 @@ calloop integration, and protocol revisions.
 
 ## Decision
 
-Build the nested developer preview on **smithay 0.7.0** with features
+Build the nested developer preview on **smithay 0.7.1** (re-vendored from 0.7.0 on 2026-12-18, #2041) with features
 `backend_winit`, `wayland_frontend`, `desktop`, on **calloop 0.14.4**,
 against **wayland-protocols 0.32.13**, **wayland-server 0.31.14**,
 **wayland-client 0.31.15** (transitively wayland-backend 0.3.17,
@@ -82,7 +82,7 @@ extending it; do not track upstream git master now.
   nothing.
 
 Re-check trigger: re-evaluate when Smithay publishes a release newer
-than 0.7.0 on crates.io, or when upstream merges colour management. At
+than the vendored one (0.7.1 as of 2026-12-18) on crates.io, or when upstream merges colour management. At
 that point rebase onto the release and drop the patches it absorbs; the
 2026-11-10 audit lists which Tuna patches have an upstream equivalent.
 
@@ -105,3 +105,49 @@ semver-less git pin and still not unblock #341.
   sessions under Xvfb with EGL, serving compositor, shm, xdg-shell,
   layer-shell, seat, and output globals; 130 workspace tests green
   with `clippy -D warnings`.
+
+## Amendment 2026-12-18: re-vendored at 0.7.1 (#2041)
+
+`third-party/smithay` is upstream 0.7.1 (tag `v0.7.1`) plus the local
+`*-PATCH.diff` set; the pin is `=0.7.1`. The 0.7.0 to 0.7.1 delta is one
+bounds-checked cursor copy in `backend/drm/compositor/mod.rs` that no local
+patch touches, so every patch re-applied unchanged and none was dropped.
+Details are in `third-party/smithay/ROOST-PATCH.md`. The "No Smithay release
+newer than 0.7.0" note above is superseded. The Renovate
+dashboard rule is in `renovate.json`.
+
+### Re-vendor cadence
+
+Re-vendor `third-party/smithay` and `third-party/reis` within one month of
+each upstream release. Renovate lists both on the dependency dashboard
+(#47) awaiting approval; it does not open version-string-only PRs. A
+re-vendor replaces the tree with the release, re-applies every
+`*-PATCH.diff`, drops those upstream now covers, and updates
+`ROOST-PATCH.md`, the `=x.y.z` pin and this note in one PR.
+
+### Exact-pin report (2026-12)
+
+Report only; no pin changed. Latest versions are from `cargo search` /
+`cargo info` on 2026-12-19. Every other `[workspace.dependencies]` entry
+uses a semver range, not an exact pin.
+
+| Crate | Pinned | Latest upstream | Note |
+| --- | --- | --- | --- |
+| smithay | 0.7.1 | 0.7.1 | Up to date (vendored, patched). |
+| calloop | 0.14.5 | 0.14.5 | Up to date. |
+| wayland-protocols | 0.32.13 | 0.32.13 | Up to date. |
+| wayland-protocols-wlr | 0.3.12 | 0.3.12 | Up to date. |
+| wayland-server | 0.31.14 | 0.31.14 | Up to date. |
+| wayland-client | 0.31.15 | 0.31.15 | Up to date. |
+| postcard | 1.2.0 | 2.0.0-rc.5 | Latest stable is 1.2.0; 2.0.0 is only a release candidate, so held. |
+| rustix | 1.1.6 | 1.1.6 | Up to date. |
+| freedesktop-desktop-entry | 0.8.4 | 0.8.4 | Up to date. |
+| xkbcommon | 0.9.0 | 0.9.0 | Up to date. |
+
+reis (vendored, not in `[workspace.dependencies]`) is 0.7.1, the latest.
+
+Not yet done: sending patches to Smithay. The candidates are classified in
+the "Upstream candidates" section of `third-party/smithay/ROOST-PATCH.md`,
+and the exact-pin check is the report above. Sending the candidate patches is
+the only step left and needs a person's upstream account. None has been sent
+or merged.

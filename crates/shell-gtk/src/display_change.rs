@@ -3,7 +3,7 @@
 //! Revert Settings (Escape) and Keep Changes (default) answer the
 //! compositor; at zero the dialog just closes, the compositor reverts on
 //! its own timer.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -48,9 +48,12 @@ impl Countdown {
 
 pub struct DisplayChange {
     window: gtk::Window,
+    /// The modal fade in and out (`ModalDialog`, 100 ms).
+    fade: crate::transient::ModalFade,
     description: gtk::Label,
     keep: gtk::Button,
     timer: RefCell<Option<glib::SourceId>>,
+    open: Cell<bool>,
     answer: Answer,
 }
 
@@ -96,10 +99,12 @@ impl DisplayChange {
         window.set_child(Some(&card));
         window.set_default_widget(Some(&keep));
         let ui = Rc::new(Self {
+            fade: crate::transient::ModalFade::new(&window),
             window,
             description,
             keep,
             timer: RefCell::new(None),
+            open: Cell::new(false),
             answer,
         });
         let weak = Rc::downgrade(&ui);
@@ -164,20 +169,22 @@ impl DisplayChange {
             }
         });
         *self.timer.borrow_mut() = Some(source);
-        self.window.present();
+        self.open.set(true);
+        self.fade.present();
         self.keep.grab_focus();
     }
 
     /// Hide without answering (countdown expiry, lock).
     pub fn close(&self) {
+        self.open.set(false);
         if let Some(source) = self.timer.borrow_mut().take() {
             source.remove();
         }
-        self.window.set_visible(false);
+        self.fade.hide();
     }
 
     fn respond(&self, keep: bool) {
-        if !self.window.is_visible() {
+        if !self.open.get() {
             return;
         }
         self.close();

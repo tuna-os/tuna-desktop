@@ -1,0 +1,22 @@
+# Crash to agent (#1913, docs/default-agent.md). Wanted by
+# tuna-session.target. Idle while org.tuna.shell default-agent is empty (its
+# default): it then runs no journalctl and shows nothing. With an agent
+# chosen it follows systemd-coredump's journal entries for this user's
+# processes, offers each new crash in a notification, and on "Diagnose with
+# <Agent>" writes a brief to $XDG_RUNTIME_DIR/tuna-crash/ (never the core
+# file) and opens the agent on it in a terminal. It makes no network
+# connections itself.
+[Unit]
+Description=Tuna Desktop crash diagnosis with the default agent
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/tuna-crash-agent
+Restart=on-failure
+RestartSec=10s
+Slice=session.slice
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes

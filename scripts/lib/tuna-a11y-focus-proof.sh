@@ -53,7 +53,7 @@ a11y_focus_ring_proof() {
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
     cstate '(.overview_open | not) and (.locked | not)' "desktop for panel focus" ||
         fail G-FOCUS-RING "the overview or lock screen was still up"
-    gsettings reset "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY"
+    tuna_gsettings_reset "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY"
     # Nothing from an earlier stage may still be lit.
     sleep 4
     a11y_focus_dump start
@@ -74,7 +74,7 @@ a11y_focus_ring_proof() {
         fail G-FOCUS-RING-TIMEOUT "the default focus indication did not clear after about 3 s"
 
     # Two seconds: shorter than the toolkit timer, on the next control.
-    gsettings set "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY" 2
+    tuna_gsettings_set "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY" 2
     sleep 0.5
     a11y_focus_timeline two 4 Tab "act=$act" "clock=$clock"
     a11y_focus_dump two
@@ -91,7 +91,7 @@ a11y_focus_ring_proof() {
     pass G-FOCUS-RING "real Ctrl+Alt+Tab and Tab light GNOME's 17% focus fill on exactly the focused panel control"
 
     # Five seconds: outlives the toolkit's own three-second timer.
-    gsettings set "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY" 5
+    tuna_gsettings_set "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY" 5
     sleep 0.5
     a11y_focus_timeline five 7 shift+Tab "act=$act" "clock=$clock"
     a11y_focus_dump five
@@ -103,7 +103,7 @@ a11y_focus_ring_proof() {
         fail G-FOCUS-RING-TIMEOUT "a 5 s timeout did not keep the indication past the toolkit's 3 s"
 
     # Zero: forever.
-    gsettings set "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY" 0
+    tuna_gsettings_set "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY" 0
     sleep 0.5
     a11y_focus_timeline forever 8 Tab "act=$act" "clock=$clock"
     a11y_focus_check forever clock '.lit_from != null and .lit_from <= 0.8' ||
@@ -115,7 +115,7 @@ a11y_focus_ring_proof() {
         fail G-FOCUS-RING "Tab did not move focus to the clock"
     xdotool key Escape
     sleep 1
-    gsettings reset "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY"
+    tuna_gsettings_reset "$A11Y_INTERFACE" "$A11Y_FOCUS_KEY"
     pass G-FOCUS-RING-TIMEOUT "keyboard-focus-visible-timeout clears a real key's indication at 3 s by default, 2 s and 5 s when set, never at 0, with focus kept"
 }
 
@@ -173,20 +173,20 @@ a11y_shell_pid() {
 a11y_menu_restart_proof() {
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
     # The ten rows' features off: the indicator then shows only on request.
-    gsettings reset "$A11Y_INTERFACE" high-contrast
+    tuna_gsettings_reset "$A11Y_INTERFACE" high-contrast
     for _key in screen-magnifier-enabled screen-reader-enabled screen-keyboard-enabled; do
-        gsettings reset org.gnome.desktop.a11y.applications "$_key"
+        tuna_gsettings_reset org.gnome.desktop.a11y.applications "$_key"
     done
     for _key in stickykeys-enable slowkeys-enable bouncekeys-enable mousekeys-enable; do
-        gsettings reset org.gnome.desktop.a11y.keyboard "$_key"
+        tuna_gsettings_reset org.gnome.desktop.a11y.keyboard "$_key"
     done
-    gsettings reset org.gnome.desktop.interface text-scaling-factor
-    gsettings reset org.gnome.desktop.a11y always-show-universal-access-status
-    gsettings reset org.gnome.desktop.wm.preferences visual-bell
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+    tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences visual-bell
     old_shell="$(a11y_shell_pid)" || fail G-A11Y-MENU-RESTART "expected exactly one owned shell"
     a11y_indicator_wait hidden off "$old_shell" ||
         fail G-A11Y-MENU-RESTART "the indicator showed with nothing enabled and always-show off"
-    gsettings set org.gnome.desktop.a11y always-show-universal-access-status true
+    tuna_gsettings_set org.gnome.desktop.a11y always-show-universal-access-status true
     a11y_indicator_wait showing always "$old_shell" ||
         fail G-A11Y-MENU-RESTART "always-show-universal-access-status did not show the indicator"
     a11y_menu_open "Visual Alerts" before "$old_shell"
@@ -196,7 +196,7 @@ a11y_menu_restart_proof() {
     sleep 0.5
     xdotool key Escape
     sleep 0.5
-    gsettings set org.gnome.desktop.a11y always-show-universal-access-status false
+    tuna_gsettings_set org.gnome.desktop.a11y always-show-universal-access-status false
     sleep 1
     a11y_indicator_wait showing active "$old_shell" ||
         fail G-A11Y-MENU-RESTART "an enabled feature did not keep the indicator up"
@@ -339,10 +339,18 @@ shell_stable_gate() {
         [ "$shell_allowed" = 1 ] ||
             fail G-SHELL-STABLE "the deliberate accessibility-menu restart logged $shell_allowed shell exits, not one"
     fi
+    # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900).
+    if [ -n "${EXT_GUARD_TO:-}" ]; then
+        guard_exits="$(tail -c +"$((EXT_GUARD_FROM + 1))" "$LOG" |
+            head -c "$((EXT_GUARD_TO - EXT_GUARD_FROM))" | grep -c ShellExited || true)"
+        [ "$guard_exits" = 1 ] ||
+            fail G-SHELL-STABLE "the deliberate crash-guard restart logged $guard_exits shell exits, not one"
+        shell_allowed=$((shell_allowed + 1))
+    fi
     [ "$shell_exits" = "$shell_allowed" ] ||
         fail G-SHELL-STABLE "the shell exited during the journey: $((shell_exits - shell_allowed)) time(s) outside the deliberate restart"
-    if [ "$shell_allowed" = 1 ]; then
-        pass G-SHELL-STABLE "the shell never exited or restarted except the one deliberate accessibility-menu restart"
+    if [ "$shell_allowed" != 0 ]; then
+        pass G-SHELL-STABLE "the shell never exited or restarted except the $shell_allowed deliberate restart(s)"
     else
         pass G-SHELL-STABLE "the shell never exited or restarted"
     fi

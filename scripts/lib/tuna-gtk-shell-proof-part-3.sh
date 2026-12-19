@@ -1,7 +1,116 @@
-# Sourced by tuna-gtk-shell-proof, in place, as its third part:
-# the sections that follow part 2. Not a standalone script: it
-# runs in the parent script's shell, with its variables, functions
-# and traps.
+# Sourced by tuna-gtk-shell-proof, in place, as part 3 of 4 of the
+# full proof: from gnome-settings-daemon's grabs and the media keys through
+# keybindings, IME, scrolling, workspaces, screenshots and casts,
+# cursor scale, brightness and the transient-menu gates.
+# Not a standalone script: it runs in the parent script's shell, with
+# its variables, functions and traps. `--shard N` sources part N alone
+# (after shard_enter_N); the full run sources all four in order.
+# org.gnome.Shell for gnome-settings-daemon: a caller outside GNOME's
+# allowlist is refused; the media-keys daemon's grab takes the key away
+# from apps, fires AcceleratorActivated, and its ShowOSD shows the OSD.
+if gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+    --method org.gnome.Shell.GrabAccelerator "<Super>F9" 1 0 >/dev/null 2>&1; then
+    fail G-ACCEL "a caller outside the allowlist grabbed an accelerator"
+fi
+ACCEL_MARKER="$ARTIFACTS/accel-marker"
+rm -f "$ACCEL_MARKER"
+"$PY" "$ROOT/scripts/lib/tuna-accel-probe.py" "$ACCEL_MARKER" >"$ARTIFACTS/accel.log" 2>&1 &
+ACCEL_PID=$!
+end=$(($(date +%s) + 10))
+until grep -q grabbed "$ACCEL_MARKER" 2>/dev/null || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+grep -q "grabbed [1-9]" "$ACCEL_MARKER" 2>/dev/null ||
+    fail G-ACCEL "the media-keys stand-in could not grab XF86AudioPlay"
+xdotool key XF86AudioPlay
+end=$(($(date +%s) + 5))
+until grep -q activated "$ACCEL_MARKER" 2>/dev/null || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+grep -q "activated" "$ACCEL_MARKER" ||
+    fail G-ACCEL "pressing the grabbed key fired no AcceleratorActivated"
+sleep 0.5
+scrot "$ARTIFACTS/24b-osd.png" >/dev/null
+pass G-ACCEL "gnome-settings-daemon's grab fires on its key and its ShowOSD shows the OSD"
+# The stand-in owns org.gnome.SettingsDaemon.MediaKeys, so while it runs the
+# shell leaves the media keys to it. End it: the native proofs below run on
+# the native bindings, as the nested preview (no gsd-media-keys) has them.
+accel_off="$(log_mark)"
+kill "$ACCEL_PID" 2>/dev/null || true
+wait "$ACCEL_PID" 2>/dev/null || true
+ACCEL_PID=""
+log_wait "$accel_off" "tuna-shell-gtk: media keys: no gsd-media-keys, native volume and lock bindings" 10 ||
+    fail G-MEDIA-VOLUME "the shell did not take the media keys back when the stand-in left"
+
+# Native media actions work even without gsd-media-keys. These assert
+# the actual asynchronous backend mutations, including GNOME's unmute rule.
+touch "$TUNA_MEDIA_DIAGNOSTICS"
+media_mark() { "$PY" "$ROOT/scripts/lib/media-causal-trace.py" "$ARTIFACTS" marker "$$" "$1"; }
+media_mark begin
+MEDIA_SHELL_PID="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk)" ||
+    fail G-MEDIA-VOLUME "expected exactly one owned shell"
+case "$MEDIA_SHELL_PID" in
+    ''|0|*[!0-9]*) fail G-MEDIA-VOLUME "expected exactly one owned shell" ;;
+esac
+"$PY" - "$MEDIA_SHELL_PID" "$ARTIFACTS/media-completion-owner.json" <<'PY_MEDIA_OWNER'
+import json, pathlib, sys
+pid = int(sys.argv[1])
+fields = (pathlib.Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+pathlib.Path(sys.argv[2]).write_text(json.dumps({'pid': pid, 'start_ticks': int(fields[19])}) + '\n')
+PY_MEDIA_OWNER
+MEDIA_SINCE=0
+MEDIA_KIND=idle
+media_wait() {
+    policy="$(gsettings get org.gnome.desktop.sound allow-volume-above-100-percent)"
+    "$PY" "$ROOT/scripts/lib/media-completion-barrier.py" --log "$LOG" \
+        --pid "$MEDIA_SHELL_PID" --owner "$ARTIFACTS/media-completion-owner.json" \
+        --since "$MEDIA_SINCE" --kind "$MEDIA_KIND" --policy "$policy" \
+        --receipt "$ARTIFACTS/media-completion-last.json" ||
+        fail G-MEDIA-VOLUME "actual owned key/clamp callbacks did not settle"
+}
+media_policy() {
+    old_policy="$(gsettings get org.gnome.desktop.sound allow-volume-above-100-percent)"
+    if [ "$old_policy" != "$1" ]; then
+        MEDIA_SINCE="$("$PY" -c 'import time; print(time.monotonic_ns())')"
+        MEDIA_KIND=clamp
+    fi
+    tuna_gsettings_set org.gnome.desktop.sound allow-volume-above-100-percent "$1"
+    media_wait
+}
+media_key() {
+    MEDIA_SINCE="$("$PY" -c 'import time; print(time.monotonic_ns())')"
+    MEDIA_KIND=key
+    xdotool key "$@"
+    media_wait
+}
+media_baseline() {
+    media_wait
+    echo "$1" >"$VOLUME_FILE"
+}
+# Force one real settings callback before the first baseline; no value/idle
+# inference and no dependency on incidental AudioUi monitor polling.
+original_policy="$(gsettings get org.gnome.desktop.sound allow-volume-above-100-percent)"
+if [ "$original_policy" = false ]; then media_policy true; else media_policy false; fi
+media_policy "$original_policy"
+media_baseline 0.40
+echo 0 >"$VOLUME_MUTED_FILE"
+media_key XF86AudioRaiseVolume
+media_volume 0.4600 || fail G-MEDIA-VOLUME "volume up did not apply the 6% step"
+media_key XF86AudioLowerVolume
+media_volume 0.4000 || fail G-MEDIA-VOLUME "volume down did not apply the 6% step"
+media_key shift+XF86AudioRaiseVolume
+media_volume 0.4200 || fail G-MEDIA-VOLUME "precise volume up did not use 2%"
+media_key XF86AudioMute
+for _ in $(seq 1 30); do [ "$(cat "$VOLUME_MUTED_FILE")" = 1 ] && break; sleep 0.1; done
+[ "$(cat "$VOLUME_MUTED_FILE")" = 1 ] || fail G-MEDIA-VOLUME "volume mute did not mute"
+media_key XF86AudioRaiseVolume
+for _ in $(seq 1 30); do [ "$(cat "$VOLUME_MUTED_FILE")" = 0 ] && break; sleep 0.1; done
+if [ "$(cat "$VOLUME_MUTED_FILE")" != 0 ] || [ "$(cat "$VOLUME_FILE")" != 0.4200 ]; then
+    fail G-MEDIA-VOLUME "unmuting increased or lost the existing volume"
+fi
+media_key XF86AudioMicMute
+for _ in $(seq 1 30); do [ "$(cat "$MIC_MUTED_FILE")" = 1 ] && break; sleep 0.1; done
+[ "$(cat "$MIC_MUTED_FILE")" = 1 ] || fail G-MEDIA-VOLUME "microphone mute did not mute"
+media_key XF86AudioMicMute
+for _ in $(seq 1 30); do [ "$(cat "$MIC_MUTED_FILE")" = 0 ] && break; sleep 0.1; done
+[ "$(cat "$MIC_MUTED_FILE")" = 0 ] || fail G-MEDIA-VOLUME "microphone unmute did not unmute"
+
 # This headed fixture uses a wpctl stand-in; the native VM separately checks
 # actual HDA/PipeWire channel volume. Same live shell and real hardware keys.
 SOUND_SCHEMA=org.gnome.desktop.sound
@@ -24,7 +133,7 @@ media_baseline 0.98
 media_key XF86AudioRaiseVolume
 media_volume 1.0000 || fail G-MEDIA-AMPLIFICATION "live disable did not restore the ordinary limit"
 media_mark amplification-reset-before
-gsettings reset "$SOUND_SCHEMA" allow-volume-above-100-percent
+tuna_gsettings_reset "$SOUND_SCHEMA" allow-volume-above-100-percent
 media_mark amplification-reset-after
 media_baseline 0.4200
 media_mark baseline-written
@@ -33,7 +142,7 @@ pass G-MEDIA-AMPLIFICATION "same shell follows live opt-in and reset; native VM 
 # Live rebinding and an empty static array must take effect without restart.
 MEDIA_SCHEMA=org.gnome.settings-daemon.plugins.media-keys
 media_mark static-disable-before
-gsettings set "$MEDIA_SCHEMA" volume-up-static '[]'
+tuna_gsettings_set "$MEDIA_SCHEMA" volume-up-static '[]'
 media_mark static-disable-after
 sleep 0.7
 media_mark disabled-key-before
@@ -44,17 +153,17 @@ sleep 0.7
 media_mark disabled-check
 snapshot_state "$CSTATE" "$ARTIFACTS/media-after-disabled-key.json"
 [ "$(cat "$VOLUME_FILE")" = 0.4200 ] || fail G-MEDIA-VOLUME "an explicitly disabled hardware key still changed volume"
-gsettings set "$MEDIA_SCHEMA" volume-up "['F8']"
-gsettings set "$MEDIA_SCHEMA" volume-step 10
+tuna_gsettings_set "$MEDIA_SCHEMA" volume-up "['F8']"
+tuna_gsettings_set "$MEDIA_SCHEMA" volume-step 10
 sleep 0.7
 MEDIA_SINCE="$("$PY" -c 'import time; print(time.monotonic_ns())')"
 MEDIA_KIND=key
 fkey_tap "" ffc5 || fail G-MEDIA-VOLUME "F8 tap failed"
 media_wait
 media_volume 0.5200 || fail G-MEDIA-VOLUME "live rebound volume key ignored the configured step"
-gsettings reset "$MEDIA_SCHEMA" volume-up
-gsettings reset "$MEDIA_SCHEMA" volume-up-static
-gsettings reset "$MEDIA_SCHEMA" volume-step
+tuna_gsettings_reset "$MEDIA_SCHEMA" volume-up
+tuna_gsettings_reset "$MEDIA_SCHEMA" volume-up-static
+tuna_gsettings_reset "$MEDIA_SCHEMA" volume-step
 sleep 0.7
 media_baseline 0.4200
 scrot "$ARTIFACTS/media-volume-osd.png" >/dev/null
@@ -307,22 +416,22 @@ WWW_DESKTOP
     gsd_old_terminal=""
     if gsettings range org.gnome.settings-daemon.plugins.media-keys terminal >/dev/null 2>&1; then
         gsd_old_terminal=1
-        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal "[]"
-        gsettings set org.gnome.settings-daemon.plugins.media-keys terminal-static "[]" 2>/dev/null || true
+        tuna_gsettings_set org.gnome.settings-daemon.plugins.media-keys terminal "[]"
+        tuna_gsettings_set org.gnome.settings-daemon.plugins.media-keys terminal-static "[]" 2>/dev/null || true
         sleep 1
     fi
-    gsettings set "$gsd_custom" name 'Terminal'
-    gsettings set "$gsd_custom" command "touch $gsd_custom_marker"
-    gsettings set "$gsd_custom" binding '<Control><Alt>t'
-    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$gsd_custom_path']"
+    tuna_gsettings_set "$gsd_custom" name 'Terminal'
+    tuna_gsettings_set "$gsd_custom" command "touch $gsd_custom_marker"
+    tuna_gsettings_set "$gsd_custom" binding '<Control><Alt>t'
+    tuna_gsettings_set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$gsd_custom_path']"
     sleep 2
     xdotool key ctrl+alt+t
     gsd_until 10 test -e "$gsd_custom_marker" ||
         fail G-GSD-CUSTOM "Ctrl+Alt+T did not run the custom shortcut's command"
-    gsettings reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+    tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
     if [ -n "$gsd_old_terminal" ]; then
-        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal
-        gsettings reset org.gnome.settings-daemon.plugins.media-keys terminal-static 2>/dev/null || true
+        tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys terminal
+        tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys terminal-static 2>/dev/null || true
     fi
     pass G-GSD-CUSTOM "Bluefin's Ctrl+Alt+T custom shortcut runs its command through gsd-media-keys' grab"
 
@@ -485,8 +594,8 @@ keyboard_panel_menu_proof
 keyboard_ctrl_alt_tab_proof
 keyboard_grid_home_end_proof
 # Both directions are rebound, then walk every overview state.
-gsettings set org.gnome.shell.keybindings shift-overview-up "['<Super>F8']"
-gsettings set org.gnome.shell.keybindings shift-overview-down "['<Super>F7']"
+tuna_gsettings_set org.gnome.shell.keybindings shift-overview-up "['<Super>F8']"
+tuna_gsettings_set org.gnome.shell.keybindings shift-overview-down "['<Super>F7']"
 sleep 1.5
 fkey_tap Super_L ffc5 || fail G-OVERVIEW-STATE-KEYS "Super+F8 tap failed"
 cstate '.overview_open and (.overview_app_grid | not)' "picker" || fail G-OVERVIEW-STATE-KEYS "up did not open the picker"
@@ -496,8 +605,8 @@ fkey_tap Super_L ffc4 || fail G-OVERVIEW-STATE-KEYS "Super+F7 tap failed"
 cstate '.overview_open and (.overview_app_grid | not)' "picker again" || fail G-OVERVIEW-STATE-KEYS "down did not return to picker"
 fkey_tap Super_L ffc4 || fail G-OVERVIEW-STATE-KEYS "Super+F7 tap failed"
 cstate '(.overview_open | not)' "session" || fail G-OVERVIEW-STATE-KEYS "down did not return to session"
-gsettings reset org.gnome.shell.keybindings shift-overview-up
-gsettings reset org.gnome.shell.keybindings shift-overview-down
+tuna_gsettings_reset org.gnome.shell.keybindings shift-overview-up
+tuna_gsettings_reset org.gnome.shell.keybindings shift-overview-down
 pass G-OVERVIEW-STATE-KEYS "rebound up/down keys walk session, picker, apps and back"
 
 # GNOME's window menu on a header bar's right click: Always on Top, then
@@ -512,12 +621,6 @@ pick_alpha() {
     # shellcheck disable=SC2086
     xdotool mousemove --window "$WID" $alpha click 1
     cstate '(.overview_open | not) and .overview_progress == 0 and .focused_app_id == "tuna-test-alpha"' "alpha"
-}
-window_menu() {
-    header="$(jq -r '.focused_rect | "\(.[0] + 60) \(.[1] + 20)"' "$CSTATE")"
-    # shellcheck disable=SC2086
-    xdotool mousemove --window "$WID" $header click 3
-    sleep 1.5
 }
 pick_alpha || fail G-WINDOW-MENU "could not focus Alpha from the overview"
 alpha_id="$(jq -r .focused "$CSTATE")"
@@ -593,8 +696,8 @@ pass G-EXT-RESTORE "Tiling Shell's cleared maximize and toggle-tiled-left came b
 # G-WM-KEYS-PARITY: GNOME 51's other window keys, bound the way Dakota
 # binds show-desktop (Super+D) and as a user binds toggle-fullscreen.
 parity_mark="$(log_mark)"
-gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
-gsettings set org.gnome.desktop.wm.keybindings toggle-fullscreen "['<Super>F11']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-fullscreen "['<Super>F11']"
 log_wait "$parity_mark" "tuna-shell-gtk: keybindings:" 10 ||
     fail G-WM-KEYS-PARITY "the shell did not regrab after show-desktop and toggle-fullscreen were bound"
 sleep 1
@@ -611,8 +714,8 @@ cstate ".focused_rect[2] == $WIDTH and .focused_rect[3] == $HEIGHT and .focused_
     fail G-WM-KEYS-PARITY "Super+F11 (toggle-fullscreen) did not fullscreen"
 fkey_tap Super_L ffc8 || fail G-WM-KEYS-PARITY "Super+F11 tap failed"
 cstate ".focused_rect[3] != $HEIGHT" "restored" || fail G-WM-KEYS-PARITY "Super+F11 again did not leave fullscreen"
-gsettings reset org.gnome.desktop.wm.keybindings show-desktop
-gsettings reset org.gnome.desktop.wm.keybindings toggle-fullscreen
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings show-desktop
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings toggle-fullscreen
 sleep 1
 pass G-WM-KEYS-PARITY "Super+D shows the desktop and brings it back; a bound toggle-fullscreen fullscreens and restores"
 
@@ -620,7 +723,7 @@ pass G-WM-KEYS-PARITY "Super+D shows the desktop and brings it back; a bound tog
 # compositor's defaults standing aside: rebinding maximize moves it.
 cstate ".focused_rect[2] != $WIDTH" "not maximized" ||
     fail G-WM-REBIND "the focused window is maximized before the test"
-gsettings set org.gnome.desktop.wm.keybindings maximize "['<Super>F9']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "['<Super>F9']"
 for _ in $(seq 1 20); do grep -qF 'maximize on ["<Super>F9"]' "$LOG" && break; sleep 0.3; done
 sleep 0.5
 xdotool key super+Up
@@ -631,7 +734,7 @@ fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
 cstate ".focused_rect[2] == $WIDTH" "rebound" || fail G-WM-REBIND "Super+F9 did not maximize"
 xdotool key super+Down
 cstate ".focused_rect[2] != $WIDTH" "restored" || fail G-WM-REBIND "Super+Down did not restore"
-gsettings reset org.gnome.desktop.wm.keybindings maximize
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
 sleep 1
 pass G-WM-REBIND "GNOME's maximize key rebinds: the old chord stops and the new one maximizes"
 
@@ -722,7 +825,7 @@ cstate '.animation_clock_manual | not' "size change clock released" ||
     fail G-SIZE-CHANGE-ANIM "removing the clock file did not resume real time"
 # Reduced motion (fade-only): the window is in place at once and only
 # the old frame fades, still 250 ms.
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 cstate '.motion_policy == "fade-only"' "size change fade-only" ||
     fail G-SIZE-CHANGE-ANIM "Reduced Motion did not reach the compositor"
 size_change_faded() {
@@ -736,11 +839,11 @@ size_change_faded maximize-fade ||
 size_change super+Down unmaximize-fade || fail G-SIZE-CHANGE-ANIM "Super+Down under Reduced Motion left no record"
 size_change_faded unmaximize-fade ||
     fail G-SIZE-CHANGE-ANIM "Reduced Motion unmaximize moved instead of fading: $(cat "$ARTIFACTS/size-change-unmaximize-fade.json")"
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
 cstate '.motion_policy == "full"' "size change full motion" ||
     fail G-SIZE-CHANGE-ANIM "resetting Reduced Motion did not restore full motion"
 # Animations off: the layout lands at once and the change is skipped.
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not)' "size change animations off" ||
     fail G-SIZE-CHANGE-ANIM "enable-animations false did not reach the compositor"
 size_change super+Up maximize-off || fail G-SIZE-CHANGE-ANIM "Super+Up with animations off left no record"
@@ -751,7 +854,7 @@ size_change super+Down unmaximize-off || fail G-SIZE-CHANGE-ANIM "Super+Down wit
 jq -e '.outcome == "skipped" and .reason == "animations-off"' \
     "$ARTIFACTS/size-change-unmaximize-off.json" >/dev/null ||
     fail G-SIZE-CHANGE-ANIM "with animations off the unmaximize was not instant"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled' "size change animations on" ||
     fail G-SIZE-CHANGE-ANIM "enable-animations true did not reach the compositor"
 snapshot_state "$CSTATE" "$ARTIFACTS/size-change.json"
@@ -759,14 +862,14 @@ pass G-SIZE-CHANGE-ANIM "maximize, unmaximize and half-tiling ease 250 ms from t
 
 # The switcher's keys rebind too: switch-applications on Ctrl+J steps
 # and commits on Control's release, and Alt+Tab is left to apps.
-gsettings set org.gnome.desktop.wm.keybindings switch-applications "['<Control>j']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-applications "['<Control>j']"
 sleep 1.5
-steps="$(grep -c 'switcher Step' "$LOG")"
+steps="$(grep -c 'switcher Step' "$LOG" || true)"
 xdotool key alt+Tab
 sleep 1
 [ "$(grep -c 'switcher Step' "$LOG")" = "$steps" ] ||
     fail G-SWITCHER-REBIND "Alt+Tab still stepped the switcher after switch-applications moved"
-commits="$(grep -c 'switcher Commit' "$LOG")"
+commits="$(grep -c 'switcher Commit' "$LOG" || true)"
 xdotool keydown Control_L
 xdotool key j
 sleep 0.5
@@ -776,7 +879,7 @@ sleep 1
     fail G-SWITCHER-REBIND "Ctrl+J did not step the switcher"
 [ "$(grep -c 'switcher Commit' "$LOG")" -gt "$commits" ] ||
     fail G-SWITCHER-REBIND "releasing Control did not commit the switcher"
-gsettings reset org.gnome.desktop.wm.keybindings switch-applications
+tuna_gsettings_reset org.gnome.desktop.wm.keybindings switch-applications
 sleep 1
 pass G-SWITCHER-REBIND "GNOME's switch-applications rebinds: Ctrl+J steps and commits, Alt+Tab goes to apps"
 
@@ -815,7 +918,7 @@ EOF
     [ -n "$fp_dy" ] || fail "$1" "no bare desktop point to move the pointer to"
     xdotool mousemove --window "$WID" "$fp_dx" "$fp_dy"
 }
-gsettings set org.gnome.desktop.wm.preferences focus-mode sloppy
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-mode sloppy
 fp_policy '.focus_mode == "sloppy"' "sloppy" G-FOCUS-SLOPPY "focus-mode sloppy never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -841,8 +944,8 @@ $("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_top")
 EOF
 xdotool mousemove --window "$WID" "$fp_x" "$fp_y"
 cstate ".focused == $fp_top" "top focused" || fail G-FOCUS-AUTORAISE "sloppy focus did not return to the top window"
-gsettings set org.gnome.desktop.wm.preferences auto-raise-delay 600
-gsettings set org.gnome.desktop.wm.preferences auto-raise true
+tuna_gsettings_set org.gnome.desktop.wm.preferences auto-raise-delay 600
+tuna_gsettings_set org.gnome.desktop.wm.preferences auto-raise true
 fp_policy '.auto_raise and .auto_raise_delay_ms == 600' "auto-raise" G-FOCUS-AUTORAISE "auto-raise never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -856,11 +959,11 @@ fp_ms=$((($(date +%s%N) - fp_t0) / 1000000))
 # Observed by polling, so never earlier than the raise itself; the 100 ms
 # margin covers the enter preceding the clock read.
 [ "$fp_ms" -ge 500 ] || fail G-FOCUS-AUTORAISE "raised after ${fp_ms} ms, before the 600 ms auto-raise-delay"
-gsettings reset org.gnome.desktop.wm.preferences auto-raise
-gsettings reset org.gnome.desktop.wm.preferences auto-raise-delay
+tuna_gsettings_reset org.gnome.desktop.wm.preferences auto-raise
+tuna_gsettings_reset org.gnome.desktop.wm.preferences auto-raise-delay
 pass G-FOCUS-AUTORAISE "auto-raise lifts the sloppily focused window after auto-raise-delay (${fp_ms} ms observed)"
 
-gsettings set org.gnome.desktop.wm.preferences focus-mode mouse
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-mode mouse
 fp_policy '.focus_mode == "mouse" and (.auto_raise | not)' "mouse" G-FOCUS-MOUSE "focus-mode mouse never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -872,8 +975,8 @@ fp_desktop G-FOCUS-MOUSE
 cstate '.focused == null' "mouse desktop" || fail G-FOCUS-MOUSE "mouse focus kept focus over the desktop"
 pass G-FOCUS-MOUSE "mouse focus focuses the entered window and drops focus over the desktop"
 
-gsettings set org.gnome.desktop.wm.preferences focus-mode click
-gsettings set org.gnome.desktop.wm.preferences raise-on-click false
+tuna_gsettings_set org.gnome.desktop.wm.preferences focus-mode click
+tuna_gsettings_set org.gnome.desktop.wm.preferences raise-on-click false
 fp_policy '.focus_mode == "click" and (.raise_on_click | not)' "no raise" G-FOCUS-RAISE-ON-CLICK "raise-on-click false never reached the compositor"
 read -r fp_id fp_x fp_y <<EOF
 $(fp_beneath)
@@ -887,7 +990,7 @@ cstate ".focused == $fp_id" "clicked" || fail G-FOCUS-RAISE-ON-CLICK "the click 
 sleep 1
 cstate ".focused == $fp_id and .stacking[-1] != $fp_id" "clicked beneath" 2 ||
     fail G-FOCUS-RAISE-ON-CLICK "raise-on-click false still raised the clicked window"
-gsettings reset org.gnome.desktop.wm.preferences raise-on-click
+tuna_gsettings_reset org.gnome.desktop.wm.preferences raise-on-click
 fp_policy '.raise_on_click' "raise" G-FOCUS-RAISE-ON-CLICK "raise-on-click true never reached the compositor"
 xdotool click 1
 cstate ".stacking[-1] == $fp_id" "click raised" ||
@@ -897,7 +1000,7 @@ pass G-FOCUS-RAISE-ON-CLICK "raise-on-click false focuses the clicked window ben
 # mouse-button-modifier '<Alt>': Super+drag is an ordinary client drag,
 # Alt+drag moves the window; resize-with-right-button: Alt+right resizes
 # from the pressed third and Alt+middle opens the window menu.
-gsettings set org.gnome.desktop.wm.preferences mouse-button-modifier '<Alt>'
+tuna_gsettings_set org.gnome.desktop.wm.preferences mouse-button-modifier '<Alt>'
 fp_policy '.modifier == 8' "alt modifier" G-FOCUS-MODIFIER "mouse-button-modifier <Alt> never reached the compositor"
 fp_rect() {
     jq -r ".windows[] | select(.id == $fp_id) | .rect | \"\(.[0]) \(.[1]) \(.[2]) \(.[3])\"" "$CSTATE"
@@ -921,7 +1024,7 @@ xdotool mousemove_relative -- 40 30
 xdotool mouseup 1 keyup Alt_L
 cstate ".windows | any(.id == $fp_id and .rect[0] == $((fp_rx + 40)) and .rect[1] == $((fp_ry + 30)))" "alt drag" ||
     fail G-FOCUS-MODIFIER "Alt+drag did not move the window by the drag distance"
-gsettings set org.gnome.desktop.wm.preferences resize-with-right-button true
+tuna_gsettings_set org.gnome.desktop.wm.preferences resize-with-right-button true
 fp_policy '.resize_with_right_button' "right resize" G-FOCUS-MODIFIER "resize-with-right-button never reached the compositor"
 read -r fp_x fp_y <<EOF
 $("$PY" "$FOCUS_POINTS" "$CSTATE" visible "$fp_id" br)
@@ -942,7 +1045,7 @@ xdotool key Escape
 sleep 1
 pass G-FOCUS-MODIFIER "mouse-button-modifier <Alt> moves windows (Super no longer does); resize-with-right-button resizes on the right button and shows the menu on the middle one"
 for fp_key in focus-mode auto-raise auto-raise-delay raise-on-click mouse-button-modifier resize-with-right-button; do
-    gsettings reset org.gnome.desktop.wm.preferences "$fp_key"
+    tuna_gsettings_reset org.gnome.desktop.wm.preferences "$fp_key"
 done
 fp_policy '.focus_mode == "click" and .raise_on_click and .modifier == 64 and (.resize_with_right_button | not) and (.auto_raise | not)' \
     "defaults" G-FOCUS-MODIFIER "the focus policy did not return to GNOME's defaults"
@@ -968,7 +1071,7 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
     grep -q ready "$ARTIFACTS/ibus-engine.log" || fail G-IME "the test engine did not register with IBus"
     IME_OUT="$ARTIFACTS/ime.txt"
     rm -f "$IME_OUT"
-    focused_before="$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG")"
+    focused_before="$(grep -c 'tuna-ibus-bridge: text field focused' "$LOG" || true)"
     WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-ime-window.py" "$IME_OUT" \
         >"$ARTIFACTS/ime-window.log" 2>&1 &
     IME_WINDOW="$!"
@@ -1331,17 +1434,17 @@ fw="$(jq -r '.focused_rect[2]' "$CSTATE")"
 # ring (focus-indicator 'ring') changes the 4px beside it.
 cstate '.focus_indicator == "paperwm" and .selection_rect == .focused_rect' "selection on the focused column" ||
     fail G-SCROLL-SELECTION "the PaperWM selection does not frame the focused column: $(jq -c '{focus_indicator, selection_rect, focused_rect}' "$CSTATE")"
-gsettings set org.tuna.shell.strip focus-indicator none
+tuna_gsettings_set org.tuna.shell.strip focus-indicator none
 cstate '.focus_indicator == "none" and .selection_rect == null' "no indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'none' was not applied live"
 sleep 0.5
 scrot "$ARTIFACTS/24j-scroll-none.png" >/dev/null
-gsettings set org.tuna.shell.strip focus-indicator ring
+tuna_gsettings_set org.tuna.shell.strip focus-indicator ring
 cstate '.focus_indicator == "ring"' "ring indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'ring' was not applied live"
 sleep 0.5
 scrot "$ARTIFACTS/24j-scroll-ring.png" >/dev/null
-gsettings set org.tuna.shell.strip focus-indicator paperwm
+tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"
 # Summed |RGB| difference between pixel $3,$4 of frame $1 and $5,$6 of $2.
@@ -1485,6 +1588,7 @@ cstate "(.strip_swipe | not) and .focused != $swipe_first and .strip_offset > 0 
     fail G-SCROLL-SWIPE "a three-finger flick did not snap the strip and move focus"
 strip_whole "swipe-focused column whole" || fail G-SCROLL-SWIPE "the swipe-focused column is not whole"
 snapshot_state "$CSTATE" "$ARTIFACTS/scroll-swipe-snapped.json"
+full_column="$(jq '.focused' "$ARTIFACTS/scroll-swipe-snapped.json")"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600
@@ -1507,7 +1611,12 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
 pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
-# niri's Mod+F maximize-column and Mod+C center-column (#1648).
+# niri's Mod+F maximize-column and Mod+C center-column (#1648). Closing
+# the overview gives focus back asynchronously ("overview focus
+# restored"), so wait for the column the swipe snapped to before reading
+# the width Super+F must give back.
+cstate ".focused == $full_column and .focused_rect != null" "focus back after the overview" ||
+    fail G-SCROLL-FULL-CENTER "focus did not return to column $full_column after the overview closed"
 full_before="$(jq '.focused_rect[2]' "$CSTATE")"
 xdotool key super+f
 cstate ".focused_rect[2] == $((WIDTH - 32)) and .focused_rect[0] == 16" "Super+F full width" ||
@@ -1617,10 +1726,10 @@ strip_key() {
     done
 }
 strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
-gsettings set org.tuna.shell.strip enabled true
+tuna_gsettings_set org.tuna.shell.strip enabled true
 cstate '.session_mode == "scroll"' "scroll from the key" ||
     fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
-gsettings set org.tuna.shell.strip enabled false
+tuna_gsettings_set org.tuna.shell.strip enabled false
 cstate '.session_mode == "gnome"' "floating from the key" ||
     fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -1763,13 +1872,13 @@ pass G-WS-DOTS-CLOCK "the Activities dots match panel.js 51 at 0/125/250 ms of a
 ws_clock=2000
 for ws_policy in reduce off; do
     if [ "$ws_policy" = reduce ]; then
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
         cstate '.motion_policy == "fade-only"' "reduced popup" ||
             fail G-WS-POPUP-POLICY "Reduced Motion did not reach the session"
         ws_fade=100
     else
-        gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-        gsettings set org.gnome.desktop.interface enable-animations false
+        tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations false
         cstate '.motion_policy == "off"' "popup animations off" ||
             fail G-WS-POPUP-POLICY "enable-animations false did not reach the session"
         ws_fade=0
@@ -1797,7 +1906,7 @@ for ws_policy in reduce off; do
     anim_clock "$ws_clock"
     ws_check line "ws-popup hidden" || fail G-WS-POPUP-POLICY "$ws_policy: the second popup did not hide"
 done
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "popup motion restored" || fail G-WS-POPUP-POLICY "could not restore motion"
 real_clock || fail G-WS-POPUP-CLOCK "removing the clock file did not resume real time"
 pass G-WS-POPUP-POLICY "Reduced Motion keeps the popup's 100 ms fade, animations off show and hide it at once"
@@ -1861,8 +1970,8 @@ fi
 slide_dynamic="$(gsettings get org.gnome.mutter dynamic-workspaces)"
 slide_num="$(gsettings get org.gnome.desktop.wm.preferences num-workspaces)"
 slide_count="$(jq '.workspaces | length' "$CSTATE")"
-gsettings set org.gnome.desktop.wm.preferences num-workspaces $((slide_home + 3))
-gsettings set org.gnome.mutter dynamic-workspaces false
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces $((slide_home + 3))
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
 cstate ".multitasking.dynamic_workspaces == false and (.workspaces | length) == $((slide_home + 3)) and .active_workspace == $slide_home" "fixed slide workspaces" ||
     fail G-WORKSPACE-SLIDE "could not hold $((slide_home + 3)) fixed workspaces for the double press"
 anim_clock 11000
@@ -1899,12 +2008,12 @@ while [ "$(jq -r '.active_workspace' "$CSTATE")" != "$slide_home" ]; do
     anim_clock "$slide_clock"
     cstate '.workspace_slide.in_flight == null' "stepped home" || fail G-WORKSPACE-SLIDE "the slide back did not settle"
 done
-gsettings set org.gnome.mutter dynamic-workspaces "$slide_dynamic"
-gsettings set org.gnome.desktop.wm.preferences num-workspaces "$slide_num"
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces "$slide_dynamic"
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces "$slide_num"
 cstate ".multitasking.dynamic_workspaces == $slide_dynamic and (.workspaces | length) == $slide_count and .active_workspace == $slide_home" "slide workspaces restored" ||
     fail G-WORKSPACE-SLIDE "could not restore the workspaces after the double press"
 # Reduced motion keeps fades: the workspaces crossfade in place.
-gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 cstate '.motion_policy == "fade-only"' "fade-only slide" ||
     fail G-WORKSPACE-SLIDE "reduced motion did not reach the compositor"
 anim_clock 14000
@@ -1930,8 +2039,8 @@ if ! slide_settled "$slide_home" "crossfade back"; then
     anim_clock 15100
     slide_settled "$slide_home" "crossfade back" || fail G-WORKSPACE-SLIDE "could not crossfade back"
 fi
-gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not)' "slide animations off" ||
     fail G-WORKSPACE-SLIDE "enable-animations false did not reach the compositor"
 xdotool key super+Page_Down
@@ -1941,7 +2050,7 @@ jq -e '.motion == "off" and .frames == 0 and .elapsed_ms == 0' "$ARTIFACTS/works
     fail G-WORKSPACE-SLIDE "the switch animated with animations off: $(cat "$ARTIFACTS/workspace-slide-off.json")"
 xdotool key super+Page_Up
 slide_settled "$slide_home" "instant back" || fail G-WORKSPACE-SLIDE "could not return home with animations off"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled and .motion_policy == "full"' "slide animations restored" ||
     fail G-WORKSPACE-SLIDE "could not restore animations"
 rm -f "$TUNA_ANIMATION_CLOCK"
@@ -1952,21 +2061,6 @@ sleep 1
 # Exercise the normal three-finger handler with nested synthetic phases.
 # Physical touchpad/libinput qualification remains a separate hardware gate.
 swipe_sequence=100
-# The input file is a single slot the compositor polls each tick: wait
-# until it has read a phase before writing the next one, so a slow tick
-# can never drop a begin (a lost begin leaves the whole swipe ignored).
-swipe_consumed() {
-    cstate ".proof_swipe_sequence == $1" "swipe phase $1 consumed" 5 ||
-        fail G-SWIPE-INPUT "the compositor never read synthetic swipe phase $1"
-}
-swipe_phase() {
-    swipe_sequence=$((swipe_sequence + 1))
-    printf '{"phase":"%s","dx":%s,"dy":%s,"sequence":%s}\n' \
-        "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
-    mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
-    swipe_consumed "$swipe_sequence"
-    sleep 0.2
-}
 gesture_home="$(jq -r '.active_workspace' "$CSTATE")"
 # GNOME commits a slow release past half a workspace (400px of travel).
 swipe_phase begin 0 0
@@ -2099,12 +2193,12 @@ anim_clock "$ws_clock"
 pass G-WS-DOTS-SWIPE "the Activities dots follow a held swipe (0.25, 0.4 of a workspace) and settle on its release with the strip's own ease-out-cubic time, back on a slow lift and over on a flick"
 for ws_policy in reduce off; do
     if [ "$ws_policy" = reduce ]; then
-        gsettings set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+        tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
         cstate '.motion_policy == "fade-only"' "reduced swipe dots" ||
             fail G-WS-DOTS-SWIPE-POLICY "Reduced Motion did not reach the session"
     else
-        gsettings reset org.gnome.desktop.a11y.interface reduced-motion
-        gsettings set org.gnome.desktop.interface enable-animations false
+        tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+        tuna_gsettings_set org.gnome.desktop.interface enable-animations false
         cstate '.motion_policy == "off"' "swipe dots animations off" ||
             fail G-WS-DOTS-SWIPE-POLICY "enable-animations false did not reach the session"
     fi
@@ -2127,7 +2221,7 @@ for ws_policy in reduce off; do
     anim_clock "$ws_clock"
     slide_settled "$gesture_home" "$ws_policy: settled" || fail G-WS-DOTS-SWIPE-POLICY "$ws_policy: the swipe did not settle"
 done
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "swipe dots motion restored" || fail G-WS-DOTS-SWIPE-POLICY "could not restore motion"
 real_clock || fail G-WS-DOTS-SWIPE "removing the clock file did not resume real time"
 pass G-WS-DOTS-SWIPE-POLICY "under Reduced Motion and animations off a held swipe still slides the strip and moves the dots with the fingers; the release snaps the dots (and, with animations off, the strip)"
@@ -2135,7 +2229,7 @@ pass G-WS-DOTS-SWIPE-POLICY "under Reduced Motion and animations off a held swip
 # GNOME sets the overview's state adjustment straight from a held swipe
 # (overview.js:359-380), so it follows the fingers with animations off
 # too; only the release's ease drops to 0 ms (animationUtils.js:23-33).
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not) and .overview_progress == 0' "animations-off swipe ready" ||
     fail G-SWIPE-REDUCED-MOTION "live animations setting did not arrive"
 swipe_phase begin 0 0
@@ -2154,7 +2248,7 @@ snapshot_state "$CSTATE" "$ARTIFACTS/swipe-reduced-motion-held-down.json"
 swipe_phase end 0 0
 cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.release.duration_ms == 0' "animations-off down released" ||
     fail G-SWIPE-REDUCED-MOTION "downward release did not close the overview at once"
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled' "gesture animations restored" ||
     fail G-SWIPE-REDUCED-MOTION "could not restore animation setting"
 pass G-SWIPE-REDUCED-MOTION "with animations off up/down gestures follow the fingers while held and land at once"
@@ -2189,6 +2283,133 @@ jq -e '
 ' "$CSTATE" >/dev/null ||
     fail G-OVERVIEW-EASING "drawn progress did not follow out-sine opening and out-quad closing"
 pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition"
+
+# GNOME 51's top panel fades between #000000 and transparent over 250 ms
+# ease-out-quad as the overview opens and closes (_panel.scss:11-18).
+# The fade runs on the frozen proof clock (TUNA_ANIMATION_CLOCK); Reduced
+# Motion keeps it and animations off lands it at once (#499).
+motion_policy Full
+anim_clock 0
+cstate '.animation_clock_manual' "frozen panel clock" ||
+    fail G-PANEL-TRANSITION "the clock file did not freeze animation time"
+panel_clock=0
+panel_after() {
+    panel_clock=$((panel_clock + $1))
+    anim_clock "$panel_clock"
+}
+scrot "$ARTIFACTS/panel-trans-0ms.png" >/dev/null
+panel_0ms="$(px "$ARTIFACTS/panel-trans-0ms.png" 300 5)"
+[ "$panel_0ms" = "0 0 0" ] ||
+    fail G-PANEL-TRANSITION "panel did not start black ($panel_0ms)"
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "opening the overview did not start the panel's 250 ms fade"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into opening, panel alpha was not ease-out-quad 0.2500"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-open-125ms.png" >/dev/null
+panel_open_mid="$(px "$ARTIFACTS/panel-trans-open-125ms.png" 300 5)"
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "250 ms into opening, the panel did not settle transparent"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-open-250ms.png" >/dev/null
+panel_open_end="$(px "$ARTIFACTS/panel-trans-open-250ms.png" 300 5)"
+# Compositor overview backdrop is rgb(34, 34, 38): 125 ms ease-out-quad
+# puts black panel alpha at 0.25, so rgb is ~75% of the settled pixel.
+"$PY" -c '
+import sys
+mid = [int(x) for x in sys.argv[1].split()]
+end = [int(x) for x in sys.argv[2].split()]
+assert sum(end) > 60, f"settled overview panel not transparent over backdrop: {end}"
+for m, e in zip(mid, end):
+    want = e * 0.75
+    assert 0 < m < e and abs(m - want) <= 4, f"mid {mid} not 75% of {end}"
+' "$panel_open_mid" "$panel_open_end" ||
+    { real_clock; fail G-PANEL-TRANSITION "open pixels did not follow out-quad fade (mid='$panel_open_mid' end='$panel_open_end')"; }
+
+# Closing fades back to #000000 over 250 ms ease-out-quad.
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.0000 to=1.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "closing the overview did not start the panel's 250 ms fade back"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.7500" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms into closing, panel alpha was not ease-out-quad 0.7500"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-close-125ms.png" >/dev/null
+panel_close_mid="$(px "$ARTIFACTS/panel-trans-close-125ms.png" 300 5)"
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "250 ms into closing, the panel did not settle black"; }
+sleep 0.3
+scrot "$ARTIFACTS/panel-trans-close-250ms.png" >/dev/null
+panel_close_end="$(px "$ARTIFACTS/panel-trans-close-250ms.png" 300 5)"
+[ "$panel_close_end" = "0 0 0" ] ||
+    { real_clock; fail G-PANEL-TRANSITION "closed panel did not return to black ($panel_close_end)"; }
+"$PY" -c '
+import sys
+mid = [int(x) for x in sys.argv[1].split()]
+end = [int(x) for x in sys.argv[2].split()]
+for m, e in zip(mid, end):
+    want = e * 0.25
+    assert 0 < m < e and abs(m - want) <= 4, f"close mid {mid} not 25% of {end}"
+' "$panel_close_mid" "$panel_open_end" ||
+    { real_clock; fail G-PANEL-TRANSITION "close pixels did not follow out-quad fade (mid='$panel_close_mid' end='$panel_open_end')"; }
+
+# Reversal mid-fade starts from the currently drawn alpha without jumping.
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "second open did not start"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
+    { real_clock; fail G-PANEL-TRANSITION "second open did not reach 0.2500"; }
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.2500 to=1.0000 ms=250 motion=full clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "closing mid-open did not reverse from alpha=0.2500"; }
+panel_after 250
+log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "reversed close did not settle black"; }
+
+# Reduced Motion keeps the panel's 250 ms fade; animations off is instant.
+motion_policy FadesOnly
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview start from=1.0000 to=0.0000 ms=250 motion=fade-only clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "Reduced Motion dropped the panel's 250 ms fade"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade frame alpha=0.2500" ||
+    { real_clock; fail G-PANEL-TRANSITION "125 ms in under Reduced Motion, panel alpha was not 0.2500"; }
+panel_after 125
+log_wait "$panel_mark" "panel-fade fade settle alpha=0.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion the panel did not settle transparent"; }
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop start from=0.0000 to=1.0000 ms=250 motion=fade-only clock=manual" ||
+    { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion closing did not fade"; }
+panel_after 250
+log_wait "$panel_mark" "panel-fade fade settle alpha=1.0000" ||
+    { real_clock; fail G-PANEL-TRANSITION "under Reduced Motion closing did not settle black"; }
+
+motion_policy Off
+panel_mark="$(log_mark)"
+xdotool key Super_L
+log_wait "$panel_mark" "panel-fade fade to-overview instant to=0.0000 motion=off" ||
+    { real_clock; fail G-PANEL-TRANSITION "with animations off opening did not switch at once"; }
+panel_mark="$(log_mark)"
+xdotool key Escape
+log_wait "$panel_mark" "panel-fade fade to-desktop instant to=1.0000 motion=off" ||
+    { real_clock; fail G-PANEL-TRANSITION "with animations off closing did not switch at once"; }
+
+motion_policy Full
+real_clock || fail G-PANEL-TRANSITION "removing the clock file did not resume real time"
+cstate '(.overview_open | not) and .overview_progress == 0' "panel transition finished closed" ||
+    fail G-PANEL-TRANSITION "the overview stayed open after panel transition checks"
+pass G-PANEL-TRANSITION "panel fades between #000000 ($panel_0ms) and transparent ($panel_open_end) over 250 ms ease-out-quad (mid open=$panel_open_mid, close=$panel_close_mid), reverses smoothly, keeps fade under Reduced Motion, and is instant with animations off"
 
 # A quick upward flick opens the overview from a quarter of the way,
 # as GNOME's swipe tracker projects it, and the fingers' 3.75 px/ms (75
@@ -2440,23 +2661,7 @@ pass G-SCREENSHOT-DENY "direct Screenshot and ScreenshotWindows require trusted 
 # the portal's bus name (ADR 0010 F1) is what the compositor authenticates
 # as the portal: the control shows that identity passes Screenshot, so the
 # refusal is ScreenshotWindows's own.
-PORTAL_BACKEND=/usr/libexec/xdg-desktop-portal-gnome
-[ -x "$PORTAL_BACKEND" ] || PORTAL_BACKEND=/usr/lib/xdg-desktop-portal-gnome
-[ -x "$PORTAL_BACKEND" ] || fail G-SCREENSHOT-WINDOWS-DENY "installed GNOME portal backend missing"
-probe_gio_flags="$(pkg-config --cflags --libs gio-2.0)" || fail G-SCREENSHOT-WINDOWS-DENY "gio-2.0 development files are required"
-# pkg-config returns separate compiler arguments. This script is POSIX sh
-# (no arrays), so xargs splits them onto the compiler command line.
-printf '%s\n' "$probe_gio_flags" | xargs cc -Wall -Wextra -Werror -shared -fPIC -o "$ARTIFACTS/identity-probe.so" \
-    "$ROOT/scripts/lib/tuna-service-identity-probe.c" ||
-    fail G-SCREENSHOT-WINDOWS-DENY "could not build the identity probe"
-portal_probe() {
-    rm -f "$ARTIFACTS/portal-probe-$1.txt"
-    TUNA_PROBE_OUT="$ARTIFACTS/portal-probe-$1.txt" TUNA_PROBE_NAME=org.freedesktop.impl.portal.desktop.gnome \
-        TUNA_PROBE_DEST=org.gnome.Shell.Screenshot TUNA_PROBE_PATH=/org/gnome/Shell/Screenshot \
-        TUNA_PROBE_METHOD="$2" TUNA_PROBE_ARGS="$3" LD_PRELOAD="$ARTIFACTS/identity-probe.so" \
-        "$PORTAL_BACKEND" >"$ARTIFACTS/portal-probe-$1.log" 2>&1 ||
-        fail G-SCREENSHOT-WINDOWS-DENY "the probe did not run inside $PORTAL_BACKEND: $(tail -3 "$ARTIFACTS/portal-probe-$1.log")"
-}
+identity_probe_build
 portal_probe control org.gnome.Shell.Screenshot.Screenshot "(false, false, '$ARTIFACTS/portal-probe-control.png')"
 if ! { grep -q '^accepted (true, ' "$ARTIFACTS/portal-probe-control.txt" && [ -s "$ARTIFACTS/portal-probe-control.png" ]; }; then
     fail G-SCREENSHOT-WINDOWS-DENY "the portal identity was not admitted to Screenshot: $(cat "$ARTIFACTS/portal-probe-control.txt")"
@@ -2781,7 +2986,7 @@ done
 cp "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml"
 scrot "$ARTIFACTS/24-scale-125.png" >/dev/null
 wait_size_marker scaled || fail G-INTROSPECT-SIZE "scaled property and notification did not reach the real client"
-gsettings set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
 cstate '(.animations_enabled | not)' "still monitors" ||
     fail G-MONITOR-TRANSITION "enable-animations false did not reach the compositor"
 screen_started=$(tval monitor_change started)
@@ -2795,7 +3000,7 @@ if ! { cstate '(.display_config.awaiting_confirmation | not)' "temporary" 5 &&
     cmp -s "$XDG_CONFIG_HOME/tuna/monitors.xml" "$ARTIFACTS/monitors-kept.xml"; }; then
     fail G-DISPLAY-SETTINGS "a temporary change asked for confirmation or was saved"
 fi
-gsettings set org.gnome.desktop.interface enable-animations true
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.animations_enabled' "monitor motion restored" ||
     fail G-MONITOR-TRANSITION "enable-animations true did not reach the compositor"
 pass G-MONITOR-TRANSITION "a monitor change fades the old screen out over 750 ms, then nothing animates; none with animations off"
@@ -2838,13 +3043,436 @@ pass G-DISPLAY-SETTINGS "GetCurrentState lists Mutter's modes and scales; verify
 # the monitor to 640x400: G-IME-CANDIDATES' popup then flips above the
 # cursor (run 43561022552). G-DISPLAY-SETTINGS above leaves scale 1.
 cursor_windows="$(jq '.windows | length' "$CSTATE")"
-gsettings set org.gnome.desktop.interface locate-pointer true
+tuna_gsettings_set org.gnome.desktop.interface locate-pointer true
 cstate '.cursor.locate_pointer.enabled' "locate-pointer on at 125%" ||
     fail G-LOCATE-RIPPLE-PIXELS "locate-pointer true did not reach the compositor"
 # Mutter 51's legacy cursor renderer at 125%: the sprite loads at the
 # ceiled output scale (48px for size 24) and draws 24 logical = 30 physical
 # px. SVG instead rasterizes at ceil(24 * 1.25) = 30px, with a scaled hotspot.
-gsettings set org.gnome.desktop.interface cursor-theme 'TunaProof'
-gsettings set org.gnome.desktop.interface cursor-size 24
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme 'TunaProof'
+tuna_gsettings_set org.gnome.desktop.interface cursor-size 24
 cursor_probe shape default G-CURSOR-SCALE
 cursor_scale 1.25 1024
+
+probe_center="$(jq -r '.windows[] | select(.app_id == "tuna-cursor-probe") | .rect | "\(((.[0] + .[2] / 2) * 5 / 4) | floor) \(((.[1] + .[3] / 2) * 5 / 4) | floor)"' "$CSTATE")"
+# shellcheck disable=SC2086 # two physical coordinates
+xdotool mousemove --window "$WID" $probe_center
+cstate '.cursor.name == "default" and .cursor.source == "client" and .cursor.scale == 1.25 and .cursor.image_theme == "TunaProofBase" and .cursor.image == [48, 48] and .cursor.logical == [24, 24]' "48px image at 125%" ||
+    fail G-CURSOR-SCALE "at 125% size 24 did not load the theme's 48px image drawn at 24 logical px: $(jq -c .cursor "$CSTATE")"
+cp "$CSTATE" "$ARTIFACTS/cursor-scale-125.json"
+"$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-scale-125.png" 30 0.625 0.625 25,173,125 --tolerance 1 ||
+    fail G-CURSOR-SCALE "the 48px legacy image is not drawn as 30 physical px at its scaled hotspot"
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme TunaProofSvg
+cstate '.cursor.image_theme == "TunaProofSvg" and .cursor.image == [30, 30] and .cursor.logical == [24, 24]' "scalable cursor at 125%" ||
+    fail G-CURSOR-SCALE "at 125% the scalable theme did not rasterize directly at 30 physical px: $(jq -c .cursor "$CSTATE")"
+"$PY" "$ROOT/scripts/lib/cursor-pixels.py" "$ARTIFACTS/cursor-scale-125-svg.png" 30 5 7.5 49,95,199 --tolerance 1 ||
+    fail G-CURSOR-SCALE "the SVG cursor is not drawn as 30 physical px at its scaled hotspot"
+ripple_scale_probe_id="$(jq '.windows[] | select(.app_id == "tuna-cursor-probe") | .id' "$CSTATE")"
+kill "$CURSOR_PID" 2>/dev/null || true
+wait "$CURSOR_PID" 2>/dev/null || true
+CURSOR_PID=""
+cstate ".windows | length == $cursor_windows" "scale cursor probe closed" ||
+    fail G-CURSOR-SCALE "the cursor probe did not close"
+# Unmapping removes the live window before its 150 ms destroy snapshot
+# disappears. Let that exact effect complete on the real clock before
+# ripple_pixels freezes time; otherwise the magenta ghost contaminates
+# BEFORE and vanishes when the ripple clock advances to 415 ms.
+cstate "(.animation_clock_manual | not) and (.window_lifecycle.history | any(.window == $ripple_scale_probe_id and .effect == \"destroy\" and .outcome == \"completed\"))" "scale cursor destroy completed" 5 ||
+    fail G-LOCATE-RIPPLE-PIXELS "the scale cursor's destroy effect did not finish before freezing the ripple baseline"
+tuna_gsettings_set org.gnome.desktop.interface cursor-theme "$cursor_theme_before"
+tuna_gsettings_set org.gnome.desktop.interface cursor-size "$cursor_size_before"
+pass G-CURSOR-SCALE "at 125% a size-24 cursor uses a 48px legacy image or a 30px SVG raster; both draw 30 physical px at the scaled hotspot"
+ripple_pixels 1.25
+cursor_scale 1 "$WIDTH"
+pass G-LOCATE-RIPPLE-PIXELS "locate-pointer ripples draw GNOME's 1.1875x first ring at 415 ms (32 px at 100%, 40 px at 125%) towards the lightened accent and leave no residue"
+tuna_gsettings_set org.gnome.desktop.interface locate-pointer false
+cstate '.cursor.locate_pointer.enabled | not' "locate-pointer off after 125%" ||
+    fail G-LOCATE-RIPPLE-PIXELS "locate-pointer false did not reach the compositor"
+
+power_stubs_start
+
+# GNOME Shell's brightness keys step the backlight through logind (back
+# on the bus now) and show the brightness OSD.
+sleep 2
+before="$(cat "$BACKLIGHT/brightness")"
+xdotool key XF86MonBrightnessUp
+end=$(($(date +%s) + 5))
+until [ "$(cat "$BACKLIGHT/brightness")" != "$before" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.3; done
+after="$(cat "$BACKLIGHT/brightness")"
+[ "$after" -gt "$before" ] ||
+    fail G-KEY-BRIGHTNESS "the brightness key left the backlight at $after (was $before)"
+# Let the OSD's 100 ms fade-in settle before the frame.
+sleep 0.3
+scrot "$ARTIFACTS/24c-brightness-osd.png" >/dev/null
+pass G-KEY-BRIGHTNESS "the brightness key steps the backlight by a twentieth through logind"
+# Per-monitor keys must identify the pointer's connector, even with a
+# different backlight sorting first. The fake device mirrors sysfs.
+mkdir -p "$ARTIFACTS/devices/card0-tuna-0" "$ARTIFACTS/devices/card0-other" "$ARTIFACTS/backlight/aaa-other"
+ln -s "$ARTIFACTS/devices/card0-tuna-0" "$BACKLIGHT/device"
+ln -s "$ARTIFACTS/devices/card0-other" "$ARTIFACTS/backlight/aaa-other/device"
+echo 1000 >"$ARTIFACTS/backlight/aaa-other/max_brightness"
+echo 700 >"$ARTIFACTS/backlight/aaa-other/brightness"
+echo 1010 >"$BACKLIGHT/max_brightness"
+echo raw >"$BACKLIGHT/type"
+echo raw >"$ARTIFACTS/backlight/aaa-other/type"
+"$PY" - "$ARTIFACTS/devices/card0-tuna-0" "$ARTIFACTS/devices/card0-other" "$TUNA_BACKLIGHT_TEST_CONNECTORS" <<'PYFIXTURE'
+import json,os,pathlib,sys
+path0=pathlib.Path(sys.argv[1]).resolve()
+path1=pathlib.Path(sys.argv[2]).resolve()
+for path,cid in [(path0,'1'),(path1,'2')]:
+    for name,value in [('connector_id',cid),('status','connected'),('enabled','enabled')]:
+        (path/name).write_text(value+'\n')
+m0=path0.stat()
+m1=path1.stat()
+pathlib.Path(sys.argv[3]).write_text(json.dumps([
+    dict(name='tuna-0',drm_device=0,connector_id=1,connector_sysfs=str(path0),connector_device=m0.st_dev,connector_inode=m0.st_ino),
+    dict(name='other-0',drm_device=0,connector_id=2,connector_sysfs=str(path1),connector_device=m1.st_dev,connector_inode=m1.st_ino),
+]))
+PYFIXTURE
+echo 510 >"$BACKLIGHT/brightness"
+# The per-monitor actions stay on their GNOME defaults
+# (Shift+XF86MonBrightness*): custom chords are covered by
+# SWITCHER-REBIND, and startup grabs avoid mid-run re-grab races.
+sleep 1.5
+xdotool mousemove --window "$WID" 600 450
+# Real GNOME floor..max normalization: 10..1010 gives twenty exact 50-unit steps.
+for spec in 'XF86MonBrightnessUp:560' 'XF86MonBrightnessDown:510' 'XF86MonBrightnessCycle:560'; do
+    # One press can land before a grab reaches the compositor; press
+    # until the file moves, at most one step per press.
+    end=$(($(date +%s) + 15))
+    until [ "$(cat "$BACKLIGHT/brightness")" = "${spec#*:}" ] || [ "$(date +%s)" -gt "$end" ]; do
+        xdotool key "shift+${spec%%:*}"
+        sleep 1
+    done
+    [ "$(cat "$BACKLIGHT/brightness")" = "${spec#*:}" ] || fail G-MONITOR-BRIGHTNESS-KEYS "${spec%%:*} did not set ${spec#*:} on the pointer's monitor"
+    [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] || fail G-MONITOR-BRIGHTNESS-KEYS "a different monitor's backlight changed"
+done
+echo 1010 >"$BACKLIGHT/brightness"
+# Cycle through the default chord like up/down above: the custom Super+F3
+# this step used to tap is no longer bound (see the loop comment).
+end=$(($(date +%s) + 15))
+until [ "$(cat "$BACKLIGHT/brightness")" = 10 ] || [ "$(date +%s)" -gt "$end" ]; do
+    xdotool key "shift+XF86MonBrightnessCycle"
+    sleep 1
+done
+# GNOME normalized zero maps to the hardware minimum, not a powered-off
+# panel: Mutter's sysfs floor is max(1, max_brightness / 100).
+[ "$(cat "$BACKLIGHT/brightness")" = 10 ] || fail G-MONITOR-BRIGHTNESS-KEYS "cycle did not wrap to the GNOME hardware minimum"
+# Tuna's opt-in lower floor (org.tuna.shell.brightness floor, #1650):
+# "minimum" reaches raw 1 and "off" raw 0 through the same keys; the first
+# step up lights the panel again; idle dimming never goes below "minimum";
+# turning the key back to "gnome" lifts a black panel to GNOME's floor at
+# once. Synthetic raw 0..1010 fixture through the logind stub.
+floor_press() { # KEY EXPECTED-TEST
+    end=$(($(date +%s) + 15))
+    until eval "$2" || [ "$(date +%s)" -gt "$end" ]; do
+        xdotool key "shift+$1"
+        sleep 1
+    done
+    eval "$2"
+}
+floor_wait() { # PRIMARY OTHER
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ] ||
+        [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+    [ "$(cat "$BACKLIGHT/brightness")" = "$1" ] &&
+        [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$2" ]
+}
+floor_dimming() {
+    end=$(($(date +%s) + 10))
+    until gdbus call --session --dest org.gnome.Shell.Brightness \
+        --object-path /org/gnome/Shell/Brightness \
+        --method org.gnome.Shell.Brightness.SetDimming "$1" >/dev/null 2>&1; do
+        [ "$(date +%s)" -gt "$end" ] && return 1
+        sleep 0.1
+    done
+}
+tuna_gsettings_set org.tuna.shell.brightness floor minimum ||
+    fail G-BRIGHTNESS-FLOOR "org.tuna.shell.brightness floor is not installed"
+echo 1010 >"$BACKLIGHT/brightness"
+floor_press XF86MonBrightnessCycle '[ "$(cat "$BACKLIGHT/brightness")" = 1 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=minimum: cycle wrapped to $(cat "$BACKLIGHT/brightness"), not raw 1"
+tuna_gsettings_set org.tuna.shell.brightness floor off
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down left $(cat "$BACKLIGHT/brightness"), not 0"
+[ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = 700 ] ||
+    fail G-BRIGHTNESS-FLOOR "a different monitor's backlight changed"
+floor_press XF86MonBrightnessUp '[ "$(cat "$BACKLIGHT/brightness")" != 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-up did not bring the backlight back from 0"
+floor_lit="$(cat "$BACKLIGHT/brightness")"
+[ "$floor_lit" = 51 ] || fail G-BRIGHTNESS-FLOOR "floor=off: one step up from 0 is $floor_lit, not 51 (a twentieth of 0..1010)"
+floor_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness 0
+floor_dimming true || fail G-BRIGHTNESS-FLOOR "SetDimming(true) refused"
+floor_wait 1 1 ||
+    fail G-BRIGHTNESS-FLOOR "floor=off, idle-brightness 0: dimming reached $(cat "$BACKLIGHT/brightness")/$(cat "$ARTIFACTS/backlight/aaa-other/brightness"), not the minimum 1/1"
+floor_dimming false || fail G-BRIGHTNESS-FLOOR "SetDimming(false) refused"
+floor_wait "$floor_lit" 700 ||
+    fail G-BRIGHTNESS-FLOOR "undimming did not restore $floor_lit/700"
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness "$floor_idle"
+floor_wait "$floor_lit" 700 || fail G-BRIGHTNESS-FLOOR "restoring idle-brightness moved the backlight"
+floor_press XF86MonBrightnessDown '[ "$(cat "$BACKLIGHT/brightness")" = 0 ]' ||
+    fail G-BRIGHTNESS-FLOOR "floor=off: brightness-down did not return to 0"
+tuna_gsettings_set org.tuna.shell.brightness floor gnome
+floor_wait 10 700 ||
+    fail G-BRIGHTNESS-FLOOR "floor=gnome did not lift a black panel to GNOME's floor 10 at once (left $(cat "$BACKLIGHT/brightness"))"
+tuna_gsettings_reset org.tuna.shell.brightness floor
+pass G-BRIGHTNESS-FLOOR "opt-in floor: minimum cycles to raw 1, off steps to 0 and back up, dimming stops at 1, gnome lifts 0 to GNOME's floor live; synthetic sysfs/logind only"
+for key in screen-brightness-up-monitor screen-brightness-down-monitor screen-brightness-cycle-monitor; do
+    tuna_gsettings_reset org.gnome.shell.keybindings "$key"
+done
+# Controlled backlight/logind policy test; no physical brightness claim.
+# Global brightness is the maximum user level across outputs. The controller
+# preserves each output's ratio, so with the second fixture at 700/1000 the
+# primary's 50% slider request is intentionally below 50% of its range.
+# Wait for both readbacks: the primary can already equal its floor while the other output is still applying.
+expected_levels="$("$PY" - "$BACKLIGHT" "$ARTIFACTS/backlight/aaa-other" <<'PY_EXPECTED'
+import pathlib
+import sys
+
+def scalar(path):
+    return int(path.read_text().strip())
+
+def reading(path):
+    maximum = scalar(path / "max_brightness")
+    minimum = max(1, maximum // 100)
+    relative = (scalar(path / "brightness") - minimum) / (maximum - minimum)
+    return maximum, minimum, relative
+
+primary_max, primary_min, primary_relative = reading(pathlib.Path(sys.argv[1]))
+other_max, other_min, other_relative = reading(pathlib.Path(sys.argv[2]))
+global_relative = max(primary_relative, other_relative)
+scale = 0.5 / global_relative if global_relative > 0 else 0
+primary_target = primary_min + int((primary_max - primary_min) * primary_relative * scale + 0.5)
+other_target = other_min + int((other_max - other_min) * other_relative * scale + 0.5)
+print(primary_target, other_target)
+PY_EXPECTED
+)"
+expected_primary="$(printf '%s\n' "$expected_levels" | cut -d ' ' -f1)"
+expected_other="$(printf '%s\n' "$expected_levels" | cut -d ' ' -f2)"
+# Close whatever the monitor-key sequence left open (the corner click
+# toggles), then open quick settings so the Brightness slider is showing.
+xdotool key Escape
+sleep 1
+open_qs
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-brightness-policy.json" 20 \
+    --set Brightness 50 || fail G-BRIGHTNESS-CONTRACT "could not set associated user brightness"
+end=$(($(date +%s) + 10))
+until [ "$(cat "$BACKLIGHT/brightness")" = "$expected_primary" ] &&
+    [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" = "$expected_other" ] ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+if [ "$(cat "$BACKLIGHT/brightness")" != "$expected_primary" ] ||
+    [ "$(cat "$ARTIFACTS/backlight/aaa-other/brightness")" != "$expected_other" ]; then
+    fail G-BRIGHTNESS-CONTRACT "actual associated user baseline missing (expected $expected_primary/$expected_other)"
+fi
+"$PY" "$ROOT/scripts/lib/gnome-brightness-proof.py" --out "$ARTIFACTS/brightness-controlled.json" \
+    --controlled-root "$ARTIFACTS/backlight" --device tuna-bl --other-device aaa-other \
+    --shell-executable "$privacy_expected_shell" >"$ARTIFACTS/brightness-controlled.log" 2>&1 ||
+    fail G-BRIGHTNESS-CONTRACT "controlled policy/readback contract rejected; see retained JSON/log"
+pass G-BRIGHTNESS-CONTRACT "actual original shell wire schema and controlled associated dim/restore/auto/reset readbacks; synthetic sysfs/logind only"
+# GNOME Settings Daemon 51's idle transitions (gsd-power-manager.c
+# idle_set_mode): DIM calls org.gnome.Shell.Brightness SetDimming(true),
+# BLANK writes Mutter DisplayConfig PowerSaveMode 3 (disable_monitors) and
+# NORMAL writes 0 (enable_monitors) then SetDimming(false). Blanking stops
+# scanout even while the pointer moves; unblanking repaints, and undimming
+# restores the exact user baseline. Nested: no CRTC is switched off here.
+power_save_get() {
+    gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+        --object-path /org/gnome/Mutter/DisplayConfig \
+        --method org.freedesktop.DBus.Properties.Get \
+        org.gnome.Mutter.DisplayConfig PowerSaveMode
+}
+shell_dimming() {
+    # A live idle-brightness change owns an asynchronous write/readback.
+    # Like the undim boundary, admit this request only after that owner
+    # completes; every error other than its explicit busy reply is fatal.
+    dim_deadline=$(($(date +%s) + 10))
+    until dim_error="$(gdbus call --session --dest org.gnome.Shell.Brightness \
+        --object-path /org/gnome/Shell/Brightness \
+        --method org.gnome.Shell.Brightness.SetDimming "$1" 2>&1 >/dev/null)"; do
+        case "$dim_error" in
+            *"brightness update already pending"*) ;;
+            *) fail G-POWER-SAVE-MODE "SetDimming($1) refused: $dim_error" ;;
+        esac
+        [ "$(date +%s)" -le "$dim_deadline" ] ||
+            fail G-POWER-SAVE-MODE "SetDimming($1) stayed pending"
+        sleep 0.2
+    done
+}
+# The monitor-key cycle above wrapped the primary to its hardware floor and
+# the slider kept its zero ratio (CI 40815468357: tuna-bl 10/1010), so only
+# the second output (aaa-other, ratio-scaled above its floor) can show a
+# dim. GNOME 51 clips each output to min(idle, level); expect exact values.
+power_baseline="$(cat "$BACKLIGHT/brightness")"
+power_other="$ARTIFACTS/backlight/aaa-other"
+power_other_baseline="$(cat "$power_other/brightness")"
+power_idle="$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)"
+power_idle="${power_idle##* }"
+power_dimmed="$("$PY" - "$power_idle" "$BACKLIGHT" "$power_other" <<'PY_DIMMED'
+import pathlib
+import sys
+
+def dimmed(path, idle):
+    maximum = int((path / "max_brightness").read_text().strip())
+    minimum = max(1, maximum // 100)
+    level = (int((path / "brightness").read_text().strip()) - minimum) / (maximum - minimum)
+    return minimum + int((maximum - minimum) * min(idle, level) + 0.5)
+
+paths = [pathlib.Path(arg) for arg in sys.argv[2:]]
+print(*(dimmed(path, idle) for idle in (0.01, int(sys.argv[1]) / 100) for path in paths))
+PY_DIMMED
+)"
+read -r power_dimmed_primary power_dimmed_other power_restored_primary power_restored_other <<EOF
+$power_dimmed
+EOF
+[ "$power_dimmed_other" -lt "$power_other_baseline" ] ||
+    fail G-POWER-SAVE-MODE "no output above the 1% idle level to dim ($power_other_baseline)"
+# Restoring idle-brightness while dimmed must visibly move the dim level, so
+# the shell's live idle transaction is observed to land before teardown.
+[ "$power_restored_other" != "$power_dimmed_other" ] ||
+    fail G-POWER-SAVE-MODE "idle-brightness $power_idle and 1 dim aaa-other alike ($power_dimmed_other)"
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness 1
+[ "$(power_save_get)" = "(<0>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode did not start on"
+end=$(($(date +%s) + 10))
+until power_dim_error="$(gdbus call --session --dest org.gnome.Shell.Brightness \
+    --object-path /org/gnome/Shell/Brightness \
+    --method org.gnome.Shell.Brightness.SetDimming true 2>&1 >/dev/null)"; do
+    case "$power_dim_error" in
+        *"brightness update already pending"*) ;;
+        *) fail G-POWER-SAVE-MODE "SetDimming(true) refused: $power_dim_error" ;;
+    esac
+    [ "$(date +%s)" -le "$end" ] || fail G-POWER-SAVE-MODE "SetDimming(true) stayed pending"
+    sleep 0.2
+done
+end=$(($(date +%s) + 10))
+until [ "$(cat "$power_other/brightness")" = "$power_dimmed_other" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+if ! { [ "$(cat "$power_other/brightness")" = "$power_dimmed_other" ] &&
+    [ "$(cat "$BACKLIGHT/brightness")" = "$power_dimmed_primary" ]; }; then
+    fail G-POWER-SAVE-MODE "idle dim did not clip to $power_dimmed_primary/$power_dimmed_other (from $power_baseline/$power_other_baseline)"
+fi
+power_save_set 3 || fail G-POWER-SAVE-MODE "PowerSaveMode 3 refused"
+[ "$(power_save_get)" = "(<3>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode did not read back 3"
+cstate '.power_save_mode == 3' "power save off" 5 || fail G-POWER-SAVE-MODE "compositor did not apply PowerSaveMode 3"
+sleep 1
+power_frames="$(jq .rendered_frames "$CSTATE")"
+for _ in 1 2 3 4 5; do
+    xdotool mousemove_relative -- 7 5
+    sleep 0.3
+done
+sleep 1
+[ "$(jq .rendered_frames "$CSTATE")" = "$power_frames" ] ||
+    fail G-POWER-SAVE-MODE "frames were scanned out while PowerSaveMode was 3"
+# Mutter ignores the unknown mode; the blank stays.
+power_save_set -1 || fail G-POWER-SAVE-MODE "PowerSaveMode -1 refused"
+[ "$(power_save_get)" = "(<3>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode -1 was not ignored"
+power_save_set 0 || fail G-POWER-SAVE-MODE "PowerSaveMode 0 refused"
+[ "$(power_save_get)" = "(<0>,)" ] || fail G-POWER-SAVE-MODE "PowerSaveMode did not read back 0"
+cstate ".power_save_mode == 0 and .rendered_frames > $power_frames" "unblanked repaint" 5 ||
+    fail G-POWER-SAVE-MODE "unblanking did not repaint"
+# Restore idle-brightness while still dimmed: the shell follows the key live
+# and rewrites every backlight. Waiting for the restored dim level means that
+# write landed before the fixture is removed below (CI 40822050751 removed
+# aaa-other while that write's brightness.tmp was being created).
+tuna_gsettings_set org.gnome.settings-daemon.plugins.power idle-brightness "$power_idle"
+end=$(($(date +%s) + 10))
+until [ "$(cat "$power_other/brightness")" = "$power_restored_other" ] &&
+    [ "$(cat "$BACKLIGHT/brightness")" = "$power_restored_primary" ] ||
+    [ "$(date +%s)" -gt "$end" ]; do sleep 0.2; done
+if ! { [ "$(cat "$power_other/brightness")" = "$power_restored_other" ] &&
+    [ "$(cat "$BACKLIGHT/brightness")" = "$power_restored_primary" ]; }; then
+    fail G-POWER-SAVE-MODE "restoring idle-brightness $power_idle did not clip to $power_restored_primary/$power_restored_other"
+fi
+# The reply completes its own write/readback, so no write remains in
+# flight when the controlled second output is removed below.
+shell_dimming false || fail G-POWER-SAVE-MODE "SetDimming(false) refused"
+if ! { [ "$(cat "$BACKLIGHT/brightness")" = "$power_baseline" ] &&
+    [ "$(cat "$power_other/brightness")" = "$power_other_baseline" ]; }; then
+    fail G-POWER-SAVE-MODE "undimming did not restore the user baseline $power_baseline/$power_other_baseline"
+fi
+pass G-POWER-SAVE-MODE "gsd idle sequence: Shell.Brightness dim, DisplayConfig PowerSaveMode 3 stops scanout (-1 ignored), 0 repaints, live idle restore and undim restore baseline; nested, no CRTC off"
+rm -rf "$ARTIFACTS/backlight/aaa-other"
+pass G-MONITOR-BRIGHTNESS-KEYS "bound monitor up/down/cycle change only the connector under the pointer; cycle wraps"
+# A rebound notification key focuses the active banner itself, as GNOME's
+# FocusGrabber navigates into the focusable message before its buttons.
+# The earlier DND proof intentionally leaves banners disabled. Restore
+# them through the actual quick-settings control before testing focus.
+if [ "$(gsettings get org.gnome.desktop.notifications show-banners)" = false ]; then
+    # The brightness sequence leaves quick settings open, and the corner
+    # click toggles: close anything first so open_qs genuinely reopens.
+    xdotool key Escape
+    sleep 1
+    open_qs
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notification-enable.json" 20 --press "Do Not Disturb" || fail G-NOTIFICATION-FOCUS-KEY "could not turn off Do Not Disturb"
+    xdotool key Escape
+    sleep 0.5
+fi
+[ "$(gsettings get org.gnome.desktop.notifications show-banners)" = true ] || fail G-NOTIFICATION-FOCUS-KEY "banners remain disabled"
+tuna_gsettings_set org.gnome.shell.keybindings focus-active-notification "['<Super>F6']"
+sleep 1.5
+notify "Focus Proof Banner" "Keyboard focus" || fail G-NOTIFICATION-FOCUS-KEY "Notify failed"
+for _attempt in 1 2 3 4 5 6 7 8 9 10; do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notification-focus-before.json" 20 || fail G-NOTIFICATION-FOCUS-KEY "banner baseline dump failed"
+    if showing "$ARTIFACTS/a11y-notification-focus-before.json" "Focus Proof Banner"; then break; fi
+    sleep 0.1
+done
+showing "$ARTIFACTS/a11y-notification-focus-before.json" "Focus Proof Banner" || fail G-NOTIFICATION-FOCUS-KEY "no active banner to focus"
+fkey_tap Super_L ffc3 || fail G-NOTIFICATION-FOCUS-KEY "Super+F6 tap failed"
+# The layer keyboard-enter and AT-SPI focus events can trail presentation
+# under load. Observe the exact card rather than assuming a fixed delay.
+kr_until 'any(.[]; .showing and .focused and .name == "Focus Proof Banner")' 5 \
+    "$ARTIFACTS/a11y-notification-focus.json" ||
+    fail G-NOTIFICATION-FOCUS-KEY "the banner did not get keyboard focus"
+xdotool key Escape
+tuna_gsettings_reset org.gnome.shell.keybindings focus-active-notification
+pass G-NOTIFICATION-FOCUS-KEY "the rebound key focuses the active banner; Escape restores client input"
+keyboard_notification_proof
+
+# With animations off the transient surfaces (#501) appear and go at
+# once: the OSD, a banner and a panel menu each log "instant".
+transient_off_start=$(($(wc -l < "$LOG") + 1))
+menu_close_before="$(jq -c '.menu_close.history[-1]' "$CSTATE")"
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false
+sleep 1
+xdotool key XF86MonBrightnessUp
+notify "Instant Banner" "Animations off" || fail G-TRANSIENT-OFF "Notify failed"
+open_calendar
+xdotool key Escape
+sleep 0.5
+sed -n "${transient_off_start},\$p" "$LOG" > "$ARTIFACTS/transient-off.log"
+for name in osd banner menu; do
+    grep -q "tuna-shell-gtk: transient $name instant" "$ARTIFACTS/transient-off.log" ||
+        fail G-TRANSIENT-OFF "the $name animation still ran with animations off"
+    if grep -q "tuna-shell-gtk: transient $name settled" "$ARTIFACTS/transient-off.log"; then
+        fail G-TRANSIENT-OFF "the $name animation played with animations off"
+    fi
+done
+# The compositor draws no menu close either.
+[ "$(jq -c '.menu_close.history[-1]' "$CSTATE")" = "$menu_close_before" ] ||
+    fail G-TRANSIENT-OFF "a panel menu close was drawn with animations off"
+tuna_gsettings_set org.gnome.desktop.interface enable-animations true
+sleep 1
+# Reduced Motion keeps the fades (GNOME 51): the OSD still fades in,
+# and a panel menu fades in without BoxPointer's rise and growth.
+transient_reduced_start=$(($(wc -l < "$LOG") + 1))
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+sleep 1
+xdotool key XF86MonBrightnessUp
+open_calendar
+xdotool key Escape
+sleep 0.5
+sed -n "${transient_reduced_start},\$p" "$LOG" > "$ARTIFACTS/transient-reduced.log"
+grep -q "tuna-shell-gtk: transient osd settled after [0-9]* ms of 100 ms" "$ARTIFACTS/transient-reduced.log" ||
+    fail G-TRANSIENT-OFF "Reduced Motion dropped the OSD's fade"
+grep -q "tuna-shell-gtk: transient menu open motion=false" "$ARTIFACTS/transient-reduced.log" ||
+    fail G-TRANSIENT-OFF "Reduced Motion did not open the panel menu fade-only"
+if grep -q "tuna-shell-gtk: transient menu open motion=true" "$ARTIFACTS/transient-reduced.log"; then
+    fail G-TRANSIENT-OFF "the panel menu still rose under Reduced Motion"
+fi
+grep -q "tuna-shell-gtk: transient menu settled after [0-9]* ms of 150 ms" "$ARTIFACTS/transient-reduced.log" ||
+    fail G-TRANSIENT-OFF "Reduced Motion dropped the panel menu's fade"
+cstate '.menu_close.history[-1] | .outcome == "started" and (.motion | not) and (.fade_only | not) and .duration_ms == 150' "reduced menu close" 5 ||
+    fail G-TRANSIENT-OFF "Reduced Motion did not close the panel menu with BoxPointer's fade alone"
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+sleep 1
+pass G-TRANSIENT-OFF "with animations off the OSD, banners and panel menus show and close at once; Reduced Motion keeps the OSD and panel-menu open/close fades and drops the menu's rise"

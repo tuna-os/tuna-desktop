@@ -1044,7 +1044,7 @@ class Stress:
     def ibus_restarts(self):
         bridge = self.ibus_bridge()
         if bridge is None:
-            raise Failure("the IBus bridge is not running (build tuna-shell-host's tuna-ibus-bridge)")
+            raise Failure("the IBus bridge is not running (build tuna-ibus-bridge)")
         process, path, read = self.input_client("tuna-stress-ime")
         self.focus_client("tuna-stress-ime", read)
         self.wait_for(self.ibus_focused_context, "IBus focused on the bridge's input context", 30)

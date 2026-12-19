@@ -890,6 +890,35 @@ pub fn fade_curve(t: f64) -> f64 {
     t * (2.0 - t)
 }
 
+/// The dock fade's generations. A fade claims the generation it starts
+/// with; its tick callback stops as soon as the generation has moved
+/// on — a newer fade started, or the startup animation took the dash
+/// opacity over (see [`Dock::cancel_fade`]).
+#[derive(Clone, Default)]
+struct FadeGate {
+    current: Rc<Cell<u64>>,
+}
+
+impl FadeGate {
+    /// Claim the next generation for a fade starting now.
+    fn start(&self) -> u64 {
+        let generation = self.current.get() + 1;
+        self.current.set(generation);
+        generation
+    }
+
+    /// Retire whatever fade is in flight: its next tick stops.
+    fn cancel(&self) {
+        self.current.set(self.current.get() + 1);
+    }
+
+    /// Whether the fade that started with `generation` is still the
+    /// one in flight.
+    fn alive(&self, generation: u64) -> bool {
+        self.current.get() == generation
+    }
+}
+
 /// Whether an item's app menu is open under `widget` (app_menu.rs marks
 /// its tile `menu-open`).
 fn menu_open(widget: &gtk::Widget) -> bool {
@@ -954,7 +983,7 @@ pub struct Dock {
     /// rather than minimizing it twice).
     minimized: RefCell<Vec<u64>>,
     /// The fade in flight: a newer one stops an older one.
-    fade_generation: Rc<Cell<u64>>,
+    fade_generation: FadeGate,
     /// The compositor reported a push past the hidden dock's edge.
     pressed: Cell<bool>,
     /// The output this dock is bound to (`None`: the compositor's
@@ -999,7 +1028,7 @@ impl Dock {
             place_watch: RefCell::new(None),
             on_places: RefCell::new(None),
             minimized: RefCell::default(),
-            fade_generation: Rc::default(),
+            fade_generation: FadeGate::default(),
             pressed: Cell::new(false),
             monitor: RefCell::new(None),
         });
@@ -1472,13 +1501,24 @@ impl Dock {
         }
     }
 
+    /// Stop a fade in flight. The startup animation calls this when it
+    /// takes the dash opacity over: the dock's own show-fade starts on
+    /// the desktop before the startup overview opens, and without this
+    /// the two fades fight over the same child opacity — the dock's
+    /// wall-clock fade wins each frame, so the docked dash is already
+    /// most of the way in when the startup animation samples it at
+    /// 0 ms (its backdrop sample reads the half-faded dash, not the
+    /// background behind it).
+    pub fn cancel_fade(&self) {
+        self.fade_generation.cancel();
+    }
+
     /// Fade the dock in or out over `animation-time`, ease-out-quad
     /// (Dash to Dock animates over it), from the opacity drawn now; at
     /// once with animations off or `animate` false. A fade, so reduced
     /// motion keeps it. `done` runs when it lands.
     fn fade(&self, shown: bool, animate: bool, done: impl FnOnce(&Self) + 'static) {
-        let generation = self.fade_generation.get() + 1;
-        self.fade_generation.set(generation);
+        let generation = self.fade_generation.start();
         let to = if shown { 1.0 } else { 0.0 };
         let from = self.window.child().map_or(to, |c| c.opacity());
         let policy = crate::motion::current();
@@ -1499,11 +1539,11 @@ impl Dock {
             return;
         }
         let weak = self.me.clone();
-        let current = self.fade_generation.clone();
+        let gate = self.fade_generation.clone();
         let start = Cell::new(None::<i64>);
         let done = RefCell::new(Some(done));
         self.window.add_tick_callback(move |_, _| {
-            if current.get() != generation {
+            if !gate.alive(generation) {
                 return gtk::glib::ControlFlow::Break;
             }
             let Some(dock) = weak.upgrade() else {
@@ -1699,6 +1739,24 @@ mod tests {
             }
         );
         assert_eq!(Prefs::read(None, None), Prefs::default());
+    }
+
+    #[test]
+    fn a_cancelled_fade_stops_and_a_newer_fade_supersedes_it() {
+        // The startup animation cancels the dock's show-fade when it
+        // takes the dash over: the fade in flight must stop writing
+        // the dash opacity, and a fade started after the cancel must
+        // run (a hide or show the dock still needs afterwards).
+        let gate = FadeGate::default();
+        let first = gate.start();
+        assert!(gate.alive(first));
+        gate.cancel();
+        assert!(!gate.alive(first));
+        let second = gate.start();
+        assert!(gate.alive(second));
+        assert!(!gate.alive(first));
+        gate.cancel();
+        assert!(!gate.alive(second));
     }
 
     #[test]
@@ -2152,6 +2210,7 @@ mod tests {
             ("running-indicator-style", "s", "'DEFAULT'"),
             ("multi-monitor", "b", "false"),
             ("preferred-monitor-by-connector", "s", "'primary'"),
+            ("disable-overview-on-startup", "b", "false"),
         ];
         for (name, ty, default) in upstream {
             assert!(schema.has_key(name), "{name}");

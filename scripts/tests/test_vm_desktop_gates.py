@@ -334,6 +334,10 @@ class MultiOutput(unittest.TestCase):
         self.assertTrue(app.top_bar_problems(both, 2))
         moved = scene(outputs=[{**PRIMARY, "primary": False}, {**SECOND, "primary": True}])
         self.assertTrue(app.top_bar_problems(moved, 2))
+        # A fullscreen window on the primary output hides the bar (layout.js),
+        # as after unplugging the output a fullscreen window was on.
+        self.assertEqual(app.top_bar_problems(scene(layers=[]), 1, fullscreen=True), [])
+        self.assertTrue(app.top_bar_problems(scene(), 1, fullscreen=True))
 
     def test_placed_window_and_containment(self):
         fixture = {"app_id": "org.tuna.VmGates.nab.placed"}
@@ -347,7 +351,7 @@ class MultiOutput(unittest.TestCase):
         self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED",
                                           "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
                                           "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY",
-                                          "V-SWITCH-MONITOR"})
+                                          "V-SWITCH-MONITOR", "V-SCALE-MIXED"})
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertEqual(lane.count("for gate in app_integration.GATES:"), 2)
         self.assertIn("for gate in DESKTOP_GATES:", lane)

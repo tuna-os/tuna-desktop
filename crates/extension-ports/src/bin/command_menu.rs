@@ -18,25 +18,6 @@ fn substitute(cmd: &str) -> String {
         .unwrap_or_default()
 }
 
-fn show_applications() {
-    // Tuna's shell answers this for allowlisted callers only; a refusal
-    // leaves the menu as it was (docs/extension-ports.md).
-    let _ = command::run(
-        "gdbus",
-        &[
-            "call",
-            "--session",
-            "--dest",
-            "org.gnome.Shell",
-            "--object-path",
-            "/org/gnome/Shell",
-            "--method",
-            "org.gnome.Shell.ShowApplications",
-        ],
-        Duration::from_secs(2),
-    );
-}
-
 fn read(settings: Option<&gio::Settings>) -> Config {
     // Pick up dconf's change notifications before reading.
     let context = glib::MainContext::default();
@@ -67,7 +48,8 @@ fn main() -> io::Result<()> {
     while let Some(event) = ext.next_event_timeout(POLL)? {
         match event {
             Some(Event::MenuItem { item, .. }) => match config.command(&item) {
-                Some(SHOW_APPLICATIONS) => show_applications(),
+                // The shell shows the grid itself (the row says so).
+                Some(SHOW_APPLICATIONS) => {}
                 Some(cmd) if !cmd.is_empty() => {
                     if let Err(e) = command::spawn_shell(cmd) {
                         eprintln!("tuna-ext-command-menu: {cmd}: {e}");
