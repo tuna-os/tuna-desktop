@@ -1250,12 +1250,14 @@ def stop(key):
         state_path(role, key).unlink(missing_ok=True)
     tray_stopped = tray("stop", key)["stopped"]
     notify_stopped = notify("stop", key)["stopped"]
-    portal_stopped = portal("stop", key)["stopped"]
+    portal_active = portal_dir(key).exists()
+    portal_stopped = portal("stop", key)["stopped"] if portal_active else []
     apps_removed = apps("stop", key)["removed"]
 
     def remaining():
         return [w["id"] for w in scene()["windows"] or []
-                if f".n{key}." in (w.get("app_id") or "") or w.get("app_id") == PORTAL_HELPER_NAME]
+                if f".n{key}." in (w.get("app_id") or "")
+                or (portal_active and w.get("app_id") == PORTAL_HELPER_NAME)]
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
             "portal_stopped": portal_stopped, "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
@@ -1282,6 +1284,7 @@ def main():
         return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--portal-session":
         print(json.dumps(portal_session(sys.argv[2], *sys.argv[3:4])))
+        return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--display-scale":
         print(json.dumps(display_scale(sys.argv[2], *sys.argv[3:4])))
         return

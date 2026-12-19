@@ -5,11 +5,18 @@ Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
 """
 import ast
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
+import os
+import pwd
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -526,3 +533,46 @@ class GuestWatch(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def load_guest():
+    path = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+    loader = importlib.machinery.SourceFileLoader("tuna_vm_desktop_gates_guest", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    owner = pwd.getpwuid(os.getuid())
+    with mock.patch.object(pwd, "getpwnam", return_value=owner):  # the guest's session user is VM-only
+        loader.exec_module(module)
+    return module
+
+
+class GuestPortalDispatch(unittest.TestCase):
+    def test_portal_session_is_a_standalone_command(self):
+        guest = load_guest()
+        calls = []
+        guest.portal_session = lambda op, arg=None: calls.append((op, arg)) or {"activatable": True}
+        out = io.StringIO()
+        old = sys.argv
+        sys.argv = ["gates", "--portal-session", "activatable"]
+        try:
+            with contextlib.redirect_stdout(out):
+                guest.main()  # falling through would hit the root check and raise
+        finally:
+            sys.argv = old
+        self.assertEqual(calls, [("activatable", None)])
+        self.assertEqual(json.loads(out.getvalue()), {"activatable": True})
+
+    def test_stop_leaves_portal_alone_when_the_gate_never_ran(self):
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as tmp:
+            guest.portal_dir = lambda key: Path(tmp) / f"absent-{key}"
+            seen = []
+            guest.fixtures = lambda key: {}
+            guest.tray = lambda a, k: {"stopped": []}
+            guest.notify = lambda a, k: {"stopped": []}
+            guest.apps = lambda a, k: {"removed": []}
+            guest.portal = lambda a, k: seen.append(a) or {"stopped": []}
+            guest.scene = lambda: {"windows": [{"id": 1, "app_id": guest.PORTAL_HELPER_NAME}]}
+            guest.wait_for = lambda cond, timeout, msg: self.assertTrue(cond())
+            self.assertTrue(guest.stop("abc")["confirmed"])
+            self.assertEqual(seen, [])
