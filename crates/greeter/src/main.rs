@@ -183,6 +183,12 @@ struct Greeter {
     /// The session picked in Login Options; GDM forgets it on every
     /// reset, so it is selected again after each begin.
     chosen_session: RefCell<Option<String>>,
+    /// Automatic fallback selection when GDM's announced default session is
+    /// missing or hidden (cleared on user change and explicit choice).
+    fallback_session: RefCell<Option<String>>,
+    /// Set when GDM refuses `OpenSession` with `AccessDenied` (not a
+    /// greeter session); exits without a retry loop.
+    refused: Rc<Cell<bool>>,
     applying: Cell<bool>,
     registered: Cell<bool>,
     /// The panel, banner, logo, accessibility menu and keyboard.
@@ -190,7 +196,7 @@ struct Greeter {
 }
 
 impl Greeter {
-    fn new(app: &adw::Application) -> Rc<Self> {
+    fn new(app: &adw::Application, refused: Rc<Cell<bool>>) -> Rc<Self> {
         let policy = Policy::read();
         let multiplier = tuna_auth_prompt::parse_message_multiplier(
             std::env::var("GDM_MESSAGE_TIME_MULTIPLIER").ok().as_deref(),
@@ -446,6 +452,8 @@ impl Greeter {
             conflict,
             asking_username: Cell::new(false),
             chosen_session: RefCell::default(),
+            fallback_session: RefCell::default(),
+            refused,
             applying: Cell::new(false),
             registered: Cell::new(false),
             _chrome: chrome,
@@ -679,12 +687,27 @@ impl Greeter {
     }
 
     /// GDM's `DefaultSessionNameChanged`: the user's saved session, else
-    /// GDM's fallback; shown unless a session was picked.
-    fn show_default_session(&self, id: &str) {
+    /// GDM's fallback; shown unless a session was picked. When GDM names a
+    /// session that is not offered (e.g. a removed desktop or `gnome-greeter`),
+    /// select Tuna (or the sole offered session) instead.
+    fn show_default_session(self: &Rc<Self>, id: &str) {
         if self.chosen_session.borrow().is_some() {
             return;
         }
-        self.mark_session(id);
+        let fallback = {
+            let buttons = self.session_buttons.borrow();
+            let offered: Vec<&str> = buttons.iter().map(|(s, _)| s.as_str()).collect();
+            fallback_default_session(&offered, id).map(str::to_owned)
+        };
+        if let Some(fallback) = fallback {
+            trace(&format!("greeter fallback-session id={fallback} for={id}"));
+            self.mark_session(&fallback);
+            *self.fallback_session.borrow_mut() = Some(fallback.clone());
+            self.send(Call::SelectSession { session: fallback });
+        } else {
+            *self.fallback_session.borrow_mut() = None;
+            self.mark_session(id);
+        }
     }
 
     fn mark_session(&self, id: &str) {
@@ -699,6 +722,7 @@ impl Greeter {
 
     fn choose_session(self: &Rc<Self>, id: &str) {
         trace(&format!("greeter select-session id={id}"));
+        *self.fallback_session.borrow_mut() = None;
         *self.chosen_session.borrow_mut() = Some(id.to_owned());
         self.send(Call::SelectSession {
             session: id.to_owned(),
@@ -717,6 +741,7 @@ impl Greeter {
         self.host.reset();
         self.host.set_user(None);
         *self.prompt_user.borrow_mut() = None;
+        *self.fallback_session.borrow_mut() = None;
         let have_users = !self.users.borrow().is_empty();
         match landing(
             self.host.needs_username(),
@@ -746,6 +771,7 @@ impl Greeter {
         self.host.reset();
         self.host.set_user(None);
         *self.prompt_user.borrow_mut() = None;
+        *self.fallback_session.borrow_mut() = None;
         self.asking_username.set(true);
         self.avatar.set_visible(false);
         self.name.set_visible(false);
@@ -760,6 +786,7 @@ impl Greeter {
     /// user (a smartcard's certificate).
     fn begin_without_user(self: &Rc<Self>) {
         self.asking_username.set(false);
+        *self.fallback_session.borrow_mut() = None;
         self.avatar.set_visible(false);
         self.name.set_visible(false);
         self.options.set_visible(true);
@@ -771,6 +798,7 @@ impl Greeter {
 
     fn choose_user(self: &Rc<Self>, name: &str, user: Option<&accounts::User>) {
         self.asking_username.set(false);
+        *self.fallback_session.borrow_mut() = None;
         self.host.set_user(Some(name.to_owned()));
         *self.prompt_user.borrow_mut() = Some(name.to_owned());
         // `_updateSessions`: a logged-in user cannot choose a session.
@@ -1079,9 +1107,19 @@ impl Greeter {
         }
     }
 
+    fn refuse(&self) {
+        self.refused.set(true);
+        if let Some(app) = self.window.application() {
+            app.quit();
+        }
+    }
+
     /// Ask GDM for its channel and connect; retried until it works, and
     /// again whenever the channel closes (loginDialog.js
-    /// `_ensureGreeterProxy`).
+    /// `_ensureGreeterProxy`). GDM's `AccessDenied` on `OpenSession`
+    /// means this process is not an authorized greeter session (for
+    /// example, `gnome-login` started inside a user session), so never
+    /// retry in a loop.
     fn connect(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -1093,6 +1131,10 @@ impl Greeter {
                     Ok(()) => return,
                     Err(error) => {
                         eprintln!("tuna-greeter: GDM: {}", error.message());
+                        if !should_retry_open_session(&error) {
+                            greeter.refuse();
+                            return;
+                        }
                         drop(greeter);
                         glib::timeout_future(RECONNECT).await;
                     }
@@ -1107,9 +1149,9 @@ impl Greeter {
             Some(system) => system,
             None => gio::bus_get_future(gio::BusType::System).await?,
         };
-        *self.system.borrow_mut() = Some(system.clone());
         let address = gdm::open_session(&system).await?;
         let connection = gdm::connect(&address).await?;
+        *self.system.borrow_mut() = Some(system.clone());
         let channel = self.attach(connection);
         // libgdm: the extensions when it makes the UserVerifier proxy,
         // the timed login details when it makes the Greeter proxy.
@@ -1506,6 +1548,27 @@ fn session_to_start(signal: &Signal) -> Option<&str> {
     }
 }
 
+/// Whether a failed `Manager.OpenSession` should be retried: GDM's
+/// `AccessDenied` ("Can only be called before user is logged in") is a
+/// permanent authorization refusal, never a startup race or closed channel.
+fn should_retry_open_session(error: &glib::Error) -> bool {
+    !gdm::access_denied(error)
+}
+
+/// When GDM announces a default session (from AccountsService or
+/// `FallbackSession`) that is not among the offered user sessions (for
+/// instance an uninstalled desktop or `gnome-greeter`), pick `tuna` if
+/// offered, else the sole offered session.
+fn fallback_default_session<'a>(offered: &[&'a str], announced: &str) -> Option<&'a str> {
+    if offered.contains(&announced) {
+        return None;
+    }
+    if offered.contains(&"tuna") {
+        return Some("tuna");
+    }
+    (offered.len() == 1).then(|| offered[0])
+}
+
 /// Release version stamped at build time: `TUNA_VERSION` (a `vX.Y.Z` tag
 /// or plain `X.Y.Z`) wins, otherwise the crate version, as the other
 /// binaries do it.
@@ -1538,10 +1601,12 @@ fn main() -> glib::ExitCode {
     i18n::init();
     let mode =
         initial_setup::Mode::from_env(std::env::var(initial_setup::MODE_ENV).ok().as_deref());
+    let refused = Rc::new(Cell::new(false));
     let app = adw::Application::builder()
         .application_id("org.tuna.Greeter")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    let app_refused = refused.clone();
     app.connect_activate(move |app| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         if let Some(display) = gtk::gdk::Display::default() {
@@ -1568,12 +1633,17 @@ fn main() -> glib::ExitCode {
             SETUP_PANEL.with(|p| *p.borrow_mut() = Some(panel));
             return;
         }
-        let greeter = Greeter::new(app);
+        let greeter = Greeter::new(app, app_refused.clone());
         greeter.window.present();
         greeter.connect();
         GREETER.with(|g| *g.borrow_mut() = Some(greeter));
     });
-    app.run_with_args::<&str>(&[])
+    let code = app.run_with_args::<&str>(&[]);
+    if refused.get() {
+        glib::ExitCode::FAILURE
+    } else {
+        code
+    }
 }
 
 #[cfg(test)]
@@ -1943,5 +2013,50 @@ mod tests {
         assert_eq!(normalize_version(Some("51.2.0"), "0.1.0"), "51.2.0");
         assert_eq!(normalize_version(Some(""), "0.1.0"), "0.1.0");
         assert_eq!(normalize_version(None, "0.1.0"), "0.1.0");
+    }
+
+    #[test]
+    fn access_denied_stops_open_session_retries() {
+        assert!(!should_retry_open_session(
+            &gio::DBusError::new_for_dbus_error(
+                "org.freedesktop.DBus.Error.AccessDenied",
+                "Can only be called before user is logged in",
+            )
+        ));
+        assert!(!should_retry_open_session(&glib::Error::new(
+            gio::DBusError::AccessDenied,
+            "denied",
+        )));
+        assert!(should_retry_open_session(
+            &gio::DBusError::new_for_dbus_error(
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                "GDM is not running",
+            )
+        ));
+        assert!(should_retry_open_session(&glib::Error::new(
+            gio::IOErrorEnum::TimedOut,
+            "timed out",
+        )));
+    }
+
+    #[test]
+    fn unoffered_default_session_falls_back_to_tuna() {
+        assert_eq!(fallback_default_session(&["gnome", "tuna"], "tuna"), None);
+        assert_eq!(fallback_default_session(&["gnome", "tuna"], "gnome"), None);
+        assert_eq!(fallback_default_session(&["tuna"], "gnome"), Some("tuna"));
+        assert_eq!(
+            fallback_default_session(&["tuna"], "gnome-greeter"),
+            Some("tuna")
+        );
+        assert_eq!(
+            fallback_default_session(&["sway", "tuna"], "gnome"),
+            Some("tuna")
+        );
+        assert_eq!(
+            fallback_default_session(&["custom"], "gnome"),
+            Some("custom")
+        );
+        assert_eq!(fallback_default_session(&["sway", "plasma"], "gnome"), None);
+        assert_eq!(fallback_default_session(&[], "gnome"), None);
     }
 }
