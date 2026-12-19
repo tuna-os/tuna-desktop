@@ -11,5 +11,8 @@ __pycache__/
 # Proof output written by CI and local proof runs.
 /gtk-shell-artifacts/
 
+# Agent and tool state written to a home-relative path must not be committed.
+/.local/
+
 # Fontconfig cache written by local runs.
 /.fontconfig/
