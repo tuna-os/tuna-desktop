@@ -73,8 +73,9 @@ pub trait Backend: Send + Sync + 'static {
     /// The permission store's verdict for `app`: `None` means ask.
     fn grant(&self, app: &str) -> Fut<'_, Option<bool>>;
     fn set_grant(&self, app: &str, allow: bool) -> Fut<'_, ()>;
-    /// The shell's consent dialog.
-    fn consent(&self, app: &str) -> Fut<'_, bool>;
+    /// The shell's consent dialog. `None` means no dialog could ask, so
+    /// there is no verdict to remember; `Some` is the user's answer.
+    fn consent(&self, app: &str) -> Fut<'_, Option<bool>>;
     /// Open the browser sign-in for the app's own device.
     fn open_sign_in(&self, hint: SignInHint) -> Fut<'_, ()>;
 }
@@ -98,9 +99,12 @@ impl<B: Backend> Portal<B> {
             Some(true) => Ok(()),
             Some(false) => Err(PortalError::Denied),
             None => {
-                let allow = self.backend.consent(app).await?;
-                self.backend.set_grant(app, allow).await?;
-                if allow {
+                let answer = self.backend.consent(app).await?;
+                // Only a verdict the user gave is remembered.
+                if let Some(allow) = answer {
+                    self.backend.set_grant(app, allow).await?;
+                }
+                if answer == Some(true) {
                     Ok(())
                 } else {
                     Err(PortalError::Denied)
@@ -194,6 +198,8 @@ pub(crate) mod tests {
     pub struct Fake {
         pub grants: Mutex<HashMap<String, bool>>,
         pub answer: bool,
+        /// No dialog available: consent returns `None`.
+        pub no_dialog: bool,
         pub asked: Mutex<u32>,
         pub opened: Mutex<Vec<SignInHint>>,
     }
@@ -228,9 +234,9 @@ pub(crate) mod tests {
             self.grants.lock().unwrap().insert(app.into(), allow);
             Box::pin(async { Ok(()) })
         }
-        fn consent(&self, _app: &str) -> Fut<'_, bool> {
+        fn consent(&self, _app: &str) -> Fut<'_, Option<bool>> {
             *self.asked.lock().unwrap() += 1;
-            let a = self.answer;
+            let a = (!self.no_dialog).then_some(self.answer);
             Box::pin(async move { Ok(a) })
         }
         fn open_sign_in(&self, hint: SignInHint) -> Fut<'_, ()> {
@@ -344,5 +350,28 @@ pub(crate) mod tests {
         for field in IDENTITY_FIELDS.iter().chain(COLLABORATOR_FIELDS.iter()) {
             assert!(!field.contains("token") && !field.contains("private"));
         }
+    }
+
+    #[test]
+    fn refusal_without_a_dialog_is_not_remembered() {
+        let portal = Portal::new(Fake {
+            no_dialog: true,
+            ..Fake::default()
+        });
+        let caller = Caller::Flatpak("org.example.App".into());
+        let r = run(portal.get_identity(&caller));
+        assert!(matches!(r, Err(PortalError::Denied)));
+        assert!(portal.backend.grants.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_users_refusal_is_remembered() {
+        let portal = Portal::new(Fake::default());
+        let caller = Caller::Flatpak("org.example.App".into());
+        assert!(run(portal.get_identity(&caller)).is_err());
+        assert_eq!(
+            portal.backend.grants.lock().unwrap().get("org.example.App"),
+            Some(&false)
+        );
     }
 }

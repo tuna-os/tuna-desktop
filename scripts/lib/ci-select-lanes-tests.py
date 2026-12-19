@@ -73,6 +73,14 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
                             "scripts/lib/ledger-tests.py", "fuzz/Cargo.toml"), [])
 
+    def test_third_party_markdown_runs_no_lane(self):
+        self.assertEqual(pr("docs/adr/0001-nested-backend-smithay-pin.md",
+                            "third-party/smithay/ROOST-PATCH.md",
+                            "third-party/reis/ROOST-PATCH.md"), [])
+        for path in ("third-party/smithay/Cargo.toml",
+                     "third-party/smithay/INITIAL-API-PATCH.diff"):
+            self.assertEqual(pr(path), m.LANES, path)
+
     def test_doc_reference_resolver_runs_no_lane(self):
         # #1219: the check job runs the resolver, its self-test and allowlist;
         # no proof lane reads them.
@@ -467,7 +475,10 @@ class Selection(unittest.TestCase):
         for path in ("justfile", "scripts/tuna-corral-journey", "scripts/lib/corral_raw.py",
                      "scripts/tuna-variant-qualification", "scripts/lib/vm_release.py",
                      "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
-                     "site/site.js", ".github/workflows/pages.yml"):
+                     "site/site.js", ".github/workflows/pages.yml",
+                     "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+                     "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
+                     "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
         # Control: a script that is not listed still rotates lanes.
         self.assertIn("gtk-shell", pr("scripts/tuna-journey-helper", run=3))

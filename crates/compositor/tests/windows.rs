@@ -9936,3 +9936,78 @@ fn super_shift_w_cycles_open_window_position() {
         ]
     );
 }
+
+fn strip_titles(f: &Fixture) -> Vec<String> {
+    let mut windows: Vec<_> = f
+        .manager
+        .model()
+        .windows()
+        .map(|w| (w.id, w.title.clone()))
+        .collect();
+    windows.sort_by_key(|(id, _)| f.manager.geometry(*id).unwrap().loc.x);
+    windows.into_iter().map(|(_, title)| title).collect()
+}
+
+fn tap_super(f: &mut Fixture, keys: &[u32]) {
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    for key in keys {
+        press(&mut f.manager, &mut f.comp, *key);
+    }
+    press(&mut f.manager, &mut f.comp, T_KEYCODE);
+    release(&mut f.manager, &mut f.comp, T_KEYCODE);
+    for key in keys.iter().rev() {
+        release(&mut f.manager, &mut f.comp, *key);
+    }
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+}
+
+#[test]
+fn take_mode_drops_taken_windows_as_columns() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let titles = |f: &Fixture| strip_titles(f);
+    assert_eq!(titles(&f), vec!["alpha", "beta", "gamma"]);
+    let id_of = |f: &Fixture, title: &str| {
+        f.manager
+            .model()
+            .windows()
+            .find(|w| w.title == title)
+            .unwrap()
+            .id
+    };
+    let (a, b, g) = (id_of(&f, "alpha"), id_of(&f, "beta"), id_of(&f, "gamma"));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows(), &[a]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    tap_super(&mut f, &[CTRL_LEFT_KEYCODE]);
+    assert_eq!(f.manager.taken_windows(), &[a, b]);
+    assert_eq!(
+        titles(&f),
+        vec!["alpha", "beta", "gamma"],
+        "taking moves nothing"
+    );
+    assert!(f.manager.focus(&mut f.comp.state, Some(g)));
+    tap_super(&mut f, &[]);
+    assert!(f.manager.taken_windows().is_empty());
+    assert_eq!(titles(&f), vec!["gamma", "alpha", "beta"]);
+}
+
+#[test]
+fn take_mode_drops_in_place_and_clears_on_mode_change() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let before = strip_titles(&f);
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows().len(), 1);
+    tap_super(&mut f, &[]);
+    assert!(f.manager.taken_windows().is_empty());
+    assert_eq!(strip_titles(&f), before);
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows().len(), 1);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(f.manager.taken_windows().is_empty());
+}
