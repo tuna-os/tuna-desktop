@@ -8,7 +8,7 @@
 #
 # CI runs on Ubuntu (the gtk-shell job in .github/workflows/ci.yml); when a
 # proof there gains a tool, add Fedora's package for it here.
-FROM registry.fedoraproject.org/fedora:44
+FROM registry.fedoraproject.org/fedora:46
 
 # Build: the workspace's -sys crates (bindgen needs clang) and mold.
 # Proof: Xvfb/Xwayland, X input and capture, AT-SPI, the session daemons
