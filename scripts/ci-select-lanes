@@ -599,7 +599,6 @@ NO_LANE = [
     "tests/gnome-reference/run.sh",
     "tests/gnome-reference/overview-motion.js",
     "tests/gnome-reference/workspace-motion.js",
-    "scripts/tuna-workspace-motion-reference",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 
