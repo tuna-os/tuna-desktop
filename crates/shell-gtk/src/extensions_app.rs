@@ -3,7 +3,11 @@
 //! Lists installed Tuna extensions with what each may do, turns them
 //! on and off (`org.tuna.shell.extensions enabled-extensions`), revokes
 //! and restores single capabilities (`revoked-capabilities`), and shows
-//! why one stopped, with a Restart button. Running state comes from
+//! why one stopped. A turned-off extension says so on its collapsed row,
+//! with an error icon and a Restart button; a starting one spins. Each
+//! extension has a Logs page: its own journal lines, which the shell
+//! tags with the extension's id (#1924). `tuna-extensions --show ID`
+//! opens the window at one extension. Running state comes from
 //! the shell over `org.tuna.Shell.Extensions`; without a shell the
 //! window still lists what is installed.
 //!
@@ -11,14 +15,22 @@
 //! Tuna's built-in features that replace GNOME Shell extensions (Dock,
 //! Blur, Caffeine…), gets a settings page bound to the keys the shell
 //! and the extension watch (`extension_settings.rs`).
+//!
+//! It also serves `org.gnome.Shell.SearchProvider2`, so the overview finds
+//! extensions, built-in features and their settings by name, and opens
+//! the window on the page that holds one (`extensions_search.rs`, #1923).
+//! `tuna-extensions --extension <id>` opens on a page directly.
 
 mod extension_settings;
+mod extensions_app_dev;
+mod extensions_search;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use extension_settings::{Notify, Store};
+use extensions_search::Page;
 use tuna_extension::manifest::SettingsSpec;
 
 use gtk4 as gtk;
@@ -31,10 +43,256 @@ const SCHEMA: &str = "org.tuna.shell.extensions";
 const BUS_NAME: &str = "org.tuna.Shell.Extensions";
 const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
 
+thread_local! {
+    /// The window's state, once built (for `--show` from a later launch).
+    static UI: RefCell<Option<Rc<Ui>>> = const { RefCell::new(None) };
+}
+
+const SEARCH_PATH: &str = "/org/tuna/Extensions/SearchProvider";
+const SEARCH_IFACE: &str = "org.gnome.Shell.SearchProvider2";
+const SEARCH_XML: &str = r#"<node>
+  <interface name="org.gnome.Shell.SearchProvider2">
+    <method name="GetInitialResultSet">
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="as" name="results" direction="out"/>
+    </method>
+    <method name="GetSubsearchResultSet">
+      <arg type="as" name="previous_results" direction="in"/>
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="as" name="results" direction="out"/>
+    </method>
+    <method name="GetResultMetas">
+      <arg type="as" name="identifiers" direction="in"/>
+      <arg type="aa{sv}" name="metas" direction="out"/>
+    </method>
+    <method name="ActivateResult">
+      <arg type="s" name="identifier" direction="in"/>
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="u" name="timestamp" direction="in"/>
+    </method>
+    <method name="LaunchSearch">
+      <arg type="as" name="terms" direction="in"/>
+      <arg type="u" name="timestamp" direction="in"/>
+    </method>
+  </interface>
+</node>"#;
+const SEARCH_ICON: &str = "application-x-addon-symbolic";
+
 fn main() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(activate);
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|command| command == "dev") {
+        return extensions_app_dev::run(args);
+    }
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    // Started by D-Bus for a search, it leaves soon after the last call.
+    app.set_inactivity_timeout(10_000);
+    app.connect_startup(serve_search);
+    app.connect_activate(|app| show(app, None));
+    // The running instance gets every launch's arguments: `--show ID` (the
+    // shell's notice about a failed extension) or `--extension ID` (a
+    // search result; also `builtin:<id>`). Read by hand: with no options
+    // registered, GApplication passes unknown ones through.
+    app.connect_command_line(|app, line| {
+        let args: Vec<String> = line
+            .arguments()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let page = option_value(&args, "--extension").and_then(|text| Page::parse(&text));
+        show(app, page.as_ref());
+        if let Some(id) = option_value(&args, "--show") {
+            show_row(&id);
+        }
+        glib::ExitCode::SUCCESS
+    });
     app.run()
+}
+
+/// `FLAG VALUE` (or `FLAG=VALUE`) among the arguments.
+fn option_value(args: &[String], flag: &str) -> Option<String> {
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == flag {
+            return it.next().cloned();
+        }
+        if let Some(value) = a.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+/// What the collapsed row shows besides its switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Badge {
+    None,
+    /// Starting or restarting: a spinner.
+    Busy,
+    /// Turned off after repeated failures: an error icon and Restart.
+    Failed,
+}
+
+fn badge(state: &str) -> Badge {
+    match state {
+        "starting" | "restarting" => Badge::Busy,
+        "failed" => Badge::Failed,
+        _ => Badge::None,
+    }
+}
+
+/// `journalctl` reading one extension's lines in this boot: what it
+/// printed and why the shell stopped it, both under its id. Not
+/// `--user`: journald files lines from a process outside the user's
+/// session units (a shell in a container, say) in the system journal,
+/// so read every journal this user may open and keep to their own lines
+/// (`_UID`).
+fn journal_argv(id: &str, uid: u32) -> Vec<String> {
+    [
+        "journalctl",
+        "--boot",
+        "--no-pager",
+        "--output=short-iso",
+        "--lines=500",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([format!("_UID={uid}"), format!("SYSLOG_IDENTIFIER={id}")])
+    .collect()
+}
+
+thread_local! {
+    /// How to open each page of the window, by [`Page::key`]; rebuilt
+    /// with the rows.
+    static OPENERS: RefCell<HashMap<String, Rc<dyn Fn()>>> = RefCell::new(HashMap::new());
+    static NAV: RefCell<Option<adw::NavigationView>> = const { RefCell::new(None) };
+}
+
+fn set_opener(page: Page, open: Rc<dyn Fn()>) {
+    OPENERS.with(|o| o.borrow_mut().insert(page.key(), open));
+}
+
+/// Present the window, built on first use, on `page` when given.
+fn show(app: &adw::Application, page: Option<&Page>) {
+    let window = app.active_window().unwrap_or_else(|| build(app));
+    if let Some(page) = page {
+        NAV.with(|nav| {
+            if let Some(nav) = nav.borrow().as_ref() {
+                nav.pop_to_tag("extensions");
+            }
+        });
+        let open = OPENERS.with(|o| o.borrow().get(&page.key()).cloned());
+        match (open, page) {
+            (Some(open), _) => open(),
+            // No settings page: its row, opened.
+            (None, Page::Extension(id)) => show_row(id),
+            (None, Page::Builtin(_)) => {}
+        }
+    }
+    window.present();
+}
+
+/// Expand extension `id`'s row, and keep it expanded across rebuilds
+/// until the window closes.
+fn show_row(id: &str) {
+    UI.with(|ui| {
+        if let Some(ui) = ui.borrow().as_ref() {
+            ui.show(id);
+        }
+    });
+}
+
+/// The searchable index, read fresh: installed extensions and built-ins.
+fn search_index() -> Vec<extensions_search::Item> {
+    let found = tuna_extension::discovery::discover(&tuna_extension::discovery::default_dirs());
+    let manifests: Vec<&tuna_extension::Manifest> =
+        found.extensions.values().map(|e| &e.manifest).collect();
+    let builtins = extension_settings::builtins();
+    let infos: Vec<extensions_search::BuiltinInfo<'_>> = builtins
+        .iter()
+        .map(|b| extensions_search::BuiltinInfo {
+            id: b.id,
+            title: b.title,
+            description: b.description,
+            rows: b.rows.iter().map(|(_, row)| row).collect(),
+        })
+        .collect();
+    extensions_search::index(&manifests, &infos)
+}
+
+fn strings(v: &glib::Variant) -> Vec<String> {
+    v.get::<Vec<String>>().unwrap_or_default()
+}
+
+/// `org.gnome.Shell.SearchProvider2` on the application's own connection.
+fn serve_search(app: &adw::Application) {
+    let Some(conn) = app.dbus_connection() else {
+        return;
+    };
+    let Ok(node) = gio::DBusNodeInfo::for_xml(SEARCH_XML) else {
+        return;
+    };
+    let Some(info) = node.lookup_interface(SEARCH_IFACE) else {
+        return;
+    };
+    let weak = app.downgrade();
+    let registered =
+        conn.register_object(SEARCH_PATH, &info)
+            .method_call(move |_, _, _, _, method, params, invocation| {
+                let Some(app) = weak.upgrade() else {
+                    invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", "exiting");
+                    return;
+                };
+                // Each call restarts the inactivity timeout.
+                let _hold = app.hold();
+                match method {
+                    "GetInitialResultSet" => {
+                        let terms = strings(&params.child_value(0));
+                        let hits = extensions_search::search(&search_index(), &terms);
+                        invocation.return_value(Some(&(hits,).to_variant()));
+                    }
+                    "GetSubsearchResultSet" => {
+                        let previous = strings(&params.child_value(0));
+                        let terms = strings(&params.child_value(1));
+                        let hits = extensions_search::subsearch(&search_index(), &previous, &terms);
+                        invocation.return_value(Some(&(hits,).to_variant()));
+                    }
+                    "GetResultMetas" => {
+                        let items = search_index();
+                        let metas: Vec<HashMap<String, glib::Variant>> =
+                            strings(&params.child_value(0))
+                                .iter()
+                                .filter_map(|id| extensions_search::find(&items, id))
+                                .map(|item| {
+                                    HashMap::from([
+                                        ("id".to_owned(), item.id.to_variant()),
+                                        ("name".to_owned(), item.title.to_variant()),
+                                        ("description".to_owned(), item.description.to_variant()),
+                                        ("gicon".to_owned(), SEARCH_ICON.to_variant()),
+                                    ])
+                                })
+                                .collect();
+                        invocation.return_value(Some(&(metas,).to_variant()));
+                    }
+                    "ActivateResult" => {
+                        let id = params.child_value(0).str().unwrap_or("").to_owned();
+                        show(&app, Page::parse(&id).as_ref());
+                        invocation.return_value(None);
+                    }
+                    "LaunchSearch" => {
+                        show(&app, None);
+                        invocation.return_value(None);
+                    }
+                    _ => invocation
+                        .return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method),
+                }
+            })
+            .build();
+    if let Err(e) = registered {
+        eprintln!("tuna-extensions: {SEARCH_PATH}: {e}");
+    }
 }
 
 fn settings() -> Option<gio::Settings> {
@@ -61,7 +319,9 @@ fn list(bus: Option<&gio::DBusConnection>) -> Vec<serde_json::Value> {
         .and_then(|v| v.child_value(0).str().map(str::to_owned))
         .and_then(|json| serde_json::from_str::<Vec<serde_json::Value>>(&json).ok())
     });
-    if let Some(list) = from_shell {
+    if let Some(mut list) = from_shell {
+        // A development lease is owned by its CLI, not by saved settings.
+        list.retain(|item| text(item, "origin") != "development");
         return list;
     }
     let found = tuna_extension::discovery::discover(&tuna_extension::discovery::default_dirs());
@@ -97,6 +357,7 @@ fn state_label(state: &str) -> &'static str {
         "starting" => "Starting",
         "restarting" => "Restarting",
         "failed" => "Stopped after repeated failures",
+        "quarantined" => "Held back after a shell crash",
         "off" => "Off",
         "invalid" => "Not valid",
         _ => "",
@@ -125,6 +386,11 @@ fn settings_specs() -> HashMap<String, SettingsSpec> {
 struct Ui {
     page: adw::PreferencesPage,
     group: RefCell<Option<adw::PreferencesGroup>>,
+    /// Each extension's row, by id, as last built.
+    rows: RefCell<HashMap<String, adw::ExpanderRow>>,
+    /// The extension `--show` asked for, expanded on every rebuild until
+    /// the window closes.
+    shown: RefCell<Option<String>>,
     settings: Option<gio::Settings>,
     bus: Option<gio::DBusConnection>,
     subscription: RefCell<Option<gio::SignalSubscription>>,
@@ -132,10 +398,12 @@ struct Ui {
     store: Rc<Store>,
     specs: HashMap<String, SettingsSpec>,
     notify: Notify,
+    open_pages: RefCell<HashMap<String, Rc<extension_settings::Page>>>,
 }
 
 impl Ui {
     fn refresh(self: &Rc<Self>) {
+        OPENERS.with(|o| o.borrow_mut().retain(|k, _| !k.starts_with("extension:")));
         if let Some(group) = self.group.borrow_mut().take() {
             self.page.remove(&group);
         }
@@ -145,6 +413,7 @@ impl Ui {
                 "Extensions run as their own processes and can only do what is listed under them.",
             )
             .build();
+        self.rows.borrow_mut().clear();
         let items = list(self.bus.as_ref());
         if items.is_empty() {
             let row = adw::ActionRow::builder()
@@ -167,6 +436,80 @@ impl Ui {
         }
         self.page.add(&group);
         *self.group.borrow_mut() = Some(group);
+        if let Some(id) = self.shown.borrow().clone() {
+            self.expand(&id);
+        }
+    }
+
+    /// Open the window at extension `id` (`--show`).
+    fn show(self: &Rc<Self>, id: &str) {
+        self.nav.pop_to_tag("extensions");
+        *self.shown.borrow_mut() = Some(id.to_owned());
+        self.expand(id);
+    }
+
+    fn expand(&self, id: &str) {
+        if let Some(row) = self.rows.borrow().get(id) {
+            row.set_expanded(true);
+            row.grab_focus();
+            // Bring the row into view once it is laid out: focus alone
+            // does not scroll a window that is unfocused or not yet
+            // allocated (a launch from the turned-off notice's Details).
+            row.add_tick_callback(|row, _| {
+                let Some(viewport) = row
+                    .ancestor(gtk::Viewport::static_type())
+                    .and_downcast::<gtk::Viewport>()
+                else {
+                    return glib::ControlFlow::Break;
+                };
+                if row.height() == 0 || row.compute_bounds(&viewport).is_none() {
+                    return glib::ControlFlow::Continue;
+                }
+                viewport.scroll_to(row, None);
+                glib::ControlFlow::Break
+            });
+        }
+    }
+
+    fn restart_button(&self, id: &str, name: &str) -> gtk::Button {
+        let restart = gtk::Button::builder()
+            .label("Restart")
+            .valign(gtk::Align::Center)
+            .build();
+        restart.update_property(&[gtk::accessible::Property::Label(&format!("Restart {name}"))]);
+        let (bus, id) = (self.bus.clone(), id.to_owned());
+        restart.connect_clicked(move |button| {
+            if let Some(bus) = bus.as_ref() {
+                button.set_sensitive(false);
+                bus.call(
+                    Some(BUS_NAME),
+                    BUS_PATH,
+                    BUS_NAME,
+                    "Restart",
+                    Some(&(id.as_str(),).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NO_AUTO_START,
+                    2000,
+                    gio::Cancellable::NONE,
+                    |_| {},
+                );
+            }
+        });
+        restart
+    }
+
+    fn logs_button(self: &Rc<Self>, id: &str, name: &str) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .label("Show Logs")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        button.update_property(&[gtk::accessible::Property::Label(&format!(
+            "Show logs of {name}"
+        ))]);
+        let (nav, id, name) = (self.nav.clone(), id.to_owned(), name.to_owned());
+        button.connect_clicked(move |_| nav.push(&logs_page(&id, &name)));
+        button
     }
 
     fn row(self: &Rc<Self>, item: &serde_json::Value, enabled: &[String]) -> gtk::Widget {
@@ -182,7 +525,12 @@ impl Ui {
                 .upcast();
         }
         let mut subtitle = text(item, "description").to_owned();
-        let status = state_label(state);
+        let name = text(item, "name").to_owned();
+        let error = item.get("error").and_then(|e| e.as_str());
+        let status = match (badge(state), error) {
+            (Badge::Failed, Some(error)) => format!("Turned off: the extension {error}"),
+            _ => state_label(state).to_owned(),
+        };
         if !status.is_empty() {
             subtitle = if subtitle.is_empty() {
                 status.to_owned()
@@ -223,6 +571,7 @@ impl Ui {
             });
         }
         row.add_suffix(&switch);
+        self.rows.borrow_mut().insert(id.clone(), row.clone());
         if let Some(spec) = self.specs.get(&id) {
             // Left of the switch (an expander row stacks suffixes
             // inward). Only when the schema is installed and has something to show.
@@ -231,44 +580,83 @@ impl Ui {
                 let name = text(item, "name").to_owned();
                 let button = extension_settings::settings_button(&name);
                 let sub = extension_settings::subpage(&name, &id, &page.page);
-                let nav = self.nav.clone();
-                button.connect_clicked(move |_| {
-                    // `page` (and the editors it owns) lives with the button.
-                    let _ = &page;
-                    nav.push(&sub);
+                let page = Rc::new(page);
+                let weak = Rc::downgrade(self);
+                let page_id = id.clone();
+                let open: Rc<dyn Fn()> = Rc::new(move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    // Keep `page` (and its editors) alive until `sub` is popped,
+                    // even if `ui.refresh()` rebuilds this row in the meantime.
+                    ui.open_pages
+                        .borrow_mut()
+                        .insert(page_id.clone(), Rc::clone(&page));
+                    ui.nav.push(&sub);
                 });
+                set_opener(Page::Extension(id.clone()), open.clone());
+                button.connect_clicked(move |_| open());
                 row.add_suffix(&button);
             }
         }
-        if let Some(error) = item.get("error").and_then(|e| e.as_str()) {
+        // Left of the switch and settings: the state, visible collapsed.
+        match badge(state) {
+            Badge::Failed => {
+                row.add_suffix(&self.restart_button(&id, &name));
+                let icon = gtk::Image::builder()
+                    .icon_name("dialog-error-symbolic")
+                    .css_classes(["error"])
+                    .valign(gtk::Align::Center)
+                    .build();
+                icon.update_property(&[gtk::accessible::Property::Label(
+                    "Turned off after failures",
+                )]);
+                row.add_suffix(&icon);
+                row.add_css_class("extension-failed");
+                // Its problem and logs are the first thing to see.
+                row.set_expanded(true);
+            }
+            Badge::Busy => {
+                let spinner = gtk::Spinner::builder()
+                    .spinning(true)
+                    .valign(gtk::Align::Center)
+                    .build();
+                spinner.update_property(&[gtk::accessible::Property::Label(state_label(state))]);
+                row.add_suffix(&spinner);
+            }
+            Badge::None => {}
+        }
+        if let Some(error) = error {
+            let failed = badge(state) == Badge::Failed;
             let error_row = adw::ActionRow::builder()
-                .title("Last problem")
+                .title(if failed {
+                    "Why it was turned off"
+                } else {
+                    "Last problem"
+                })
                 .subtitle(format!("The extension {error}."))
                 .use_markup(false)
                 .build();
-            let restart = gtk::Button::builder()
-                .label("Restart")
-                .valign(gtk::Align::Center)
-                .build();
-            let (bus, id) = (self.bus.clone(), id.clone());
-            restart.connect_clicked(move |_| {
-                if let Some(bus) = bus.as_ref() {
-                    bus.call(
-                        Some(BUS_NAME),
-                        BUS_PATH,
-                        BUS_NAME,
-                        "Restart",
-                        Some(&(id.as_str(),).to_variant()),
-                        None,
-                        gio::DBusCallFlags::NO_AUTO_START,
-                        2000,
-                        gio::Cancellable::NONE,
-                        |_| {},
-                    );
-                }
-            });
-            error_row.add_suffix(&restart);
+            if failed {
+                error_row.add_css_class("error");
+            }
+            error_row.add_suffix(&self.logs_button(&id, &name));
+            if !failed {
+                // Turned off, Restart is on the row itself.
+                error_row.add_suffix(&self.restart_button(&id, &name));
+            }
             row.add_row(&error_row);
+        }
+        {
+            let logs = adw::ActionRow::builder()
+                .title("Logs")
+                .subtitle("What the extension printed this session, and why it stopped")
+                .activatable(true)
+                .build();
+            logs.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let (nav, id, name) = (self.nav.clone(), id.clone(), name.clone());
+            logs.connect_activated(move |_| nav.push(&logs_page(&id, &name)));
+            row.add_row(&logs);
         }
         let caps = item
             .get("capabilities")
@@ -292,6 +680,29 @@ impl Ui {
             });
             row.add_row(&cap_row);
         }
+        // Who owns each anchor the extension may decorate (one
+        // decoration per anchor; the most recently enabled wins).
+        for anchor in item
+            .get("anchors")
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let owner = match anchor.get("owner").and_then(|o| o.as_str()) {
+                Some(_) if anchor.get("mine").and_then(|m| m.as_bool()) == Some(true) => {
+                    "Currently marked by this extension".to_owned()
+                }
+                Some(name) => format!("Currently marked by {name}"),
+                None => "Not currently marked".to_owned(),
+            };
+            row.add_row(
+                &adw::ActionRow::builder()
+                    .title(text(&anchor, "label"))
+                    .subtitle(owner)
+                    .use_markup(false)
+                    .build(),
+            );
+        }
         let about = [text(item, "license"), text(item, "url")]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -308,6 +719,98 @@ impl Ui {
         }
         row.upcast()
     }
+}
+
+/// One extension's journal lines (`journal_argv`), read without blocking
+/// the window, with Copy and Refresh.
+fn logs_page(id: &str, name: &str) -> adw::NavigationPage {
+    let view = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .monospace(true)
+        // Wrapped: the reason sits after the timestamp, host and
+        // identifier, past the window's edge on an unwrapped line.
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(12)
+        .bottom_margin(12)
+        .left_margin(12)
+        .right_margin(12)
+        .build();
+    view.update_property(&[gtk::accessible::Property::Label(&format!("Logs of {name}"))]);
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .vexpand(true)
+        .build();
+    let header = adw::HeaderBar::new();
+    let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
+    copy.set_tooltip_text(Some("Copy"));
+    let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+    refresh.set_tooltip_text(Some("Refresh"));
+    header.pack_end(&copy);
+    header.pack_end(&refresh);
+    {
+        let view = view.clone();
+        copy.connect_clicked(move |button| {
+            let buffer = view.buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            button.clipboard().set_text(&text);
+        });
+    }
+    let load: Rc<dyn Fn()> = {
+        let (view, id) = (view.clone(), id.to_owned());
+        Rc::new(move || load_logs(&view, &id))
+    };
+    {
+        let load = load.clone();
+        refresh.connect_clicked(move |_| load());
+    }
+    load();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&scroller));
+    adw::NavigationPage::new(&toolbar, &format!("{name} Logs"))
+}
+
+fn load_logs(view: &gtk::TextView, id: &str) {
+    view.buffer().set_text("Reading the journal…");
+    let argv = journal_argv(id, rustix::process::getuid().as_raw());
+    let argv: Vec<&std::ffi::OsStr> = argv.iter().map(std::ffi::OsStr::new).collect();
+    let process = match gio::Subprocess::newv(
+        &argv,
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE,
+    ) {
+        Ok(p) => p,
+        Err(_) => {
+            view.buffer().set_text(&format!(
+                "journalctl is not available here. The extension's lines are in the \
+                 journal under its id:\n\n  journalctl -b -t {id}"
+            ));
+            return;
+        }
+    };
+    let view = view.clone();
+    let id = id.to_owned();
+    process.communicate_utf8_async(None, gio::Cancellable::NONE, move |result| {
+        let text = match result {
+            Ok((Some(out), _))
+                if !out.trim().is_empty() && !out.trim().starts_with("-- No entries") =>
+            {
+                out.to_string()
+            }
+            Ok(_) => format!(
+                "No log lines from this extension in this session.\n\n\
+                 Lines it printed, and the shell's reasons for stopping it, appear here \
+                 under its id ({id})."
+            ),
+            Err(e) => format!("Could not read the journal: {e}"),
+        };
+        let buffer = view.buffer();
+        buffer.set_text(&text);
+        // Newest at the bottom, in view.
+        let end = buffer.end_iter();
+        let mark = buffer.create_mark(None, &end, false);
+        view.scroll_mark_onscreen(&mark);
+    });
 }
 
 /// A row with a switch at its end.
@@ -358,11 +861,13 @@ fn builtins_group(
         let open: Option<Rc<dyn Fn()>> = page.map(|page| {
             let sub = extension_settings::subpage(builtin.title, builtin.id, &page.page);
             let nav = nav.clone();
-            Rc::new(move || {
+            let open = Rc::new(move || {
                 // `page` (and the editors it owns) lives with the row.
                 let _ = &page;
                 nav.push(&sub);
-            }) as Rc<dyn Fn()>
+            }) as Rc<dyn Fn()>;
+            set_opener(Page::Builtin(builtin.id.to_owned()), open.clone());
+            open
         });
         if let Some((row, _)) = extension_settings::builtin_row(store, &builtin, open) {
             group.add(&row);
@@ -371,15 +876,13 @@ fn builtins_group(
     group
 }
 
-fn activate(app: &adw::Application) {
-    if let Some(window) = app.active_window() {
-        window.present();
-        return;
-    }
+/// The window, with every page's opener registered.
+fn build(app: &adw::Application) -> gtk::Window {
     let page = adw::PreferencesPage::new();
     let settings = settings();
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok();
     let nav = adw::NavigationView::new();
+    NAV.with(|n| *n.borrow_mut() = Some(nav.clone()));
     let toasts = adw::ToastOverlay::new();
     let notify: Notify = {
         let toasts = toasts.clone();
@@ -389,6 +892,8 @@ fn activate(app: &adw::Application) {
     let ui = Rc::new(Ui {
         page: page.clone(),
         group: RefCell::new(None),
+        rows: RefCell::new(HashMap::new()),
+        shown: RefCell::new(None),
         settings: settings.clone(),
         bus: bus.clone(),
         subscription: RefCell::new(None),
@@ -396,7 +901,16 @@ fn activate(app: &adw::Application) {
         store: store.clone(),
         specs: settings_specs(),
         notify: notify.clone(),
+        open_pages: RefCell::new(HashMap::new()),
     });
+    {
+        let weak = Rc::downgrade(&ui);
+        nav.connect_popped(move |_, popped| {
+            if let (Some(ui), Some(tag)) = (weak.upgrade(), popped.tag()) {
+                ui.open_pages.borrow_mut().remove(tag.as_str());
+            }
+        });
+    }
     if settings.is_some() {
         let user = adw::PreferencesGroup::new();
         let (row, switch) = switch_row(
@@ -419,6 +933,7 @@ fn activate(app: &adw::Application) {
     }
     page.add(&builtins_group(&store, &nav, &notify));
     ui.refresh();
+    UI.with(|slot| *slot.borrow_mut() = Some(ui.clone()));
     if let Some(bus) = bus.as_ref() {
         let weak = Rc::downgrade(&ui);
         // The shell signals each start, stop and failure.
@@ -453,5 +968,74 @@ fn activate(app: &adw::Application) {
         .height_request(294)
         .content(&toasts)
         .build();
-    window.present();
+    window.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_and_busy_states_show_on_the_collapsed_row() {
+        assert_eq!(badge("failed"), Badge::Failed);
+        assert_eq!(badge("starting"), Badge::Busy);
+        assert_eq!(badge("restarting"), Badge::Busy);
+        for quiet in ["running", "off", "invalid", "unknown", ""] {
+            assert_eq!(badge(quiet), Badge::None, "{quiet}");
+        }
+    }
+
+    #[test]
+    fn options_take_the_next_argument_or_an_equals_value() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let show_arg = |a: &[String]| option_value(a, "--show");
+        assert_eq!(
+            option_value(
+                &args(&["tuna-extensions", "--extension=builtin:dock"]),
+                "--extension"
+            ),
+            Some("builtin:dock".into())
+        );
+        // A longer option that starts with the flag is not it.
+        assert_eq!(
+            option_value(&args(&["tuna-extensions", "--showing=x"]), "--show"),
+            None
+        );
+        assert_eq!(
+            show_arg(&args(&[
+                "tuna-extensions",
+                "--show",
+                "org.tuna.extensions.Tailscale"
+            ])),
+            Some("org.tuna.extensions.Tailscale".into())
+        );
+        assert_eq!(
+            show_arg(&args(&["tuna-extensions", "--show=org.x.Y"])),
+            Some("org.x.Y".into())
+        );
+        assert_eq!(show_arg(&args(&["tuna-extensions"])), None);
+        assert_eq!(show_arg(&args(&["tuna-extensions", "--show"])), None);
+        // The program name is never read as an option.
+        assert_eq!(show_arg(&args(&["--show=x"])), None);
+    }
+
+    #[test]
+    fn logs_read_one_extensions_identifier_in_this_boot() {
+        let argv = journal_argv("org.tuna.extensions.Tailscale", 1000);
+        assert_eq!(argv[0], "journalctl");
+        assert!(argv.contains(&"--boot".to_owned()));
+        // Only this user's lines, wherever journald filed them.
+        assert!(argv.contains(&"_UID=1000".to_owned()));
+        assert!(!argv.contains(&"--user".to_owned()));
+        assert_eq!(
+            argv.last().unwrap(),
+            "SYSLOG_IDENTIFIER=org.tuna.extensions.Tailscale"
+        );
+        // A match, never a free-text argument journalctl could parse as
+        // an option.
+        assert!(argv
+            .iter()
+            .skip(1)
+            .all(|a| a.starts_with("--") || a.contains('=')));
+    }
 }

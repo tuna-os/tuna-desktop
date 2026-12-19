@@ -292,6 +292,8 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Work>) {
                         title: "Unable to Change File Sharing".into(),
                         body: format!("Could not {verb} {}.", config.service_name),
                         icon: config.icon.clone(),
+                        id: String::new(),
+                        actions: Vec::new(),
                     });
                 }
             }

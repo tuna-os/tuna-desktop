@@ -4,9 +4,19 @@ use gtk4 as gtk;
 use std::cell::Cell;
 use std::rc::Rc;
 
+const GROUP_MS: f64 = 200.0;
+
+fn trace(what: std::fmt::Arguments) {
+    if std::env::var_os("TUNA_TRANSIENT_TRACE").is_some() {
+        use std::io::Write;
+        let line = format!("tuna-shell-gtk: transient message-group {what}\n");
+        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+    }
+}
+
 pub fn height_at(from: f64, to: f64, elapsed_ms: f64, enabled: bool) -> f64 {
     let p = if enabled {
-        (elapsed_ms / 200.0).clamp(0.0, 1.0)
+        (elapsed_ms / GROUP_MS).clamp(0.0, 1.0)
     } else {
         1.0
     };
@@ -43,13 +53,14 @@ impl Group {
             generation: Cell::new(0),
         })
     }
-    fn set_height(&self, height: f64) {
+    fn set_height(&self, height: f64) -> i32 {
         let h = height.round().max(1.0) as i32;
         // Keep GTK's min <= max invariant when changing either direction.
         self.widget.set_min_content_height(0);
         self.widget.set_max_content_height(h);
         self.widget.set_min_content_height(h);
         self.height.set(height);
+        h
     }
     pub fn set_expanded(self: &Rc<Self>, open: bool) {
         let from = if self.height.get() < 0.0 {
@@ -85,30 +96,46 @@ impl Group {
         self.generation.set(generation);
         if !enabled {
             self.set_height(to);
+            trace(format_args!("instant"));
             return;
         }
-        self.set_height(from);
+        let from_h = self.set_height(from);
+        let to_h = to.round().max(1.0) as i32;
+        trace(format_args!(
+            "frame height={from_h} from={from_h} to={to_h}"
+        ));
+        let traced = Cell::new(Some(from_h));
         let weak = Rc::downgrade(self);
-        let started = Cell::new(None);
-        self.widget.add_tick_callback(move |_, clock| {
+        let started = Cell::new(crate::anim_clock::manual().then(crate::anim_clock::now));
+        self.widget.add_tick_callback(move |_, _| {
             let Some(group) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
             if generation != group.generation.get() {
                 return glib::ControlFlow::Break;
             }
+            let now = crate::anim_clock::now();
             let start = started.get().unwrap_or_else(|| {
-                let time = clock.frame_time();
-                started.set(Some(time));
-                time
+                started.set(Some(now));
+                now
             });
-            let elapsed_ms = (clock.frame_time() - start) as f64 / 1000.0;
+            let wall_ms = now.saturating_sub(start).as_secs_f64() * 1000.0;
             let policy = crate::motion::current();
             let enabled = policy.allows_motion();
             // GNOME's slow-down factor stretches the 200 ms ease.
-            let elapsed_ms = elapsed_ms / policy.slowdown();
-            group.set_height(height_at(from, to, elapsed_ms, enabled));
-            if !enabled || elapsed_ms >= 200.0 {
+            let elapsed_ms = wall_ms / policy.slowdown();
+            let h = group.set_height(height_at(from, to, elapsed_ms, enabled));
+            if traced.replace(Some(h)) != Some(h) {
+                trace(format_args!("frame height={h} from={from_h} to={to_h}"));
+            }
+            if !enabled || elapsed_ms >= GROUP_MS {
+                if !enabled {
+                    trace(format_args!("instant"));
+                } else {
+                    trace(format_args!(
+                        "settled after {wall_ms:.0} ms of {GROUP_MS:.0} ms"
+                    ));
+                }
                 glib::ControlFlow::Break
             } else {
                 glib::ControlFlow::Continue
@@ -120,6 +147,8 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::height_at;
+    use tuna_shell_control::gsettings::derive_motion;
+
     #[test]
     fn notification_groups_expand_and_collapse_with_200_ms_ease_out_quad() {
         assert_eq!(height_at(100.0, 300.0, 0.0, true), 100.0);
@@ -127,5 +156,11 @@ mod tests {
         assert_eq!(height_at(100.0, 300.0, 200.0, true), 300.0);
         assert_eq!(height_at(300.0, 100.0, 100.0, true), 150.0);
         assert_eq!(height_at(100.0, 300.0, 0.0, false), 300.0);
+        // Reduced Motion drops height motion too.
+        let reduced = derive_motion(Some(true), Some("reduce"), None);
+        assert_eq!(
+            height_at(100.0, 300.0, 50.0, reduced.allows_motion()),
+            300.0
+        );
     }
 }

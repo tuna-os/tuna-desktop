@@ -10,9 +10,8 @@ license = "GPL-3.0-or-later"
 url = "https://github.com/StorageB/custom-command-menu"
 gnome-uuid = ["custom-command-list@storageb.github.com"]
 
-# The Extensions window's settings page (docs/extensions.md). Only keys
-# the port reads: the menu location and position keys are not honoured
-# yet (docs/extension-ports.md).
+# The Extensions window's settings page (docs/extensions.md): only keys
+# the port reads (`refresh-enabled-setting` is unused).
 [settings]
 schema = "org.gnome.shell.extensions.custom-command-list"
 
@@ -39,5 +38,29 @@ group = "Top Bar Button"
 subtitle = "An icon name, shown when the button is set to icon"
 
 [[settings.row]]
+key = "menulocation-setting"
+title = "Menu Location"
+group = "Top Bar Button"
+choices = [
+  { value = "0", label = "Default" },
+  { value = "1", label = "Left" },
+  { value = "2", label = "Right" },
+]
+
+[[settings.row]]
+key = "menuposition-setting"
+title = "Menu Position"
+group = "Top Bar Button"
+subtitle = "Order within the chosen panel box (ignored for Default)"
+min = 0.0
+max = 20.0
+step = 1.0
+
+[[settings.row]]
 widget = "command-list"
 title = "Commands"
+
+# Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
+[[screenshot]]
+file = "org.tuna.extensions.CommandMenu/menu.png"
+caption = "Your own commands and submenus in a top bar menu"

@@ -51,9 +51,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 import startup_anim_proof as sap  # noqa: E402
 
-SEARCH_NS = "tuna-shell-overview"
-DASH_NS = "tuna-shell-dash"
-PANEL_NS = "tuna-shell-panel"
+# Layer namespaces come from startup_anim_proof so the proof and its unit
+# tests cannot drift apart. The panel namespace lives there too: the GTK
+# shell advertises its panel as "tuna-panel", not the legacy
+# "tuna-shell-panel".
+SEARCH_NS = sap.OVERVIEW_NAMESPACE
+DASH_NS = sap.DASH_NAMESPACE
 WIDTH, HEIGHT = 1280, 800
 
 FALLBACK_GNOME_SHELL_SCHEMA = """<schemalist>
@@ -184,8 +187,15 @@ def wait_log(log_path, needle, start_bytes=0, timeout=20):
     while time.monotonic() < end:
         try:
             text = log_path.read_text(errors="replace")[start_bytes:]
-            if needle in text:
-                return len(text) + start_bytes
+            idx = text.find(needle)
+            if idx >= 0:
+                # Mark just past the matched line, not end-of-file: the
+                # next waited line is often logged in the same 50 ms poll
+                # window (the startup animation logs "start" and its first
+                # frame back to back), and an EOF mark would skip it and
+                # time out waiting for a line already in the log.
+                nl = text.find("\n", idx)
+                return start_bytes + (len(text) if nl < 0 else nl + 1)
         except OSError:
             pass
         time.sleep(0.05)
@@ -271,19 +281,7 @@ def launch_session(name, *, startup_overview=True, slowdown=1.0):
     comp = spawn(args, f"{name}-compositor", extra=extra)
     log_path = art / f"{name}-compositor.log"
     ready = wait_state(
-        lambda d: (
-            d.get("animation_clock_manual") is True
-            and sap.layer_rect(d, PANEL_NS) is not None
-            and (
-                not startup_overview
-                or (
-                    d.get("overview_open") is True
-                    and abs(d.get("overview_progress", 0.0) - 1.0) < 1e-6
-                    and sap.layer_rect(d, SEARCH_NS) is not None
-                    and sap.layer_rect(d, DASH_NS) is not None
-                )
-            )
-        ),
+        lambda d: sap.session_ready(d, startup_overview=startup_overview),
         f"{name} ready",
         timeout=45,
     )

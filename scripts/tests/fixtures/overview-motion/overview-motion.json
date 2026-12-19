@@ -1,0 +1,636 @@
+{
+ "gnome_shell": "51.0",
+ "monitor": "1280x800",
+ "transitions": {
+  "open": [
+   {
+    "target": "Adjustment",
+    "property": "value",
+    "duration_ms": 250,
+    "mode": "EASE_OUT_QUAD"
+   }
+  ],
+  "close": [
+   {
+    "target": "Adjustment",
+    "property": "value",
+    "duration_ms": 250,
+    "mode": "EASE_OUT_QUAD"
+   }
+  ]
+ },
+ "samples": {
+  "open": [
+   {
+    "t_ms": 0,
+    "png": "overview-open-0000.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      100,
+      50,
+      1000,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 25,
+    "png": "overview-open-0025.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      125,
+      50,
+      975,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 50,
+    "png": "overview-open-0050.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      150,
+      50,
+      950,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 100,
+    "png": "overview-open-0100.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      200,
+      50,
+      900,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 150,
+    "png": "overview-open-0150.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      250,
+      50,
+      850,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 200,
+    "png": "overview-open-0200.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      300,
+      50,
+      800,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 250,
+    "png": "overview-open-0250.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      350,
+      50,
+      750,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   }
+  ],
+  "close": [
+   {
+    "t_ms": 0,
+    "png": "overview-close-0000.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      100,
+      50,
+      1000,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 25,
+    "png": "overview-close-0025.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      125,
+      50,
+      975,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 50,
+    "png": "overview-close-0050.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      150,
+      50,
+      950,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 100,
+    "png": "overview-close-0100.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      200,
+      50,
+      900,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 150,
+    "png": "overview-close-0150.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      250,
+      50,
+      850,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 200,
+    "png": "overview-close-0200.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      300,
+      50,
+      800,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   },
+   {
+    "t_ms": 250,
+    "png": "overview-close-0250.png",
+    "card": {
+     "class": "workspace-background",
+     "rect": [
+      350,
+      50,
+      750,
+      600
+     ],
+     "opacity": 255,
+     "scale": [
+      1,
+      1
+     ],
+     "corner_radius": [
+      12,
+      12,
+      12,
+      12
+     ],
+     "clip_radius": 12.0,
+     "box_shadow": {
+      "x": 0,
+      "y": 2,
+      "blur": 8,
+      "spread": 0,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       0.5
+      ]
+     }
+    }
+   }
+  ]
+ },
+ "settled": {
+  "open": {
+   "png": "overview-open-settled.png",
+   "card": {
+    "class": "workspace-background",
+    "rect": [
+     350,
+     50,
+     750,
+     600
+    ],
+    "opacity": 255,
+    "scale": [
+     1,
+     1
+    ],
+    "corner_radius": [
+     12,
+     12,
+     12,
+     12
+    ],
+    "clip_radius": 12.0,
+    "box_shadow": {
+     "x": 0,
+     "y": 2,
+     "blur": 8,
+     "spread": 0,
+     "inset": false,
+     "color": [
+      0,
+      0,
+      0,
+      0.5
+     ]
+    }
+   }
+  },
+  "close": {
+   "png": "overview-close-settled.png",
+   "card": {
+    "class": "workspace-background",
+    "rect": [
+     350,
+     50,
+     750,
+     600
+    ],
+    "opacity": 255,
+    "scale": [
+     1,
+     1
+    ],
+    "corner_radius": [
+     12,
+     12,
+     12,
+     12
+    ],
+    "clip_radius": 12.0,
+    "box_shadow": {
+     "x": 0,
+     "y": 2,
+     "blur": 8,
+     "spread": 0,
+     "inset": false,
+     "color": [
+      0,
+      0,
+      0,
+      0.5
+     ]
+    }
+   }
+  }
+ }
+}

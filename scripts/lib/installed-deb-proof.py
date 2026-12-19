@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk', 'tuna-shell-host', 'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter')
+BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk', 'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter')
 # Distro LLVM exceeds 128 MiB (libLLVM.so.20.1 is 143,545,784 bytes and is
 # mapped by the GTK shell via Mesa); hashing streams in 64 KiB blocks so the
 # cap bounds proof time, not memory.
@@ -99,7 +99,7 @@ def preflight():
         if package['name'] != 'tuna-desktop' or package['version'] != version or run([path, '--version']) != name + ' ' + version.replace('~', '-', 1):
             raise ValueError('installed-binary-contract')
         files[name] = digest(path)
-    for package, floor in (('libgtk4-layer-shell0', '1.1'), ('libgtk-4-1', '4.14'), ('libadwaita-1-0', '1.0')):
+    for package, floor in (('libgtk4-layer-shell0', '1.1'), ('libgtk-4-1', '4.14'), ('libadwaita-1-0', '1.4')):
         actual = run(['dpkg-query', '-W', '-f=${Version}', package])
         run(['dpkg', '--compare-versions', actual, 'ge', floor])
     fixture_root = Path('/usr/libexec/tuna-deb-proof')

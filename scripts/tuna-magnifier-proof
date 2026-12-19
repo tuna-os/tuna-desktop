@@ -33,6 +33,10 @@ if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ]; then
 fi
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 # shellcheck source=scripts/lib/tuna-state-snapshot.sh
 . "$ROOT/scripts/lib/tuna-state-snapshot.sh"
 DISPLAY_ARG=""
@@ -234,9 +238,9 @@ far "$PR" "$PG" "$PB" "$GR" "$GG" "$GB" 60 ||
     fail M-OFF "panel ($PANEL) is indistinguishable from the background ($BG)"
 pass M-OFF "baseline: panel ($PANEL) over background ($BG)"
 
-gsettings set org.gnome.desktop.a11y.magnifier mag-factor 2.0
-gsettings set org.gnome.desktop.a11y.magnifier mouse-tracking 'centered'
-gsettings set org.gnome.desktop.a11y.applications screen-magnifier-enabled true
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mag-factor 2.0
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mouse-tracking 'centered'
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-magnifier-enabled true
 snapshot '.enabled == true and .mag_factor == 2.0' ||
     fail M-SETTINGS "Settings writes never reached the session snapshot"
 pass M-SETTINGS "Settings enable reaches the compositor snapshot"
@@ -266,8 +270,8 @@ near "$TR" "$TG" "$TB" "$GR" "$GG" "$GB" 12 ||
     fail M-TRACK "(300,10) is $TR $TG $TB, not the tracked background ($BG)"
 pass M-TRACK "the magnified view follows the pointer"
 
-gsettings set org.gnome.desktop.a11y.magnifier mouse-tracking 'none'
-gsettings set org.gnome.desktop.a11y.magnifier focus-tracking 'centered'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mouse-tracking 'none'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier focus-tracking 'centered'
 snapshot '.mouse_tracking == "none" and .focus_tracking == "centered"' ||
     fail M-FOCUS "tracking-mode writes never reached the snapshot"
 SOCKET_NAME="$(sed -n 's/.*nested session on \([^ ]*\) .*/\1/p' "$LOG" | head -1)"
@@ -377,8 +381,8 @@ cstate '.windows | all(.app_id != "tuna-test-alpha")' "Alpha closed" ||
 # entry's caret event can land after its focus event and recentre the
 # view on the caret (seen in CI), so with both on the gate would not
 # prove focus tracking. The caret path is not what this gate checks.
-gsettings set org.gnome.desktop.a11y.magnifier caret-tracking 'none'
-gsettings set org.gnome.desktop.a11y.magnifier mag-factor 4.0
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier caret-tracking 'none'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mag-factor 4.0
 snapshot '.mag_factor == 4.0 and .mouse_tracking == "none" and .focus_tracking == "centered" and .caret_tracking == "none"' ||
     fail M-ATSPI-FOCUS "factor 4 and caret-tracking none never reached the snapshot"
 PROBE_LOG="$ARTIFACTS/probe.jsonl"
@@ -480,9 +484,9 @@ pass M-ATSPI-FOCUS "AT-SPI focus centers the view on the${FOCUS_SEEN}, not the w
 if [ "$AW" -gt 620 ] || [ "$AH" -lt 140 ]; then
     fail M-LIVE "probe drawing area ${AW}x${AH} does not fit the 2x layout"
 fi
-gsettings set org.gnome.desktop.a11y.magnifier focus-tracking 'none'
-gsettings set org.gnome.desktop.a11y.magnifier mouse-tracking 'centered'
-gsettings set org.gnome.desktop.a11y.magnifier mag-factor 2.0
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier focus-tracking 'none'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mouse-tracking 'centered'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier mag-factor 2.0
 snapshot '.mag_factor == 2.0 and .mouse_tracking == "centered" and .focus_tracking == "none"' ||
     fail M-LIVE "tracking writes never reached the snapshot"
 point "$CX" "$CY" M-LIVE
@@ -574,34 +578,34 @@ close $(($2 - $1 + 1)) "$AW" 4 || fail M-KEYS "green spans $(($2 - $1 + 1)) px a
 pass M-KEYS "Super+Alt+8 toggles off and on; Super+Alt+= / - step 2 -> 3 -> 2 with the pixels to match"
 
 # M-INVERT: Shell.InvertLightnessEffect, every channel + (1 - 2L).
-gsettings set org.gnome.desktop.a11y.magnifier invert-lightness true
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier invert-lightness true
 snapshot '.invert_lightness == true' || fail M-INVERT "invert-lightness never reached the snapshot"
 grab 16-invert M-INVERT
 expect M-INVERT 16-invert 440 520 "93 217 160" 14 "inverted green"
 expect M-INVERT 16-invert 840 520 "255 122 25" 14 "inverted orange"
-gsettings set org.gnome.desktop.a11y.magnifier invert-lightness false
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier invert-lightness false
 snapshot '.invert_lightness == false' || fail M-INVERT "invert-lightness never reset"
 pass M-INVERT "invert lightness turns green into 93 217 160 and orange into 255 122 25"
 
 # M-CROSSHAIRS: opaque red hairs through the magnified pointer.
-gsettings set org.gnome.desktop.a11y.magnifier cross-hairs-color '#ff0000'
-gsettings set org.gnome.desktop.a11y.magnifier cross-hairs-opacity 1.0
-gsettings set org.gnome.desktop.a11y.magnifier cross-hairs-thickness 8
-gsettings set org.gnome.desktop.a11y.magnifier cross-hairs-clip false
-gsettings set org.gnome.desktop.a11y.magnifier show-cross-hairs true
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier cross-hairs-color '#ff0000'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier cross-hairs-opacity 1.0
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier cross-hairs-thickness 8
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier cross-hairs-clip false
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier show-cross-hairs true
 snapshot '.show_cross_hairs == true and .cross_hairs_opacity == 1.0 and .cross_hairs_thickness == 8' ||
     fail M-CROSSHAIRS "cross-hairs keys never reached the snapshot"
 grab 17-crosshairs M-CROSSHAIRS
 expect M-CROSSHAIRS 17-crosshairs 440 400 "255 0 0" 30 "the horizontal hair"
 expect M-CROSSHAIRS 17-crosshairs 640 300 "255 0 0" 30 "the vertical hair"
 expect M-CROSSHAIRS 17-crosshairs 440 440 "$GREEN" 16 "green beside the hair"
-gsettings set org.gnome.desktop.a11y.magnifier show-cross-hairs false
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier show-cross-hairs false
 snapshot '.show_cross_hairs == false' || fail M-CROSSHAIRS "show-cross-hairs never reset"
 pass M-CROSSHAIRS "red hairs cross at the magnified pointer over the zoomed content"
 
 # M-HALF: left half magnified (ROI 320x400 around the pointer), right
 # half the unmagnified desktop.
-gsettings set org.gnome.desktop.a11y.magnifier screen-position 'left-half'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier screen-position 'left-half'
 snapshot '.screen_position == "left-half"' || fail M-HALF "screen-position never reached the snapshot"
 point "$CX" "$CY" M-HALF
 cstate "$REGION.viewport == [0, 0, 640, 800]" 10 || fail M-HALF "viewport is not the left half"
@@ -613,11 +617,11 @@ rx=$((CX + 100))
 [ "$rx" -le $((AX + AW - 10)) ] || fail M-HALF "probe area ends before x 660; no unmagnified sample"
 expect M-HALF 18-half "$rx" $((CY + 60)) "$ORANGE" 16 "the unmagnified probe in the right half"
 reject M-HALF 18-half 1270 $((CY + 60)) "$ORANGE" 16 "magnified content at the right edge"
-gsettings set org.gnome.desktop.a11y.magnifier screen-position 'full-screen'
+tuna_gsettings_set org.gnome.desktop.a11y.magnifier screen-position 'full-screen'
 snapshot '.screen_position == "full-screen"' || fail M-HALF "screen-position never reset"
 pass M-HALF "left-half view zooms beside the unmagnified right half"
 
-gsettings set org.gnome.desktop.a11y.applications screen-magnifier-enabled false
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-magnifier-enabled false
 snapshot '.enabled == false' || fail M-DISABLE "disabling never reached the snapshot"
 capture 05-disable M-DISABLE
 px_rgb "$ARTIFACTS/05-disable.png" 300 48; DR=$PXR DG=$PXG DB=$PXB
@@ -627,7 +631,7 @@ pass M-DISABLE "disabling restores the unmagnified frame"
 
 # M-LOCK: magnify again and lock; the frame holds only the lock UI,
 # none of the probe window's green or orange behind it.
-gsettings set org.gnome.desktop.a11y.applications screen-magnifier-enabled true
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-magnifier-enabled true
 snapshot '.enabled == true' || fail M-LOCK "re-enabling never reached the snapshot"
 cstate '.magnifier.active == true' 10 || fail M-LOCK "the compositor did not magnify again"
 xdotool key --clearmodifiers super+l

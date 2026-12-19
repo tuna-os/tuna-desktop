@@ -7,11 +7,16 @@ import re
 
 
 def fixture_members(fixture):
-    """Fixed immutable installed observer set, never a caller-selected list."""
+    """Fixed immutable installed observer set, never a caller-selected list.
+
+    `autotz` is the standalone native clock consumer; `core-apps` is the
+    full native Core consumer with its own installed copy of the clock
+    modules. Neither admits the other's members.
+    """
     if fixture == 'lifecycle':
         return {}
+    directory = 'packaging/marlin/vm-lane/'
     if fixture == 'autotz':
-        directory = 'packaging/marlin/vm-lane/'
         members = {'/usr/libexec/tuna-native-session/' + name:
                    directory + 'tuna-native-session/' + name
                    for name in ('native_session.py', 'autotz_guest.py')}
@@ -21,13 +26,24 @@ def fixture_members(fixture):
         members['/usr/libexec/tuna-geoclue-agent-policy'] = 'packaging/marlin/tuna-geoclue-agent-policy'
         return members
     if fixture == 'colour':
-        members = {'/usr/libexec/tuna-vm-colour': 'packaging/marlin/vm-lane/tuna-vm-colour',
+        members = {'/usr/libexec/tuna-vm-colour': directory + 'tuna-vm-colour',
                    '/usr/share/tuna-colour/source.json': 'native-colour-overlay/usr/share/tuna-colour/source.json'}
         members.update({'/usr/libexec/tuna-colour/' + name:
                         'native-colour-overlay/usr/libexec/tuna-colour/' + name
                         for name in ('unit', 'pixel', 'cast')})
         return members
-    raise ValueError('unknown native image fixture')
+    if fixture != 'core-apps':
+        raise ValueError('unknown native image fixture')
+    members = {
+        '/usr/libexec/tuna-core-apps-install': directory + 'tuna-core-apps-install',
+        '/usr/libexec/tuna-geoclue-agent-policy': 'packaging/marlin/tuna-geoclue-agent-policy',
+        '/usr/libexec/tuna-native-session/native_session.py':
+            directory + 'tuna-native-session/native_session.py'}
+    for name in ('guest', 'native', 'basic', 'data', 'media', 'system', 'web',
+                 'autotz', 'geoclue_fixture'):
+        members['/usr/libexec/tuna-core-apps/' + name + '.py'] = (
+            directory + 'core-apps/' + name + '.py')
+    return members
 
 
 def canonical_image_id(observed):
@@ -216,7 +232,7 @@ print(json.dumps({"schema":1,"image_id":sys.argv[1],"member_sha256":result}))
 
 def inspection_program(fixture='lifecycle'):
     names = ['/usr/bin/tuna-' + name for name in
-             ('compositor', 'session', 'shell-host', 'shell-gtk', 'ibus-bridge')]
+             ('compositor', 'session', 'shell-gtk', 'ibus-bridge')]
     names += ['/usr/libexec/tuna-vm-input', '/usr/libexec/tuna-vm-lifecycle',
               '/usr/libexec/tuna-vm-shell-focus']
     names += list(fixture_members(fixture))

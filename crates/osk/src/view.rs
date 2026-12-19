@@ -222,6 +222,9 @@ impl KeyboardView {
         hide: Rc<dyn Fn()>,
         sources: Option<Rc<dyn Languages>>,
     ) -> Self {
+        if let Some(display) = gtk::gdk::Display::default() {
+            crate::add_icons_to_theme(&display);
+        }
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.set_widget_name("keyboard");
         root.add_css_class("osk-keyboard");
@@ -616,7 +619,9 @@ impl EmojiPanel {
         root.add_css_class("emoji-panel");
         let pager = gtk::Box::new(gtk::Orientation::Vertical, 0);
         pager.set_vexpand(true);
-        let dots = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // Each of GNOME's dots is its own `.page-indicator` with 6px of
+        // padding: 12px between them.
+        let dots = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         dots.add_css_class("page-indicator");
         dots.set_halign(gtk::Align::Center);
         let bottom = gtk::Grid::new();
@@ -828,9 +833,15 @@ impl EmojiInner {
         }
         if page.pages > 1 {
             for p in 0..page.pages {
-                let dot = gtk::Image::from_icon_name("pager-checked-symbolic");
+                // pageIndicators.js: a round St.Widget, not an icon (GNOME
+                // has no `pager-checked-symbolic`, so this drew a missing
+                // image); the others at 2/3 size and half opacity.
+                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                 dot.add_css_class("page-indicator-icon");
-                dot.set_opacity(if p == page.page { 1.0 } else { 0.5 });
+                dot.set_valign(gtk::Align::Center);
+                if p != page.page {
+                    dot.add_css_class("inactive");
+                }
                 self.dots.append(&dot);
             }
         }

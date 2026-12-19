@@ -172,26 +172,41 @@ pub(crate) async fn unlock(
         .map_err(|_| BackupError::BadRecoveryKey)
 }
 
+/// Decrypts a 4S secret from global account data under `key`, if one exists
+/// for `key.key_id()`.
+pub(crate) async fn decrypt_secret(
+    api: &impl MatrixApi,
+    session: &Session,
+    key: &SecretStorageKey,
+    secret_name: &str,
+) -> Result<Option<Zeroizing<Vec<u8>>>, BackupError> {
+    let Some(content) = api.account_data(session, secret_name).await? else {
+        return Ok(None);
+    };
+    let Some(encrypted) = content
+        .get("encrypted")
+        .and_then(|encrypted| encrypted.get(key.key_id()))
+    else {
+        return Ok(None);
+    };
+    let data: AesHmacSha2EncryptedData = serde_json::from_value(encrypted.clone())
+        .map_err(|error| BackupError::Corrupt(error.to_string()))?;
+    let plaintext = Zeroizing::new(
+        key.decrypt(&data, &SecretName::from(secret_name))
+            .map_err(|_| BackupError::Corrupt("the MAC does not verify".into()))?,
+    );
+    Ok(Some(plaintext))
+}
+
 /// The backed-up identity, decrypted with `key`.
 pub(crate) async fn restore(
     api: &impl MatrixApi,
     session: &Session,
     key: &SecretStorageKey,
 ) -> Result<Identity, BackupError> {
-    let content = api
-        .account_data(session, SECRET_NAME)
+    let plaintext = decrypt_secret(api, session, key, SECRET_NAME)
         .await?
         .ok_or(BackupError::NoBackup)?;
-    let encrypted = content
-        .get("encrypted")
-        .and_then(|encrypted| encrypted.get(key.key_id()))
-        .ok_or(BackupError::NoBackup)?;
-    let data: AesHmacSha2EncryptedData = serde_json::from_value(encrypted.clone())
-        .map_err(|error| BackupError::Corrupt(error.to_string()))?;
-    let plaintext = Zeroizing::new(
-        key.decrypt(&data, &SecretName::from(SECRET_NAME))
-            .map_err(|_| BackupError::Corrupt("the MAC does not verify".into()))?,
-    );
     decode_secret(&plaintext)
 }
 

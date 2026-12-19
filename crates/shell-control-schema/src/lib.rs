@@ -41,12 +41,12 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE,
-    DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE,
-    END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
-    IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE,
-    MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
-    OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE,
+    CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE,
+    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
+    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE,
+    KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
+    OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
     POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
     SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
     WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
@@ -58,6 +58,13 @@ pub use layer_namespaces::{
 /// the work area and position the Activities trigger strip. Must stay in sync
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
+
+/// The shell's exit status asking the compositor to start it again at
+/// once: GNOME's Alt+F2 `r` / `restart`. The compositor respawns it with
+/// no backoff and without spending the crash budget, so windows and the
+/// session stay up while the panel, dock and overlays come back fresh.
+/// `EX_TEMPFAIL` ("try again"), which no crash produces.
+pub const SHELL_RESTART_EXIT_CODE: i32 = 75;
 
 /// Set for the supervised shell when the session starts in the overview
 /// (`--startup-overview`, as a real login does). It is absent when the
@@ -341,9 +348,29 @@ impl ProtocolVersion {
     /// Activities, so the compositor's Activities press follows it when an
     /// extension's menu sits ahead of it. Positional postcard peers must
     /// ship together.
+    /// `0.79` appends `CommandKind::RotateMonitor`: Mutter's `rotate-monitor`
+    /// (`XF86RotateWindows`, #1536), rotating the built-in panel to its next
+    /// transform as a temporary display configuration. Positional postcard
+    /// peers must ship together.
+    /// `0.80` appends `ClipboardHistoryAction::PrepareEdit`,
+    /// `ClipboardHistoryAction::Edit`, and `ClipItem::thumbnail`
+    /// (`Option<ClipThumbnail>`, <= 96x96 RGBA8) and raises
+    /// `MAX_CLIP_REVEAL` to 64 KiB so the Edit sub-view can load and
+    /// save full text (#1556). Positional postcard peers must ship
+    /// together.
+    /// `0.81` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
+    /// overview component, the wallpaper blurred behind the overview.
+    /// Positional postcard peers must ship together.
+    /// `0.82` appends `SetClipboardHistoryClients` and `ClipboardConsent`
+    /// commands and the compositor-to-shell `ClipboardConsent` message
+    /// (`org.tuna.Shell.ClipboardHistory1` client grants, #1651).
+    /// Positional postcard peers must ship together.
+    /// `0.83` appends `CommandKind::SetBlurEffects`: the colour, noise and
+    /// saturation effects of Blur my Shell's pipeline (#1945).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 78,
+        minor: 83,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -717,6 +744,83 @@ pub enum CommandKind {
     /// `ActivitiesButton`); elsewhere on the bar they belong to the shell.
     /// Until a shell sends it the compositor uses the strip's left end.
     SetActivitiesBounds { start: u32, width: u32 },
+    /// Since 0.79: Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536):
+    /// step the built-in panel to its next transform as a temporary display
+    /// configuration. Denied while locked.
+    RotateMonitor,
+    /// Since 0.80: Blur my Shell's overview component. With `enabled`, the
+    /// overview's backdrop is the wallpaper blurred with a gaussian of
+    /// `sigma` logical pixels (clamped to 100) and multiplied by
+    /// `brightness_milli` thousandths (clamped to 1000), fading in with
+    /// the overview, instead of GNOME's flat `#overviewGroup` grey.
+    SetOverviewBlur {
+        enabled: bool,
+        sigma: u32,
+        brightness_milli: u32,
+    },
+    /// Since 0.82: `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+    /// `clipboard-history-denied-clients`, sent on connect and on any change (#1651). At
+    /// most [`MAX_CLIP_CLIENTS`] entries each.
+    SetClipboardHistoryClients {
+        allowed: Vec<String>,
+        denied: Vec<String>,
+    },
+    /// Since 0.82: trusted shell decision for a pending
+    /// [`Message::ClipboardConsent`] grant prompt (#1651): `Some(allow)`
+    /// for Allow or Deny, `None` when the prompt was closed unanswered
+    /// (nothing is granted or denied, and the app is asked again on its
+    /// next call).
+    ClipboardConsent { request: u64, allow: Option<bool> },
+    /// Since 0.83: the non-blur effects of Blur my Shell's pipeline, drawn
+    /// after the blur of the surfaces `SetBlurStyle` styles (#1945). A
+    /// colour with `color_rgba_milli` (thousandths, each at most 1000;
+    /// alpha 0 draws none) blended by `blend_mode` (Blur my Shell's
+    /// dropdown order, below 32; an unsupported mode draws as Normal),
+    /// `noise_milli` of grain (at most 1000) and `saturation_milli`
+    /// (1000 leaves colours as they are, at most 4000). Out-of-range
+    /// values are rejected, see [`BlurEffects::is_valid`].
+    SetBlurEffects { effects: BlurEffects },
+}
+
+/// Since 0.83: see [`CommandKind::SetBlurEffects`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurEffects {
+    pub color_rgba_milli: [u32; 4],
+    pub blend_mode: u32,
+    pub noise_milli: u32,
+    pub saturation_milli: u32,
+}
+
+impl BlurEffects {
+    /// Largest colour component or noise amount, in thousandths.
+    pub const MAX_UNIT_MILLI: u32 = 1000;
+    /// Blend modes are numbered below this.
+    pub const MAX_BLEND_MODES: u32 = 32;
+    /// Largest saturation multiplier, in thousandths.
+    pub const MAX_SATURATION_MILLI: u32 = 4000;
+    /// Draws nothing: no colour, no grain, saturation as it is.
+    pub const NEUTRAL: Self = Self {
+        color_rgba_milli: [0; 4],
+        blend_mode: 0,
+        noise_milli: 0,
+        saturation_milli: 1000,
+    };
+
+    /// Whether every field is within its bound.
+    pub fn is_valid(&self) -> bool {
+        self.color_rgba_milli
+            .iter()
+            .all(|c| *c <= Self::MAX_UNIT_MILLI)
+            && self.blend_mode < Self::MAX_BLEND_MODES
+            && self.noise_milli <= Self::MAX_UNIT_MILLI
+            && self.saturation_milli <= Self::MAX_SATURATION_MILLI
+    }
+}
+
+impl Default for BlurEffects {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -732,8 +836,9 @@ pub enum MonitorSwitchConfig {
     Builtin,
 }
 
-/// Since 0.75: what [`CommandKind::ClipboardHistory`] does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Since 0.75: what [`CommandKind::ClipboardHistory`] does. Its `Debug`
+/// shows the edited text's length, never its text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClipboardHistoryAction {
     /// Make the entry the clipboard again.
     Activate { id: u64 },
@@ -746,6 +851,32 @@ pub enum ClipboardHistoryAction {
     /// Show a sensitive entry's text once: the compositor answers with
     /// [`Message::ClipboardRevealed`].
     Reveal { id: u64 },
+    /// Since 0.80: ask for a non-sensitive text entry's full text to
+    /// open the Edit sub-view (#1556); the compositor answers with
+    /// [`Message::ClipboardRevealed`].
+    PrepareEdit { id: u64 },
+    /// Since 0.80: replace an entry's text from the Edit sub-view
+    /// (#1556); if it is the current clipboard, the compositor re-sets
+    /// the selection.
+    Edit { id: u64, text: String },
+}
+
+impl std::fmt::Debug for ClipboardHistoryAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Activate { id } => f.debug_struct("Activate").field("id", id).finish(),
+            Self::Remove { id } => f.debug_struct("Remove").field("id", id).finish(),
+            Self::Clear => f.write_str("Clear"),
+            Self::ClearCurrent => f.write_str("ClearCurrent"),
+            Self::Reveal { id } => f.debug_struct("Reveal").field("id", id).finish(),
+            Self::PrepareEdit { id } => f.debug_struct("PrepareEdit").field("id", id).finish(),
+            Self::Edit { id, text } => f
+                .debug_struct("Edit")
+                .field("id", id)
+                .field("text_len", &text.len())
+                .finish(),
+        }
+    }
 }
 
 /// Since 0.75: what a clipboard item holds, as far as the shell may know.
@@ -753,7 +884,7 @@ pub enum ClipboardHistoryAction {
 pub enum ClipKind {
     /// Text; `preview` holds its start.
     Text,
-    /// An image; no preview is sent.
+    /// An image; `thumbnail` holds a small RGBA preview when decoded.
     Image,
     /// Content its app marked sensitive (a password manager's hint): no
     /// preview is ever sent; the history keeps it masked for a few
@@ -761,6 +892,51 @@ pub enum ClipKind {
     Sensitive,
     /// Content of a type the history does not keep.
     Other,
+}
+
+/// Since 0.80: an image clipboard entry's decoded thumbnail, up to
+/// [`MAX_CLIP_THUMB_SIDE`] x [`MAX_CLIP_THUMB_SIDE`] straight RGBA8.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipThumbnail {
+    pub width: u16,
+    pub height: u16,
+    pub rgba: Vec<u8>,
+}
+
+impl ClipThumbnail {
+    /// Build a thumbnail when `width`, `height` and `rgba` fit the
+    /// protocol bounds and dimensions match `width * height * 4`.
+    pub fn new(width: u16, height: u16, rgba: Vec<u8>) -> Option<Self> {
+        let thumb = Self {
+            width,
+            height,
+            rgba,
+        };
+        thumb.is_valid().then_some(thumb)
+    }
+
+    /// Whether dimensions are non-zero, within [`MAX_CLIP_THUMB_SIDE`],
+    /// and match `rgba.len() == width * height * 4`.
+    pub fn is_valid(&self) -> bool {
+        self.width >= 1
+            && self.height >= 1
+            && self.width <= MAX_CLIP_THUMB_SIDE
+            && self.height <= MAX_CLIP_THUMB_SIDE
+            && usize::from(self.width)
+                .checked_mul(usize::from(self.height))
+                .and_then(|pixels| pixels.checked_mul(4))
+                == Some(self.rgba.len())
+    }
+}
+
+impl std::fmt::Debug for ClipThumbnail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipThumbnail")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("rgba_len", &self.rgba.len())
+            .finish()
+    }
 }
 
 /// Since 0.75: one clipboard item as the shell shows it. Its `Debug`
@@ -777,6 +953,9 @@ pub struct ClipItem {
     pub preview: String,
     /// When it was copied, in seconds since the Unix epoch.
     pub copied_at: i64,
+    /// Since 0.80: thumbnail for [`ClipKind::Image`] entries, at most
+    /// [`MAX_CLIP_THUMB_SIDE`] pixels per side.
+    pub thumbnail: Option<ClipThumbnail>,
 }
 
 impl std::fmt::Debug for ClipItem {
@@ -786,6 +965,10 @@ impl std::fmt::Debug for ClipItem {
             .field("kind", &self.kind)
             .field("preview_len", &self.preview.len())
             .field("copied_at", &self.copied_at)
+            .field(
+                "thumbnail",
+                &self.thumbnail.as_ref().map(|t| (t.width, t.height)),
+            )
             .finish()
     }
 }
@@ -795,7 +978,16 @@ pub const MAX_CLIP_ITEMS: usize = 100;
 /// The longest [`ClipItem::preview`], in bytes.
 pub const MAX_CLIP_PREVIEW: usize = 1024;
 /// The longest [`Message::ClipboardRevealed`] text, in bytes.
-pub const MAX_CLIP_REVEAL: usize = 4096;
+pub const MAX_CLIP_REVEAL: usize = 64 * 1024;
+/// The longest [`ClipboardHistoryAction::Edit`] text, in bytes.
+pub const MAX_CLIP_EDIT: usize = MAX_CLIP_REVEAL;
+/// The largest side of a [`ClipThumbnail`], in pixels.
+pub const MAX_CLIP_THUMB_SIDE: u16 = 96;
+/// Total thumbnail bytes a single [`Message::ClipboardHistory`] carries
+/// so a full list stays safely below [`MAX_FRAME_BYTES`].
+pub const MAX_CLIP_FRAME_THUMB_BYTES: usize = 768 * 1024;
+/// The most client app ids in [`CommandKind::SetClipboardHistoryClients`].
+pub const MAX_CLIP_CLIENTS: usize = 256;
 
 /// The longest [`CommandKind::SetBlurWindows`] lists.
 pub const MAX_BLUR_APPS: usize = 64;
@@ -1690,11 +1882,11 @@ pub enum Message {
     /// `output` by the `SetDockPressure` threshold: the dock shows. Sent
     /// once per push, only to peers advertising minor >= 73.
     DockPressure { output: String },
-    /// Since 0.75: the clipboard and its history, newest first, sent
-    /// whole on every change and in each handshake, only to peers
-    /// advertising minor >= 74. `current` is `None` when the clipboard is
-    /// empty; `items` is empty while the history is off. At most
-    /// [`MAX_CLIP_ITEMS`] items.
+    /// Since 0.75 (extended in 0.80 with [`ClipItem::thumbnail`]): the
+    /// clipboard and its history, newest first, sent whole on every
+    /// change and in each handshake, only to peers advertising minor >=
+    /// 80. `current` is `None` when the clipboard is empty; `items` is
+    /// empty while the history is off. At most [`MAX_CLIP_ITEMS`] items.
     ClipboardHistory {
         current: Option<ClipItem>,
         items: Vec<ClipItem>,
@@ -1716,6 +1908,10 @@ pub enum Message {
         has_builtin: bool,
         current: Option<MonitorSwitchConfig>,
     },
+    /// Since 0.82: ask the shell to prompt the user for
+    /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
+    /// Sent only to peers advertising minor >= 82 (#1651).
+    ClipboardConsent { request: Option<(u64, String)> },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -2938,6 +3134,22 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             ));
         }
         Message::Command {
+            kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
+            ..
+        } => {
+            for list in [allowed, denied] {
+                if list.len() > MAX_CLIP_CLIENTS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: list.len(),
+                        max: MAX_CLIP_CLIENTS,
+                    });
+                }
+                for app_id in list {
+                    check_title(app_id)?;
+                }
+            }
+        }
+        Message::Command {
             kind: CommandKind::SetBlurWindows { apps, except, .. },
             ..
         } => {
@@ -3028,6 +3240,17 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 },
             ..
         } => check_title(node)?,
+        Message::Command {
+            kind:
+                CommandKind::ClipboardHistory {
+                    action: ClipboardHistoryAction::Edit { text, .. },
+                },
+            ..
+        } if text.len() > MAX_CLIP_EDIT => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::Hello { .. }
         | Message::AcceleratorActivated { .. }
         | Message::AcceleratorDeactivated { .. }
@@ -3076,11 +3299,13 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                     max: MAX_CLIP_ITEMS,
                 });
             }
-            if current
-                .iter()
-                .chain(items)
-                .any(|item| item.preview.len() > MAX_CLIP_PREVIEW)
-            {
+            if current.iter().chain(items).any(|item| {
+                item.preview.len() > MAX_CLIP_PREVIEW
+                    || item
+                        .thumbnail
+                        .as_ref()
+                        .is_some_and(|thumb| !thumb.is_valid())
+            }) {
                 return Err(DecodeError::Malformed(
                     postcard::Error::DeserializeBadEncoding,
                 ));
@@ -3198,6 +3423,10 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         }
         Message::OskGesture { .. } => {}
         Message::MonitorSwitch { .. } => {}
+        Message::ClipboardConsent {
+            request: Some((_, app_id)),
+        } => check_title(app_id)?,
+        Message::ClipboardConsent { request: None } => {}
     }
     Ok(())
 }
@@ -3498,11 +3727,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_78() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 78));
-        // A 0.77 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 77).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_83() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 83));
+        // A 0.82 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5577,6 +5806,7 @@ mod input_panel_wire_tests {
             kind: ClipKind::Text,
             preview: preview.into(),
             copied_at: 1_765_000_000,
+            thumbnail: None,
         }
     }
 
@@ -5667,6 +5897,60 @@ mod input_panel_wire_tests {
                 .collect(),
         };
         assert_eq!(decode_frame(&encode_frame(&full)).unwrap(), full);
+
+        let edit = Message::Command {
+            id: 9,
+            kind: CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Edit {
+                    id: 7,
+                    text: "edited".into(),
+                },
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&edit)).unwrap(), edit);
+        assert!(!format!("{edit:?}").contains("edited"));
+        let too_long_edit = Message::Command {
+            id: 10,
+            kind: CommandKind::ClipboardHistory {
+                action: ClipboardHistoryAction::Edit {
+                    id: 7,
+                    text: "x".repeat(MAX_CLIP_EDIT + 1),
+                },
+            },
+        };
+        assert!(decode_frame(&encode_frame(&too_long_edit)).is_err());
+
+        let thumb = ClipThumbnail::new(2, 2, vec![255; 16]).unwrap();
+        let with_thumb = Message::ClipboardHistory {
+            current: Some(ClipItem {
+                id: 4,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: 1_765_000_000,
+                thumbnail: Some(thumb),
+            }),
+            items: Vec::new(),
+        };
+        assert_eq!(
+            decode_frame(&encode_frame(&with_thumb)).unwrap(),
+            with_thumb
+        );
+        let bad_thumb = Message::ClipboardHistory {
+            current: Some(ClipItem {
+                id: 5,
+                kind: ClipKind::Image,
+                preview: String::new(),
+                copied_at: 1_765_000_000,
+                thumbnail: Some(ClipThumbnail {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![0; 12],
+                }),
+            }),
+            items: Vec::new(),
+        };
+        assert!(decode_frame(&encode_frame(&bad_thumb)).is_err());
+        assert!(ClipThumbnail::new(MAX_CLIP_THUMB_SIDE + 1, 1, vec![0; 400]).is_none());
     }
 
     #[test]
@@ -5686,6 +5970,42 @@ mod input_panel_wire_tests {
         let mut buffer = [0u8; 64];
         assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
         let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn rotate_monitor_follows_set_activities_bounds_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let act = postcard::to_slice(
+            &CommandKind::SetActivitiesBounds {
+                start: 40,
+                width: 90,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::RotateMonitor;
+        let mut buffer = [0u8; 64];
+        assert_eq!(postcard::to_slice(&kind, &mut buffer).unwrap()[0], act + 1);
+        let message = Message::Command { id: 4, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn set_overview_blur_follows_rotate_monitor_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let rotate = postcard::to_slice(&CommandKind::RotateMonitor, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetOverviewBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            rotate + 1
+        );
+        let message = Message::Command { id: 5, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
 }
@@ -5747,6 +6067,152 @@ mod monitor_switch_wire_tests {
             },
         ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_consent_wire_tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_consent_follows_set_overview_blur_and_bounds_clients() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        // 0.82 appends after 0.81's SetOverviewBlur.
+        let blur = tag(postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: true,
+                sigma: 15,
+                brightness_milli: 600,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let clients = CommandKind::SetClipboardHistoryClients {
+            allowed: vec!["org.tunaos.compass".into()],
+            denied: vec!["org.example.Denied".into()],
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&clients, &mut buffer).unwrap()),
+            blur + 1
+        );
+        let consent_cmd = CommandKind::ClipboardConsent {
+            request: 42,
+            allow: Some(true),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&consent_cmd, &mut buffer).unwrap()),
+            blur + 2
+        );
+        for kind in [clients, consent_cmd] {
+            let message = Message::Command { id: 9, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+
+        let switch = tag(postcard::to_slice(
+            &Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        for req in [Some((7, "org.tunaos.compass".into())), None] {
+            let msg = Message::ClipboardConsent { request: req };
+            assert_eq!(
+                tag(postcard::to_slice(&msg, &mut buffer).unwrap()),
+                switch + 1
+            );
+            assert_eq!(decode_frame(&encode_frame(&msg)).unwrap(), msg);
+        }
+
+        let too_many = Message::Command {
+            id: 1,
+            kind: CommandKind::SetClipboardHistoryClients {
+                allowed: (0..=MAX_CLIP_CLIENTS)
+                    .map(|i| format!("org.app.{i}"))
+                    .collect(),
+                denied: Vec::new(),
+            },
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&too_many)),
+            Err(DecodeError::CollectionTooLong { .. })
+        ));
+        let too_long = Message::ClipboardConsent {
+            request: Some((1, "a".repeat(MAX_TITLE_LEN + 1))),
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&too_long)),
+            Err(DecodeError::TitleTooLong { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
+mod blur_effects_wire_tests {
+    use super::*;
+
+    #[test]
+    fn set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded() {
+        let mut buffer = [0_u8; 64];
+        let consent = postcard::to_slice(
+            &CommandKind::ClipboardConsent {
+                request: 1,
+                allow: None,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetBlurEffects {
+            effects: BlurEffects {
+                color_rgba_milli: [1000, 500, 0, 350],
+                blend_mode: 3,
+                noise_milli: 100,
+                saturation_milli: 1100,
+            },
+        };
+        let mut buffer = [0_u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            consent + 1
+        );
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        assert!(BlurEffects::NEUTRAL.is_valid());
+        let ok = BlurEffects {
+            color_rgba_milli: [1000; 4],
+            blend_mode: 31,
+            noise_milli: 1000,
+            saturation_milli: 4000,
+        };
+        assert!(ok.is_valid());
+        for bad in [
+            BlurEffects {
+                color_rgba_milli: [0, 0, 1001, 0],
+                ..ok
+            },
+            BlurEffects {
+                color_rgba_milli: [0, 0, 0, 1001],
+                ..ok
+            },
+            BlurEffects {
+                blend_mode: 32,
+                ..ok
+            },
+            BlurEffects {
+                noise_milli: 1001,
+                ..ok
+            },
+            BlurEffects {
+                saturation_milli: 4001,
+                ..ok
+            },
+        ] {
+            assert!(!bad.is_valid(), "{bad:?}");
         }
     }
 }

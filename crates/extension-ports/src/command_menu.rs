@@ -14,12 +14,12 @@
 //! - `---Text` or `~~~Text` is a separator followed by a section label
 //!   (`───Text` is a separator only);
 //! - a label starting with `*` belongs to the submenu named by the entry
-//!   before it. v1 menus are flat, so that entry becomes a section label
-//!   and its children follow it;
+//!   before it;
 //! - `$(cmd)` in a label is replaced by the trimmed output of
 //!   `bash -c cmd` (2 s timeout) when the menu is built;
-//! - the command `##showapplications` asks the shell to show the app
-//!   grid; any other command runs as `bash -c command`.
+//! - the command `##showapplications` has the shell show the app grid
+//!   ([`MenuItem::show_applications`]); any other command runs as
+//!   `bash -c command`.
 //!
 //! Separators at the start or end of the menu, or next to another one,
 //! are dropped, as GNOME's popup menus hide them.
@@ -28,14 +28,10 @@
 //! (`Main.panel.addToStatusArea`): `menulocation-setting` 0 puts it in
 //! the left box after the session mode's items (Activities), 1 in the
 //! left box and 2 in the right box at `menuposition-setting`.
-//!
-//! Known gap: `##showapplications` reaches
-//! `org.gnome.Shell.ShowApplications`, which Tuna's shell answers only
-//! for allowlisted callers.
 
 use std::collections::BTreeMap;
 
-use tuna_extension::limits::{valid_icon_name, MAX_MENU_ITEMS};
+use tuna_extension::limits::valid_icon_name;
 use tuna_extension::protocol::{MenuItem, PanelBox, PanelPlacement, Request};
 
 pub const SCHEMA: &str = "org.gnome.shell.extensions.custom-command-list";
@@ -212,7 +208,14 @@ pub fn expand(label: &str, substitute: &dyn Fn(&str) -> String) -> String {
 enum Row {
     Separator,
     Header(String),
+    /// A submenu's title; the `child` rows after it are inside.
+    Submenu {
+        slot: u32,
+        label: String,
+        icon: String,
+    },
     Item {
+        child: bool,
         slot: u32,
         label: String,
         icon: String,
@@ -257,6 +260,11 @@ pub fn rows(config: &Config, substitute: &dyn Fn(&str) -> String) -> Vec<MenuIte
         }
         if let Some(child) = label.strip_prefix('*') {
             parsed.push(Row::Item {
+                // Only under a title; a stray `*` row stays on top.
+                child: matches!(
+                    parsed.last(),
+                    Some(Row::Submenu { .. } | Row::Item { child: true, .. })
+                ),
                 slot: *slot,
                 label: expand(child, substitute),
                 icon: icon_or_none(&entry.icon),
@@ -268,9 +276,14 @@ pub fn rows(config: &Config, substitute: &dyn Fn(&str) -> String) -> Vec<MenuIte
             .get(i + 1)
             .is_some_and(|(_, next)| next.label.starts_with('*'));
         if has_children {
-            parsed.push(Row::Header(expand(label, substitute)));
+            parsed.push(Row::Submenu {
+                slot: *slot,
+                label: expand(label, substitute),
+                icon: icon_or_none(&entry.icon),
+            });
         } else {
             parsed.push(Row::Item {
+                child: false,
                 slot: *slot,
                 label: expand(label, substitute),
                 icon: icon_or_none(&entry.icon),
@@ -288,26 +301,41 @@ pub fn rows(config: &Config, substitute: &dyn Fn(&str) -> String) -> Vec<MenuIte
     if tidy.last() == Some(&Row::Separator) {
         tidy.pop();
     }
-    let mut items: Vec<MenuItem> = tidy
-        .into_iter()
+    let with_icon = |item: MenuItem, icon: &str| {
+        if icon.is_empty() {
+            item
+        } else {
+            item.with_icon(icon)
+        }
+    };
+    // At most two rows a slot, so the list is within the broker's limit.
+    let mut submenu = String::new();
+    tidy.into_iter()
         .map(|row| match row {
             Row::Separator => MenuItem::separator(),
             Row::Header(text) => MenuItem::header(&text),
-            Row::Item { slot, label, icon } => {
-                let item = MenuItem::action(&format!("cmd{slot}"), &label);
-                if icon.is_empty() {
-                    item
+            Row::Submenu { slot, label, icon } => {
+                submenu = format!("sub{slot}");
+                with_icon(MenuItem::submenu(&submenu, &label), &icon)
+            }
+            Row::Item {
+                child,
+                slot,
+                label,
+                icon,
+            } => {
+                let mut item = with_icon(MenuItem::action(&format!("cmd{slot}"), &label), &icon);
+                if config.command(&item.id) == Some(SHOW_APPLICATIONS) {
+                    item.show_applications = true;
+                }
+                if child {
+                    item.inside(&submenu)
                 } else {
-                    item.with_icon(&icon)
+                    item
                 }
             }
         })
-        .collect();
-    if items.len() > MAX_MENU_ITEMS {
-        items.truncate(MAX_MENU_ITEMS - 1);
-        items.push(MenuItem::header("…"));
-    }
-    items
+        .collect()
 }
 
 #[cfg(test)]
@@ -521,7 +549,7 @@ mod tests {
     }
 
     #[test]
-    fn submenus_flatten_to_a_header_and_children() {
+    fn starred_entries_go_inside_their_title() {
         let mut c = Config::default();
         for (i, (l, cmd)) in [
             ("Power", ""),
@@ -536,7 +564,7 @@ mod tests {
         }
         assert_eq!(
             shape(&rows(&c, &|_| String::new())),
-            ["# Power", "cmd2 Suspend", "cmd3 Reboot", "cmd4 Other"]
+            ["sub1 Power", "cmd2 Suspend", "cmd3 Reboot", "cmd4 Other"]
         );
     }
 
@@ -559,15 +587,40 @@ mod tests {
         );
     }
 
+    /// The most a settings file can hold stays within one menu.
     #[test]
-    fn rows_are_capped() {
+    fn every_slot_fits() {
         let mut c = Config::default();
-        for slot in 1..=60 {
-            c.entries.insert(slot, entry(&format!("Item {slot}"), "x"));
+        for slot in 1..=SLOTS {
+            c.entries
+                .insert(slot, entry(&format!("---Item {slot}"), "x"));
         }
+        assert!(rows(&c, &|_| String::new()).len() <= tuna_extension::limits::MAX_MENU_ITEMS);
+    }
+
+    #[test]
+    fn starred_entries_are_a_submenu_and_the_app_grid_is_the_shells() {
+        let mut c = Config::default();
+        c.entries.insert(1, entry("Tools", ""));
+        c.entries.insert(2, entry("*One", "one"));
+        c.entries.insert(3, entry("*Apps", SHOW_APPLICATIONS));
+        c.entries.insert(4, entry("After", "after"));
         let items = rows(&c, &|_| String::new());
-        assert_eq!(items.len(), MAX_MENU_ITEMS);
-        assert_eq!(items.last().map(|i| i.label.as_str()), Some("…"));
+        let tree: Vec<(&str, &str)> = items
+            .iter()
+            .map(|i| (i.id.as_str(), i.parent.as_str()))
+            .collect();
+        assert_eq!(
+            tree,
+            [
+                ("sub1", ""),
+                ("cmd2", "sub1"),
+                ("cmd3", "sub1"),
+                ("cmd4", "")
+            ]
+        );
+        assert_eq!(items[0].kind, MenuItemKind::Submenu);
+        assert!(items[2].show_applications && !items[1].show_applications);
     }
 
     #[test]

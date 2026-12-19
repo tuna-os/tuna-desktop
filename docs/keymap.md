@@ -90,6 +90,7 @@ through its settings key (`org.gnome.shell.keybindings`,
 | Tab / Down, overview entry, no search | Into the window previews (the app grid on Super+A), named by window title; arrows and Tab move between them, Enter activates the window, Up from the top row or Shift+Tab from the first returns to the entry, typing returns to it with the text (overviewControls.js focus chain) |
 | Super+1..9 / Super+Ctrl+1..9 | Dash app: switch-or-launch / open a new window |
 | Super+? (Super+Shift+/) | Tuna's keyboard shortcuts overlay (`org.tuna.shell.keybindings show-keyboard-shortcuts`): every live binding by category, typing searches, holding Super/Ctrl/Alt/Shift lights the shortcuts using it; Escape or Super+? closes |
+| (unbound) | Open the default coding agent in a terminal (`org.tuna.shell.keybindings open-agent`, empty by default as GNOME 51 has no such key; an image may bind it, for example `['<Shift><Control><Super>a']`). Does nothing while `org.tuna.shell default-agent` is empty ([default-agent.md](default-agent.md)) |
 | Super+N | Focus the notification banner itself (Enter activates it, Tab reaches its buttons); Escape releases the keyboard and expires the banner (messageTray.js) |
 | Super+Alt+S | Screen reader on/off (gsd's `screenreader` key) |
 | Print / Shift+Print / Alt+Print | Screenshot UI / fullscreen shot / window shot (S/C/W pick, Enter, Space or Ctrl+C captures, Escape closes) |

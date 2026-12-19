@@ -28,11 +28,9 @@ also opens Tuna Desktop in a window inside GNOME. Upstreaming a `marlin:tuna`
 flavor to `tuna-os/tunaOS` (#69) follows once hardware runs in the VM
 lane (#68) are green.
 
-The Arch package and `.deb` ship both shells. The compositor runs the
-GTK4/libadwaita shell (`tuna-shell-gtk`, ADR 0006) when it is installed
-beside it and falls back to the legacy `tuna-shell-host`; set
-`TUNA_SHELL_BIN=tuna-shell-host` to choose the legacy shell. The
-`.deb` targets Ubuntu 26.04; Debian 13 requires a separate packaged
+The Arch package, `.deb`, and RPM ship `tuna-shell-gtk` (ADR 0006) as the
+sole desktop shell; the legacy `tuna-shell-host` painter has been retired.
+The `.deb` targets Ubuntu 26.04; Debian 13 requires a separate packaged
 backport and installed-session qualification (see `docs/install.md`).
 
 The `.deb` requires `libgtk-4-1 (>= 4.14)` (`tuna-shell-gtk` builds with

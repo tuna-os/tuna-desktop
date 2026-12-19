@@ -15,8 +15,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gio::prelude::*;
 use tuna_extension::protocol::{Event, Request};
 use tuna_extension::sdk::Extension;
+use tuna_extension::Capability;
 use tuna_extension_ports::valent::{self, App, Device};
 
 const ID: &str = "org.tuna.extensions.Valent";
@@ -99,13 +101,25 @@ fn main() -> io::Result<()> {
         ));
     }
 
+    let settings = tuna_extension_ports::settings(valent::SCHEMA);
+    let mut shown_indicators: Vec<Request> = Vec::new();
     let mut last: Option<Request> = None;
     let mut current: Option<App> = None;
     let mut devices: Vec<Device> = Vec::new();
     let mut checked = Instant::now();
+    let mut showing = false;
     loop {
         while context.pending() {
             context.iteration(false);
+        }
+        let want_indicators = ext.granted(Capability::AddPanelMenu)
+            && settings
+                .as_ref()
+                .is_some_and(|s| s.boolean(valent::SHOW_INDICATORS));
+        // The switch takes effect at once.
+        if want_indicators != showing {
+            showing = want_indicators;
+            dirty.set(true);
         }
         if dirty.replace(false) || checked.elapsed() >= RECHECK {
             checked = Instant::now();
@@ -134,6 +148,24 @@ fn main() -> io::Result<()> {
                     })?,
                 }
                 last = next;
+            }
+            let indicators = if showing {
+                valent::indicators(&devices)
+            } else {
+                Vec::new()
+            };
+            if indicators != shown_indicators {
+                for request in &indicators {
+                    if !shown_indicators.contains(request) {
+                        ext.send(request)?;
+                    }
+                }
+                for n in indicators.len()..shown_indicators.len() {
+                    ext.send(&Request::Remove {
+                        key: valent::indicator_key(n),
+                    })?;
+                }
+                shown_indicators = indicators;
             }
         }
         let event = match ext.next_event_timeout(Duration::from_millis(250))? {
