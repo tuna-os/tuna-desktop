@@ -22,18 +22,30 @@
 //! The pure part ([`view`], [`toggle_action`], [`menu_action`]) turns
 //! LocalAPI JSON into the toggle, the top-bar icons and PATCH bodies;
 //! [`run`] is the polling loop over a [`LocalApi`].
+//!
+//! Tailnet files ([`files`]): while Tailscale runs, a "Tailnet" location
+//! in Nautilus (Taildrive) and a menu row that shares the Public folder.
+//! Both go when Tailscale stops, the daemon goes, or the extension is
+//! turned off.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tuna_extension::limits::{MAX_MENU_ITEMS, MAX_TEXT};
-use tuna_extension::protocol::{Event, IndicatorArea, MenuItem, Request};
+#[cfg(doc)]
+use tuna_extension::limits::MAX_MENU_ITEMS;
+use tuna_extension::limits::MAX_TEXT;
+use tuna_extension::protocol::{
+    Event, IndicatorArea, MenuItem, MenuItemKind, NotifyAction, Request,
+};
 use tuna_extension::sdk::Extension;
 use tuna_extension::Capability;
 
 use crate::http;
+
+pub mod files;
+use files::{PublicRow, CAP_DRIVE_ACCESS, CAP_DRIVE_SHARE};
 
 pub const ID: &str = "org.tuna.extensions.Tailscale";
 pub const SOCKET: &str = "/run/tailscale/tailscaled.sock";
@@ -52,20 +64,31 @@ pub const LOGO_KEY: &str = "indicator";
 pub const EXIT_NODE_KEY: &str = "indicator-exit-node";
 const HOST: &str = "local-tailscaled.sock";
 const MULLVAD_TAG: &str = "tag:mullvad-exit-node";
+/// The Mullvad submenu's row; countries are `mullvad:<code>` inside it
+/// and their cities `city:<node id>` inside those.
+const MULLVAD_ID: &str = "mullvad";
+const DEVICES_ID: &str = "devices";
+const PROFILES_ID: &str = "profiles";
 
 /// The switches in the menu: label and LocalAPI preference.
-pub const PREFS: [(&str, &str); 4] = [
+pub const PREFS: [(&str, &str); 5] = [
     ("Accept Routes", "RouteAll"),
     ("Accept DNS", "CorpDNS"),
     ("Allow LAN Access", "ExitNodeAllowLANAccess"),
     ("Shields Up", "ShieldsUp"),
+    ("SSH Server", "RunSSH"),
 ];
 
-/// Rows besides exit nodes: header, None, More, separator, the four
-/// switches, separator, setup.
-const FIXED_ROWS: usize = 10;
-/// Exit nodes listed before "More in Tailscale…".
-pub const MAX_EXIT_NODES: usize = MAX_MENU_ITEMS - FIXED_ROWS;
+/// How many rows each list may take. With the fixed rows they stay
+/// within [`MAX_MENU_ITEMS`]; what is left out is counted in the menu.
+///
+/// Exit nodes listed directly: the current one, the suggestion and the
+/// tailnet's own.
+pub const MAX_EXIT_NODES: usize = 30;
+/// Mullvad's countries and cities together (it has about 140).
+pub const MAX_MULLVAD_ROWS: usize = 150;
+pub const MAX_DEVICES: usize = 40;
+pub const MAX_PROFILES: usize = 8;
 
 /// One poll of the daemon.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,6 +102,8 @@ pub enum Poll {
         prefs: Value,
         /// `suggest-exit-node`'s pick (an ID), empty when none.
         suggested: String,
+        /// `{"all": […], "current": {…}}` from `profiles/`, or null.
+        profiles: Value,
     },
 }
 
@@ -131,6 +156,20 @@ pub struct View {
     /// The current exit node's ID, empty for none.
     pub exit_node: String,
     pub prefs: Vec<(String, bool)>,
+    /// The Taildrive folder Nautilus's "Tailnet" bookmark should point
+    /// at, `None` for no bookmark.
+    pub bookmark: Option<String>,
+    /// The Public folder's row, and the folder.
+    pub public: PublicRow,
+    pub public_dir: Option<PathBuf>,
+}
+
+/// What the files rows need besides the daemon's status: the user's
+/// Public folder and the daemon's Taildrive shares.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FilesInput {
+    pub public_dir: Option<PathBuf>,
+    pub shares: Value,
 }
 
 /// What to do for a user action.
@@ -138,7 +177,47 @@ pub struct View {
 pub enum Action {
     Patch(Value),
     Setup,
+    /// Switch to this login profile.
+    SwitchProfile(String),
+    /// Open this Taildrive folder in the file manager.
+    OpenFiles(String),
+    /// Share this folder as the Public share, or stop sharing (`None`).
+    SharePublic(Option<PathBuf>),
+    /// Show files Taildrop saved, selected in their folder.
+    ShowReceived(Vec<PathBuf>),
     Nothing,
+}
+
+/// The id of Taildrop's notice (a new batch replaces the last one's) and
+/// its one button.
+pub const TAILDROP_NOTICE: &str = "taildrop";
+pub const SHOW_RECEIVED: &str = "show";
+
+/// The notice for a batch Taildrop saved: [`crate::taildrop::notice`]'s
+/// words, and a Show in Files button reported back as
+/// [`Event::NotificationAction`].
+pub fn received_notice(names: &[String]) -> Option<Request> {
+    let (title, body) = crate::taildrop::notice(names)?;
+    Some(Request::Notify {
+        title: clean(&title),
+        body: clean(&body),
+        icon: LOGO_ICON.into(),
+        id: TAILDROP_NOTICE.into(),
+        actions: vec![NotifyAction {
+            id: SHOW_RECEIVED.into(),
+            label: "Show in Files".into(),
+        }],
+    })
+}
+
+/// What a press on one of this extension's notification buttons does:
+/// Show in Files on Taildrop's notice shows the last batch saved.
+pub fn notification_action(id: &str, action: &str, received: &[PathBuf]) -> Action {
+    if id == TAILDROP_NOTICE && action == SHOW_RECEIVED && !received.is_empty() {
+        Action::ShowReceived(received.to_vec())
+    } else {
+        Action::Nothing
+    }
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -149,9 +228,15 @@ fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-/// Bounded plain text for a label.
+/// Bounded plain text for a label or notification: drops every
+/// character the broker refuses (controls, line separators and bidi
+/// controls, which a host name may carry).
 fn clean(s: &str) -> String {
-    let mut out: String = s.chars().filter(|c| !c.is_control()).collect();
+    let mut buf = [0u8; 4];
+    let mut out: String = s
+        .chars()
+        .filter(|c| tuna_extension::limits::valid_text(c.encode_utf8(&mut buf), 4, false))
+        .collect();
     while out.len() > MAX_TEXT {
         out.pop();
     }
@@ -200,126 +285,336 @@ fn is_mullvad(peer: &Value) -> bool {
         .is_some_and(|t| t.iter().any(|t| t.as_str() == Some(MULLVAD_TAG)))
 }
 
-/// Exit-node rows: the current one first, then the daemon's suggestion,
-/// then the tailnet's own nodes by name, then one located (Mullvad) node
-/// per country (its highest-priority server) by country; offline nodes
-/// only when current. Capped at [`MAX_EXIT_NODES`]; the second value
-/// counts the rest. A tailnet can offer hundreds of Mullvad servers, so
-/// one per country keeps the menu a choice of place.
+fn peers(status: &Value) -> impl Iterator<Item = &Value> {
+    status
+        .get("Peer")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|p| p.values())
+}
+
+fn location(peer: &Value, key: &str) -> String {
+    peer.get("Location")
+        .map(|l| text(l, key))
+        .unwrap_or_default()
+}
+
+fn priority(peer: &Value) -> i64 {
+    peer.get("Location")
+        .and_then(|l| l.get("Priority"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
+/// A node whose ID fits a row id.
+fn node_id(peer: &Value) -> Option<String> {
+    let id = text(peer, "ID");
+    tuna_extension::limits::valid_key(&format!("exit:{id}")).then_some(id)
+}
+
+/// The exit nodes listed directly: the current one first, then the
+/// daemon's suggestion, then the tailnet's own nodes by name; offline
+/// nodes only when current. Capped at [`MAX_EXIT_NODES`]; the second
+/// value counts the rest. Mullvad's other servers are in
+/// [`mullvad_rows`].
 pub fn exit_nodes(
     status: &Value,
     current: &str,
     suggested: &str,
 ) -> (Vec<(String, String)>, usize) {
-    let priority = |p: &Value| {
-        p.get("Location")
-            .and_then(|l| l.get("Priority"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-    };
-    let mut candidates: Vec<&Value> = status
-        .get("Peer")
-        .and_then(Value::as_object)
-        .map(|peers| {
-            peers
-                .values()
-                .filter(|p| flag(p, "ExitNodeOption"))
-                .collect()
+    // (rank, label, id)
+    let mut nodes: Vec<(u8, String, String)> = peers(status)
+        .filter(|p| flag(p, "ExitNodeOption"))
+        .filter_map(|p| {
+            let id = node_id(p)?;
+            let rank = if id == current {
+                0
+            } else if !flag(p, "Online") {
+                return None;
+            } else if id == suggested {
+                1
+            } else if !is_mullvad(p) {
+                2
+            } else {
+                return None;
+            };
+            Some((rank, peer_label(p), id))
         })
-        .unwrap_or_default();
-    // Highest priority first, so each country keeps its best server.
-    candidates.sort_by_key(|p| (std::cmp::Reverse(priority(p)), text(p, "HostName")));
-    let mut countries = std::collections::BTreeSet::new();
-    // (rank, sort key, label, id)
-    let mut nodes: Vec<(u8, String, String, String)> = Vec::new();
-    for p in candidates {
-        let id = text(p, "ID");
-        if !tuna_extension::limits::valid_key(&format!("exit:{id}")) {
-            continue;
-        }
-        let label = peer_label(p);
-        let country = p
-            .get("Location")
-            .map(|l| text(l, "Country"))
-            .unwrap_or_default();
-        let (rank, sort) = if id == current {
-            (0, String::new())
-        } else if !flag(p, "Online") {
-            continue;
-        } else if id == suggested {
-            (1, String::new())
-        } else if !is_mullvad(p) {
-            (2, label.clone())
-        } else if countries.insert(country.clone()) {
-            (3, country)
-        } else {
-            continue;
-        };
-        nodes.push((rank, sort, label, id));
-    }
+        .collect();
     nodes.sort();
     let more = nodes.len().saturating_sub(MAX_EXIT_NODES);
     nodes.truncate(MAX_EXIT_NODES);
     (
         nodes
             .into_iter()
-            .map(|(_, _, label, id)| (id, label))
+            .map(|(_, label, id)| (id, label))
             .collect(),
         more,
     )
 }
 
+/// Mullvad's exit nodes as Tailscale's own apps show them: a Mullvad
+/// submenu of countries, each a submenu of cities. A city's row is the
+/// current node if it is there, else its highest-priority online server,
+/// so a tailnet's hundreds of servers stay a choice of place. Empty
+/// without Mullvad; the second value counts countries left out.
+pub fn mullvad_rows(status: &Value, current: &str) -> (Vec<MenuItem>, usize) {
+    use std::cmp::Reverse;
+    use std::collections::BTreeMap;
+    // country → (code, city → best node)
+    type Cities<'a> = BTreeMap<String, &'a Value>;
+    let mut countries: BTreeMap<String, (String, Cities)> = BTreeMap::new();
+    let score = |p: &Value| {
+        (
+            text(p, "ID") == current,
+            priority(p),
+            Reverse(text(p, "HostName")),
+        )
+    };
+    for p in peers(status) {
+        if !is_mullvad(p) || !flag(p, "ExitNodeOption") || node_id(p).is_none() {
+            continue;
+        }
+        if !flag(p, "Online") && text(p, "ID") != current {
+            continue;
+        }
+        let country = clean(&location(p, "Country"));
+        let city = clean(&location(p, "City"));
+        if country.is_empty() || city.is_empty() {
+            continue;
+        }
+        let entry = countries
+            .entry(country)
+            .or_insert_with(|| (location(p, "CountryCode"), BTreeMap::new()));
+        let best = entry.1.entry(city).or_insert(p);
+        if score(p) > score(best) {
+            *best = p;
+        }
+    }
+    let mut rows = Vec::new();
+    let mut selected = String::new();
+    let mut left_out = 0;
+    for (n, (country, (code, cities))) in countries.into_iter().enumerate() {
+        if rows.len() + 1 + cities.len() > MAX_MULLVAD_ROWS {
+            left_out += 1;
+            continue;
+        }
+        let mut id = format!("{MULLVAD_ID}:{code}");
+        // A missing or repeated code falls back to the position.
+        if !tuna_extension::limits::valid_key(&id)
+            || code.is_empty()
+            || rows.iter().any(|r: &MenuItem| r.id == id)
+        {
+            id = format!("{MULLVAD_ID}:n{n}");
+        }
+        let mut row = MenuItem::submenu(&id, &country).inside(MULLVAD_ID);
+        let mut below = Vec::new();
+        for (city, p) in cities {
+            let here = text(p, "ID") == current;
+            let mut item = MenuItem::check(&format!("city:{}", text(p, "ID")), &city, here);
+            if here {
+                selected = country.clone();
+                row.detail = city.clone();
+                item.detail = clean(&text(p, "HostName"));
+            }
+            below.push(item.inside(&id));
+        }
+        rows.push(row);
+        rows.extend(below);
+    }
+    if !rows.is_empty() {
+        let mut top = MenuItem::submenu(MULLVAD_ID, "Mullvad").with_icon(EXIT_NODE_ICON);
+        top.detail = selected;
+        rows.insert(0, top);
+    }
+    (rows, left_out)
+}
+
+/// The tailnet's own devices by name (upstream's "Nodes"); choosing one
+/// copies its address.
+pub fn device_rows(status: &Value) -> Vec<MenuItem> {
+    let mut devices: Vec<(String, &Value)> = peers(status)
+        .filter(|p| !is_mullvad(p))
+        .filter_map(|p| {
+            node_id(p)?;
+            // MagicDNS's name, which is unique in the tailnet.
+            let dns = text(p, "DNSName");
+            let name = clean(dns.split('.').next().unwrap_or_default());
+            let name = if name.is_empty() { peer_label(p) } else { name };
+            Some((name, p))
+        })
+        .collect();
+    if devices.is_empty() {
+        return Vec::new();
+    }
+    devices.sort_by_key(|(name, p)| (name.clone(), text(p, "ID")));
+    let more = devices.len().saturating_sub(MAX_DEVICES);
+    devices.truncate(MAX_DEVICES);
+    let mut rows = vec![MenuItem::submenu(DEVICES_ID, "Devices").with_icon("computer-symbolic")];
+    for (name, p) in devices {
+        let icon = if !flag(p, "Online") {
+            "network-offline-symbolic"
+        } else if matches!(text(p, "OS").as_str(), "android" | "iOS") {
+            "phone-symbolic"
+        } else {
+            "computer-symbolic"
+        };
+        let ip = p
+            .get("TailscaleIPs")
+            .and_then(|a| a.get(0))
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_default();
+        let mut item = MenuItem::action(&format!("device:{}", text(p, "ID")), &name)
+            .with_icon(icon)
+            .inside(DEVICES_ID);
+        if ip.is_empty() {
+            item = item.insensitive();
+        }
+        item.detail = ip.clone();
+        item.copy = ip;
+        rows.push(item);
+    }
+    if more > 0 {
+        rows.push(
+            MenuItem::action("devices:more", &format!("{more} more devices"))
+                .insensitive()
+                .inside(DEVICES_ID),
+        );
+    }
+    rows
+}
+
+/// Login profiles (accounts), the current one checked.
+pub fn profile_rows(profiles: &Value) -> Vec<MenuItem> {
+    let current = profiles
+        .get("current")
+        .map(|c| text(c, "ID"))
+        .unwrap_or_default();
+    let rows: Vec<MenuItem> = profiles
+        .get("all")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let id = text(p, "ID");
+            let row = format!("profile:{id}");
+            if !tuna_extension::limits::valid_key(&row) {
+                return None;
+            }
+            let mut item =
+                MenuItem::check(&row, &clean(&text(p, "Name")), id == current).inside(PROFILES_ID);
+            item.detail = p
+                .get("NetworkProfile")
+                .map(|n| clean(&text(n, "DomainName")))
+                .unwrap_or_default();
+            Some(item)
+        })
+        .take(MAX_PROFILES)
+        .collect();
+    if rows.is_empty() {
+        return rows;
+    }
+    let mut top = MenuItem::submenu(PROFILES_ID, "Profiles").with_icon("system-users-symbolic");
+    top.detail = rows
+        .iter()
+        .find(|r| r.checked)
+        .map(|r| r.label.clone())
+        .unwrap_or_default();
+    std::iter::once(top).chain(rows).collect()
+}
+
 /// The toggle for one poll; `None` hides it (no tailscaled here).
 pub fn view(poll: &Poll, user: &str) -> Option<View> {
-    let (status, prefs, suggested) = match poll {
+    view_with(poll, user, &FilesInput::default())
+}
+
+/// [`view`] with the files rows.
+pub fn view_with(poll: &Poll, user: &str, files: &FilesInput) -> Option<View> {
+    let (status, prefs, suggested, profiles) = match poll {
         Poll::Missing => return None,
         Poll::Error(_) => {
             return Some(build(
                 "Tailscale unavailable",
                 false,
                 true,
-                "",
-                &Value::Null,
-                &Value::Null,
-                "",
+                Daemon {
+                    status: &Value::Null,
+                    prefs: &Value::Null,
+                    suggested: "",
+                    profiles: &Value::Null,
+                },
+                files,
             ))
         }
         Poll::Ok {
             status,
             prefs,
             suggested,
-        } => (status, prefs, suggested.as_str()),
+            profiles,
+        } => (status, prefs, suggested.as_str(), profiles),
     };
     let backend = text(status, "BackendState");
     let unauthorized = text(prefs, "OperatorUser") != user;
     let (label, needs_setup) = state(&backend, unauthorized);
     let active = flag(prefs, "WantRunning") && backend == "Running";
-    let exit = text(prefs, "ExitNodeID");
     Some(build(
         label,
         active,
         needs_setup,
-        &exit,
-        status,
-        prefs,
-        suggested,
+        Daemon {
+            status,
+            prefs,
+            suggested,
+            profiles,
+        },
+        files,
     ))
+}
+
+/// What one poll read from tailscaled.
+#[derive(Clone, Copy)]
+struct Daemon<'a> {
+    status: &'a Value,
+    prefs: &'a Value,
+    suggested: &'a str,
+    profiles: &'a Value,
 }
 
 fn build(
     label: &str,
     active: bool,
     needs_setup: bool,
-    exit: &str,
-    status: &Value,
-    prefs: &Value,
-    suggested: &str,
+    daemon: Daemon<'_>,
+    files: &FilesInput,
 ) -> View {
+    let Daemon {
+        status,
+        prefs,
+        suggested,
+        profiles,
+    } = daemon;
+    let exit = text(prefs, "ExitNodeID");
+    let exit = exit.as_str();
+    // Files rows only while connected and set up.
+    let live = active && !needs_setup;
+    let bookmark =
+        (live && files::has_cap(status, CAP_DRIVE_ACCESS)).then(|| files::drive_uri(status));
+    let public = if live {
+        files::public_row(
+            files::has_cap(status, CAP_DRIVE_SHARE),
+            files.public_dir.as_deref(),
+            &files.shares,
+        )
+    } else {
+        PublicRow::Hidden
+    };
+    let files_rows = usize::from(bookmark.is_some()) + usize::from(public != PublicRow::Hidden);
     let (nodes, more) = exit_nodes(status, exit, suggested);
-    let exit_name = nodes
-        .iter()
-        .find(|(id, _)| id == exit)
-        .map(|(_, name)| name.clone());
+    let (mullvad, countries_left_out) = mullvad_rows(status, exit);
+    let exit_name = peers(status)
+        .find(|p| !exit.is_empty() && text(p, "ID") == exit)
+        .map(peer_label);
     let subtitle = match exit_name {
         Some(name) if active && !needs_setup => name,
         _ => label.to_owned(),
@@ -340,14 +635,60 @@ fn build(
             MenuItem::action("more", &format!("{more} more in the Tailscale CLI")).insensitive(),
         );
     }
+    items.extend(mullvad.into_iter().map(|row| match row.kind {
+        // The tree opens whatever the state; only choosing is gated.
+        MenuItemKind::Submenu => row,
+        _ => gate(row),
+    }));
+    if countries_left_out > 0 {
+        items.push(
+            MenuItem::action(
+                "mullvad:more",
+                &format!("{countries_left_out} more countries in the Tailscale CLI"),
+            )
+            .insensitive()
+            .inside(MULLVAD_ID),
+        );
+    }
     items.push(MenuItem::separator());
+    let devices = device_rows(status);
+    if !devices.is_empty() {
+        items.extend(devices);
+        items.push(MenuItem::separator());
+    }
     let mut values = Vec::new();
     for (name, key) in PREFS {
         let on = flag(prefs, key);
         values.push((key.to_owned(), on));
         items.push(gate(MenuItem::check(&format!("pref:{key}"), name, on)));
     }
+    items.extend(
+        profile_rows(profiles)
+            .into_iter()
+            .map(|row| match row.kind {
+                MenuItemKind::Submenu => row,
+                _ => gate(row),
+            }),
+    );
     items.push(MenuItem::separator());
+    if bookmark.is_some() {
+        items.push(
+            MenuItem::action("files:open", "Open Tailnet Files")
+                .with_icon("folder-remote-symbolic"),
+        );
+    }
+    match &public {
+        PublicRow::Hidden => {}
+        PublicRow::Shared(on) => {
+            items.push(MenuItem::check("files:public", "Share Public Folder", *on))
+        }
+        PublicRow::Taken => {
+            items.push(MenuItem::check("files:public", "Share Public Folder", false).insensitive())
+        }
+    }
+    if files_rows > 0 {
+        items.push(MenuItem::separator());
+    }
     items.push(MenuItem::action("setup", "Set up Tailscale…"));
     View {
         icons: Icons {
@@ -366,6 +707,9 @@ fn build(
         needs_setup,
         exit_node: exit.to_owned(),
         prefs: values,
+        bookmark,
+        public,
+        public_dir: files.public_dir.clone(),
     }
 }
 
@@ -386,10 +730,30 @@ pub fn menu_action(view: &View, item: &str) -> Action {
     if view.needs_setup {
         return Action::Setup;
     }
+    if item == "files:open" {
+        return view
+            .bookmark
+            .clone()
+            .map_or(Action::Nothing, Action::OpenFiles);
+    }
+    if item == "files:public" {
+        return match view.public {
+            PublicRow::Shared(on) => {
+                Action::SharePublic(if on { None } else { view.public_dir.clone() })
+            }
+            PublicRow::Hidden | PublicRow::Taken => Action::Nothing,
+        };
+    }
     if item == "exit:none" {
         return Action::Patch(json!({"ExitNodeID": "", "ExitNodeIDSet": true}));
     }
-    if let Some(id) = item.strip_prefix("exit:") {
+    if let Some(id) = item.strip_prefix("profile:") {
+        return Action::SwitchProfile(id.to_owned());
+    }
+    if let Some(id) = item
+        .strip_prefix("exit:")
+        .or_else(|| item.strip_prefix("city:"))
+    {
         // Choosing the current exit node again turns it off (upstream).
         let next = if id == view.exit_node { "" } else { id };
         return Action::Patch(json!({"ExitNodeID": next, "ExitNodeIDSet": true}));
@@ -421,13 +785,22 @@ impl LocalApi {
     }
 
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> io::Result<http::Response> {
+        self.call_raw(method, path, body.map(|b| b.to_string().into_bytes()))
+    }
+
+    fn call_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> io::Result<http::Response> {
         http::unix(
             &self.socket,
             &http::Request {
                 method,
                 path,
                 host: HOST,
-                body: body.map(|b| b.to_string().into_bytes()),
+                body,
                 ..Default::default()
             },
         )
@@ -458,8 +831,33 @@ impl LocalApi {
                     .get("/localapi/v0/suggest-exit-node")
                     .map(|v| text(&v, "ID"))
                     .unwrap_or_default(),
+                profiles: self.profiles(),
             },
             Err(e) => Poll::Error(e),
+        }
+    }
+
+    /// The login profiles; a failure just means no Profiles menu.
+    fn profiles(&self) -> Value {
+        match (
+            self.get("/localapi/v0/profiles/"),
+            self.get("/localapi/v0/profiles/current"),
+        ) {
+            (Ok(all), Ok(current)) => json!({"all": all, "current": current}),
+            _ => Value::Null,
+        }
+    }
+
+    /// `POST /localapi/v0/profiles/<id>`.
+    pub fn switch_profile(&self, id: &str) -> Result<(), String> {
+        // The id is a path segment: nothing that could leave it.
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("not a profile id".into());
+        }
+        match self.call("POST", &format!("/localapi/v0/profiles/{id}"), None) {
+            Ok(r) if r.ok() => Ok(()),
+            Ok(r) => Err(format!("Switching profiles failed (HTTP {}).", r.status)),
+            Err(e) => Err(format!("Tailscale is unavailable: {e}")),
         }
     }
 
@@ -491,6 +889,8 @@ fn setup(ext: &Extension) -> io::Result<()> {
         title: "Tailscale needs setup".into(),
         body: "Allow desktop control with `sudo tailscale set --operator=$USER`, then sign in with `tailscale up`.".into(),
         icon: LOGO_ICON.into(),
+        id: String::new(),
+        actions: Vec::new(),
     })
 }
 
@@ -509,16 +909,171 @@ fn publish_icons(ext: &Extension, old: Icons, new: Icons) -> io::Result<()> {
     Ok(())
 }
 
-/// The extension's loop: poll every [`POLL`], publish the toggle and
-/// the top-bar icons when they change, act on input and re-poll at once.
-pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
-    let mut shown: Option<View> = None;
-    let mut force = false;
+/// The user's folders the files features use.
+#[derive(Debug, Clone)]
+pub struct Desktop {
+    pub bookmarks: files::Bookmarks,
+    pub public_dir: Option<PathBuf>,
+    /// Whether to open folders in the file manager (off in tests).
+    pub open_folders: bool,
+}
+
+impl Desktop {
+    pub fn from_env() -> Self {
+        Self {
+            bookmarks: files::Bookmarks::from_env(),
+            public_dir: files::public_dir(),
+            open_folders: true,
+        }
+    }
+}
+
+/// Work for the daemon thread.
+enum Job {
+    /// Carry out this action, then poll at once.
+    Act(Action),
+}
+
+/// What the daemon thread found.
+enum Found {
+    Polled(Poll, Value),
+    /// An action failed: tell the user.
+    Failed(String),
+}
+
+/// How often the loop looks for the daemon thread's results between
+/// events from the shell.
+const TICK: Duration = Duration::from_millis(100);
+
+/// The extension's loop: publish the toggle and the top-bar icons when
+/// they change and act on input. Everything that talks to tailscaled
+/// (the poll every [`POLL`], PATCHes, shares, opening folders) runs on a
+/// thread of its own, so a slow or wedged daemon never holds up the
+/// shell's heartbeat (a missed ping counts as a hang, and three in a
+/// minute turn the extension off). Whatever way the loop ends, the
+/// bookmark goes.
+pub fn run(ext: &mut Extension, api: &LocalApi, user: &str, desktop: &Desktop) -> io::Result<()> {
+    use std::sync::{mpsc, Arc, Mutex};
+    let (jobs, job_rx) = mpsc::channel();
+    let (found_tx, found) = mpsc::channel();
+    {
+        let (api, desktop) = (api.clone(), desktop.clone());
+        std::thread::spawn(move || daemon_thread(&api, &desktop, &job_rx, &found_tx));
+    }
+    // Taildrop's inbox is emptied on its own thread ([`crate::taildrop`]),
+    // which keeps the last batch's paths for its notice's button; dropping
+    // `_stop` when the loop ends stops it.
+    let received: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let (_stop, stopped) = mpsc::channel::<()>();
+    if ext.granted(Capability::SendNotification) {
+        let sender = ext.sender();
+        let last = received.clone();
+        crate::taildrop::watch(api.socket.clone(), POLL, stopped, move |names, dir| {
+            if let Ok(mut last) = last.lock() {
+                *last = names.iter().map(|n| dir.join(n)).collect();
+            }
+            if let Some(notice) = received_notice(names) {
+                let _ = sender.send(&notice);
+            }
+        });
+    }
+    let result = run_loop(ext, user, desktop, &jobs, &found, &received);
+    // Dropping the job sender ends the daemon thread after its call.
+    drop(jobs);
+    if let Err(e) = desktop.bookmarks.set(None) {
+        eprintln!("tuna-ext-tailscale: removing the Tailnet bookmark: {e}");
+    }
+    result
+}
+
+/// Poll every [`POLL`] and carry out jobs, reporting to the loop; ends
+/// when the loop goes.
+fn daemon_thread(
+    api: &LocalApi,
+    desktop: &Desktop,
+    jobs: &std::sync::mpsc::Receiver<Job>,
+    found: &std::sync::mpsc::Sender<Found>,
+) {
+    use std::sync::mpsc::RecvTimeoutError;
     let mut next = Instant::now();
     loop {
-        let now = Instant::now();
-        if now >= next {
-            let view = view(&api.poll(), user);
+        if Instant::now() >= next {
+            let poll = api.poll();
+            let shares = match &poll {
+                Poll::Ok { status, .. } if files::has_cap(status, CAP_DRIVE_SHARE) => api.shares(),
+                _ => Value::Null,
+            };
+            if found.send(Found::Polled(poll, shares)).is_err() {
+                return;
+            }
+            next = Instant::now() + POLL;
+        }
+        match jobs.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(Job::Act(action)) => {
+                let failed = match action {
+                    Action::Patch(body) => api.patch(&body).err(),
+                    Action::SwitchProfile(id) => api.switch_profile(&id).err(),
+                    Action::OpenFiles(uri) => desktop
+                        .open_folders
+                        .then(|| files::show_folder(&uri).err())
+                        .flatten()
+                        .map(|e| format!("Could not open the tailnet's files: {e}")),
+                    Action::SharePublic(dir) => api.set_public_share(dir.as_deref()).err(),
+                    Action::ShowReceived(paths) => desktop
+                        .open_folders
+                        .then(|| files::show_items(&paths).err())
+                        .flatten()
+                        .map(|e| format!("Could not show the received files: {e}")),
+                    Action::Setup | Action::Nothing => None,
+                };
+                if let Some(why) = failed {
+                    if found.send(Found::Failed(why)).is_err() {
+                        return;
+                    }
+                }
+                // Re-poll now: the shell flipped the switch optimistically
+                // and must see the daemon's real state.
+                next = Instant::now();
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn run_loop(
+    ext: &mut Extension,
+    user: &str,
+    desktop: &Desktop,
+    jobs: &std::sync::mpsc::Sender<Job>,
+    found: &std::sync::mpsc::Receiver<Found>,
+    received: &std::sync::Mutex<Vec<PathBuf>>,
+) -> io::Result<()> {
+    let mut shown: Option<View> = None;
+    // `Some(None)` would be "known to be absent"; start unknown, so a
+    // bookmark a crashed run left behind is cleaned on the first poll.
+    let mut bookmarked: Option<Option<String>> = None;
+    let mut force = false;
+    loop {
+        while let Ok(result) = found.try_recv() {
+            let (poll, shares) = match result {
+                Found::Polled(poll, shares) => (poll, shares),
+                Found::Failed(why) => {
+                    ext.send(&Request::Notify {
+                        title: "Tailscale".into(),
+                        body: clean(&why),
+                        icon: LOGO_ICON.into(),
+                        id: String::new(),
+                        actions: Vec::new(),
+                    })?;
+                    continue;
+                }
+            };
+            let input = FilesInput {
+                public_dir: desktop.public_dir.clone(),
+                shares,
+            };
+            let view = view_with(&poll, user, &input);
             match (&view, &shown) {
                 (Some(v), Some(old)) if v.request == old.request && !force => {}
                 (Some(v), _) => ext.send(&v.request)?,
@@ -527,40 +1082,50 @@ pub fn run(ext: &mut Extension, api: &LocalApi, user: &str) -> io::Result<()> {
             }
             let icons = |v: &Option<View>| v.as_ref().map(|v| v.icons).unwrap_or_default();
             publish_icons(ext, icons(&shown), icons(&view))?;
+            let want = view.as_ref().and_then(|v| v.bookmark.clone());
+            if bookmarked.as_ref() != Some(&want) {
+                match desktop.bookmarks.set(want.as_deref()) {
+                    Ok(()) => bookmarked = Some(want),
+                    Err(e) => eprintln!("tuna-ext-tailscale: Tailnet bookmark: {e}"),
+                }
+            }
             shown = view;
             force = false;
-            next = now + POLL;
         }
-        let event = match ext.next_event_timeout(next.saturating_duration_since(Instant::now()))? {
+        let event = match ext.next_event_timeout(TICK)? {
             None => return Ok(()),
             Some(None) => continue,
             Some(Some(event)) => event,
         };
+        // A notice's button works whatever the toggle shows.
+        if let Event::NotificationAction { id, action } = &event {
+            let last = received.lock().map(|r| r.clone()).unwrap_or_default();
+            if let Action::ShowReceived(paths) = notification_action(id, action, &last) {
+                if jobs.send(Job::Act(Action::ShowReceived(paths))).is_err() {
+                    return Err(io::Error::other("the daemon thread stopped"));
+                }
+            }
+            continue;
+        }
         let Some(current) = shown.as_ref() else {
             continue;
         };
         let action = match &event {
             Event::Activate { key, active } if key == KEY => toggle_action(current, *active),
-            Event::MenuItem { key, item } if key == KEY => menu_action(current, item),
+            Event::MenuItem { key, item, .. } if key == KEY => menu_action(current, item),
             _ => Action::Nothing,
         };
         match action {
             Action::Nothing => continue,
             Action::Setup => setup(ext)?,
-            Action::Patch(body) => {
-                if let Err(why) = api.patch(&body) {
-                    ext.send(&Request::Notify {
-                        title: "Tailscale".into(),
-                        body: why,
-                        icon: LOGO_ICON.into(),
-                    })?;
+            action => {
+                if jobs.send(Job::Act(action)).is_err() {
+                    return Err(io::Error::other("the daemon thread stopped"));
                 }
             }
         }
-        // Re-poll now, and always re-send: the shell flipped the switch
-        // optimistically and must see the daemon's real state.
+        // Always re-send the next poll's view (see `daemon_thread`).
         force = true;
-        next = Instant::now();
     }
 }
 

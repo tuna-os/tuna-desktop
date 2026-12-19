@@ -247,6 +247,7 @@ OWNED = [
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-clipboard-dbus-client.py", ["gtk-shell"]),
     # Sourced by it: G-CLIPBOARD-PERSIST (#1207), real GTK apps whose
     # copied text and image outlive them.
     ("scripts/lib/tuna-clipboard-proof.sh", ["gtk-shell", "journey"]),
@@ -261,7 +262,16 @@ OWNED = [
     ("scripts/lib/tuna-preview-close-proof.sh", ["gtk-shell"]),
     # G-TAILSCALE-INDICATOR's stand-in tailscaled LocalAPI.
     ("scripts/lib/tuna-tailscale-mock.py", ["gtk-shell"]),
+    # The extension gates and their listing screenshots.
+    ("scripts/lib/tuna-extension-shots.sh", ["gtk-shell"]),
+    ("scripts/lib/tuna-budslink-mock.py", ["gtk-shell"]),
+    ("scripts/tuna-extension-screenshots", ["gtk-shell"]),
     ("scripts/tuna-scale-proof", ["gtk-shell"]),
+    # G-DICTATION-* (#1915): the dictation IBus engine on a private
+    # ibus-daemon, its libibus driver and the component file it registers.
+    ("scripts/tuna-dictation-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-dictation-client.py", ["gtk-shell"]),
+    ("share/ibus/*", ["gtk-shell", *PACKAGE_CONSUMERS]),
     ("scripts/tuna-slow-portal-proof", ["gtk-shell"]),
     ("scripts/tuna-session-restore-proof", ["gtk-shell"]),
     # G-OSK-* (the IBus source path included, #981; surrounding-text
@@ -327,6 +337,9 @@ OWNED = [
     # G-STARTUP-ANIM-* (#1452): GNOME 51 runStartupAnimation pixel proof.
     ("scripts/tuna-startup-animation-proof", ["gtk-shell"]),
     ("scripts/lib/startup_anim_proof.py", ["gtk-shell"]),
+    # G-LAUNCHER-* (#1686): launcher placement rule against wp_security_context_v1.
+    ("scripts/tuna-launcher-proof", ["gtk-shell"]),
+    ("crates/compositor/examples/tuna-launcher-bridge.rs", ["gtk-shell"]),
     ("scripts/tuna-overview-swipe-stack-proof", ["drm-smoke"]),
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
@@ -395,6 +408,12 @@ OWNED = [
     ("scripts/lib/release-deb-ownership*", ["journey"]),
     ("scripts/lib/transition-package-policy*", ["journey"]),
     ("scripts/lib/legacy-upgrade-*", ["journey"]),
+    # The Tailscale extension's Nautilus plugin: check runs its suite on the
+    # source, journey on the copy in the built .deb, and the
+    # Arch package ships it too.
+    ("share/nautilus-python/*", ["journey", "arch-package"]),
+    ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
+    ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
     # file: journey's Debian lifecycle prompts on any byte change (#899), the
@@ -450,6 +469,8 @@ OWNED = [
     ("tests/settings/gnome51-peripherals-touchscreen.gschema.xml", ["drm-smoke"]),
     # Sourced by the GTK shell (and journey's installed run), DRM and Orca proofs.
     ("scripts/lib/tuna-state-snapshot.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
+    # tuna_gsettings_set/reset: a write waits until the shell has seen it.
+    ("scripts/lib/tuna-settings.sh", ["gtk-shell", "journey", "drm-smoke", "orca-speech"]),
     # The uinput keyboard, touchpad and tablet emulators tuna-drm-smoke drives.
     ("scripts/lib/tuna-uinput-*.py", ["drm-smoke"]),
     # D-TOUCHPAD-SWIPE's GTK client (P-IN-02): what a toolkit hears of
@@ -553,12 +574,19 @@ NO_LANE = [
     "scripts/lib/corral_*.py",
     "scripts/tuna-variant-qualification",
     "scripts/tuna-hero-media",
+    # The real-Chromium xdg_toplevel_drag stage (#1742): run by hand against an
+    # already isolated nested session; check runs its unit tests.
+    "scripts/tuna-toplevel-drag-proof",
     "scripts/tuna-coverage-report",
     "scripts/tuna-stress",
     "scripts/lib/vm_release*",
     "scripts/lib/vm_firstboot_diagnosis.py",
     "scripts/tuna-site",
     "site/*",
+    # The GNOME 51 container runner and the overview motion sampler it
+    # runs: by hand on a host with podman and KVM (P-AN-07, #1748).
+    "tests/gnome-reference/run.sh",
+    "tests/gnome-reference/overview-motion.js",
 ]
 
 
@@ -566,6 +594,11 @@ WORKFLOW = ".github/workflows/ci.yml"
 # ci.yml job name -> the lane that owns it. Every other lane is its own job.
 WORKFLOW_JOB_LANE = {
     **{lane: lane for lane in LANES},
+    # The gtk-shell and journey lanes run as shard jobs that their lane's
+    # job (the aggregator ci-gate and the parity ledger read) merges.
+    "gtk-shell-shard": "gtk-shell",
+    "journey-package": "journey",
+    "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
     "native-reference-context": "marlin-vm",
     "core-apps-image": "marlin-vm",
@@ -608,23 +641,29 @@ def artifact_consumers(jobs):
 
     A consumer must also list the producer in `needs:` (GitHub only lets a
     job download what an earlier job of the run uploaded) and either
-    download an artifact by a name the producer uploads or select one by an
-    id taken from `needs.<producer>.outputs`. An upload name that is a
+    download an artifact by a name (or with a `pattern:`) the producer
+    uploads or select one by an id taken from `needs.<producer>.outputs`. An upload name that is a
     `${{ }}` expression, such as a matrix artifact, matches any download
     name its literal parts fit.
     """
     consumers = {name: set() for name in jobs}
     for producer, produced in jobs.items():
+        uploads = _upload_names(produced)
         patterns = [re.compile(".*".join(re.escape(part) for part in re.split(r"\$\{\{.*?\}\}", upload)))
-                    for upload in _upload_names(produced)]
+                    for upload in uploads]
         for consumer, job in jobs.items():
             if producer not in _needs(job):
                 continue
             for download in _download_steps(job):
                 name = str(download.get("name", ""))
                 by_name = bool(name) and any(pattern.fullmatch(name) for pattern in patterns)
+                # A `pattern:` download (a matrix's artifacts, gtk-shell-shard-*)
+                # takes every upload whose name it fits.
+                glob = str(download.get("pattern", ""))
+                by_pattern = bool(glob) and any(
+                    fnmatch.fnmatchcase(re.sub(r"\$\{\{.*?\}\}", "x", upload), glob) for upload in uploads)
                 by_output = f"needs.{producer}.outputs." in str(download)
-                if by_name or by_output:
+                if by_name or by_pattern or by_output:
                     consumers[producer].add(consumer)
     return consumers
 

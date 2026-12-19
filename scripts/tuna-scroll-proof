@@ -248,6 +248,31 @@ sleep 3
 scrot "$ARTIFACTS/02-strip.png" >/dev/null
 echo "tuna-scroll-proof: shot 02-strip.png"
 
+# Super+Shift+W cycles PaperWM's open-window-position (right -> left).
+xdotool key Super_L+Shift+w
+for _ in $(seq 1 20); do
+    grep -q "open-window-position now Left" "$LOG" && break
+    sleep 0.5
+done
+if ! grep -q "open-window-position now Left" "$LOG"; then
+    echo "tuna-scroll-proof: Super+Shift+W did not cycle open-window-position" >&2
+    tail -30 "$LOG" >&2 || true
+    exit 1
+fi
+# Three more presses reach below; two more come back to right.
+for _ in 1 2 3; do
+    xdotool key Super_L+Shift+w
+    sleep 0.5
+done
+if ! grep -q "open-window-position now Below" "$LOG"; then
+    echo "tuna-scroll-proof: Super+Shift+W did not reach open-window-position below" >&2
+    exit 1
+fi
+xdotool key Super_L+Shift+w
+sleep 0.5
+xdotool key Super_L+Shift+w
+sleep 0.5
+
 # Focus the first column, then cycle it wider with Super+R.
 xdotool key Super_L+Left
 sleep 1

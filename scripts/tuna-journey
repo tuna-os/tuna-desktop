@@ -30,6 +30,10 @@ fi
 
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 DISPLAY_ARG=""
 ARTIFACTS="$ROOT/journey-artifacts"
 SOCKET="tuna-journey-$$"
@@ -276,8 +280,8 @@ shot "01-baseline.png"
 
 # A desktop key changes while the shell runs; assert its live panel clock.
 # A private keyfile backend avoids writing the host user's preferences.
-gsettings set org.gnome.desktop.interface clock-show-date false
-gsettings set org.gnome.desktop.interface clock-format '12h'
+tuna_gsettings_set org.gnome.desktop.interface clock-show-date false
+tuna_gsettings_set org.gnome.desktop.interface clock-format '12h'
 clock_12h_ok=0
 for _ in $(seq 1 20); do
     if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-settings-live.json" 10 >/dev/null 2>&1 &&
@@ -297,7 +301,7 @@ else
 fi
 keep_state 01b-settings-live
 shot "01b-settings-live.png"
-gsettings set org.gnome.desktop.interface clock-format '24h'
+tuna_gsettings_set org.gnome.desktop.interface clock-format '24h'
 clock_24h_ok=0
 for _ in $(seq 1 20); do
     if "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-settings-restore.json" 10 >/dev/null 2>&1 &&
@@ -391,6 +395,36 @@ xdotool key Super_L+Page_Down
 assert_state J-WS-NEXT '.active_workspace == 1' "Super+PageDown activates workspace 1"
 keep_state 06-workspace
 shot "06-workspace.png"
+
+# Back to the first workspace, then Shift+Super+Page_Up there: GNOME 51
+# prepends a workspace and carries the focused window onto it
+# (windowManager.js:1824-1829). The probe window stays focused, so the
+# compositor logs the prepend and the active workspace remains index 0.
+xdotool key Super_L+Page_Up
+assert_state J-WS-PREV '.active_workspace == 0' "Super+PageUp returns to workspace 0"
+# The probe window must hold focus again before the chord, or a missing
+# focus would hide a regression behind a no-op: refocus it if it does not.
+if ! { [ -s "$TUNA_INTROSPECT_FILE" ] && jq -e '.focused != null' "$TUNA_INTROSPECT_FILE" >/dev/null 2>&1; }; then
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2)) click 1
+fi
+assert_state J-WS-PREPEND-FOCUS '.focused != null' "the probe window is focused before Shift+Super+PageUp"
+xdotool key Shift+Super_L+Page_Up
+# The active index is 0 before and after the chord, so the state check
+# cannot tell it landed: poll for the compositor's log line instead of
+# grepping once while the key is still in flight.
+prepended=0
+for _ in $(seq 1 100); do
+    if grep -q "tuna-compositor: workspace prepended" "$LOG"; then
+        prepended=1
+        break
+    fi
+    sleep 0.2
+done
+if [ "$prepended" = 1 ]; then
+    echo "J-WS-PREPEND pass compositor logged the prepended workspace" >>"$ASSERTIONS"
+else
+    echo "J-WS-PREPEND fail compositor logged no prepended workspace" >>"$ASSERTIONS"
+fi
 
 # Alt+Tab chord: the compositor queues a switcher step on the Tab
 # tap and a commit on Alt release. The probe window is the only app

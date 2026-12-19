@@ -41,12 +41,12 @@ pub const MAX_TITLE_LEN: usize = 512;
 
 pub mod layer_namespaces;
 pub use layer_namespaces::{
-    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE,
-    DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE, DOCK_NAMESPACE,
-    END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE, GTK_PANEL_NAMESPACE,
-    IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE,
-    MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE, OSK_NAMESPACE,
-    OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
+    APP_GRID_NAMESPACE, BANNER_NAMESPACE, CLIPBOARD_CONSENT_NAMESPACE, CLOSE_DIALOG_NAMESPACE,
+    CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE, DISPLAY_CHANGE_NAMESPACE, DOCK_EDGE_NAMESPACE,
+    DOCK_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
+    GTK_PANEL_NAMESPACE, IBUS_CANDIDATES_NAMESPACE, INITIAL_SETUP_PANEL_NAMESPACE,
+    KBD_A11Y_NAMESPACE, MOUNT_OPERATION_NAMESPACE, NETWORK_AGENT_NAMESPACE, OSD_NAMESPACE,
+    OSK_NAMESPACE, OVERVIEW_NAMESPACE, PAD_OSD_NAMESPACE, PANEL_NAMESPACE, POINTER_A11Y_NAMESPACE,
     POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SHORTCUT_CONSENT_NAMESPACE,
     SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE, SWITCHER_THUMBNAILS_NAMESPACE,
     WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
@@ -358,9 +358,19 @@ impl ProtocolVersion {
     /// `MAX_CLIP_REVEAL` to 64 KiB so the Edit sub-view can load and
     /// save full text (#1556). Positional postcard peers must ship
     /// together.
+    /// `0.81` appends `CommandKind::SetOverviewBlur`: Blur my Shell's
+    /// overview component, the wallpaper blurred behind the overview.
+    /// Positional postcard peers must ship together.
+    /// `0.82` appends `SetClipboardHistoryClients` and `ClipboardConsent`
+    /// commands and the compositor-to-shell `ClipboardConsent` message
+    /// (`org.tuna.Shell.ClipboardHistory1` client grants, #1651).
+    /// Positional postcard peers must ship together.
+    /// `0.83` appends `CommandKind::SetBlurEffects`: the colour, noise and
+    /// saturation effects of Blur my Shell's pipeline (#1945).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 80,
+        minor: 83,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -738,6 +748,79 @@ pub enum CommandKind {
     /// step the built-in panel to its next transform as a temporary display
     /// configuration. Denied while locked.
     RotateMonitor,
+    /// Since 0.80: Blur my Shell's overview component. With `enabled`, the
+    /// overview's backdrop is the wallpaper blurred with a gaussian of
+    /// `sigma` logical pixels (clamped to 100) and multiplied by
+    /// `brightness_milli` thousandths (clamped to 1000), fading in with
+    /// the overview, instead of GNOME's flat `#overviewGroup` grey.
+    SetOverviewBlur {
+        enabled: bool,
+        sigma: u32,
+        brightness_milli: u32,
+    },
+    /// Since 0.82: `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+    /// `clipboard-history-denied-clients`, sent on connect and on any change (#1651). At
+    /// most [`MAX_CLIP_CLIENTS`] entries each.
+    SetClipboardHistoryClients {
+        allowed: Vec<String>,
+        denied: Vec<String>,
+    },
+    /// Since 0.82: trusted shell decision for a pending
+    /// [`Message::ClipboardConsent`] grant prompt (#1651): `Some(allow)`
+    /// for Allow or Deny, `None` when the prompt was closed unanswered
+    /// (nothing is granted or denied, and the app is asked again on its
+    /// next call).
+    ClipboardConsent { request: u64, allow: Option<bool> },
+    /// Since 0.83: the non-blur effects of Blur my Shell's pipeline, drawn
+    /// after the blur of the surfaces `SetBlurStyle` styles (#1945). A
+    /// colour with `color_rgba_milli` (thousandths, each at most 1000;
+    /// alpha 0 draws none) blended by `blend_mode` (Blur my Shell's
+    /// dropdown order, below 32; an unsupported mode draws as Normal),
+    /// `noise_milli` of grain (at most 1000) and `saturation_milli`
+    /// (1000 leaves colours as they are, at most 4000). Out-of-range
+    /// values are rejected, see [`BlurEffects::is_valid`].
+    SetBlurEffects { effects: BlurEffects },
+}
+
+/// Since 0.83: see [`CommandKind::SetBlurEffects`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurEffects {
+    pub color_rgba_milli: [u32; 4],
+    pub blend_mode: u32,
+    pub noise_milli: u32,
+    pub saturation_milli: u32,
+}
+
+impl BlurEffects {
+    /// Largest colour component or noise amount, in thousandths.
+    pub const MAX_UNIT_MILLI: u32 = 1000;
+    /// Blend modes are numbered below this.
+    pub const MAX_BLEND_MODES: u32 = 32;
+    /// Largest saturation multiplier, in thousandths.
+    pub const MAX_SATURATION_MILLI: u32 = 4000;
+    /// Draws nothing: no colour, no grain, saturation as it is.
+    pub const NEUTRAL: Self = Self {
+        color_rgba_milli: [0; 4],
+        blend_mode: 0,
+        noise_milli: 0,
+        saturation_milli: 1000,
+    };
+
+    /// Whether every field is within its bound.
+    pub fn is_valid(&self) -> bool {
+        self.color_rgba_milli
+            .iter()
+            .all(|c| *c <= Self::MAX_UNIT_MILLI)
+            && self.blend_mode < Self::MAX_BLEND_MODES
+            && self.noise_milli <= Self::MAX_UNIT_MILLI
+            && self.saturation_milli <= Self::MAX_SATURATION_MILLI
+    }
+}
+
+impl Default for BlurEffects {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -903,6 +986,8 @@ pub const MAX_CLIP_THUMB_SIDE: u16 = 96;
 /// Total thumbnail bytes a single [`Message::ClipboardHistory`] carries
 /// so a full list stays safely below [`MAX_FRAME_BYTES`].
 pub const MAX_CLIP_FRAME_THUMB_BYTES: usize = 768 * 1024;
+/// The most client app ids in [`CommandKind::SetClipboardHistoryClients`].
+pub const MAX_CLIP_CLIENTS: usize = 256;
 
 /// The longest [`CommandKind::SetBlurWindows`] lists.
 pub const MAX_BLUR_APPS: usize = 64;
@@ -1823,6 +1908,10 @@ pub enum Message {
         has_builtin: bool,
         current: Option<MonitorSwitchConfig>,
     },
+    /// Since 0.82: ask the shell to prompt the user for
+    /// `read-clipboard-history` access for `app_id`, or dismiss (`None`).
+    /// Sent only to peers advertising minor >= 82 (#1651).
+    ClipboardConsent { request: Option<(u64, String)> },
 }
 
 /// [`Message::WorkspaceProgress`] positions are workspace indices times
@@ -3045,6 +3134,22 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             ));
         }
         Message::Command {
+            kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
+            ..
+        } => {
+            for list in [allowed, denied] {
+                if list.len() > MAX_CLIP_CLIENTS {
+                    return Err(DecodeError::CollectionTooLong {
+                        len: list.len(),
+                        max: MAX_CLIP_CLIENTS,
+                    });
+                }
+                for app_id in list {
+                    check_title(app_id)?;
+                }
+            }
+        }
+        Message::Command {
             kind: CommandKind::SetBlurWindows { apps, except, .. },
             ..
         } => {
@@ -3318,6 +3423,10 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
         }
         Message::OskGesture { .. } => {}
         Message::MonitorSwitch { .. } => {}
+        Message::ClipboardConsent {
+            request: Some((_, app_id)),
+        } => check_title(app_id)?,
+        Message::ClipboardConsent { request: None } => {}
     }
     Ok(())
 }
@@ -3618,11 +3727,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_80() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 80));
-        // A 0.79 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 79).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_83() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 83));
+        // A 0.82 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5881,6 +5990,24 @@ mod input_panel_wire_tests {
         let message = Message::Command { id: 4, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
     }
+
+    #[test]
+    fn set_overview_blur_follows_rotate_monitor_and_roundtrips() {
+        let mut buffer = [0u8; 64];
+        let rotate = postcard::to_slice(&CommandKind::RotateMonitor, &mut buffer).unwrap()[0];
+        let kind = CommandKind::SetOverviewBlur {
+            enabled: true,
+            sigma: 15,
+            brightness_milli: 600,
+        };
+        let mut buffer = [0u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            rotate + 1
+        );
+        let message = Message::Command { id: 5, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
 }
 
 #[cfg(test)]
@@ -5940,6 +6067,152 @@ mod monitor_switch_wire_tests {
             },
         ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_consent_wire_tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_consent_follows_set_overview_blur_and_bounds_clients() {
+        let tag = |bytes: &[u8]| bytes[0];
+        let mut buffer = [0_u8; 64];
+        // 0.82 appends after 0.81's SetOverviewBlur.
+        let blur = tag(postcard::to_slice(
+            &CommandKind::SetOverviewBlur {
+                enabled: true,
+                sigma: 15,
+                brightness_milli: 600,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        let clients = CommandKind::SetClipboardHistoryClients {
+            allowed: vec!["org.tunaos.compass".into()],
+            denied: vec!["org.example.Denied".into()],
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&clients, &mut buffer).unwrap()),
+            blur + 1
+        );
+        let consent_cmd = CommandKind::ClipboardConsent {
+            request: 42,
+            allow: Some(true),
+        };
+        assert_eq!(
+            tag(postcard::to_slice(&consent_cmd, &mut buffer).unwrap()),
+            blur + 2
+        );
+        for kind in [clients, consent_cmd] {
+            let message = Message::Command { id: 9, kind };
+            assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+        }
+
+        let switch = tag(postcard::to_slice(
+            &Message::MonitorSwitch {
+                can_switch: false,
+                has_builtin: false,
+                current: None,
+            },
+            &mut buffer,
+        )
+        .unwrap());
+        for req in [Some((7, "org.tunaos.compass".into())), None] {
+            let msg = Message::ClipboardConsent { request: req };
+            assert_eq!(
+                tag(postcard::to_slice(&msg, &mut buffer).unwrap()),
+                switch + 1
+            );
+            assert_eq!(decode_frame(&encode_frame(&msg)).unwrap(), msg);
+        }
+
+        let too_many = Message::Command {
+            id: 1,
+            kind: CommandKind::SetClipboardHistoryClients {
+                allowed: (0..=MAX_CLIP_CLIENTS)
+                    .map(|i| format!("org.app.{i}"))
+                    .collect(),
+                denied: Vec::new(),
+            },
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&too_many)),
+            Err(DecodeError::CollectionTooLong { .. })
+        ));
+        let too_long = Message::ClipboardConsent {
+            request: Some((1, "a".repeat(MAX_TITLE_LEN + 1))),
+        };
+        assert!(matches!(
+            decode_frame(&encode_frame(&too_long)),
+            Err(DecodeError::TitleTooLong { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
+mod blur_effects_wire_tests {
+    use super::*;
+
+    #[test]
+    fn set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded() {
+        let mut buffer = [0_u8; 64];
+        let consent = postcard::to_slice(
+            &CommandKind::ClipboardConsent {
+                request: 1,
+                allow: None,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetBlurEffects {
+            effects: BlurEffects {
+                color_rgba_milli: [1000, 500, 0, 350],
+                blend_mode: 3,
+                noise_milli: 100,
+                saturation_milli: 1100,
+            },
+        };
+        let mut buffer = [0_u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            consent + 1
+        );
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        assert!(BlurEffects::NEUTRAL.is_valid());
+        let ok = BlurEffects {
+            color_rgba_milli: [1000; 4],
+            blend_mode: 31,
+            noise_milli: 1000,
+            saturation_milli: 4000,
+        };
+        assert!(ok.is_valid());
+        for bad in [
+            BlurEffects {
+                color_rgba_milli: [0, 0, 1001, 0],
+                ..ok
+            },
+            BlurEffects {
+                color_rgba_milli: [0, 0, 0, 1001],
+                ..ok
+            },
+            BlurEffects {
+                blend_mode: 32,
+                ..ok
+            },
+            BlurEffects {
+                noise_milli: 1001,
+                ..ok
+            },
+            BlurEffects {
+                saturation_milli: 4001,
+                ..ok
+            },
+        ] {
+            assert!(!bad.is_valid(), "{bad:?}");
         }
     }
 }

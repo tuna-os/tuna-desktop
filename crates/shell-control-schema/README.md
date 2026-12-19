@@ -171,6 +171,21 @@ before decoding.
 - Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
   the built-in panel to its next transform as a temporary display
   configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
+- Overview blur (0.81): `CommandKind::SetOverviewBlur { enabled, sigma,
+  brightness_milli }` (peers >=80) has the compositor draw the wallpaper
+  blurred and dimmed behind the overview, as Blur my Shell's overview
+  component does (`org.tuna.shell.blur overview`).
+- Clipboard history D-Bus grants (0.82):
+  `CommandKind::SetClipboardHistoryClients { allowed, denied }` keeps the
+  compositor synced with `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+  `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
+  shell to prompt for `read-clipboard-history` access (peers >=82), and
+  `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
+- Blur effects (0.83): `CommandKind::SetBlurEffects { effects: BlurEffects }`
+  (peers >=83) carries the colour (RGBA thousandths and a blend mode in
+  Blur my Shell's dropdown order), noise and saturation of the bar's
+  pipeline; every field is bounded (`BlurEffects::is_valid`) and
+  `BlurEffects::NEUTRAL` draws nothing (#1945).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

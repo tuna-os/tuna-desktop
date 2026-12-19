@@ -10,6 +10,10 @@ explain common keys and related Shell/Mutter/settings-daemon settings. The Marli
 establish functional compatibility: [the GNOME Settings audit](gnome-settings-audit.md)
 tracks ineffective controls and unqualified service integrations. Ledger row P-ST-01 tracks this page.
 
+The schemas below are also the allowlist of the coding-agent tools
+([agent-tools.md](agent-tools.md)): `tuna-mcp` reads and writes no other
+schema, and a unit test fails when this page and its list disagree.
+
 This page records that decision for R9 (knowledge entry
 `learnings/dconf-settings-interop.md`).
 
@@ -22,6 +26,14 @@ shell-control wire 0.56. The shell and compositor must ship together because
 - **Via GTK**: GTK or libadwaita reads the key for every app and for the
   shell, so nothing in Tuna Desktop has to.
 - **Ignored**: the key has no effect yet. The reason and owner are given.
+
+## Dictation settings
+
+`org.tuna.dictation` (`share/glib-2.0/schemas/org.tuna.dictation.gschema.xml`)
+configures the opt-in Dictation (Tuna) input source: `endpoint`, `model`,
+`language` and `allow-remote` (default false; a non-loopback endpoint is
+refused unless it is on). [dictation.md](dictation.md#settings) describes
+them.
 
 ## Tuna Desktop shell settings
 
@@ -57,8 +69,11 @@ and images can set vendor defaults with a dconf profile or schema override.
 | org.tuna.shell.panel battery-gauge | Honored | Off by default (GNOME 51's Adwaita battery icons). On: the top bar's battery and the quick-settings battery pill draw the gauge from GNOME Design's battery status mockup: green with a bolt while charging, the foreground colour normally, yellow at 20 % or less, a red "!" at 10 % or less, all red at 5 % or less. Live. Ahead of GNOME, #1724. Proofs G-BATGAUGE-OFF, G-BATGAUGE-STATES, G-BATGAUGE-A11Y, G-BATGAUGE-PILL |
 | org.tuna.shell.caffeine show-toggle | Honored | Off by default (GNOME 51 has no such toggle). On: quick settings shows Caffeine, the built-in port of the Caffeine extension Dakota enabled (`crates/shell-gtk/src/caffeine.rs`). On, it holds one `org.gnome.SessionManager` suspend+idle inhibitor (`Inhibit` flags 12) from the shell, which the compositor's idle lock and gsd-power honour; off releases it. Proof G-QS-CAFFEINE |
 | org.tuna.shell.caffeine user-enabled, restore-state, countdown-timer, duration-timer-list, show-indicator, show-notifications, show-timer | Honored | The Caffeine extension's keys with the same names and types: on/off (also written by the toggle), turning it back on at login, the countdown (0 = infinite) and the menu's presets, the panel icon (`only-active`, `always`, `never`), the on/off OSD and the countdown in the toggle's subtitle. On first start the shell copies a user's values from `/org/gnome/shell/extensions/caffeine/` once (`migrated`). Not ported: app and fullscreen triggers, Night Light control, the indicator position and the shortcut |
-| org.tuna.shell.clipboard enabled, max-items, max-age, sensitive-max-age, toggle-clipboard-history | Honored | Clipboard history (#1556, [design](design/clipboard-history.md)). Off by default (GNOME 51 has no clipboard history). On: the compositor keeps up to `max-items` copied texts in memory for `max-age` minutes (content a password manager marks sensitive masked, with a reveal button, for `sensitive-max-age` minutes and dropped on lock) and nothing while locked; the top bar shows the clipboard indicator and Super+Shift+V (`toggle-clipboard-history`, grabbed only while on, and taking its chord from GNOME's own bindings: Ohio sets Super+V) opens the history. Turning it off forgets it (`crates/compositor/src/clipboard_history.rs`, `crates/shell-gtk/src/clipboard.rs`) |
+| org.tuna.shell.clipboard enabled, max-items, max-age, sensitive-max-age, toggle-clipboard-history | Honored | Clipboard history (#1556, [design](design/clipboard-history.md)). Off by default (GNOME 51 has no clipboard history). On: the compositor keeps up to `max-items` copied texts in memory for `max-age` minutes (content a password manager marks sensitive masked, with a reveal button, for `sensitive-max-age` minutes and dropped on lock) and nothing while locked; the top bar shows the clipboard indicator and Super+Shift+V (`toggle-clipboard-history`, grabbed only while on, and taking its chord from GNOME's own bindings: Ohio sets Super+V) opens the history. Turning it off forgets it. Other apps reach it only through `org.tuna.Shell.ClipboardHistory1` and the `read-clipboard-history` grant in `org.tuna.shell.launcher` (below) (`crates/compositor/src/clipboard_history.rs`, `crates/compositor/src/clipboard_dbus.rs`, `crates/shell-gtk/src/clipboard.rs`) |
 | org.tuna.shell.launcher list-windows-allowed-clients, list-windows-denied-clients | Honored | The `list-windows` grant for Compass's window contract `org.tunaos.compass.Shell.Windows` (#1687, [compass-integration](design/compass-integration.md#windows)). Both default to `[]`, so every app is asked on first use (GNOME 51 has no such contract; Ohio pre-grants `org.tunaos.compass`). Read on each call by `crates/shell-gtk/src/compass_windows.rs`; the prompt (`windows_consent.rs`) saves Allow and Deny here, and removing an id revokes it on the next call |
+| org.tuna.shell default-agent, org.tuna.shell.keybindings open-agent | Honored | The opt-in default coding agent ([default-agent.md](default-agent.md), #1912, #1913). `default-agent` is empty by default, which turns every agent feature off; one of the shared ids (`claude`, `codex`, …) turns on the `open-agent` shortcut (unbound by default) and crash diagnosis by `tuna-crash-agent`. Read live by the shell and the service |
+| org.tuna.shell.launcher app-ids | Honored | Opt-in launcher placement rule (#1686, [compass-integration](design/compass-integration.md)). Default `[]` (GNOME 51 placement unchanged; Ohio sets `['org.tunaos.compass']`). Read live by `wm_preferences.rs`; a toplevel whose verified `wp_security_context_v1` `app_id` matches floats centred on the pointer's output, stacks above normal windows and below shell layers/popups, stays out of the strip/Mosaic/Alt+Tab/overview/dock/`ext-foreign-toplevel-list`/focus history, and returns focus on close or unfocus. Proofs G-LAUNCHER-OFF, G-LAUNCHER-FLOAT, G-LAUNCHER-EXCLUSION, G-LAUNCHER-HOST-REFUSED, G-LAUNCHER-FOCUS-RETURN |
+| org.tuna.shell.launcher clipboard-history-allowed-clients, clipboard-history-denied-clients | Honored | The `read-clipboard-history` grant for `org.tuna.Shell.ClipboardHistory1` (#1651, [clipboard history](design/clipboard-history.md#access-control)): `List`, `Get`, `Select`, `Paste`, `Delete`, `Clear`. Both default to `[]`, so every app is asked on first use (GNOME 51 has no such interface; Ohio may pre-grant `org.tunaos.compass`, ohio#98). App ids come from `.flatpak-info` or the systemd `app-*.scope`; a caller with neither is refused. The compositor gets the lists from the shell over the control socket; the prompt (`crates/shell-gtk/src/clipboard_consent.rs`) saves Allow and Deny here, and removing an id revokes it on the next call. Kept out of `org.tuna.shell.clipboard` so that writing clipboard preferences can never grant access. Nothing is served while locked, and copies marked sensitive (kept for `sensitive-max-age`) are never served |
 
 Not offered: blur behind the overview's background. The overview backdrop
 is the compositor's flat #222226 under the window previews, and shell
@@ -169,7 +184,7 @@ Proof V-GSD-PLUGINS checks every started plugin's process, user, unit and bus na
 | ScreensaverProxy | services | Started by gsd (forwards `org.freedesktop.ScreenSaver` inhibits to the compositor's session manager) |
 | Sound | services | Started by gsd |
 | Wwan | services | Started by gsd |
-| XSettings | x11-services | Started by gsd when Xwayland is ready (`DISPLAY` published then); the X11 window manager leaves `_XSETTINGS_S0` to it, as Mutter does, so it publishes GTK settings (`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`, GTK modules) to X11 clients (G-XSETTINGS-SOUNDS); `org.gnome.Mutter.X11` is not served, so X11 scale falls back to 1 |
+| XSettings | x11-services | Started by gsd when Xwayland is ready (`DISPLAY` published then); the X11 window manager leaves `_XSETTINGS_S0` to it, as Mutter does, so it publishes GTK settings (`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`, GTK modules) to X11 clients (G-XSETTINGS-SOUNDS); the compositor serves `org.gnome.Mutter.X11` `UiScalingFactor` (the ceiling of the largest logical scale, announced on change, #1841), so X11 clients render at the monitor scale instead of falling back to 1 |
 | Color | services | Reimplemented by Tuna: the compositor owns the bus name (Night Light); ICC profiles are missing (P-DS-03) |
 | MediaKeys | basic-services | Started by gsd. The shell binds none of the media-keys schema's keys while gsd-media-keys owns its bus name, and serves what it calls: `org.gnome.Shell` `GrabAccelerators`, `UngrabAccelerators`, `ShowOSD`, `FocusSearch`, `AcceleratorActivated`; `org.gnome.ScreenSaver.Lock`; `org.gnome.Shell.AudioDeviceSelection`; and the end-session dialog through the compositor's `org.gnome.SessionManager`. The screen brightness keys are GNOME Shell's own in GNOME 51 and stay the shell's |
 | A11ySettings | basic-services | Reimplemented by Tuna: the compositor runs Orca and the shell sets `toolkit-accessibility`; gsd would start a second Orca |

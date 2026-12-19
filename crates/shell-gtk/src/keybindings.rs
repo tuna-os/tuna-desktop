@@ -112,6 +112,10 @@ pub enum Action {
     /// Tuna's own keyboard shortcuts overlay
     /// (`org.tuna.shell.keybindings show-keyboard-shortcuts`).
     ShowKeyboardShortcuts,
+    /// Open `org.tuna.shell default-agent` (a CLI in a terminal)
+    /// (`org.tuna.shell.keybindings open-agent`, unbound by default;
+    /// #1912, docs/default-agent.md).
+    OpenAgent,
     /// One of mutter's other window keys, carried out by the compositor
     /// on the focused window (`show-desktop` needs none).
     Window(tuna_shell_control::WindowAction),
@@ -187,6 +191,31 @@ impl Target {
                 _ => Some(workspace),
             })
             .unwrap_or(active)
+    }
+}
+
+/// GNOME 51 windowManager.js:1824-1829: moving a window left from the first
+/// workspace prepends a new one, on dynamic workspaces only. `Target::destination`
+/// clamps to the active workspace there, so the caller needs this to know the
+/// compositor has to be asked anyway.
+pub fn prepends_on_move(
+    target: Target,
+    active: u32,
+    workspaces: &[u32],
+    fixed: Option<u32>,
+) -> bool {
+    let first = workspaces.iter().copied().min().unwrap_or(0);
+    target == Target::Left && fixed.is_none() && active == first
+}
+
+/// Workspace of a window for the switcher popup's occupied maximum after a
+/// prepend: the moved (focused) window lands on the new workspace 0 and every
+/// other window shifts down one.
+pub fn prepended_workspace(workspace: u32, moved: bool) -> u32 {
+    if moved {
+        0
+    } else {
+        workspace + 1
     }
 }
 
@@ -958,6 +987,23 @@ pub fn volume_step(media: Option<&gio::Settings>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepend_popup_counts_moved_window_on_zero() {
+        // A lone window on workspace 0 moves to the new 0: no extra dot.
+        assert_eq!(prepended_workspace(0, true), 0);
+        assert_eq!(prepended_workspace(0, false), 1);
+        assert_eq!(prepended_workspace(2, false), 3);
+    }
+
+    #[test]
+    fn prepends_only_for_left_on_first_dynamic_workspace() {
+        let ws = [0, 1, 2];
+        assert!(prepends_on_move(Target::Left, 0, &ws, None));
+        assert!(!prepends_on_move(Target::Left, 0, &ws, Some(3)));
+        assert!(!prepends_on_move(Target::Right, 0, &ws, None));
+        assert!(!prepends_on_move(Target::Left, 1, &ws, None));
+    }
 
     #[test]
     fn numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index() {

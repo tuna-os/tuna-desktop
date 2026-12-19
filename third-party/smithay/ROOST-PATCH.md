@@ -1,9 +1,16 @@
-# Roost Smithay 0.7.0 additive patches
+# Roost Smithay 0.7.1 additive patches
 
-Source: published crates.io smithay 0.7.0, upstream tag v0.7.0,
-crate VCS commit a166cf4c94b5aedc332a65aa1dd753e8148829c3.
-Published crate SHA256: 740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98.
-Original MIT license retained as LICENSE.txt. Version remains 0.7.0.
+Source: published crates.io smithay 0.7.1, upstream tag v0.7.1,
+crate VCS commit 0d24b4a3989d3ffc7c558e702732f0534cd86f25.
+Published crate SHA256: ceb642472a691bf1bd765ec0373f82bbaf45e0f9437be27bf3daa1e7d1ddd05d.
+Original MIT license retained as LICENSE.txt. Version remains 0.7.1.
+
+Re-vendored 2026-12-18 from 0.7.0 (#2041). The 0.7.0 to 0.7.1 delta is one
+source change, the bounds-checked cursor-plane copy in
+src/backend/drm/compositor/mod.rs, plus the version bump. No local patch
+touches that file, so all 48 *-PATCH.diff files re-apply unchanged and none
+was dropped. The per-patch notes below still say "0.7.0" where they were
+written; they describe the base the patch was first made against.
 
 Roost issue #219 needs to advertise a reserved X11 display before starting
 XWayland. The additive XWaylandSockets owner prepares and retains Smithay's

@@ -48,9 +48,10 @@
 
           # `nix run .#nested`: Tuna Desktop in a window of the current
           # Wayland/X11 session (same launch as scripts/tuna-nested).
+          # The compositor takes the first free wayland-N (wayland-1 inside
+          # a wayland-0 desktop), as nested Mutter does; --socket overrides.
           nested = pkgs.writeShellScriptBin "tuna-nested" ''
-            sock="tuna-nested-$$"
-            exec ${tuna-desktop}/bin/tuna-compositor --socket "$sock" \
+            exec ${tuna-desktop}/bin/tuna-compositor \
               --shell-bin ${tuna-desktop}/bin/tuna-shell-gtk "$@"
           '';
         });

@@ -179,9 +179,9 @@ the merge-ref workflow invoked `scripts/lib/a11y-focus-proof-tests.py`,
 but the explicit older head checkout lacked it, so `check` stopped with
 `[Errno 2] No such file or directory`. Checking out the merge ref preserves
 the real predicate suite instead of adding a placeholder or making it
-optional. The check job exports its actual checked commit as `tested_sha`;
-the authentication and grid comparison proofs check out that
-exact output. Their admission receipts bind it to the checkout and commit
+optional. The check job exports its actual checked commit as `tested_sha`,
+which is always the workflow event commit (`github.sha`); the
+authentication and grid comparison proofs check out that same commit. Their admission receipts bind it to the checkout and commit
 tree separately from the API's triggering `head_sha` (the PR head, not its
 merge tree). Lane selection remains head-only because it computes the PR
 diff. Record the actual tested commit in evidence, never interchange it with
@@ -246,14 +246,14 @@ it can affect:
 - `select-lanes` and `check` always run; a **draft** pull request runs nothing
   else (marking it ready for review starts the proof lanes), and its `check`
   runs GitHub-hosted ([What runs where](#what-runs-where)).
-- The GitHub-hosted lanes (`arch-package`, `drm-smoke`,
-  `gdm51-native-package`, and through them `marlin-vm`, `marlin-image` and
-  the `arch-package` consumers) wait for `check`, so a red `check` does not
-  also burn hosted minutes. `check` takes about 10 minutes (run
-  42332450103: `cargo test` 194 s, `maintained-media-tests` 69 s, apt 52 s).
-  The self-hosted `journey` and `orca-speech` run beside it; `ci-gate` still
-  fails when `check` does. `fprint-phase-proof`, `desktop-proofs` and
-  `gtk-shell` wait for `check`: they check out its `tested_sha` output.
+- Every proof lane starts beside `check` instead of after it: hosted
+  minutes are free for this public repository, and with 180 hosted runners
+  the 10-15 minutes `check` takes (run 42332450103: `cargo test` 194 s,
+  `maintained-media-tests` 69 s, apt 52 s) were pure delay on every proof
+  run. `ci-gate` still fails when `check` does. `desktop-proofs` and
+  `gtk-shell` check out the event commit `check` tests, and wait for `check`
+  to finish just before their admission steps, which still require this
+  run attempt's `check` to have succeeded.
   `desktop-proofs` is one job for three short nested-session proofs that
   share a build: the grid-cancel comparison, then `tuna-app-content` and
   `tuna-scroll-proof` on the comparison's fixed build. Each keeps its own

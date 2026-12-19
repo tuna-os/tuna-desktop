@@ -1,0 +1,2 @@
+image sha256:synthetic
+gnome-shell-51.0

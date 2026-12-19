@@ -11,15 +11,15 @@
 //!   may D-Bus-activate the app; a release is skipped when nothing was
 //!   held, so an absent app is never started by it;
 //! - lists the app's devices (`ListDevices`; `Alias`, `Config` and
-//!   `State` JSON) and shows one top-bar menu: per device a header with
-//!   its battery levels, the two toggle sets as radio rows, and the
-//!   visible options box's check and radio rows, which call `UiAction`;
+//!   `State` JSON) and shows one top-bar menu: per device its name, a
+//!   round gauge per battery, the two toggle sets as linked buttons, and
+//!   the visible options box's slider, check and radio rows, which call
+//!   `UiAction`;
 //! - removes the menu when no device is listed.
 //!
-//! Not representable in declarative API v1: the circular battery
-//! widgets, custom level colours, sliders (`box*Slider*`), hover popups
-//! and the system-tray indicator mode; both indicator modes become the
-//! one menu. Settings are the upstream schema
+//! Not representable in declarative API v1: custom level colours, hover
+//! popups and the system-tray indicator mode; both indicator modes
+//! become the one menu. Settings are the upstream schema
 //! `org.gnome.shell.extensions.BudsLink-Companion`, read in place
 //! (`enable-battery-indicator-text`, `default-selected-path`).
 //!
@@ -110,24 +110,45 @@ fn flag(v: &Value, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The levels a device reports, as `"80%"` strings, with a charging
-/// mark.
-fn levels(d: &Device) -> Vec<String> {
+/// A round battery gauge for each battery the device reports, as
+/// upstream's circular widgets.
+fn gauges(index: usize, d: &Device, icon_ok: &dyn Fn(&str) -> bool) -> Vec<MenuItem> {
     (1..=3)
         .filter_map(|n| {
-            if d.config
+            let icon = d
+                .config
                 .get(format!("battery{n}Icon"))
-                .is_none_or(Value::is_null)
-            {
-                return None;
-            }
+                .and_then(Value::as_str)?;
             let status = text(&d.state, &format!("battery{n}Status"));
             if status == "disconnected" || status == "not-reported" || status.is_empty() {
                 return None;
             }
             let level = int(&d.state, &format!("battery{n}Level")).clamp(0, 100);
             let mark = if status == "charging" { " ⚡" } else { "" };
-            Some(format!("{level}%{mark}"))
+            let name = ["left", "right", "case"]
+                .iter()
+                .find(|side| icon.contains(**side))
+                .map_or("Battery", |side| match *side {
+                    "left" => "Left",
+                    "right" => "Right",
+                    _ => "Case",
+                });
+            Some(MenuItem {
+                kind: MenuItemKind::Gauge,
+                value: level as u8,
+                // Without its picture, a side is named under the ring.
+                detail: match name {
+                    "Battery" => format!("{level}%{mark}"),
+                    _ if icon_ok(icon) => format!("{level}%{mark}"),
+                    side => format!("{side} {level}%{mark}"),
+                },
+                icon: if valid_icon_name(icon) && icon_ok(icon) {
+                    icon.to_owned()
+                } else {
+                    String::new()
+                },
+                ..MenuItem::action(&format!("{index}:battery{n}"), name)
+            })
         })
         .collect()
 }
@@ -147,8 +168,27 @@ pub fn parse_row(id: &str) -> Option<(usize, String, i32)> {
         || action == "toggle1State"
         || action == "toggle2State"
         || (action.starts_with("box")
-            && (action.ends_with("RadioButtonState") || action.contains("CheckButton")));
+            && (action.ends_with("RadioButtonState")
+                || action.ends_with("SliderValue")
+                || action.contains("CheckButton")));
     allowed.then_some((device, action, value))
+}
+
+/// The `UiAction` calls for a chosen row. A slider's position arrives
+/// with the event and goes between upstream's dragging marks.
+pub fn ui_actions(action: &str, chosen: i32, position: Option<u8>) -> Vec<(String, i32)> {
+    let Some(slider) = action.strip_suffix("Value") else {
+        return vec![(action.to_owned(), chosen)];
+    };
+    let Some(position) = position else {
+        return Vec::new();
+    };
+    let dragging = format!("{slider}IsDragging");
+    vec![
+        (dragging.clone(), 1),
+        (action.to_owned(), i32::from(position)),
+        (dragging, 0),
+    ]
 }
 
 fn trim(label: String) -> String {
@@ -164,19 +204,15 @@ fn trim(label: String) -> String {
 }
 
 /// The rows for one device.
-fn device_rows(index: usize, d: &Device) -> Vec<MenuItem> {
+fn device_rows(index: usize, d: &Device, icon_ok: &dyn Fn(&str) -> bool) -> Vec<MenuItem> {
     let mut rows = Vec::new();
     let alias = if d.alias.is_empty() {
         "Earbuds".to_owned()
     } else {
         d.alias.clone()
     };
-    let levels = levels(d);
-    rows.push(MenuItem::header(&trim(if levels.is_empty() {
-        alias
-    } else {
-        format!("{alias} · {}", levels.join(" · "))
-    })));
+    rows.push(MenuItem::header(&trim(alias)));
+    rows.extend(gauges(index, d, icon_ok));
     for t in 1..=2 {
         if !flag(&d.state, &format!("toggle{t}Visible")) {
             continue;
@@ -184,6 +220,9 @@ fn device_rows(index: usize, d: &Device) -> Vec<MenuItem> {
         let title = text(&d.config, &format!("toggle{t}Title"));
         if !title.is_empty() {
             rows.push(MenuItem::header(&trim(title)));
+        } else if rows.last().is_some_and(|r| r.kind == MenuItemKind::Segment) {
+            // Two sets of buttons stay two groups.
+            rows.push(MenuItem::separator());
         }
         let current = int(&d.state, &format!("toggle{t}State"));
         for b in 1..=4 {
@@ -191,9 +230,15 @@ fn device_rows(index: usize, d: &Device) -> Vec<MenuItem> {
             if name.is_empty() {
                 continue;
             }
+            let icon = text(&d.config, &format!("toggle{t}Button{b}Icon"));
             rows.push(MenuItem {
-                kind: MenuItemKind::Radio,
+                kind: MenuItemKind::Segment,
                 checked: current == b,
+                icon: if valid_icon_name(&icon) && icon_ok(&icon) {
+                    icon
+                } else {
+                    String::new()
+                },
                 ..MenuItem::action(&row_id(index, &format!("toggle{t}State"), b), &trim(name))
             });
         }
@@ -250,7 +295,18 @@ fn device_rows(index: usize, d: &Device) -> Vec<MenuItem> {
                         });
                     }
                 }
-                // Sliders need custom drawing: not in declarative v1.
+                "slider" => {
+                    let title = trim(text(&d.config, &format!("box{boxn}SliderTitle")));
+                    if !title.is_empty() {
+                        rows.push(MenuItem::header(&title));
+                    }
+                    let action = format!("box{boxn}SliderValue");
+                    rows.push(MenuItem {
+                        kind: MenuItemKind::Slider,
+                        value: int(&d.state, &action).clamp(0, 100) as u8,
+                        ..MenuItem::action(&row_id(index, &action, 0), &title)
+                    });
+                }
                 _ => {}
             }
         }
@@ -279,7 +335,7 @@ pub fn menu(
         if i > 0 {
             items.push(MenuItem::separator());
         }
-        items.extend(device_rows(i, d));
+        items.extend(device_rows(i, d, &icon_ok));
     }
     items.truncate(MAX_MENU_ITEMS);
     let main = devices
@@ -540,18 +596,20 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Work>) {
         match rx.recv_timeout(POLL) {
             Ok(Work::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(Work::Event(Event::MenuItem { item, .. })) => {
-                if let Some((index, action, value)) = parse_row(&item) {
+            Ok(Work::Event(Event::MenuItem { item, value, .. })) => {
+                if let Some((index, action, chosen)) = parse_row(&item) {
                     if let Some(device) = devices.get(index) {
-                        let _ = Bus::call(
-                            bus.session.as_ref(),
-                            BUS_NAME,
-                            &device.path,
-                            DEVICE_IFACE,
-                            "UiAction",
-                            Some((action.as_str(), value).to_variant()),
-                            false,
-                        );
+                        for (action, value) in ui_actions(&action, chosen, value) {
+                            let _ = Bus::call(
+                                bus.session.as_ref(),
+                                BUS_NAME,
+                                &device.path,
+                                DEVICE_IFACE,
+                                "UiAction",
+                                Some((action.as_str(), value).to_variant()),
+                                false,
+                            );
+                        }
                     }
                 }
             }
@@ -595,6 +653,7 @@ mod tests {
                 "toggle1Button3Name": "Noise Cancellation", "toggle1Button4Name": "",
                 "toggle2Title": "",
                 "optionsBox1": ["slider", "check-button"],
+                "box1SliderTitle": "Ambient Level",
                 "box1CheckButton": ["Conversation Awareness", "Personalized Volume"],
                 "optionsBox2": ["radio-button"],
                 "box2RadioTitle": "Press Speed",
@@ -608,7 +667,7 @@ mod tests {
                 "battery3Level": 0, "battery3Status": "not-reported",
                 "toggle1State": 3, "toggle1Visible": true,
                 "toggle2Visible": false,
-                "optionsBoxVisible": 1,
+                "optionsBoxVisible": 1, "box1SliderValue": 40,
                 "box1CheckButton1State": 1, "box1CheckButton2State": 0
             }),
         }
@@ -658,15 +717,31 @@ mod tests {
         assert_eq!(label, "80%");
         assert_eq!(tooltip, "AirPods Pro 80%");
         let rows = items(&r);
-        assert_eq!(rows[0].label, "AirPods Pro · 80% · 75% ⚡");
-        assert_eq!(rows[1].label, "Noise Control");
+        assert_eq!(rows[0].label, "AirPods Pro");
+        assert_eq!(
+            (rows[1].kind, rows[1].label.as_str(), rows[1].value),
+            (MenuItemKind::Gauge, "Left", 80)
+        );
+        assert_eq!(
+            (rows[2].label.as_str(), rows[2].detail.as_str()),
+            ("Right", "Right 75% ⚡")
+        );
+        assert_eq!(rows[3].label, "Noise Control");
         let anc = rows
             .iter()
             .find(|i| i.label == "Noise Cancellation")
             .unwrap();
-        assert!(anc.checked && anc.kind == MenuItemKind::Radio);
+        assert!(anc.checked && anc.kind == MenuItemKind::Segment);
         assert_eq!(anc.id, "0:toggle1State:3");
-        // Box 1 is visible: its checks, no slider, not box 2's radios.
+        // Box 1 is visible: its slider and checks, not box 2's radios.
+        let slider = rows
+            .iter()
+            .find(|i| i.kind == MenuItemKind::Slider)
+            .unwrap();
+        assert_eq!(
+            (slider.id.as_str(), slider.value),
+            ("0:box1SliderValue:0", 40)
+        );
         let ca = rows
             .iter()
             .find(|i| i.label == "Conversation Awareness")
@@ -721,7 +796,20 @@ mod tests {
             parse_row("0:toggle2State:4"),
             Some((0, "toggle2State".into(), 4))
         );
-        assert_eq!(parse_row("0:box1SliderValue:50"), None);
+        assert_eq!(
+            parse_row("0:box1SliderValue:0"),
+            Some((0, "box1SliderValue".into(), 0))
+        );
+        assert_eq!(
+            ui_actions("box1SliderValue", 0, Some(70)),
+            [
+                ("box1SliderIsDragging".to_string(), 1),
+                ("box1SliderValue".to_string(), 70),
+                ("box1SliderIsDragging".to_string(), 0),
+            ]
+        );
+        assert!(ui_actions("box1SliderValue", 0, None).is_empty());
+        assert_eq!(parse_row("0:box1SliderIsDragging:1"), None);
         assert_eq!(parse_row("x:toggle1State:1"), None);
         assert_eq!(parse_row("0:toggle1State"), None);
     }

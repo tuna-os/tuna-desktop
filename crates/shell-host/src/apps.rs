@@ -522,9 +522,15 @@ pub fn application_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 /// The same environment boundary for GIO URI/MIME application launches.
+/// Each launch gets its own app scope ([`crate::app_scope`]).
 pub fn application_launch_context() -> gio::AppLaunchContext {
     use gio::prelude::*;
     let context = gio::AppLaunchContext::new();
+    context.connect_launched(|_, info, platform_data| {
+        if let (Some(id), Some(pid)) = (info.id(), crate::app_scope::launched_pid(platform_data)) {
+            crate::app_scope::place(&id, pid);
+        }
+    });
     for (key, value) in launch_environment() {
         context.setenv(key, value);
     }
@@ -652,6 +658,8 @@ fn spawn(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    // Out of the shell's session.slice, into an app scope (as GNOME Shell).
+    crate::app_scope::place(app_id, child.id());
     Ok(Launched {
         app_id: app_id.to_owned(),
         pid: child.id(),

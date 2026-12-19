@@ -17,8 +17,8 @@ use crate::decoration::{Anchor, Badge, Tone};
 use crate::limits::{self, *};
 use crate::manifest::Manifest;
 use crate::protocol::{
-    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, PanelPlacement,
-    Request,
+    decode_request, DecodeError, Event, IndicatorArea, MenuItem, MenuItemKind, NotifyAction,
+    PanelPlacement, Request,
 };
 use crate::API_VERSION;
 
@@ -69,15 +69,36 @@ impl Contribution {
     /// Whether `item` names an activatable row of this contribution's
     /// menu: the shell reports only rows the extension drew.
     pub fn has_item(&self, item: &str) -> bool {
-        let items = match self {
-            Contribution::PanelMenu { items, .. } | Contribution::Toggle { items, .. } => items,
-            Contribution::Indicator { .. } | Contribution::Decoration { .. } => return false,
-        };
-        items.iter().any(|i| {
+        self.item(item).is_some()
+    }
+
+    /// The activatable row `item`, if this contribution's menu has it.
+    pub fn item(&self, item: &str) -> Option<&MenuItem> {
+        self.items().iter().find(|i| {
             i.id == item
                 && i.sensitive
-                && !matches!(i.kind, MenuItemKind::Header | MenuItemKind::Separator)
+                && !matches!(
+                    i.kind,
+                    MenuItemKind::Header
+                        | MenuItemKind::Separator
+                        | MenuItemKind::Submenu
+                        | MenuItemKind::Gauge
+                )
         })
+    }
+
+    fn items(&self) -> &[MenuItem] {
+        match self {
+            Contribution::PanelMenu { items, .. } | Contribution::Toggle { items, .. } => items,
+            Contribution::Indicator { .. } | Contribution::Decoration { .. } => &[],
+        }
+    }
+
+    fn items_mut(&mut self) -> &mut [MenuItem] {
+        match self {
+            Contribution::PanelMenu { items, .. } | Contribution::Toggle { items, .. } => items,
+            Contribution::Indicator { .. } | Contribution::Decoration { .. } => &mut [],
+        }
     }
 }
 
@@ -97,6 +118,8 @@ pub enum Outcome {
         title: String,
         body: String,
         icon: String,
+        id: String,
+        actions: Vec<NotifyAction>,
     },
     /// Send this event back (a refusal).
     Reply(Event),
@@ -184,6 +207,8 @@ pub struct Session {
     contributions: BTreeMap<String, Contribution>,
     rate: Bucket,
     notify: Bucket,
+    /// Notification ids with the actions sent on them, oldest first.
+    notices: Vec<(String, BTreeSet<String>)>,
     ping_serial: u64,
     awaiting_pong: Option<u64>,
 }
@@ -202,6 +227,7 @@ impl Session {
             contributions: BTreeMap::new(),
             rate: Bucket::new(RATE_BURST, RATE_PER_SECOND, now),
             notify: Bucket::new(NOTIFY_BURST, 1.0 / NOTIFY_EVERY_SECONDS, now),
+            notices: Vec::new(),
             ping_serial: 0,
             awaiting_pong: None,
         }
@@ -289,14 +315,27 @@ impl Session {
             } else {
                 Outcome::Nothing
             }),
-            Request::Notify { title, body, icon } => {
-                if let Err(why) = check_notification(&title, &body, &icon) {
+            Request::Notify {
+                title,
+                body,
+                icon,
+                id,
+                actions,
+            } => {
+                if let Err(why) = check_notification(&title, &body, &icon, &id, &actions) {
                     return Ok(deny(kind, &why));
                 }
                 if !self.notify.take(now) {
                     return Ok(deny(kind, "too many notifications"));
                 }
-                Ok(Outcome::Notify { title, body, icon })
+                self.remember_actions(&id, &actions);
+                Ok(Outcome::Notify {
+                    title,
+                    body,
+                    icon,
+                    id,
+                    actions,
+                })
             }
             Request::SetIndicator {
                 key,
@@ -389,7 +428,16 @@ impl Session {
         }
     }
 
-    fn upsert(&mut self, kind: &str, key: String, c: Contribution) -> Result<Outcome, Fault> {
+    fn upsert(&mut self, kind: &str, key: String, mut c: Contribution) -> Result<Outcome, Fault> {
+        // Copying rows need their own grant; revoked, they copy nothing.
+        if c.items().iter().any(|i| !i.copy.is_empty()) {
+            if !self.declared.contains(&Capability::SetClipboard) {
+                return Err(Fault::Undeclared(Capability::SetClipboard));
+            }
+            if !self.granted.contains(&Capability::SetClipboard) {
+                c.items_mut().iter_mut().for_each(|i| i.copy.clear());
+            }
+        }
         if !limits::valid_key(&key) {
             return Ok(deny(kind, "invalid key"));
         }
@@ -413,6 +461,11 @@ impl Session {
     /// must disappear now. Later requests for it are refused.
     pub fn revoke(&mut self, cap: Capability) -> Vec<String> {
         self.granted.remove(&cap);
+        if cap == Capability::SetClipboard {
+            for c in self.contributions.values_mut() {
+                c.items_mut().iter_mut().for_each(|i| i.copy.clear());
+            }
+        }
         let gone: Vec<String> = self
             .contributions
             .iter()
@@ -447,15 +500,51 @@ impl Session {
         })
     }
 
-    /// The event for a menu row, only for rows the extension drew.
-    pub fn menu_item(&self, key: &str, item: &str) -> Option<Event> {
-        self.contributions
-            .get(key)
-            .filter(|c| c.has_item(item))
-            .map(|_| Event::MenuItem {
-                key: key.to_owned(),
-                item: item.to_owned(),
+    /// Remember the actions sent on notification `id` (a resend replaces
+    /// them), forgetting the oldest id past [`MAX_NOTIFY_KEYS`].
+    fn remember_actions(&mut self, id: &str, actions: &[NotifyAction]) {
+        if id.is_empty() {
+            return;
+        }
+        self.notices.retain(|(known, _)| known != id);
+        if actions.is_empty() {
+            return;
+        }
+        if self.notices.len() >= MAX_NOTIFY_KEYS {
+            self.notices.remove(0);
+        }
+        let ids = actions.iter().map(|a| a.id.clone()).collect();
+        self.notices.push((id.to_owned(), ids));
+    }
+
+    /// The event for a notification button, only for actions this
+    /// extension sent on that notification.
+    pub fn notification_action(&self, id: &str, action: &str) -> Option<Event> {
+        self.notices
+            .iter()
+            .find(|(known, actions)| known == id && actions.contains(action))
+            .map(|_| Event::NotificationAction {
+                id: id.to_owned(),
+                action: action.to_owned(),
             })
+    }
+
+    /// The event for a menu row, only for rows the extension drew.
+    /// `value` is kept only for a slider.
+    pub fn menu_item(&self, key: &str, item: &str, value: Option<u8>) -> Option<Event> {
+        let row = self.row(key, item)?;
+        Some(Event::MenuItem {
+            key: key.to_owned(),
+            item: item.to_owned(),
+            value: value
+                .filter(|_| row.kind == MenuItemKind::Slider)
+                .map(|v| v.min(100)),
+        })
+    }
+
+    /// The activatable row the shell drew for `key`, if any.
+    pub fn row(&self, key: &str, item: &str) -> Option<&MenuItem> {
+        self.contributions.get(key)?.item(item)
     }
 }
 
@@ -487,13 +576,36 @@ fn check_text(text: &str) -> Result<(), String> {
     }
 }
 
+/// A country, then its cities, is the deepest menu needed.
+const MAX_SUBMENU_DEPTH: usize = 2;
+
 fn check_items(items: &[MenuItem]) -> Result<(), String> {
     if items.len() > MAX_MENU_ITEMS {
         return Err(format!("more than {MAX_MENU_ITEMS} menu items"));
     }
     let mut ids = BTreeSet::new();
+    // Each submenu and how deep it is (1 at the top level).
+    let mut submenus = BTreeMap::new();
     for item in items {
         check_text(&item.label)?;
+        check_text(&item.copy)?;
+        if item.value > 100 {
+            return Err("a value must be 0 to 100".into());
+        }
+        let mut depth = 0;
+        if !item.parent.is_empty() {
+            depth = *submenus
+                .get(item.parent.as_str())
+                .ok_or_else(|| format!("`{}` is not a submenu above its row", item.parent))?;
+        }
+        if item.kind == MenuItemKind::Submenu {
+            if depth >= MAX_SUBMENU_DEPTH {
+                return Err(format!(
+                    "submenus are {MAX_SUBMENU_DEPTH} levels deep at most"
+                ));
+            }
+            submenus.insert(item.id.as_str(), depth + 1);
+        }
         check_icon(&item.icon, false)?;
         check_text(&item.detail)?;
         check_icon(&item.detail_icon, false)?;
@@ -558,7 +670,13 @@ fn check_contribution(c: &Contribution) -> Result<(), String> {
     }
 }
 
-fn check_notification(title: &str, body: &str, icon: &str) -> Result<(), String> {
+fn check_notification(
+    title: &str,
+    body: &str,
+    icon: &str,
+    id: &str,
+    actions: &[NotifyAction],
+) -> Result<(), String> {
     if title.is_empty() {
         return Err("a notification needs a title".into());
     }
@@ -566,8 +684,91 @@ fn check_notification(title: &str, body: &str, icon: &str) -> Result<(), String>
     if !limits::valid_text(body, MAX_BODY, true) {
         return Err(format!("body must be at most {MAX_BODY} bytes"));
     }
-    check_icon(icon, false)
+    check_icon(icon, false)?;
+    if !id.is_empty() && !limits::valid_key(id) {
+        return Err("a notification id must be a valid key".into());
+    }
+    if actions.len() > MAX_NOTIFY_ACTIONS {
+        return Err(format!(
+            "more than {MAX_NOTIFY_ACTIONS} notification actions"
+        ));
+    }
+    if !actions.is_empty() && id.is_empty() {
+        return Err("notification actions need a notification id".into());
+    }
+    let mut seen = BTreeSet::new();
+    for action in actions {
+        if !limits::valid_key(&action.id) {
+            return Err("notification action ids must be valid keys".into());
+        }
+        if action.label.is_empty() {
+            return Err("a notification action needs a label".into());
+        }
+        check_text(&action.label)?;
+        if !seen.insert(action.id.as_str()) {
+            return Err(format!("duplicate notification action `{}`", action.id));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    fn menu(items: Vec<MenuItem>) -> Result<(), String> {
+        check_items(&items)
+    }
+
+    #[test]
+    fn submenu_rows_need_their_submenu_above_and_two_levels() {
+        let sub = MenuItem::submenu("s", "Devices");
+        assert!(menu(vec![sub.clone(), MenuItem::action("a", "A").inside("s")]).is_ok());
+        assert!(menu(vec![MenuItem::action("a", "A").inside("s"), sub.clone()]).is_err());
+        let inner = MenuItem::submenu("t", "T").inside("s");
+        assert!(menu(vec![
+            sub.clone(),
+            inner.clone(),
+            MenuItem::action("r", "R").inside("t")
+        ])
+        .is_ok());
+        let third = MenuItem::submenu("u", "U").inside("t");
+        assert!(menu(vec![sub, inner, third]).is_err());
+    }
+
+    #[test]
+    fn only_sliders_report_a_value_and_submenus_and_gauges_report_nothing() {
+        let kinds = [
+            ("slider", MenuItemKind::Slider),
+            ("row", MenuItemKind::Action),
+            ("sub", MenuItemKind::Submenu),
+            ("gauge", MenuItemKind::Gauge),
+        ];
+        let c = Contribution::Toggle {
+            title: "t".into(),
+            subtitle: String::new(),
+            icon: "a".into(),
+            active: false,
+            menu_title: String::new(),
+            items: kinds
+                .into_iter()
+                .map(|(id, kind)| MenuItem {
+                    kind,
+                    ..MenuItem::action(id, id)
+                })
+                .collect(),
+        };
+        assert!(c.has_item("slider") && c.has_item("row"));
+        assert!(!c.has_item("sub") && !c.has_item("gauge"));
+    }
+
+    #[test]
+    fn values_past_100_are_refused() {
+        let mut row = MenuItem::action("a", "A");
+        row.value = 101;
+        assert!(menu(vec![row]).is_err());
+    }
+}
