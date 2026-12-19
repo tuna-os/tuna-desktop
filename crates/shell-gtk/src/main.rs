@@ -603,6 +603,8 @@ struct Shell {
 
 /// The blur style last sent: connection generation, sigma, brightness.
 type SentBlurStyle = (u64, (u32, u32));
+/// The per-part blur styles last sent: connection generation, styles.
+type SentBlurParts = (u64, Vec<tuna_shell_control::BlurPartStyle>);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
@@ -4939,6 +4941,7 @@ fn build(app: &adw::Application) {
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
@@ -5366,6 +5369,17 @@ fn build(app: &adw::Application) {
                                 && control.set_blur_effects(key.1).is_ok()
                             {
                                 blur_effects_sent.set(Some(key));
+                            }
+                            // Each part's own pipeline.
+                            let key = (control.connection_generation(), shell_blur.part_styles());
+                            if blur_parts_sent.borrow().as_ref() != Some(&key) {
+                                let sent = key
+                                    .1
+                                    .iter()
+                                    .all(|style| control.set_blur_part_style(*style).is_ok());
+                                if sent {
+                                    *blur_parts_sent.borrow_mut() = Some(key);
+                                }
                             }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
