@@ -30,10 +30,15 @@
 #                        (app id, id, action, [target], activation-token), the
 #                        backend's cue to emit the portal's ActionInvoked; and
 #                        RemoveNotification takes a notification away.
+#   G-GTK-NOTIFY-NO-OWNER-OPEN
+#                        an app. action whose app owns no bus name and has no
+#                        .service file fails with ServiceUnknown and falls back
+#                        to opening the app without replaying arguments (#1855).
 
 GN_GAPP=org.tuna.GtkNotifyProof
 GN_PORTAL=org.tuna.PortalNotifyProof
 GN_51=org.tuna.Portal51NotifyProof
+GN_NO_OWNER=org.tuna.NoOwnerNotifyProof
 
 gn_dump() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-gtk-notify-$1.json" 20 ||
@@ -95,8 +100,8 @@ gn_expand() {
 }
 
 gn_desktop() {
-    printf '[Desktop Entry]\nName=%s\nIcon=mail-send-receive\nExec=true\nType=Application\n' \
-        "$2" >"$XDG_DATA_HOME/applications/$1.desktop"
+    printf '[Desktop Entry]\nName=%s\nIcon=mail-send-receive\nExec=%s\nType=Application\n' \
+        "$2" "${3:-true}" >"$XDG_DATA_HOME/applications/$1.desktop"
 }
 
 # gn_sandbox INFO CMD...: CMD in a new mount namespace whose root holds
@@ -126,9 +131,17 @@ gn_sandbox() {
 
 gtk_notifications_proof() {
     mkdir -p "$XDG_DATA_HOME/applications"
+    gn_opened="$ARTIFACTS/gtk-notify-no-owner-opened.jsonl"
+    gn_open_script="$ARTIFACTS/no-owner-open.sh"
+    cat >"$gn_open_script" <<EOF
+#!/bin/sh
+printf '{"opened":true,"argc":%d}\n' "\$#" >>"$gn_opened"
+EOF
+    chmod +x "$gn_open_script"
     gn_desktop "$GN_GAPP" "Notify Proof"
     gn_desktop "$GN_PORTAL" "Portal Notify Proof"
     gn_desktop "$GN_51" "Portal 51 Proof"
+    gn_desktop "$GN_NO_OWNER" "No Owner Notify Proof" "$gn_open_script"
     sleep 1
 
     # The name, as xdg-desktop-portal-gnome looks for it.
@@ -236,4 +249,24 @@ gtk_notifications_proof() {
     showing "$ARTIFACTS/a11y-gtk-notify-removed-list.json" "Portal 51 Removed" &&
         fail G-GTK-NOTIFY-INVOKED "RemoveNotification left the notification listed"
     pass G-GTK-NOTIFY-INVOKED "a non-app. button is reported as ActionInvoked ($(jq -sc '[.[] | select(.action)][0]' "$gn_record")), as xdg-desktop-portal-gnome 51 expects; RemoveNotification takes it away"
+
+    # An app. action whose app owns no bus name and has no .service file
+    # falls back to opening the app without replaying arguments (#1855).
+    gn_record="$ARTIFACTS/gtk-notify-no-owner.jsonl"
+    "$PY" "$ROOT/scripts/lib/tuna-gtk-notify-portal51.py" add-app "$GN_NO_OWNER" no-owner-1 "No Owner Proof" "$gn_record" ||
+        fail G-GTK-NOTIFY-NO-OWNER-OPEN "AddNotification failed"
+    jq -e 'select(.added == true)' "$gn_record" >/dev/null ||
+        fail G-GTK-NOTIFY-NO-OWNER-OPEN "AddNotification was refused: $(cat "$gn_record")"
+    gn_wait_banner G-GTK-NOTIFY-NO-OWNER-OPEN noowner "No Owner Proof"
+    gn_expand G-GTK-NOTIFY-NO-OWNER-OPEN noowner "No Owner Proof" Open
+    gn_at="$(gn_point noowner-expanded Open)"
+    xdotool mousemove --window "$WID" "${gn_at% *}" "${gn_at#* }" click 1
+    gn_record_has G-GTK-NOTIFY-NO-OWNER-OPEN "$gn_opened" '.opened == true and .argc == 0' \
+        "clicking Open on a bus-less app's notification did not open the app without replaying arguments"
+    sleep 0.5
+    [ "$(wc -l < "$gn_opened")" -eq 1 ] ||
+        fail G-GTK-NOTIFY-NO-OWNER-OPEN "the fallback opened the app $(wc -l < "$gn_opened") times"
+    "$PY" "$ROOT/scripts/lib/tuna-gtk-notify-portal51.py" remove "$GN_NO_OWNER" no-owner-1 ||
+        fail G-GTK-NOTIFY-NO-OWNER-OPEN "RemoveNotification failed"
+    pass G-GTK-NOTIFY-NO-OWNER-OPEN "clicking an app. action whose app owns no bus name opens the app once without replaying arguments"
 }

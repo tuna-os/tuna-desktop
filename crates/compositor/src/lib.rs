@@ -93,6 +93,7 @@ mod bell;
 pub mod buffer_upload;
 pub mod capture_security;
 mod client_listener;
+pub mod clipboard_dbus;
 pub mod clipboard_history;
 pub mod clipboard_manager;
 pub mod color_filter;
@@ -112,6 +113,7 @@ mod dbus_signals;
 pub mod display_config;
 pub mod dnd_overview;
 pub mod dock_pressure;
+pub mod dock_startup;
 #[cfg(feature = "drm")]
 pub mod drm;
 pub mod edge_resistance;
@@ -323,6 +325,9 @@ pub struct State {
     /// The clipboard history (#1556); off until the shell turns it on.
     pub(crate) clipboard_history: clipboard_history::ClipboardHistory,
     pub(crate) panel_surfaces: Vec<layer::PanelSurface>,
+    /// Outputs a fullscreen window covers: their top bar is not drawn or
+    /// hit (#1894, [`State::set_fullscreen_outputs`]).
+    pub(crate) fullscreen_outputs: Vec<String>,
     /// Ids of `wl_surface`s whose layer-shell role was destroyed.
     /// Smithay 0.7 keeps validating them on commit against reset
     /// (unanchored, zero size) state and kills the client; see
@@ -528,6 +533,9 @@ impl ClientState {
             .get_data::<ClientState>()
             .is_some_and(|data| data.security_context.is_some())
     }
+    fn is_privileged(&self, capability: impl FnOnce(&Self) -> bool) -> bool {
+        self.security_context.is_none() && capability(self)
+    }
     /// The filter of every privileged global: `capability` of a client
     /// outside any security context. A client inside one fails whatever
     /// its other state says, as `wp_security_context_v1` asks of
@@ -535,7 +543,23 @@ impl ClientState {
     pub(crate) fn privileged(client: &Client, capability: impl FnOnce(&Self) -> bool) -> bool {
         client
             .get_data::<ClientState>()
-            .is_some_and(|data| data.security_context.is_none() && capability(data))
+            .is_some_and(|data| data.is_privileged(capability))
+    }
+    /// [`Self::privileged`] for a backend [`ClientId`].
+    pub(crate) fn privileged_id(
+        dh: &DisplayHandle,
+        id: ClientId,
+        capability: impl FnOnce(&Self) -> bool,
+    ) -> bool {
+        dh.backend_handle()
+            .get_client_data(id)
+            .ok()
+            .and_then(|data| {
+                (*data)
+                    .downcast_ref::<Self>()
+                    .map(|data| data.is_privileged(capability))
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -1106,20 +1130,23 @@ impl ClientDndGrabHandler for State {
     ) {
         use smithay::reexports::wayland_server::Resource;
         self.dnd_icon = icon;
+        let source_id = source.as_ref().map(|s| s.id());
         self.protocols.toplevel_drag.drag_started(source);
         // The surface the drag was pressed on belongs to the client that
         // started it; the grab is not installed yet, the press's is.
-        let origin = seat
-            .get_pointer()
-            .and_then(|pointer| pointer.grab_start_data())
-            .and_then(|start| start.focus)
-            .or_else(|| {
-                seat.get_touch()
-                    .and_then(|touch| touch.grab_start_data())
-                    .and_then(|start| start.focus)
-            });
-        self.client_dnd_shell = origin
-            .and_then(|(surface, _)| self.dh.get_client(surface.id()).ok())
+        let starter_id = source_id.or_else(|| {
+            seat.get_pointer()
+                .and_then(|pointer| pointer.grab_start_data())
+                .and_then(|start| start.focus)
+                .or_else(|| {
+                    seat.get_touch()
+                        .and_then(|touch| touch.grab_start_data())
+                        .and_then(|start| start.focus)
+                })
+                .map(|(surface, _)| surface.id())
+        });
+        self.client_dnd_shell = starter_id
+            .and_then(|id| self.dh.get_client(id).ok())
             .is_some_and(|client| ClientState::privileged(&client, |data| data.supervised_shell));
     }
 
@@ -1400,6 +1427,37 @@ impl State {
         smithay::wayland::selection::data_device::client_dnd_active(&self.seat)
     }
 
+    /// Whether a client pointer drag owns the seat's pointer grab.
+    pub fn client_dnd_pointer(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| {
+            pointer
+                .with_grab(|_, grab| {
+                    grab.is::<smithay::wayland::selection::data_device::DnDGrab<Self>>()
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    /// If a client touch drag owns the seat's touch grab, return its slot
+    /// and starting location.
+    pub fn client_dnd_touch(
+        &self,
+    ) -> Option<(
+        smithay::backend::input::TouchSlot,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )> {
+        let touch = self.seat.get_touch()?;
+        let is_dnd = touch
+            .with_grab(|_, grab| {
+                grab.is::<smithay::wayland::selection::data_device::DnDGrab<Self>>()
+            })
+            .unwrap_or(false);
+        is_dnd
+            .then(|| touch.grab_start_data())
+            .flatten()
+            .map(|start| (start.slot, start.location))
+    }
+
     pub(crate) fn cancel_client_dnd(&mut self, time: u32) -> bool {
         let seat = self.seat.clone();
         // Mutter's Escape: the toplevel drag's window returns to its start.
@@ -1532,6 +1590,7 @@ impl State {
             clipboard_manager: Default::default(),
             clipboard_history: Default::default(),
             panel_surfaces: Vec::new(),
+            fullscreen_outputs: Vec::new(),
             dead_layer_surfaces: std::collections::HashSet::new(),
             committed: Default::default(),
             popups: smithay::desktop::PopupManager::default(),
@@ -1869,7 +1928,18 @@ impl State {
         overview_open: bool,
         pointer: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> crate::windows::TriggerAction {
-        triggers.set_client_drag(self.client_dnd_overview_active());
+        let client_drag = self.client_dnd_overview_active()
+            && match input {
+                crate::windows::ManagerInput::TouchMotion { slot, .. } => {
+                    self.client_dnd_touch().is_some_and(|(drag_slot, _)| {
+                        drag_slot == smithay::backend::input::TouchSlot::from(Some(*slot))
+                    })
+                }
+                crate::windows::ManagerInput::Motion { .. }
+                | crate::windows::ManagerInput::CornerPressure { .. } => self.client_dnd_pointer(),
+                _ => true,
+            };
+        triggers.set_client_drag(client_drag);
         triggers.feed_on_outputs(
             input,
             overview_open,
@@ -2088,6 +2158,11 @@ impl TestCompositor {
             self.state.clipboard_history.current_item(),
             self.state.clipboard_history.items(),
         )
+    }
+
+    /// Pending `ClipboardRevealed` entries queued by `Reveal` / `PrepareEdit`.
+    pub fn clipboard_history_reveals(&mut self) -> Vec<(u64, String)> {
+        self.state.clipboard_history.take_reveals()
     }
 
     /// The security context each client accepted on a

@@ -45,6 +45,9 @@ const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
+/// Tuna Desktop's launcher placement rules (`share/glib-2.0/schemas`, #1686).
+pub(crate) const LAUNCHER_SCHEMA: &str = "org.tuna.shell.launcher";
+const KEY_LAUNCHER_APP_IDS: &str = "app-ids";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
@@ -74,6 +77,8 @@ pub(crate) struct RawWmPreferences {
     pub(crate) high_contrast: Option<bool>,
     /// `org.tuna.shell.mosaic enabled`; `None` when not installed.
     pub(crate) mosaic: Option<bool>,
+    /// `org.tuna.shell.launcher app-ids`; `None` when not installed.
+    pub(crate) launcher_app_ids: Option<Vec<String>>,
 }
 
 /// `org.tuna.shell.strip` as read.
@@ -445,6 +450,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_FOCUS_INDICATOR
             || key == KEY_TOUCHPAD_SWIPE
             || key == KEY_HIGH_CONTRAST
+            || key == KEY_LAUNCHER_APP_IDS
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
             if let Some(shared) = shared.upgrade() {
@@ -472,6 +478,8 @@ struct GioReader {
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
     mosaic: Option<gio::Settings>,
+    /// `org.tuna.shell.launcher`, when installed with `app-ids`.
+    launcher: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
 }
 impl GioReader {
@@ -491,8 +499,28 @@ impl GioReader {
             None,
             shared.clone(),
         );
-        reader.add_mosaic_schema(source.lookup(MOSAIC_SCHEMA, true).as_ref(), None, shared);
+        reader.add_mosaic_schema(
+            source.lookup(MOSAIC_SCHEMA, true).as_ref(),
+            None,
+            shared.clone(),
+        );
+        reader.add_launcher_schema(source.lookup(LAUNCHER_SCHEMA, true).as_ref(), None, shared);
         Ok(reader)
+    }
+    /// Watch the optional launcher placement key too.
+    fn add_launcher_schema(
+        &mut self,
+        launcher: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.launcher = launcher
+            .filter(|schema| schema_matches(schema, &[(KEY_LAUNCHER_APP_IDS, "as")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        if let Some(settings) = &self.launcher {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
     }
     /// Watch the optional Mosaic key too.
     fn add_mosaic_schema(
@@ -571,6 +599,7 @@ impl GioReader {
             touchpad_swipe: false,
             a11y: None,
             mosaic: None,
+            launcher: None,
             handlers,
         })
     }
@@ -583,6 +612,11 @@ impl NativeReader for GioReader {
             wayland
                 .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
                 .expect("set the Xwayland grab rules fixture");
+        }
+        if let Some(launcher) = &self.launcher {
+            launcher
+                .set_strv(KEY_LAUNCHER_APP_IDS, ["org.tunaos.compass"])
+                .expect("set the launcher app-ids fixture");
         }
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
@@ -663,12 +697,22 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let launcher_app_ids = match &self.launcher {
+            Some(launcher) => Some(
+                launcher
+                    .value(KEY_LAUNCHER_APP_IDS)
+                    .get::<Vec<String>>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
             strip,
             high_contrast,
             mosaic,
+            launcher_app_ids,
         })
     }
     fn write_strip_enabled(&mut self, enabled: bool) {
@@ -763,6 +807,9 @@ mod tests {
         "<schema id='org.gnome.mutter.wayland' path='/tuna/mutter-wayland-proof/'>\
         <key name='xwayland-grab-access-rules' type='as'><default>[]</default></key>\
         </schema>";
+    const LAUNCHER_XML: &str = "<schema id='org.tuna.shell.launcher' path='/tuna/launcher-proof/'>\
+        <key name='app-ids' type='as'><default>[]</default></key>\
+        </schema>";
 
     fn gio_reader(
         wake: &Wake,
@@ -782,13 +829,16 @@ mod tests {
                     .then(|| schemas.lookup(WAYLAND_SCHEMA, false))
                     .flatten();
                 let backend = gio::memory_settings_backend_new();
-                Ok(Box::new(GioReader::from_schemas(
+                let mut reader = GioReader::from_schemas(
                     &wm,
                     mutter.as_ref(),
                     wayland.as_ref(),
                     Some(&backend),
-                    shared,
-                )?))
+                    shared.clone(),
+                )?;
+                let launcher = schemas.lookup(LAUNCHER_SCHEMA, false);
+                reader.add_launcher_schema(launcher.as_ref(), Some(&backend), shared);
+                Ok(Box::new(reader))
             }),
             HARNESS_LIMIT,
         )
@@ -982,5 +1032,56 @@ mod tests {
         assert_eq!(receive.recv_timeout(HARNESS_LIMIT).unwrap(), "retired");
         assert_eq!(reader.status(), CacheStatus::Quarantined);
         assert!(receive.try_recv().is_err(), "no new read after quarantine");
+    }
+
+    #[test]
+    fn launcher_app_ids_defaults_empty_and_updates_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{LAUNCHER_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.launcher_app_ids, Some(Vec::new()));
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-launcher-watch"),
+            glib::Priority::DEFAULT,
+            || {
+                LOCAL.with(|local| {
+                    local
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .native
+                        .as_ref()
+                        .unwrap()
+                        .change();
+                });
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&reader.shared.context));
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(
+            changed.launcher_app_ids,
+            Some(vec!["org.tunaos.compass".to_owned()])
+        );
+        retire(&reader);
+    }
+
+    #[test]
+    fn ship_schema_includes_launcher_app_ids_empty_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(LAUNCHER_SCHEMA, false).unwrap();
+        assert!(schema_matches(&schema, &[(KEY_LAUNCHER_APP_IDS, "as")]));
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert!(settings.strv(KEY_LAUNCHER_APP_IDS).is_empty());
     }
 }

@@ -336,6 +336,8 @@ pub struct Session<'a> {
     display_change: Vec<bool>,
     /// Switch-monitor popup choices, drained by the hub.
     switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536), drained by the hub.
+    rotate_monitor: usize,
     /// Latest `SetOverviewSearch` from the shell, drained by the hub.
     overview_search: Option<bool>,
     /// Latest `SetOverviewAppGrid` from the shell, drained by the hub.
@@ -363,9 +365,15 @@ pub struct Session<'a> {
     wellbeing_effects: Option<(bool, bool)>,
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
+    blur_effects: Option<tuna_shell_control::BlurEffects>,
+    /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
+    /// turning it off, when the shell changed it.
+    overview_blur: Option<Option<(u32, u32)>>,
     dock_pressure: Option<u32>,
     activities_bounds: Option<(u32, u32)>,
     clipboard_settings: Option<(bool, u32, u32, u32)>,
+    clipboard_clients: Option<(Vec<String>, Vec<String>)>,
+    clipboard_consent: Vec<(u64, Option<bool>)>,
     clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
     screen_reader: Option<bool>,
@@ -486,6 +494,7 @@ impl<'a> Session<'a> {
             shortcut_consent: Vec::new(),
             display_change: Vec::new(),
             switch_monitor: Vec::new(),
+            rotate_monitor: 0,
             overview_search: None,
             overview_app_grid: None,
             unlock_request: None,
@@ -498,9 +507,13 @@ impl<'a> Session<'a> {
             wellbeing_effects: None,
             blur_windows: None,
             blur_style: None,
+            blur_effects: None,
+            overview_blur: None,
             dock_pressure: None,
             activities_bounds: None,
             clipboard_settings: None,
+            clipboard_clients: None,
+            clipboard_consent: Vec::new(),
             clipboard_actions: Vec::new(),
             icon_geometries: None,
             screen_reader: None,
@@ -685,6 +698,9 @@ impl<'a> Session<'a> {
         if matches!(menu, Message::OskGesture { .. }) && self.peer_minor < 61 {
             return Ok(());
         }
+        if matches!(menu, Message::ClipboardConsent { .. }) && self.peer_minor < 82 {
+            return Ok(());
+        }
         self.conn.write_frame(menu)
     }
 
@@ -772,14 +788,14 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send the clipboard and its history (#1556). Peers older than 0.75
-    /// cannot decode it and receive nothing.
+    /// Send the clipboard and its history (#1556). Peers older than 0.80
+    /// cannot decode the `ClipItem::thumbnail` field and receive nothing.
     pub fn send_clipboard_history(
         &mut self,
         current: &Option<tuna_shell_control::ClipItem>,
         items: &[tuna_shell_control::ClipItem],
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 74 {
+        if self.peer_minor < 80 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ClipboardHistory {
@@ -788,10 +804,11 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send a sensitive clipboard entry's text the shell asked to show.
-    /// Peers older than 0.75 cannot decode it and receive nothing.
+    /// Send a clipboard entry's text the shell asked to show (reveal or
+    /// Edit sub-view). Peers older than 0.75 cannot decode it and receive
+    /// nothing.
     pub fn send_clipboard_revealed(&mut self, id: u64, text: &str) -> Result<(), ControlError> {
-        if self.peer_minor < 74 {
+        if self.peer_minor < 75 {
             return Ok(());
         }
         self.conn.write_frame(&Message::ClipboardRevealed {
@@ -1128,6 +1145,39 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::SetBlurEffects { effects },
+            } => {
+                let status = if effects.is_valid() {
+                    self.blur_effects = Some(effects);
+                    CommandStatus::Applied
+                } else {
+                    CommandStatus::Denied {
+                        reason: "blur effects out of range".into(),
+                    }
+                };
+                let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind:
+                    CommandKind::SetOverviewBlur {
+                        enabled,
+                        sigma,
+                        brightness_milli,
+                    },
+            } => {
+                self.overview_blur = Some(enabled.then_some((sigma, brightness_milli)));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::SetDockPressure { threshold },
             } => {
                 self.dock_pressure = Some(threshold);
@@ -1171,6 +1221,48 @@ impl<'a> Session<'a> {
                 kind: CommandKind::ClipboardHistory { action },
             } => {
                 self.clipboard_actions.push(action);
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
+            } => {
+                if self.peer_minor < 82 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "clipboard client grants require negotiated minor 82".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                self.clipboard_clients = Some((allowed, denied));
+                self.conn.write_frame(&Message::CommandResult {
+                    id,
+                    status: CommandStatus::Applied,
+                })?;
+                Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::ClipboardConsent { request, allow },
+            } => {
+                if self.peer_minor < 82 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "clipboard consent requires negotiated minor 82".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                if !self.locked.get() {
+                    self.clipboard_consent.push((request, allow));
+                }
                 self.conn.write_frame(&Message::CommandResult {
                     id,
                     status: CommandStatus::Applied,
@@ -1402,6 +1494,32 @@ impl<'a> Session<'a> {
                     status: CommandStatus::Applied,
                 })?;
                 Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::RotateMonitor,
+            } => {
+                if self.peer_minor < 79 {
+                    self.conn.write_frame(&Message::Error {
+                        kind: ErrorKind::UnknownCommand,
+                        message: "rotate-monitor requires negotiated minor 79".into(),
+                    })?;
+                    return Ok(Handled::ErrorSent {
+                        kind: ErrorKind::UnknownCommand,
+                    });
+                }
+                let status = if self.locked.get() {
+                    CommandStatus::Denied {
+                        reason: "locked".into(),
+                    }
+                } else {
+                    self.rotate_monitor += 1;
+                    CommandStatus::Applied
+                };
+                let applied = status == CommandStatus::Applied;
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
             }
             Message::Command {
                 id,
@@ -1747,6 +1865,7 @@ impl<'a> Session<'a> {
             | Message::DockPressure { .. }
             | Message::ClipboardHistory { .. }
             | Message::ClipboardRevealed { .. }
+            | Message::ClipboardConsent { .. }
             | Message::PointerTimeout { .. }
             | Message::ShortcutConsent { .. }
             | Message::ConfirmDisplayChange { .. }
@@ -1827,6 +1946,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::DockPressure { .. } => "DockPressure",
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
+        Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",
@@ -1861,6 +1981,7 @@ fn snapshot_message(
         } else {
             snap.windows
                 .iter()
+                .filter(|w| !w.skip_taskbar)
                 .map(|w| window_to_wire(w, mint))
                 .collect()
         },
@@ -1901,15 +2022,25 @@ fn window_to_wire(
 /// maps to `None` and only advances the cursor.
 fn state_op(change: &StateChange, mint: &dyn Fn(Option<&str>) -> String) -> Option<StateOp> {
     match change {
+        StateChange::WindowInserted { window } if window.skip_taskbar => None,
         StateChange::WindowInserted { window } => {
             Some(StateOp::WindowOpened(window_to_wire(window, mint)))
         }
-        StateChange::WindowRemoved { id } => Some(StateOp::WindowClosed { id: *id }),
+        StateChange::WindowRemoved {
+            skip_taskbar: true, ..
+        } => None,
+        StateChange::WindowRemoved { id, .. } => Some(StateOp::WindowClosed { id: *id }),
+        StateChange::WindowUpdated { window } if window.skip_taskbar => {
+            Some(StateOp::WindowClosed { id: window.id })
+        }
         StateChange::WindowUpdated { window } => {
             Some(StateOp::WindowOpened(window_to_wire(window, mint)))
         }
-        StateChange::FocusChanged { focused: Some(id) } => Some(StateOp::WindowFocused { id: *id }),
-        StateChange::FocusChanged { focused: None } | StateChange::WorkspacesChanged => None,
+        StateChange::FocusChanged {
+            focused: Some(id),
+            skip_taskbar: false,
+        } => Some(StateOp::WindowFocused { id: *id }),
+        StateChange::FocusChanged { .. } | StateChange::WorkspacesChanged => None,
         // Active is exclusive shell-side (applying active:true clears
         // the rest), so one op carries the switch.
         StateChange::ActiveWorkspaceChanged { active, .. } => {
@@ -2020,6 +2151,7 @@ fn apply_command(
         | CommandKind::ShortcutConsent { .. }
         | CommandKind::CompleteDisplayChange { .. }
         | CommandKind::SwitchMonitor { .. }
+        | CommandKind::RotateMonitor
         | CommandKind::BeginVerification { .. }
         | CommandKind::AnswerQuery { .. }
         | CommandKind::CancelVerification
@@ -2036,9 +2168,13 @@ fn apply_command(
         | CommandKind::SetWellbeingEffects { .. }
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
+        | CommandKind::SetBlurEffects { .. }
+        | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
         | CommandKind::SetClipboardHistory { .. }
+        | CommandKind::SetClipboardHistoryClients { .. }
+        | CommandKind::ClipboardConsent { .. }
         | CommandKind::ClipboardHistory { .. }
         | CommandKind::SetSwitcherThumbnails { .. }
         | CommandKind::SetSwitcherKeys { .. }
@@ -2101,6 +2237,11 @@ pub struct PollOutcome {
     pub blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     /// Blur my Shell's sigma and brightness (thousandths), when changed.
     pub blur_style: Option<(u32, u32)>,
+    /// Blur my Shell's colour, grain and saturation, when changed.
+    pub blur_effects: Option<tuna_shell_control::BlurEffects>,
+    /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
+    /// off), when changed.
+    pub overview_blur: Option<Option<(u32, u32)>>,
     /// Dash to Dock's pressure threshold (0: off), when changed.
     pub dock_pressure: Option<u32>,
     /// Where the shell drew Activities (`start`, `width`), when sent.
@@ -2108,6 +2249,12 @@ pub struct PollOutcome {
     /// `org.tuna.shell.clipboard`: enabled, max items, max age and
     /// sensitive max age (s), when the shell sent them.
     pub clipboard_settings: Option<(bool, u32, u32, u32)>,
+    /// `org.tuna.shell.clipboard` `allowed-clients` and `clipboard-history-denied-clients`,
+    /// when sent (#1651).
+    pub clipboard_clients: Option<(Vec<String>, Vec<String>)>,
+    /// Trusted shell decisions for pending clipboard-history consent
+    /// prompts (#1651).
+    pub clipboard_consent: Vec<(u64, Option<bool>)>,
     /// What the user did in the clipboard history popover, in order.
     pub clipboard_actions: Vec<tuna_shell_control::ClipboardHistoryAction>,
     pub icon_geometries: Option<Vec<tuna_shell_control::WindowIconGeometry>>,
@@ -2125,6 +2272,8 @@ pub struct PollOutcome {
     pub display_change: Vec<bool>,
     /// Switch-monitor choices (#1195), in order.
     pub switch_monitor: Vec<tuna_shell_control::MonitorSwitchConfig>,
+    /// Pending `rotate-monitor` presses (#1536).
+    pub rotate_monitor: usize,
     /// Admitted pad OSD requests (pad id, edition mode), in order.
     pub pad_osd_requests: Vec<(u32, bool)>,
     /// Pad OSDs the shell closed, in order.
@@ -2703,7 +2852,7 @@ impl ControlHub {
     /// ([`TOKEN_REISSUE`]), so an idle loop wakes for it (#1542). `None`
     /// with no window or no shell session: nothing holds a token then.
     pub fn token_deadline(&self, model: &StateModel) -> Option<std::time::Instant> {
-        (!self.sessions.is_empty() && model.windows().next().is_some())
+        (!self.sessions.is_empty() && model.windows().any(|w| !w.skip_taskbar))
             .then(|| self.tokens_reissued + TOKEN_REISSUE)
     }
 
@@ -3168,6 +3317,7 @@ impl ControlHub {
                     outcome
                         .switch_monitor
                         .extend(std::mem::take(&mut session.switch_monitor));
+                    outcome.rotate_monitor += std::mem::take(&mut session.rotate_monitor);
                     outcome
                         .pad_osd_requests
                         .extend(std::mem::take(&mut session.pad_osd_requests));
@@ -3256,6 +3406,12 @@ impl ControlHub {
                     if let Some(style) = session.blur_style.take() {
                         outcome.blur_style = Some(style);
                     }
+                    if let Some(effects) = session.blur_effects.take() {
+                        outcome.blur_effects = Some(effects);
+                    }
+                    if let Some(blur) = session.overview_blur.take() {
+                        outcome.overview_blur = Some(blur);
+                    }
                     if let Some(threshold) = session.dock_pressure.take() {
                         outcome.dock_pressure = Some(threshold);
                     }
@@ -3265,6 +3421,12 @@ impl ControlHub {
                     if let Some(settings) = session.clipboard_settings.take() {
                         outcome.clipboard_settings = Some(settings);
                     }
+                    if let Some(clients) = session.clipboard_clients.take() {
+                        outcome.clipboard_clients = Some(clients);
+                    }
+                    outcome
+                        .clipboard_consent
+                        .extend(std::mem::take(&mut session.clipboard_consent));
                     outcome
                         .clipboard_actions
                         .append(&mut session.clipboard_actions);

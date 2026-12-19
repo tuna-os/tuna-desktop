@@ -580,16 +580,62 @@ fn apply_error(error: crate::display_config::ApplyError) -> fdo::Error {
 
 /// Emit `MonitorsChanged` for every state change the runtime publishes
 /// (an applied, reverted or kept configuration, a mode the kernel
-/// refused). Ends when the share drops its sender.
-fn spawn_monitors_changed(conn: zbus::Connection, changes: std::sync::mpsc::Receiver<()>) {
+/// refused), and a `PropertiesChanged` for `UiScalingFactor` when the
+/// factor changes. Ends when the share drops its sender.
+fn spawn_monitors_changed(
+    conn: zbus::Connection,
+    display: Arc<crate::display_config::DisplayShare>,
+    changes: std::sync::mpsc::Receiver<()>,
+) {
     std::thread::spawn(move || {
         let Ok(emitter) = SignalEmitter::new(&conn, "/org/gnome/Mutter/DisplayConfig") else {
             return;
         };
+        // A missing X11 emitter only loses the scale signal; the
+        // MonitorsChanged above still goes out.
+        let x11_emitter = SignalEmitter::new(&conn, "/org/gnome/Mutter/X11").ok();
+        let x11_interface =
+            zbus::names::InterfaceName::from_static_str_unchecked("org.gnome.Mutter.X11");
+        let mut factor = display.snapshot().ui_scaling_factor();
         for () in changes {
             let _ = zbus::block_on(DisplayConfig::monitors_changed(&emitter));
+            let now = display.snapshot().ui_scaling_factor();
+            if now != factor {
+                factor = now;
+                if let Some(emitter) = &x11_emitter {
+                    let _ = zbus::block_on(fdo::Properties::properties_changed(
+                        emitter,
+                        x11_interface.clone(),
+                        HashMap::from([("UiScalingFactor", Variant::from(now))]),
+                        std::borrow::Cow::Borrowed(&[]),
+                    ));
+                }
+            }
         }
     });
+}
+
+/// `org.gnome.Mutter.X11` (#1841): the one property
+/// gnome-settings-daemon's xsettings plugin reads, `UiScalingFactor`.
+/// gsd-xsettings (47+) calls `org.freedesktop.DBus.Properties.Get` on
+/// this name at Xwayland startup and falls back to 1 with a
+/// `NameHasNoOwner` warning when nobody owns it, so every X11 app
+/// renders at scale 1 on a scaled monitor. The value is the ceiling
+/// of the largest logical scale, as Mutter's xwayland-native-scaling
+/// sizes Xwayland's screen; changes are announced with
+/// `PropertiesChanged`, as Mutter's property does
+/// (`emits_changed_signal` in `meta-dbus-x11.c`).
+struct MutterX11 {
+    display: Arc<crate::display_config::DisplayShare>,
+}
+
+#[interface(name = "org.gnome.Mutter.X11")]
+impl MutterX11 {
+    /// The integer factor X11 clients render at.
+    #[zbus(property)]
+    fn ui_scaling_factor(&self) -> i32 {
+        self.display.snapshot().ui_scaling_factor()
+    }
 }
 
 /// g-s-d's Night Light properties (#339), served from the compositor
@@ -1942,6 +1988,9 @@ pub(crate) fn start(
             let night_light_color = NightLightColor {
                 share: night_light.clone(),
             };
+            let mutter_x11 = MutterX11 {
+                display: display_state.clone(),
+            };
             use crate::login_services::Service;
             let mut builder = zbus::connection::Builder::session()
                 .serve_at("/org/gnome/Mutter/DisplayConfig", display_config)
@@ -1951,7 +2000,8 @@ pub(crate) fn start(
                     crate::color_manager::MutterColorManager {
                         share: color.clone(),
                     },
-                );
+                )
+                .serve_at("/org/gnome/Mutter/X11", mutter_x11);
             if Service::ScreenCast.runs(greeter) {
                 builder = builder.serve_at("/org/gnome/Mutter/ScreenCast", screencast);
             }
@@ -2005,9 +2055,26 @@ pub(crate) fn start(
                     }
                 }
             }
+            // gsd-xsettings' UI scale (#1841): own the name, or X11 apps
+            // get no scale. A taken name only loses the scale, never the
+            // session, so unlike the portal names above this never returns.
+            if Service::MutterX11.runs(greeter) {
+                match request_name(Service::MutterX11.name()) {
+                    Ok(zbus::fdo::RequestNameReply::PrimaryOwner) => {
+                        eprintln!("tuna-compositor: serving org.gnome.Mutter.X11");
+                    }
+                    _ => eprintln!(
+                        "tuna-compositor: org.gnome.Mutter.X11 is taken; X11 apps get no UI scale"
+                    ),
+                }
+            }
             // Every published configuration change, as Mutter emits
             // MonitorsChanged from its monitor manager.
-            spawn_monitors_changed(conn.clone(), display_state.subscribe_changes());
+            spawn_monitors_changed(
+                conn.clone(),
+                display_state.clone(),
+                display_state.subscribe_changes(),
+            );
             // Night Light properties (#339): independent of the
             // portal names above. When a real settings daemon owns
             // this name its temp-disable wins and ours stays
@@ -2983,6 +3050,135 @@ mod tests {
         event_loop_thread.join().unwrap();
     }
 
+    /// gsd-xsettings' UI scale (#1841): over a real private bus the
+    /// compositor owns `org.gnome.Mutter.X11`, `UiScalingFactor` reads
+    /// the ceiled largest logical scale, and a scale change announces
+    /// it with `PropertiesChanged` while a change that keeps the
+    /// factor announces nothing.
+    #[test]
+    fn mutter_x11_reports_the_ceiled_scale_and_announces_changes() {
+        use crate::display_config::DisplayShare;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+        use std::time::Duration;
+
+        struct Bus(Child);
+        impl Drop for Bus {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut daemon = Bus(Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("private test bus starts"));
+        let mut address = String::new();
+        BufReader::new(daemon.0.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let connect = |builder: zbus::connection::Builder<'static>| {
+            zbus::block_on(builder.method_timeout(Duration::from_secs(5)).build()).unwrap()
+        };
+        const DEST: &str = "org.gnome.Mutter.X11";
+        const PATH: &str = "/org/gnome/Mutter/X11";
+
+        // The fixture state: the panel at 150 percent, HDMI at 1.
+        let share = Arc::new(DisplayShare::default());
+        assert!(share.publish(display_state()));
+        let server = connect(
+            zbus::connection::Builder::address(address.trim())
+                .serve_at(
+                    PATH,
+                    MutterX11 {
+                        display: share.clone(),
+                    },
+                )
+                .name(DEST),
+        );
+        spawn_monitors_changed(server.clone(), share.clone(), share.subscribe_changes());
+        let client = connect(zbus::connection::Builder::address(address.trim()));
+        let properties = zbus::block_on(
+            zbus::fdo::PropertiesProxy::builder(&client)
+                .destination(DEST)
+                .path(PATH)
+                .build(),
+        )
+        .unwrap();
+        let interface =
+            zbus::names::InterfaceName::from_static_str("org.gnome.Mutter.X11").unwrap();
+
+        // Mutter's introspection: one readable int32, no methods, as
+        // `meta-dbus-x11.c` generates it.
+        let xml: String = zbus::block_on(client.call_method(
+            Some(DEST),
+            PATH,
+            Some("org.freedesktop.DBus.Introspectable"),
+            "Introspect",
+            &(),
+        ))
+        .unwrap()
+        .body()
+        .deserialize()
+        .unwrap();
+        assert!(
+            xml.contains(r#"<property name="UiScalingFactor" type="i" access="read"/>"#),
+            "{xml}"
+        );
+        let interface_xml = xml
+            .split("<interface name=\"org.gnome.Mutter.X11\">")
+            .nth(1)
+            .expect("Mutter.X11 interface in introspection");
+        let interface_xml = interface_xml.split("</interface>").next().unwrap();
+        assert!(!interface_xml.contains("<method"), "{xml}");
+
+        let (changed_tx, changed) = std::sync::mpsc::channel();
+        let mut signals = zbus::block_on(properties.receive_properties_changed()).unwrap();
+        std::thread::spawn(move || {
+            use futures_lite::StreamExt as _;
+            zbus::block_on(async {
+                while let Some(signal) = signals.next().await {
+                    let args = signal.args().unwrap();
+                    if let Some(value) = args.changed_properties().get("UiScalingFactor") {
+                        let factor = i32::try_from(value).unwrap();
+                        if changed_tx.send(factor).is_err() {
+                            return;
+                        }
+                    }
+                }
+            })
+        });
+        let get = || {
+            i32::try_from(
+                zbus::block_on(properties.get(interface.clone(), "UiScalingFactor")).unwrap(),
+            )
+            .unwrap()
+        };
+        let signal = || changed.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // 150 percent: X11 clients render at 2, not 1.
+        assert_eq!(get(), 2);
+        let mut state = display_state();
+        state.logical[0].scale = 1.0;
+        assert!(share.publish(state));
+        assert_eq!(signal(), 1);
+        assert_eq!(get(), 1);
+        // 125 percent: back to 2, announced.
+        let mut state = display_state();
+        state.logical[0].scale = 1.25;
+        assert!(share.publish(state));
+        assert_eq!(signal(), 2);
+        assert_eq!(get(), 2);
+        // 175 percent: still 2, so no signal (MonitorsChanged still
+        // goes out; only the factor is watched here).
+        let mut state = display_state();
+        state.logical[0].scale = 1.75;
+        assert!(share.publish(state));
+        assert!(changed.recv_timeout(Duration::from_secs(1)).is_err());
+        assert_eq!(get(), 2);
+    }
+
     /// The bus surface GNOME Settings drives (#340): Mutter's argument
     /// types, verification that never reaches the loop, a stale serial
     /// refused as AccessDenied, and an apply the loop answers, announced
@@ -3066,7 +3262,7 @@ mod tests {
                 .serve_at(PATH, display_config)
                 .name(DEST),
         );
-        spawn_monitors_changed(server.clone(), share.subscribe_changes());
+        spawn_monitors_changed(server.clone(), share.clone(), share.subscribe_changes());
         let client = connect(zbus::connection::Builder::address(address.trim()));
 
         let xml: String = zbus::block_on(client.call_method(

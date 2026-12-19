@@ -81,6 +81,9 @@ impl Host for AuthPort {
     fn wiggle_ms(&self) -> u64 {
         crate::lock_wiggle::duration_ms()
     }
+    fn stall_reset_ms(&self) -> Option<u64> {
+        Some(tuna_auth_prompt::LOCK_STALL_RESET_MS)
+    }
 }
 
 fn trace(line: &str) {
@@ -1115,7 +1118,7 @@ impl LockUi {
                 entry.clone(),
                 show_prompt.clone(),
             );
-            keys.connect_key_pressed(move |_, key, _, _| {
+            keys.connect_key_pressed(move |controller, key, _, _| {
                 if key == gtk::gdk::Key::Escape && curtain.active() == Page::Prompt {
                     if let Some(ui) = weak.upgrade() {
                         ui.cancel_prompt();
@@ -1128,14 +1131,43 @@ impl LockUi {
                     if key == gtk::gdk::Key::Escape {
                         return glib::Propagation::Stop;
                     }
-                    if matches!(
+                    let enter = matches!(
                         key,
                         gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::ISO_Enter
-                    ) {
+                    );
+                    if enter {
                         trace(&format!(
                             "lock Return received sensitive={}",
                             entry.current().is_sensitive()
                         ));
+                    }
+                    // GNOME's prompt keeps the key focus while its entry
+                    // takes input; a window whose focus went nowhere (the
+                    // entry was shut and its focus dropped) would swallow
+                    // the answer. Give the open entry its focus back and
+                    // this key with it.
+                    let typing = enter
+                        || key == gtk::gdk::Key::BackSpace
+                        || key.to_unicode().is_some_and(|c| !c.is_control());
+                    let lost = entry
+                        .current()
+                        .root()
+                        .is_some_and(|root| root.focus().is_none());
+                    if typing
+                        && lost
+                        && curtain.active() == Page::Prompt
+                        && entry.current().is_sensitive()
+                    {
+                        trace("lock prompt focus restored for typing");
+                        entry.focus();
+                        // The text widget inside the entry takes keys.
+                        let target = entry
+                            .editable()
+                            .delegate()
+                            .map_or_else(|| entry.current(), |text| text.upcast());
+                        if controller.forward(&target) {
+                            return glib::Propagation::Stop;
+                        }
                     }
                     return glib::Propagation::Proceed;
                 }
@@ -1967,5 +1999,44 @@ mod lock_retry_tests {
             [100, 200, 400, 800, 1600, 3200, 5000, 5000].map(Duration::from_millis)
         );
         assert_eq!(lock_retry_delay(u32::MAX), Duration::from_secs(5));
+    }
+
+    /// The prompt entry's start inset lives on its text, never on the
+    /// entry's padding. GTK leaves an entry's start padding out of the
+    /// AT-SPI extents it reports for the entry's icons, so a padded entry
+    /// announced the peek icon 17px left of where it is drawn: a click at
+    /// the reported centre landed in the text and never revealed the
+    /// password (V-LOCKDOWN-SHOW-PASSWORD on the installed image, and the
+    /// nested G-LOCKDOWN-SHOW-PASSWORD that clicks the same extents).
+    #[test]
+    fn prompt_entry_keeps_icon_extents_true_by_insetting_the_text() {
+        let css = include_str!("style.css");
+        let rule = |selector: &str| {
+            let start = css
+                .find(&format!("{selector} {{"))
+                .unwrap_or_else(|| panic!("no rule for {selector}"));
+            let body = &css[start..];
+            body[..body.find('}').expect("rule closes")].to_owned()
+        };
+        let entry = rule("window.tuna-lock entry.login-dialog-prompt-entry");
+        assert!(
+            entry.contains("padding: 0 46px 0 0;"),
+            "the entry must have no start padding: {entry}"
+        );
+        assert!(
+            rule("window.tuna-lock entry.login-dialog-prompt-entry > text")
+                .contains("margin-left: 17px;"),
+            "the text carries GNOME's 17px start inset"
+        );
+        for selector in [
+            "window.tuna-lock entry.login-dialog-prompt-entry:focus-within",
+            "window.tuna-lock entry.login-dialog-prompt-entry image",
+        ] {
+            let body = rule(selector);
+            assert!(
+                !body.contains("padding"),
+                "{selector} must not pad the entry"
+            );
+        }
     }
 }

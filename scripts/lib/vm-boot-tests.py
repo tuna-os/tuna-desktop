@@ -1042,7 +1042,7 @@ class OrcaUnreadyDiagnostic(unittest.TestCase):
                 fields = ["S", str(parent)] + ["0"] * 17 + [str(ticks)]
                 (path / "stat").write_text(f"{pid} (private process name) " + " ".join(fields))
             (root / "57/environ").write_bytes(b"x" * (128 * 1024 + 1) if oversized else
-                b"WAYLAND_DISPLAY=tuna-nested-87\0DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\0SECRET=private-never-published\0")
+                b"WAYLAND_DISPLAY=wayland-0\0DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\0SECRET=private-never-published\0")
             state_path = root / "state"
             state_path.write_text(json.dumps({"locked": changed, "screen_reader_pid": 57}))
             executable_reads = iter([57, 58 if replaced else 57])
@@ -1052,7 +1052,8 @@ class OrcaUnreadyDiagnostic(unittest.TestCase):
                          "/usr/bin/tuna-compositor" if path.parent.name == "87" else executable,
                          stat=lambda path: SimpleNamespace(st_dev=1, st_ino=next(executable_reads), st_size=100)),
                      "json": json, "subprocess": __import__("subprocess"),
-                     "call": lambda *args: package, **guest_identity()}
+                     "call": lambda *args: package,
+                     "session_display": lambda pid: {87: "wayland-0"}[pid], **guest_identity()}
             # Keep genuine file reads; only controlled /proc path/UID/exec fixtures substitute.
             exec(compile(ast.Module(body=[fn], type_ignores=[]), str(source), "exec"), scope)
             original_stat = Path.stat
@@ -2214,7 +2215,7 @@ class OrcaLifecycleAuthority(unittest.TestCase):
                       and node.name == "speech_selection")
         reader = {"ready": True, "state": "active", "pid": 7274, "start_ticks": 22069,
                   "owner": ":1.724", "uid": 1000, "bus_pid": 7274, "bus_uid": 1000,
-                  "version": ["s", "51.2 (rev 41ae4a543)"], "display": ["tuna-nested-872"],
+                  "version": ["s", "51.2 (rev 41ae4a543)"], "display": ["wayland-0"],
                   "parent_pid": 872, "compositor_pid": 872, "bus_name": "org.gnome.Orca1.Service"}
         calls = []
         properties = {"CurrentServer": 's "Speech Dispatcher"', "CurrentSynthesizer": 's "espeak-ng"'}
@@ -2346,7 +2347,7 @@ class OrcaLifecycleAuthority(unittest.TestCase):
     def test_native_grabs_wait_for_same_actual_reader_and_retain_samples(self):
         reader = {"pid": 6914, "start_ticks": 21798, "owner": ":1.685",
                   "uid": 1000, "bus_pid": 6914, "bus_uid": 1000,
-                  "version": ["s", "50.3"], "display": ["tuna-nested-840"],
+                  "version": ["s", "50.3"], "display": ["wayland-0"],
                   "parent_pid": 840, "compositor_pid": 840,
                   "bus_name": "org.gnome.Orca.Service", "ready": True, "state": "active",
                   "keyboard": {"owner": ":1.685", "reader_pid": 6914, "watch": True,
@@ -4405,6 +4406,46 @@ class GdmSessionList(unittest.TestCase):
         self.assertFalse(lane.fallback_session_ok({})[0])
 
 
+class SessionSliceGate(unittest.TestCase):
+    """V-SESSION-SLICE: the compositor and shell run in the user manager's
+    session.slice, the leader in logind's scope (himachal, 2026-12-15)."""
+
+    LEADER = "/user.slice/user-1000.slice/session-2.scope"
+    SCOPE = "/user.slice/user-1000.slice/user@1000.service/session.slice/tuna-session-2-2563.scope"
+
+    def login(self, leaders, compositors, shells):
+        return {"cgroups": {"tuna-session": leaders, "tuna-compositor": compositors,
+                            "tuna-shell-gtk": shells}}
+
+    def test_a_split_session_passes(self):
+        ok, detail = lane.session_slice_ok(self.login([self.LEADER], [self.SCOPE], [self.SCOPE]))
+        self.assertTrue(ok, detail)
+        self.assertIn("session.slice/tuna-session-2-2563.scope", detail)
+        # The shell may not have started when the login is admitted.
+        self.assertTrue(lane.session_slice_ok(self.login([self.LEADER], [self.SCOPE], []))[0])
+
+    def test_a_session_left_in_loginds_scope_fails(self):
+        # Before the fix: tuna-session exec'd the compositor, so no leader
+        # remained and the compositor and shell sat in session-2.scope.
+        for login in (self.login([], [self.LEADER], [self.LEADER]),
+                      self.login([self.LEADER], [self.LEADER], [self.LEADER]),
+                      self.login([self.LEADER], [self.SCOPE], [self.LEADER]),
+                      self.login([self.LEADER], [self.SCOPE.replace("session.slice", "app.slice")], []),
+                      self.login([self.LEADER.replace("session-2", "session-3")], [self.SCOPE], []),
+                      self.login([self.LEADER, self.LEADER], [self.SCOPE], []),
+                      {}, None):
+            with self.subTest(login=login):
+                self.assertFalse(lane.session_slice_ok(login)[0])
+
+    def test_the_guest_reports_cgroups_by_fixed_process_name(self):
+        source = (Path(__file__).resolve().parents[2]
+                  / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        self.assertIn('"cgroups": session_cgroups()', source)
+        self.assertIn('for name in ("tuna-session", COMPOSITOR_COMM, SHELL_GTK[:15]):', source)
+        lane_source = (Path(__file__).resolve().parents[2] / "scripts/tuna-vm-lane").read_text()
+        self.assertIn("session_slice=not a.published", lane_source)
+
+
 class FixtureLoginSession(unittest.TestCase):
     def fixture(self, name):
         return (Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane" / name).read_text()
@@ -5493,6 +5534,70 @@ class InventoryProcessRaces(unittest.TestCase):
         self.assertEqual(recorded[2][:2], ("V-SYNCOBJ", True))
 
 
+class LifecycleSessionDisplay(unittest.TestCase):
+    """tuna-vm-lifecycle reads the session's socket from the compositor, never
+    from its pid: the compositor binds the first free wayland-N, as Mutter does."""
+
+    def setUp(self):
+        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        names = {"listening_wayland_sockets", "session_display"}
+        nodes = [n for n in ast.parse(source.read_text()).body
+                 if isinstance(n, ast.FunctionDef) and n.name in names]
+        self.runtime = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.runtime)
+        self.scope = {"pathlib": __import__("pathlib"), "os": os, "stat": __import__("stat"),
+                      "RUNTIME": str(self.runtime)}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), self.scope)
+
+    def listen(self, name, lock=True):
+        import socket
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.runtime / name))
+        listener.listen()
+        if lock:
+            (self.runtime / (name + ".lock")).touch()
+        return listener
+
+    def test_the_compositors_own_locked_socket_is_its_display(self):
+        self.listen("wayland-0")
+        self.listen("pipewire-0-manager", lock=False)
+        self.listen("tuna-wayland-0.control", lock=False)
+        (self.runtime / "wayland-1.lock").touch()  # A stale lock, no socket.
+        self.assertEqual(self.scope["listening_wayland_sockets"](os.getpid()), ["wayland-0"])
+        self.assertEqual(self.scope["session_display"](os.getpid()), "wayland-0")
+
+    def test_no_or_several_sockets_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "exactly one Wayland socket"):
+            self.scope["session_display"](os.getpid())
+        self.listen("wayland-0")
+        self.listen("wayland-1")
+        with self.assertRaisesRegex(RuntimeError, "exactly one Wayland socket"):
+            self.scope["session_display"](os.getpid())
+
+
+class WaylandZeroGate(unittest.TestCase):
+    """V-WAYLAND-0: the installed login session is wayland-0, as GNOME's is."""
+
+    def records(self, displays):
+        records = {}
+        owner = {} if displays is None else {"wayland_display": displays}
+        lane.record_wayland_0(owner, lambda name, ok, detail: records.__setitem__(name, (ok, detail)))
+        return records["V-WAYLAND-0"]
+
+    def test_compositor_and_shell_on_wayland_0_pass(self):
+        ok, detail = self.records({"compositor": ["wayland-0"], "shell": ["wayland-0"]})
+        self.assertTrue(ok, detail)
+
+    def test_a_pid_named_or_unread_socket_fails(self):
+        for displays in ({"compositor": ["tuna-nested-872"], "shell": ["tuna-nested-872"]},
+                         {"compositor": ["wayland-0"], "shell": ["wayland-1"]},
+                         {"compositor": ["wayland-0", "wayland-1"], "shell": ["wayland-0"]},
+                         {"compositor": None, "shell": None}, None):
+            with self.subTest(displays=displays):
+                self.assertFalse(self.records(displays)[0])
+
+
 COLOUR_HELPER = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-colour"
 
 
@@ -5517,8 +5622,8 @@ class ColourHelper(unittest.TestCase):
         # with `.lock` siblings too, so `.lock` alone found three sockets.
         runtime = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, runtime)
-        self.listen(runtime / "tuna-nested-1775")
-        (runtime / "tuna-nested-1775.lock").touch()
+        self.listen(runtime / "wayland-0")
+        (runtime / "wayland-0.lock").touch()
         self.listen(runtime / "bus")  # Listening, but not a Wayland socket.
         pipewire = subprocess.Popen(
             [sys.executable, "-c", "import pathlib, socket, sys\n"
@@ -5537,7 +5642,7 @@ class ColourHelper(unittest.TestCase):
         self.addCleanup(pipewire.stdin.close)
         self.assertEqual(pipewire.stdout.readline(), "ready\n")
         pipewire.stdout.close()
-        self.assertEqual(self.helper.host_sockets(os.getpid(), runtime), [runtime / "tuna-nested-1775"])
+        self.assertEqual(self.helper.host_sockets(os.getpid(), runtime), [runtime / "wayland-0"])
         self.assertEqual(sorted(self.helper.host_sockets(pipewire.pid, runtime)),
                          [runtime / "pipewire-0", runtime / "pipewire-0-manager"])
 
@@ -5708,7 +5813,7 @@ class VmSoak(unittest.TestCase):
 
     def guest_call(self, agent_path, action, *arguments, timeout=60):
         if action == "soak-start":
-            return {"unit": "tuna-vm-soak", "wayland_display": "tuna-nested-7"}
+            return {"unit": "tuna-vm-soak", "wayland_display": "wayland-0"}
         if action == "soak-status":
             return json.loads(json.dumps(self.scope["soak_status"]()))
         return json.loads(json.dumps(self.scope["soak_read"](arguments[0], int(arguments[1]))))

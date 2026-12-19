@@ -126,6 +126,9 @@ impl WindowManager {
     /// or a normal window mutter retypes as one, with `WM_TRANSIENT_FOR`)
     /// and every X11 type but normal and dialog.
     fn skips_taskbar(&self, id: u64) -> bool {
+        if self.is_launcher(id) {
+            return true;
+        }
         let Some(window) = self.windows.get(&id) else {
             return true;
         };

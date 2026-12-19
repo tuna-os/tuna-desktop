@@ -21,12 +21,13 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, FocusIndicator, ManagerInput, Scroll, ScrollSource, SessionMode, TileSide,
-    WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE,
-    ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE,
-    DOT_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, LEFT_BRACE_KEYCODE,
+    AxisStop, FocusIndicator, ManagerInput, OpenWindowPosition, Scroll, ScrollSource, SessionMode,
+    TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE,
+    ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE,
+    C_KEYCODE, DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE,
+    GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE,
     PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -1441,9 +1442,12 @@ fn window_menu_actions_follow_gnome() {
         .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
     assert_eq!(f.manager.model().window(f.id_b).unwrap().workspace, 0);
     assert!(!f.manager.workspace_left_of(f.id_b));
+    // Fixed workspaces keep the clamp: none to the left of the first.
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
     assert!(!f
         .manager
         .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
+    f.manager.model_mut().set_fixed_workspace_count(None);
     // Always on Top stays above a newly focused window.
     assert!(f
         .manager
@@ -1499,6 +1503,75 @@ fn move_focused_relative_moves_window_and_follows() {
     // No focused window: the move is rejected.
     assert!(f.manager.focus(&mut f.comp.state, None));
     assert!(!f.manager.move_focused_relative(&mut f.comp.state, 1));
+}
+
+#[test]
+fn move_focused_up_from_first_workspace_prepends_under_dynamic_workspaces() {
+    // GNOME 51 windowManager.js:1824-1829: Shift+Super+Page_Up on workspace
+    // 0 inserts a workspace at index 0, moves the window there and follows.
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert!(f.manager.move_focused_relative(&mut f.comp.state, -1));
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
+    // Alpha shifted down with the old workspace 0.
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 1);
+    assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.focused(), Some(f.id_b));
+    assert!(model.workspaces().contains(&0) && model.workspaces().contains(&1));
+    // Indices stay consistent: every window sits on a known workspace.
+    for id in [f.id_a, f.id_b] {
+        assert!(model
+            .workspaces()
+            .contains(&model.window(id).unwrap().workspace));
+    }
+    assert_eq!(f.manager.visible_windows().len(), 1);
+}
+
+#[test]
+fn move_focused_up_from_first_workspace_does_not_prepend_under_fixed_workspaces() {
+    let mut f = two_windows();
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    // The existing clamp at index 0 stays: nothing is inserted or shifted.
+    f.manager.move_focused_relative(&mut f.comp.state, -1);
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 0);
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
+    assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.workspaces().len(), 3);
+}
+
+#[test]
+fn move_to_workspace_left_action_prepends_under_dynamic_workspaces() {
+    use tuna_shell_control::WindowAction;
+    // The GTK shell owns the keys and sends MoveToWorkspaceLeft instead.
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 1);
+    assert_eq!(model.active_workspace(), 0);
+    assert_eq!(model.focused(), Some(f.id_b));
+}
+
+#[test]
+fn move_to_workspace_left_action_does_not_prepend_under_fixed_workspaces() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(!f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, WindowAction::MoveToWorkspaceLeft));
+    let model = f.manager.model();
+    assert_eq!(model.window(f.id_a).unwrap().workspace, 0);
+    assert_eq!(model.window(f.id_b).unwrap().workspace, 0);
+    assert_eq!(model.workspaces().len(), 3);
 }
 
 fn press(manager: &mut WindowManager, comp: &mut TestCompositor, keycode: u32) {
@@ -4400,6 +4473,48 @@ fn fullscreen_corner_guard_tracks_real_requests_visibility_and_geometry() {
     assert!(!f.manager.fullscreen_at(corner));
 }
 
+/// The outputs whose top bar hides (#1894): the topmost window there is
+/// fullscreen. A window raised over it, un-fullscreening, another
+/// workspace and minimizing each bring the bar back.
+#[test]
+fn fullscreen_outputs_follow_the_topmost_window_on_each_output() {
+    let mut f = layout_windows();
+    let outputs = f.comp.state.output_slices();
+    assert_eq!(outputs.len(), 1);
+    let name = outputs[0].0.clone();
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+    f.client_b
+        .toplevel
+        .as_ref()
+        .unwrap()
+        .set_fullscreen(None::<&wayland_client::protocol::wl_output::WlOutput>);
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec![name.clone()]);
+    // An output it does not reach stays out.
+    let away = [(
+        "away".to_owned(),
+        smithay::utils::Rectangle::new((1280, 0).into(), (800, 600).into()),
+    )];
+    assert!(f.manager.fullscreen_outputs(&away).is_empty());
+    // A normal window raised over it shows the bar again.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec![name.clone()]);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_b, 1));
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec![name.clone()]);
+    f.client_b.toplevel.as_ref().unwrap().unset_fullscreen();
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.fullscreen_outputs(&outputs).is_empty());
+}
+
 /// No R press reached any client: preset-cycle presses are consumed
 /// and only releases (plus bare modifiers) are observed.
 fn assert_no_r_press(f: &ThreeFixture) {
@@ -4478,7 +4593,7 @@ fn scroll_preset_backward_cycles() {
     clear_three(&mut f);
 
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
-    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     // 1/2 -> 1/3 backward from the default.
     press(&mut f.manager, &mut f.comp, R_KEYCODE);
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 405);
@@ -4496,7 +4611,7 @@ fn scroll_preset_backward_cycles() {
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 616);
     assert_eq!(column_xs(&f), (0, 632, 1264));
     release(&mut f.manager, &mut f.comp, R_KEYCODE);
-    release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
 
     sync_three(&mut f);
@@ -4690,14 +4805,14 @@ fn scroll_preset_shrink_reclamps_offset() {
     // max scroll drops to 421px and the stranded offset re-clamps:
     // alpha 16 - 421, beta 648 - 421 = 227, gamma 1280 - 421.
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
-    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, R_KEYCODE);
     assert_eq!(f.manager.geometry(f.id_c).unwrap().size.w, 405);
     assert_eq!(f.manager.strip_offset(), 421.0);
     assert_eq!(screen_xs(&f), (-405, 227, 859));
     assert_eq!(f.manager.model().focused(), Some(f.id_c));
     release(&mut f.manager, &mut f.comp, R_KEYCODE);
-    release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    release(&mut f.manager, &mut f.comp, ALT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
 
     // No blank tail: the last column ends a gap from the work edge.
@@ -7108,7 +7223,10 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
     f.manager.focus(&mut f.comp.state, Some(f.id_a));
     // Super+[ on the first column and Super+] on the last do nothing.
     let rest = rects3(&f);
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     assert_eq!(rects3(&f), rest);
     // The column, not the window, owns the width: widen A's first.
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
@@ -7118,7 +7236,10 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
 
     // A lone B joins the bottom of the column on its left; the column's
     // free height is shared evenly (two automatic heights).
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     let [a, b, c] = rects3(&f);
     assert_eq!((b.loc.x, b.size.w), (a.loc.x, 826));
     assert_eq!((a.loc.y, a.size.h), (48, 360));
@@ -7148,7 +7269,10 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
 
     // A shared B leaves for a new column on its right with the width of
     // the column it left; A is alone and full height again.
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE],
+    );
     let [a, b, c] = rects3(&f);
     assert_eq!((a.loc.y, a.size.h), (48, 736));
     assert_eq!((b.loc.x, b.size.w), (a.loc.x + 826 + 16, 826));
@@ -7156,14 +7280,14 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
     assert_eq!(c.loc.x, b.loc.x + 826 + 16);
     assert_eq!(f.manager.model().focused(), Some(f.id_b));
 
-    // Super+, from A takes the next column's top window; Super+. sends
+    // Super+I from A takes the next column's top window; Super+O sends
     // the bottom one back out, focus staying in the source column.
     f.manager.focus(&mut f.comp.state, Some(f.id_a));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, COMMA_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
     let [a, b, _] = rects3(&f);
     assert_eq!((b.loc.x, b.loc.y), (a.loc.x, 48 + 360 + 16));
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, DOT_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
     let [a, b, _] = rects3(&f);
     assert_eq!(a.size.h, 736);
     assert_eq!(b.loc.x, a.loc.x + 826 + 16);
@@ -7180,14 +7304,58 @@ fn strip_consume_and_expel_follow_niri_columns_and_keep_widths() {
                 && [
                     LEFT_BRACE_KEYCODE,
                     RIGHT_BRACE_KEYCODE,
-                    COMMA_KEYCODE,
-                    DOT_KEYCODE
+                    I_KEYCODE,
+                    O_KEYCODE
                 ]
                 .contains(key)),
             "column chords must be consumed: {:?}",
             client.keys
         );
     }
+}
+
+/// PaperWM's grow and shrink, focus, move and first/last chords.
+#[test]
+fn strip_paperwm_chords_resize_focus_and_move() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let width = |f: &ThreeFixture| f.manager.geometry(f.id_a).unwrap().size.w;
+
+    // A tenth of the 1280px work area per press, up to the full width.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    assert_eq!(width(&f), 616 + 128);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, MINUS_KEYCODE]);
+    assert_eq!(width(&f), 616);
+    for _ in 0..10 {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, EQUAL_KEYCODE]);
+    }
+    assert_eq!(width(&f), 1280 - 32);
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, END_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_c));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, COMMA_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Moving A right puts B first.
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, DOT_KEYCODE],
+    );
+    let [a, b, _] = rects3(&f);
+    assert!(b.loc.x < a.loc.x);
+
+    // With Shift, the height of a window in a shared column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let before = f.manager.geometry(f.id_a).unwrap().size.h;
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, EQUAL_KEYCODE],
+    );
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, before + 76);
 }
 
 #[test]
@@ -7263,7 +7431,10 @@ fn strip_columns_honour_client_min_and_max_sizes() {
     f.manager.set_motion_allowed(false);
     f.manager.set_scroll(&mut f.comp.state, true);
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     // A's 500px minimum beats an even split; B takes the rest.
     let [a, b, _] = rects3(&f);
     assert_eq!(a.size.h, 500);
@@ -7291,7 +7462,10 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     f.manager.set_motion_allowed(false);
     f.manager.set_scroll(&mut f.comp.state, true);
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     let even = rects3(&f);
     assert_eq!((even[0].size.h, even[1].size.h), (360, 360));
 
@@ -7344,7 +7518,10 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
 
     // Back alone, A is full height and its vertical edges stay inert.
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE],
+    );
     assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 736);
     client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
     assert!(!f.manager.grab_active());
@@ -7421,7 +7598,10 @@ fn strip_modifier_resize_button_resizes_from_window_thirds() {
     // An Alt modifier with resize-with-right-button: Alt with the right
     // button on the bottom third of A sharing a column moves its bottom.
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     assert!(!f.manager.step_strip_view(0.0));
     f.manager.set_focus_policy(FocusPolicy {
         modifier: tuna_shell_control::MOD_ALT,
@@ -7485,7 +7665,7 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     // Narrow the shared column, then drag A out past C's middle at
     // mid-height: the gap after C is nearest, a new column lands there
     // and takes the width of the column A left.
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, R_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE, R_KEYCODE]);
     assert!(!f.manager.step_strip_view(0.0));
     let [a, _, _] = rects3(&f);
     assert_eq!(a.size.w, 405);
@@ -7520,7 +7700,10 @@ fn strip_columns_and_heights_survive_mode_round_trip_close_and_workspace_move() 
     f.manager.set_motion_allowed(false);
     f.manager.set_scroll(&mut f.comp.state, true);
     f.manager.focus(&mut f.comp.state, Some(f.id_b));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     let id_b = f.id_b;
     let pos = client_resize(&mut f, id_b, (100, 100), ResizeEdge::Top);
     f.manager
@@ -7548,7 +7731,10 @@ fn strip_columns_and_heights_survive_mode_round_trip_close_and_workspace_move() 
 
     // Closing one window of a shared column leaves the other full height.
     f.manager.focus(&mut f.comp.state, Some(f.id_c));
-    chord3(&mut f, &[SUPER_LEFT_KEYCODE, LEFT_BRACE_KEYCODE]);
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
     assert_eq!(f.manager.geometry(f.id_c).unwrap().size.h, 360);
     f.client_c.toplevel.as_ref().unwrap().destroy();
     f.client_c.xdg_surface.as_ref().unwrap().destroy();
@@ -9631,4 +9817,197 @@ fn scroll_dialog_follows_parent_changes_after_mapping() {
         Some(WindowLayout::Floating)
     );
     assert_centered_on(&f.manager, dialog, f.id_a);
+}
+
+/// Titles of the strip's windows left to right, a, b then the new "gamma"
+/// mapped under `position` (focus is on b, the last of two columns... a
+/// is first).
+fn open_position_order(position: OpenWindowPosition, focus_a: bool) -> Vec<String> {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    if focus_a {
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    }
+    f.manager.set_open_window_position(position);
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let mut windows: Vec<_> = f
+        .manager
+        .model()
+        .windows()
+        .map(|w| (w.id, w.title.clone()))
+        .collect();
+    windows.sort_by_key(|(id, _)| f.manager.geometry(*id).unwrap().loc.x);
+    windows.into_iter().map(|(_, title)| title).collect()
+}
+
+#[test]
+fn open_window_position_places_new_column() {
+    let title = |f: &Fixture, id| {
+        f.manager
+            .model()
+            .windows()
+            .find(|w| w.id == id)
+            .unwrap()
+            .title
+            .clone()
+    };
+    let f = layout_windows();
+    let (a, b) = (title(&f, f.id_a), title(&f, f.id_b));
+    drop(f);
+    let g = || "gamma".to_string();
+    // Focus on a (first column).
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Right, true),
+        vec![a.clone(), g(), b.clone()]
+    );
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Left, true),
+        vec![g(), a.clone(), b.clone()]
+    );
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Start, false),
+        vec![g(), a.clone(), b.clone()]
+    );
+    assert_eq!(
+        open_position_order(OpenWindowPosition::End, true),
+        vec![a.clone(), b.clone(), g()]
+    );
+    // Below and above join the focused column, so the strip keeps two
+    // columns and gamma shares a's.
+    for position in [OpenWindowPosition::Below, OpenWindowPosition::Above] {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.set_open_window_position(position);
+        let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+        f.manager.reconcile(&mut f.comp.state);
+        let gamma = f
+            .manager
+            .model()
+            .windows()
+            .find(|w| w.title == "gamma")
+            .unwrap()
+            .id;
+        let (ga, gg, gb) = (
+            f.manager.geometry(f.id_a).unwrap(),
+            f.manager.geometry(gamma).unwrap(),
+            f.manager.geometry(f.id_b).unwrap(),
+        );
+        assert_eq!(ga.loc.x, gg.loc.x, "{position:?} shares a's column");
+        assert!(gb.loc.x > ga.loc.x, "{position:?} leaves b in its column");
+        if position == OpenWindowPosition::Below {
+            assert!(gg.loc.y > ga.loc.y);
+        } else {
+            assert!(gg.loc.y < ga.loc.y);
+        }
+    }
+    // Focus on b (last): left lands between a and b.
+    assert_eq!(
+        open_position_order(OpenWindowPosition::Left, false),
+        vec![a, g(), b]
+    );
+}
+
+#[test]
+fn super_shift_w_cycles_open_window_position() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(f.manager.open_window_position(), OpenWindowPosition::Right);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        press(&mut f.manager, &mut f.comp, W_KEYCODE);
+        release(&mut f.manager, &mut f.comp, W_KEYCODE);
+        seen.push(f.manager.open_window_position());
+    }
+    assert_eq!(
+        seen,
+        vec![
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Start,
+            OpenWindowPosition::End,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+            OpenWindowPosition::Right
+        ]
+    );
+}
+
+fn strip_titles(f: &Fixture) -> Vec<String> {
+    let mut windows: Vec<_> = f
+        .manager
+        .model()
+        .windows()
+        .map(|w| (w.id, w.title.clone()))
+        .collect();
+    windows.sort_by_key(|(id, _)| f.manager.geometry(*id).unwrap().loc.x);
+    windows.into_iter().map(|(_, title)| title).collect()
+}
+
+fn tap_super(f: &mut Fixture, keys: &[u32]) {
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    for key in keys {
+        press(&mut f.manager, &mut f.comp, *key);
+    }
+    press(&mut f.manager, &mut f.comp, T_KEYCODE);
+    release(&mut f.manager, &mut f.comp, T_KEYCODE);
+    for key in keys.iter().rev() {
+        release(&mut f.manager, &mut f.comp, *key);
+    }
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+}
+
+#[test]
+fn take_mode_drops_taken_windows_as_columns() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let titles = |f: &Fixture| strip_titles(f);
+    assert_eq!(titles(&f), vec!["alpha", "beta", "gamma"]);
+    let id_of = |f: &Fixture, title: &str| {
+        f.manager
+            .model()
+            .windows()
+            .find(|w| w.title == title)
+            .unwrap()
+            .id
+    };
+    let (a, b, g) = (id_of(&f, "alpha"), id_of(&f, "beta"), id_of(&f, "gamma"));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows(), &[a]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    tap_super(&mut f, &[CTRL_LEFT_KEYCODE]);
+    assert_eq!(f.manager.taken_windows(), &[a, b]);
+    assert_eq!(
+        titles(&f),
+        vec!["alpha", "beta", "gamma"],
+        "taking moves nothing"
+    );
+    assert!(f.manager.focus(&mut f.comp.state, Some(g)));
+    tap_super(&mut f, &[]);
+    assert!(f.manager.taken_windows().is_empty());
+    assert_eq!(titles(&f), vec!["gamma", "alpha", "beta"]);
+}
+
+#[test]
+fn take_mode_drops_in_place_and_clears_on_mode_change() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let before = strip_titles(&f);
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows().len(), 1);
+    tap_super(&mut f, &[]);
+    assert!(f.manager.taken_windows().is_empty());
+    assert_eq!(strip_titles(&f), before);
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows().len(), 1);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(f.manager.taken_windows().is_empty());
 }

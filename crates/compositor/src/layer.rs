@@ -229,6 +229,14 @@ fn is_top_bar_namespace(namespace: &str) -> bool {
     )
 }
 
+/// Whether `surface` is a mapped top bar ([`is_top_bar_namespace`]).
+fn is_top_bar_surface(state: &State, surface: &WlSurface) -> bool {
+    state
+        .panel_surfaces
+        .iter()
+        .any(|record| &record.surface == surface && is_top_bar_namespace(&record.namespace))
+}
+
 /// What layer surfaces with exclusive zones reserve along each edge of
 /// their output, as [`arrange`] cuts the usable area: `(top, right,
 /// bottom, left)` in logical pixels, each zone plus its margin.
@@ -436,7 +444,8 @@ fn stack_rank(layer: Layer, namespace: &str) -> (u8, bool) {
 /// Surfaces with no configured size yet are skipped. Sorted
 /// background-to-overlay, the top bar last in its layer
 /// ([`stack_rank`]), otherwise in creation order; callers draw windows
-/// first, then these, each with its popups.
+/// first, then these, each with its popups. A top bar on an output a
+/// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]).
 pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     let mut placed = Vec::new();
     for (key, list) in output_requests(state) {
@@ -444,7 +453,13 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
         let (ox, oy) = state.loc_for_output(key.as_deref());
         let reqs: Vec<LayerRequest> = list.iter().map(|(_, r, _)| *r).collect();
         let rects = arrange(Rectangle::from_size(size), &reqs);
+        let fullscreen = key
+            .as_deref()
+            .is_some_and(|name| state.fullscreen_outputs.iter().any(|f| f == name));
         for ((wl, _, layer), rect) in list.iter().zip(rects) {
+            if fullscreen && is_top_bar_surface(state, wl) {
+                continue;
+            }
             // Skip surfaces never configured with a size yet.
             let configured = state
                 .layer_shell_state
@@ -646,6 +661,21 @@ pub fn topmost_layer_entry_at(
 }
 
 impl State {
+    /// Record which outputs a fullscreen window covers
+    /// ([`crate::windows::WindowManager::fullscreen_outputs`]): their top
+    /// bar leaves [`layer_layout`], so it is neither drawn nor hit over
+    /// the fullscreen window, as GNOME Shell hides the panel on a monitor
+    /// in fullscreen (layout.js `trackFullscreen`, #1894). Its exclusive
+    /// zone is unchanged, so nothing re-arranges. Returns whether the set
+    /// changed.
+    pub fn set_fullscreen_outputs(&mut self, outputs: Vec<String>) -> bool {
+        if self.fullscreen_outputs == outputs {
+            return false;
+        }
+        self.fullscreen_outputs = outputs;
+        true
+    }
+
     /// Layer surfaces the server currently tracks (the slice-1 panel).
     pub fn panel_surfaces(&self) -> Vec<PanelSurface> {
         self.panel_surfaces.clone()

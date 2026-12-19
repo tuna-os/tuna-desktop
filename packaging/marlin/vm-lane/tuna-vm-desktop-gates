@@ -326,6 +326,21 @@ def tray_observe():
     return {"nodes": found, "visited": visited}
 
 
+def exposed_text_masked(chars):
+    """Whether exposed AT-SPI text is masked.
+
+    GTK repeats one invisible character per typed character, and which
+    character it picks depends on the current font (U+2022 BULLET under
+    some fonts, U+25CF BLACK CIRCLE under Cantarell, the lock screen's
+    font), so no single codepoint identifies masked text. Masked text
+    is always one repeated character, and the gate types "secret",
+    which is never uniform once revealed, so uniformity is the mask
+    signal. One character cannot distinguish the states, so it is not
+    masked: fail closed rather than pass on a single bullet.
+    """
+    return len(chars) > 1 and len(set(chars)) == 1
+
+
 def password_entry_observe():
     """Inspect the lock screen's Password entry and its peek icon in AT-SPI."""
     import gi
@@ -348,7 +363,8 @@ def password_entry_observe():
                 break
     if lock_frame is None:
         return {"found": False, "text_role": None, "peek_showing": False,
-                "peek_extents": None, "entry_extents": None}
+                "peek_label": None, "peek_extents": None, "entry_extents": None,
+                "text_chars": None, "text_masked": False, "text_revealed": False}
 
     def find_password(node, visited=0):
         pending = [node]
@@ -369,10 +385,39 @@ def password_entry_observe():
     pw = find_password(lock_frame)
     if pw is None:
         return {"found": False, "text_role": None, "peek_showing": False,
-                "peek_extents": None, "entry_extents": None}
+                "peek_label": None, "peek_extents": None, "entry_extents": None,
+                "text_chars": None, "text_masked": False, "text_revealed": False}
     pw_ext = pw.get_extents(Atspi.CoordType.WINDOW)
     entry_extents = [pw_ext.x, pw_ext.y, pw_ext.width, pw_ext.height]
-    text_role, peek_showing, peek_extents = None, False, None
+    # GtkPasswordEntry is itself the text node: it always reports role
+    # "password text", revealed or not, and has no text descendant. The
+    # entry's own role is the masked signal in every state. The reveal
+    # itself is the entry's exposed text: masked it reads as one
+    # repeated invisible character, revealed it reads as clear text.
+    # That is the direct measurement of the requirement, and it is what
+    # the gate waits on; the peek control's label flipping "Show Text"
+    # -> "Hide Text" on click is the control's announced state and is
+    # reported alongside it. Only booleans and a character count leave
+    # this function: the typed text itself is never returned, logged,
+    # or saved.
+    text_role = pw.get_role_name()
+    text_chars, text_masked, text_revealed = None, False, False
+    try:
+        iface = pw.get_text_iface()
+        count = Atspi.Text.get_character_count(iface)
+        if isinstance(count, int) and 0 < count <= 64 and time.monotonic() < deadline:
+            chars = []
+            for i in range(count):
+                chars.append(Atspi.Text.get_text_at_offset(
+                    iface, i, Atspi.TextBoundaryType.CHAR).content)
+            if not all(isinstance(c, str) and len(c) == 1 for c in chars):
+                raise TypeError("unreadable exposed text")
+            text_chars = count
+            text_masked = exposed_text_masked(chars)
+            text_revealed = not text_masked
+    except (GLib.Error, AttributeError, TypeError):
+        pass
+    peek_showing, peek_extents, peek_label = False, None, None
     pending = [pw]
     visited = 0
     while pending:
@@ -386,22 +431,23 @@ def password_entry_observe():
             desc = cur.get_description() or ""
             states = cur.get_state_set()
             showing = states.contains(Atspi.StateType.SHOWING)
-            if cur is not pw and role in ("password text", "text") and showing:
-                text_role = role
             label = f"{name} {desc}".lower()
             is_peek = ("show text" in label or "show password" in label
+                       or "hide text" in label or "hide password" in label
                        or (cur is not pw and role in ("image", "icon", "toggle button", "push button")
                            and "caps lock" not in label))
             if is_peek:
                 peek_showing = showing
                 ext = cur.get_extents(Atspi.CoordType.WINDOW)
                 peek_extents = [ext.x, ext.y, ext.width, ext.height]
+                peek_label = label.strip() or None
             children = [cur.get_child_at_index(i) for i in range(min(cur.get_child_count(), 64))]
         except GLib.Error:
             continue
         pending.extend(c for c in reversed(children) if c is not None)
     return {"found": True, "text_role": text_role, "peek_showing": peek_showing,
-            "peek_extents": peek_extents, "entry_extents": entry_extents}
+            "peek_label": peek_label, "peek_extents": peek_extents, "entry_extents": entry_extents,
+            "text_chars": text_chars, "text_masked": text_masked, "text_revealed": text_revealed}
 
 
 def a11y_dump():
@@ -1024,9 +1070,81 @@ def user_env_minimal():
             f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus"]
 
 
+def process_tree(root):
+    """`pid comm state wchan` for ROOT and its descendants, read from /proc
+    while they still run: what a hung fixture command is waiting on."""
+    children = {}
+    for entry in pathlib.Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            children.setdefault(int(fields[1]), []).append(int(entry.name))
+        except (OSError, IndexError, ValueError):
+            continue
+    rows, todo = [], [root]
+    while todo and len(rows) < 12:
+        pid = todo.pop(0)
+        try:
+            comm = pathlib.Path(f"/proc/{pid}/comm").read_text().strip()
+            state = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            wchan = pathlib.Path(f"/proc/{pid}/wchan").read_text().strip() or "-"
+        except (OSError, IndexError):
+            continue
+        rows.append(f"{pid} {comm} {state} {wchan}")
+        todo.extend(sorted(children.get(pid, [])))
+    return "; ".join(rows)
+
+
+def user_manager_jobs():
+    """Queued jobs of the session owner's systemd user manager (empty when
+    it is idle or gone)."""
+    try:
+        proc = subprocess.run(["systemctl", "--user", "-M", f"{OWNER.pw_name}@", "list-jobs", "--no-legend",
+                               "--no-pager"], capture_output=True, text=True, timeout=5, check=False)
+    except subprocess.TimeoutExpired:
+        return ["list-jobs timed out"]
+    return [line.split()[1] for line in proc.stdout.splitlines() if len(line.split()) > 1]
+
+
+def await_user_manager_idle(timeout=30):
+    """Logging out makes the owner's user manager stop the session's units
+    and restart its D-Bus (gnome-session-restart-dbus.service) while the
+    lifecycle gates are already moving on. Wait, bounded, for its queue to
+    drain so fixture commands do not race that churn; returns what is
+    still queued (empty once idle)."""
+    deadline = time.monotonic() + timeout
+    jobs = user_manager_jobs()
+    while jobs and time.monotonic() < deadline:
+        time.sleep(0.5)
+        jobs = user_manager_jobs()
+    return jobs
+
+
 def call_user_dconf(*command, check=True, timeout=15):
-    return subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", *user_env_minimal(), *command],
-                          capture_output=True, text=True, timeout=timeout, check=check)
+    """Run COMMAND as the owner. A run that hangs is reported with what its
+    processes were blocked on, then retried once after the owner's user
+    manager is idle: the fixture command hanging is not the observation,
+    its answer is, and a second hang still fails the gate."""
+    argv = ["runuser", "-u", OWNER.pw_name, "--", "env", *user_env_minimal(), *command]
+    hung = []
+    for _attempt in range(2):
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            hung.append(process_tree(proc.pid) or "exited")
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            queued = await_user_manager_idle()
+            if queued:
+                hung.append("user manager still queued " + ",".join(queued[:6]))
+            continue
+        if check and proc.returncode != 0:
+            raise subprocess.CalledProcessError(proc.returncode, argv, out, err)
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+    raise RuntimeError(f"{' '.join(command)} hung twice for {timeout}s as {OWNER.pw_name}: " + " | ".join(hung))
 
 
 def dconf_lockdown(action):
@@ -1059,6 +1177,9 @@ def dconf_lockdown(action):
         (DCONF_DB_DIR / "locks" / "00-lockdown").write_text(locks_text)
         os.chmod(DCONF_DB_DIR / "locks" / "00-lockdown", 0o644)
         subprocess.run(["dconf", "update"], check=True, capture_output=True, text=True, timeout=30)
+        # Installed straight after V-LOGOUT: let the owner's user manager
+        # finish tearing the old session down before querying as the owner.
+        await_user_manager_idle()
         return dconf_lockdown("verify")
     if action == "verify":
         keys = {}

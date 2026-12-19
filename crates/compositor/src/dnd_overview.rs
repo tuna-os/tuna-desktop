@@ -400,6 +400,7 @@ mod tests {
             scale: 1.0,
             active: false,
             alpha: 1.0,
+            clip: None,
         };
         let mut layout = OverviewLayout::default();
         let thumb = WorkspaceCard {

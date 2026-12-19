@@ -31,7 +31,8 @@ use tuna_compositor::capture_security::Authority;
 use tuna_compositor::introspect;
 use tuna_compositor::mutter::WindowSnapshot;
 use tuna_shell_control::introspect::{
-    FORWARDED_INTERFACE, GET_RUNNING_APPLICATIONS_FOR, GET_WINDOWS_FOR, INTERFACE, PATH,
+    CALLER_APP_ID_FOR, FORWARDED_INTERFACE, GET_RUNNING_APPLICATIONS_FOR, GET_WINDOWS_FOR,
+    INTERFACE, PATH,
 };
 use zbus::OwnedVariant;
 
@@ -486,4 +487,30 @@ fn compositor_change_signals_reach_subscribers_on_org_gnome_shell() {
     }
     members.sort();
     assert_eq!(members, ["RunningApplicationsChanged", "WindowsChanged"]);
+}
+
+/// #1687: the caller identity behind Compass's window contract. Only the
+/// supervised shell may ask who a caller is, and never while locked.
+#[test]
+fn only_the_shell_asks_a_callers_app_id_and_never_while_locked() {
+    let session = session(Vec::new());
+    let other = connect(&session.address);
+    let ask = |asker: &zbus::Connection| {
+        zbus::block_on(asker.call_method(
+            Some(tuna_shell_control::introspect::NAME),
+            PATH,
+            Some(FORWARDED_INTERFACE),
+            CALLER_APP_ID_FOR,
+            &(other.unique_name().unwrap().as_str(),),
+        ))
+    };
+    // A declared shell name gets an answer: this test process has no
+    // Flatpak metadata, and an app scope only when run from one.
+    let id: String = ask(&session.client).unwrap().body().deserialize().unwrap();
+    assert!(!id.contains('/'), "{id}");
+    assert_eq!(error_name(ask(&other)), ACCESS_DENIED, "not the shell");
+    session
+        .authority
+        .publish(true, session.shell_names.iter().map(String::as_str));
+    assert_eq!(error_name(ask(&session.client)), ACCESS_DENIED, "locked");
 }
