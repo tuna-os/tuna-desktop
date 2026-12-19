@@ -4211,6 +4211,55 @@ mod auth_origin_tests {
             .unwrap();
     }
     #[test]
+    fn set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied() {
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle};
+        let style = |part, sigma, brightness_milli| BlurPartStyle {
+            part,
+            sigma,
+            brightness_milli,
+            effects: BlurEffects::NEUTRAL,
+        };
+        let send = |client: &mut ControlConn, id, style| {
+            client
+                .write_frame(&Message::Command {
+                    id,
+                    kind: CommandKind::SetBlurPartStyle { style },
+                })
+                .unwrap();
+        };
+        let (_dir, mut hub, mut model) = setup();
+        let mut client = connect(&mut hub, &mut model);
+
+        let first = style(BlurPart::DashToDock, 20, 600);
+        send(&mut client, 1, first);
+        let outcome = hub.poll(&mut model);
+        assert_eq!(drain(&mut client), [(1, CommandStatus::Applied)]);
+        assert_eq!(outcome.blur_part_styles, [first]);
+
+        // Two styles for one part: the later one is the last the outcome carries.
+        let early = style(BlurPart::DashToDock, 10, 500);
+        let late = style(BlurPart::DashToDock, 30, 700);
+        send(&mut client, 2, early);
+        send(&mut client, 3, late);
+        // One command is applied per poll round; the outcome keeps the later.
+        let mut styles = hub.poll(&mut model).blur_part_styles;
+        styles.extend(hub.poll(&mut model).blur_part_styles);
+        assert_eq!(
+            drain(&mut client),
+            [(2, CommandStatus::Applied), (3, CommandStatus::Applied)]
+        );
+        assert_eq!(styles.last(), Some(&late));
+
+        // Out of range is denied and reaches nothing.
+        send(&mut client, 4, style(BlurPart::Panel, 101, 600));
+        let outcome = hub.poll(&mut model);
+        assert!(matches!(
+            drain(&mut client).as_slice(),
+            [(4, CommandStatus::Denied { .. })]
+        ));
+        assert!(outcome.blur_part_styles.is_empty());
+    }
+    #[test]
     fn same_wire_id_routes_only_to_origin_and_all_excess_requests_are_denied() {
         let (_dir, mut hub, mut model) = setup();
         let mut a = connect(&mut hub, &mut model);
