@@ -1248,6 +1248,11 @@ workspaces under the fingers and a fast flick settles two or more on;
 four fingers are the shell's too; scrolling, and no swipe, reaches a GTK
 4 client; turning natural-scroll off reverses the gestures; and the
 swipe follows under reduced motion and with animations off.
+`D-TOUCHPAD-RTL` starts a second session in the Hebrew locale: the
+workspace strip is drawn right-to-left as GNOME 51 draws it (the next
+workspace enters from the left), fingers moving right advance it and
+fingers moving left come back, while the logical workspace order and the
+`workspace_slide` progress the shell reads stay unchanged.
 `D-TOUCHPAD-PINCH-HOLD` uses the same session: two resting fingers reach
 the GTK 4 client as a hold, and two- and three-finger pinches reach it
 with their finger count and a growing scale. The shell takes neither, as
