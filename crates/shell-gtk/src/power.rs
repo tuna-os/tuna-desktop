@@ -403,33 +403,6 @@ pub fn should_cancel_pending(pending: Option<Action>, logout_allowed: bool) -> b
     matches!(pending, Some(action) if !action_allowed(action, logout_allowed))
 }
 
-/// Whether the lock screen's power menu (Restart…, Power Off…) shows.
-/// GNOME 51's `systemActions.js` `_updatePowerOff`/`_updateReboot` hide
-/// both while the session is locked unless
-/// `org.gnome.desktop.screensaver restart-enabled` is on, and whenever
-/// the session manager does not offer them (`can_reboot_or_power_off`,
-/// false under `disable-log-out`). The gnome-session CHALLENGE probe is
-/// not modelled here.
-pub fn lock_power_actions_visible(restart_enabled: bool, can_reboot_or_power_off: bool) -> bool {
-    restart_enabled && can_reboot_or_power_off
-}
-
-/// Which lock-bar power widget shows: `(menu_button, static_icon)`.
-/// Exactly one does. The button only replaces the static icon when the
-/// menu is usable; nested, without end-session plumbing, with the key
-/// off (its default) or with the capability denied, the bar is the icon.
-pub fn lock_power_widgets(
-    nested: bool,
-    has_power_ui: bool,
-    restart_enabled: bool,
-    can_reboot_or_power_off: bool,
-) -> (bool, bool) {
-    let button = !nested
-        && has_power_ui
-        && lock_power_actions_visible(restart_enabled, can_reboot_or_power_off);
-    (button, !button)
-}
-
 /// Whether this shell runs inside another desktop.
 pub fn is_nested() -> bool {
     std::env::var("TUNA_SESSION_KIND").map_or(true, |kind| kind != "hardware")
@@ -1703,28 +1676,6 @@ fn open_args(params: &glib::Variant) -> Option<(u32, u32, Vec<String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lock_power_actions_follow_restart_enabled_and_capability() {
-        assert!(!lock_power_actions_visible(false, true));
-        assert!(lock_power_actions_visible(true, true));
-        assert!(!lock_power_actions_visible(true, false));
-        assert!(!lock_power_actions_visible(false, false));
-    }
-
-    #[test]
-    fn lock_power_widgets_are_exclusive_and_default_to_the_icon() {
-        for bits in 0..16u8 {
-            let (n, u, r, c) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
-            let (button, icon) = lock_power_widgets(n, u, r, c);
-            assert_ne!(button, icon);
-        }
-        assert_eq!(lock_power_widgets(false, true, false, true), (false, true));
-        assert_eq!(lock_power_widgets(true, true, true, true), (false, true));
-        assert_eq!(lock_power_widgets(false, false, true, true), (false, true));
-        assert_eq!(lock_power_widgets(false, true, true, false), (false, true));
-        assert_eq!(lock_power_widgets(false, true, true, true), (true, false));
-    }
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;
 

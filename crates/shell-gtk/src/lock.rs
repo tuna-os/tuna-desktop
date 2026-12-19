@@ -119,13 +119,6 @@ struct Screen {
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
     other_user: gtk::Button,
-    /// The top bar's power menu (restart-enabled).
-    power_menu: gtk::ToggleButton,
-    /// Restart…/Power Off… rows drawn inside the lock surface (a session-lock
-    /// surface cannot carry popups).
-    power_rows: gtk::Box,
-    /// The static power icon main shows while the menu is off.
-    power_icon: gtk::Image,
 }
 
 impl Screen {
@@ -230,8 +223,6 @@ pub struct LockUi {
     /// AccountsService and seat facts for the other-user button; none in
     /// a nested session, which has no GDM to switch to.
     user_switch: Option<Rc<crate::user_switch::Availability>>,
-    /// The end-session plumbing the lock power menu reuses.
-    power_ui: RefCell<Option<Rc<crate::power::PowerUi>>>,
 }
 
 impl LockUi {
@@ -267,7 +258,6 @@ impl LockUi {
             wake: RefCell::new(None),
             media: RefCell::new(None),
             user_switch: (!crate::power::is_nested()).then(crate::user_switch::Availability::new),
-            power_ui: RefCell::new(None),
         });
         if let Some(availability) = &ui.user_switch {
             use gio::prelude::SettingsExt;
@@ -299,15 +289,6 @@ impl LockUi {
                     move |_, _| {
                         if let Some(ui) = weak.upgrade() {
                             ui.sync_other_user();
-                        }
-                    },
-                );
-                let weak = Rc::downgrade(&ui);
-                screensaver.connect_changed(
-                    Some(crate::user_switch::KEY_RESTART_ENABLED),
-                    move |_, _| {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.sync_power_menu();
                         }
                     },
                 );
@@ -750,39 +731,6 @@ impl LockUi {
         })
     }
 
-    /// Hand the lock screen the shell's end-session plumbing.
-    pub fn set_power_ui(&self, power_ui: Rc<crate::power::PowerUi>) {
-        *self.power_ui.borrow_mut() = Some(power_ui);
-        self.sync_power_menu();
-    }
-
-    /// systemActions.js `_updatePowerOff`/`_updateReboot` while locked.
-    /// A nested session keeps the icon inert (no menu).
-    fn power_menu_visible(&self) -> bool {
-        crate::power::lock_power_widgets(
-            crate::power::is_nested(),
-            self.power_ui.borrow().is_some(),
-            crate::user_switch::screensaver_restart_enabled(),
-            crate::power::action_allowed(
-                crate::power::Action::Restart,
-                crate::lockdown::read().entry_visibility().log_out,
-            ),
-        )
-        .0
-    }
-
-    fn sync_power_menu(&self) {
-        let visible = self.power_menu_visible();
-        for screen in self.screens.borrow().iter() {
-            screen.power_menu.set_visible(visible);
-            screen.power_icon.set_visible(!visible);
-            if !visible {
-                screen.power_menu.set_active(false);
-                screen.power_rows.set_visible(false);
-            }
-        }
-    }
-
     fn sync_other_user(&self) {
         let visible = self.other_user_visible();
         for screen in self.screens.borrow().iter() {
@@ -995,87 +943,16 @@ impl LockUi {
         // power icon alone at the right.
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         bar.add_css_class("unlock-screen-panel");
-        let power_icon = gtk::Image::from_icon_name("system-shutdown-symbolic");
-        power_icon.add_css_class("system-status-icon");
-        power_icon.set_hexpand(true);
-        power_icon.set_halign(gtk::Align::End);
-        let power = gtk::ToggleButton::new();
-        power.set_icon_name("system-shutdown-symbolic");
+        let power = gtk::Image::from_icon_name("system-shutdown-symbolic");
         power.add_css_class("system-status-icon");
-        power.add_css_class("flat");
-        power.set_has_frame(false);
         power.set_hexpand(true);
         power.set_halign(gtk::Align::End);
-        power.set_focus_on_click(false);
-        power.update_property(&[gtk::accessible::Property::Label("Power")]);
-        let menu_visible = self.power_menu_visible();
-        power.set_visible(menu_visible);
-        power_icon.set_visible(!menu_visible);
-        // The menu is drawn inside the lock surface: a session-lock surface
-        // cannot carry popups, so a gtk::Popover would never appear.
-        let rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        rows.add_css_class("lock-power-rows");
-        rows.set_halign(gtk::Align::End);
-        rows.set_valign(gtk::Align::Start);
-        rows.set_margin_top(32);
-        rows.set_margin_end(16);
-        rows.set_visible(false);
-        for (action, label) in [
-            (crate::power::Action::Restart, "Restart…"),
-            (crate::power::Action::PowerOff, "Power Off…"),
-        ] {
-            let item = gtk::Button::with_label(label);
-            item.add_css_class("flat");
-            let (weak, power) = (Rc::downgrade(self), power.clone());
-            item.connect_clicked(move |_| {
-                power.set_active(false);
-                if let Some(ui) = weak.upgrade() {
-                    if ui.power_menu_visible() {
-                        let power_ui = ui.power_ui.borrow().clone();
-                        if let Some(power_ui) = power_ui {
-                            power_ui.activate(action);
-                        }
-                    }
-                }
-            });
-            rows.append(&item);
-        }
-        {
-            // Closing the menu must not leave keyboard focus on the power
-            // button: typing keeps going to the password prompt.
-            let (rows, entry) = (rows.clone(), entry.clone());
-            power.connect_toggled(move |button| {
-                rows.set_visible(button.is_active());
-                if !button.is_active()
-                    && entry.current().is_sensitive()
-                    && entry.current().is_mapped()
-                {
-                    entry.focus();
-                }
-            });
-        }
-        // Escape closes the rows.
-        for widget in [power.clone().upcast::<gtk::Widget>(), rows.clone().upcast()] {
-            let key = gtk::EventControllerKey::new();
-            let power = power.clone();
-            key.connect_key_pressed(move |_, keyval, _, _| {
-                if keyval == gtk::gdk::Key::Escape && power.is_active() {
-                    power.set_active(false);
-                    gtk::glib::Propagation::Stop
-                } else {
-                    gtk::glib::Propagation::Proceed
-                }
-            });
-            widget.add_controller(key);
-        }
-        bar.append(&power_icon);
         bar.append(&power);
 
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&curtain));
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
-        overlay.add_overlay(&rows);
         // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
         // RTL), one button's size in from both edges (UnlockDialogLayout),
         // faded with the prompt and reachable only while the prompt is the
@@ -1632,9 +1509,6 @@ impl LockUi {
             _hint: hint_fade,
             notifications,
             other_user,
-            power_menu: power,
-            power_rows: rows,
-            power_icon,
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);

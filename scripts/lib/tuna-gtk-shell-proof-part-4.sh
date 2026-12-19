@@ -1154,61 +1154,6 @@ EOF
     xdotool key ctrl+a BackSpace
     sleep 0.3
     pass G-LOCKDOWN-SHOW-PASSWORD "disable-show-password hides the lock-screen peek icon and re-masks revealed text live, then restores the icon"
-    # restart-enabled (systemActions.js _updatePowerOff/_updateReboot while
-    # locked): the lock bar's "Power" menu button opens a menu offering
-    # Restart… and Power Off…; with the key false (the default) the button is not
-    # shown at all and the bar keeps its static icon.
-    lock_power_probe() {
-        lockdown_dump "lockpower-$1" >/dev/null || return 1
-        jq -r '
-          [ .[] | select(.name == "Power" and .showing and (.role == "button" or .role == "push button" or .role == "menu button" or .role == "toggle button")) ][0]
-          | if . == null or .bounds == null then "0|0"
-            else "\(.bounds[0] + (.bounds[2] / 2 | floor))|\(.bounds[1] + (.bounds[3] / 2 | floor))" end
-        ' "$ARTIFACTS/a11y-lockdown-lockpower-$1.json"
-    }
-    lock_power_menu_shown() {
-        jq -e 'any(.[]; .name == "Restart…" and .showing) and any(.[]; .name == "Power Off…" and .showing)' \
-            "$ARTIFACTS/a11y-lockdown-lockpower-$1.json" >/dev/null
-    }
-    # The schema default is false (the menu is inert), so enable it first.
-    tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
-    sleep 1
-    lp_xy="$(lock_power_probe button)" || fail G-LOCK-POWER-MENU "accessibility dump of the lock screen failed"
-    lp_x="${lp_xy%|*}"
-    lp_y="${lp_xy#*|}"
-    if [ "${lp_x:-0}" -le 0 ] || [ "${lp_y:-0}" -le 0 ]; then
-        fail G-LOCK-POWER-MENU "the lock screen has no showing 'Power' button"
-    fi
-    xdotool mousemove --window "$WID" "$lp_x" "$lp_y" click 1
-    sleep 0.7
-    lock_power_probe opened >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump after the Power click failed"
-    lock_power_menu_shown opened ||
-        fail G-LOCK-POWER-MENU "clicking the lock Power button did not offer Restart… and Power Off…: $(jq -c '[.[] | select(.name == "Power" or .name == "Restart…" or .name == "Power Off…")]' "$ARTIFACTS/a11y-lockdown-lockpower-opened.json")"
-    xdotool key Escape
-    sleep 0.5
-    tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled false
-    sleep 1
-    lock_power_probe denied >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump with restart-enabled false failed"
-    dxy="$(lock_power_probe denied)"
-    if [ "$dxy" != "0|0" ]; then
-        fail G-LOCK-POWER-MENU "restart-enabled=false still shows a lock 'Power' button ($dxy)"
-    fi
-    tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
-    sleep 1
-    xdotool mousemove --window "$WID" "$lp_x" "$lp_y" click 1
-    sleep 0.7
-    lock_power_probe restored >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump after re-enable failed"
-    lock_power_menu_shown restored ||
-        fail G-LOCK-POWER-MENU "re-enabling restart-enabled did not restore the lock power menu: $(jq -c '[.[] | select(.name == "Power" or .name == "Restart…" or .name == "Power Off…")]' "$ARTIFACTS/a11y-lockdown-lockpower-restored.json")"
-    xdotool key Escape
-    sleep 0.5
-    tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
-    sleep 1
-    rxy="$(lock_power_probe reset)"
-    if [ "$rxy" != "0|0" ]; then
-        fail G-LOCK-POWER-MENU "resetting restart-enabled left a lock 'Power' button ($rxy)"
-    fi
-    pass G-LOCK-POWER-MENU "the lock-screen Power button opens Restart… and Power Off…, is absent when restart-enabled is false, reappears when re-enabled and is gone after reset"
     xdotool type --delay 30 "not-the-password"
     # Keypad Enter uses the same fail-closed submission as Return.
     xdotool key KP_Enter
