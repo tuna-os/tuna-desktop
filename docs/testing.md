@@ -36,8 +36,8 @@ The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
-  `Cargo.lock`, `third-party/` or `scripts/tuna-nested`: every lane,
-  `gtk-shell-smoke` included.
+  `Cargo.lock`, `third-party/` (excluding `*.md`) or `scripts/tuna-nested`:
+  every lane, `gtk-shell-smoke` included.
 - most documentation, other workflows, `fuzz/`, the script self-tests and
   the crate layering rules (`.crate-boundaries.toml`,
   `scripts/tuna-crate-boundaries`, which `check` runs): no

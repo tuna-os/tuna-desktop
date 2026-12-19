@@ -73,6 +73,14 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
                             "scripts/lib/ledger-tests.py", "fuzz/Cargo.toml"), [])
 
+    def test_third_party_markdown_runs_no_lane(self):
+        self.assertEqual(pr("docs/adr/0001-nested-backend-smithay-pin.md",
+                            "third-party/smithay/ROOST-PATCH.md",
+                            "third-party/reis/ROOST-PATCH.md"), [])
+        for path in ("third-party/smithay/Cargo.toml",
+                     "third-party/smithay/INITIAL-API-PATCH.diff"):
+            self.assertEqual(pr(path), m.LANES, path)
+
     def test_doc_reference_resolver_runs_no_lane(self):
         # #1219: the check job runs the resolver, its self-test and allowlist;
         # no proof lane reads them.
