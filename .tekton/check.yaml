@@ -27,11 +27,10 @@ spec:
   timeouts:
     pipeline: 75m
   workspaces:
+    # One task, one pod: an emptyDir holds the checkout without provisioning
+    # a PersistentVolumeClaim for every run.
     - name: source
-      volumeClaimTemplate:
-        spec:
-          accessModes: [ReadWriteOnce]
-          resources: {requests: {storage: 4Gi}}
+      emptyDir: {}
     - name: cache
       persistentVolumeClaim: {claimName: tuna-desktop-cache}
   pipelineSpec:
@@ -97,8 +96,10 @@ spec:
           steps:
             - name: clone
               image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              # A pod reserves the SUM of its steps' requests although the
+              # steps run one at a time: the clone asks for little.
               computeResources:
-                requests: {cpu: 100m, memory: 256Mi}
+                requests: {cpu: 50m, memory: 128Mi}
                 limits: {cpu: "1", memory: 1Gi}
               script: |
                 #!/bin/bash
@@ -123,8 +124,10 @@ spec:
                 git log -2 --oneline
             - name: check
               computeResources:
-                requests: {cpu: "2", memory: 4Gi}
-                limits: {cpu: "6", memory: 16Gi}
+                # Request near typical use; the limit lets the Rust build
+                # burst on an idle node.
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "8", memory: 16Gi}
               script: |
                 #!/bin/bash
                 set -euo pipefail
