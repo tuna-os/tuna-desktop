@@ -403,6 +403,42 @@ pub fn should_cancel_pending(pending: Option<Action>, logout_allowed: bool) -> b
     matches!(pending, Some(action) if !action_allowed(action, logout_allowed))
 }
 
+/// `org.gnome.desktop.screensaver restart-enabled`: whether the lock
+/// screen offers Restart… and Power Off… (gnome-shell 51.0
+/// `js/misc/systemActions.js` `_updatePowerOff` / `_updateReboot` gate
+/// both on it while the session is locked).
+pub const KEY_RESTART_ENABLED: &str = "restart-enabled";
+
+/// The screensaver settings when the schema carries `restart-enabled`.
+pub fn restart_settings() -> Option<gio::Settings> {
+    const SCHEMA: &str = "org.gnome.desktop.screensaver";
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .filter(|schema| schema.has_key(KEY_RESTART_ENABLED))
+        .map(|_| gio::Settings::new(SCHEMA))
+}
+
+/// `restart-enabled` now; false (the schema default) when absent.
+pub fn restart_enabled() -> bool {
+    use gio::prelude::SettingsExt;
+    restart_settings().is_some_and(|s| s.boolean(KEY_RESTART_ENABLED))
+}
+
+/// Whether the locked screen shows its power rows: `restart-enabled`
+/// is on and at least one of Restart / Power Off is offered by this
+/// session (`actions`) and allowed under `disable-log-out`.
+pub fn lock_power_actions_visible(
+    restart_enabled: bool,
+    actions: &[Action],
+    logout_allowed: bool,
+) -> bool {
+    restart_enabled
+        && actions.iter().any(|action| {
+            matches!(action, Action::Restart | Action::PowerOff)
+                && action_allowed(*action, logout_allowed)
+        })
+}
+
 /// Whether this shell runs inside another desktop.
 pub fn is_nested() -> bool {
     std::env::var("TUNA_SESSION_KIND").map_or(true, |kind| kind != "hardware")
@@ -1729,6 +1765,18 @@ mod tests {
                 Action::LogOut
             ]
         );
+    }
+
+    #[test]
+    fn lock_power_rows_follow_restart_enabled_and_policy() {
+        let hw = menu_actions(false);
+        assert!(!lock_power_actions_visible(false, hw, true));
+        assert!(lock_power_actions_visible(true, hw, true));
+        // disable-log-out denies Restart and Power Off.
+        assert!(!lock_power_actions_visible(true, hw, false));
+        // A nested session offers only Log Out, which never shows here.
+        assert!(!lock_power_actions_visible(true, menu_actions(true), true));
+        assert!(!lock_power_actions_visible(true, &[], true));
     }
 
     #[test]

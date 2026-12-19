@@ -2985,6 +2985,7 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    lock_ui.set_power_ui(power_ui.clone());
     // GNOME's lock screen lists unseen notifications by their policy
     // (unlockDialog.js NotificationsBox, #348), live while locked.
     {
