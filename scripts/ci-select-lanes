@@ -746,7 +746,9 @@ def select(event, run_number, size, changed, wf_lanes=None):
         if path == WORKFLOW_SELECTOR:
             reasons.append(f"{path}: reusable-workflow selector; check runs its tests")
             continue
-        if matches(path, FULL):
+        # Markdown docs under third-party/ (e.g. ROOST-PATCH.md) are not runtime inputs;
+        # let them fall through to NO_LANE's "*.md" rule instead of forcing every lane.
+        if matches(path, FULL) and not matches(path, ["third-party/*.md"]):
             return list(LANES), f"{path} is shared CI input: every lane"
         owned = next((lanes for pattern, lanes in OWNED
                       if fnmatch.fnmatchcase(path, pattern)), None)
