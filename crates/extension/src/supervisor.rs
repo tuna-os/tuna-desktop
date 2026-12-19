@@ -143,7 +143,6 @@ pub fn launch(manifest: &Manifest) -> io::Result<Launched> {
 pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Launched> {
     let lookup = |k: &str| std::env::var_os(k);
     let (ours, theirs) = UnixStream::pair()?;
-    let plan = sandbox::plan(manifest, &lookup);
     let env = environment(manifest, lookup);
     let mut command = Command::new(&manifest.exec);
     command
@@ -153,17 +152,23 @@ pub fn launch_with_stderr(manifest: &Manifest, stderr: Stdio) -> io::Result<Laun
         .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(output(manifest, crate::journal::INFO))
         .stderr(stderr);
-    let enforce = plan.clone();
-    // SAFETY: `enforce` allocates nothing and uses only syscalls.
-    unsafe {
-        command.pre_exec(move || enforce.enforce());
-    }
+    let status = if manifest.sandbox.is_some() {
+        let plan = sandbox::plan(manifest, &lookup);
+        let status = plan.status;
+        // SAFETY: `plan` allocates nothing and uses only syscalls.
+        unsafe {
+            command.pre_exec(move || plan.enforce());
+        }
+        status
+    } else {
+        Status::default()
+    };
     let child = command.spawn()?;
     limit(&child);
     Ok(Launched {
         child,
         socket: ours,
-        sandbox: plan.status,
+        sandbox: status,
     })
 }
 

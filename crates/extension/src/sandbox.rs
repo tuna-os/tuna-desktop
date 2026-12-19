@@ -153,7 +153,16 @@ pub fn private_dirs(
 }
 
 /// Resolve the rules for `manifest`. Creates the private directories.
+/// Without `[sandbox]`, returns an inert plan reporting "not sandboxed".
 pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>) -> Plan {
+    let Some(spec) = &manifest.sandbox else {
+        return Plan {
+            abi: 0,
+            paths: Vec::new(),
+            ports: Vec::new(),
+            status: Status::default(),
+        };
+    };
     let abi = landlock_abi();
     let mut paths = Vec::new();
     let mut add = |p: &Path, write: bool| {
@@ -173,12 +182,12 @@ pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>) -> P
             add(&dir, true);
         }
     }
-    for e in &manifest.sandbox.fs_read {
+    for e in &spec.fs_read {
         if let Some(p) = expand(e, lookup) {
             add(&p, false);
         }
     }
-    for e in &manifest.sandbox.fs_write {
+    for e in &spec.fs_write {
         if let Some(p) = expand(e, lookup) {
             add(&p, true);
         }
@@ -186,7 +195,7 @@ pub fn plan(manifest: &Manifest, lookup: &dyn Fn(&str) -> Option<OsString>) -> P
     Plan {
         abi,
         paths,
-        ports: manifest.sandbox.connect_ports(),
+        ports: spec.connect_ports(),
         status: Status {
             filesystem: abi >= 1,
             network: abi >= 4,
@@ -350,6 +359,26 @@ mod tests {
         assert!(dirs.contains(&rt.join("tuna/extensions/org.t.A")));
         assert!(dirs.contains(&home.join(".cache/tuna/extensions/org.t.A")));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn plan_without_table_is_unsandboxed() {
+        let base = std::env::temp_dir().join(format!("tuna-sandbox-none-{}", std::process::id()));
+        let (home, rt) = (base.join("home"), base.join("run"));
+        let lookup = |k: &str| -> Option<OsString> {
+            match k {
+                "HOME" => Some(home.clone().into_os_string()),
+                "XDG_RUNTIME_DIR" => Some(rt.clone().into_os_string()),
+                _ => None,
+            }
+        };
+        let p = plan(&manifest(""), &lookup);
+        assert_eq!(p.status, Status::default());
+        assert_eq!(p.status.describe(), "not sandboxed");
+        assert!(p.paths.is_empty());
+        assert!(p.ports.is_empty());
+        assert!(p.enforce().is_ok());
+        assert!(!base.exists());
     }
 
     #[test]

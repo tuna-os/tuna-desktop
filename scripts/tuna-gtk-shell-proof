@@ -3635,50 +3635,6 @@ if [ "$DOCK_ONLY" = 1 ]; then
     shell_stable_gate
     exit 0
 fi
-# The OS sandbox (docs/extensions.md, "Sandbox") grants an extension only
-# its manifest's exec file, so a stand-in wrapper declares what it reads
-# and execs. These helpers grant the binary directory (read) and the
-# artifacts (read-write), plus any extra `r:PATH` / `w:PATH` argument.
-# The proof keeps the sandbox on; there is no switch to turn it off.
-ext_proof_lists() {
-    ext_r="\"$1\", \"$ARTIFACTS\", "
-    ext_w="\"$ARTIFACTS\", "
-    shift
-    for ext_grant in "$@"; do
-        case "$ext_grant" in
-            r:*) ext_r="$ext_r\"${ext_grant#r:}\", " ;;
-            w:*) ext_w="$ext_w\"${ext_grant#w:}\", " ;;
-        esac
-    done
-}
-# ext_proof_grants BINDIR [r:PATH|w:PATH...]: a [sandbox] table on stdout,
-# for a manifest written whole.
-ext_proof_grants() {
-    ext_proof_lists "$@"
-    printf '\n[sandbox]\nfs-read = [%s]\nfs-write = [%s]\n' "$ext_r" "$ext_w"
-}
-# ext_proof_copy SRC EXEC BINDIR [r:PATH|w:PATH...]: an in-tree manifest on
-# stdout with its exec replaced and the grants merged into its existing
-# fs-read / fs-write arrays. A second [sandbox] table or a repeated key
-# would be a TOML error, so a missing key is added to the table, which the
-# in-tree manifests end with.
-ext_proof_copy() {
-    ext_src="$1" ext_exec="$2"
-    shift 2
-    ext_proof_lists "$@"
-    sed "s|^exec = .*|exec = \"$ext_exec\"|" "$ext_src" |
-        awk -v r="$ext_r" -v w="$ext_w" '
-            /^\[sandbox\]/ { sb = 1; seen = 1; print; next }
-            /^\[/ { sb = 0 }
-            sb && /^fs-read *= *\[/ { sub(/\[/, "[" r); hr = 1 }
-            sb && /^fs-write *= *\[/ { sub(/\[/, "[" w); hw = 1 }
-            { print }
-            END {
-                if (!seen) print "\n[sandbox]"
-                if (!hr) print "fs-read = [" r "]"
-                if (!hw) print "fs-write = [" w "]"
-            }'
-}
 extensions_gate() {
     EXT_BIN_DIR="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}"
     EXT_BIN="$EXT_BIN_DIR/tuna-extension-hello"
@@ -3806,7 +3762,6 @@ exec = "$EXT_OTHER_WRAP"
 api = 1
 capabilities = ["add-indicator"]
 EXT
-        ext_proof_grants "$EXT_BIN_DIR" >>"$EXT_OTHER_MANIFEST.new"
         mv -f "$EXT_OTHER_MANIFEST.new" "$EXT_OTHER_MANIFEST"
     }
     ext_witness_manifest "Before edit"
@@ -3838,7 +3793,6 @@ capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification
 [[supersedes-tray-item]]
 title = "Tuna Desktop Tray Probe"
 EXT
-    ext_proof_grants "$EXT_BIN_DIR" >>"$EXT_MANIFEST.new"
     mv -f "$EXT_MANIFEST.new" "$EXT_MANIFEST"
     ext_retry ext_field "$EXT_ID" state running || ext_fail "the pre-enabled sample did not start on install"
     ext_retry ext_shows showing "Hello" || ext_fail "the extension's indicator never showed"
@@ -3937,7 +3891,6 @@ exec = "$EXT_DEV_WRAP"
 api = 1
 capabilities = ["add-indicator"]
 EXT
-        ext_proof_grants "$EXT_BIN_DIR" >>"$EXT_DEV_MANIFEST"
         ext_absent "$EXT_DEV_ID" || ext_fail "the development ID was already listed"
         EXT_SETTINGS_BEFORE=$(gsettings list-recursively org.tuna.shell.extensions)
         "$EXT_CLI" dev "$EXT_DEV_MANIFEST" >"$ARTIFACTS/ext-dev.stdout" 2>"$EXT_DEV_STDERR" &
@@ -4005,7 +3958,6 @@ exec = "$EXT_BIN"
 api = 1
 capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification"]
 EXT
-        ext_proof_grants "${EXT_BIN%/*}" >>"$ext_dir/org.tuna.extensions.$ext_name.toml"
     done
     guard_fail() {
         tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
@@ -4082,8 +4034,7 @@ valent_gate() {
     mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_HOME/tuna/extensions"
     printf '[Desktop Entry]\nType=Application\nName=Valent\nExec=true\nNoDisplay=true\n' \
         >"$XDG_DATA_HOME/applications/org.tunaos.valent.desktop"
-    ext_proof_copy "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" "$VALENT_BIN" \
-        "${VALENT_BIN%/*}" "r:$XDG_DATA_HOME/applications" >"$VALENT_MANIFEST"
+    sed "s|^exec = .*|exec = \"$VALENT_BIN\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Valent.toml" >"$VALENT_MANIFEST"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['org.tuna.extensions.Valent']"
     # Open Quick Settings, then the tile's menu.
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
@@ -4172,8 +4123,7 @@ command_menu_gate() {
         "$CMD_SCHEMAS" "${GSETTINGS_BACKEND:-dconf}" "$CMD_BIN" >"$CMD_WRAP"
     chmod +x "$CMD_WRAP"
     CMD_MANIFEST="$XDG_DATA_HOME/tuna/extensions/org.tuna.extensions.CommandMenu.toml"
-    ext_proof_copy "$ROOT/share/tuna/extensions/org.tuna.extensions.CommandMenu.toml" "$CMD_WRAP" \
-        "${CMD_BIN%/*}" >"$CMD_MANIFEST"
+    sed "s|^exec = .*|exec = \"$CMD_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.CommandMenu.toml" >"$CMD_MANIFEST"
     cmd_set() { gsettings --schemadir "$CMD_SCHEMAS" set org.gnome.shell.extensions.custom-command-list "$1" "$2"; }
     CMD_DUMP="$ARTIFACTS/a11y-command-menu.json"
     cmd_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$CMD_DUMP" 20 >/dev/null 2>&1; }
@@ -4363,8 +4313,7 @@ tailscale_gate() {
         # socket path, so there is nothing to point.
         printf '#!/bin/sh\nTUNA_TAILSCALE_SOCKET="%s" exec "%s"\n' "$TS_SOCK" "$TS_BIN" >"$TS_WRAP"
         chmod +x "$TS_WRAP"
-        ext_proof_copy "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" "$TS_WRAP" \
-            "${TS_BIN%/*}" "w:$TS_SOCK_DIR" >"$TS_MANIFEST"
+        sed "s|^exec = .*|exec = \"$TS_WRAP\"|" "$ROOT/share/tuna/extensions/org.tuna.extensions.Tailscale.toml" >"$TS_MANIFEST"
     fi
     # The logo, where an image installs it under its data dir.
     mkdir -p "$TS_ICONS"
@@ -4483,7 +4432,6 @@ exec = "$DEC_WRAP"
 api = 1
 capabilities = ["decorate-shell"]
 EXT
-    ext_proof_grants "${DEC_BIN%/*}" >>"$DEC_MANIFEST"
     dec_battery() {
         gdbus call --system --dest org.freedesktop.UPower \
             --object-path /org/freedesktop/UPower/devices/DisplayDevice \

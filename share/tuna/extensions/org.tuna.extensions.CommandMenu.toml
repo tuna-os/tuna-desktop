@@ -41,12 +41,3 @@ subtitle = "An icon name, shown when the button is set to icon"
 [[settings.row]]
 widget = "command-list"
 title = "Commands"
-
-# What the extension asks of the OS sandbox (docs/extensions.md, "Sandbox").
-# Runs the user's own commands, so it gets broad grants: the home
-# directory and /tmp read-write, /var read, the runtime directory
-# read-write (dconf, sockets). TCP stays denied: Landlock cannot tell
-# which ports a user's command needs, so network commands fail here.
-[sandbox]
-fs-read = ["/var"]
-fs-write = ["~/", "/tmp", "$XDG_RUNTIME_DIR/"]

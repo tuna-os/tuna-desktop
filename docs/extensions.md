@@ -305,9 +305,13 @@ address space.
 
 ### Sandbox
 
-Each extension is confined by the OS, not only by the broker
-(`crates/extension/src/sandbox.rs`), with **Landlock** applied between
-`fork` and `exec` so the rules survive the exec:
+An extension whose manifest declares `[sandbox]` is confined by the OS,
+not only by the broker (`crates/extension/src/sandbox.rs`), with
+**Landlock** applied between `fork` and `exec` so the rules survive the
+exec. An empty `[sandbox]` table means the default deny below;
+extensions without the table, including all in-tree extensions for now,
+run unconfined (`supervisor::Launched::sandbox` reports `"not
+sandboxed"`):
 
 - Filesystem: read-only `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`, `/opt`,
   `/proc`, `/sys` and `/dev`, the extension's own binary, and a read-write
@@ -340,10 +344,8 @@ fs-write = []
 net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
 ```
 
-The in-tree extensions declare theirs in `share/tuna/extensions/*.toml`.
-Custom Command Menu runs the user's own commands, so it gets broad grants
-(`~/` and `/tmp` read-write, `/var` read, the runtime directory
-read-write); it declares no ports, so commands that need TCP fail.
+Porting the in-tree extensions (`share/tuna/extensions/*.toml`) to
+declared needs is a follow-up, so they run unconfined for now.
 
 Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).

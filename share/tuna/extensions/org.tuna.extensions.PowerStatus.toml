@@ -8,7 +8,3 @@ api = 1
 capabilities = ["add-panel-menu"]
 license = "GPL-3.0-or-later"
 gnome-uuid = ["power-status-color@projectbluefin.io"]
-
-# What the extension asks of the OS sandbox (docs/extensions.md, "Sandbox").
-[sandbox]
-fs-read = []

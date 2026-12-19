@@ -18,7 +18,3 @@ gnome-uuid = ["tailscale-gnome-qs@tailscale-qs.github.io"]
 [[supersedes-tray-item]]
 id = "tailscale"
 process = "tailscale"
-
-# What the extension asks of the OS sandbox (docs/extensions.md, "Sandbox").
-[sandbox]
-fs-read = ["/run/tailscale"]

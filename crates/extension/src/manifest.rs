@@ -29,7 +29,9 @@
 //! ```
 //!
 //! An extension's operating-system needs go in `[sandbox]`
-//! ([`SandboxSpec`]). Everything is denied unless declared:
+//! ([`SandboxSpec`]). Adding `[sandbox]` (even empty) opts in to
+//! Landlock, denying everything unless declared; omitting the table
+//! leaves the extension unconfined:
 //!
 //! ```toml
 //! [sandbox]
@@ -80,7 +82,7 @@ struct Raw {
     #[serde(default)]
     settings: Option<SettingsSpec>,
     #[serde(default)]
-    sandbox: SandboxSpec,
+    sandbox: Option<SandboxSpec>,
 }
 
 /// A validated manifest.
@@ -103,8 +105,9 @@ pub struct Manifest {
     pub supersedes_tray_items: Vec<SupersedeRule>,
     /// What the Extensions window shows as the extension's settings.
     pub settings: Option<SettingsSpec>,
-    /// What the extension asks of the OS sandbox beyond the default.
-    pub sandbox: SandboxSpec,
+    /// What the extension asks of the OS sandbox beyond the default, or
+    /// `None` when the manifest does not opt in to Landlock.
+    pub sandbox: Option<SandboxSpec>,
 }
 
 /// Most entries one `[sandbox]` list may carry.
@@ -404,7 +407,9 @@ impl Manifest {
         if let Some(settings) = &raw.settings {
             settings.validate()?;
         }
-        raw.sandbox.validate()?;
+        if let Some(sandbox) = &raw.sandbox {
+            sandbox.validate()?;
+        }
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -481,8 +486,13 @@ process = "tailscale"
             "{base}[sandbox]\nfs-read = [\"~/.config/syncthing\"]\nnet-connect = [\"127.0.0.1:8384\"]\n"
         );
         let m = Manifest::parse(&ok, &p, true).unwrap();
-        assert_eq!(m.sandbox.connect_ports(), vec![8384]);
-        assert!(Manifest::parse(base, &p, true).unwrap().sandbox.is_empty());
+        assert_eq!(m.sandbox.unwrap().connect_ports(), vec![8384]);
+        assert!(Manifest::parse(base, &p, true).unwrap().sandbox.is_none());
+        let empty = format!("{base}[sandbox]\n");
+        assert!(Manifest::parse(&empty, &p, true)
+            .unwrap()
+            .sandbox
+            .is_some_and(|s| s.is_empty()));
         for bad in [
             "fs-read = [\"relative\"]",
             "fs-read = [\"/a/../b\"]",

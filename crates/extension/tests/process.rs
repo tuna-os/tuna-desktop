@@ -254,8 +254,16 @@ fn home_is_unreadable_without_fs_read_and_readable_with_it() {
     if std::env::var_os("HOME").is_none() {
         return;
     }
-    assert_eq!(probe("ReadHome", ""), 3);
+    assert_eq!(probe("ReadHome", "[sandbox]\n"), 3);
     assert_eq!(probe("ReadHome", "[sandbox]\nfs-read = [\"~/\"]\n"), 0);
+}
+
+#[test]
+fn an_extension_without_a_sandbox_table_is_not_confined() {
+    if std::env::var_os("HOME").is_none() {
+        return;
+    }
+    assert_eq!(probe("ReadHome", ""), 0);
 }
 
 #[test]
@@ -266,7 +274,7 @@ fn loopback_connect_needs_net_connect() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let id = format!("Connect{port}");
-    assert_eq!(probe(&id, ""), 3);
+    assert_eq!(probe(&id, "[sandbox]\n"), 3);
     let allow = format!("[sandbox]\nnet-connect = [\"127.0.0.1:{port}\"]\n");
     assert_eq!(probe(&id, &allow), 0);
 }
@@ -294,7 +302,7 @@ fn a_wrapper_needs_fs_read_for_what_it_execs() {
         let Launched { mut child, .. } = launch(&m).expect("launch");
         child.wait().unwrap().code().unwrap_or(-1)
     };
-    assert_eq!(run(""), 126);
+    assert_eq!(run("[sandbox]\n"), 126);
     let allow = format!("[sandbox]\nfs-read = [\"{}\"]\n", bin_dir.display());
     assert_eq!(run(&allow), 3);
 }
