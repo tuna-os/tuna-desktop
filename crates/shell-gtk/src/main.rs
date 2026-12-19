@@ -4325,7 +4325,23 @@ fn build(app: &adw::Application) {
                             model.fixed_workspace_count(),
                         );
                         let focused = model.windows().iter().find(|w| w.active).map(|w| w.id);
-                        if workspace != active {
+                        let prepend = matches!(action, Action::MoveToWorkspace(t)
+                        if keybindings::prepends_on_move(
+                            t,
+                            active,
+                            model.workspaces(),
+                            model.fixed_workspace_count(),
+                        )) && focused.is_some();
+                        if prepend {
+                            // GNOME prepends a workspace; the compositor does
+                            // the insert, move and follow.
+                            if let Some(id) = focused {
+                                let _ = control.window_action(
+                                    id,
+                                    tuna_shell_control::WindowAction::MoveToWorkspaceLeft,
+                                );
+                            }
+                        } else if workspace != active {
                             if matches!(action, Action::MoveToWorkspace(_)) {
                                 // Mutter moves the window and follows it.
                                 let Some(id) = focused else { return };
@@ -4344,7 +4360,9 @@ fn build(app: &adw::Application) {
                                 .windows()
                                 .iter()
                                 .map(|w| {
-                                    if moved && w.active {
+                                    if prepend {
+                                        keybindings::prepended_workspace(w.workspace, w.active)
+                                    } else if moved && w.active {
                                         workspace
                                     } else {
                                         w.workspace
