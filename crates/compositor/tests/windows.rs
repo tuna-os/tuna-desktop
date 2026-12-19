@@ -8610,6 +8610,115 @@ fn secondary_output_windows_are_sticky_and_unstick_onto_the_active_workspace() {
     assert_eq!(f.manager.model().window(f.id_a).unwrap().workspace, home);
 }
 
+/// Per-monitor slide distance and output clipping (`workspaces-only-on-primary`
+/// false vs true; GNOME 51 `workspaceAnimation.js:17-24,201-212,275-300,410-423`).
+#[test]
+fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_own_width() {
+    let mut f = two_windows();
+    f.comp.state.add_output("primary", None, 1280, 800);
+    f.comp.state.add_output("secondary", None, 800, 600);
+    f.manager.reconcile(&mut f.comp.state);
+    let beta = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.move_window(f.id_b, 1380 - beta.loc.x, 0));
+    f.manager.reconcile(&mut f.comp.state);
+
+    let t0 = std::time::Duration::from_secs(10);
+    let half = t0 + std::time::Duration::from_millis(125);
+    let on = tuna_shell_control::MotionPolicy::default();
+
+    // Primary-only: secondary stays at dx 0 and neither output clips.
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t0);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t0);
+    assert!(f.manager.workspace_slide_mut().step(half));
+    let expected_primary = -(0.875 * f64::from(1280 + 100)).round() as i32;
+    assert_eq!(f.manager.slide_dx(f.id_a), expected_primary);
+    assert_eq!(f.manager.slide_dx(f.id_b), 0);
+    assert_eq!(f.manager.slide_output_rect(f.id_a), None);
+    assert_eq!(f.manager.slide_output_rect(f.id_b), None);
+    assert!(!f
+        .manager
+        .workspace_slide_mut()
+        .step(t0 + std::time::Duration::from_millis(250)));
+
+    // Switch back to workspace 0 before testing every-output.
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    let t1 = std::time::Duration::from_secs(20);
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t1);
+    assert!(!f
+        .manager
+        .workspace_slide_mut()
+        .step(t1 + std::time::Duration::from_millis(250)));
+
+    // Every output: each window slides by its own output's width + 100 and clips to it.
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    let t2 = std::time::Duration::from_secs(30);
+    let half2 = t2 + std::time::Duration::from_millis(125);
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t2);
+    assert!(f.manager.workspace_slide_mut().step(half2));
+    let expected_secondary = -(0.875 * f64::from(800 + 100)).round() as i32;
+    assert_eq!(f.manager.slide_dx(f.id_a), expected_primary);
+    assert_eq!(f.manager.slide_dx(f.id_b), expected_secondary);
+    assert_ne!(f.manager.slide_dx(f.id_a), f.manager.slide_dx(f.id_b));
+    assert_eq!(
+        f.manager.slide_output_rect(f.id_a),
+        Some(smithay::utils::Rectangle::new(
+            (0, 0).into(),
+            (1280, 800).into()
+        ))
+    );
+    assert_eq!(
+        f.manager.slide_output_rect(f.id_b),
+        Some(smithay::utils::Rectangle::new(
+            (1280, 0).into(),
+            (800, 600).into()
+        ))
+    );
+
+    // Reduced motion / fade-only keeps dx == 0 on every output.
+    let fade = tuna_shell_control::MotionPolicy {
+        level: tuna_shell_control::motion::MotionLevel::FadeOnly,
+        ..Default::default()
+    };
+    let t3 = std::time::Duration::from_secs(40);
+    let half3 = t3 + std::time::Duration::from_millis(125);
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, fade, false, t3);
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, fade, false, t3);
+    assert!(f.manager.workspace_slide_mut().step(half3));
+    assert_eq!(f.manager.slide_dx(f.id_a), 0);
+    assert_eq!(f.manager.slide_dx(f.id_b), 0);
+}
+
 /// The lock takes the keyboard as it engages, not at the first key: an
 /// application behind the lock gets wl_keyboard.leave at once, and with
 /// no lock surface up nobody holds focus. Unlock hands the keyboard back
@@ -9935,4 +10044,79 @@ fn super_shift_w_cycles_open_window_position() {
             OpenWindowPosition::Right
         ]
     );
+}
+
+fn strip_titles(f: &Fixture) -> Vec<String> {
+    let mut windows: Vec<_> = f
+        .manager
+        .model()
+        .windows()
+        .map(|w| (w.id, w.title.clone()))
+        .collect();
+    windows.sort_by_key(|(id, _)| f.manager.geometry(*id).unwrap().loc.x);
+    windows.into_iter().map(|(_, title)| title).collect()
+}
+
+fn tap_super(f: &mut Fixture, keys: &[u32]) {
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    for key in keys {
+        press(&mut f.manager, &mut f.comp, *key);
+    }
+    press(&mut f.manager, &mut f.comp, T_KEYCODE);
+    release(&mut f.manager, &mut f.comp, T_KEYCODE);
+    for key in keys.iter().rev() {
+        release(&mut f.manager, &mut f.comp, *key);
+    }
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+}
+
+#[test]
+fn take_mode_drops_taken_windows_as_columns() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let titles = |f: &Fixture| strip_titles(f);
+    assert_eq!(titles(&f), vec!["alpha", "beta", "gamma"]);
+    let id_of = |f: &Fixture, title: &str| {
+        f.manager
+            .model()
+            .windows()
+            .find(|w| w.title == title)
+            .unwrap()
+            .id
+    };
+    let (a, b, g) = (id_of(&f, "alpha"), id_of(&f, "beta"), id_of(&f, "gamma"));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows(), &[a]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    tap_super(&mut f, &[CTRL_LEFT_KEYCODE]);
+    assert_eq!(f.manager.taken_windows(), &[a, b]);
+    assert_eq!(
+        titles(&f),
+        vec!["alpha", "beta", "gamma"],
+        "taking moves nothing"
+    );
+    assert!(f.manager.focus(&mut f.comp.state, Some(g)));
+    tap_super(&mut f, &[]);
+    assert!(f.manager.taken_windows().is_empty());
+    assert_eq!(titles(&f), vec!["gamma", "alpha", "beta"]);
+}
+
+#[test]
+fn take_mode_drops_in_place_and_clears_on_mode_change() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let before = strip_titles(&f);
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows().len(), 1);
+    tap_super(&mut f, &[]);
+    assert!(f.manager.taken_windows().is_empty());
+    assert_eq!(strip_titles(&f), before);
+    tap_super(&mut f, &[]);
+    assert_eq!(f.manager.taken_windows().len(), 1);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(f.manager.taken_windows().is_empty());
 }

@@ -12,6 +12,8 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 # `process` for prlimit on launched extensions, `stdio` for the SDK's
 # stdin hand-off.
 rustix = { workspace = true, features = ["stdio"] }
+# Landlock is three raw syscalls; no wrapper crate.
+libc = "0.2"
 
 # A minimal extension: the documented sample, and the hostile
 # behaviours the process-level containment tests launch.

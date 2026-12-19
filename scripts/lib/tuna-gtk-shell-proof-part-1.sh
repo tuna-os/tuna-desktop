@@ -2885,12 +2885,14 @@ showing "$ARTIFACTS/a11y-qs-bt-two.json" "2 Connected" ||
 pass G-QS-BT-MENU "the Bluetooth menu lists paired devices as GNOME does and connects one"
 
 # Printers (#362 P-ST-10): the menu lists one compact row per printer
-# from the CUPS stub; a row opens the queue window with GNOME's rows
-# (model, location, address, status, ink), the stopped printer's error
-# banner and Restart, the active job with Cancel, and the Test Page,
-# Clean Print Heads, Use Printer by Default, Clear All and Remove
-# Printer actions. The stub's call log proves live discovery and that
-# Cancel and Test Page reach the server.
+# from the CUPS stub; a row opens GNOME Settings on Printers, which owns
+# adding, removing and managing them. The stub's call log proves live
+# discovery, and a stand-in gnome-control-center records its arguments.
+cat >"$ARTIFACTS/bin/gnome-control-center" <<GCC
+#!/bin/sh
+echo "\$*" >>"$ARTIFACTS/gnome-control-center-calls"
+GCC
+chmod +x "$ARTIFACTS/bin/gnome-control-center"
 # Line-count marker: the panel queries at construction and the tile ticks,
 # so only queries AFTER the press prove the menu-open refresh (f118's
 # presence assertions passed vacuously on startup evidence).
@@ -2913,42 +2915,14 @@ for name in "OfficeJet Pro (Default) — Ready — 1 Job" "LabelPrinter — Stop
     showing "$ARTIFACTS/a11y-qs-printers-menu.json" "$name" ||
         fail G-QS-PRINTERS "no '$name' in the Printers menu"
 done
-qs_press "OfficeJet Pro (Default) — Ready — 1 Job" printers-window ||
-    fail G-QS-PRINTERS "could not open the queue window"
-sleep 1
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-printers-window.json" 20 ||
-    fail G-QS-PRINTERS "queue window dump failed"
-scrot "$ARTIFACTS/15d-printers-window.png" >/dev/null
-for name in "Printers" "OfficeJet Pro (Default)" "LabelPrinter" "HP OfficeJet Pro 9020" \
-    "Front Office" "usb://HP/OfficeJet%20Pro?serial=CN123" \
-    "Black 80%, Cyan 60%, Magenta 55%, Yellow 40%" "Restart" \
-    "Quarterly Report — proof-user — Printing" "Test Page" "Clean Print Heads" \
-    "Use Printer by Default" "Clear All" "Remove Printer" "No Active Printer Jobs" \
-    "Add Printer…" "Refresh"; do
-    showing "$ARTIFACTS/a11y-qs-printers-window.json" "$name" ||
-        fail G-QS-PRINTERS "no '$name' in the queue window"
-done
-# The stopped printer's banner carries GNOME's restart advice.
-jq -e 'any(.[]; .showing and (.name | contains("Out of paper")))' \
-    "$ARTIFACTS/a11y-qs-printers-window.json" >/dev/null ||
-    fail G-QS-PRINTERS "no Out of paper banner on the stopped printer"
-qs_press "Cancel" printers-cancel || fail G-QS-PRINTERS "could not press Cancel"
-for _ in $(seq 1 20); do grep -qE "^[0-9.]+ Cancel-Job id=42$" "$TUNA_STUB_CUPS_LOG" 2>/dev/null && break; sleep 0.5; done
-grep -qE "^[0-9.]+ Cancel-Job id=42$" "$TUNA_STUB_CUPS_LOG" ||
-    fail G-QS-PRINTERS "Cancel did not reach CUPS as Cancel-Job 42"
-qs_press "Test Page" printers-test || fail G-QS-PRINTERS "could not press Test Page"
-for _ in $(seq 1 20); do grep -qE "^[0-9.]+ Print-Job " "$TUNA_STUB_CUPS_LOG" 2>/dev/null && break; sleep 0.5; done
-grep -qE "^[0-9.]+ Print-Job " "$TUNA_STUB_CUPS_LOG" ||
-    fail G-QS-PRINTERS "Test Page did not reach CUPS as Print-Job"
-qs_press "Close" printers-close || fail G-QS-PRINTERS "could not close the queue window"
-"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-printers-closed.json" 20 ||
-    fail G-QS-PRINTERS "post-close dump failed"
-if showing "$ARTIFACTS/a11y-qs-printers-closed.json" "Quarterly Report — proof-user — Printing"; then
-    fail G-QS-PRINTERS "the queue window is still open after Close"
-fi
-pass G-QS-PRINTERS "the Printers menu lists the print server's printers, and the queue window shows jobs and drives Cancel and Test Page"
-sleep 1
-xdotool key Escape
+rm -f "$ARTIFACTS/gnome-control-center-calls"
+qs_press "OfficeJet Pro (Default) — Ready — 1 Job" printers-settings ||
+    fail G-QS-PRINTERS "could not press the printer row"
+for _ in $(seq 1 20); do grep -qx printers "$ARTIFACTS/gnome-control-center-calls" 2>/dev/null && break; sleep 0.5; done
+grep -qx printers "$ARTIFACTS/gnome-control-center-calls" ||
+    fail G-QS-PRINTERS "the printer row did not open GNOME Settings on Printers"
+rm -f "$ARTIFACTS/bin/gnome-control-center"
+pass G-QS-PRINTERS "the Printers menu lists the print server's printers, and a row opens GNOME Settings on Printers"
 sleep 1
 
 # With the print server gone the menu says "No Print Service" (tile and

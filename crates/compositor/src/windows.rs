@@ -764,6 +764,9 @@ pub struct WindowManager {
     focus_indicator: FocusIndicator,
     /// Where scroll mode opens new windows (PaperWM `open-window-position`).
     open_position: OpenWindowPosition,
+    /// Windows picked up in take mode (PaperWM `take-window`), in the
+    /// order they were taken; they keep their slots until dropped.
+    taken: Vec<u64>,
     /// `org.gnome.desktop.a11y.interface high-contrast`.
     high_contrast: bool,
     /// The PaperWM-style selection: the window it marks and its spring in
@@ -867,6 +870,48 @@ pub struct WindowManager {
 }
 
 impl WindowManager {
+    /// The output whose own slide moves `id` when workspaces are on every
+    /// output; `None` keeps the primary's distance (`workspaces-only-on-primary`).
+    fn slide_output(&self, id: u64) -> Option<crate::workspace_policy::OutputBounds> {
+        if self.workspace_policy.only_on_primary {
+            return None;
+        }
+        let g = self.windows.get(&id)?.geometry;
+        crate::workspace_policy::output_of(
+            (g.loc.x, g.loc.y, g.size.w, g.size.h),
+            &self.workspace_outputs,
+        )
+        .copied()
+    }
+
+    /// `id`'s slide placement this frame on its own output.
+    fn frame_slide_placement(
+        &self,
+        id: u64,
+        workspace: u32,
+    ) -> Option<crate::workspace_slide::Placement> {
+        match self.slide_output(id) {
+            Some(output) => self
+                .workspace_slide
+                .frame_placement_on(workspace, output.width),
+            None => self.workspace_slide.frame_placement(workspace),
+        }
+    }
+
+    /// Logical output rectangle to clip `id` to while a per-monitor slide is
+    /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
+    pub fn slide_output_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
+        if !self.workspace_slide.running() || self.on_all_workspaces(id) {
+            return None;
+        }
+        self.slide_output(id).map(|output| {
+            Rectangle::new(
+                (output.x, output.y).into(),
+                (output.width, output.height).into(),
+            )
+        })
+    }
+
     fn on_all_workspaces(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|window| {
             window.sticky
@@ -1114,6 +1159,7 @@ impl WindowManager {
             strip_widths: HashMap::new(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
+            taken: Vec::new(),
             high_contrast: false,
             selection: None,
             mode_writes: Vec::new(),
@@ -2027,7 +2073,7 @@ impl WindowManager {
                 let mut geometry = self.shifted(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
-                    geometry.loc.x += self.workspace_slide.frame_placement(workspace)?.dx;
+                    geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
                 }
                 Some((*id, window.surface.clone(), geometry))
             })
@@ -2043,8 +2089,8 @@ impl WindowManager {
         self.windows
             .iter()
             .find(|(id, w)| w.surface == *window && !self.on_all_workspaces(**id))
-            .and_then(|(id, _)| self.model.window(*id))
-            .and_then(|entry| self.workspace_slide.frame_placement(entry.workspace))
+            .and_then(|(id, _)| Some((*id, self.model.window(*id)?.workspace)))
+            .and_then(|(id, workspace)| self.frame_slide_placement(id, workspace))
             .map_or(1.0, |placement| placement.alpha)
     }
 
@@ -2181,7 +2227,7 @@ impl WindowManager {
         }
         self.model
             .window(id)
-            .and_then(|entry| self.workspace_slide.frame_placement(entry.workspace))
+            .and_then(|entry| self.frame_slide_placement(id, entry.workspace))
             .map_or(0, |placement| placement.dx)
     }
 
@@ -8589,6 +8635,11 @@ impl WindowManager {
         self.open_position = position;
     }
 
+    /// Windows currently picked up in take mode, in the order taken.
+    pub fn taken_windows(&self) -> &[u64] {
+        &self.taken
+    }
+
     /// Apply `org.tuna.shell.strip focus-indicator`.
     pub fn set_focus_indicator(&mut self, indicator: FocusIndicator) {
         self.focus_indicator = indicator;
@@ -9321,6 +9372,57 @@ impl WindowManager {
         self.finish_strip_change(state, workspace, columns)
     }
 
+    /// PaperWM take mode. With nothing taken, or with `add`, the focused
+    /// strip window is picked up; otherwise the taken windows drop.
+    fn take_or_drop(&mut self, state: &mut State, add: bool) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, workspace, mut columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        if self.taken.is_empty() || add {
+            if !self.taken.contains(&focused) {
+                self.taken.push(focused);
+            }
+            eprintln!("tuna-compositor: take-mode taken {}", self.taken.len());
+            return true;
+        }
+        let taken: Vec<u64> = std::mem::take(&mut self.taken)
+            .into_iter()
+            .filter(|id| Self::strip_locate(&columns, *id).is_some())
+            .collect();
+        eprintln!("tuna-compositor: take-mode dropped {}", taken.len());
+        if taken.is_empty() {
+            return true;
+        }
+        // Take each window out of its column, keeping that column's width
+        // for the column it becomes.
+        let mut moved = Vec::new();
+        let before: Vec<u64> = columns[..column].iter().map(|c| c.0).collect();
+        for id in &taken {
+            let Some((c, t)) = Self::strip_locate(&columns, *id) else {
+                continue;
+            };
+            moved.push((columns[c].0, *id));
+            columns[c].1.remove(t);
+            if columns[c].1.is_empty() {
+                columns.remove(c);
+            }
+        }
+        // Right of the focused column when it survives, else where it was.
+        let index = match Self::strip_locate(&columns, focused) {
+            Some((c, _)) => c + 1,
+            None => columns.iter().filter(|c| before.contains(&c.0)).count(),
+        };
+        let mut block = Vec::new();
+        for (source, id) in moved {
+            let new = self.split_strip_column(source);
+            self.set_strip_height(id, TileHeight::AUTO);
+            block.push((new, vec![id]));
+        }
+        columns.splice(index..index, block);
+        self.finish_strip_change(state, workspace, columns)
+    }
+
     /// niri `consume-window-into-column`: the top window of the next
     /// column joins the bottom of the focused one.
     fn consume_into_column(&mut self, state: &mut State) -> bool {
@@ -9539,6 +9641,7 @@ impl WindowManager {
         self.strip_gesture = None;
         // The selection appears on the focused column, never springs in.
         self.selection = None;
+        self.taken.clear();
         self.mode = if scroll {
             SessionMode::Scroll
         } else {
@@ -12112,6 +12215,12 @@ impl WindowManager {
                     "tuna-compositor: open-window-position now {:?}",
                     self.open_position
                 );
+            }
+            // PaperWM's take mode: Super+T picks the focused window up,
+            // Super+Ctrl+T adds another, and Super+T again drops them all
+            // as columns right of the focused column.
+            T_KEYCODE if !shift && !alt => {
+                self.take_or_drop(state, ctrl);
             }
             // Cycle width presets (Alt: backwards), Shift for heights.
             R_KEYCODE if !ctrl => {

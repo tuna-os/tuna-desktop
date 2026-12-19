@@ -318,12 +318,52 @@ variable is passed either.
 Resource limits apply: no core dumps, 256 open files, and 2 GiB of
 address space.
 
-v1 does not sandbox the filesystem or the network. Extensions run as the
-user, so a Tailscale or Syncthing extension can reach its daemon's local
-socket or port. Same-user processes are out of scope
-([ADR 0010](adr/0010-same-uid-trusted-identity.md)). The boundary v1
-enforces is what an extension can do *to the shell*. A per-extension
-systemd scope or bubblewrap profile is further work.
+### Sandbox
+
+An extension whose manifest declares `[sandbox]` is confined by the OS,
+not only by the broker (`crates/extension/src/sandbox.rs`), with
+**Landlock** applied between `fork` and `exec` so the rules survive the
+exec. An empty `[sandbox]` table means the default deny below;
+extensions without the table, including all in-tree extensions for now,
+run unconfined (`supervisor::Launched::sandbox` reports `"not
+sandboxed"`):
+
+- Filesystem: read-only `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`, `/opt`,
+  `/proc`, `/sys` and `/dev`, the extension's own binary, and a read-write
+  private directory under `$XDG_RUNTIME_DIR/tuna/extensions/<id>` and
+  `$XDG_CACHE_HOME/tuna/extensions/<id>`. Everything else, including
+  `$HOME`, is denied unless declared.
+  Only the manifest's `exec` file is granted, so a wrapper script must
+  declare in `fs-read` whatever it reads or execs.
+- TCP: bind and connect are denied (Landlock ABI 4, kernel 6.7 or later),
+  except the ports in `net-connect`. Landlock filters by port only.
+- On an older kernel the extension still runs with whatever the ABI
+  offers, and `supervisor::Launched::sandbox` reports "not sandboxed" or
+  the missing part.
+- **Not filtered:** Unix-socket connects, including the session bus and a
+  daemon's local socket. An extension can still reach any service whose
+  socket it can open.
+
+Not shipped yet: there is no cgroup scope (the 2 GiB address-space limit
+above is the only memory bound, and a memory hog is not handled
+specially), no `dbus-talk` key (it is refused as an unknown key), and the
+Extensions window does not list the declared needs.
+
+Needs beyond the default are declared in the manifest. The keys are
+append-only and unknown keys are still refused:
+
+```toml
+[sandbox]
+fs-read = ["~/.config/syncthing"]   # absolute, ~/ or $XDG_RUNTIME_DIR/
+fs-write = []
+net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
+```
+
+Porting the in-tree extensions (`share/tuna/extensions/*.toml`) to
+declared needs is a follow-up, so they run unconfined for now.
+
+Same-user processes are out of scope
+([ADR 0010](adr/0010-same-uid-trusted-identity.md)).
 
 ### Decorating shell controls
 
