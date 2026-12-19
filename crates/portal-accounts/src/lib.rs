@@ -9,8 +9,8 @@
 //! consent dialog yet, an app without a grant is refused and no account is
 //! reported.
 //! Follow-ups: the shell consent dialog, the Settings → Apps revocation
-//! row, the browser OAuth device flow behind `SignIn`, and the Flatpak test-app journey. No proof lane runs the
-//! binary yet.
+//! row, the browser OAuth device flow behind `SignIn`, and the Flatpak
+//! test-app journey. No proof lane runs the binary yet.
 
 pub mod caller;
 pub mod core;

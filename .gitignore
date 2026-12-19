@@ -10,3 +10,6 @@ __pycache__/
 
 # Proof output written by CI and local proof runs.
 /gtk-shell-artifacts/
+
+# Fontconfig cache written by local runs.
+/.fontconfig/
