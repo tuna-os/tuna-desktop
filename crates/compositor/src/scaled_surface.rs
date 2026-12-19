@@ -351,8 +351,8 @@ impl RenderElement<GlesRenderer> for ScaledSurface {
     }
 
     fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
-        // A mipmapped draw is not the client's buffer on a plane.
-        if self.mipmap.is_some() {
+        // A mipmapped or clipped draw is not the whole client buffer on a plane.
+        if self.mipmap.is_some() || self.clip.is_some() {
             return None;
         }
         self.element.underlying_storage(renderer)

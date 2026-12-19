@@ -65,7 +65,8 @@ WORKFLOWS = {
     ],
     "bench": [
         ".github/workflows/bench-vs-gnome.yml", "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
-        "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py", "scripts/lib/bench-vs-gnome-tests.py",
+        "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py", "scripts/lib/bench_parity.py",
+        "scripts/lib/bench-vs-gnome-tests.py",
     ],
     "corral-tools": [
         "scripts/tuna-corral-visual-capture", "scripts/tuna-corral-journey", "scripts/tuna-corral-guest-cpu",

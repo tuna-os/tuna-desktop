@@ -870,6 +870,48 @@ pub struct WindowManager {
 }
 
 impl WindowManager {
+    /// The output whose own slide moves `id` when workspaces are on every
+    /// output; `None` keeps the primary's distance (`workspaces-only-on-primary`).
+    fn slide_output(&self, id: u64) -> Option<crate::workspace_policy::OutputBounds> {
+        if self.workspace_policy.only_on_primary {
+            return None;
+        }
+        let g = self.windows.get(&id)?.geometry;
+        crate::workspace_policy::output_of(
+            (g.loc.x, g.loc.y, g.size.w, g.size.h),
+            &self.workspace_outputs,
+        )
+        .copied()
+    }
+
+    /// `id`'s slide placement this frame on its own output.
+    fn frame_slide_placement(
+        &self,
+        id: u64,
+        workspace: u32,
+    ) -> Option<crate::workspace_slide::Placement> {
+        match self.slide_output(id) {
+            Some(output) => self
+                .workspace_slide
+                .frame_placement_on(workspace, output.width),
+            None => self.workspace_slide.frame_placement(workspace),
+        }
+    }
+
+    /// Logical output rectangle to clip `id` to while a per-monitor slide is
+    /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
+    pub fn slide_output_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
+        if !self.workspace_slide.running() || self.on_all_workspaces(id) {
+            return None;
+        }
+        self.slide_output(id).map(|output| {
+            Rectangle::new(
+                (output.x, output.y).into(),
+                (output.width, output.height).into(),
+            )
+        })
+    }
+
     fn on_all_workspaces(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|window| {
             window.sticky
@@ -2031,7 +2073,7 @@ impl WindowManager {
                 let mut geometry = self.shifted(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
-                    geometry.loc.x += self.workspace_slide.frame_placement(workspace)?.dx;
+                    geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
                 }
                 Some((*id, window.surface.clone(), geometry))
             })
@@ -2047,8 +2089,8 @@ impl WindowManager {
         self.windows
             .iter()
             .find(|(id, w)| w.surface == *window && !self.on_all_workspaces(**id))
-            .and_then(|(id, _)| self.model.window(*id))
-            .and_then(|entry| self.workspace_slide.frame_placement(entry.workspace))
+            .and_then(|(id, _)| Some((*id, self.model.window(*id)?.workspace)))
+            .and_then(|(id, workspace)| self.frame_slide_placement(id, workspace))
             .map_or(1.0, |placement| placement.alpha)
     }
 
@@ -2185,7 +2227,7 @@ impl WindowManager {
         }
         self.model
             .window(id)
-            .and_then(|entry| self.workspace_slide.frame_placement(entry.workspace))
+            .and_then(|entry| self.frame_slide_placement(id, entry.workspace))
             .map_or(0, |placement| placement.dx)
     }
 
