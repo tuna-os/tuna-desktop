@@ -357,17 +357,18 @@ class NativePointerMotion(unittest.TestCase):
         # Every libinput callback runs before the frame may deliver motion to
         # the manager. A later delta must start at DRM's accumulated position,
         # not the stale manager position. Once drained, manager constraints win.
-        self.assertEqual(callback.count("drm.set_pointer("), 1)
+        # The sync lives in Runtime::sync_drm_pointer (#1931), called once at
+        # the end of the callback after the dispatch's input is handled.
+        self.assertEqual(callback.count("rt.sync_drm_pointer();"), 1)
+        self.assertRegex(callback, r"rt\.sync_drm_pointer\(\);\s*\}\)\s*$")
+        helper = runtime.split("fn sync_drm_pointer(&mut self)", 1)[1].split(
+            "\n    }\n", 1)[0]
+        self.assertIn("self.motion_queue.pending()", helper)
+        self.assertIn("self.manager.pointer_pos()", helper)
+        self.assertIn("drm.set_pointer_constrained(constrained)", helper)
         self.assertRegex(
-            callback,
-            r"if !rt\.motion_queue\.pending\(\) \{\s*"
-            r"let pos = rt\.manager\.pointer_pos\(\);\s*"
-            r"if let Backend::Drm\(drm\) = &mut rt\.backend \{\s*"
-            r"drm\.set_pointer\(pos\);\s*\}\s*\}")
-        self.assertRegex(
-            runtime,
-            r"if !self\.motion_queue\.pending\(\) \{\s*"
-            r"drm\.set_pointer\(self\.manager\.pointer_pos\(\)\);\s*\}")
+            helper,
+            r"if !motion_pending \{\s*drm\.set_pointer\(pos\);\s*\}")
 
     def test_hotcorner_parking_keeps_exact_motion_and_state_assertion(self):
         corner = SMOKE.read_text().split("\ncorner_run() {\n", 1)[1].split(
