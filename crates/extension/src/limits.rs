@@ -12,12 +12,18 @@ pub const MAX_KEY: usize = 64;
 pub const MAX_TEXT: usize = 256;
 /// Notification bodies.
 pub const MAX_BODY: usize = 1024;
+/// Actions on one notification.
+pub const MAX_NOTIFY_ACTIONS: usize = 3;
+/// Keyed notifications with actions the broker remembers per extension;
+/// the oldest is forgotten first.
+pub const MAX_NOTIFY_KEYS: usize = 16;
 /// Themed icon names.
 pub const MAX_ICON: usize = 128;
 /// Live contributions (indicators, menus and toggles together).
 pub const MAX_CONTRIBUTIONS: usize = 8;
-/// Items in one menu.
-pub const MAX_MENU_ITEMS: usize = 32;
+/// Items in one menu, submenu rows included (a VPN's exit nodes by
+/// country and city run to about 150).
+pub const MAX_MENU_ITEMS: usize = 256;
 /// Sustained requests per second before the extension is cut off.
 pub const RATE_PER_SECOND: f64 = 50.0;
 /// Burst of requests allowed on top of the sustained rate.

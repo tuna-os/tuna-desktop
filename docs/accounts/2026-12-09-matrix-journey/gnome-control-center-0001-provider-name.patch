@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TunaOS contributors <noreply@tuna-os.invalid>
+Date: Wed, 9 Dec 2026 15:00:00 +0000
+Subject: [PATCH] online-accounts: Name a provider Settings has no strings for
+
+Settings carries its own title and description for the providers it
+knows. It lists any other provider as "Other", with no description. The
+Matrix provider that TunaOS carries in GNOME Online Accounts therefore
+showed as an "Other" row under Connect an Account, while its own dialog
+and the account row say "Matrix" (tuna-os/tuna-desktop#1546).
+
+When the table has no entry for a provider's type, use the provider's
+own name, from goa_provider_get_provider_name().
+
+Upstream-Status: Inappropriate [the Matrix provider is carried only in TunaOS]
+
+Signed-off-by: TunaOS contributors <noreply@tuna-os.invalid>
+---
+ panels/online-accounts/cc-online-account-provider-row.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/panels/online-accounts/cc-online-account-provider-row.c b/panels/online-accounts/cc-online-account-provider-row.c
+index 44a01b9..516fe03 100644
+--- a/panels/online-accounts/cc-online-account-provider-row.c
++++ b/panels/online-accounts/cc-online-account-provider-row.c
+@@ -68,7 +68,8 @@ _goa_provider_get_provider_info (GoaProvider *provider)
+             return (ProviderInfo){ goa_metadata[i].provider, _(goa_metadata[i].title), _(goa_metadata[i].description) };
+     }
+ 
+-    return (ProviderInfo){ provider_type, C_("Online Account", "Other"), NULL };
++    /* A provider Settings has no strings for keeps the name it gives itself */
++    return (ProviderInfo){ provider_type, NULL, NULL };
+ }
+ 
+ static gboolean
+@@ -119,6 +120,7 @@ cc_online_account_provider_row_new (GoaProvider *provider)
+ {
+     CcOnlineAccountProviderRow *self;
+     g_autoptr(GIcon) icon = NULL;
++    g_autofree char *provider_name = NULL;
+     const char *title = NULL;
+     const char *description = NULL;
+ 
+@@ -135,6 +137,10 @@ cc_online_account_provider_row_new (GoaProvider *provider)
+         icon = goa_provider_get_provider_icon (provider, NULL);
+         title = info.title;
+         description = info.description;
++        if (title == NULL) {
++            provider_name = goa_provider_get_provider_name (provider, NULL);
++            title = provider_name;
++        }
+     }
+ 
+     gtk_image_set_from_gicon (self->icon_image, icon);

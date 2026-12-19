@@ -1,0 +1,16 @@
+[package]
+name = "tuna-crash-agent"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "Crash to agent (#1913, docs/default-agent.md): offers a systemd-coredump crash to the opt-in default coding agent for diagnosis"
+
+[[bin]]
+name = "tuna-crash-agent"
+path = "src/main.rs"
+
+[dependencies]
+tuna-agent = { path = "../agent", version = "0.1.0" }
+serde_json.workspace = true
+glib.workspace = true
+gio.workspace = true

@@ -33,6 +33,45 @@ Frames from the TunaOS Marlin image booted in a CI virtual machine. The
 and the [walkthrough](docs/walkthrough.md) show every feature as it looks
 today.
 
+## How it compares with GNOME Shell
+
+Tuna Desktop copies GNOME 51's shell, element by element. It is a beta,
+and most of the shell is still catching up: 71 of 108 rows in the
+[parity ledger](docs/parity-ledger.md) are partial, and v1 is not declared.
+Where it already does better, the numbers below are measured, not promised.
+All of them come from virtual machines on software rendering.
+
+**If the shell crashes, your apps keep running.** The panel, overview and
+menus run in their own process. Kill it and the compositor restarts it,
+with every window still open. Recorded 2026-11-29, with three GNOME apps
+open. A crash of the compositor itself still ends the session, as a GNOME
+Shell crash does.
+
+**Scrollable tiling is built in.** Super+Shift+T turns a workspace into a
+strip of columns, niri style. GNOME needs an extension for this. The layout
+is proven in the nested session; a few niri behaviors differ, like the view
+stopping at the strip's ends instead of running past and snapping back.
+
+**It answers faster and uses less memory, on the paired benchmark.** Whole
+session CPU, median: 6.0% of one core against GNOME's 20.0%. Overview opens
+in 200 ms at p95 against GNOME's 543 ms. Whole session memory: 706 MiB
+against 877 MiB. Run 48617814933, 2026-12-10. A second benchmark harness
+measures the same machines differently and shows Tuna using more CPU at
+idle and in the overview; the two disagree, and neither runs on real
+hardware yet.
+
+**Small extras, all off by default.** Automatic screen brightness,
+magnifier zoom by scrolling, a battery gauge, and a Mosaic window layout.
+Each is an opt-in setting, proven by its own gate.
+
+**Where GNOME is still ahead.** GNOME Shell extensions do not load in Tuna
+Desktop. Colour management and HDR are not there yet. The login screen is
+still GDM's own greeter. And Tuna runs GNOME's daemons underneath, so a new
+GNOME release can change what it has to serve.
+
+The [project site](https://tuna-os.github.io/tuna-desktop/) shows every
+claim above beside the run or recording it came from.
+
 ## Status
 
 **Beta, not yet a daily driver.** The latest prerelease is the newest

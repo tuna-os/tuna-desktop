@@ -195,7 +195,7 @@ def start_tuna(card, artifacts, probe_bin, stack):
     if target:
         binary = Path(target) / "debug/tuna-compositor"
     if not binary.exists():
-        fail(f"{binary} not built (cargo build -p tuna-compositor -p tuna-shell-host)")
+        fail(f"{binary} not built (cargo build -p tuna-compositor -p tuna-shell-gtk)")
     runtime = Path(tempfile.mkdtemp(prefix="tuna-scroll-"))
     runtime.chmod(0o700)
     stack.append(lambda: shutil.rmtree(runtime, ignore_errors=True))
@@ -205,7 +205,6 @@ def start_tuna(card, artifacts, probe_bin, stack):
     env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(config),
                XDG_STATE_HOME=str(artifacts / "state"), XDG_DATA_HOME=str(artifacts / "data"),
                GSETTINGS_BACKEND="keyfile", TUNA_COMPOSITOR_STATE=str(artifacts / "compositor-state.json"),
-               TUNA_INTROSPECT_FILE=str(artifacts / "introspect.json"),
                LIBSEAT_BACKEND="seatd", TUNA_DRM_DEVICE=card)
     prefix = []
     sock = Path("/run/seatd.sock")
@@ -231,7 +230,7 @@ def start_tuna(card, artifacts, probe_bin, stack):
                           stdout=open(artifacts / "libinput.txt", "w"), stderr=subprocess.STDOUT,
                           start_new_session=True)
     stack.append(lambda: subprocess.run(["sudo", "pkill", "-f", "-s", str(li.pid), "libinput"], check=False))
-    shell = binary.with_name("tuna-shell-host")
+    shell = binary.with_name("tuna-shell-gtk")
 
     def wrap(env):
         return prefix + [f"{k}={v}" for k, v in env.items()] if prefix else []

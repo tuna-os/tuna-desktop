@@ -59,6 +59,8 @@ Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
 Recommends:     gnome-keyring
 Suggests:       orca
+# pw-record for the opt-in Dictation input source (#1915).
+Suggests:       pipewire-utils
 Suggests:       gdm
 
 %description
@@ -73,18 +75,22 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-identityd
+    -p tuna-x11-frames -p tuna-greeter -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-host tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-crash-agent; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
+# The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
+# agent's configuration is touched.
+install -Dpm0644 share/tuna-desktop/agent-skill/tuna-desktop/SKILL.md %{buildroot}%{_datadir}/tuna-desktop/agent-skill/tuna-desktop/SKILL.md
+install -Dpm0755 share/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py %{buildroot}%{_datadir}/tuna-desktop/agent-skill/tuna-desktop/scripts/portal-screenshot.py
 install -Dpm0644 share/wayland-sessions/tuna.desktop %{buildroot}%{_datadir}/wayland-sessions/tuna.desktop
 # tuna-rename: keep-begin
 install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_datadir}/wayland-sessions/roost.desktop
@@ -92,6 +98,7 @@ install -Dpm0644 share/compat/wayland-sessions/roost.desktop %{buildroot}%{_data
 install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitdir}/tuna-session.target
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
 install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userunitdir}/tuna-identityd.service
+install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
 install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
 # The early tray watcher (P-TR-01): items started before the shell
@@ -100,6 +107,10 @@ install -Dpm0644 share/dbus-1/services/org.kde.StatusNotifierWatcher.service %{b
 install -Dpm0644 share/xdg-desktop-portal/portals/tuna.portal %{buildroot}%{_datadir}/xdg-desktop-portal/portals/tuna.portal
 install -Dpm0644 packaging/marlin/tuna-portals.conf %{buildroot}%{_datadir}/xdg-desktop-portal/tuna-portals.conf
 install -Dpm0644 share/glib-2.0/schemas/org.tuna.shell.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
+# The opt-in dictation input method (#1915, docs/dictation.md).
+install -Dpm0755 target/release/tuna-dictation-engine %{buildroot}%{_libexecdir}/tuna-dictation-engine
+install -Dpm0644 share/ibus/component/tuna-dictation.xml %{buildroot}%{_datadir}/ibus/component/tuna-dictation.xml
+install -Dpm0644 share/glib-2.0/schemas/org.tuna.dictation.gschema.xml %{buildroot}%{_datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml
 install -Dpm0755 packaging/marlin/tuna-geoclue-agent-policy %{buildroot}%{_libexecdir}/tuna-geoclue-agent-policy
 install -d %{buildroot}%{_datadir}/tuna-desktop/icons
 cp -a share/tuna-desktop/icons/. %{buildroot}%{_datadir}/tuna-desktop/icons/
@@ -128,11 +139,15 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-greeter.service
 %{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service
 %{_userunitdir}/tuna-identityd.service
+%{_userunitdir}/tuna-crash-agent.service
 %{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
 %{_datadir}/xdg-desktop-portal/tuna-portals.conf
 %{_datadir}/glib-2.0/schemas/org.tuna.shell.gschema.xml
+%{_datadir}/glib-2.0/schemas/org.tuna.dictation.gschema.xml
+%{_datadir}/ibus/component/tuna-dictation.xml
+%{_libexecdir}/tuna-dictation-engine
 %{_libexecdir}/tuna-geoclue-agent-policy
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-fingerprint

@@ -33,7 +33,6 @@ for path in \
     usr/bin/tuna-compositor \
     usr/bin/tuna-session \
     usr/bin/tuna-shell-gtk \
-    usr/bin/tuna-shell-host \
     usr/bin/tuna-ibus-bridge \
     usr/bin/tuna-wallpaper-svg \
     usr/bin/tuna-x11-frames \
@@ -46,7 +45,11 @@ for path in \
     usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     usr/share/gnome-control-center/keybindings/50-tuna-shell.xml \
+    usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
+    usr/share/ibus/component/tuna-dictation.xml \
+    usr/libexec/tuna-dictation-engine \
     usr/libexec/tuna-geoclue-agent-policy \
+    usr/share/nautilus-python/extensions/tuna-tailscale.py \
     etc/pam.d/tuna-lock \
     etc/pam.d/tuna-lock-fingerprint; do
     printf '%s' "$CONTENTS" | grep -q "$path" || fail "missing $path"
@@ -88,7 +91,7 @@ grep -Fxq 'Requires=tuna-initial-setup.service' "$DIR/usr/share/tuna-desktop/ini
     || fail "gnome-initial-setup.conf does not require tuna-initial-setup.service"
 ! printf '%s' "$CONTENTS" | grep -q 'gnome-session@gnome-initial-setup.target.d' \
     || fail "the package must not install an active gnome-initial-setup drop-in"
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-shell-host tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
     [ -f "$DIR/usr/bin/$bin" ] && [ ! -L "$DIR/usr/bin/$bin" ] && [ -x "$DIR/usr/bin/$bin" ] || fail "invalid executable $bin"
     (ulimit -f 8; timeout 10 "$DIR/usr/bin/$bin" --version) >"$DIR/version-output" || fail "$bin version command failed"
     printf '%s\n' "$bin $SEMVER" >"$DIR/version-expected"
@@ -99,9 +102,27 @@ done
 HELPER="$DIR/usr/libexec/tuna-geoclue-agent-policy"
 [ -f "$HELPER" ] && [ ! -L "$HELPER" ] && [ -x "$HELPER" ] || fail "invalid executable tuna-geoclue-agent-policy"
 [ "$(head -n 1 "$HELPER")" = '#!/usr/bin/python3' ] || fail "tuna-geoclue-agent-policy interpreter is not the declared python3"
+# The Tailscale extension's Files menu (docs/extension-ports.md "Tailscale"):
+# plain Python data for nautilus-python, not an executable. The journey job
+# runs the plugin's suite against this packaged copy.
+PLUGIN="$DIR/usr/share/nautilus-python/extensions/tuna-tailscale.py"
+[ -f "$PLUGIN" ] && [ ! -L "$PLUGIN" ] && [ ! -x "$PLUGIN" ] || fail "invalid Nautilus plugin tuna-tailscale.py"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$PLUGIN" \
+    || fail "Nautilus plugin tuna-tailscale.py does not parse"
+# The opt-in dictation input method (#1915): ibus-daemon reads the component
+# and execs the engine it names, so both must be present and agree.
+ENGINE="$DIR/usr/libexec/tuna-dictation-engine"
+[ -f "$ENGINE" ] && [ ! -L "$ENGINE" ] && [ -x "$ENGINE" ] || fail "invalid executable tuna-dictation-engine"
+ldd "$ENGINE" >"$DIR/ldd.txt" || fail "tuna-dictation-engine ELF loader check failed"
+if grep -q 'not found' "$DIR/ldd.txt"; then fail "tuna-dictation-engine missing ELF library"; fi
+for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml; do
+    [ -f "$DIR/$path" ] && [ ! -L "$DIR/$path" ] || fail "invalid required file $path"
+done
+grep -Fq '<exec>/usr/libexec/tuna-dictation-engine --ibus</exec>' "$DIR/usr/share/ibus/component/tuna-dictation.xml" \
+    || fail "tuna-dictation.xml does not exec the packaged engine"
 
 DEPENDS="$(dpkg-deb -f "$PKG" Depends)"
-for required in 'colord' 'gnome-color-manager' 'libgtk4-layer-shell0 (>= 1.1)' 'libgtk-4-1 (>= 4.14)' 'libadwaita-1-0 (>= 1.0)' 'libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4)' 'libpam0g' 'gsettings-desktop-schemas' 'gnome-settings-daemon-common' 'python3'; do
+for required in 'colord' 'gnome-color-manager' 'libgtk4-layer-shell0 (>= 1.1)' 'libgtk-4-1 (>= 4.14)' 'libadwaita-1-0 (>= 1.4)' 'libgweather-4-0t64 (>= 4.4) | libgweather-4-0 (>= 4.4)' 'libpam0g' 'gsettings-desktop-schemas' 'gnome-settings-daemon-common' 'python3'; do
     printf '%s\n' "$DEPENDS" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -Fxq "$required" || fail "missing runtime floor $required"
 done
 # GeoClue is optional for the session (the location indicator hides without

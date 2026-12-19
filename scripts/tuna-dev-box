@@ -1,0 +1,41 @@
+#!/bin/sh
+# tuna-dev-box — build packaging/dev/Containerfile (Fedora 44 with the
+# build and proof dependencies) and create a distrobox from it, so
+# `just check` and `just proof <name>` run without touching the host.
+#
+# Usage:
+#   scripts/tuna-dev-box [--name NAME] [--replace]
+#
+# NAME defaults to tuna-dev. An existing box of that name is left alone
+# unless --replace is given.
+set -eu
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CONTAINERFILE="$ROOT/packaging/dev/Containerfile"
+NAME=tuna-dev
+REPLACE=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --name) NAME="$2"; shift 2 ;;
+        --replace) REPLACE=1; shift ;;
+        -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "tuna-dev-box: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+command -v podman >/dev/null || { echo "tuna-dev-box: needs podman" >&2; exit 1; }
+command -v distrobox >/dev/null || { echo "tuna-dev-box: needs distrobox" >&2; exit 1; }
+
+IMAGE="${TUNA_DEV_IMAGE:-localhost/tuna-dev:latest}"
+podman build --pull=newer -t "$IMAGE" -f "$CONTAINERFILE" "$ROOT/packaging/dev"
+
+if distrobox list --no-color 2>/dev/null | awk -F'|' '{gsub(/ /, "", $2); print $2}' | grep -qx "$NAME"; then
+    if [ "$REPLACE" = 0 ]; then
+        echo "tuna-dev-box: a box named $NAME exists; pass --replace to recreate it, or --name another" >&2
+        exit 1
+    fi
+    distrobox rm --force "$NAME"
+fi
+distrobox create --yes --name "$NAME" --image "$IMAGE"
+echo "tuna-dev-box: ready; run e.g.: distrobox enter $NAME -- just proof gtk-shell-proof"

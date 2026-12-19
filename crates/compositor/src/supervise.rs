@@ -109,6 +109,12 @@ impl RestartPolicy {
     }
 }
 
+/// How long a shell must have run for an exit with
+/// [`tuna_shell_control::SHELL_RESTART_EXIT_CODE`] to count as a
+/// requested restart. A shell that asks sooner is treated as crashing,
+/// so a bug that keeps asking cannot respawn it without backoff forever.
+pub const REQUESTED_RESTART_MIN_UPTIME_MS: u64 = 10_000;
+
 impl Default for RestartPolicy {
     fn default() -> Self {
         Self::new(5, 250, 5_000)
@@ -178,6 +184,10 @@ pub struct Supervisor {
     last_exit: Option<Option<i32>>,
     /// Never reset with restart budget: even failed spawn admissions consume it.
     child_generation: Option<u64>,
+    /// When the held child was spawned by `poll` (`None`: by `spawn`).
+    spawned_ms: Option<u64>,
+    /// The last exit asked for a restart: respawn now, budget untouched.
+    requested: bool,
 }
 
 impl Supervisor {
@@ -191,6 +201,8 @@ impl Supervisor {
             next_allowed_ms: 0,
             last_exit: None,
             child_generation: Some(0),
+            spawned_ms: None,
+            requested: false,
         }
     }
 
@@ -203,6 +215,8 @@ impl Supervisor {
         self.kill_child();
         self.child = Some(command.spawn()?);
         self.started = true;
+        self.spawned_ms = None;
+        self.requested = false;
         self.next_allowed_ms = 0;
         Ok(())
     }
@@ -224,14 +238,21 @@ impl Supervisor {
                     self.child = None;
                     let code = status.code();
                     self.last_exit = Some(code);
-                    self.next_allowed_ms =
-                        now_ms.saturating_add(self.policy.next_delay(self.restarts_used));
+                    self.requested = code == Some(tuna_shell_control::SHELL_RESTART_EXIT_CODE)
+                        && self.spawned_ms.is_none_or(|spawned| {
+                            now_ms.saturating_sub(spawned) >= REQUESTED_RESTART_MIN_UPTIME_MS
+                        });
+                    self.next_allowed_ms = if self.requested {
+                        now_ms
+                    } else {
+                        now_ms.saturating_add(self.policy.next_delay(self.restarts_used))
+                    };
                     return Ok(ChildEvent::Exited(code));
                 }
             }
         }
 
-        if self.started && self.restarts_used >= self.policy.max_attempts {
+        if self.started && !self.requested && self.restarts_used >= self.policy.max_attempts {
             return Err(SuperviseError::BudgetExhausted);
         }
         if now_ms < self.next_allowed_ms {
@@ -242,10 +263,12 @@ impl Supervisor {
         match remake().spawn() {
             Ok(child) => {
                 self.child = Some(child);
-                if self.started {
+                if self.started && !self.requested {
                     self.restarts_used = self.restarts_used.saturating_add(1);
                 }
                 self.started = true;
+                self.requested = false;
+                self.spawned_ms = Some(now_ms);
                 Ok(ChildEvent::Running)
             }
             Err(e) => {
@@ -354,7 +377,26 @@ pub enum SupervisorEvent {
     /// The shell could not be started (a missing or non-executable
     /// `--shell-bin`, for one); a retry is armed. Only the error kind.
     SpawnFailed { kind: io::ErrorKind },
+    /// The shell crashed soon after starting [`SAFE_MODE_AFTER`] times in
+    /// a row; from now on it is started in safe mode, with no extensions
+    /// (#1900).
+    SafeMode,
 }
+
+/// Set on every shell started after a crash: the shell then reads the
+/// extension breadcrumb its predecessor left and quarantines the
+/// extensions named there (#1900).
+pub const SHELL_RESTARTED_ENV: &str = "TUNA_SHELL_RESTARTED";
+/// Set once the shell keeps crashing: the shell launches no extensions.
+/// Also honoured when the session itself sets it.
+pub const SHELL_SAFE_MODE_ENV: &str = "TUNA_SHELL_SAFE_MODE";
+/// A crash this soon after the shell started counts as a fast crash.
+pub const FAST_CRASH_MS: u64 = 30_000;
+/// Consecutive fast crashes that switch the session to safe mode. The
+/// first crash is the breadcrumb's: it quarantines only the extension
+/// that was being drawn. A second means the guess was wrong, or the
+/// cause is elsewhere, so every extension stays off.
+pub const SAFE_MODE_AFTER: u32 = 2;
 
 /// What [`ShellDriver::poll`] found this tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +435,14 @@ pub struct ShellDriver {
     /// returns the error on every poll once exhausted, so without this
     /// every tick would log a duplicate exhaustion.
     reported_exhausted: bool,
+    /// When the live shell was spawned, for the fast-crash window.
+    spawned_at_ms: Option<u64>,
+    /// Abnormal exits in a row, each within [`FAST_CRASH_MS`] of its spawn.
+    fast_crashes: u32,
+    /// Whether any shell has exited: later shells get [`SHELL_RESTARTED_ENV`].
+    restarted: bool,
+    /// Sticky for the session once set: later shells get [`SHELL_SAFE_MODE_ENV`].
+    safe_mode: bool,
 }
 
 impl ShellDriver {
@@ -412,6 +462,35 @@ impl ShellDriver {
             events: Vec::new(),
             reported_down: false,
             reported_exhausted: false,
+            spawned_at_ms: None,
+            fast_crashes: 0,
+            restarted: false,
+            safe_mode: false,
+        }
+    }
+
+    /// Whether shells are now started in safe mode.
+    pub fn safe_mode(&self) -> bool {
+        self.safe_mode
+    }
+
+    /// Count an exit for safe mode: abnormal (a signal or a non-zero
+    /// code) and within [`FAST_CRASH_MS`] of the spawn. Any other exit
+    /// breaks the run.
+    fn note_exit(&mut self, code: Option<i32>, now_ms: u64) {
+        self.restarted = true;
+        let ran_ms = self
+            .spawned_at_ms
+            .take()
+            .map_or(u64::MAX, |at| now_ms.saturating_sub(at));
+        if code != Some(0) && ran_ms < FAST_CRASH_MS {
+            self.fast_crashes = self.fast_crashes.saturating_add(1);
+        } else {
+            self.fast_crashes = 0;
+        }
+        if !self.safe_mode && self.fast_crashes >= SAFE_MODE_AFTER {
+            self.safe_mode = true;
+            self.events.push(SupervisorEvent::SafeMode);
         }
     }
 
@@ -427,6 +506,9 @@ impl ShellDriver {
         let wayland_display = &self.wayland_display;
         let control_socket = &self.control_socket;
         let env = &self.env;
+        let restarted = self.restarted;
+        let safe_mode = self.safe_mode;
+        let had_child = supervisor.has_child();
         let mut remake = || {
             let mut command = Command::new(bin);
             crate::nofile::restore_in_child(&mut command);
@@ -436,10 +518,19 @@ impl ShellDriver {
             command.env_remove("IBUS_ADDRESS");
             command.env("TUNA_CONTROL_SOCKET", control_socket);
             command.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+            if restarted {
+                command.env(SHELL_RESTARTED_ENV, "1");
+            }
+            if safe_mode {
+                command.env(SHELL_SAFE_MODE_ENV, "1");
+            }
             command
         };
         match supervisor.poll(&mut remake, now_ms) {
             Ok(ChildEvent::Running) => {
+                if !had_child {
+                    self.spawned_at_ms = Some(now_ms);
+                }
                 self.reported_down = false;
                 self.reported_exhausted = false;
                 ShellStatus::Running
@@ -449,12 +540,13 @@ impl ShellDriver {
                 // the same absence stay silent.
                 if !self.reported_down {
                     self.events.push(SupervisorEvent::ShellExited { code });
-                    let delay_ms = supervisor.backoff_remaining_ms(now_ms);
+                    let delay_ms = self.supervisor.backoff_remaining_ms(now_ms);
                     self.events
                         .push(SupervisorEvent::RestartScheduled { delay_ms });
+                    self.note_exit(code, now_ms);
                     self.reported_down = true;
                 }
-                let delay_ms = supervisor.backoff_remaining_ms(now_ms);
+                let delay_ms = self.supervisor.backoff_remaining_ms(now_ms);
                 ShellStatus::Waiting { delay_ms }
             }
             Err(SuperviseError::BudgetExhausted) => {
@@ -628,6 +720,74 @@ mod tests {
             Err(SuperviseError::SpawnFailed(_))
         ));
     }
+    /// Poll until the held child has exited (wall-clock bounded).
+    fn reap(
+        supervisor: &mut Supervisor,
+        remake: &mut dyn FnMut() -> Command,
+        now: u64,
+    ) -> ChildEvent {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let event = supervisor.poll(remake, now).unwrap();
+            if event != ChildEvent::Running || std::time::Instant::now() > deadline {
+                return event;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_requested_restart_respawns_at_once_without_spending_the_budget() {
+        let code = tuna_shell_control::SHELL_RESTART_EXIT_CODE;
+        let mut remake = || {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("exit {code}")]);
+            command
+        };
+        let mut supervisor = Supervisor::new(RestartPolicy::new(1, 60_000, 60_000));
+        assert_eq!(
+            supervisor.poll(&mut remake, 0).unwrap(),
+            ChildEvent::Running
+        );
+        // Asked after running long enough: no backoff, no budget spent,
+        // even with a budget of one.
+        let mut now = REQUESTED_RESTART_MIN_UPTIME_MS;
+        for _ in 0..3 {
+            assert_eq!(
+                reap(&mut supervisor, &mut remake, now),
+                ChildEvent::Exited(Some(code))
+            );
+            assert_eq!(supervisor.backoff_remaining_ms(now), 0);
+            assert_eq!(
+                supervisor.poll(&mut remake, now).unwrap(),
+                ChildEvent::Running
+            );
+            assert_eq!(supervisor.restarts_used(), 0);
+            now += REQUESTED_RESTART_MIN_UPTIME_MS;
+        }
+        // Asked too soon after starting: a crash, with backoff and budget.
+        let soon = now - REQUESTED_RESTART_MIN_UPTIME_MS + 1;
+        assert_eq!(
+            reap(&mut supervisor, &mut remake, soon),
+            ChildEvent::Exited(Some(code))
+        );
+        assert_eq!(supervisor.backoff_remaining_ms(soon), 60_000);
+        assert_eq!(
+            supervisor.poll(&mut remake, soon + 60_000).unwrap(),
+            ChildEvent::Running
+        );
+        assert_eq!(supervisor.restarts_used(), 1);
+        // Any other exit code is a crash too.
+        let mut crash = || Command::new("/bin/false");
+        let mut supervisor = Supervisor::new(RestartPolicy::new(1, 60_000, 60_000));
+        assert_eq!(supervisor.poll(&mut crash, 0).unwrap(), ChildEvent::Running);
+        assert_eq!(
+            reap(&mut supervisor, &mut crash, 20_000),
+            ChildEvent::Exited(Some(1))
+        );
+        assert_eq!(supervisor.backoff_remaining_ms(20_000), 60_000);
+    }
+
     #[test]
     fn driver_spawns_shell_with_session_env_and_reports_running() {
         let dir = tempfile::tempdir().unwrap();
@@ -642,6 +802,113 @@ mod tests {
         assert!(driver.has_child());
         assert!(driver.drain_events().is_empty());
         assert_eq!(driver.restarts_used(), 0);
+    }
+
+    /// A fake shell that appends its restart and safe-mode variables to
+    /// `log`, then exits with `code`.
+    fn env_logging_shell(dir: &std::path::Path, code: i32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("shell.sh");
+        let draft = dir.join("shell.txt");
+        std::fs::write(
+            &draft,
+            format!(
+                "#!/bin/sh\necho \"${{{SHELL_RESTARTED_ENV}:-0}} ${{{SHELL_SAFE_MODE_ENV}:-0}}\" >> {}\nexit {code}\n",
+                dir.join("log").display()
+            ),
+        )
+        .unwrap();
+        // Copied by a child process: a writable descriptor on the script
+        // held here could leak into a parallel test's fork and fail the
+        // spawn with ETXTBSY.
+        assert!(Command::new("cp")
+            .arg(&draft)
+            .arg(&bin)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    /// Poll until the child has exited and been reported, at `now`.
+    fn run_to_exit(driver: &mut ShellDriver, now: u64) {
+        for _ in 0..500 {
+            if matches!(driver.poll(now), ShellStatus::Waiting { .. }) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the fake shell never exited");
+    }
+
+    /// #1900: the first restart is marked restarted; the second fast
+    /// crash in a row switches later shells to safe mode, once.
+    #[test]
+    fn repeated_fast_crashes_start_the_shell_in_safe_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut driver = ShellDriver::new(
+            RestartPolicy::new(5, 10, 10),
+            env_logging_shell(dir.path(), 1),
+            "tuna-test.sock".to_owned(),
+            dir.path().join("control.sock"),
+        );
+        let mut now = 0;
+        assert_eq!(driver.poll(now), ShellStatus::Running);
+        run_to_exit(&mut driver, now);
+        assert!(!driver.safe_mode());
+        now += 100;
+        assert_eq!(driver.poll(now), ShellStatus::Running);
+        run_to_exit(&mut driver, now);
+        assert!(driver.safe_mode());
+        assert_eq!(
+            driver
+                .drain_events()
+                .iter()
+                .filter(|e| **e == SupervisorEvent::SafeMode)
+                .count(),
+            1
+        );
+        now += 100;
+        assert_eq!(driver.poll(now), ShellStatus::Running);
+        run_to_exit(&mut driver, now);
+        assert!(driver
+            .drain_events()
+            .iter()
+            .all(|e| *e != SupervisorEvent::SafeMode));
+        let log = std::fs::read_to_string(dir.path().join("log")).unwrap();
+        assert_eq!(log.lines().collect::<Vec<_>>(), ["0 0", "1 0", "1 1"]);
+    }
+
+    /// A crash long after the start, or a clean exit, breaks the run.
+    #[test]
+    fn slow_or_clean_exits_do_not_count_toward_safe_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut driver = ShellDriver::new(
+            RestartPolicy::new(5, 10, 10),
+            env_logging_shell(dir.path(), 1),
+            "tuna-test.sock".to_owned(),
+            dir.path().join("control.sock"),
+        );
+        // Fast crash, then one that ran past the window.
+        assert_eq!(driver.poll(0), ShellStatus::Running);
+        run_to_exit(&mut driver, 0);
+        assert_eq!(driver.poll(100), ShellStatus::Running);
+        run_to_exit(&mut driver, 100 + FAST_CRASH_MS);
+        assert!(!driver.safe_mode());
+        // A clean exit also resets the count.
+        let clean = ShellDriver::new(
+            RestartPolicy::new(5, 10, 10),
+            env_logging_shell(dir.path(), 0),
+            "tuna-test.sock".to_owned(),
+            dir.path().join("control.sock"),
+        );
+        let mut clean = clean;
+        for t in [0, 100, 200] {
+            assert_eq!(clean.poll(t), ShellStatus::Running);
+            run_to_exit(&mut clean, t);
+        }
+        assert!(!clean.safe_mode());
     }
 
     #[test]

@@ -1,0 +1,643 @@
+"""unique() control-matching regressions: a container proxy and its leaf widget
+may share one name and role, which must resolve to the actionable leaf;
+genuinely distinct duplicates must still fail. Helper-validator controls only.
+"""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
+from core_apps_web import unique
+
+
+def node(name, role, path, showing=True):
+    return {'name': name, 'role': role, 'path': list(path), 'showing': showing,
+            'sensitive': True}
+
+
+DIALOG = {'name': 'Preferences', 'role': 'dialog', 'path': [0], 'showing': True,
+          'sensitive': True, 'bounds': [0, 0, 400, 300]}
+
+
+class NestedProxyResolution(unittest.TestCase):
+    def tree(self, controls):
+        return {'nodes': [DIALOG] + controls}
+
+    def test_nested_proxy_resolves_to_leaf(self):
+        row = node('Group Digits', 'switch', [0, 1])
+        widget = node('Group Digits', 'switch', [0, 1, 0])
+        found = unique(self.tree([row, widget]),
+                       lambda n: n.get('name') == 'Group Digits' and n.get('role') == 'switch',
+                       'preference switch')
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_distinct_duplicates_still_fail(self):
+        first = node('Group Digits', 'switch', [0, 1])
+        second = node('Group Digits', 'switch', [0, 2])
+        with self.assertRaises(RuntimeError):
+            unique(self.tree([first, second]),
+                   lambda n: n.get('name') == 'Group Digits' and n.get('role') == 'switch',
+                   'preference switch')
+
+    def test_absent_control_still_fails(self):
+        with self.assertRaises(RuntimeError):
+            unique(self.tree([]), lambda n: n.get('role') == 'switch', 'preference switch')
+
+    def test_single_match_unchanged(self):
+        only = node('Group Digits', 'switch', [0, 1, 0])
+        found = unique(self.tree([only]),
+                       lambda n: n.get('name') == 'Group Digits' and n.get('role') == 'switch',
+                       'preference switch')
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_press_targets_menu_button_toggle(self):
+        # Run 46173659269: a GtkMenuButton's outer button refused the
+        # accessible action; its inner toggle button holds it.
+        from core_apps_web import press
+        outer = node('Main Menu', 'button', [0, 2, 2])
+        toggle = node('Main Menu', 'toggle button', [0, 2, 2, 0])
+        calls = {}
+
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': [outer, toggle]}
+            def press(self, actor, name, role=None):
+                calls['press'] = (name, role)
+        press(Desktop(), {'id': 'org.gnome.Maps'}, 'Main Menu')
+        self.assertEqual(calls['press'], ('Main Menu', 'toggle button'))
+
+
+class ReplaceFieldFocus(unittest.TestCase):
+    """Run 44850865831: after the guest clipboard read (wl-clipboard maps its
+    own toplevel for keyboard focus), clicking Epiphany's still-focused entry
+    ended its focus and ctrl+a/backspace never reached it."""
+
+    def rig(self, focused, click_blurs=False):
+        entry = dict(node('Qualification payload', 'entry', [0, 1]), editable=True,
+                     text='cobalt', focused=focused)
+        log = []
+
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': [DIALOG, dict(entry)]}
+
+            def click_path(self, actor, path):
+                log.append('click')
+                entry['focused'] = not click_blurs
+
+            def keys(self, *chord):
+                log.append(chord)
+                if chord == ('backspace',) and entry['focused']:
+                    entry['text'] = ''
+
+            def type_ascii(self, text):
+                log.append(('type', text))
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                log.append(label)
+                return value
+        return Desktop(), log
+
+    def test_focused_field_is_typed_into_without_a_click(self):
+        from core_apps_web import replace_field
+        desktop, log = self.rig(focused=True, click_blurs=True)
+        replace_field(desktop, {'id': 'org.gnome.Epiphany'}, '', 'Qualification payload')
+        self.assertNotIn('click', log)
+        self.assertEqual(log[0], 'actual-keyboard-field-focused')
+        self.assertEqual(log[-1], 'actual-keyboard-field')
+
+    def test_unfocused_field_is_clicked_and_must_take_focus_before_typing(self):
+        from core_apps_web import replace_field
+        desktop, log = self.rig(focused=False)
+        replace_field(desktop, {'id': 'org.gnome.Epiphany'}, '', 'Qualification payload')
+        self.assertEqual(log[:2], ['click', 'actual-keyboard-field-focused'])
+        desktop, log = self.rig(focused=False, click_blurs=True)
+        with self.assertRaises(TimeoutError):
+            replace_field(desktop, {'id': 'org.gnome.Epiphany'}, '', 'Qualification payload')
+        self.assertNotIn(('ctrl', 'a'), log)
+
+
+class NavigateExactAddress(unittest.TestCase):
+    """Run 46173659269: Epiphany completed the typed endpoint URL inline to
+    its .../submitted?payload= history entry, and Enter loaded that page."""
+
+    URL = 'http://127.0.0.1:38555/nonce/'
+
+    def rig(self, completion):
+        entry = dict(node('', 'text', [0, 1]), editable=True, text='', focused=True)
+        log = []
+
+        class Desktop:
+            def select(self, actor):
+                log.append('select')
+
+            def tree(self, actor):
+                return {'nodes': [DIALOG, dict(entry)]}
+
+            def keys(self, *chord):
+                log.append(chord)
+                if chord == ('delete',):
+                    entry['text'] = NavigateExactAddress.URL
+
+            def type_ascii(self, text):
+                log.append(('type', text))
+                entry['text'] = text + completion
+
+            def await_state(self, label, read, predicate, timeout=10):
+                for _ in range(3):
+                    value = read()
+                    if predicate(value):
+                        log.append(label)
+                        return value
+                raise TimeoutError(label)
+        return Desktop(), log
+
+    def test_inline_completion_is_deleted_before_enter(self):
+        from core_apps_web import _navigate
+        desktop, log = self.rig('submitted?payload=x')
+        _navigate(desktop, {'id': 'org.gnome.Epiphany'}, self.URL)
+        self.assertEqual(log[-3:], [('delete',), 'web-address-typed', ('ret',)])
+
+    def test_exact_address_goes_without_delete(self):
+        from core_apps_web import _navigate
+        desktop, log = self.rig('')
+        _navigate(desktop, {'id': 'org.gnome.Epiphany'}, self.URL)
+        self.assertNotIn(('delete',), log)
+        self.assertEqual(log[-2:], ['web-address-typed', ('ret',)])
+
+    def test_other_text_never_submits(self):
+        from core_apps_web import _navigate
+        desktop, log = self.rig('')
+        desktop.type_ascii = lambda text: None
+        with self.assertRaises(TimeoutError):
+            _navigate(desktop, {'id': 'org.gnome.Epiphany'}, self.URL)
+        self.assertNotIn(('ret',), log)
+
+
+class LabelledRow(unittest.TestCase):
+    """Run 46133891606: Characters 51's sidebar rows are nameless list items
+    holding their category label."""
+
+    def desktop(self, *extra):
+        rows = [node('', 'list item', [0, 1, 0]), node('Recently Used', 'label', [0, 1, 0, 0, 0]),
+                node('', 'list item', [0, 1, 1]), node('Emojis', 'label', [0, 1, 1, 0, 0])]
+
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': [DIALOG] + rows + list(extra)}
+        return Desktop()
+
+    def test_row_holding_the_label_is_returned(self):
+        from core_apps_web import labelled_row
+        found = labelled_row(self.desktop(), {'id': 'org.gnome.Characters'}, 'Recently Used')
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_label_outside_any_row_fails(self):
+        from core_apps_web import labelled_row
+        with self.assertRaises(RuntimeError):
+            labelled_row(self.desktop(node('Search Result', 'label', [0, 2])),
+                         {'id': 'org.gnome.Characters'}, 'Search Result')
+
+    def test_content_title_repeating_the_label_is_not_a_row(self):
+        # Run 46166901130: after restart the selected category's header
+        # title repeats "Recently Used" outside any row.
+        from core_apps_web import labelled_row
+        found = labelled_row(self.desktop(node('Recently Used', 'label', [0, 3])),
+                             {'id': 'org.gnome.Characters'}, 'Recently Used')
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_two_rows_holding_the_label_fail(self):
+        from core_apps_web import labelled_row
+        with self.assertRaises(RuntimeError):
+            labelled_row(self.desktop(node('', 'list item', [0, 1, 2]),
+                                      node('Recently Used', 'label', [0, 1, 2, 0, 0])),
+                         {'id': 'org.gnome.Characters'}, 'Recently Used')
+
+
+class LocationSettingsPage(unittest.TestCase):
+    """Run 46182010858: GNOME 51 Settings answers a "Location" search with
+    Privacy & Security (plus Date & Time and System), never a Location
+    result; the Location page sits behind that panel's Location row."""
+
+    def rig(self):
+        search = node('Search', 'toggle button', [0, 0])
+        entry = dict(node('', 'entry', [0, 1]), text='', focused=False)
+        results = [node('Date & Time', 'button', [0, 2, 0]), node('Privacy & Security', 'button', [0, 2, 1]),
+                   node('System', 'button', [0, 2, 2])]
+        network = [node('Connected', 'switch', [0, 3, 0])]
+        privacy = [node('Screen Lock', 'button', [0, 3, 0]), node('Location', 'button', [0, 3, 1]),
+                   node('Location', 'label', [0, 3, 1, 0])]
+        page = [node('Location', 'label', [0, 3, 0]), node('Automatic Device Location', 'switch', [0, 3, 1])]
+        state = {'searching': False, 'content': network}
+        log = []
+
+        class Desktop:
+            def start(self, app_id, name):
+                return {'id': app_id}
+
+            def tree(self, actor):
+                return {'nodes': [DIALOG, search, dict(entry)] + (results if state['searching'] else []) +
+                        state['content']}
+
+            def click_path(self, actor, path):
+                log.append(tuple(path))
+                if path == search['path']:
+                    state['searching'] = entry['focused'] = True
+                elif path == results[1]['path']:
+                    state['content'] = privacy
+                elif path == privacy[1]['path'] and state['content'] is privacy:
+                    state['content'] = page
+
+            def keys(self, *chord):
+                pass
+
+            def type_ascii(self, text):
+                entry['text'] = text
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                log.append(label)
+                return value
+        return Desktop(), log
+
+    def test_location_page_is_reached_through_privacy(self):
+        from core_apps_web import _location_settings
+        desktop, log = self.rig()
+        _location_settings(desktop)
+        self.assertEqual(log[-4:], [(0, 2, 1), 'privacy-location-row', (0, 3, 1), 'actual-location-policy-page'])
+
+    def test_other_switches_are_not_the_location_page(self):
+        # The Network page shown before the search holds a "Connected"
+        # switch; any-switch readiness passed on it.
+        from core_apps_web import _LOCATION_MASTER, _switches
+        network = {'nodes': [DIALOG, node('Connected', 'switch', [0, 3, 0]),
+                             node('Location', 'label', [0, 3, 1])]}
+        self.assertEqual(_switches(network, _LOCATION_MASTER), [])
+
+    def test_switch_row_and_its_slider_are_one_switch(self):
+        # AdwSwitchRow is a named switch-role row holding its GtkSwitch.
+        from core_apps_web import _LOCATION_MASTER, _switches
+        page = {'nodes': [DIALOG, node('Automatic Device Location', 'switch', [0, 3, 1]),
+                          node('', 'switch', [0, 3, 1, 2])]}
+        self.assertEqual([n['path'] for n in _switches(page, _LOCATION_MASTER)], [[0, 3, 1, 2]])
+    def test_rerendered_switch_is_found_at_its_new_path(self):
+        # The wait re-resolves by name instead of watching the clicked
+        # path: a re-render moving the switch must not wedge it on the
+        # stale path.
+        from core_apps_web import _switch
+        before = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]), checked=True)]}
+        after = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 5]), checked=False)]}
+        calls = {'trees': 0}
+
+        class Desktop:
+            def tree(self, actor):
+                calls['trees'] += 1
+                return after if calls['trees'] > 1 else before
+
+            def click_path(self, actor, path):
+                self.clicked = path
+
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+                return read()
+
+        desktop = Desktop()
+        _switch(desktop, None, 'Automatic Device Location', False)
+        self.assertEqual(desktop.clicked, [0, 3, 1])
+
+    def test_rerendered_duplicate_holds_instead_of_watching_either_path(self):
+        # Run 46384884068: one master switch at click time, two showing
+        # True at timeout. Persistent duplicates stay ambiguous and hold
+        # the wait instead of watching a possibly stale path.
+        from core_apps_web import _switch
+        before = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]), checked=True)]}
+        after = {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]), checked=True),
+                           dict(node('Automatic Device Location', 'switch', [0, 3, 2]), checked=True)]}
+        calls = {'trees': 0}
+
+        class Desktop:
+            def tree(self, actor):
+                calls['trees'] += 1
+                return after if calls['trees'] > 1 else before
+
+            def click_path(self, actor, path):
+                pass
+
+            def await_state(self, label, read, predicate, timeout=10):
+                if not predicate(read()):
+                    raise TimeoutError(label)
+                return read()
+
+        with self.assertRaises(TimeoutError):
+            _switch(Desktop(), None, 'Automatic Device Location', False)
+
+    def test_consumed_click_is_retried_inside_the_settle_budget(self):
+        # Run 47952004210: the press reached the switch while the window
+        # switcher's popup grab was still held, so it dismissed the grab
+        # and the switch never toggled; the old one-click wait watched
+        # the unchanged state for the whole budget. A switch still
+        # showing the old state past the re-click grace is clicked again
+        # at its re-resolved path.
+        from unittest import mock
+        from core_apps_web import _switch
+        clicks = []
+
+        class Desktop:
+            def tree(self, actor):
+                checked = len(clicks) < 2
+                return {'nodes': [DIALOG, dict(node('Automatic Device Location', 'switch', [0, 3, 1]),
+                                               checked=checked)]}
+
+            def click_path(self, actor, path):
+                clicks.append(list(path))
+
+            def await_state(self, label, read, predicate, timeout=10):
+                for _ in range(20):
+                    if predicate(read()):
+                        return read()
+                raise TimeoutError(label)
+
+        clock = {'now': 0.0}
+
+        def monotonic():
+            clock['now'] += 1.0
+            return clock['now']
+
+        with mock.patch('time.monotonic', monotonic):
+            _switch(Desktop(), None, 'Automatic Device Location', False)
+        self.assertEqual(clicks, [[0, 3, 1], [0, 3, 1]])
+
+
+class RowsHolding(unittest.TestCase):
+    """Nameless list rows found by the labels they draw. The real geocoder
+    answers "Eiffel Tower" with about a dozen same-titled places."""
+
+    def place(self, index, title, details):
+        return [node('', 'list item', [0, 2, index]), node(title, 'label', [0, 2, index, 0, 0]),
+                node(details, 'label', [0, 2, index, 0, 1])]
+
+    def test_only_the_paris_eiffel_tower_is_the_result(self):
+        from core_apps_web import _eiffel_tower_rows
+        tree = {'nodes': [DIALOG] + self.place(0, 'Eiffel Tower', 'Avenue Anatole France, 75007, Paris')
+                + self.place(1, 'Eiffel Tower', 'United States')
+                + self.place(2, 'Eiffel Tower Park', 'Paris')}
+        self.assertEqual([n['path'] for n in _eiffel_tower_rows(tree)], [[0, 2, 0]])
+
+    def test_label_outside_a_row_is_no_row(self):
+        from core_apps_web import _rows_holding
+        tree = {'nodes': [DIALOG, node('Tokyo', 'label', [0, 1]), node('Japan', 'label', [0, 2])]}
+        self.assertEqual(_rows_holding(tree, 'Tokyo', 'Japan'), [])
+
+    def test_nested_rows_resolve_to_the_innermost(self):
+        from core_apps_web import _rows_holding
+        tree = {'nodes': [DIALOG, node('', 'list item', [0, 1]), node('', 'row', [0, 1, 0]),
+                          node('Tokyo', 'label', [0, 1, 0, 0]), node('Japan', 'label', [0, 1, 0, 1])]}
+        self.assertEqual([n['path'] for n in _rows_holding(tree, 'Tokyo', 'Japan')], [[0, 1, 0]])
+
+
+class ShareSummary(unittest.TestCase):
+    """Maps titles a place filled from OSM tags by the session language's
+    name, so the share summary may read "Tour Eiffel"; it is bound by its
+    coordinates and the place view's own title, not an English string."""
+
+    SUMMARY = 'Tour Eiffel\n5, Avenue Anatole France, 75007, Paris\n48.85826, 2.29450'
+
+    def tree(self, view_title, summary=SUMMARY):
+        return {'nodes': [node('Maps', 'frame', [0]), node(view_title, 'label', [0, 1, 0]),
+                          node('Open Location', 'dialog', [0, 2]), node(summary, 'label', [0, 2, 0, 0]),
+                          node('https://openstreetmap.org/way/5013364', 'label', [0, 2, 0, 1])]}
+
+    def test_native_name_summary_of_the_shown_place(self):
+        from core_apps_web import _share_summary
+        self.assertEqual(_share_summary(self.tree('Tour Eiffel'))['path'], [0, 2, 0, 0])
+
+    def test_summary_naming_another_place_fails(self):
+        from core_apps_web import _share_summary
+        with self.assertRaises(RuntimeError):
+            _share_summary(self.tree('Eiffel Tower'))
+
+    def test_summary_elsewhere_fails(self):
+        from core_apps_web import _share_summary
+        with self.assertRaises(RuntimeError):
+            _share_summary(self.tree('Tour Eiffel', 'Tour Eiffel\nParis\n40.68931, -74.04454'))
+
+
+class AlarmMinuteCommit(unittest.TestCase):
+    """Clocks saves the Minutes spin button's adjustment value, which typed
+    text reaches only when focus leaves the field."""
+
+    def test_typed_minute_is_committed_before_saving(self):
+        from core_apps_web import _alarm_time
+        hours = dict(node('Hours', 'spin button', [0, 1]), editable=True, text='00', focused=True)
+        minutes = dict(node('Minutes', 'spin button', [0, 2]), editable=True, text='00', focused=False)
+        fields = [hours, minutes]
+        log = []
+
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': [DIALOG] + [dict(f) for f in fields]}
+
+            def click_path(self, actor, path):
+                for f in fields:
+                    if f['focused'] and f['path'] != path:
+                        f['text'] = '%02d' % int(f['text'])
+                    f['focused'] = f['path'] == path
+
+            def keys(self, *chord):
+                log.append(chord)
+                if chord == ('tab',):
+                    minutes['text'] = '%02d' % int(minutes['text'])
+                    minutes['focused'] = False
+
+            def type_ascii(self, text):
+                next(f for f in fields if f['focused'])['text'] = text
+
+            def await_state(self, label, read, predicate, timeout=10):
+                value = read()
+                if not predicate(value):
+                    raise TimeoutError(label)
+                log.append(label)
+                return value
+        _alarm_time(Desktop(), {'id': 'org.gnome.clocks'}, 7, 5, '24h')
+        self.assertEqual((hours['text'], minutes['text']), ('07', '05'))
+        self.assertEqual(log[-2:], [('tab',), 'actual-native-alarm-minute-committed'])
+
+
+class AlarmNameEntry(unittest.TestCase):
+    """Clocks 51's alarm Name entry is placeholder-only: its accessible
+    name is empty, so the New Alarm dialog's sole plain text entry is
+    the Name field (run 48944140730: Hours/Minutes spin buttons plus
+    one nameless text node)."""
+
+    def test_nameless_plain_entry_is_the_alarm_name_field(self):
+        from core_apps_web import field
+        tree = {'nodes': [
+            dict(node('Hours', 'spin button', [0, 1]), editable=True, text='08'),
+            dict(node('Minutes', 'spin button', [0, 2]), editable=True, text='23'),
+            dict(node('', 'text', [0, 3]), editable=True, text='')]}
+
+        class Desktop:
+            def tree(self, actor):
+                return tree
+        found = field(Desktop(), {'id': 'org.gnome.clocks'}, roles=('text', 'entry'))
+        self.assertEqual(found['path'], [0, 3])
+        with self.assertRaisesRegex(RuntimeError, 'expected unique actual editable Name, observed 0'):
+            field(Desktop(), {'id': 'org.gnome.clocks'}, 'Name')
+
+
+class WeatherPlaces(unittest.TestCase):
+    """The places button's name is its subtree's named content, not a label.
+
+    Run 48211350771: after the negative search left its unmatched
+    query in the popover entry, the button read "Paris, France Clear
+    Entry" and the exact-name lookup found 0, killing the leg before
+    the positive search was issued.
+    """
+
+    def desktop(self, *controls):
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': [DIALOG] + list(controls)}
+        return Desktop()
+
+    def places(self, *controls):
+        from core_apps_web import _weather_places
+        return _weather_places(self.desktop(*controls), {'id': 'org.gnome.Weather'})
+
+    def test_welcome_label_matches(self):
+        found = self.places(node('Search for a city or country', 'button', [0, 1]))
+        self.assertEqual(found['path'], [0, 1])
+
+    def test_shown_city_matches_and_resolves_to_the_toggle(self):
+        found = self.places(node('Paris, France', 'button', [0, 1]),
+                            node('Paris, France', 'toggle button', [0, 1, 0]))
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_the_unmatched_query_left_in_the_entry_still_matches(self):
+        found = self.places(node('Paris, France Clear Entry', 'button', [0, 1]),
+                            node('Paris, France Clear Entry', 'toggle button', [0, 1, 0]),
+                            node('Paris, France', 'label', [0, 1, 0, 0]),
+                            node('', 'entry', [0, 1, 1, 0]))
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_the_open_popover_name_still_matches(self):
+        name = 'Paris, France Search for a city Paris France New York United States'
+        found = self.places(node(name, 'button', [0, 1]), node(name, 'toggle button', [0, 1, 0]))
+        self.assertEqual(found['path'], [0, 1, 0])
+
+    def test_an_unshown_city_does_not_match(self):
+        with self.assertRaisesRegex(RuntimeError, 'expected unique actual'):
+            self.places(node('Berlin, Germany Clear Entry', 'toggle button', [0, 1]))
+
+
+class WeatherSearchEntry(unittest.TestCase):
+    """Reaching the places entry is state-checked, never a blind toggle click.
+
+    Run 48244928597: Esc left the places popover open (its closing
+    observation shows the entry mapped, focused, holding the rejected
+    query), the flow clicked the places toggle to "reopen" it, and the
+    click closed the popover instead — the positive search's first
+    read found no editable at all and the leg died.
+    """
+
+    def desktop(self, start_open):
+        class Desktop:
+            def __init__(self):
+                self.open = start_open
+                self.clicks = []
+
+            def tree(self, actor):
+                name = 'Paris, France Clear Entry' if self.open else 'Paris, France'
+                controls = [node(name, 'button', [0, 1]), node(name, 'toggle button', [0, 1, 0]),
+                            node('Paris, France', 'label', [0, 1, 0, 0])]
+                if self.open:
+                    entry = node('', 'entry', [0, 1, 1, 0])
+                    entry.update(editable=True, text='tuna-no-real-city-nonce')
+                    controls.append(entry)
+                return {'nodes': [DIALOG] + controls}
+
+            def click_path(self, actor, path):
+                self.clicks.append(list(path))
+                self.open = not self.open
+
+            def await_state(self, label, read, predicate, timeout=10):
+                row = read()
+                if not predicate(row):
+                    raise TimeoutError(label)
+                return row
+
+        return Desktop()
+
+    def test_an_open_popovers_entry_is_used_without_a_click(self):
+        from core_apps_web import _weather_search_entry
+        desktop = self.desktop(start_open=True)
+        found = _weather_search_entry(desktop, {'id': 'org.gnome.Weather'})
+        self.assertEqual(found['path'], [0, 1, 1, 0])
+        self.assertEqual(desktop.clicks, [])
+
+    def test_a_shut_popover_is_opened_with_one_click(self):
+        from core_apps_web import _weather_search_entry
+        desktop = self.desktop(start_open=False)
+        found = _weather_search_entry(desktop, {'id': 'org.gnome.Weather'})
+        self.assertEqual(found['path'], [0, 1, 1, 0])
+        self.assertEqual(desktop.clicks, [[0, 1, 0]])
+
+
+class AlarmDialogButton(unittest.TestCase):
+    """Runs 48944140730 and 48953847090: Clocks 51's recreated New Alarm
+    dialog exposes its headerbar buttons with empty accessible names at
+    [174,55,85,34] and [618,55,64,34]; upstream alarm-setup-dialog.ui
+    defines _Cancel then _Add in that order."""
+
+    DIALOG = {'name': 'New Alarm', 'role': 'dialog', 'path': [0, 0, 1], 'showing': True,
+              'sensitive': True, 'bounds': [0, 0, 870, 690]}
+
+    def desktop(self, cancel_name, add_name):
+        cancel = {'name': cancel_name, 'role': 'button', 'path': [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+                  'showing': True, 'sensitive': True, 'bounds': [174, 55, 85, 34]}
+        add = {'name': add_name, 'role': 'button', 'path': [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0],
+               'showing': True, 'sensitive': True, 'bounds': [618, 55, 64, 34]}
+        nodes = [self.DIALOG, cancel, add]
+        clicks = []
+
+        class Desktop:
+            def tree(self, actor):
+                return {'nodes': nodes}
+
+            def click_path(self, actor, path):
+                clicks.append(list(path))
+        return Desktop(), clicks, cancel['path'], add['path']
+
+    def test_nameless_buttons_resolve_by_size_and_order(self):
+        from core_apps_web import alarm_dialog_button
+        desktop, clicks, cancel_path, add_path = self.desktop('', '')
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Cancel')
+        self.assertEqual(clicks, [cancel_path])
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Add')
+        self.assertEqual(clicks, [cancel_path, add_path])
+
+    def test_named_buttons_are_preferred(self):
+        from core_apps_web import alarm_dialog_button
+        desktop, clicks, cancel_path, add_path = self.desktop('Cancel', 'Add')
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Cancel')
+        alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Add')
+        self.assertEqual(clicks, [cancel_path, add_path])
+
+    def test_wrong_sizes_still_fail(self):
+        from core_apps_web import alarm_dialog_button
+        desktop, clicks, _, _ = self.desktop('', '')
+        desktop.tree({'id': 'org.gnome.Clocks'})['nodes'][1]['bounds'] = [174, 55, 90, 34]
+        with self.assertRaises(RuntimeError):
+            alarm_dialog_button(desktop, {'id': 'org.gnome.Clocks'}, 'Cancel')
+        self.assertEqual(clicks, [])
+
+
+if __name__ == '__main__':
+    unittest.main()

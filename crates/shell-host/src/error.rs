@@ -4,13 +4,10 @@ use std::fmt;
 
 pub use crate::control::ControlError;
 pub use crate::notifications::NotificationError;
-pub use crate::panel::PanelError;
 
 /// Unified error enum representing failures across the shell-host subsystem.
 #[derive(Debug)]
 pub enum ShellHostError {
-    /// Wayland, layer-shell, or panel lifecycle failures.
-    Panel(PanelError),
     /// Compositor control IPC transport or protocol failures.
     Control(ControlError),
     /// Desktop notification service and action failures.
@@ -22,7 +19,6 @@ pub enum ShellHostError {
 impl fmt::Display for ShellHostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Panel(err) => write!(f, "panel error: {err}"),
             Self::Control(err) => write!(f, "control error: {err}"),
             Self::Notification(err) => write!(f, "notification error: {err}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
@@ -33,17 +29,10 @@ impl fmt::Display for ShellHostError {
 impl std::error::Error for ShellHostError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Panel(err) => Some(err),
             Self::Control(err) => Some(err),
             Self::Notification(err) => Some(err),
             Self::Io(err) => Some(err),
         }
-    }
-}
-
-impl From<PanelError> for ShellHostError {
-    fn from(err: PanelError) -> Self {
-        Self::Panel(err)
     }
 }
 
@@ -90,10 +79,5 @@ mod tests {
         assert!(matches!(shell_err, ShellHostError::Control(_)));
         assert!(shell_err.source().is_some());
         assert!(shell_err.to_string().contains("protocol desync"));
-
-        let panel_err = PanelError::Flush("poll failed".into());
-        let shell_err: ShellHostError = panel_err.into();
-        assert!(matches!(shell_err, ShellHostError::Panel(_)));
-        assert!(shell_err.to_string().contains("poll failed"));
     }
 }

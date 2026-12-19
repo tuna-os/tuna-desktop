@@ -41,7 +41,10 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
           # xwayland: the Xwayland keyboard grab test spawns a real server.
-          sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev meson ninja-build libwayland-dev wayland-protocols xwayland
+          # xvfb, xdotool, dbus, fonts-cantarell, libxkbcommon-x11-dev:
+          # virtual display and runtime deps for auth_owner_runtime,
+          # session_lock_runtime, extension_settings, and shell_fonts.
+          sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev meson ninja-build libwayland-dev wayland-protocols xwayland xvfb xdotool dbus fonts-cantarell
       - name: Check out workflow-owned CI tooling
         uses: actions/checkout@v7.0.1
         with:
@@ -71,15 +74,34 @@ jobs:
           cargo llvm-cov --version > coverage-artifacts/observer-version.txt
           uname -a > coverage-artifacts/kernel.txt
           dpkg-query -W > coverage-artifacts/packages.txt
-          printf '%s\n' 'set -o pipefail' 'TUNA_REQUIRE_PAM_WRAPPER=1 cargo llvm-cov --workspace --locked --json --skip-functions --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log' > coverage-artifacts/reproduce.txt
+          cat <<'EOF' > coverage-artifacts/reproduce.txt
+          set -o pipefail
+          probe_bin=$(
+            set -euo pipefail
+            source <(cargo llvm-cov show-env --export-prefix)
+            cargo build --locked -p tuna-compositor --example native-auth-owner-probe --target-dir "${CARGO_LLVM_COV_TARGET_DIR:-target/llvm-cov-target}" --message-format=json \
+              | python3 -c 'import json,sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "native-auth-owner-probe" and m["target"].get("kind") == ["example"] and m.get("profile", {}).get("test") is False and m.get("executable")))'
+          )
+          TUNA_REQUIRE_PAM_WRAPPER=1 TUNA_REQUIRE_AUTH_OWNER_RUNTIME=1 TUNA_REQUIRE_SESSION_LOCK_RUNTIME=1 TUNA_REQUIRE_DISPLAY=1 TUNA_AUTH_OWNER_PROBE_BIN="$probe_bin" env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s '-screen 0 1280x800x24' cargo llvm-cov --workspace --locked --json --skip-functions --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log
+          EOF
       - name: Execute instrumented workspace tests
         env:
           TUNA_REQUIRE_PAM_WRAPPER: '1'
+          TUNA_REQUIRE_AUTH_OWNER_RUNTIME: '1'
+          TUNA_REQUIRE_SESSION_LOCK_RUNTIME: '1'
+          TUNA_REQUIRE_DISPLAY: '1'
         run: |
           set -o pipefail
+          probe_bin=$(
+            set -euo pipefail
+            source <(cargo llvm-cov show-env --export-prefix)
+            cargo build --locked -p tuna-compositor --example native-auth-owner-probe --target-dir "${CARGO_LLVM_COV_TARGET_DIR:-target/llvm-cov-target}" --message-format=json \
+              | python3 -c 'import json,sys; print(next(m["executable"] for m in map(json.loads, sys.stdin) if m.get("reason") == "compiler-artifact" and m.get("target", {}).get("name") == "native-auth-owner-probe" and m["target"].get("kind") == ["example"] and m.get("profile", {}).get("test") is False and m.get("executable")))'
+          )
+          export TUNA_AUTH_OWNER_PROBE_BIN="$probe_bin"
           # libwayland writes protocol diagnostics directly to stderr. Keep
           # them separate from libtest result lines, retaining both streams.
-          cargo llvm-cov --workspace --locked --json --skip-functions --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s '-screen 0 1280x800x24' cargo llvm-cov --workspace --locked --json --skip-functions --output-path coverage-artifacts/coverage.json 2> coverage-artifacts/test-stderr.log | tee coverage-artifacts/test.log
       - name: Report measured crate and security-module coverage
         run: scripts/tuna-coverage-report coverage-artifacts/coverage.json --out coverage-artifacts/coverage-report.md
       - name: Require complete security evidence and executed boundary cases
