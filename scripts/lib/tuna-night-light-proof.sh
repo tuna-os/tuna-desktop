@@ -109,8 +109,8 @@ EOF_NL_REG
     cstate '.cursor.theme == "TunaProof" and .cursor.kind == "named" and .cursor.name == "default" and .cursor.image == [24, 24]' \
         "night light named cursor" ||
         fail G-NIGHT-LIGHT-PIXELS "named theme cursor did not activate for pixel gate"
-    nl_color_call --method org.gnome.SettingsDaemon.Color.NightLightPreview 8 >/dev/null ||
-        fail G-NIGHT-LIGHT-PIXELS "NightLightPreview(8) for named cursor failed"
+    nl_color_call --method org.gnome.SettingsDaemon.Color.NightLightPreview 15 >/dev/null ||
+        fail G-NIGHT-LIGHT-PIXELS "NightLightPreview(15) for named cursor failed"
     nl_wait_temp 2700 true ||
         fail G-NIGHT-LIGHT-PIXELS "Night Light was not at 2700 K for named cursor check"
     read -r wx2 wy2 _ _ <<EOF_NL_NAMED
