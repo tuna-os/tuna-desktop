@@ -464,6 +464,20 @@ class Slide(unittest.TestCase):
         self.assertTrue(dual.check_slide_distance([], width, 2048))
         self.assertTrue(dual.check_slide_distance([{"position": 1.0, "to_slot": 1.0, "target_dx": 0}], width, 2048))
 
+    def test_every_output_slides_by_its_own_width(self):
+        widths = {"A": 1024, "B": 800}
+        ok = [{"per_output": {"A": 1124, "B": 900}}]
+        self.assertEqual(dual.check_per_output_distance(ok, widths), [])
+        # Regression: every output moved by the primary's distance.
+        bad = [{"per_output": {"A": 1124, "B": 1124}}]
+        self.assertTrue(dual.check_per_output_distance(bad, widths))
+        self.assertTrue(dual.check_per_output_distance([None, {}], widths))
+        press = 101.0
+        both = timeline(2.5, {"A": sliding(press), "B": sliding(press)})
+        self.assertEqual(dual.check_slide_every(both, ["A", "B"], press, 5), [])
+        only_a = timeline(2.5, {"A": sliding(press), "B": lambda t: 0})
+        self.assertTrue(dual.check_slide_every(only_a, ["A", "B"], press, 5))
+
     def test_popup_on_the_primary(self):
         on_a = state()
         on_a["layers"] = [{"namespace": "tuna-workspace-popup", "rect": [462, 650, 100, 50]}]

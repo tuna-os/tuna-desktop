@@ -479,6 +479,33 @@ def check_slide_distance(in_flight, primary_width, union_width):
     return []
 
 
+def check_slide_every(sampled, outputs_, press, min_flips, window=1.0):
+    """With workspaces on every output a key switch slides each output:
+    every CRTC in `outputs_` flips at least `min_flips` times within
+    `window` s of `press`."""
+    problems = coverage(sampled, press - 0.2, press + window)
+    for name in outputs_:
+        moved = flips(sampled, name, press, press + window)
+        if moved < min_flips:
+            problems.append(f"{name} flipped {moved} times in the {window} s after the switch (< {min_flips})")
+    return problems
+
+
+def check_per_output_distance(in_flight, widths):
+    """Each in-flight sample reports every output's own slide distance
+    (`per_output`): that output's width plus GNOME's spacing. `widths`
+    maps connector to logical width."""
+    reports = [r["per_output"] for r in in_flight if r and "per_output" in r]
+    if not reports:
+        return [f"no in-flight sample reported per_output: {in_flight[:3]}"]
+    problems = []
+    for name, width in widths.items():
+        got = {report.get(name) for report in reports}
+        if got != {width + SLIDE_SPACING}:
+            problems.append(f"{name}'s slide distance was {sorted(map(str, got))}, not {width + SLIDE_SPACING}")
+    return problems
+
+
 def check_popup_on(state, output, namespace="tuna-workspace-popup"):
     """The workspace switcher popup is a layer placed on `output` (GNOME
     shows it on the primary monitor): its origin lies on that output and

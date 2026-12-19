@@ -3983,6 +3983,21 @@ impl Runtime {
             .manager
             .workspace_slide()
             .snapshot(self.animation_clock.now());
+        // Each output's own slide distance: its width plus the spacing.
+        if let Some(flight) = doc["workspace_slide"]["in_flight"].as_object_mut() {
+            let per_output: serde_json::Map<String, serde_json::Value> = self
+                .state
+                .output_logical_widths()
+                .into_iter()
+                .map(|(name, width)| {
+                    (
+                        name,
+                        serde_json::json!(width + crate::workspace_slide::WORKSPACE_SPACING),
+                    )
+                })
+                .collect();
+            flight.insert("per_output".into(), per_output.into());
+        }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
         // GNOME Settings' display configuration (#340): modes, the

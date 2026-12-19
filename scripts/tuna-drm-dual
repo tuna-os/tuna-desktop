@@ -32,6 +32,11 @@ the compositor's state document:
                     --sample), the slide crosses A's width plus GNOME's
                     spacing, and the popup stays on A; with an animating
                     client on B, B's flip rate holds while A slides (P-AN-05)
+  D-WORKSPACE-SLIDE-EVERY with workspaces-only-on-primary false and a client
+                    on each output, Super+Page_Down slides both: both CRTCs
+                    flip through the slide, each output reports its own
+                    width plus GNOME's spacing as its slide distance, and the
+                    popup stays on A (P-AN-05)
   D-SCALE-MIXED     monitors.xml gives A a fractional scale and B scale 2; a
                     GTK window dragged to span both gets B's scale when it
                     overlaps B most and A's when it overlaps A most, over
@@ -851,6 +856,42 @@ def run(args):
                f"its framebuffer (kernel readback), the slide crossed {distance} px ({A} {primary_w} + "
                f"{dual.SLIDE_SPACING}, desktop {union_w}), the popup stayed on {A}; with an animating client on "
                f"{B} it kept {during:.0f} flips/s ({before:.0f} before) while {A} slid ({busy_slid} flips)")
+
+        # D-WORKSPACE-SLIDE-EVERY: workspaces on every output slide each
+        # output by its own width.
+        gate[0] = "D-WORKSPACE-SLIDE-EVERY"
+        gsettings("org.gnome.mutter", "workspaces-only-on-primary", "false")
+        start_session("slide-every")
+        wait_state("workspaces on every output",
+                   lambda s: [] if s.get("multitasking", {}).get("workspaces_only_on_primary") is False
+                   else ["workspaces-only-on-primary false did not reach the compositor"])
+        every_outputs = dual.outputs(state())
+        every_widths = {name: o["rect"][2] for name, o in every_outputs.items()}
+        open_client("QA", A)
+        open_client("QB", B)
+        rect_a = every_outputs[A]["rect"]
+        point_to(rect_a[0] + rect_a[2] * 0.8, rect_a[1] + rect_a[3] * 0.8, 10)
+        time.sleep(1.5)
+        press, sampled, in_flight, popup_states = sampled_switch(
+            "KEY_LEFTMETA+KEY_PAGEDOWN", "every-output", 2.5, 1.0)
+        problems = dual.check_slide_every(sampled, [A, B], press, 5)
+        problems += dual.check_per_output_distance(in_flight, every_widths)
+        if not popup_states:
+            problems.append("no state showed the workspace switcher popup")
+        for s in popup_states:
+            problems += dual.check_popup_on(s, A)
+        if problems:
+            raise GateFailure("workspaces on every output: " + "; ".join(dict.fromkeys(problems)))
+        flipped = {n: dual.flips(sampled, n, press, press + 1.0) for n in (A, B)}
+        same = "different widths" if len(set(every_widths.values())) > 1 else "equal widths (the modes allow no difference)"
+        switch("KEY_LEFTMETA+KEY_PAGEUP", "back home")
+        close_clients()
+        stop_session()
+        gsettings("org.gnome.mutter", "workspaces-only-on-primary", "true")
+        record("D-WORKSPACE-SLIDE-EVERY", True,
+               f"workspaces on every output, Super+Page_Down: both CRTCs flipped through the slide {flipped}, "
+               f"each output reported width + {dual.SLIDE_SPACING} as its distance {every_widths} ({same}), "
+               f"the popup stayed on {A}")
 
         # D-SCALE-MIXED: a fractional and an integer output side by side.
         gate[0] = "D-SCALE-MIXED"

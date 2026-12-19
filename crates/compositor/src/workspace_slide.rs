@@ -410,6 +410,27 @@ impl WorkspaceSlide {
     /// Where `workspace`'s windows draw this frame, or `None` when they
     /// are out of view. Only meaningful while [`running`](Self::running).
     pub fn placement(&self, workspace: u32, now: Duration) -> Option<Placement> {
+        self.placement_over(workspace, self.distance, now)
+    }
+
+    /// [`placement`](Self::placement) on an output `output_width` wide:
+    /// GNOME slides each monitor's own group by that monitor's width plus
+    /// the spacing.
+    pub fn placement_on(
+        &self,
+        workspace: u32,
+        output_width: i32,
+        now: Duration,
+    ) -> Option<Placement> {
+        self.placement_over(workspace, f64::from(output_width + WORKSPACE_SPACING), now)
+    }
+
+    /// [`placement_on`](Self::placement_on) at the last stepped frame.
+    pub fn frame_placement_on(&self, workspace: u32, output_width: i32) -> Option<Placement> {
+        self.placement_on(workspace, output_width, self.frame?)
+    }
+
+    fn placement_over(&self, workspace: u32, distance: f64, now: Duration) -> Option<Placement> {
         let d = self.slot(workspace)? - self.value(now)?;
         if d.abs() >= 1.0 {
             return None;
@@ -420,7 +441,7 @@ impl WorkspaceSlide {
                 alpha: (1.0 - d.abs()) as f32,
             },
             _ => Placement {
-                dx: (d * self.distance).round() as i32,
+                dx: (d * distance).round() as i32,
                 alpha: 1.0,
             },
         })
@@ -860,6 +881,40 @@ mod tests {
         assert_eq!((out.dx, incoming.dx), (0, 0));
         assert!((out.alpha + incoming.alpha - 1.0).abs() < 1e-6);
         assert!(incoming.alpha > 0.8);
+    }
+
+    #[test]
+    fn each_output_slides_by_its_own_width_plus_spacing() {
+        let t0 = Duration::from_secs(10);
+        let mut slide = WorkspaceSlide::default();
+        let on = MotionPolicy::default();
+        slide.observe(0, &[0], 1000, on, false, t0);
+        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        let half = t0 + ms(125);
+        let primary = slide.placement_on(0, 1000, half).unwrap().dx;
+        let narrow = slide.placement_on(0, 600, half).unwrap().dx;
+        assert_eq!(primary, slide.placement(0, half).unwrap().dx);
+        assert_eq!(primary, -(0.875f64 * 1100.0).round() as i32);
+        assert_eq!(narrow, -(0.875f64 * 700.0).round() as i32);
+        assert_ne!(primary, narrow);
+        // The incoming workspace waits one output plus spacing away.
+        let at_start = slide.placement_on(1, 600, t0 + ms(1));
+        assert!(at_start.is_none() || at_start.unwrap().dx > 650);
+        slide.step(half);
+        assert_eq!(slide.frame_placement_on(0, 600).unwrap().dx, narrow);
+        assert_eq!(slide.frame_placement(0).unwrap().dx, primary);
+    }
+
+    #[test]
+    fn fade_placement_ignores_the_output_width() {
+        let t0 = Duration::from_secs(10);
+        let mut slide = WorkspaceSlide::default();
+        let fade = policy(MotionLevel::FadeOnly, 1.0);
+        slide.observe(0, &[0], 1000, fade, false, t0);
+        slide.observe(1, &[0, 1], 1000, fade, false, t0);
+        let mid = t0 + ms(125);
+        assert_eq!(slide.placement_on(0, 600, mid), slide.placement(0, mid));
+        assert_eq!(slide.placement_on(0, 600, mid).unwrap().dx, 0);
     }
 
     #[test]
