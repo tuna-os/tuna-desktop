@@ -764,6 +764,9 @@ pub struct WindowManager {
     focus_indicator: FocusIndicator,
     /// Where scroll mode opens new windows (PaperWM `open-window-position`).
     open_position: OpenWindowPosition,
+    /// Windows picked up in take mode (PaperWM `take-window`), in the
+    /// order they were taken; they keep their slots until dropped.
+    taken: Vec<u64>,
     /// `org.gnome.desktop.a11y.interface high-contrast`.
     high_contrast: bool,
     /// The PaperWM-style selection: the window it marks and its spring in
@@ -1114,6 +1117,7 @@ impl WindowManager {
             strip_widths: HashMap::new(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
+            taken: Vec::new(),
             high_contrast: false,
             selection: None,
             mode_writes: Vec::new(),
@@ -8589,6 +8593,11 @@ impl WindowManager {
         self.open_position = position;
     }
 
+    /// Windows currently picked up in take mode, in the order taken.
+    pub fn taken_windows(&self) -> &[u64] {
+        &self.taken
+    }
+
     /// Apply `org.tuna.shell.strip focus-indicator`.
     pub fn set_focus_indicator(&mut self, indicator: FocusIndicator) {
         self.focus_indicator = indicator;
@@ -9321,6 +9330,57 @@ impl WindowManager {
         self.finish_strip_change(state, workspace, columns)
     }
 
+    /// PaperWM take mode. With nothing taken, or with `add`, the focused
+    /// strip window is picked up; otherwise the taken windows drop.
+    fn take_or_drop(&mut self, state: &mut State, add: bool) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, workspace, mut columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        if self.taken.is_empty() || add {
+            if !self.taken.contains(&focused) {
+                self.taken.push(focused);
+            }
+            eprintln!("tuna-compositor: take-mode taken {}", self.taken.len());
+            return true;
+        }
+        let taken: Vec<u64> = std::mem::take(&mut self.taken)
+            .into_iter()
+            .filter(|id| Self::strip_locate(&columns, *id).is_some())
+            .collect();
+        eprintln!("tuna-compositor: take-mode dropped {}", taken.len());
+        if taken.is_empty() {
+            return true;
+        }
+        // Take each window out of its column, keeping that column's width
+        // for the column it becomes.
+        let mut moved = Vec::new();
+        let before: Vec<u64> = columns[..column].iter().map(|c| c.0).collect();
+        for id in &taken {
+            let Some((c, t)) = Self::strip_locate(&columns, *id) else {
+                continue;
+            };
+            moved.push((columns[c].0, *id));
+            columns[c].1.remove(t);
+            if columns[c].1.is_empty() {
+                columns.remove(c);
+            }
+        }
+        // Right of the focused column when it survives, else where it was.
+        let index = match Self::strip_locate(&columns, focused) {
+            Some((c, _)) => c + 1,
+            None => columns.iter().filter(|c| before.contains(&c.0)).count(),
+        };
+        let mut block = Vec::new();
+        for (source, id) in moved {
+            let new = self.split_strip_column(source);
+            self.set_strip_height(id, TileHeight::AUTO);
+            block.push((new, vec![id]));
+        }
+        columns.splice(index..index, block);
+        self.finish_strip_change(state, workspace, columns)
+    }
+
     /// niri `consume-window-into-column`: the top window of the next
     /// column joins the bottom of the focused one.
     fn consume_into_column(&mut self, state: &mut State) -> bool {
@@ -9539,6 +9599,7 @@ impl WindowManager {
         self.strip_gesture = None;
         // The selection appears on the focused column, never springs in.
         self.selection = None;
+        self.taken.clear();
         self.mode = if scroll {
             SessionMode::Scroll
         } else {
@@ -12112,6 +12173,12 @@ impl WindowManager {
                     "tuna-compositor: open-window-position now {:?}",
                     self.open_position
                 );
+            }
+            // PaperWM's take mode: Super+T picks the focused window up,
+            // Super+Ctrl+T adds another, and Super+T again drops them all
+            // as columns right of the focused column.
+            T_KEYCODE if !shift && !alt => {
+                self.take_or_drop(state, ctrl);
             }
             // Cycle width presets (Alt: backwards), Shift for heights.
             R_KEYCODE if !ctrl => {
