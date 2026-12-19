@@ -880,6 +880,18 @@ pub struct WindowManager {
     launcher_app_ids: HashSet<String>,
 }
 
+/// Where strip edge scrolling reads its input from: the pointer position,
+/// the work area it scrolls within, the workspace it belongs to, the
+/// trigger width, and the speed in px/s. A strip move keeps its own band
+/// and speed; a client drag follows niri's defaults.
+struct StripEdgeSource {
+    pos: Point<f64, Logical>,
+    work: Rectangle<i32, Logical>,
+    workspace: u32,
+    trigger: f64,
+    speed: f64,
+}
+
 impl WindowManager {
     /// The output whose own slide moves `id` when workspaces are on every
     /// output; `None` keeps the primary's distance (`workspaces-only-on-primary`).
@@ -8789,13 +8801,9 @@ impl WindowManager {
             active.then(|| (self.client_dnd_pos(state), Self::work_area(state)));
     }
 
-    /// Edge scrolling at the pointer: `(position, work area, workspace,
-    /// trigger width, speed in px/s)`. A strip move keeps its own band and
+    /// Edge scrolling at the pointer. A strip move keeps its own band and
     /// speed; a client drag follows niri's defaults.
-    #[allow(clippy::type_complexity)]
-    fn strip_edge_source(
-        &self,
-    ) -> Option<(Point<f64, Logical>, Rectangle<i32, Logical>, u32, f64, f64)> {
+    fn strip_edge_source(&self) -> Option<StripEdgeSource> {
         if self.mode != SessionMode::Scroll
             || self.overview_open
             || self.workspace_slide.running()
@@ -8816,25 +8824,32 @@ impl WindowManager {
             {
                 return None;
             }
-            return Some((self.pointer_pos, owner.work, owner.workspace, 10.0, 50.0));
+            return Some(StripEdgeSource {
+                pos: self.pointer_pos,
+                work: owner.work,
+                workspace: owner.workspace,
+                trigger: 10.0,
+                speed: 50.0,
+            });
         }
         if self.grab.is_some() {
             return None;
         }
         let (pos, work) = self.client_dnd_edge?;
-        Some((
+        Some(StripEdgeSource {
             pos,
             work,
-            self.model.active_workspace(),
-            DND_EDGE_TRIGGER,
-            DND_EDGE_SPEED,
-        ))
+            workspace: self.model.active_workspace(),
+            trigger: DND_EDGE_TRIGGER,
+            speed: DND_EDGE_SPEED,
+        })
     }
 
     fn strip_pointer_edge_pressure(&self) -> f64 {
-        let Some((pos, work, _, trigger, _)) = self.strip_edge_source() else {
+        let Some(source) = self.strip_edge_source() else {
             return 0.0;
         };
+        let StripEdgeSource { pos, work, trigger, .. } = source;
         if !pos.x.is_finite() || !pos.y.is_finite() || work.size.w <= 0 || work.size.h <= 0 {
             return 0.0;
         }
@@ -8900,9 +8915,10 @@ impl WindowManager {
         if moving_dt == 0.0 {
             return true;
         }
-        let Some((_, work, workspace, _, speed)) = self.strip_edge_source() else {
+        let Some(source) = self.strip_edge_source() else {
             return false;
         };
+        let StripEdgeSource { work, workspace, speed, .. } = source;
         let old = self.strip_offset;
         let next = (old + pressure * speed * moving_dt).clamp(0.0, self.strip_edge_max(work));
         let shift = (next.round() as i32).saturating_sub(old.round() as i32);
