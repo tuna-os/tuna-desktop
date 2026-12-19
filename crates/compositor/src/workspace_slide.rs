@@ -414,8 +414,11 @@ impl WorkspaceSlide {
     }
 
     /// [`placement`](Self::placement) on an output `output_width` wide:
-    /// GNOME slides each monitor's own group by that monitor's width plus
-    /// the spacing.
+    /// GNOME 51 gives each monitor its own `MonitorGroup`
+    /// (`workspaceAnimation.js:410-423`), sliding by `monitor.width +
+    /// WORKSPACE_SPACING * scale_factor` (`:275-300`) and clipping to its
+    /// allocation (`:17-24,201-212`). Tuna keeps `WORKSPACE_SPACING` (100,
+    /// `:15`) in logical pixels and keeps swipe distance on the primary.
     pub fn placement_on(
         &self,
         workspace: u32,

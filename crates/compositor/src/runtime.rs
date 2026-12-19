@@ -3983,19 +3983,17 @@ impl Runtime {
             .manager
             .workspace_slide()
             .snapshot(self.animation_clock.now());
-        // Each output's own slide distance: its width plus the spacing.
+        // Each output's own slide distance: its width plus the spacing
+        // when workspaces are on every output, or 0 for secondary outputs
+        // when workspaces are only on the primary.
         if let Some(flight) = doc["workspace_slide"]["in_flight"].as_object_mut() {
-            let per_output: serde_json::Map<String, serde_json::Value> = self
-                .state
-                .output_logical_widths()
-                .into_iter()
-                .map(|(name, width)| {
-                    (
-                        name,
-                        serde_json::json!(width + crate::workspace_slide::WORKSPACE_SPACING),
-                    )
-                })
-                .collect();
+            let widths = self.state.output_logical_widths();
+            let primary = self.state.primary_output_name();
+            let per_output = per_output_slide_distances(
+                &widths,
+                primary.as_deref(),
+                self.input_settings.workspace_policy.only_on_primary,
+            );
             flight.insert("per_output".into(), per_output.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
@@ -10725,6 +10723,41 @@ impl Ghosts {
     }
 }
 
+/// Per-output workspace slide distance for `workspace_slide.in_flight.per_output`.
+fn per_output_slide_distances(
+    widths: &[(String, i32)],
+    primary: Option<&str>,
+    only_on_primary: bool,
+) -> serde_json::Map<String, serde_json::Value> {
+    widths
+        .iter()
+        .map(|(name, width)| {
+            let distance = if only_on_primary && primary != Some(name.as_str()) {
+                0
+            } else {
+                width + crate::workspace_slide::WORKSPACE_SPACING
+            };
+            (name.clone(), serde_json::json!(distance))
+        })
+        .collect()
+}
+
+/// Output clip rectangle in `view`'s physical pixel coordinates while a
+/// per-monitor workspace slide is running (`workspaceAnimation.js:17-24,201-212`).
+fn slide_clip(
+    rect: Option<Rectangle<i32, Logical>>,
+    view: View,
+) -> Option<Rectangle<i32, smithay::utils::Physical>> {
+    rect.map(|rect| {
+        let from = view.physical(f64::from(rect.loc.x), f64::from(rect.loc.y));
+        let to = view.physical(
+            f64::from(rect.loc.x + rect.size.w),
+            f64::from(rect.loc.y + rect.size.h),
+        );
+        Rectangle::from_extremities(from, to)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scene_elements(
     renderer: &mut GlesRenderer,
@@ -10795,18 +10828,22 @@ fn scene_elements(
                 surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
                 at: Point<i32, Logical>,
                 sx: f64,
-                alpha: f32| {
+                alpha: f32,
+                clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
         let origin = view.physical(f64::from(at.x), f64::from(at.y));
         let placement = crate::scaled_surface::Placement::about(origin, (sx, 1.0), view.scale);
         elements.extend(
             surface_tree_bottom_to_top(renderer, surface, origin, view.scale, alpha)
                 .into_iter()
-                .map(|element| crate::scaled_surface::ScaledSurface::new(element, placement)),
+                .map(|element| {
+                    crate::scaled_surface::ScaledSurface::new(element, placement).clipped(clip)
+                }),
         );
     };
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
     for (id, window, geometry) in manager.render_entries() {
+        let clip = slide_clip(manager.slide_output_rect(id), view);
         for ghost in manager
             .window_lifecycle()
             .ghosts()
@@ -10847,7 +10884,9 @@ fn scene_elements(
                     view.scale,
                     fade,
                 ) {
-                    elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                    elements.push(
+                        crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
+                    );
                 }
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -10882,7 +10921,9 @@ fn scene_elements(
                         view.scale,
                         alpha,
                     ) {
-                        elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                        elements.push(
+                            crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
+                        );
                     }
                 }
                 snapshots.extend(
@@ -10916,7 +10957,9 @@ fn scene_elements(
                     view.scale,
                     alpha,
                 ) {
-                    elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                    elements.push(
+                        crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
+                    );
                 }
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -10934,7 +10977,9 @@ fn scene_elements(
                     view.scale,
                     alpha,
                 ) {
-                    elements.push(crate::scaled_surface::ScaledSurface::new(e, placement));
+                    elements.push(
+                        crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
+                    );
                 }
                 owners.resize(elements.len(), Some(id));
                 continue;
@@ -10951,7 +10996,7 @@ fn scene_elements(
             };
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
-            tree(renderer, &mut elements, &surface, origin, sx, alpha);
+            tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
             // Popups (#88) right above their window.
             for popup in crate::popup::placed_popups(&surface, origin, true) {
                 tree(
@@ -10961,6 +11006,7 @@ fn scene_elements(
                     popup.origin,
                     1.0,
                     alpha,
+                    clip,
                 );
             }
             owners.resize(elements.len(), Some(id));
@@ -10990,7 +11036,7 @@ fn scene_elements(
         #[cfg(feature = "xwayland")]
         if layer == smithay::wayland::shell::wlr_layer::Layer::Overlay {
             for (surface, rect) in unmanaged.drain(..) {
-                tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0);
+                tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
             }
         }
         #[cfg(not(feature = "xwayland"))]
@@ -11000,7 +11046,15 @@ fn scene_elements(
         if state.is_switcher_icons(&surface) {
             continue;
         }
-        tree(renderer, &mut elements, &surface, (x, y).into(), 1.0, 1.0);
+        tree(
+            renderer,
+            &mut elements,
+            &surface,
+            (x, y).into(),
+            1.0,
+            1.0,
+            None,
+        );
         for popup in crate::popup::placed_popups(&surface, (x, y).into(), false) {
             tree(
                 renderer,
@@ -11009,6 +11063,7 @@ fn scene_elements(
                 popup.origin,
                 1.0,
                 1.0,
+                None,
             );
         }
         // Panel menus closing over the bar they hang off.
@@ -11022,7 +11077,7 @@ fn scene_elements(
     }
     #[cfg(feature = "xwayland")]
     for (surface, rect) in unmanaged {
-        tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0);
+        tree(renderer, &mut elements, &surface, rect.loc, 1.0, 1.0, None);
     }
     // `elements` accumulates bottom-to-top (windows, then
     // background-to-overlay layers); Smithay 0.7 draws the first
@@ -12309,6 +12364,38 @@ mod tests {
         assert!(share
             .preview_temperature(std::time::Instant::now())
             .is_some());
+    }
+
+    #[test]
+    fn per_output_slide_clip_and_distances_follow_policy_and_view() {
+        use super::{per_output_slide_distances, slide_clip, View};
+        let rect_b = Rectangle::new((1280, 0).into(), (800, 600).into());
+        let view_a = View {
+            offset: (0, 0),
+            scale: 1.0,
+        };
+        let view_b = View {
+            offset: (1280, 0),
+            scale: 2.0,
+        };
+        assert_eq!(
+            slide_clip(Some(rect_b), view_a),
+            Some(Rectangle::new((1280, 0).into(), (800, 600).into()))
+        );
+        assert_eq!(
+            slide_clip(Some(rect_b), view_b),
+            Some(Rectangle::new((0, 0).into(), (1600, 1200).into()))
+        );
+        assert_eq!(slide_clip(None, view_a), None);
+
+        let widths = vec![("A".to_string(), 1280), ("B".to_string(), 800)];
+        let primary_only = per_output_slide_distances(&widths, Some("A"), true);
+        assert_eq!(primary_only.get("A").and_then(|v| v.as_i64()), Some(1380));
+        assert_eq!(primary_only.get("B").and_then(|v| v.as_i64()), Some(0));
+
+        let every = per_output_slide_distances(&widths, Some("A"), false);
+        assert_eq!(every.get("A").and_then(|v| v.as_i64()), Some(1380));
+        assert_eq!(every.get("B").and_then(|v| v.as_i64()), Some(900));
     }
 }
 

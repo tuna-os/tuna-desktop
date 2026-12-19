@@ -506,6 +506,41 @@ def check_per_output_distance(in_flight, widths):
     return problems
 
 
+def differing_width_layout(a, wa, ha, rate_a, b, listed_b):
+    """Build a side-by-side monitors.xml giving `b` a differing logical width
+    from `wa` if `listed_b` offers one (scale 1 preferred, else scale 2 on a
+    mixed-scale mode). Returns `(xml_text, {a: wa, b: logical_wb})`, or
+    `None` when no mode gives a different logical width."""
+    candidates = [
+        (m[1], m[2], m[3], 1)
+        for m in listed_b
+        if not m[6].get("is-interlaced") and m[1] != wa and m[1] >= 640 and m[2] >= 480
+    ]
+    if candidates:
+        wb, hb, rb, scale_b = min(candidates, key=lambda c: (abs(c[0] - wa), c[0] * c[1]))
+        logical_wb = wb
+    else:
+        mixed = mixed_scale_mode(listed_b)
+        if mixed is None or mixed[1] // 2 == wa:
+            return None
+        _, wb, hb, rb, _ = mixed
+        scale_b = 2
+        logical_wb = wb // 2
+    xml = (
+        '<monitors version="2"><configuration>'
+        '<logicalmonitor><x>0</x><y>0</y><scale>1</scale><primary>yes</primary>'
+        f'<monitor><monitorspec><connector>{a}</connector></monitorspec>'
+        f'<mode><width>{wa}</width><height>{ha}</height><rate>{rate_a!r}</rate></mode>'
+        '</monitor></logicalmonitor>'
+        f'<logicalmonitor><x>{wa}</x><y>0</y><scale>{scale_b}</scale><primary>no</primary>'
+        f'<monitor><monitorspec><connector>{b}</connector></monitorspec>'
+        f'<mode><width>{wb}</width><height>{hb}</height><rate>{rb!r}</rate></mode>'
+        '</monitor></logicalmonitor>'
+        '</configuration></monitors>\n'
+    )
+    return xml, {a: wa, b: logical_wb}
+
+
 def check_popup_on(state, output, namespace="tuna-workspace-popup"):
     """The workspace switcher popup is a layer placed on `output` (GNOME
     shows it on the primary monitor): its origin lies on that output and

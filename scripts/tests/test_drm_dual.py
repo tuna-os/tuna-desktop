@@ -478,6 +478,19 @@ class Slide(unittest.TestCase):
         only_a = timeline(2.5, {"A": sliding(press), "B": lambda t: 0})
         self.assertTrue(dual.check_slide_every(only_a, ["A", "B"], press, 5))
 
+    def test_differing_width_layout(self):
+        mode_a = ("1024x768@60.000", 1024, 768, 60.0, True, [1.0], {})
+        mode_b_diff = ("800x600@60.000", 800, 600, 60.0, False, [1.0], {})
+        mode_b_mixed = ("1600x1200@60.000", 1600, 1200, 60.0, False, [1.0, 1.25, 2.0], {})
+        xml, widths = dual.differing_width_layout("A", 1024, 768, 60.0, "B", [mode_a, mode_b_diff])
+        self.assertEqual(widths, {"A": 1024, "B": 800})
+        self.assertIn("<width>800</width>", xml)
+        # When scale 1 has only the primary's width (1600), fall back to scale 2 (800).
+        xml_mixed, widths_mixed = dual.differing_width_layout("A", 1600, 1200, 60.0, "B", [mode_b_mixed])
+        self.assertEqual(widths_mixed, {"A": 1600, "B": 800})
+        self.assertIn("<scale>2</scale>", xml_mixed)
+        self.assertIsNone(dual.differing_width_layout("A", 1024, 768, 60.0, "B", [mode_a]))
+
     def test_popup_on_the_primary(self):
         on_a = state()
         on_a["layers"] = [{"namespace": "tuna-workspace-popup", "rect": [462, 650, 100, 50]}]

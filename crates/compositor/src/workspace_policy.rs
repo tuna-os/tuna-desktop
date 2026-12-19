@@ -10,36 +10,14 @@ pub struct OutputBounds {
     pub primary: bool,
 }
 
-/// Choose the output with greatest overlap, preferring the primary on ties.
-/// A window outside the layout uses the primary, including during hotplug.
-pub fn on_secondary(window: (i32, i32, i32, i32), outputs: &[OutputBounds]) -> bool {
-    let primary = outputs
-        .iter()
-        .position(|output| output.primary)
-        .unwrap_or(0);
-    let (x, y, width, height) = window;
-    if width <= 0 || height <= 0 {
-        return false;
+/// Overlap area, winning output index, and primary index (`0` if none is marked).
+fn best_output_index(
+    window: (i32, i32, i32, i32),
+    outputs: &[OutputBounds],
+) -> Option<(i64, usize, usize)> {
+    if outputs.is_empty() {
+        return None;
     }
-    let mut best = (0_i64, primary);
-    for (index, output) in outputs.iter().enumerate() {
-        let width = (i64::from(x) + i64::from(width))
-            .min(i64::from(output.x) + i64::from(output.width.max(0)))
-            - i64::from(x).max(i64::from(output.x));
-        let height = (i64::from(y) + i64::from(height))
-            .min(i64::from(output.y) + i64::from(output.height.max(0)))
-            - i64::from(y).max(i64::from(output.y));
-        let area = width.max(0) * height.max(0);
-        if area > best.0 || (area == best.0 && index == primary) {
-            best = (area, index);
-        }
-    }
-    best.0 > 0 && best.1 != primary
-}
-
-/// The output a window belongs to: greatest overlap, the primary on ties
-/// and for a window outside every output.
-pub fn output_of(window: (i32, i32, i32, i32), outputs: &[OutputBounds]) -> Option<&OutputBounds> {
     let primary = outputs
         .iter()
         .position(|output| output.primary)
@@ -58,7 +36,27 @@ pub fn output_of(window: (i32, i32, i32, i32), outputs: &[OutputBounds]) -> Opti
             best = (area, index);
         }
     }
-    outputs.get(best.1)
+    Some((best.0, best.1, primary))
+}
+
+/// Choose the output with greatest overlap, preferring the primary on ties.
+/// A window outside the layout uses the primary, including during hotplug.
+pub fn on_secondary(window: (i32, i32, i32, i32), outputs: &[OutputBounds]) -> bool {
+    if window.2 <= 0 || window.3 <= 0 {
+        return false;
+    }
+    let Some((area, best, primary)) = best_output_index(window, outputs) else {
+        return false;
+    };
+    area > 0 && best != primary
+}
+
+/// The output a window belongs to: greatest overlap, the primary on ties
+/// and for a window outside every output (`workspaceAnimation.js:49-53`
+/// `_windowIsOnThisMonitor`).
+pub fn output_of(window: (i32, i32, i32, i32), outputs: &[OutputBounds]) -> Option<&OutputBounds> {
+    let (_, best, _) = best_output_index(window, outputs)?;
+    outputs.get(best)
 }
 
 #[cfg(test)]

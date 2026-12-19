@@ -867,9 +867,9 @@ pub struct WindowManager {
 }
 
 impl WindowManager {
-    /// The width of the output whose own slide moves `id`, when workspaces
-    /// are on every output; `None` keeps the primary's distance.
-    fn slide_output_width(&self, id: u64) -> Option<i32> {
+    /// The output whose own slide moves `id` when workspaces are on every
+    /// output; `None` keeps the primary's distance (`workspaces-only-on-primary`).
+    fn slide_output(&self, id: u64) -> Option<crate::workspace_policy::OutputBounds> {
         if self.workspace_policy.only_on_primary {
             return None;
         }
@@ -878,7 +878,7 @@ impl WindowManager {
             (g.loc.x, g.loc.y, g.size.w, g.size.h),
             &self.workspace_outputs,
         )
-        .map(|output| output.width)
+        .copied()
     }
 
     /// `id`'s slide placement this frame on its own output.
@@ -887,10 +887,26 @@ impl WindowManager {
         id: u64,
         workspace: u32,
     ) -> Option<crate::workspace_slide::Placement> {
-        match self.slide_output_width(id) {
-            Some(width) => self.workspace_slide.frame_placement_on(workspace, width),
+        match self.slide_output(id) {
+            Some(output) => self
+                .workspace_slide
+                .frame_placement_on(workspace, output.width),
             None => self.workspace_slide.frame_placement(workspace),
         }
+    }
+
+    /// Logical output rectangle to clip `id` to while a per-monitor slide is
+    /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
+    pub fn slide_output_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
+        if !self.workspace_slide.running() || self.on_all_workspaces(id) {
+            return None;
+        }
+        self.slide_output(id).map(|output| {
+            Rectangle::new(
+                (output.x, output.y).into(),
+                (output.width, output.height).into(),
+            )
+        })
     }
 
     fn on_all_workspaces(&self, id: u64) -> bool {

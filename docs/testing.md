@@ -1419,10 +1419,10 @@ old behaviour produces:
   slide stays at least 80 percent of its rate before it;
 - `D-WORKSPACE-SLIDE-EVERY` (P-AN-05): with
   `workspaces-only-on-primary` false and a client on each output,
-  Super+Page_Down slides both: the kernel readback shows A's and B's
-  CRTCs flipping through the slide, the compositor's
-  `workspace_slide.in_flight.per_output` reports each output's own width
-  plus the 100 px spacing, and the popup stays on A;
+  Super+Page_Down slides both (clipped to each output's rectangle): the
+  kernel readback shows A's and B's CRTCs flipping through the slide, the
+  compositor's `workspace_slide.in_flight.per_output` reports each output's
+  own width plus the 100 px spacing, and the popup stays on A;
 - `D-SCALE-MIXED` (P-SY-03): a GNOME `monitors.xml` gives A a fractional
   scale and B scale 2 in the smallest mode Mutter allows both in; a GTK
   window Alt-dragged to span them gets B's scale over

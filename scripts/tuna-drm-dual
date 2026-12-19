@@ -860,6 +860,11 @@ def run(args):
         # D-WORKSPACE-SLIDE-EVERY: workspaces on every output slide each
         # output by its own width.
         gate[0] = "D-WORKSPACE-SLIDE-EVERY"
+        rate_a = next(m[3] for m in listed[A] if m[0] == mode_a)
+        monitors_xml = config / "monitors.xml"
+        slide_layout = dual.differing_width_layout(A, wa, ha, rate_a, B, listed[B])
+        if slide_layout is not None:
+            monitors_xml.write_text(slide_layout[0])
         gsettings("org.gnome.mutter", "workspaces-only-on-primary", "false")
         start_session("slide-every")
         wait_state("workspaces on every output",
@@ -887,6 +892,8 @@ def run(args):
         switch("KEY_LEFTMETA+KEY_PAGEUP", "back home")
         close_clients()
         stop_session()
+        if slide_layout is not None and monitors_xml.exists():
+            monitors_xml.unlink()
         gsettings("org.gnome.mutter", "workspaces-only-on-primary", "true")
         record("D-WORKSPACE-SLIDE-EVERY", True,
                f"workspaces on every output, Super+Page_Down: both CRTCs flipped through the slide {flipped}, "
