@@ -298,6 +298,10 @@ pub struct State {
     /// What the client under the pointer asked the cursor to be: a
     /// `wp_cursor_shape_v1` shape, its own surface, or hidden (#342).
     pub(crate) cursor_image: smithay::input::pointer::CursorImageStatus,
+    /// The client that last set `cursor_image`. A cursor request belongs to
+    /// the pointer-enter it answers, so it stops applying once another
+    /// client has the pointer (#1895).
+    cursor_image_client: Option<ClientId>,
     /// The tablet tool in proximity and where it is: its cursor replaces
     /// the pointer's while it hovers, as Mutter draws the tool's sprite.
     pub(crate) tablet_cursor: Option<(
@@ -1230,6 +1234,12 @@ impl SeatHandler for State {
         _seat: &Seat<Self>,
         image: smithay::input::pointer::CursorImageStatus,
     ) {
+        self.cursor_image_client = self
+            .seat
+            .get_pointer()
+            .and_then(|pointer| pointer.current_focus())
+            .and_then(|surface| surface.client())
+            .map(|client| client.id());
         self.cursor_image = image;
     }
 }
@@ -1410,6 +1420,24 @@ impl State {
     /// Number of physically held keys, without exposing their identities.
     /// Whether a client surface holds pointer focus: only then does its
     /// cursor request apply; elsewhere the compositor shows its arrow.
+    /// The cursor request that applies to the surface under the pointer.
+    /// A player that hid its cursor must not leave the pointer invisible
+    /// over the next client's window, which never asked for that (#1895);
+    /// the protocol has every client set its cursor on each enter.
+    pub(crate) fn effective_cursor_image(&self) -> smithay::input::pointer::CursorImageStatus {
+        let focus = self
+            .seat
+            .get_pointer()
+            .and_then(|pointer| pointer.current_focus())
+            .and_then(|surface| surface.client())
+            .map(|client| client.id());
+        if focus.is_some() && focus != self.cursor_image_client {
+            smithay::input::pointer::CursorImageStatus::default_named()
+        } else {
+            self.cursor_image.clone()
+        }
+    }
+
     pub fn pointer_focused(&self) -> bool {
         self.seat
             .get_pointer()
@@ -1582,6 +1610,7 @@ impl State {
             dnd_icon: None,
             client_dnd_shell: false,
             cursor_image: smithay::input::pointer::CursorImageStatus::default_named(),
+            cursor_image_client: None,
             tablet_cursor: None,
             tablet_cursor_images: std::collections::HashMap::new(),
             tablet_pads: Vec::new(),
