@@ -5508,6 +5508,7 @@ impl Runtime {
                     view.scale,
                     zoom_now,
                     &crate::cursor::CursorElements::default(),
+                    None,
                     |frame, damage| {
                         draw_scene(
                             frame,
@@ -5559,6 +5560,7 @@ impl Runtime {
                     plan,
                     zoom_program.as_ref(),
                     None,
+                    None,
                 )
                 .ok()?;
             } else {
@@ -5583,7 +5585,8 @@ impl Runtime {
                 )
                 .ok()?;
                 if let Some(sprite) = pointer_sprite.as_ref() {
-                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full]).ok()?;
+                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full], None)
+                        .ok()?;
                 }
             }
             let _ = frame.finish().ok()?;
@@ -8710,6 +8713,12 @@ impl Runtime {
             wellbeing,
             night_gains.filter(|_| tint_needed),
         );
+        // On outputs without a CRTC white point, the pointer cursor and
+        // locate ripples take Night Light's gains without wellbeing effects.
+        let cursor_night_tint = crate::wellbeing_effects::FrameColor::night_light(
+            renderer,
+            night_gains.filter(|_| tint_needed),
+        );
         // Outputs whose CRTC carries the white point draw untinted.
         #[cfg(feature = "drm")]
         let plain_tint = match night_gains {
@@ -9089,6 +9098,7 @@ impl Runtime {
                                 view.scale,
                                 cursor_now,
                                 &cursor,
+                                cursor_night_tint.as_ref(),
                                 |frame, damage| {
                                     draw_scene(
                                         frame,
@@ -9134,6 +9144,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_night_tint.as_ref(),
                                 )
                                 .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
@@ -9156,8 +9167,14 @@ impl Runtime {
                                     &decor,
                                     &previews,
                                 )?;
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_night_tint.as_ref(),
+                                )
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
                             }
                         };
@@ -9304,10 +9321,10 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let output_tint = if out.tint_fallback {
-                        night_tint.as_ref()
+                    let (output_tint, cursor_tint) = if out.tint_fallback {
+                        (night_tint.as_ref(), cursor_night_tint.as_ref())
                     } else {
-                        plain_tint.as_ref()
+                        (plain_tint.as_ref(), None)
                     };
                     // Per-output scale from GNOME's monitors.xml (#59).
                     let view = View {
@@ -9562,6 +9579,7 @@ impl Runtime {
                             view.scale,
                             cursor_now,
                             &cursor,
+                            cursor_tint,
                             |frame, damage| {
                                 draw_scene(
                                     frame,
@@ -9615,6 +9633,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_tint,
                                 )
                                 .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
@@ -9641,8 +9660,14 @@ impl Runtime {
                                 )?;
                                 // The pointer on top (no host cursor on bare
                                 // hardware); hidden while locked (#342).
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_tint,
+                                )
+                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                                 drew
                             }
                         };
@@ -11458,6 +11483,7 @@ fn zoom_passes(
     scale: f64,
     now: Duration,
     ripples: &crate::cursor::CursorElements,
+    cursor_tint: Option<&crate::wellbeing_effects::FrameColor>,
     draw: impl FnOnce(
         &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
         &[Rectangle<i32, smithay::utils::Physical>],
@@ -11481,7 +11507,7 @@ fn zoom_passes(
             .render(&mut target, full.size, Transform::Normal)
             .map_err(error)?;
         let drawn = draw(&mut frame, &[full])?;
-        crate::cursor::draw_ripples(&mut frame, ripples, &[full]).map_err(error)?;
+        crate::cursor::draw_ripples(&mut frame, ripples, &[full], cursor_tint).map_err(error)?;
         let _ = frame.finish().map_err(error)?;
         drawn
     };
@@ -11499,6 +11525,7 @@ fn zoom_passes(
         &mut zoom,
         plan,
         sprite.as_ref().map(|sprite| (sprite, magnified)),
+        cursor_tint,
     )
     .map_err(error)?;
     Ok((scene, zoom, drawn))
