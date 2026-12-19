@@ -817,6 +817,14 @@ impl ShellBlur {
         self.part_style(self.bms.panel.as_ref())
     }
 
+    /// The top bar's pipeline's colour, noise and luminosity, for
+    /// `SetBlurEffects`; neutral without pipelines.
+    pub fn blur_effects(&self) -> tuna_shell_control::BlurEffects {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        crate::blur_my_shell::part_blur(self.style_settings.as_ref(), self.bms.panel.as_ref(), dark)
+            .map_or(tuna_shell_control::BlurEffects::NEUTRAL, |p| p.effects)
+    }
+
     /// `part`'s pipeline's blur, or the root keys without pipelines.
     fn part_style(&self, part: Option<&gio::Settings>) -> (u32, u32) {
         let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());

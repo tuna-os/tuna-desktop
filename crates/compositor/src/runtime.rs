@@ -7531,6 +7531,11 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        if let Some(effects) = outcome.blur_effects {
+            let params = crate::background_blur::EffectParams::from_wire(&effects);
+            eprintln!("tuna-compositor: blur effects: {params:?}");
+            self.state.protocols.background_effects.set_effects(params);
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));

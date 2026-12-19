@@ -4921,6 +4921,8 @@ fn build(app: &adw::Application) {
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
+            Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
@@ -5339,6 +5341,13 @@ fn build(app: &adw::Application) {
                                 && control.set_blur_style(style.0, style.1).is_ok()
                             {
                                 blur_style_sent.set(Some(key));
+                            }
+                            // Its colour, noise and saturation.
+                            let key = (control.connection_generation(), shell_blur.blur_effects());
+                            if blur_effects_sent.get() != Some(key)
+                                && control.set_blur_effects(key.1).is_ok()
+                            {
+                                blur_effects_sent.set(Some(key));
                             }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.

@@ -181,6 +181,11 @@ before decoding.
   `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
   shell to prompt for `read-clipboard-history` access (peers >=82), and
   `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
+- Blur effects (0.83): `CommandKind::SetBlurEffects { effects: BlurEffects }`
+  (peers >=83) carries the colour (RGBA thousandths and a blend mode in
+  Blur my Shell's dropdown order), noise and saturation of the bar's
+  pipeline; every field is bounded (`BlurEffects::is_valid`) and
+  `BlurEffects::NEUTRAL` draws nothing (#1945).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
