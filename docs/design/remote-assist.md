@@ -1,0 +1,249 @@
+# Remote assistance over p2panda
+
+Status: **proposed**, 2026-12-13. Nothing is built. Tracking: #1825.
+The owner asked for a Linux/GNOME/Tuna equivalent of Windows Quick Assist
+and Apple Remote Desktop, on "the latest best tech", with p2panda as the
+base:
+
+> p2panda based Windows Quick Assist/Apple Remote Desktop for Linux/gnome/tuna
+
+> Use the latest best tech for remote desktop and remote support. It might
+> need to spin off as a separate repo
+
+This document covers four things: what those products actually do, what
+we already have, which p2panda crates fit, and a proposed design with
+slices. It also answers the spin-off question. Claims marked *(to verify)*
+come from memory of the projects, not from a check made for this
+document.
+
+Related: [remote-desktop.md](../remote-desktop.md) (the RDP protocol path
+this does not replace), [accounts-collab-office.md](accounts-collab-office.md)
+(the p2panda identity), [security-model.md](../security-model.md) and
+[capture-security.md](../capture-security.md) (consent and revocation).
+
+## The two products are different jobs
+
+**Windows Quick Assist** is attended help. One person shares a six-digit
+code. The other enters it. The helper sees the screen and, with a second
+consent, controls the keyboard and pointer. The session ends when either
+side closes it. There is no account and no unattended access.
+
+**Apple Remote Desktop** is fleet management. An administrator enrols
+Macs once, then observes or controls many of them without anyone at the
+machine, copies files, runs commands, and reports inventory. It is a
+server product, not a consent dialog.
+
+Neither is a protocol. Both are a product layer over a streaming
+protocol. On GNOME that protocol layer already exists: gnome-remote-desktop
+serves RDP for view, control and clipboard, and
+[remote-desktop.md](../remote-desktop.md) records what Tuna supports of it.
+What is missing is the product layer: an invitation, a code, the helper's
+identity, a consent surface that says who is asking, and a session that
+can move between networks.
+
+Our rule for this design: do not write a new screen-streaming protocol.
+Build the product layer on the RemoteDesktop and ScreenCast portals, and
+use p2panda for the parts it is good at: peer discovery, NAT traversal,
+identity, and the invitation that has to reach a person.
+
+## Why p2panda fits the product layer
+
+Checked on 2026-12-13 against p2panda 0.8.3
+([repository](https://github.com/p2panda/p2panda), released 2026-12-08) and
+its source. p2panda is pre-1.0 and says so.
+
+| We need | p2panda 0.8.3 gives us | Verified in |
+|---|---|---|
+| A person's long-term key | Ed25519 `SigningKey`/`VerifyingKey`, `sign` and `verify` | `p2panda-core/src/identity.rs:49-196` |
+| The same key as Tuna Accounts | `tuna-identityd` already makes one p2panda Ed25519 key per person, stores it in the Secret Service, and binds it to the Matrix ID | `crates/identityd/src/lib.rs`, [accounts-collab-office.md](accounts-collab-office.md#2-tuna-identityd) |
+| Reach a peer over the internet without a server we run | iroh QUIC endpoint with a relay map and hole punching, plus an `AddressBook` resolver | `p2panda-net/src/iroh_endpoint/builder.rs:47-82`, `api.rs:130-176` |
+| An application protocol of our own | `Endpoint::accept` for our ALPN, `Endpoint::connect` to dial one | `p2panda-net/src/iroh_endpoint/api.rs:130-176` |
+| A private rendezvous value | `Topic`, 32 random bytes, discovered by private set intersection | `p2panda-net/src/lib.rs` (Confidential Topic), `p2panda/src/lib.rs` |
+| Encrypted group state and membership | `p2panda-auth` (Pull/Read/Write/Manage with conditions) and `p2panda-encryption` | `p2panda-auth/src/lib.rs`, `p2panda-encryption/src/lib.rs` |
+| Local network discovery | `MdnsDiscovery` | `p2panda-net/src/iroh_mdns/` |
+
+Two constraints matter just as much:
+
+1. **p2panda does not supply a media path.** `p2panda-blobs` 0.8.3 is a
+   content-addressed file transfer store, not a video transport. Its
+   `lib.rs` is only a `TODO: Needs refactoring since p2panda-net refactor`.
+   It suits diagnostics and file transfer later, not screen frames now.
+2. **p2panda-net requires tokio.** p2panda's own examples use
+   `#[tokio::main]`, and its crates are Rust edition 2024 with
+   `rust-version = "1.96"`. Tuna's identity service deliberately avoids a
+   tokio runtime, because zbus's tokio feature would change the whole
+   workspace's runtime (`crates/identityd/Cargo.toml`). The remote-assist
+   service should be its own process with its own runtime, not a new
+   dependency in `tuna-identityd`. Current CI builds on stable; adopting
+   p2panda 0.8.3 means checking what stable is at implementation time
+   *(to verify)*.
+
+## The gap this fills
+
+A person helping a relative, or an administrator helping a user, needs
+three things that RDP-over-a-port does not give:
+
+- **Reach.** Both machines are behind NAT, often on different networks,
+  and neither has a public address or a VPN.
+- **A rendezvous a human can carry.** Quick Assist's code is six digits.
+  An IP address and a port is not a product.
+- **Consent that names the helper.** The portal's consent dialog shows a
+  share, not a person. A verified identity from Matrix/cross-signing is
+  already being built in `tuna-identityd` (`ResolveUser`,
+  `ResolveKey`); the helper's `@user:server` can be the thing the consent
+  dialog shows.
+
+## Proposed shape
+
+### One new process: `tuna-assisted`
+
+`tuna-assisted` is a session service, like `tuna-identityd`:
+no Wayland, GTK, compositor or workspace crate, no capture authority of
+its own. It owns the p2panda endpoint, the invitations, and the helper
+session state. The screen and input stay where the security model puts
+them: the portal backend, the compositor and grd.
+
+It is not part of `tuna-identityd`. That process holds the person's
+keys. The assist service holds a session capability instead, so a
+compromise of a helper's session does not reach the key store. It asks
+the identity service for a signature through a narrow D-Bus method
+rather than reading the key.
+
+```text
+helper's Tuna Desktop                        helped person's Tuna Desktop
+┌───────────────────────┐                   ┌───────────────────────────┐
+│ tuna-assisted (helper)│  p2panda/iroh     │ tuna-assisted (host)      │
+│  · invitation code    │ ◄──────────────►  │  · invitation code        │
+│  · helper identity    │   encrypted QUIC  │  · host consent state     │
+└─────────┬─────────────┘                   └─────────────┬─────────────┘
+          │ org.tunaos.Assist1                 local portal │
+          │ + org.freedesktop.portal.*      org.freedesktop │
+          ▼                                    .portal.*   ▼
+   viewer (existing)                        xdg-desktop-portal-gnome
+                                              └─ RemoteDesktop/ScreenCast
+                                                   └─ compositor grants
+```
+
+The wire between the two services carries control only: invitation
+offer/answer, consent state, session end, and later file offers. The
+media path is the existing RDP one, or a later negotiated transport.
+
+### Invitation
+
+1. The helped person chooses "Share my screen for help" in a small GTK
+   app or a Settings row.
+2. `tuna-assisted` creates a one-time `Topic`, a one-time helper
+   capability, and a code. The code encodes the topic and a short
+   authentication string, in the style of a Magic Wormhole code *(to
+   verify the exact encoding)*: two words and a number, not six digits.
+   A six-digit code is brute-forceable on an internet rendezvous; the
+   code must carry enough entropy to resist an online guess against one
+   live invitation.
+3. The code goes to the helper by any channel: a phone call, chat, or
+   QR. It is not published anywhere.
+4. The helper enters it. Both sides discover each other on the topic
+   over p2panda's confidential discovery, or over mDNS when they share a
+   LAN. The direct QUIC connection is end-to-end encrypted by iroh's
+   self-certified TLS, and the p2panda identity keys authenticate the
+   application handshake on top.
+
+A code is single-use, short-lived, and binds to one helper key. The
+helped person's service refuses a second helper.
+
+### Identity and consent
+
+- The invitation names the helped person's key. The helper's side shows
+  that key, or the Matrix ID its binding resolves to through
+  `org.tunaos.Identity1.ResolveUser`, before it connects.
+- The host's consent dialog names the helper. When the helper has a
+  verified Matrix binding, it shows `@user:server` and a verified mark.
+  When it does not, it shows a key fingerprint and no verified mark. The
+  dialog offers "View only" and "View and control", matching the two
+  Quick Assist modes, and it is the same consent the portal asks for
+  ScreenCast and RemoteDesktop.
+- Consent is per session. Nothing persists. Lock revokes it through the
+  existing compositor grant lifecycle.
+  ([capture-security.md](../capture-security.md), [ADR 0011](../adr/0011-lock-auth-and-capture-grant-lifecycle.md)).
+- The shell's existing orange "Stop Screen Sharing" indicator stays the
+  user's always-available exit
+  ([remote-desktop.md](../remote-desktop.md#gnome-remote-desktop-settings--system--remote-desktop)).
+  An assist session must publish through it, never around it.
+
+### Media
+
+Phase A uses the existing local stack on the host: the portal's
+ScreenCast and RemoteDesktop sessions, with grd's RDP server where the
+image ships it. The helper gets the RDP stream over the p2panda
+connection as a carried transport, or over the LAN directly. This keeps
+one media implementation and one consent path.
+
+Phase B, only if Phase A shows that RDP-over-QUIC is not good enough, is a
+separate decision with its own document. It would evaluate PipeWire
+frames encoded with VA-API and sent over an iroh stream, against the
+latency and quality that RDP already gives. We do not start here.
+
+### What the helper runs
+
+The helper side should be small and portable: the same `tuna-assisted`
+service and a GTK viewer using the existing RDP client path. It does not
+require Tuna's compositor. It can run on GNOME, KDE, or a Flatpak. A
+browser client is out of scope until there is a reason: it needs a
+relay, and Tuna does not run one.
+
+## Does this need a separate repository?
+
+**Not yet.** [ADR 0004](../adr/0004-no-split-preserve-seams.md) says a new
+crate lands in this workspace by default, and a split needs its own ADR
+with a named external consumer.
+
+There is a real extraction seam, and the design preserves it from the
+start: `tuna-assisted` does not import a workspace crate. The likely
+external consumers are a GNOME app and a headless helper on other
+desktops. When one of them exists, or when the helper needs releases on
+its own cadence, the split is a file move, and it gets its own ADR at
+that point. Making the repository first would duplicate CI and packaging
+before there is a second consumer.
+
+## Delivery slices
+
+Each slice is independently reviewable, and each has the tests
+[CONTRIBUTING.md](../../CONTRIBUTING.md#every-feature-ships-with-tests)
+requires.
+
+1. **Invitation and identity, no media.** `tuna-assisted` creates and
+   accepts an invitation on a LAN and on the internet, authenticates
+   both p2panda keys, and reports the helper's verified Matrix ID when
+   one exists. Unit tests cover code entropy, single use, expiry, and a
+   wrong key. The integration gate is two nested sessions that pair,
+   plus a fake `org.tunaos.Identity1` for the verified identity path.
+2. **Consent and view-only.** The host asks for consent, the portal
+   grants ScreenCast only, and the helper sees the screen through the
+   existing stack. Lock and Stop revoke it. The gate extends the
+   portal-security lane: a refused grant produces no frames, and Stop
+   withdraws the PipeWire node within the existing two-second bound.
+3. **Control.** The helper gets RemoteDesktop input after the second
+   consent. The gate proves key and pointer delivery, and proves that
+   view-only delivers none.
+4. **Internet qualification.** A two-VM run across NAT, with a relay
+   configuration decision, measured connect time, and evidence in a
+   dated directory.
+5. **Files and diagnostics, if asked for.** p2panda-blobs is the
+   candidate here. This is the only slice that needs it.
+
+## Open questions for the owner
+
+1. **Relays.** iroh needs a relay for NAT traversal. Do we use
+   Number 0's public relays as iroh's defaults do, run a TunaOS relay, or
+   make it a setting with a default? This is a new network service and a
+   spend decision, so the design does not choose it.
+2. **Unattended access.** Apple Remote Desktop's defining feature is
+   access without anyone at the machine. Quick Assist does not have it.
+   This design covers attended help only. Unattended access changes the
+   security model and needs its own ADR; it should not arrive as a side
+   effect of slice 4.
+3. **Where the host UI lives.** A standalone app is the smallest start.
+   A Settings row belongs to the Settings compatibility work
+   ([#367](https://github.com/tuna-os/tuna-desktop/issues/367)).
+4. **Helper on other desktops.** Is the helper a supported product on
+   GNOME/KDE from the start, or only a test client until the host side
+   works? This decides how early the extraction ADR becomes necessary.

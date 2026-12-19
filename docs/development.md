@@ -145,8 +145,9 @@ The nested compositor runs inside your current Wayland or X11 session for safe d
 
 This command:
 - Builds `tuna-compositor` and `tuna-shell-gtk` (debug build)
-- Starts the compositor on a private socket (named `tuna-nested-<pid>` by default)
-- Logs output to `~/.local/state/tuna-nested/tuna-nested-<pid>/nested.log`
+- Starts the compositor on the first free `wayland-N` socket, as Mutter does
+  (`wayland-1` inside a `wayland-0` desktop; `--socket NAME` names one instead)
+- Logs output to `~/.local/state/tuna-nested/<socket>/nested.log`
 - Displays the socket name and log path for reference
 
 The session runs until you press Ctrl+C or terminate the process.
@@ -160,7 +161,7 @@ Tuna Desktop implements a supervised shell-host restart mechanism. Test it with:
 ./scripts/tuna-nested run
 
 # In another terminal, simulate a shell crash:
-./scripts/tuna-nested kill-shell --socket tuna-nested-<pid>
+./scripts/tuna-nested kill-shell --socket wayland-1  # the socket `run` printed
 ```
 
 The compositor will:

@@ -1,0 +1,29 @@
+name: gnome-orca-reference
+
+# Records one real GNOME 51 Orca session (dash, app grid, calendar and the
+# Ctrl+Alt+Tab group switcher) with scripts/tuna-gnome-reference --orca and
+# uploads spoken.log. Manual and non-gating: it asserts nothing. The
+# G-ORCA-SPEECH gate strings in scripts/tuna-orca-speech-proof are taken
+# from the uploaded recording by a maintainer (issue #352).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record GNOME 51 Orca session
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --orca --out "$PWD/gnome-reference-orca"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-orca
+          path: gnome-reference-orca
+          if-no-files-found: warn

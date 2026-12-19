@@ -451,7 +451,7 @@ const BLUR: &str = "org.tuna.shell.blur";
 const BLUR_LOOK: &str = "org.tuna.shell.blur-my-shell";
 const BLUR_APPS: &str = "org.tuna.shell.blur-my-shell.applications";
 const CAFFEINE: &str = "org.tuna.shell.caffeine";
-/// `floor` lands with #1664; the row shows only once the key exists.
+/// Tuna's own brightness schema (`floor`, #1650).
 const BRIGHTNESS: &str = "org.tuna.shell.brightness";
 pub const AUDIO_DEVICES: &str = "org.tuna.shell.audio-devices";
 
@@ -621,7 +621,8 @@ pub fn builtins() -> Vec<Builtin> {
         Builtin {
             id: "blur",
             title: "Blur",
-            description: "Blur behind the top bar, the dash and Quick Settings, like Blur my Shell",
+            description:
+                "Blur behind the top bar, the dash, menus and the overview, like Blur my Shell",
             schema: BLUR,
             toggle: Some("enabled"),
             rows: vec![
@@ -637,6 +638,25 @@ pub fn builtins() -> Vec<Builtin> {
                 ),
                 (BLUR, row("dash", "Dash and Dock", "", "Shell")),
                 (BLUR, row("quick-settings", "Quick Settings", "", "Shell")),
+                (
+                    BLUR,
+                    row(
+                        "popups",
+                        "Menus and Pop-ups",
+                        "Menus, notifications, on-screen displays, the switcher and dialogs",
+                        "Shell",
+                    ),
+                ),
+                (BLUR, row("app-folder", "App Folders", "", "Shell")),
+                (
+                    BLUR,
+                    row(
+                        "overview",
+                        "Overview",
+                        "The blurred wallpaper behind the overview",
+                        "Shell",
+                    ),
+                ),
                 (
                     BLUR_LOOK,
                     with_bounds(
@@ -775,7 +795,15 @@ pub fn builtins() -> Vec<Builtin> {
             description: "App Details and Uninstall in the app grid’s menu, through Bazaar",
             schema: "org.tuna.shell.app-menu",
             toggle: Some("flatpak-store-pages"),
-            rows: Vec::new(),
+            rows: vec![(
+                "org.tuna.shell.app-menu",
+                row(
+                    "store-app-id",
+                    "Store App ID",
+                    "Desktop ID of the app store (empty uses the default appstream: handler)",
+                    "",
+                ),
+            )],
             audio_devices: false,
         },
         Builtin {
@@ -2042,10 +2070,6 @@ mod tests {
         };
         for b in builtins() {
             let keys = keys_of(b.schema);
-            if keys.is_empty() && matches!(b.id, "store-pages" | "brightness") {
-                // Land with the Bazaar built-in and #1664; hidden until then.
-                continue;
-            }
             assert!(!keys.is_empty(), "{}: schema {} missing", b.id, b.schema);
             if let Some(toggle) = b.toggle {
                 assert!(keys.contains(&toggle.to_owned()), "{}: {toggle}", b.id);

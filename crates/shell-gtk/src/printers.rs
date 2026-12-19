@@ -1,40 +1,19 @@
-//! Printers panel (P-ST-10 subset of #362): the printers CUPS knows,
-//! with status, ink levels, jobs and the actions GNOME 51 offers.
+//! Printers in quick settings (P-ST-10 subset of #362): the printers
+//! CUPS knows and their queues, in the tile and its menu. Everything
+//! that manages a printer (add, remove, default, options, jobs, test
+//! page) is GNOME Settings' printers panel, which this module opens.
 //!
-//! GNOME 51's printers panel (`panels/printers/` at control-center
-//! 51.0, commit `6ae712c0454f2586f00821c3486150c1e8feb3e7`) reads
-//! printers and jobs over IPP through libcups and performs privileged
-//! writes (add, remove, default, enable, options) through the
-//! `org.opensuse.CupsPkHelper.Mechanism` system service. This module
-//! mirrors that split with no new dependencies:
-//!
-//! - [`CupsClient`] speaks IPP/1.1 over HTTP to the CUPS daemon
+//! - [`CupsClient`] reads IPP/1.1 over HTTP from the CUPS daemon
 //!   (its Unix socket, else TCP `localhost:631`, else `$CUPS_SERVER`),
 //!   using only `std::net`. Operation, tag, status and state numbers
 //!   are those of `cups/ipp.h` in openprinting/cups.
-//! - [`PrintersPanel`] renders the panel: one entry per printer with
-//!   Model, Location, Status and Ink Level rows, the error banner and
-//!   Restart action for stopped printers, the Active Jobs list with
-//!   per-job Cancel and Clear All, and Test Page, Clean Print Heads,
-//!   Use Printer by Default and Remove Printer actions. Strings follow
-//!   the panel's own Blueprint sources (see
-//!   `tests/settings/gnome51-control-center-items.json`).
+//! - [`PrintersMenu`] renders the tile subtitle and one row per printer.
 //!
 //! CUPS I/O runs on worker threads with a 2s connect timeout and 5s
 //! per-read/per-write timeouts, plus a 10s absolute deadline per
-//! exchange and a 30s budget per snapshot/action, so an absent or
-//! stuck daemon cannot block the UI thread. Each connect/read/write
-//! uses the exchange's remaining budget (capped by its per-call
-//! limit), with no detached timeout thread: Unix connects wait on
-//! `poll` (a full backlog times out), hostname resolution runs
-//! `getent` under kill-and-reap, and a peer that dribbles bytes fails
-//! by the deadline, each releasing its worker. The local `lpoptions`
-//! default is a bounded regular-file descriptor read (FIFO and huge
-//! files fall through to the server). A missing daemon renders as
-//! GNOME's "No Print Service". Privileged writes are attempted as
-//! direct IPP and, when cupsd answers 401 or 403, surface as
-//! "Authentication Required": a cups-pk-helper mechanism call is the
-//! follow-up, not invented here.
+//! exchange and a 30s budget per snapshot, so an absent or stuck daemon
+//! cannot block the UI thread. A missing daemon renders as GNOME's
+//! "No Print Service".
 
 use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
@@ -80,21 +59,12 @@ const TAG_CHARSET: u8 = 0x47;
 const TAG_LANGUAGE: u8 = 0x48;
 const TAG_MIME: u8 = 0x49;
 
-/// Operations used (`cups/ipp.h` `ipp_op_t`). Note `CUPS-Set-Default`
-/// is `0x400A`, not `0x4001` (`CUPS-Get-Default`).
-const OP_PRINT_JOB: u16 = 0x0002;
-const OP_CANCEL_JOB: u16 = 0x0008;
 const OP_GET_JOBS: u16 = 0x000A;
 // Only `printer_details` sends this operation (see its note).
 #[allow(dead_code)]
 const OP_GET_PRINTER_ATTRIBUTES: u16 = 0x000B;
-const OP_PAUSE_PRINTER: u16 = 0x0010;
-const OP_RESUME_PRINTER: u16 = 0x0011;
 const OP_CUPS_GET_DEFAULT: u16 = 0x4001;
 const OP_CUPS_GET_PRINTERS: u16 = 0x4002;
-const OP_CUPS_DELETE_PRINTER: u16 = 0x4004;
-const OP_CUPS_SET_DEFAULT: u16 = 0x400A;
-
 /// Status codes we map (`cups/ipp.h` `ipp_status_t`).
 const STATUS_OK: u16 = 0x0000;
 const STATUS_FORBIDDEN: u16 = 0x0401;
@@ -111,12 +81,6 @@ const PSTATE_STOPPED: i32 = 5;
 /// canceled, aborted, completed.
 const JSTATE_PENDING: i32 = 3;
 const JSTATE_COMPLETED: i32 = 9;
-
-/// CUPS document format for maintenance commands (Print-Job with the
-/// command as the body), as `pp-maintenance-command.c` sends them.
-const FORMAT_CUPS_COMMAND: &str = "application/vnd.cups-command";
-/// Let cupsd sniff the type of a test-page file.
-const FORMAT_AUTO: &str = "application/octet-stream";
 
 /// Unix sockets cupsd listens on, in probe order.
 const CUPS_SOCKETS: [&str; 2] = ["/run/cups/cups.sock", "/var/run/cups/cups.sock"];
@@ -135,7 +99,6 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Whole-worker budget for a snapshot or multi-exchange action: the
 /// serial per-printer job queries within one refresh share 30s.
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
-const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 /// Cap on an IPP response body (printers and jobs lists are small).
 const MAX_BODY: usize = 8 << 20;
 /// Cap on `~/.cups/lpoptions`: a few text lines, never megabytes. The
@@ -528,6 +491,7 @@ impl<'a> OutAttr<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn int(name: &'a str, tag: u8, value: i32) -> Self {
         Self {
             name,
@@ -1666,188 +1630,6 @@ impl CupsClient {
         Ok(out)
     }
 
-    /// Cancel one job by id.
-    pub fn cancel_job(&self, printer_uri: &str, job_id: i32) -> Result<(), CupsError> {
-        self.cancel_job_with_budget(
-            printer_uri,
-            job_id,
-            Instant::now() + EXCHANGE_TIMEOUT,
-            CONNECT_TIMEOUT,
-            IO_TIMEOUT,
-            EXCHANGE_TIMEOUT,
-        )
-    }
-
-    fn cancel_job_with_budget(
-        &self,
-        printer_uri: &str,
-        job_id: i32,
-        outer: Instant,
-        connect_timeout: Duration,
-        io_timeout: Duration,
-        exchange_timeout: Duration,
-    ) -> Result<(), CupsError> {
-        let mut op = self.op_base();
-        op.push(OutAttr::text("printer-uri", TAG_URI, printer_uri));
-        op.push(OutAttr::int("job-id", TAG_INTEGER, job_id));
-        let deadline = effective_exchange_deadline(outer, exchange_timeout);
-        self.exchange_with_budget(
-            OP_CANCEL_JOB,
-            vec![(TAG_OPERATION, op)],
-            None,
-            deadline,
-            connect_timeout,
-            io_timeout,
-        )?;
-        Ok(())
-    }
-
-    /// Cancel our active jobs on one printer (the dialog's Clear All).
-    /// Returns how many were cancelled; stops at the first failure.
-    /// The list plus the serial cancels share [`ACTION_TIMEOUT`].
-    pub fn clear_my_jobs(&self, printer_uri: &str) -> Result<usize, CupsError> {
-        self.clear_my_jobs_with_budget(
-            printer_uri,
-            Instant::now() + ACTION_TIMEOUT,
-            CONNECT_TIMEOUT,
-            IO_TIMEOUT,
-            EXCHANGE_TIMEOUT,
-        )
-    }
-
-    fn clear_my_jobs_with_budget(
-        &self,
-        printer_uri: &str,
-        outer: Instant,
-        connect_timeout: Duration,
-        io_timeout: Duration,
-        exchange_timeout: Duration,
-    ) -> Result<usize, CupsError> {
-        let jobs = self.jobs_with_budget(
-            printer_uri,
-            true,
-            outer,
-            connect_timeout,
-            io_timeout,
-            exchange_timeout,
-        )?;
-        let mut done = 0;
-        for job in &jobs {
-            if !job.state.is_active() {
-                continue;
-            }
-            self.cancel_job_with_budget(
-                printer_uri,
-                job.id,
-                outer,
-                connect_timeout,
-                io_timeout,
-                exchange_timeout,
-            )?;
-            done += 1;
-        }
-        Ok(done)
-    }
-
-    /// Submit `document` to one printer as `job_name`.
-    pub fn print_data(
-        &self,
-        printer_uri: &str,
-        document: &[u8],
-        format: &str,
-        job_name: &str,
-    ) -> Result<i32, CupsError> {
-        let mut op = self.op_base();
-        op.push(OutAttr::text("printer-uri", TAG_URI, printer_uri));
-        op.push(OutAttr::text("job-name", TAG_NAME, job_name));
-        let job = vec![OutAttr::text("document-format", TAG_MIME, format)];
-        let reply = self.exchange(
-            OP_PRINT_JOB,
-            vec![(TAG_OPERATION, op), (TAG_JOB, job)],
-            Some(document),
-        )?;
-        reply
-            .find_any("job-id")
-            .and_then(|a| a.first_int())
-            .ok_or_else(|| {
-                CupsError::new(
-                    CupsErrorKind::Transport,
-                    "print server did not return a job id",
-                )
-            })
-    }
-
-    /// Run a maintenance command (`Clean`, `PrintSelfTestPage`) as a
-    /// command job, exactly as `pp-maintenance-command.c` does.
-    pub fn maintenance(
-        &self,
-        printer_uri: &str,
-        command: &str,
-        title: &str,
-    ) -> Result<i32, CupsError> {
-        self.print_data(printer_uri, command.as_bytes(), FORMAT_CUPS_COMMAND, title)
-    }
-
-    /// Whether the printer advertises a maintenance `command` in its
-    /// `printer-commands` attribute.
-    // Reserved probe; the panel reads the listing's commands directly.
-    #[allow(dead_code)]
-    pub fn supports_command(&self, name: &str, command: &str) -> bool {
-        self.printer_details(name)
-            .map(|p| p.commands.iter().any(|c| c == command))
-            .unwrap_or(false)
-    }
-
-    /// Print a test page: CUPS's own `testprint` file when installed,
-    /// else the printer's self-test maintenance command. This is
-    /// `test_page_cb` in `pp-options-dialog.c`.
-    pub fn print_test_page(&self, printer_uri: &str) -> Result<i32, CupsError> {
-        if let Some(path) = find_testprint() {
-            let data = std::fs::read(&path).map_err(|e| {
-                CupsError::new(
-                    CupsErrorKind::Transport,
-                    format!("reading {}: {e}", path.display()),
-                )
-            })?;
-            return self.print_data(printer_uri, &data, FORMAT_AUTO, "Test Page");
-        }
-        self.maintenance(printer_uri, "PrintSelfTestPage", "Test page")
-    }
-
-    /// Make `name` the default printer. Needs cupsd admin rights, so a
-    /// denied attempt surfaces as [`CupsErrorKind::AuthRequired`] or
-    /// [`CupsErrorKind::Forbidden`]: GNOME routes this through
-    /// cups-pk-helper instead (see the module docs).
-    pub fn set_default(&self, name: &str) -> Result<(), CupsError> {
-        let mut op = self.op_base();
-        op.push(OutAttr::text("printer-uri", TAG_URI, &printer_uri(name)));
-        self.exchange(OP_CUPS_SET_DEFAULT, vec![(TAG_OPERATION, op)], None)?;
-        Ok(())
-    }
-
-    /// Pause or resume (GNOME's Restart) `name`. Same privilege caveat
-    /// as [`CupsClient::set_default`].
-    pub fn set_enabled(&self, name: &str, enabled: bool) -> Result<(), CupsError> {
-        let mut op = self.op_base();
-        op.push(OutAttr::text("printer-uri", TAG_URI, &printer_uri(name)));
-        let code = if enabled {
-            OP_RESUME_PRINTER
-        } else {
-            OP_PAUSE_PRINTER
-        };
-        self.exchange(code, vec![(TAG_OPERATION, op)], None)?;
-        Ok(())
-    }
-
-    /// Delete `name`. Same privilege caveat as
-    /// [`CupsClient::set_default`].
-    pub fn remove_printer(&self, name: &str) -> Result<(), CupsError> {
-        let mut op = self.op_base();
-        op.push(OutAttr::text("printer-uri", TAG_URI, &printer_uri(name)));
-        self.exchange(OP_CUPS_DELETE_PRINTER, vec![(TAG_OPERATION, op)], None)?;
-        Ok(())
-    }
-
     /// Everything the panel renders: printers with the default marked,
     /// plus each printer's active jobs. The listing, the default lookup
     /// and the serial per-printer job queries share
@@ -1966,30 +1748,6 @@ fn read_lpoptions_bounded(path: &Path) -> Option<String> {
     Some(text)
 }
 
-/// Where CUPS's test-page file lives. `$CUPS_DATADIR` wins (as in
-/// `test_page_cb`); otherwise the two installed data directories.
-pub fn testprint_candidates(datadir: Option<&str>) -> Vec<PathBuf> {
-    let roots: Vec<&str> = match datadir {
-        Some(dir) if !dir.is_empty() => vec![dir],
-        _ => vec!["/usr/share/cups", "/usr/local/share/cups"],
-    };
-    let mut out = Vec::new();
-    for root in roots {
-        for leaf in ["data/testprint", "data/testprint.ps"] {
-            out.push(PathBuf::from(root).join(leaf));
-        }
-    }
-    out
-}
-
-/// The installed test-page file, if it is readable.
-pub fn find_testprint() -> Option<PathBuf> {
-    let datadir = std::env::var("CUPS_DATADIR").ok().filter(|d| !d.is_empty());
-    testprint_candidates(datadir.as_deref())
-        .into_iter()
-        .find(|p| std::fs::File::open(p).is_ok())
-}
-
 // ---------------------------------------------------------------------------
 // Model
 // ---------------------------------------------------------------------------
@@ -2055,91 +1813,6 @@ impl JobState {
             self,
             Self::Pending | Self::Held | Self::Processing | Self::Stopped
         )
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Pending => "Pending",
-            Self::Held => "Held",
-            Self::Processing => "Printing",
-            Self::Stopped => "Stopped",
-            Self::Canceled => "Canceled",
-            Self::Aborted => "Aborted",
-            Self::Completed => "Completed",
-            Self::Unknown(_) => "Unknown",
-        }
-    }
-}
-
-/// `printer-state-reasons` keywords and the status each one shows.
-/// Verbatim from `pp_printer_entry_update` (untranslated sources).
-const REASON_STATUS: [(&str, &str); 16] = [
-    ("toner-low", "Low on toner"),
-    ("toner-empty", "Out of toner"),
-    ("developer-low", "Low on developer"),
-    ("developer-empty", "Out of developer"),
-    ("marker-supply-low", "Low on a marker supply"),
-    ("marker-supply-empty", "Out of a marker supply"),
-    ("cover-open", "Open cover"),
-    ("door-open", "Open door"),
-    ("media-low", "Low on paper"),
-    ("media-empty", "Out of paper"),
-    ("offline", "Offline"),
-    ("paused", "Stopped"),
-    ("marker-waste-almost-full", "Waste receptacle almost full"),
-    ("marker-waste-full", "Waste receptacle full"),
-    (
-        "opc-near-eol",
-        "The optical photo conductor is near end of life",
-    ),
-    (
-        "opc-life-over",
-        "The optical photo conductor is no longer functioning",
-    ),
-];
-
-/// The status line for comma-joined `printer-state-reasons`: the first
-/// error, else the first warning, else the first report. A reason
-/// ending in `-report` is a report, in `-warning` a warning, and
-/// anything else (bare or `-error`) an error. `none` means no status.
-/// This is the severity loop in `pp_printer_entry_update`.
-pub fn reason_status(reasons: &str) -> Option<&str> {
-    if reasons.trim().is_empty() || reasons.trim() == "none" {
-        return None;
-    }
-    let mut error = None;
-    let mut warning = None;
-    let mut report = None;
-    for reason in reasons.split(',') {
-        let reason = reason.trim();
-        let Some(index) = REASON_STATUS
-            .iter()
-            .position(|(key, _)| reason.starts_with(key))
-        else {
-            continue;
-        };
-        if reason.ends_with("-report") {
-            report.get_or_insert(index);
-        } else if reason.ends_with("-warning") {
-            warning.get_or_insert(index);
-        } else {
-            error.get_or_insert(index);
-        }
-    }
-    error.or(warning).or(report).map(|i| REASON_STATUS[i].1)
-}
-
-/// The error banner under a stopped (or non-accepting) printer: shown
-/// exactly when GNOME shows it.
-pub fn error_banner(
-    state: PrinterState,
-    accepting_jobs: bool,
-    status: Option<&str>,
-) -> Option<&str> {
-    match (state, accepting_jobs, status) {
-        (PrinterState::Stopped, _, Some(s)) if !s.is_empty() => Some(s),
-        (_, false, Some(s)) if !s.is_empty() => Some(s),
-        _ => None,
     }
 }
 
@@ -2275,34 +1948,6 @@ impl Printer {
             markers,
         })
     }
-
-    /// The Status row plus the optional error banner.
-    pub fn status(&self) -> (String, Option<String>) {
-        let joined = self.reasons.join(",");
-        let reason = reason_status(&joined);
-        let banner = error_banner(self.state, self.accepting_jobs, reason).map(str::to_string);
-        (self.state.label(self.accepting_jobs).to_string(), banner)
-    }
-
-    /// The Ink Level row, or `None` when the printer reports nothing.
-    /// Unknown levels (`marker-levels` negative) show the name alone.
-    pub fn ink_summary(&self) -> Option<String> {
-        if self.markers.is_empty() {
-            return None;
-        }
-        let parts: Vec<String> = self
-            .markers
-            .iter()
-            .map(|m| {
-                if m.level < 0 {
-                    m.name.clone()
-                } else {
-                    format!("{} {}%", m.name, m.level.clamp(0, 100))
-                }
-            })
-            .collect();
-        Some(parts.join(", "))
-    }
 }
 
 /// One print job as the jobs list shows it.
@@ -2354,13 +1999,6 @@ impl PrintJob {
                 .unwrap_or(0),
         })
     }
-
-    /// Whether the job waits on the Authenticate flow: held with
-    /// `job-hold-until` of `auth-info-required`, as `pp-printer.c`
-    /// detects it.
-    pub fn auth_required(&self) -> bool {
-        self.state == JobState::Held && self.hold_until.as_deref() == Some("auth-info-required")
-    }
 }
 
 /// One panel entry: a printer and its active jobs.
@@ -2380,538 +2018,11 @@ pub struct Snapshot {
 // Panel
 // ---------------------------------------------------------------------------
 
-/// Open GNOME Settings on its printers panel, as the shell's other
-/// "... Settings" rows open theirs. Full add-printer discovery lives
-/// there until this panel grows it.
+/// Open GNOME Settings on its printers panel.
 pub fn open_printers_settings() {
     let _ = std::process::Command::new("gnome-control-center")
         .arg("printers")
         .spawn();
-}
-
-/// One privileged-or-slow action, run on a worker thread.
-#[derive(Debug, Clone)]
-enum Action {
-    TestPage { uri: String },
-    Clean { uri: String },
-    SetDefault { name: String },
-    SetEnabled { name: String, enabled: bool },
-    Remove { name: String },
-    CancelJob { uri: String, id: i32 },
-    ClearJobs { uri: String },
-}
-
-/// What a worker thread reports back.
-enum PanelUpdate {
-    Snapshot {
-        generation: u64,
-        result: Result<Snapshot, CupsError>,
-    },
-    Action {
-        result: Result<Option<String>, CupsError>,
-    },
-}
-
-fn perform(client: &CupsClient, action: &Action) -> Result<Option<String>, CupsError> {
-    match action {
-        Action::TestPage { uri } => client
-            .print_test_page(uri)
-            .map(|id| Some(format!("Test page submitted as job {id}"))),
-        Action::Clean { uri } => client
-            .maintenance(uri, "Clean", "Clean print heads")
-            .map(|id| Some(format!("Cleaning started as job {id}"))),
-        Action::SetDefault { name } => client.set_default(name).map(|()| None),
-        Action::SetEnabled { name, enabled } => client.set_enabled(name, *enabled).map(|()| None),
-        Action::Remove { name } => client.remove_printer(name).map(|()| None),
-        Action::CancelJob { uri, id } => client.cancel_job(uri, *id).map(|()| None),
-        Action::ClearJobs { uri } => client.clear_my_jobs(uri).map(|n| {
-            if n == 0 {
-                None
-            } else if n == 1 {
-                Some("Cleared 1 job".to_string())
-            } else {
-                Some(format!("Cleared {n} jobs"))
-            }
-        }),
-    }
-}
-
-/// How often the pump checks for worker results while any CUPS
-/// query is in flight.
-const PUMP_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Maximum concurrent CUPS worker threads admitted per panel. Refresh
-/// and action workers share this budget: one refresh plus one action
-/// can overlap, and no more.
-pub const MAX_PANEL_WORKERS: usize = 2;
-
-/// Bounded admission for panel CUPS workers. GTK-free, so unit tests
-/// can prove the bound without a display; the panel owns one and
-/// admits every `refresh`/`run` through it. At most
-/// [`MAX_PANEL_WORKERS`] workers run at once: an excess refresh
-/// coalesces into a single pending refresh (run when a worker reports
-/// back), while an excess action is refused and counted.
-#[derive(Debug, Default)]
-pub struct WorkerGate {
-    inflight: usize,
-    pending_refresh: bool,
-    refused_actions: u64,
-}
-
-impl WorkerGate {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Admit a refresh worker. `true` means spawn; `false` means the
-    /// refresh coalesced into the pending one.
-    pub fn admit_refresh(&mut self) -> bool {
-        if self.inflight < MAX_PANEL_WORKERS {
-            self.inflight += 1;
-            true
-        } else {
-            self.pending_refresh = true;
-            false
-        }
-    }
-
-    /// Admit an action worker. `true` means spawn; `false` means the
-    /// action was refused and counted.
-    pub fn admit_action(&mut self) -> bool {
-        if self.inflight < MAX_PANEL_WORKERS {
-            self.inflight += 1;
-            true
-        } else {
-            self.refused_actions += 1;
-            false
-        }
-    }
-
-    /// Release one worker. `true` means a coalesced refresh is due:
-    /// the caller must launch exactly one refresh.
-    pub fn release(&mut self) -> bool {
-        self.inflight = self.inflight.saturating_sub(1);
-        if self.inflight < MAX_PANEL_WORKERS && self.pending_refresh {
-            self.pending_refresh = false;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Withdraw an admission whose thread never started.
-    pub fn cancel(&mut self) {
-        self.inflight = self.inflight.saturating_sub(1);
-    }
-
-    /// Workers currently admitted.
-    pub fn inflight(&self) -> usize {
-        self.inflight
-    }
-
-    /// Whether a coalesced refresh waits for a free slot.
-    // Test probe; production learns this from `release`.
-    #[allow(dead_code)]
-    pub fn has_pending(&self) -> bool {
-        self.pending_refresh
-    }
-
-    /// Excess actions refused since the gate was created.
-    // Test probe; production surfaces each refusal in the status line.
-    #[allow(dead_code)]
-    pub fn refused_actions(&self) -> u64 {
-        self.refused_actions
-    }
-}
-
-/// The printers panel: a header, a status line and one entry per
-/// printer. CUPS I/O runs on worker threads, which report back over an
-/// `mpsc` channel; a transient main-loop pump (alive only while a
-/// query is in flight) applies the results, so the UI never blocks on
-/// the daemon.
-pub struct PrintersPanel {
-    root: gtk::Box,
-    list: gtk::Box,
-    status: gtk::Label,
-    placeholder: gtk::Label,
-    client: CupsClient,
-    generation: Cell<u64>,
-    sender: mpsc::Sender<PanelUpdate>,
-    receiver: mpsc::Receiver<PanelUpdate>,
-    gate: RefCell<WorkerGate>,
-    pumping: Cell<bool>,
-}
-
-impl PrintersPanel {
-    pub fn new() -> Rc<Self> {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        root.set_margin_top(12);
-        root.set_margin_bottom(12);
-        root.set_margin_start(12);
-        root.set_margin_end(12);
-
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let title = gtk::Label::new(Some("Printers"));
-        title.set_halign(gtk::Align::Start);
-        title.set_hexpand(true);
-        let refresh = gtk::Button::with_label("Refresh");
-        let add = gtk::Button::with_label("Add Printer…");
-        add.connect_clicked(|_| open_printers_settings());
-        header.append(&title);
-        header.append(&refresh);
-        header.append(&add);
-
-        let status = gtk::Label::new(None);
-        status.set_halign(gtk::Align::Start);
-        status.set_wrap(true);
-        status.set_visible(false);
-
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let placeholder = gtk::Label::new(Some("Loading…"));
-        placeholder.set_halign(gtk::Align::Start);
-
-        root.append(&header);
-        root.append(&status);
-        root.append(&placeholder);
-        root.append(&list);
-
-        let (sender, receiver) = mpsc::channel();
-        let panel = Rc::new(Self {
-            root,
-            list,
-            status,
-            placeholder,
-            client: CupsClient::system(),
-            generation: Cell::new(0),
-            sender,
-            receiver,
-            gate: RefCell::new(WorkerGate::new()),
-            pumping: Cell::new(false),
-        });
-        {
-            let weak = Rc::downgrade(&panel);
-            refresh.connect_clicked(move |_| {
-                if let Some(panel) = weak.upgrade() {
-                    panel.refresh();
-                }
-            });
-        }
-        panel.refresh();
-        panel
-    }
-
-    /// The panel's root widget, for the shell to place.
-    pub fn widget(&self) -> gtk::Box {
-        self.root.clone()
-    }
-
-    /// Re-read printers and jobs on a worker thread. Past the cap
-    /// the refresh coalesces into the pending one instead of spawning.
-    pub fn refresh(self: &Rc<Self>) {
-        let generation = self.generation.get() + 1;
-        self.generation.set(generation);
-        if !self.gate.borrow_mut().admit_refresh() {
-            return; // At cap: the pending refresh covers this one.
-        }
-        let client = self.client.clone();
-        let sender = self.sender.clone();
-        if std::thread::Builder::new()
-            .name("tuna-printers".to_string())
-            .spawn(move || {
-                let result = client.snapshot();
-                let _ = sender.send(PanelUpdate::Snapshot { generation, result });
-            })
-            .is_err()
-        {
-            self.gate.borrow_mut().cancel();
-            self.show_status("Could not start a print query thread");
-            return;
-        }
-        self.ensure_pump();
-    }
-
-    /// Run `action` on a worker thread, then refresh. Past the cap the
-    /// action is refused (and counted) rather than queued.
-    fn run(self: &Rc<Self>, action: Action) {
-        if !self.gate.borrow_mut().admit_action() {
-            self.show_status("Printer busy; try again shortly");
-            return;
-        }
-        let client = self.client.clone();
-        let sender = self.sender.clone();
-        if std::thread::Builder::new()
-            .name("tuna-printers".to_string())
-            .spawn(move || {
-                let result = perform(&client, &action);
-                let _ = sender.send(PanelUpdate::Action { result });
-            })
-            .is_err()
-        {
-            self.gate.borrow_mut().cancel();
-            self.show_status("Could not start a print action thread");
-            return;
-        }
-        self.ensure_pump();
-    }
-
-    /// Drain worker results on the main loop until every in-flight
-    /// query has reported. Only one pump runs at a time.
-    fn ensure_pump(self: &Rc<Self>) {
-        if self.pumping.replace(true) {
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        glib::timeout_add_local(PUMP_INTERVAL, move || {
-            let Some(panel) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            while let Ok(update) = panel.receiver.try_recv() {
-                panel.apply(update);
-            }
-            if panel.gate.borrow().inflight() == 0 {
-                panel.pumping.set(false);
-                glib::ControlFlow::Break
-            } else {
-                glib::ControlFlow::Continue
-            }
-        });
-    }
-
-    fn show_status(&self, text: &str) {
-        self.status.set_text(text);
-        self.status.set_visible(true);
-    }
-
-    fn apply(self: &Rc<Self>, update: PanelUpdate) {
-        let pending = self.gate.borrow_mut().release();
-        match update {
-            PanelUpdate::Snapshot { generation, result } => {
-                if generation != self.generation.get() {
-                    // A newer refresh already superseded this one.
-                    if pending {
-                        self.refresh();
-                    }
-                    return;
-                }
-                match result {
-                    Ok(snapshot) => {
-                        self.status.set_visible(false);
-                        self.render(snapshot);
-                    }
-                    Err(e) => {
-                        self.render(Snapshot::default());
-                        if e.kind == CupsErrorKind::NoPrintService {
-                            self.placeholder.set_text("No Print Service");
-                        } else {
-                            self.placeholder.set_text("No Printers");
-                        }
-                        self.show_status(&e.to_string());
-                    }
-                }
-                if pending {
-                    self.refresh();
-                }
-            }
-            PanelUpdate::Action { result } => match result {
-                Ok(notice) => {
-                    if let Some(text) = notice {
-                        self.show_status(&text);
-                    }
-                    // The post-action refresh subsumes any coalesced one.
-                    self.refresh();
-                }
-                Err(e) => {
-                    self.show_status(&e.to_string());
-                    if pending {
-                        self.refresh();
-                    }
-                }
-            },
-        }
-    }
-
-    fn clear(list: &gtk::Box) {
-        while let Some(child) = list.first_child() {
-            list.remove(&child);
-        }
-    }
-
-    fn detail_row(parent: &gtk::Box, label: &str, value: &str) {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let name = gtk::Label::new(Some(label));
-        name.set_halign(gtk::Align::Start);
-        name.set_size_request(110, -1);
-        let text = gtk::Label::new(Some(value));
-        text.set_halign(gtk::Align::Start);
-        text.set_hexpand(true);
-        text.set_wrap(true);
-        row.append(&name);
-        row.append(&text);
-        parent.append(&row);
-    }
-
-    fn action_button(
-        panel: &Rc<Self>,
-        parent: &gtk::Box,
-        label: &str,
-        action: Action,
-    ) -> gtk::Button {
-        let button = gtk::Button::with_label(label);
-        let weak = Rc::downgrade(panel);
-        button.connect_clicked(move |_| {
-            if let Some(panel) = weak.upgrade() {
-                panel.run(action.clone());
-            }
-        });
-        parent.append(&button);
-        button
-    }
-
-    fn render(self: &Rc<Self>, snapshot: Snapshot) {
-        Self::clear(&self.list);
-        self.placeholder.set_visible(snapshot.entries.is_empty());
-        if snapshot.entries.is_empty() {
-            self.placeholder.set_text("No Printers");
-        }
-        for entry in snapshot.entries {
-            self.render_entry(&entry);
-        }
-    }
-
-    fn render_entry(self: &Rc<Self>, entry: &PrinterEntry) {
-        let printer = &entry.printer;
-        let title = if printer.is_default {
-            format!("{} (Default)", printer.name)
-        } else {
-            printer.name.clone()
-        };
-        let expander = gtk::Expander::builder().label(&title).build();
-        // The queue UI shows jobs and actions without an extra click.
-        expander.set_expanded(true);
-        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        body.set_margin_start(12);
-
-        if !printer.make_and_model.is_empty() {
-            Self::detail_row(&body, "Model", &printer.make_and_model);
-        }
-        if !printer.location.is_empty() {
-            Self::detail_row(&body, "Location", &printer.location);
-        }
-        if !printer.device_uri.is_empty() {
-            Self::detail_row(&body, "Address", &printer.device_uri);
-        }
-        let (state, banner) = printer.status();
-        Self::detail_row(&body, "Status", &state);
-        if let Some(ink) = printer.ink_summary() {
-            Self::detail_row(&body, "Ink Level", &ink);
-        }
-        if let Some(text) = banner {
-            let warning = gtk::Label::new(Some(&format!(
-                "{text}\nPlease restart when the problem is resolved"
-            )));
-            warning.set_halign(gtk::Align::Start);
-            warning.set_wrap(true);
-            body.append(&warning);
-        }
-        if printer.state == PrinterState::Stopped {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            Self::action_button(
-                self,
-                &row,
-                "Restart",
-                Action::SetEnabled {
-                    name: printer.name.clone(),
-                    enabled: true,
-                },
-            );
-            body.append(&row);
-        }
-
-        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let jobs_title = gtk::Label::new(Some("Active Jobs"));
-        jobs_title.set_halign(gtk::Align::Start);
-        body.append(&jobs_title);
-        let active: Vec<&PrintJob> = entry.jobs.iter().filter(|j| j.state.is_active()).collect();
-        if active.is_empty() {
-            let none = gtk::Label::new(Some("No Active Printer Jobs"));
-            none.set_halign(gtk::Align::Start);
-            body.append(&none);
-        }
-        for job in active {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let mut text = format!("{} — {} — {}", job.name, job.user, job.state.label());
-            if job.auth_required() {
-                text.push_str(" — Authentication required");
-            } else if !job.message.is_empty() {
-                text.push_str(&format!(" — {}", job.message));
-            }
-            let label = gtk::Label::new(Some(&text));
-            label.set_halign(gtk::Align::Start);
-            label.set_hexpand(true);
-            label.set_wrap(true);
-            row.append(&label);
-            Self::action_button(
-                self,
-                &row,
-                "Cancel",
-                Action::CancelJob {
-                    uri: printer.uri.clone(),
-                    id: job.id,
-                },
-            );
-            body.append(&row);
-        }
-
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        actions.set_margin_top(6);
-        Self::action_button(
-            self,
-            &actions,
-            "Test Page",
-            Action::TestPage {
-                uri: printer.uri.clone(),
-            },
-        );
-        if printer.commands.iter().any(|c| c == "Clean") {
-            Self::action_button(
-                self,
-                &actions,
-                "Clean Print Heads",
-                Action::Clean {
-                    uri: printer.uri.clone(),
-                },
-            );
-        }
-        let default = Self::action_button(
-            self,
-            &actions,
-            "Use Printer by Default",
-            Action::SetDefault {
-                name: printer.name.clone(),
-            },
-        );
-        default.set_sensitive(!printer.is_default);
-        Self::action_button(
-            self,
-            &actions,
-            "Clear All",
-            Action::ClearJobs {
-                uri: printer.uri.clone(),
-            },
-        );
-        Self::action_button(
-            self,
-            &actions,
-            "Remove Printer",
-            Action::Remove {
-                name: printer.name.clone(),
-            },
-        );
-        body.append(&actions);
-
-        expander.set_child(Some(&body));
-        self.list.append(&expander);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2982,15 +2093,12 @@ pub fn row_label(printer: &Printer, jobs: &[PrintJob]) -> String {
 
 /// The quick-settings printers menu: one compact row per printer plus
 /// the tile's live subtitle, refreshed from CUPS on worker threads. A
-/// row opens the queue window with the full panel; the menu itself
-/// stays short enough to fit the screen.
+/// row opens GNOME Settings on Printers.
 pub struct PrintersMenu {
     list: gtk::Box,
     placeholder: gtk::Label,
     tile: RefCell<Option<Tile>>,
     on_open: RefCell<Option<Rc<dyn Fn()>>>,
-    panel: Rc<PrintersPanel>,
-    window: RefCell<Option<gtk::Window>>,
     client: CupsClient,
     sender: mpsc::Sender<Result<Snapshot, CupsError>>,
     receiver: mpsc::Receiver<Result<Snapshot, CupsError>>,
@@ -3013,8 +2121,6 @@ impl PrintersMenu {
             placeholder,
             tile: RefCell::new(None),
             on_open: RefCell::new(None),
-            panel: PrintersPanel::new(),
-            window: RefCell::new(None),
             client: CupsClient::system(),
             sender,
             receiver,
@@ -3074,57 +2180,31 @@ impl PrintersMenu {
         }
     }
 
-    /// Run after the queue window opens (the shell closes quick
+    /// Run when Settings is asked for (the shell closes quick
     /// settings, as menu activation does).
     pub fn set_on_open(&self, on_open: impl Fn() + 'static) {
         *self.on_open.borrow_mut() = Some(Rc::new(on_open));
     }
 
     /// Re-read CUPS now (the menu calls this when it opens); the
-    /// periodic tick keeps rows and subtitle fresh in between. The
-    /// shared panel refreshes too, so an open window never goes stale.
-    pub fn refresh(self: &Rc<Self>) {
+    /// periodic tick keeps rows and subtitle fresh in between.
+    pub fn refresh(&self) {
         self.poll();
-        self.panel.refresh();
     }
 
-    /// Show the queue window with the full panel, creating it on first
-    /// use. The toggle that opened it resets to off.
-    pub fn open_window(&self) {
+    /// Open GNOME Settings on Printers. The toggle that asked for it
+    /// resets to off.
+    pub fn open_settings(&self) {
         if let Some(tile) = self.tile.borrow().as_ref() {
             // Momentary toggle: resetting to off emits no handler call
             // that reopens, since the handler only acts when turning on.
             tile.button.set_active(false);
         }
-        {
-            let mut slot = self.window.borrow_mut();
-            if slot.is_none() {
-                let window = gtk::Window::new();
-                window.set_title(Some("Printers"));
-                window.set_default_size(560, 700);
-                let header = gtk::HeaderBar::new();
-                header.set_title_widget(Some(&gtk::Label::new(Some("Printers"))));
-                window.set_titlebar(Some(&header));
-                let scrolled = gtk::ScrolledWindow::new();
-                scrolled.set_child(Some(&self.panel.widget()));
-                scrolled.set_max_content_height(660);
-                scrolled.set_propagate_natural_height(true);
-                scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-                window.set_child(Some(&scrolled));
-                window.connect_close_request(|window| {
-                    window.set_visible(false);
-                    glib::Propagation::Stop
-                });
-                *slot = Some(window);
-            }
-            if let Some(window) = slot.as_ref() {
-                window.present();
-            }
-        }
         let on_open = self.on_open.borrow().clone();
         if let Some(on_open) = on_open {
             on_open();
         }
+        open_printers_settings();
     }
 
     fn tick(self: &Rc<Self>) {
@@ -3195,7 +2275,7 @@ impl PrintersMenu {
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(menu) = weak.upgrade() {
-                menu.open_window();
+                menu.open_settings();
             }
         });
         self.list.append(&button);
@@ -3382,52 +2462,11 @@ mod tests {
     }
 
     #[test]
-    fn reason_severity_order() {
-        assert_eq!(reason_status("none"), None);
-        assert_eq!(reason_status(""), None);
-        assert_eq!(reason_status("bogus-error"), None);
-        // Error beats warning beats report, whatever the order.
-        assert_eq!(
-            reason_status("media-low-warning,media-empty-error"),
-            Some("Out of paper")
-        );
-        assert_eq!(
-            reason_status("media-empty-report,toner-low-warning"),
-            Some("Low on toner")
-        );
-        assert_eq!(
-            reason_status("toner-low-report,media-low-report"),
-            Some("Low on toner")
-        );
-        // Bare reasons count as errors.
-        assert_eq!(reason_status("offline"), Some("Offline"));
-        assert_eq!(reason_status("paused-error"), Some("Stopped"));
-    }
-
-    #[test]
     fn state_labels_match_panel() {
         assert_eq!(PrinterState::Ready.label(true), "Ready");
         assert_eq!(PrinterState::Ready.label(false), "Does not accept jobs");
         assert_eq!(PrinterState::Processing.label(true), "Processing");
         assert_eq!(PrinterState::Stopped.label(true), "Stopped");
-    }
-
-    #[test]
-    fn banner_only_when_stopped_or_refusing() {
-        assert_eq!(
-            error_banner(PrinterState::Stopped, true, Some("Out of paper")),
-            Some("Out of paper")
-        );
-        assert_eq!(
-            error_banner(PrinterState::Ready, false, Some("Offline")),
-            Some("Offline")
-        );
-        assert_eq!(
-            error_banner(PrinterState::Ready, true, Some("Offline")),
-            None
-        );
-        assert_eq!(error_banner(PrinterState::Stopped, true, None), None);
-        assert_eq!(error_banner(PrinterState::Stopped, true, Some("")), None);
     }
 
     #[test]
@@ -3481,33 +2520,17 @@ mod tests {
     }
 
     #[test]
-    fn printer_maps_and_summarizes() {
+    fn printer_maps() {
         let printer = Printer::from_attrs(&printer_attrs()).expect("printer");
         assert_eq!(printer.name, "Office");
         assert_eq!(printer.uri, "ipp://localhost/printers/Office");
         assert_eq!(printer.state, PrinterState::Stopped);
         assert!(!printer.accepting_jobs);
-        let (state, banner) = printer.status();
-        assert_eq!(state, "Stopped");
-        assert_eq!(banner.as_deref(), Some("Out of paper"));
-        assert_eq!(printer.ink_summary().as_deref(), Some("Black 80%, Cyan"));
         assert!(Printer::from_attrs(&[]).is_none());
     }
 
     #[test]
-    fn markers_absent_means_no_ink_row() {
-        let attrs = vec![IppAttr {
-            name: "printer-name".into(),
-            tag: TAG_NAME,
-            values: vec![IppValue::Text("Plain".into())],
-        }];
-        let printer = Printer::from_attrs(&attrs).expect("printer");
-        assert_eq!(printer.ink_summary(), None);
-        assert_eq!(printer.status().0, "Ready");
-    }
-
-    #[test]
-    fn job_maps_and_detects_auth_hold() {
+    fn job_maps() {
         let held = vec![
             IppAttr {
                 name: "job-id".into(),
@@ -3528,7 +2551,6 @@ mod tests {
         let job = PrintJob::from_attrs(&held).expect("job");
         assert_eq!(job.id, 42);
         assert_eq!(job.name, "Untitled");
-        assert!(job.auth_required());
         assert!(job.state.is_active());
         assert!(!JobState::Completed.is_active());
         assert!(PrintJob::from_attrs(&[]).is_none());
@@ -3541,16 +2563,6 @@ mod tests {
         let text = "Dest Office floor=2\nDefault Office\nDest Lab\n";
         assert_eq!(default_from_lpoptions(text).as_deref(), Some("Office"));
         assert_eq!(default_from_lpoptions("Dest Lab\n"), None);
-    }
-
-    #[test]
-    fn testprint_search_order() {
-        let defaults = testprint_candidates(None);
-        assert_eq!(defaults.len(), 4);
-        assert_eq!(defaults[0], PathBuf::from("/usr/share/cups/data/testprint"));
-        let custom = testprint_candidates(Some("/opt/cups"));
-        assert_eq!(custom.len(), 2);
-        assert_eq!(custom[0], PathBuf::from("/opt/cups/data/testprint"));
     }
 
     fn subtitle_job(state: i32) -> PrintJob {
@@ -3803,15 +2815,8 @@ mod tests {
     }
 
     #[test]
-    fn client_lists_jobs_and_cancels() {
-        // Replies echo each exchange's request id (1..=4 on this client).
-        let empty = |id: u32| encode_request(STATUS_OK, id, &[(TAG_OPERATION, op_group())]);
-        let (endpoint, seen, server) = start_fake(vec![
-            http_ok(&ok_jobs_body(1)),
-            http_ok(&empty(2)),
-            http_ok(&ok_jobs_body(3)),
-            http_ok(&empty(4)),
-        ]);
+    fn client_lists_jobs() {
+        let (endpoint, seen, server) = start_fake(vec![http_ok(&ok_jobs_body(1))]);
         let client = CupsClient::single(endpoint);
         let jobs = client
             .jobs("ipp://localhost/printers/Office", true)
@@ -3819,46 +2824,6 @@ mod tests {
         assert_eq!(request_op(&seen.recv().expect("jobs request")), OP_GET_JOBS);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id, 42);
-        client
-            .cancel_job("ipp://localhost/printers/Office", 42)
-            .expect("cancel");
-        assert_eq!(
-            request_op(&seen.recv().expect("cancel request")),
-            OP_CANCEL_JOB
-        );
-        let cleared = client
-            .clear_my_jobs("ipp://localhost/printers/Office")
-            .expect("clear");
-        assert_eq!(cleared, 1);
-        server.join().expect("server ends");
-    }
-
-    #[test]
-    fn client_submits_document_after_encoding() {
-        let ok_job = encode_request(
-            STATUS_OK,
-            1,
-            &[
-                (TAG_OPERATION, op_group()),
-                (TAG_JOB, vec![OutAttr::int("job-id", TAG_INTEGER, 7)]),
-            ],
-        );
-        let (endpoint, seen, server) = start_fake(vec![http_ok(&ok_job)]);
-        let client = CupsClient::single(endpoint);
-        let id = client
-            .maintenance(
-                "ipp://localhost/printers/Office",
-                "Clean",
-                "Clean print heads",
-            )
-            .expect("command job");
-        assert_eq!(id, 7);
-        let request = seen.recv().expect("request");
-        assert_eq!(request_op(&request), OP_PRINT_JOB);
-        assert!(request.ends_with(b"Clean"), "document trails the encoding");
-        assert!(request
-            .windows(b"Clean print heads".len())
-            .any(|w| w == b"Clean print heads"));
         server.join().expect("server ends");
     }
 
@@ -3925,49 +2890,6 @@ mod tests {
             OP_CUPS_GET_DEFAULT
         );
         server.join().expect("server ends");
-    }
-
-    #[test]
-    fn worker_gate_bounds_rapid_refresh_to_cap() {
-        // N rapid refresh invocations admit at most MAX_PANEL_WORKERS;
-        // the rest coalesce into one pending refresh.
-        let mut gate = WorkerGate::new();
-        let mut admitted = 0usize;
-        let mut peak = 0usize;
-        for _ in 0..32 {
-            if gate.admit_refresh() {
-                admitted += 1;
-            }
-            peak = peak.max(gate.inflight());
-        }
-        assert_eq!(admitted, MAX_PANEL_WORKERS);
-        assert_eq!(gate.inflight(), MAX_PANEL_WORKERS);
-        assert!(peak <= MAX_PANEL_WORKERS);
-        assert!(gate.has_pending());
-        // Draining one worker surfaces the coalesced refresh exactly
-        // once; further releases report nothing pending.
-        assert!(gate.release());
-        assert!(!gate.has_pending());
-        assert!(!gate.release());
-        assert_eq!(gate.inflight(), 0);
-    }
-
-    #[test]
-    fn worker_gate_refuses_excess_actions_and_counts() {
-        let mut gate = WorkerGate::new();
-        assert!(gate.admit_refresh());
-        assert!(gate.admit_action());
-        assert!(!gate.admit_action());
-        assert!(!gate.admit_action());
-        assert_eq!(gate.inflight(), MAX_PANEL_WORKERS);
-        assert_eq!(gate.refused_actions(), 2);
-        // A freed slot admits again without counting a refusal.
-        gate.release();
-        assert!(gate.admit_action());
-        assert_eq!(gate.refused_actions(), 2);
-        // Withdrawing an admission that never spawned frees its slot.
-        gate.cancel();
-        assert_eq!(gate.inflight(), MAX_PANEL_WORKERS - 1);
     }
 
     #[test]
@@ -4082,7 +3004,7 @@ mod tests {
     }
 
     #[test]
-    fn dribble_terminates_by_absolute_deadline_and_releases_worker() {
+    fn dribble_terminates_by_absolute_deadline() {
         // Per-call 600ms, dribble 200ms per byte (well under per-call,
         // so only the absolute deadline can stop it), absolute 1500ms.
         // The dribbled reply is hundreds of bytes: without the deadline
@@ -4106,11 +3028,6 @@ mod tests {
             Duration::from_secs(10),
         );
         let client = CupsClient::single(endpoint);
-
-        // Occupy one worker slot, as the panel's refresh does.
-        let mut gate = WorkerGate::new();
-        assert!(gate.admit_refresh());
-        assert_eq!(gate.inflight(), 1);
 
         let start = Instant::now();
         let err = client
@@ -4138,12 +3055,7 @@ mod tests {
             "must terminate by the deadline: {elapsed:?}"
         );
 
-        // Releasing the worker frees the slot ...
-        assert!(!gate.release());
-        assert_eq!(gate.inflight(), 0);
-
-        // ... and the next healthy exchange succeeds on the freed worker.
-        assert!(gate.admit_refresh());
+        // The next healthy exchange succeeds.
         let printers = client
             .printers_with_budget(
                 Instant::now() + exchange_timeout,
@@ -4154,8 +3066,6 @@ mod tests {
             .expect("healthy retry succeeds");
         assert_eq!(printers.len(), 2);
         assert_eq!(printers[0].name, "Office");
-        gate.release();
-        assert_eq!(gate.inflight(), 0);
         join_with_deadline(
             server,
             Instant::now() + Duration::from_secs(10),
@@ -4479,335 +3389,6 @@ mod tests {
         assert!(
             elapsed < Duration::from_secs(5),
             "failed resolution must stay quick: {elapsed:?}"
-        );
-    }
-
-    /// One blackhole connection: accept, then hold without reading
-    /// or writing for `hold`, so the peer's large write meets TCP
-    /// backpressure. The `accept` waits at most `accept_timeout`, so a
-    /// peer that never connects ends the server instead of hanging CI.
-    fn start_blackhole(
-        accept_timeout: Duration,
-        hold: Duration,
-    ) -> (Endpoint, std::thread::JoinHandle<()>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind blackhole");
-        let port = listener.local_addr().expect("port").port();
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking blackhole");
-        let handle = std::thread::spawn(move || {
-            let wait_start = Instant::now();
-            let mut accepted = None;
-            while accepted.is_none() {
-                match listener.accept() {
-                    Ok((conn, _)) => {
-                        accepted = Some(conn);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        if wait_start.elapsed() >= accept_timeout {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(_) => break,
-                }
-            }
-            if let Some(conn) = accepted {
-                std::thread::sleep(hold);
-                drop(conn);
-            }
-        });
-        (Endpoint::Tcp("127.0.0.1".to_string(), port), handle)
-    }
-
-    /// Mirror the panel's refresh worker: admit through `gate`, spawn a
-    /// thread running `task`, and report the `Result` over `sender`.
-    /// Tests `recv_timeout` the result (standing in for the GLib pump's
-    /// `try_recv`), `release` the gate, and — when `release` reports a
-    /// coalesced refresh due — launch the retry, exactly as `apply`
-    /// does with `if pending { self.refresh(); }`.
-    fn spawn_panel_like_worker<T, F>(
-        gate: &mut WorkerGate,
-        task: F,
-        sender: mpsc::Sender<T>,
-    ) -> bool
-    where
-        T: Send + 'static,
-        F: FnOnce() -> T + Send + 'static,
-    {
-        if !gate.admit_refresh() {
-            return false;
-        }
-        if std::thread::Builder::new()
-            .name("tuna-printers-test".to_string())
-            .spawn(move || {
-                let _ = sender.send(task());
-            })
-            .is_err()
-        {
-            gate.cancel();
-            return false;
-        }
-        true
-    }
-
-    #[test]
-    fn worker_release_covers_interim_1xx_through_channel() {
-        // A `100 Continue` interim followed by a dribbled final (1
-        // byte per 200ms, under the 600ms per-call limit) must still
-        // fail by the 1500ms exchange deadline — through a panel-like
-        // worker thread and channel, not a direct call — freeing its
-        // budget so the GLib-side pending retry succeeds healthy.
-        let connect_timeout = Duration::from_millis(500);
-        let io_timeout = Duration::from_millis(600);
-        let exchange_timeout = Duration::from_millis(1500);
-        let mut interim_dribble = b"HTTP/1.1 100 Continue\r\n\r\n".to_vec();
-        interim_dribble.extend_from_slice(&http_ok(&ok_printers_body(1)));
-        assert!(
-            interim_dribble.len() > 50,
-            "interim dribble must be many chunks"
-        );
-        // One plan only: the retry runs against a fresh server
-        // below, so a second plan here would wait out its accept
-        // timeout for a connection that never comes.
-        let (endpoint, server) = start_dribble(
-            vec![(interim_dribble, 1, Duration::from_millis(200))],
-            Duration::from_secs(10),
-        );
-        let client = CupsClient::single(endpoint);
-        let mut gate = WorkerGate::new();
-        let (tx, rx) = mpsc::channel();
-        let outer = Instant::now() + exchange_timeout;
-        assert!(spawn_panel_like_worker(
-            &mut gate,
-            move || {
-                let client = client;
-                client.printers_with_budget(outer, connect_timeout, io_timeout, exchange_timeout)
-            },
-            tx
-        ));
-        assert_eq!(gate.inflight(), 1);
-        // Fill to the cap-2 with an overlapping action worker, then a
-        // further refresh coalesces into the pending one.
-        assert!(gate.admit_action());
-        assert_eq!(gate.inflight(), 2);
-        assert!(!gate.admit_refresh());
-        assert!(gate.has_pending());
-        let start = Instant::now();
-        let result = rx
-            .recv_timeout(exchange_timeout + Duration::from_secs(5))
-            .expect("worker must report by its deadline");
-        let elapsed = start.elapsed();
-        let err = result.expect_err("interim dribble must fail");
-        assert_eq!(err.kind, CupsErrorKind::Transport);
-        assert!(
-            err.message.contains("deadline"),
-            "must fail by the deadline: {err}"
-        );
-        assert!(
-            elapsed < exchange_timeout + Duration::from_secs(5),
-            "must terminate by the deadline: {elapsed:?}"
-        );
-        // The GLib pump's `release` frees the budget and reports the
-        // coalesced refresh due; the retry (as `apply` launches it)
-        // succeeds healthy on the freed worker.
-        assert!(gate.release());
-        assert_eq!(gate.inflight(), 1);
-        let (endpoint2, server2) = start_dribble(
-            vec![(http_ok(&ok_printers_body(1)), usize::MAX, Duration::ZERO)],
-            Duration::from_secs(10),
-        );
-        let retry_client = CupsClient::single(endpoint2);
-        let (tx2, rx2) = mpsc::channel();
-        assert!(spawn_panel_like_worker(
-            &mut gate,
-            move || {
-                retry_client.printers_with_budget(
-                    Instant::now() + exchange_timeout,
-                    connect_timeout,
-                    io_timeout,
-                    exchange_timeout,
-                )
-            },
-            tx2
-        ));
-        let printers = rx2
-            .recv_timeout(exchange_timeout + Duration::from_secs(5))
-            .expect("retry must report")
-            .expect("healthy retry succeeds");
-        assert_eq!(printers.len(), 2);
-        assert!(!gate.release());
-        assert!(!gate.release());
-        assert_eq!(gate.inflight(), 0);
-        join_with_deadline(
-            server,
-            Instant::now() + Duration::from_secs(10),
-            "interim dribble server",
-        );
-        join_with_deadline(
-            server2,
-            Instant::now() + Duration::from_secs(10),
-            "retry server",
-        );
-    }
-
-    #[test]
-    fn worker_release_covers_body_dribble_through_channel() {
-        // Same panel-like worker/channel/pending flow as the interim
-        // case, with a plain body dribble: the worker still fails by
-        // its deadline, releases, and the pending retry succeeds.
-        let connect_timeout = Duration::from_millis(500);
-        let io_timeout = Duration::from_millis(600);
-        let exchange_timeout = Duration::from_millis(1500);
-        let dribble = http_ok(&ok_printers_body(1));
-        // One plan only: the retry runs against a fresh server below.
-        let (endpoint, server) = start_dribble(
-            vec![(dribble, 1, Duration::from_millis(200))],
-            Duration::from_secs(10),
-        );
-        let client = CupsClient::single(endpoint);
-        let mut gate = WorkerGate::new();
-        let (tx, rx) = mpsc::channel();
-        let outer = Instant::now() + exchange_timeout;
-        assert!(spawn_panel_like_worker(
-            &mut gate,
-            move || {
-                let client = client;
-                client.printers_with_budget(outer, connect_timeout, io_timeout, exchange_timeout)
-            },
-            tx
-        ));
-        assert!(gate.admit_action());
-        assert!(!gate.admit_refresh());
-        let result = rx
-            .recv_timeout(exchange_timeout + Duration::from_secs(5))
-            .expect("worker must report");
-        let err = result.expect_err("body dribble must fail");
-        assert_eq!(err.kind, CupsErrorKind::Transport);
-        assert!(
-            err.message.contains("deadline"),
-            "must fail by the deadline: {err}"
-        );
-        assert!(gate.release());
-        assert_eq!(gate.inflight(), 1);
-        let (endpoint2, server2) = start_dribble(
-            vec![(http_ok(&ok_printers_body(1)), usize::MAX, Duration::ZERO)],
-            Duration::from_secs(10),
-        );
-        let retry_client = CupsClient::single(endpoint2);
-        let (tx2, rx2) = mpsc::channel();
-        assert!(spawn_panel_like_worker(
-            &mut gate,
-            move || {
-                retry_client.printers_with_budget(
-                    Instant::now() + exchange_timeout,
-                    connect_timeout,
-                    io_timeout,
-                    exchange_timeout,
-                )
-            },
-            tx2
-        ));
-        let printers = rx2
-            .recv_timeout(exchange_timeout + Duration::from_secs(5))
-            .expect("retry must report")
-            .expect("healthy retry succeeds");
-        assert_eq!(printers.len(), 2);
-        assert!(!gate.release());
-        assert!(!gate.release());
-        assert_eq!(gate.inflight(), 0);
-        join_with_deadline(
-            server,
-            Instant::now() + Duration::from_secs(10),
-            "body dribble server",
-        );
-        join_with_deadline(
-            server2,
-            Instant::now() + Duration::from_secs(10),
-            "retry server",
-        );
-    }
-
-    #[test]
-    fn worker_release_covers_write_backpressure_through_channel() {
-        // A peer that accepts but never reads, met with a 4MiB
-        // document: the large write meets TCP backpressure and fails
-        // by its budget through the panel-like worker/channel flow,
-        // releasing so the pending retry succeeds healthy.
-        let connect_timeout = Duration::from_millis(500);
-        let io_timeout = Duration::from_millis(600);
-        let exchange_timeout = Duration::from_millis(2000);
-        let (endpoint, server) = start_blackhole(Duration::from_secs(10), Duration::from_secs(3));
-        let client = CupsClient::single(endpoint);
-        let mut gate = WorkerGate::new();
-        let (tx, rx) = mpsc::channel();
-        let outer = Instant::now() + exchange_timeout;
-        let document = vec![0x55u8; 4 << 20];
-        assert!(spawn_panel_like_worker(
-            &mut gate,
-            move || {
-                let groups = vec![(TAG_OPERATION, op_group())];
-                client.exchange_with_budget(
-                    OP_PRINT_JOB,
-                    groups,
-                    Some(&document),
-                    outer,
-                    connect_timeout,
-                    io_timeout,
-                )
-            },
-            tx
-        ));
-        assert!(gate.admit_action());
-        assert!(!gate.admit_refresh());
-        let start = Instant::now();
-        let result = rx
-            .recv_timeout(exchange_timeout + Duration::from_secs(5))
-            .expect("backpressured worker must report");
-        let elapsed = start.elapsed();
-        let err = result.expect_err("backpressured write must fail");
-        assert_eq!(err.kind, CupsErrorKind::Transport);
-        assert!(
-            elapsed < exchange_timeout + Duration::from_secs(5),
-            "must terminate by its budget: {elapsed:?}"
-        );
-        assert!(gate.release());
-        assert_eq!(gate.inflight(), 1);
-        let (endpoint2, server2) = start_dribble(
-            vec![(http_ok(&ok_printers_body(1)), usize::MAX, Duration::ZERO)],
-            Duration::from_secs(10),
-        );
-        let retry_client = CupsClient::single(endpoint2);
-        let (tx2, rx2) = mpsc::channel();
-        assert!(spawn_panel_like_worker(
-            &mut gate,
-            move || {
-                retry_client.printers_with_budget(
-                    Instant::now() + exchange_timeout,
-                    connect_timeout,
-                    io_timeout,
-                    exchange_timeout,
-                )
-            },
-            tx2
-        ));
-        let printers = rx2
-            .recv_timeout(exchange_timeout + Duration::from_secs(5))
-            .expect("retry must report")
-            .expect("healthy retry succeeds");
-        assert_eq!(printers.len(), 2);
-        assert!(!gate.release());
-        assert!(!gate.release());
-        assert_eq!(gate.inflight(), 0);
-        join_with_deadline(
-            server,
-            Instant::now() + Duration::from_secs(10),
-            "blackhole server",
-        );
-        join_with_deadline(
-            server2,
-            Instant::now() + Duration::from_secs(10),
-            "retry server",
         );
     }
 }

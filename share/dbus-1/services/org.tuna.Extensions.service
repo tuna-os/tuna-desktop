@@ -1,0 +1,5 @@
+# The Extensions window's search provider (#1923): the overview's first
+# query starts it without a window.
+[D-BUS Service]
+Name=org.tuna.Extensions
+Exec=/usr/bin/tuna-extensions --gapplication-service

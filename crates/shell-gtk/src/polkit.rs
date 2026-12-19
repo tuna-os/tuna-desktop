@@ -530,8 +530,7 @@ impl PolkitAgent {
             );
             return;
         }
-        // SAFETY: getuid never fails.
-        let own = unsafe { libc::getuid() };
+        let own = rustix::process::getuid().as_raw();
         let Some(uid) = pick_identity(identities, own) else {
             invocation.return_dbus_error("org.freedesktop.PolicyKit1.Error.Failed", "no identity");
             return;

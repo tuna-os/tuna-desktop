@@ -99,32 +99,49 @@ fn actual_gtk_rows_write_the_keys_the_shell_watches() {
         settings.set_boolean(key, false).unwrap();
         assert!(!switch.is_active(), "{id}: switch follows {key}");
     }
-    // Store Pages: the row exists exactly when the app-menu schema
-    // carries its key — Bazaar's store pages (#1509) install it, so the
-    // row appears once that lands and is absent before it. Either way
-    // the row must agree with the key it watches.
-    match store.settings("org.tuna.shell.app-menu") {
-        Some(settings)
-            if settings
-                .settings_schema()
-                .is_some_and(|schema| schema.has_key("flatpak-store-pages")) =>
-        {
-            let (_row, switch) = builtin_row(&store, find("store-pages"), None)
-                .expect("store-pages row when its key is installed");
-            let switch = switch.expect("store-pages has a switch");
-            assert!(!switch.is_active(), "store-pages is off by default");
-            switch.set_active(true);
-            assert!(
-                settings.boolean("flatpak-store-pages"),
-                "store-pages: switch wrote flatpak-store-pages"
-            );
-            settings.set_boolean("flatpak-store-pages", false).unwrap();
-            assert!(!switch.is_active(), "store-pages: switch follows its key");
-        }
-        _ => {
-            assert!(builtin_row(&store, find("store-pages"), None).is_none());
-        }
-    }
+    // Store Pages: switch and store app id entry row.
+    let app_menu = store.settings("org.tuna.shell.app-menu").unwrap();
+    let (_row, switch) = builtin_row(&store, find("store-pages"), None).expect("store-pages");
+    let switch = switch.expect("store-pages has a switch");
+    assert!(!switch.is_active(), "store-pages is off by default");
+    switch.set_active(true);
+    assert!(
+        app_menu.boolean("flatpak-store-pages"),
+        "store-pages: switch wrote flatpak-store-pages"
+    );
+    app_menu.set_boolean("flatpak-store-pages", false).unwrap();
+    assert!(!switch.is_active(), "store-pages: switch follows its key");
+    let page = builtin_page(&store, find("store-pages"), &notify).unwrap();
+    let store_id = page
+        .row("org.tuna.shell.app-menu", "store-app-id")
+        .unwrap()
+        .clone()
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    assert_eq!(store_id.text().as_str(), "");
+    store_id.set_text("io.github.kolunmi.Bazaar");
+    store_id.emit_by_name::<()>("apply", &[]);
+    assert_eq!(
+        app_menu.string("store-app-id").as_str(),
+        "io.github.kolunmi.Bazaar"
+    );
+    app_menu.set_string("store-app-id", "").unwrap();
+    assert_eq!(store_id.text().as_str(), "");
+
+    // Screen Brightness: floor combo row.
+    let brightness = store.settings("org.tuna.shell.brightness").unwrap();
+    let page = builtin_page(&store, find("brightness"), &notify).unwrap();
+    let floor = page
+        .row("org.tuna.shell.brightness", "floor")
+        .unwrap()
+        .clone()
+        .downcast::<adw::ComboRow>()
+        .unwrap();
+    assert_eq!(floor.selected(), 0, "gnome, the default, comes first");
+    floor.set_selected(2);
+    assert_eq!(brightness.string("floor"), "off");
+    brightness.set_string("floor", "minimum").unwrap();
+    assert_eq!(floor.selected(), 1);
 
     // The Dock page: combo, spin and switch rows.
     let dock = store.settings("org.tuna.shell.dock").unwrap();
@@ -233,6 +250,22 @@ fn actual_gtk_rows_write_the_keys_the_shell_watches() {
         .unwrap();
     button.set_selected(2);
     assert_eq!(menu.int("menuoptions-setting"), 2);
+    let location = page
+        .row(&spec.schema, "menulocation-setting")
+        .unwrap()
+        .clone()
+        .downcast::<adw::ComboRow>()
+        .unwrap();
+    location.set_selected(2);
+    assert_eq!(menu.int("menulocation-setting"), 2);
+    let menu_pos = page
+        .row(&spec.schema, "menuposition-setting")
+        .unwrap()
+        .clone()
+        .downcast::<adw::SpinRow>()
+        .unwrap();
+    menu_pos.set_value(4.0);
+    assert_eq!(menu.int("menuposition-setting"), 4);
     let editor = page.commands().clone().unwrap();
     assert_eq!(editor.commands().len(), 1, "upstream's Hello world");
     editor.add.emit_clicked();

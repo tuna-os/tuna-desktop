@@ -36,6 +36,17 @@ fn main() -> io::Result<()> {
             let _ = Extension::connect("org.tuna.extensions.Tailscale");
             Ok(())
         }
+        "Decorate" => {
+            // Marks the power button (G-DECORATE-SHELL), then idles.
+            let ext = Extension::connect(&id)?;
+            ext.send(&Request::SetDecoration {
+                key: "power".into(),
+                anchor: "quick-settings-power".into(),
+                tone: "warning".into(),
+                badge: Some(serde_json::json!(3)),
+            })?;
+            drain(ext)
+        }
         "Undeclared" => {
             let ext = Extension::connect(&id)?;
             ext.send(&cell(0))?;
@@ -49,12 +60,47 @@ fn main() -> io::Result<()> {
                 }
             }
         }
+        "Ticker" => {
+            // Redraws its cell five times a second, inside the rate
+            // limit: the shell is always showing fresh data from it, so a
+            // shell crash names it in the breadcrumb (#1900).
+            let mut ext = Extension::connect(&id)?;
+            for n in 1u32.. {
+                ext.send(&cell(n))?;
+                // Keeps reading, so the heartbeat is answered.
+                if ext
+                    .next_event_timeout(Duration::from_millis(200))?
+                    .is_none()
+                {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        }
         "Orphan" => {
             // Leaves a child running and exits: the shell must still
             // see the connection close.
             let _ext = Extension::connect(&id)?;
             std::process::Command::new("sleep").arg("5").spawn()?;
             Ok(())
+        }
+        // Sandbox probes: exit 0 when the action was allowed, 3 when
+        // it was refused.
+        "ReadHome" => {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            std::process::exit(if std::fs::read_dir(home).is_ok() {
+                0
+            } else {
+                3
+            });
+        }
+        last if last.strip_prefix("Connect").is_some() => {
+            let port: u16 = last
+                .strip_prefix("Connect")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0);
+            let ok = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+            std::process::exit(if ok { 0 } else { 3 });
         }
         _ => hello(&id),
     }
@@ -106,6 +152,8 @@ fn hello(id: &str) -> io::Result<()> {
                         title: "Hello".into(),
                         body: "The sample extension's toggle is on.".into(),
                         icon: "face-smile-symbolic".into(),
+                        id: String::new(),
+                        actions: Vec::new(),
                     })?;
                 }
             }

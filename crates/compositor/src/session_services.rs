@@ -10,10 +10,15 @@ use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How often to look for the shell's bus name. There is no deadline: a late
-/// shell delays only GDM's registration, never the graphical session.
+/// shell delays only `RegisterDisplay`, never the graphical session or GDM's
+/// session-registration fallback.
 const SHELL_POLL: Duration = Duration::from_millis(200);
 /// When to say the shell is late (it is still waited for).
 const SHELL_LATE: Duration = Duration::from_secs(15);
+/// Wait between GDM registration retries during early session startup.
+const GDM_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// Maximum attempts per GDM registration method across cold-boot bus stalls.
+const GDM_REGISTER_ATTEMPTS: usize = 5;
 
 /// A session utility runner: `(program, args) -> succeeded`.
 type Runner<'a> = dyn FnMut(&str, &[String]) -> bool + 'a;
@@ -356,15 +361,22 @@ fn send_notify(socket: &std::ffi::OsStr, message: &[u8]) -> std::io::Result<()> 
 /// graphical-session.target exists blocks for the whole D-Bus timeout
 /// instead of failing fast as on dbus-broker, so gating the target on the
 /// shell's bus name could skip it, and with it the portals, for good.
-/// GDM is told the session is ready only once the shell owns its name;
-/// then the Inhibit portal's backend is started again over the shell's
-/// screen saver ([`refresh_inhibit_portal`]).
+/// GDM is notified of the session as soon as the session target starts,
+/// arming GDM's 10 s Plymouth-quit fallback (`REGISTER_DISPLAY_TIMEOUT`)
+/// before waiting on the shell so a slow shell cannot block system
+/// targets past D-Bus's 25 s activation timeout; `RegisterDisplay` runs
+/// once the shell owns its name, then the Inhibit portal's backend is
+/// started again over the shell's screen saver ([`refresh_inhibit_portal`]).
 fn bring_up(alive: &AtomicBool, run: &mut Runner<'_>, sleep: &mut dyn FnMut(Duration)) {
     if !start_graphical_session(alive, run) {
         return;
     }
+    let session_registered = register_gdm_step(alive, run, sleep, GDM_REGISTER_SESSION, "session");
     if wait_for_name(alive, run, sleep, SHELL_NAME) {
-        register_with_gdm(run);
+        if !session_registered {
+            let _ = register_gdm_step(alive, run, sleep, GDM_REGISTER_SESSION, "session");
+        }
+        let _ = register_gdm_step(alive, run, sleep, GDM_REGISTER_DISPLAY, "display");
         if wait_for_name(alive, run, sleep, SCREEN_SAVER_NAME) {
             refresh_inhibit_portal(run);
         }
@@ -487,10 +499,19 @@ fn wait_for_name(
     false
 }
 
-/// Tell GDM the session and display are ready rather than letting its
-/// timed non-GNOME fallback hand off plymouth.
-fn register_with_gdm(run: &mut Runner<'_>) {
-    let mut registration = argv(&[
+const GDM_REGISTER_SESSION: &str = "org.gnome.DisplayManager.Manager.RegisterSession";
+const GDM_REGISTER_DISPLAY: &str = "org.gnome.DisplayManager.Manager.RegisterDisplay";
+
+/// Call a GDM Manager registration method with bounded retries so a single
+/// cold-boot timeout or transient D-Bus error cannot leave Plymouth active.
+fn register_gdm_step(
+    alive: &AtomicBool,
+    run: &mut Runner<'_>,
+    sleep: &mut dyn FnMut(Duration),
+    method: &str,
+    label: &str,
+) -> bool {
+    let args = argv(&[
         "call",
         "--system",
         "--dest",
@@ -498,17 +519,29 @@ fn register_with_gdm(run: &mut Runner<'_>) {
         "--object-path",
         "/org/gnome/DisplayManager/Manager",
         "--method",
-        "org.gnome.DisplayManager.Manager.RegisterSession",
+        method,
     ]);
-    if !run("gdbus", &registration) {
-        return;
+    for attempt in 1..=GDM_REGISTER_ATTEMPTS {
+        if !alive.load(Ordering::Acquire) {
+            return false;
+        }
+        if run("gdbus", &args) {
+            eprintln!("tuna-compositor: session services: GDM {label} registered");
+            return true;
+        }
+        if attempt == 1 {
+            eprintln!(
+                "tuna-compositor: session services: GDM {label} registration failed; retrying"
+            );
+        }
+        if attempt < GDM_REGISTER_ATTEMPTS {
+            sleep(GDM_RETRY_DELAY);
+        }
     }
-    *registration.last_mut().unwrap() = "org.gnome.DisplayManager.Manager.RegisterDisplay".into();
-    if run("gdbus", &registration) {
-        eprintln!("tuna-compositor: session services: GDM session and display registered");
-    } else {
-        eprintln!("tuna-compositor: session services: GDM display registration failed");
-    }
+    eprintln!(
+        "tuna-compositor: session services: GDM {label} registration failed after {GDM_REGISTER_ATTEMPTS} attempts"
+    );
+    false
 }
 
 /// Called only for the actual DRM backend, before its shell is started.
@@ -779,17 +812,22 @@ mod tests {
         let calls = session(Some(Duration::from_secs(60)), Duration::from_secs(600));
         let start = position(&calls, START);
         let portals = position(&calls, PORTALS);
+        let register_session = position(&calls, "RegisterSession");
         let first_poll = position(&calls, "org.gnome.Shell");
-        let register = position(&calls, "RegisterSession");
-        assert!(start < portals && portals < first_poll, "{calls:#?}");
-        // Waited well past the old 15 s deadline, then told GDM.
+        let register_display = position(&calls, "RegisterDisplay");
+        assert!(
+            start < portals
+                && portals < register_session
+                && register_session < first_poll
+                && first_poll < register_display,
+            "{calls:#?}"
+        );
+        // Waited well past the old 15 s deadline, then registered the display.
         let polls = calls
             .iter()
             .filter(|c| c.contains("org.gnome.Shell"))
             .count();
         assert_eq!(polls, 301, "60 s at 200 ms, then the owned poll");
-        assert!(first_poll < register);
-        assert!(calls[register + 1].contains("RegisterDisplay"));
         assert_eq!(calls.iter().filter(|c| c.contains(START)).count(), 1);
     }
 
@@ -806,11 +844,15 @@ mod tests {
             Duration::from_secs(60),
         );
         let portals = position(&calls, PORTALS);
-        let register = position(&calls, "RegisterSession");
+        let register_session = position(&calls, "RegisterSession");
+        let register_display = position(&calls, "RegisterDisplay");
         let first_saver_poll = position(&calls, "org.gnome.ScreenSaver");
         let restart = position(&calls, INHIBIT_PORTAL);
         assert!(
-            portals < register && register < first_saver_poll && first_saver_poll < restart,
+            portals < register_session
+                && register_session < register_display
+                && register_display < first_saver_poll
+                && first_saver_poll < restart,
             "{calls:#?}"
         );
         // Polled until owned (2 s to 5 s at 200 ms), then restarted once.
@@ -841,9 +883,62 @@ mod tests {
     #[test]
     fn a_shell_that_never_appears_still_gets_the_graphical_session_and_portals() {
         let calls = session(None, Duration::from_secs(120));
-        assert!(position(&calls, START) < position(&calls, PORTALS));
-        assert!(!calls.iter().any(|c| c.contains("DisplayManager")));
+        let start = position(&calls, START);
+        let portals = position(&calls, PORTALS);
+        let register_session = position(&calls, "RegisterSession");
+        assert!(start < portals && portals < register_session, "{calls:#?}");
+        assert!(!calls.iter().any(|c| c.contains("RegisterDisplay")));
         assert!(!calls.iter().any(|c| c.contains("stop tuna-session.target")));
+    }
+
+    #[test]
+    fn gdm_registration_retries_transient_failures_for_session_and_display() {
+        let alive = AtomicBool::new(true);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut session_attempts = 0usize;
+        let mut display_attempts = 0usize;
+        let mut run = |program: &str, args: &[String]| {
+            let call = line(program, args);
+            calls.borrow_mut().push(call.clone());
+            if call.contains("RegisterSession") {
+                session_attempts += 1;
+                session_attempts >= 2
+            } else if call.contains("RegisterDisplay") {
+                display_attempts += 1;
+                display_attempts >= 3
+            } else {
+                true
+            }
+        };
+        bring_up(&alive, &mut run, &mut |_| {});
+        let calls = calls.into_inner();
+        assert_eq!(session_attempts, 2, "{calls:#?}");
+        assert_eq!(display_attempts, 3, "{calls:#?}");
+        assert!(position(&calls, "RegisterSession") < position(&calls, "org.gnome.Shell"));
+    }
+
+    #[test]
+    fn early_session_registration_failure_is_retried_once_the_shell_is_up() {
+        let alive = AtomicBool::new(true);
+        let calls = std::cell::RefCell::new(Vec::new());
+        let mut session_attempts = 0usize;
+        let mut run = |program: &str, args: &[String]| {
+            let call = line(program, args);
+            calls.borrow_mut().push(call.clone());
+            if call.contains("RegisterSession") {
+                session_attempts += 1;
+                session_attempts > GDM_REGISTER_ATTEMPTS
+            } else {
+                true
+            }
+        };
+        bring_up(&alive, &mut run, &mut |_| {});
+        let calls = calls.into_inner();
+        assert_eq!(session_attempts, GDM_REGISTER_ATTEMPTS + 1, "{calls:#?}");
+        assert!(
+            calls.iter().any(|c| c.contains("RegisterDisplay")),
+            "{calls:#?}"
+        );
     }
 
     #[test]

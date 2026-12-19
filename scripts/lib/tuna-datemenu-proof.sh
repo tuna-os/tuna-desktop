@@ -14,7 +14,7 @@
 # buffer age on every client commit and repainted all of it.
 clock_damage_proof() {
 clock_frames="$(jq '.rendered_frames' "$CSTATE")"
-gsettings set org.gnome.desktop.interface clock-show-seconds true
+tuna_gsettings_set org.gnome.desktop.interface clock-show-seconds true
 # shellcheck disable=SC2016 # $bar and $b are jq variables
 cstate '(first(.layers[] | select(.namespace == "tuna-panel") | .rect[3]) // 0) as $bar
     | .rendered_frames > '"$clock_frames"' and any(.frame_cost[]; .damage_bounds as $b
@@ -22,7 +22,7 @@ cstate '(first(.layers[] | select(.namespace == "tuna-panel") | .rect[3]) // 0) 
     "clock tick repaints the clock" 10 ||
     fail G-CLOCK-DAMAGE "a clock tick repainted more than the clock (frame_cost above)"
 snapshot_state "$CSTATE" "$ARTIFACTS/clock-damage-state.json"
-gsettings reset org.gnome.desktop.interface clock-show-seconds
+tuna_gsettings_reset org.gnome.desktop.interface clock-show-seconds
 pass G-CLOCK-DAMAGE "a clock tick repaints the clock's rectangle in the bar, under 2% of the output"
 }
 
@@ -50,16 +50,16 @@ pass G-CAL-EVENTS "today's calendar-server events list in the events card, timed
 "$PY" "$ROOT/scripts/lib/tuna-calendar-preferences-proof.py" "$ARTIFACTS/a11y-calendar.json" default false ||
     fail G-CAL-PREFS "initial locale calendar is invalid"
 for first in Monday Thursday Sunday; do
-    gsettings set org.gnome.desktop.calendar week-start-day "$(printf '%s' "$first" | tr '[:upper:]' '[:lower:]')"
-    gsettings set org.gnome.desktop.calendar show-weekdate true
+    tuna_gsettings_set org.gnome.desktop.calendar week-start-day "$(printf '%s' "$first" | tr '[:upper:]' '[:lower:]')"
+    tuna_gsettings_set org.gnome.desktop.calendar show-weekdate true
     sleep 1
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-calendar-$first.json" 20 ||
         fail G-CAL-PREFS "live calendar tree is unavailable"
     "$PY" "$ROOT/scripts/lib/tuna-calendar-preferences-proof.py" "$ARTIFACTS/a11y-calendar-$first.json" "$first" true ||
         fail G-CAL-PREFS "weekday order or ISO week numbers did not follow $first"
 done
-gsettings reset org.gnome.desktop.calendar week-start-day
-gsettings reset org.gnome.desktop.calendar show-weekdate
+tuna_gsettings_reset org.gnome.desktop.calendar week-start-day
+tuna_gsettings_reset org.gnome.desktop.calendar show-weekdate
 sleep 1
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-calendar-reset.json" 20 ||
     fail G-CAL-PREFS "reset calendar tree is unavailable"
@@ -170,7 +170,7 @@ datemenu_proof() {
         fail G-DATEMENU-WEATHER "the card without a location holds more than its prompt"
     # Stored east first: GNOME lists the clocks by UTC offset. The menu
     # stays open, so the rows must follow the setting live.
-    gsettings set org.gnome.shell.world-clocks locations "[$datemenu_tokyo, $datemenu_new_york]"
+    tuna_gsettings_set org.gnome.shell.world-clocks locations "[$datemenu_tokyo, $datemenu_new_york]"
     sleep 1
     clocks_from="$(date +%s)"
     datemenu_dump clocks G-DATEMENU-WORLD-CLOCKS
@@ -197,7 +197,7 @@ datemenu_proof() {
     clocks_before="$(card_labels "$clocks" "World Clocks")"
     # A third clock a fraction of an hour away, between entries that are
     # no locations: GNOME skips those. Still the same open menu.
-    gsettings set org.gnome.shell.world-clocks locations "[<'not a location'>, $datemenu_tokyo, <(uint32 9, <'unknown format'>)>, $datemenu_kathmandu, <(uint32 2, <('Nowhere', 'ZZZZ', true, [(0.1, 0.1)], [(0.1, 0.1)])>)>, $datemenu_new_york]"
+    tuna_gsettings_set org.gnome.shell.world-clocks locations "[<'not a location'>, $datemenu_tokyo, <(uint32 9, <'unknown format'>)>, $datemenu_kathmandu, <(uint32 2, <('Nowhere', 'ZZZZ', true, [(0.1, 0.1)], [(0.1, 0.1)])>)>, $datemenu_new_york]"
     sleep 1
     clocks_from="$(date +%s)"
     datemenu_dump clocks-three G-DATEMENU-WORLD-CLOCKS
@@ -208,7 +208,7 @@ datemenu_proof() {
     scrot "$ARTIFACTS/02b-datemenu-clocks.png" >/dev/null
     # clock-format reaches the open card: %l:%M %p.
     clock_format_before="$(gsettings get org.gnome.desktop.interface clock-format)"
-    gsettings set org.gnome.desktop.interface clock-format '12h'
+    tuna_gsettings_set org.gnome.desktop.interface clock-format '12h'
     sleep 1
     clocks_from="$(date +%s)"
     datemenu_dump clocks-12h G-DATEMENU-WORLD-CLOCKS
@@ -216,8 +216,8 @@ datemenu_proof() {
     datemenu_layout clocks "$ARTIFACTS/a11y-datemenu-clocks-12h.json" 12h "$clocks_from" "$clocks_to" \
         "New York=America/New_York" "Kathmandu=Asia/Kathmandu" "Tokyo=Asia/Tokyo" ||
         fail G-DATEMENU-WORLD-CLOCKS "the open card did not follow clock-format 12h"
-    gsettings set org.gnome.desktop.interface clock-format "$clock_format_before"
-    gsettings set org.gnome.shell.world-clocks locations "[$datemenu_tokyo, $datemenu_new_york]"
+    tuna_gsettings_set org.gnome.desktop.interface clock-format "$clock_format_before"
+    tuna_gsettings_set org.gnome.shell.world-clocks locations "[$datemenu_tokyo, $datemenu_new_york]"
     # The open card ticks over with the minute, as the panel clock does.
     while [ "$(date +%M)" = "$clocks_minute" ]; do sleep 1; done
     sleep 2
@@ -230,7 +230,7 @@ datemenu_proof() {
     [ "$(card_labels "$ARTIFACTS/a11y-datemenu-clocks-tick.json" "World Clocks")" != "$clocks_before" ] ||
         fail G-DATEMENU-WORLD-CLOCKS "a minute later the open card still shows the old times"
     # Without clocks the open card asks for them again.
-    gsettings set org.gnome.shell.world-clocks locations "[]"
+    tuna_gsettings_set org.gnome.shell.world-clocks locations "[]"
     sleep 1
     datemenu_dump clocks-none G-DATEMENU-WORLD-CLOCKS
     [ "$(card_labels "$ARTIFACTS/a11y-datemenu-clocks-none.json" "Add World Clocks…")" = '["Add World Clocks…"]' ] ||
@@ -349,14 +349,14 @@ datemenu_proof() {
     datemenu_layout reached "$ARTIFACTS/a11y-datemenu-scrolled.json" "Weather" 4 ||
         fail G-DATEMENU-WEATHER "scrolling the displays section did not bring the whole Weather card into view"
     # Forecast times follow clock-format live, still without AM/PM.
-    gsettings set org.gnome.desktop.interface clock-format '12h'
+    tuna_gsettings_set org.gnome.desktop.interface clock-format '12h'
     sleep 1
     datemenu_dump forecast-12h G-DATEMENU-WEATHER
     forecast_to="$(date +%s)"
     datemenu_layout forecast "$ARTIFACTS/a11y-datemenu-forecast-12h.json" 12h "$forecast_from" "$forecast_to" \
         "30= 21°" "90= 19°" "150= 0°" "210=-3°" "270= 7°" ||
         fail G-DATEMENU-WEATHER "the open card's forecast times did not follow clock-format 12h"
-    gsettings set org.gnome.desktop.interface clock-format "$clock_format_before"
+    tuna_gsettings_set org.gnome.desktop.interface clock-format "$clock_format_before"
     sleep 1
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-datemenu-weather-launch.json" 20 --press "Weather" ||
         fail G-DATEMENU-WEATHER "the weather card has no accessible action"
@@ -389,7 +389,7 @@ datemenu_proof() {
     # journey sees the date menu it always has.
     datemenu_mask org.gnome.clocks
     datemenu_mask org.gnome.Weather
-    gsettings reset org.gnome.shell.world-clocks locations
+    tuna_gsettings_reset org.gnome.shell.world-clocks locations
     weather_fixture '{"state": "none"}'
     sleep 1
     datemenu_open removed G-DATEMENU-WEATHER

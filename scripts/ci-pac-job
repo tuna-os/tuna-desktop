@@ -1,0 +1,887 @@
+#!/usr/bin/env python3
+"""ci-pac-job — run one .github/workflows/ci.yml job's steps outside GitHub.
+
+Usage:
+  scripts/ci-pac-job JOB [--matrix KEY=VALUE ...] [--event NAME]
+                     [--base SHA] [--base-ref BRANCH] [--head SHA]
+                     [--cache DIR] [--artifacts DIR] [--list]
+
+The Pipelines-as-Code runs in .tekton/ (namespace pac-tuna-os on the tuna-os
+k3s cluster) call this inside the repository's own runner image
+(.github/runners/image), on a checkout of the tree GitHub would test: the
+pull request merged into its base. ci.yml stays the single description of
+every lane; this script executes a job's steps in order the way the Actions
+runner does:
+
+- `run:` steps under `bash --noprofile --norc -eo pipefail` (or the step's
+  `shell:`), with the job's and the step's `env:`, `working-directory:`,
+  `timeout-minutes:` and `continue-on-error:`, and GITHUB_OUTPUT, GITHUB_ENV,
+  GITHUB_PATH and GITHUB_STEP_SUMMARY;
+- `if:` and `${{ }}` through a small GitHub expression evaluator (contexts
+  github, env, matrix, steps, job, runner, inputs, vars, needs; functions
+  success, failure, always, cancelled, contains, startsWith, endsWith,
+  format, join, toJSON, fromJSON);
+- local composite actions (`uses: ./...`), with `inputs`;
+- the third-party actions ci.yml uses, mapped onto the cluster:
+  actions/checkout (the source is already checked out; a `path:` checkout of
+  this repository is exported from HEAD, another repository is cloned),
+  dtolnay/rust-toolchain (rustup under the cache), Swatinem/rust-cache (the
+  workspaces' target directories become a flock'd slot on the cache volume),
+  actions/cache/restore and /save (a directory on the cache volume),
+  actions/upload-artifact (copied under --artifacts, kept for the run's
+  lifetime). actions/download-artifact has no equivalent: a job that needs
+  another job's artifacts stays on GitHub.
+
+The job's `runs-on`, `permissions`, `outputs` and `services` are ignored, and
+`github.token` is empty: a lane that needs a token stays on GitHub.
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+WORKFLOW = Path('.github/workflows/ci.yml')
+REPOSITORY = 'tuna-os/tuna-desktop'
+
+
+class ExpressionError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- expressions
+
+TOKEN = re.compile(r"""\s*(?:
+    (?P<num>-?\d+(?:\.\d+)?)
+  | '(?P<str>(?:[^']|'')*)'
+  | (?P<op>==|!=|<=|>=|&&|\|\||[!<>()\[\],.*])
+  | (?P<ident>[A-Za-z_][A-Za-z0-9_-]*)
+)""", re.X)
+
+
+def tokenize(text):
+    tokens, pos = [], 0
+    text = text.strip()
+    while pos < len(text):
+        match = TOKEN.match(text, pos)
+        if not match or match.end() == pos:
+            raise ExpressionError(f'cannot parse {text[pos:]!r} in {text!r}')
+        pos = match.end()
+        if match.group('num') is not None:
+            number = match.group('num')
+            tokens.append(('lit', float(number) if '.' in number else int(number)))
+        elif match.group('str') is not None:
+            tokens.append(('lit', match.group('str').replace("''", "'")))
+        elif match.group('op'):
+            tokens.append(('op', match.group('op')))
+        else:
+            tokens.append(('ident', match.group('ident')))
+    return tokens
+
+
+def truthy(value):
+    return value not in (None, False, 0, 0.0, '')
+
+
+def loose(value):
+    """GitHub's loose equality coercion: strings compare case-insensitively,
+    numbers and number-like strings numerically."""
+    if isinstance(value, str):
+        try:
+            return float(value) if value.strip() else 0.0
+        except ValueError:
+            return value.lower()
+    if isinstance(value, bool):
+        return float(value)
+    if value is None:
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    return value
+
+
+def stringify(value):
+    if value is None:
+        return ''
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, indent=2)
+    return str(value)
+
+
+class Evaluator:
+    def __init__(self, contexts, status):
+        self.contexts = contexts
+        self.status = status  # callable -> 'success' | 'failure' | 'cancelled'
+        self.used_status = False
+
+    def evaluate(self, text):
+        self.tokens, self.pos = tokenize(text), 0
+        value = self.or_expr()
+        if self.pos != len(self.tokens):
+            raise ExpressionError(f'trailing tokens in {text!r}')
+        return value
+
+    def peek(self, kind=None, value=None):
+        if self.pos >= len(self.tokens):
+            return None
+        token = self.tokens[self.pos]
+        if (kind and token[0] != kind) or (value and token[1] != value):
+            return None
+        return token
+
+    def take(self, kind=None, value=None):
+        token = self.peek(kind, value)
+        if token is None:
+            raise ExpressionError(f'expected {value or kind} at token {self.pos}')
+        self.pos += 1
+        return token
+
+    def or_expr(self):
+        value = self.and_expr()
+        while self.peek('op', '||'):
+            self.take()
+            right = self.and_expr()
+            value = value if truthy(value) else right
+        return value
+
+    def and_expr(self):
+        value = self.compare()
+        while self.peek('op', '&&'):
+            self.take()
+            right = self.compare()
+            value = right if truthy(value) else value
+        return value
+
+    def compare(self):
+        value = self.unary()
+        while self.peek('op') and self.peek('op')[1] in ('==', '!=', '<', '>', '<=', '>='):
+            op = self.take()[1]
+            right = self.unary()
+            a, b = loose(value), loose(right)
+            if op in ('==', '!='):
+                value = (a == b) == (op == '==')
+            else:
+                try:
+                    value = {'<': a < b, '>': a > b, '<=': a <= b, '>=': a >= b}[op]
+                except TypeError:
+                    value = False
+        return value
+
+    def unary(self):
+        if self.peek('op', '!'):
+            self.take()
+            return not truthy(self.unary())
+        return self.postfix()
+
+    def postfix(self):
+        value = self.primary()
+        while True:
+            if self.peek('op', '.'):
+                self.take()
+                name = self.take()
+                if name[0] == 'op' and name[1] == '*':
+                    value = list(value.values()) if isinstance(value, dict) else []
+                else:
+                    value = self.member(value, str(name[1]))
+            elif self.peek('op', '['):
+                self.take()
+                key = self.or_expr()
+                self.take('op', ']')
+                value = self.member(value, key)
+            else:
+                return value
+
+    @staticmethod
+    def member(value, key):
+        if isinstance(value, dict):
+            lowered = {str(k).lower(): v for k, v in value.items()}
+            return lowered.get(str(key).lower())
+        if isinstance(value, list):
+            if isinstance(key, (int, float)):
+                index = int(key)
+                return value[index] if 0 <= index < len(value) else None
+            return [Evaluator.member(item, key) for item in value]
+        return None
+
+    def primary(self):
+        token = self.take()
+        if token[0] == 'lit':
+            return token[1]
+        if token == ('op', '('):
+            value = self.or_expr()
+            self.take('op', ')')
+            return value
+        if token[0] != 'ident':
+            raise ExpressionError(f'unexpected {token[1]!r}')
+        name = token[1]
+        lowered = name.lower()
+        if lowered in ('true', 'false'):
+            return lowered == 'true'
+        if lowered == 'null':
+            return None
+        if self.peek('op', '('):
+            self.take()
+            args = []
+            while not self.peek('op', ')'):
+                args.append(self.or_expr())
+                if self.peek('op', ','):
+                    self.take()
+            self.take('op', ')')
+            return self.call(lowered, args)
+        return self.contexts.get(lowered)
+
+    def call(self, name, args):
+        status = None
+        if name in ('success', 'failure', 'always', 'cancelled'):
+            self.used_status = True
+            status = self.status()
+        if name == 'success':
+            return status == 'success'
+        if name == 'failure':
+            return status == 'failure'
+        if name == 'always':
+            return True
+        if name == 'cancelled':
+            return status == 'cancelled'
+        if name == 'contains':
+            haystack, needle = args
+            if isinstance(haystack, list):
+                return any(loose(item) == loose(needle) for item in haystack)
+            return stringify(needle).lower() in stringify(haystack).lower()
+        if name == 'startswith':
+            return stringify(args[0]).lower().startswith(stringify(args[1]).lower())
+        if name == 'endswith':
+            return stringify(args[0]).lower().endswith(stringify(args[1]).lower())
+        if name == 'format':
+            text = stringify(args[0])
+            for index, arg in enumerate(args[1:]):
+                text = text.replace('{%d}' % index, stringify(arg))
+            return text.replace('{{', '{').replace('}}', '}')
+        if name == 'join':
+            items = args[0] if isinstance(args[0], list) else [args[0]]
+            return (stringify(args[1]) if len(args) > 1 else ',').join(stringify(i) for i in items)
+        if name == 'tojson':
+            return json.dumps(args[0], indent=2)
+        if name == 'fromjson':
+            return json.loads(stringify(args[0]))
+        if name == 'hashfiles':
+            raise ExpressionError('hashFiles() is not supported')
+        raise ExpressionError(f'unknown function {name}()')
+
+
+EMBEDDED = re.compile(r'\$\{\{(.*?)\}\}', re.S)
+
+
+def render(text, evaluator):
+    """Substitute every ${{ }} in a string."""
+    if not isinstance(text, str):
+        return text
+    return EMBEDDED.sub(lambda m: stringify(evaluator.evaluate(m.group(1))), text)
+
+
+def condition(text, evaluator):
+    """A step `if:`: implicit success() unless a status function is used."""
+    if text is None or text == '':
+        return evaluator.status() == 'success'
+    if isinstance(text, bool):
+        return text and evaluator.status() == 'success'
+    text = str(text).strip()
+    whole = re.fullmatch(r'\$\{\{(.*)\}\}', text, re.S)
+    if whole and '${{' not in whole.group(1):
+        text = whole.group(1)
+    else:
+        text = render(text, evaluator) if '${{' in text else text
+    evaluator.used_status = False
+    value = truthy(evaluator.evaluate(text))
+    if not evaluator.used_status:
+        value = value and evaluator.status() == 'success'
+    return value
+
+
+# ---------------------------------------------------------------- runner
+
+def read_file_commands(path):
+    """GITHUB_OUTPUT / GITHUB_ENV syntax: key=value and key<<DELIM heredocs."""
+    values = {}
+    if not path.exists():
+        return values
+    lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if '<<' in line and ('=' not in line or line.index('<<') < line.index('=')):
+            key, delimiter = line.split('<<', 1)
+            body = []
+            while index < len(lines) and lines[index] != delimiter:
+                body.append(lines[index])
+                index += 1
+            index += 1
+            values[key] = '\n'.join(body)
+        elif '=' in line:
+            key, value = line.split('=', 1)
+            values[key] = value
+    return values
+
+
+SHELLS = {
+    'bash': ['bash', '--noprofile', '--norc', '-eo', 'pipefail', '{0}'],
+    'sh': ['sh', '-e', '{0}'],
+    'python': ['python3', '{0}'],
+}
+
+
+class Job:
+    def __init__(self, args, workflow):
+        self.args = args
+        self.workflow = workflow
+        self.workspace = Path.cwd()
+        self.cache = Path(args.cache).resolve() if args.cache else None
+        self.artifacts = Path(args.artifacts).resolve()
+        self.artifacts.mkdir(parents=True, exist_ok=True)
+        self.temp = Path(tempfile.mkdtemp(prefix='runner-temp-'))
+        self.env_file_values = {}
+        self.extra_path = []
+        self.failed = False
+        self.summary = self.artifacts / 'step-summary.md'
+        self.slot_locks = []
+        self.pending_saves = []
+        sha = git('rev-parse', 'HEAD')
+        event = args.event
+        pull_request = None
+        if event == 'pull_request':
+            pull_request = {'base': {'sha': args.base, 'ref': args.base_ref},
+                            'head': {'sha': args.head or sha}, 'draft': False, 'labels': []}
+        self.github = {
+            'event_name': event,
+            'sha': sha,
+            'workflow_sha': sha,
+            'ref': (f'refs/pull/0/merge' if event == 'pull_request' else f'refs/heads/{args.base_ref}'),
+            'ref_name': args.base_ref,
+            'base_ref': args.base_ref if event == 'pull_request' else '',
+            'head_ref': '',
+            'repository': REPOSITORY,
+            'repository_owner': REPOSITORY.split('/')[0],
+            'server_url': 'https://github.com',
+            'workspace': str(self.workspace),
+            'token': '',
+            'run_id': os.environ.get('PAC_RUN_ID', '0'),
+            'run_number': os.environ.get('PAC_RUN_NUMBER', '0'),
+            'run_attempt': '1',
+            'actor': os.environ.get('PAC_SENDER', ''),
+            'job': args.job,
+            'workflow': 'ci',
+            'event': {'pull_request': pull_request,
+                      'before': args.base if event == 'push' else None,
+                      'merge_group': ({'base_sha': args.base, 'head_sha': sha}
+                                      if event == 'merge_group' else None)},
+        }
+        self.runner = {'temp': str(self.temp), 'os': 'Linux', 'arch': 'X64',
+                       'name': os.environ.get('HOSTNAME', 'pac'), 'tool_cache': '/opt/hostedtoolcache',
+                       'environment': 'self-hosted'}
+
+    # -- environment
+
+    def base_env(self):
+        env = dict(os.environ)
+        env.update({
+            'CI': 'true', 'GITHUB_ACTIONS': 'true',
+            'GITHUB_WORKSPACE': str(self.workspace),
+            'GITHUB_REPOSITORY': REPOSITORY,
+            'GITHUB_REPOSITORY_OWNER': REPOSITORY.split('/')[0],
+            'GITHUB_EVENT_NAME': self.github['event_name'],
+            'GITHUB_SHA': self.github['sha'],
+            'GITHUB_REF': self.github['ref'],
+            'GITHUB_REF_NAME': self.github['ref_name'],
+            'GITHUB_BASE_REF': self.github['base_ref'],
+            'GITHUB_HEAD_REF': '',
+            'GITHUB_SERVER_URL': 'https://github.com',
+            'GITHUB_API_URL': 'https://api.github.com',
+            'GITHUB_RUN_ID': self.github['run_id'],
+            'GITHUB_RUN_NUMBER': self.github['run_number'],
+            'GITHUB_RUN_ATTEMPT': '1',
+            'GITHUB_JOB': self.args.job,
+            'GITHUB_WORKFLOW': 'ci',
+            'GITHUB_STEP_SUMMARY': str(self.summary),
+            'RUNNER_TEMP': str(self.temp),
+            'RUNNER_OS': 'Linux',
+            'RUNNER_ARCH': 'X64',
+            'RUNNER_ENVIRONMENT': 'self-hosted',
+            'RUNNER_TOOL_CACHE': '/opt/hostedtoolcache',
+        })
+        env.update(self.env_file_values)
+        if self.extra_path:
+            env['PATH'] = ':'.join(reversed(self.extra_path)) + ':' + env.get('PATH', '')
+        return env
+
+    def contexts(self, env, steps, inputs=None, matrix=None):
+        return {
+            'github': self.github,
+            'env': env,
+            'matrix': matrix if matrix is not None else self.matrix,
+            'steps': steps,
+            'job': {'status': self.status()},
+            'runner': self.runner,
+            'inputs': inputs or {},
+            'vars': {},
+            'secrets': {},
+            'needs': {},
+            'strategy': {'fail-fast': False, 'job-index': 0, 'job-total': 1},
+        }
+
+    def status(self):
+        return 'failure' if self.failed else 'success'
+
+    # -- running
+
+    def run(self):
+        job = self.workflow['jobs'].get(self.args.job)
+        if job is None:
+            raise SystemExit(f'ci-pac-job: no job {self.args.job!r} in {WORKFLOW}')
+        if 'uses' in job:
+            raise SystemExit(f'ci-pac-job: {self.args.job} calls a reusable workflow')
+        if 'container' in job:
+            raise SystemExit(f'ci-pac-job: {self.args.job} runs in a job container')
+        self.matrix = {}
+        for item in self.args.matrix:
+            key, _, value = item.partition('=')
+            self.matrix[key] = int(value) if value.isdigit() else value
+        steps = job.get('steps', [])
+        if self.args.list:
+            for index, step in enumerate(steps, 1):
+                print(index, step_name(step))
+            return 0
+        timeout = job.get('timeout-minutes')
+        self.deadline = time.monotonic() + float(timeout) * 60 if timeout else None
+        job_env_raw = job.get('env', {}) or {}
+        workflow_env_raw = self.workflow.get('env', {}) or {}
+        self.steps_ctx = {}
+        started = time.monotonic()
+        for index, step in enumerate(steps, 1):
+            env = self.base_env()
+            evaluator = Evaluator(self.contexts(env, self.steps_ctx), self.status)
+            for raw in (workflow_env_raw, job_env_raw):
+                for key, value in raw.items():
+                    env[key] = stringify(render(value, evaluator))
+            self.run_step(step, index, len(steps), env, self.steps_ctx, {}, self.workspace)
+        if not self.failed:
+            for with_ in self.pending_saves:
+                self.cache_save(with_, {})
+        took = time.monotonic() - started
+        print(f'::ci-pac-job:: {self.args.job} {"FAILED" if self.failed else "passed"} '
+              f'in {took / 60:.1f} min', flush=True)
+        return 1 if self.failed else 0
+
+    def run_step(self, step, index, total, env, steps_ctx, inputs, action_path):
+        name = step_name(step)
+        evaluator = Evaluator(self.contexts(env, steps_ctx, inputs), self.status)
+        step_id = step.get('id')
+        try:
+            run_it = condition(step.get('if'), evaluator)
+        except ExpressionError as error:
+            print(f'::error::step {index} ({name}): {error}', flush=True)
+            self.failed = True
+            run_it = False
+        if not run_it:
+            print(f'--- [{index}/{total}] skip: {name}', flush=True)
+            if step_id:
+                steps_ctx[step_id] = {'outcome': 'skipped', 'conclusion': 'skipped', 'outputs': {}}
+            return
+        if self.deadline and time.monotonic() > self.deadline:
+            print(f'::error::job timeout-minutes exceeded before step {index} ({name})', flush=True)
+            self.failed = True
+            if step_id:
+                steps_ctx[step_id] = {'outcome': 'cancelled', 'conclusion': 'cancelled', 'outputs': {}}
+            return
+        print(f'\n=== [{index}/{total}] {name}', flush=True)
+        started = time.monotonic()
+        step_env = dict(env)
+        try:
+            for key, value in (step.get('env') or {}).items():
+                step_env[key] = stringify(render(value, evaluator))
+            if 'uses' in step:
+                with_ = {k: stringify(render(v, evaluator)) for k, v in (step.get('with') or {}).items()}
+                ok, outputs = self.uses(step['uses'], with_, step_env, action_path)
+            else:
+                ok, outputs = self.shell(step, evaluator, step_env)
+        except ExpressionError as error:
+            print(f'::error::{error}', flush=True)
+            ok, outputs = False, {}
+        outcome = 'success' if ok else 'failure'
+        conclusion = outcome
+        if not ok and truthy(step.get('continue-on-error')):
+            conclusion = 'success'
+        if conclusion == 'failure':
+            self.failed = True
+        print(f'--- [{index}/{total}] {outcome} in {time.monotonic() - started:.0f}s: {name}', flush=True)
+        if step_id:
+            steps_ctx[step_id] = {'outcome': outcome, 'conclusion': conclusion, 'outputs': outputs}
+
+    def remaining(self, step):
+        limits = []
+        if step.get('timeout-minutes'):
+            limits.append(float(step['timeout-minutes']) * 60)
+        if self.deadline:
+            limits.append(max(1.0, self.deadline - time.monotonic()))
+        return min(limits) if limits else None
+
+    def shell(self, step, evaluator, env, script=None):
+        script = render(step['run'], evaluator) if script is None else script
+        shell = step.get('shell', 'bash')
+        command = SHELLS.get(shell)
+        if command is None:
+            command = shlex.split(shell)
+            if '{0}' not in command:
+                command.append('{0}')
+        output = self.temp / f'output-{time.monotonic_ns()}'
+        env_file = self.temp / f'env-{time.monotonic_ns()}'
+        path_file = self.temp / f'path-{time.monotonic_ns()}'
+        for path in (output, env_file, path_file):
+            path.touch()
+        env = dict(env, GITHUB_OUTPUT=str(output), GITHUB_ENV=str(env_file), GITHUB_PATH=str(path_file))
+        with tempfile.NamedTemporaryFile('w', dir=self.temp, suffix='.sh', delete=False) as handle:
+            handle.write(script)
+        cwd = self.workspace
+        if step.get('working-directory'):
+            cwd = self.workspace / render(step['working-directory'], evaluator)
+        argv = [part.replace('{0}', handle.name) for part in command]
+        try:
+            result = subprocess.run([sys.executable, os.path.abspath(__file__), '--reap', *argv],
+                                    cwd=cwd, env=env, timeout=self.remaining(step))
+            ok = result.returncode == 0
+            if not ok:
+                print(f'::error::exit status {result.returncode}', flush=True)
+        except subprocess.TimeoutExpired:
+            print('::error::step timed out', flush=True)
+            ok = False
+        self.env_file_values.update(read_file_commands(env_file))
+        for line in path_file.read_text(encoding='utf-8').splitlines():
+            if line.strip():
+                self.extra_path.append(line.strip())
+        return ok, read_file_commands(output)
+
+    # -- actions
+
+    def uses(self, ref, with_, env, action_path):
+        name = ref.split('@', 1)[0]
+        if name.startswith('./') or name.startswith('$/') or name.startswith(str(self.workspace)):
+            local = name[2:] if name[:2] in ('./', '$/') else name
+            return self.composite(self.workspace / local, with_, env)
+        handler = {
+            'actions/checkout': self.checkout,
+            'dtolnay/rust-toolchain': self.rust_toolchain,
+            'Swatinem/rust-cache': self.rust_cache,
+            'actions/cache/restore': self.cache_restore,
+            'actions/cache/save': self.cache_save,
+            'actions/upload-artifact': self.upload_artifact,
+        }.get(name)
+        if handler is None:
+            print(f'::error::{ref} has no cluster equivalent in scripts/ci-pac-job', flush=True)
+            return False, {}
+        return handler(with_, env)
+
+    def composite(self, path, with_, env):
+        action_file = path / 'action.yml'
+        if not action_file.exists():
+            action_file = path / 'action.yaml'
+        action = load_yaml(action_file)
+        inputs = {}
+        for key, spec in (action.get('inputs') or {}).items():
+            inputs[key] = with_.get(key, stringify((spec or {}).get('default', '')))
+        steps_ctx = {}
+        steps = action['runs']['steps']
+        failed_before = self.failed
+        self.failed = False
+        composite_env = dict(env, GITHUB_ACTION_PATH=str(path))
+        for index, step in enumerate(steps, 1):
+            step_env = dict(composite_env)
+            step_env.update(self.env_file_values)
+            if self.extra_path:
+                step_env['PATH'] = ':'.join(reversed(self.extra_path)) + ':' + env.get('PATH', '')
+            self.run_step(step, index, len(steps), step_env, steps_ctx, inputs, path)
+        ok = not self.failed
+        self.failed = failed_before
+        outputs = {}
+        evaluator = Evaluator(self.contexts(env, steps_ctx, inputs), self.status)
+        for key, spec in (action.get('outputs') or {}).items():
+            outputs[key] = stringify(render((spec or {}).get('value', ''), evaluator))
+        return ok, outputs
+
+    def checkout(self, with_, env):
+        path = with_.get('path')
+        repository = with_.get('repository') or REPOSITORY
+        if not path:
+            if repository != REPOSITORY:
+                print('::error::checkout of another repository needs a path', flush=True)
+                return False, {}
+            print('source already checked out at', git('rev-parse', 'HEAD'), flush=True)
+            return True, {}
+        target = self.workspace / path
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir(parents=True)
+        if repository == REPOSITORY:
+            archive = subprocess.run(['git', 'archive', 'HEAD'], check=True, capture_output=True).stdout
+            subprocess.run(['tar', '-x', '-C', str(target)], input=archive, check=True)
+            return True, {}
+        ref = with_.get('ref') or 'HEAD'
+        url = f'https://github.com/{repository}'
+        commands = [['git', 'init', '-q', str(target)],
+                    ['git', '-C', str(target), 'fetch', '-q', '--depth', with_.get('fetch-depth') or '1', url, ref],
+                    ['git', '-C', str(target), 'checkout', '-q', 'FETCH_HEAD']]
+        for command in commands:
+            if subprocess.run(command).returncode:
+                return False, {}
+        return True, {}
+
+    def cache_lock(self, name):
+        if not self.cache:
+            return None
+        lock_dir = self.cache / 'locks'
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_dir / f'{name}.lock', 'w')
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return handle
+
+    def rust_toolchain(self, with_, env):
+        toolchain = with_.get('toolchain') or 'stable'
+        components = [c.strip() for c in (with_.get('components') or '').split(',') if c.strip()]
+        command = ['rustup', 'toolchain', 'install', toolchain, '--profile', 'minimal', '--no-self-update']
+        for component in components:
+            command += ['--component', component]
+        lock = self.cache_lock('rustup')
+        try:
+            ok = subprocess.run(command, env=env).returncode == 0
+            ok = ok and subprocess.run(['rustup', 'default', toolchain], env=env).returncode == 0
+        finally:
+            if lock:
+                lock.close()
+        subprocess.run(['rustc', '-vV'], env=env)
+        return ok, {}
+
+    def rust_cache(self, with_, env):
+        """Each workspace's target directory becomes a directory in a slot
+        of the cache volume, taken under flock for the rest of the job so
+        two runs never build into one target directory."""
+        if not self.cache:
+            return True, {}
+        workspaces = [line.strip() for line in (with_.get('workspaces') or '. -> target').splitlines()
+                      if line.strip()]
+        key = re.sub(r'[^A-Za-z0-9_.-]', '_', with_.get('shared-key') or with_.get('key') or self.args.job)
+        slot = self.take_slot(key)
+        for workspace in workspaces:
+            root, _, target = (part.strip() for part in workspace.partition('->'))
+            target = target or 'target'
+            link = (self.workspace / root / target).resolve()
+            store = slot / re.sub(r'[^A-Za-z0-9_.-]', '_', f'{root}/{target}')
+            store.mkdir(parents=True, exist_ok=True)
+            if link.is_symlink() or link.exists():
+                if link.is_symlink() and link.resolve() == store.resolve():
+                    continue
+                print(f'::warning::{link} exists; not caching it', flush=True)
+                continue
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(store)
+            print(f'{root}/{target} -> {store}', flush=True)
+        return True, {'cache-hit': 'true'}
+
+    def take_slot(self, key):
+        slots = int(os.environ.get('CI_PAC_TARGET_SLOTS', '2'))
+        base = self.cache / 'target' / key
+        base.mkdir(parents=True, exist_ok=True)
+        while True:
+            for number in range(slots):
+                handle = open(base / f'slot{number}.lock', 'w')
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    handle.close()
+                    continue
+                self.slot_locks.append(handle)
+                slot = base / f'slot{number}'
+                limit = float(os.environ.get('CI_PAC_TARGET_MAX_GB', '30'))
+                size = directory_bytes(slot) / 2**30
+                if size > limit:
+                    # sccache keeps rustc output; the slot only saves
+                    # relinking and must not fill the node's disk.
+                    print(f'wiping {key}/slot{number}: {size:.0f} GB > {limit:.0f} GB', flush=True)
+                    shutil.rmtree(slot, ignore_errors=True)
+                print(f'cargo target slot {key}/slot{number} ({size:.1f} GB)', flush=True)
+                return slot
+            print(f'every {key} target slot is busy; waiting', flush=True)
+            time.sleep(15)
+
+    def cache_dir(self, key):
+        return self.cache / 'actions-cache' / re.sub(r'[^A-Za-z0-9_.-]', '_', key)
+
+    def cache_restore(self, with_, env):
+        if not self.cache:
+            return True, {'cache-hit': 'false'}
+        store = self.cache_dir(with_['key'])
+        paths = [p.strip() for p in with_['path'].splitlines() if p.strip()]
+        if not (store / '.complete').exists():
+            # Saved after the job's steps whatever the action's own save
+            # condition (GitHub's saves only on main; this cache is local).
+            self.pending_saves.append(dict(with_))
+            return True, {'cache-hit': 'false'}
+        for index, path in enumerate(paths):
+            source = store / str(index)
+            if source.is_dir():
+                Path(path).mkdir(parents=True, exist_ok=True)
+                subprocess.run(['cp', '-a', f'{source}/.', path], check=True)
+            elif source.exists():
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, path)
+        print(f'restored {with_["key"]}', flush=True)
+        return True, {'cache-hit': 'true', 'cache-primary-key': with_['key'], 'cache-matched-key': with_['key']}
+
+    def cache_save(self, with_, env):
+        """An explicit save, or a restore's miss at the end of a passing job.
+        The volume is this repository's PaC runs' alone; PaC runs a pull
+        request only for the org's members or after /ok-to-test."""
+        if not self.cache or not all(Path(p.strip()).exists()
+                                     for p in with_['path'].splitlines() if p.strip()):
+            return True, {}
+        store = self.cache_dir(with_['key'])
+        if (store / '.complete').exists():
+            return True, {}
+        partial = store.with_name(store.name + f'.partial-{os.getpid()}')
+        paths = [p.strip() for p in with_['path'].splitlines() if p.strip()]
+        partial.mkdir(parents=True, exist_ok=True)
+        for index, path in enumerate(paths):
+            if Path(path).is_dir():
+                (partial / str(index)).mkdir()
+                subprocess.run(['cp', '-a', f'{path}/.', str(partial / str(index))], check=True)
+            elif Path(path).exists():
+                shutil.copy2(path, partial / str(index))
+        (partial / '.complete').touch()
+        try:
+            partial.rename(store)
+        except OSError:
+            shutil.rmtree(partial, ignore_errors=True)
+        print(f'saved {with_["key"]}', flush=True)
+        return True, {}
+
+    def upload_artifact(self, with_, env):
+        name = with_.get('name') or 'artifact'
+        target = self.artifacts / name
+        found = False
+        for pattern in (p.strip() for p in with_.get('path', '').splitlines()):
+            if not pattern or pattern.startswith('!'):
+                continue
+            path = Path(os.path.expanduser(pattern))
+            if not path.is_absolute():
+                path = self.workspace / path
+            matches = [path] if path.exists() else [Path(p) for p in sorted(map(str, path.parent.glob(path.name)))]
+            for match in matches:
+                found = True
+                target.mkdir(parents=True, exist_ok=True)
+                if match.is_dir():
+                    shutil.copytree(match, target, dirs_exist_ok=True, symlinks=True)
+                else:
+                    shutil.copy2(match, target / match.name)
+        if not found:
+            level = with_.get('if-no-files-found') or 'warn'
+            print(f'::{"error" if level == "error" else "warning"}::artifact {name}: no files found', flush=True)
+            return level != 'error', {}
+        print(f'artifact {name} kept at {target}', flush=True)
+        return True, {'artifact-id': '0', 'artifact-url': ''}
+
+
+def directory_bytes(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def step_name(step):
+    if step.get('name'):
+        return step['name']
+    if 'uses' in step:
+        return step['uses']
+    return step.get('run', '').strip().splitlines()[0] if step.get('run') else '(empty)'
+
+
+def git(*argv):
+    return subprocess.run(['git', *argv], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def load_yaml(path):
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+    # YAML 1.1 reads a bare `on:` key as True; keep it a string.
+    Loader.yaml_implicit_resolvers = {
+        key: [(tag, regexp) for tag, regexp in resolvers if tag != 'tag:yaml.org,2002:bool']
+        for key, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+    }
+    Loader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|false)$'), list('tf'))
+    with open(path, encoding='utf-8') as handle:
+        return yaml.load(handle, Loader=Loader)
+
+
+def reap(argv):
+    """Run argv as a child subreaper that reaps every orphan, as init and
+    systemd do on GitHub's VMs. The step container's PID 1 (Tekton's
+    entrypoint) does not, so a killed background process stayed a zombie
+    that still answered kill(pgid, 0) (ime.rs's retire_group tests)."""
+    import ctypes
+    PR_SET_CHILD_SUBREAPER = 36
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.execvp(argv[0], argv)
+        finally:
+            os._exit(127)
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, lambda number, _frame: os.kill(pid, number))
+    while True:
+        try:
+            done, status = os.wait()
+        except ChildProcessError:
+            return 1
+        except InterruptedError:
+            continue
+        if done == pid:
+            return os.waitstatus_to_exitcode(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['--reap']:
+        return reap(argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('job')
+    parser.add_argument('--matrix', action='append', default=[], metavar='KEY=VALUE')
+    parser.add_argument('--event', default='pull_request')
+    parser.add_argument('--base', default='', help='pull request base SHA (push: the previous head)')
+    parser.add_argument('--base-ref', default='main', help='pull request base branch (push: the branch)')
+    parser.add_argument('--head', default='', help='pull request head SHA')
+    parser.add_argument('--cache', default=os.environ.get('CI_PAC_CACHE', ''))
+    parser.add_argument('--artifacts', default='ci-pac-artifacts')
+    parser.add_argument('--list', action='store_true', help='list the job\'s steps and exit')
+    args = parser.parse_args(argv)
+    return Job(args, load_yaml(WORKFLOW)).run()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

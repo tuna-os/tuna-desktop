@@ -35,6 +35,12 @@ use gio::prelude::*;
 use tuna_extension::limits::{valid_icon_name, MAX_MENU_ITEMS};
 use tuna_extension::protocol::{MenuItem, Request};
 
+pub const SCHEMA: &str = "org.tuna.extensions.valent";
+/// GSConnect's setting of the same name, off by default as there.
+pub const SHOW_INDICATORS: &str = "show-indicators";
+/// Indicators beside the tile, within the broker's contributions.
+pub const MAX_INDICATORS: usize = 5;
+
 /// A Valent build. Both serve the same D-Bus API (the device interface
 /// keeps upstream's name); the bus name, object path, desktop file and
 /// icon follow the app id.
@@ -356,6 +362,44 @@ pub fn device_row(index: usize, device: &Device) -> MenuItem {
     }
 }
 
+fn action_rows(index: usize, device: &Device) -> Vec<MenuItem> {
+    ACTIONS
+        .iter()
+        .filter(|(_, _, _, needs, _)| device.has(needs))
+        .map(|(id, label, icon, _, _)| MenuItem::action(&item_id(index, id), label).with_icon(icon))
+        .collect()
+}
+
+/// The contribution key of the `n`-th device indicator.
+pub fn indicator_key(n: usize) -> String {
+    format!("device{n}")
+}
+
+/// GSConnect's device indicators: for each connected device a top-bar
+/// button with its icon, opening its battery and actions. Row ids are
+/// the tile's, so [`command`] serves both.
+pub fn indicators(devices: &[Device]) -> Vec<Request> {
+    listed(devices)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, d)| d.connected())
+        .take(MAX_INDICATORS)
+        .enumerate()
+        .map(|(n, (index, device))| {
+            let mut items = vec![device_row(index, device)];
+            items.extend(action_rows(index, device));
+            Request::SetPanelMenu {
+                key: indicator_key(n),
+                icon: device.icon(),
+                label: String::new(),
+                tooltip: bounded(&device.name),
+                items,
+                placement: None,
+            }
+        })
+        .collect()
+}
+
 /// The tile for the service (`active`: Valent owns its bus name) and its
 /// devices.
 pub fn toggle(active: bool, devices: &[Device], icon: &str) -> Request {
@@ -370,14 +414,7 @@ pub fn toggle(active: bool, devices: &[Device], icon: &str) -> Request {
         for (index, device) in listed.into_iter().enumerate() {
             let mut rows = vec![device_row(index, device)];
             if device.connected() {
-                rows.extend(
-                    ACTIONS
-                        .iter()
-                        .filter(|(_, _, _, needs, _)| device.has(needs))
-                        .map(|(id, label, icon, _, _)| {
-                            MenuItem::action(&item_id(index, id), label).with_icon(icon)
-                        }),
-                );
+                rows.extend(action_rows(index, device));
             }
             if items.len() + rows.len() > budget {
                 break;

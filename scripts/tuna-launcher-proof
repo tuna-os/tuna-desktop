@@ -1,0 +1,442 @@
+#!/usr/bin/python3
+"""tuna-launcher-proof — launcher placement rule (#1686,
+docs/design/compass-integration.md T1) in the nested session.
+
+Usage:
+  scripts/tuna-launcher-proof --bin-dir TARGET/debug --artifacts DIR
+      [--bridge-bin TARGET/debug/examples/tuna-launcher-bridge] [--display :N]
+
+Runs under scripts/lib/tuna-proof-session --bus. Starts a private Xvfb,
+settings (keyfile backend), tuna-compositor, tuna-shell-gtk, and
+tuna-launcher-bridge (a real wp_security_context_v1 listener with
+app_id=org.tunaos.compass).
+
+Gates (assertions.txt):
+  G-LAUNCHER-OFF           org.tuna.shell.launcher app-ids defaults empty;
+                           even a verified wp_security_context_v1 client gets
+                           ordinary window placement when not listed
+  G-LAUNCHER-FLOAT         with app-ids=['org.tunaos.compass'], a verified
+                           launcher floats centred on the output's work area
+                           without auto-maximizing or tiling
+  G-LAUNCHER-EXCLUSION     the launcher is excluded from overview/strip
+                           windows and Mosaic layout
+  G-LAUNCHER-HOST-REFUSED  a direct host client claiming org.tunaos.compass
+                           via xdg_toplevel.set_app_id gets ordinary window
+                           treatment, and never enters focus history via
+                           Compass
+  G-LAUNCHER-FOCUS-RETURN  closing the launcher returns keyboard focus to the
+                           previous normal window
+Exits nonzero on any failure.
+"""
+import argparse
+import hashlib
+import json
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
+    session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
+    os.execve(
+        session,
+        [session, "--bus", "--", sys.executable, *sys.argv],
+        os.environ | {"TUNA_PROOF_PRIVATE_BUS": "1"},
+    )
+
+p = argparse.ArgumentParser(
+    description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+)
+p.add_argument("--bin-dir", type=Path, required=True)
+p.add_argument("--bridge-bin", type=Path)
+p.add_argument("--artifacts", type=Path, required=True)
+p.add_argument("--display", help="explicit private X display; default: Xvfb picks a free one")
+a = p.parse_args()
+
+root = Path(__file__).resolve().parent.parent
+art = a.artifacts.resolve()
+art.mkdir(parents=True, exist_ok=True)
+runtime = art / "runtime"
+runtime.mkdir(mode=0o700, exist_ok=True)
+os.chmod(runtime, 0o700)
+state = art / "state.json"
+state.unlink(missing_ok=True)
+(art / "assertions.txt").unlink(missing_ok=True)
+
+SOCKET = "launcher-proof"
+BRIDGE_SOCKET = "launcher-sandbox.sock"
+WIDTH, HEIGHT = 1280, 800
+bin_dir = a.bin_dir.resolve()
+bridge_bin = (a.bridge_bin or (bin_dir / "examples/tuna-launcher-bridge")).resolve()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+manifest = {
+    "source_revision": subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip(),
+    "source_dirty": bool(
+        subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()
+    ),
+    "binaries": {
+        "tuna-compositor": {
+            "path": str(bin_dir / "tuna-compositor"),
+            "sha256": digest(bin_dir / "tuna-compositor"),
+        },
+        "tuna-shell-gtk": {
+            "path": str(bin_dir / "tuna-shell-gtk"),
+            "sha256": digest(bin_dir / "tuna-shell-gtk"),
+        },
+        "tuna-launcher-bridge": {
+            "path": str(bridge_bin),
+            "sha256": digest(bridge_bin),
+        },
+    },
+    "proof_sha256": digest(Path(__file__).resolve()),
+    "backend": "winit/Xvfb/llvmpipe",
+}
+(art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+
+env = dict(
+    os.environ,
+    XDG_RUNTIME_DIR=str(runtime),
+    XDG_CONFIG_HOME=str(art / "config"),
+    XDG_DATA_HOME=str(art / "data"),
+    XDG_STATE_HOME=str(art / "state"),
+    GSETTINGS_BACKEND="keyfile",
+    TUNA_COMPOSITOR_STATE=str(state),
+    TUNA_XWAYLAND="0",
+    LIBGL_ALWAYS_SOFTWARE="1",
+    ADW_DISABLE_PORTAL="1",
+    GSK_RENDERER="cairo",
+)
+env.pop("DISPLAY", None)
+env.pop("WAYLAND_DISPLAY", None)
+
+processes = []
+logs = []
+
+
+def spawn(args, name, extra=None, **kw):
+    log = (art / f"{name}.log").open("w")
+    logs.append(log)
+    proc = subprocess.Popen(
+        args,
+        env=env | (extra or {}),
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        **kw,
+    )
+    processes.append(proc)
+    return proc
+
+
+def stop(proc):
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+def wait_state(check, label, timeout=30):
+    last = None
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            data = json.loads(state.read_text())
+            last = data
+            if check(data):
+                return data
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        time.sleep(0.05)
+    if last is not None:
+        (art / f"{label}-timeout.json").write_text(json.dumps(last, indent=2))
+    raise AssertionError(f"timed out: {label}; see {art}")
+
+
+def open_test_window(title, display, app_id, size, req_path=None):
+    extra = {
+        "WAYLAND_DISPLAY": display,
+        "GDK_BACKEND": "wayland",
+        "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}",
+        "TUNA_TEST_APP_ID": app_id,
+    }
+    if req_path is not None:
+        extra["TUNA_TEST_REQUESTS"] = str(req_path)
+    return spawn(
+        [
+            "/usr/bin/python3",
+            str(root / "scripts/lib/tuna-test-window.py"),
+            title,
+            "#3584e4",
+        ],
+        f"win-{title.lower()}",
+        extra,
+    )
+
+
+def screenshot(name):
+    """Best-effort capture of the nested session (Xvfb root) for review,
+    after the map/close transitions settle. The gates read state, not pixels."""
+    time.sleep(0.6)
+    subprocess.run(["scrot", "-o", str(art / f"launcher-{name}.png")], env=env, check=False)
+
+
+def send_request(req_path, gen, req, timeout=10):
+    tmp = req_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"generation": gen, "request": req}))
+    os.replace(tmp, req_path)
+    ack = Path(str(req_path) + ".ack")
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            if ack.read_text().strip() == str(gen):
+                return
+        except OSError:
+            pass
+        time.sleep(0.05)
+    raise AssertionError(f"window did not ack request {req} (gen={gen})")
+
+
+success = False
+results = []
+try:
+    if a.display:
+        if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
+            raise RuntimeError("display already in use; choose a private unused display")
+        spawn(
+            ["Xvfb", a.display, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp"],
+            "xvfb",
+        )
+        env["DISPLAY"] = a.display
+    else:
+        r, w = os.pipe()
+        spawn(
+            [
+                str(root / "scripts/lib/tuna-xvfb"),
+                "-displayfd",
+                str(w),
+                "-screen",
+                "0",
+                f"{WIDTH}x{HEIGHT}x24",
+                "-nolisten",
+                "tcp",
+            ],
+            "xvfb",
+            pass_fds=(w,),
+        )
+        os.close(w)
+        number, deadline = b"", time.monotonic() + 30
+        while not number.endswith(b"\n"):
+            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], (
+                "Xvfb readiness timeout"
+            )
+            chunk = os.read(r, 32)
+            assert chunk, "Xvfb exited before choosing a display"
+            number += chunk
+        os.close(r)
+        env["DISPLAY"] = ":" + number.decode().strip()
+
+    for _ in range(100):
+        if (
+            subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode
+            == 0
+        ):
+            break
+        time.sleep(0.05)
+
+    schemas = art / "schemas"
+    schemas.mkdir(exist_ok=True)
+    shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
+    subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
+    env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
+
+    default_ids = subprocess.check_output(
+        ["gsettings", "get", "org.tuna.shell.launcher", "app-ids"],
+        env=env,
+        text=True,
+    ).strip()
+    assert default_ids in ("@as []", "[]"), f"expected empty default app-ids, got {default_ids!r}"
+
+    subprocess.run(
+        ["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"],
+        env=env,
+        check=True,
+    )
+
+    spawn(
+        [
+            str(bin_dir / "tuna-compositor"),
+            "--socket",
+            SOCKET,
+            "--shell-bin",
+            str(bin_dir / "tuna-shell-gtk"),
+        ],
+        "compositor",
+    )
+    wait_state(
+        lambda d: d["rendered_frames"] >= 5 and d["mosaic"]["enabled"] and d["mosaic"]["active"],
+        "compositor-ready",
+        timeout=60,
+    )
+
+    ready_file = art / "bridge.ready"
+    ready_file.unlink(missing_ok=True)
+    spawn(
+        [
+            str(bridge_bin),
+            "--socket",
+            str(runtime / BRIDGE_SOCKET),
+            "--app-id",
+            "org.tunaos.compass",
+            "--ready-file",
+            str(ready_file),
+        ],
+        "bridge",
+        {"WAYLAND_DISPLAY": SOCKET},
+    )
+    end = time.monotonic() + 20
+    while not ready_file.exists():
+        if time.monotonic() > end:
+            raise AssertionError("launcher security-context bridge did not become ready")
+        time.sleep(0.05)
+
+    # Normal window first.
+    req_normal = art / "req-normal.json"
+    open_test_window("Normal", SOCKET, "org.example.App", (440, 340), req_normal)
+    d = wait_state(
+        lambda s: len(s["windows"]) == 1 and len(s["mosaic"]["tiled"]) == 1,
+        "normal-mapped",
+    )
+    normal_id = d["windows"][0]["id"]
+
+    # G-LAUNCHER-OFF: default empty app-ids gives even verified sandboxed Compass normal placement.
+    req_off = art / "req-compass-off.json"
+    proc_off = open_test_window("CompassOff", BRIDGE_SOCKET, "org.tunaos.compass", (520, 360), req_off)
+    d = wait_state(
+        lambda s: len(s["windows"]) == 2
+        and set(s["mosaic"]["tiled"]) | set(s["mosaic"]["overflow"]) == {w["id"] for w in s["windows"]},
+        "launcher-off-mapped",
+    )
+    assert d["launcher_app_ids"] == [], f"expected empty launcher_app_ids: {d['launcher_app_ids']}"
+    assert d["launchers"] == [], f"launcher rule fired while disabled: {d['launchers']}"
+    screenshot("off")
+    results.append("G-LAUNCHER-OFF pass default empty app-ids places sandboxed Compass normally")
+
+    send_request(req_off, 1, "quit")
+    proc_off.wait(timeout=10)
+    wait_state(
+        lambda s: len(s["windows"]) == 1 and s["focused"] == normal_id,
+        "launcher-off-closed",
+    )
+
+    # Enable launcher rule for org.tunaos.compass.
+    subprocess.run(
+        ["gsettings", "set", "org.tuna.shell.launcher", "app-ids", "['org.tunaos.compass']"],
+        env=env,
+        check=True,
+    )
+    wait_state(lambda s: s["launcher_app_ids"] == ["org.tunaos.compass"], "launcher-setting-live")
+
+    # G-LAUNCHER-FLOAT + G-LAUNCHER-EXCLUSION
+    req_compass = art / "req-compass.json"
+    proc_compass = open_test_window(
+        "Compass", BRIDGE_SOCKET, "org.tunaos.compass", (520, 360), req_compass
+    )
+    d = wait_state(
+        lambda s: len(s["launchers"]) == 1 and s["launchers"][0]["focused"],
+        "launcher-mapped",
+    )
+    launcher = d["launchers"][0]
+    compass_id = launcher["id"]
+    x, y, w, h = launcher["rect"]
+    work = d["mosaic"]["work_area"]
+    cx = x + w / 2.0
+    cy = y + h / 2.0
+    wcx = work[0] + work[2] / 2.0
+    wcy = work[1] + work[3] / 2.0
+    assert launcher["layout"] == "Floating", f"expected Floating launcher, got {launcher}"
+    assert w < work[2] and h < work[3], f"launcher unexpectedly filled work area {launcher['rect']} in {work}"
+    assert abs(cx - wcx) <= 2 and abs(cy - wcy) <= 2, f"launcher {launcher['rect']} not centred in {work}"
+    screenshot("float")
+    results.append(f"G-LAUNCHER-FLOAT pass launcher centred floating rect={launcher['rect']} work={work}")
+
+    win_ids = {win["id"] for win in d["windows"]}
+    mosaic_ids = set(d["mosaic"]["tiled"]) | set(d["mosaic"]["overflow"])
+    assert compass_id not in win_ids, f"launcher leaked into windows/overview: {d['windows']}"
+    assert compass_id not in mosaic_ids, f"launcher leaked into mosaic: {d['mosaic']}"
+    assert d["focused"] == compass_id, f"expected launcher focused, got focused={d['focused']}"
+    results.append("G-LAUNCHER-EXCLUSION pass launcher excluded from windows/overview and Mosaic")
+
+    # G-LAUNCHER-HOST-REFUSED: direct host client claiming org.tunaos.compass gets normal treatment.
+    req_impostor = art / "req-impostor.json"
+    proc_impostor = open_test_window(
+        "Impostor", SOCKET, "org.tunaos.compass", (400, 300), req_impostor
+    )
+    d = wait_state(
+        lambda s: len(s["windows"]) == 2
+        and set(s["mosaic"]["tiled"]) | set(s["mosaic"]["overflow"]) == {w["id"] for w in s["windows"]},
+        "impostor-mapped",
+    )
+    assert len(d["launchers"]) == 1 and d["launchers"][0]["id"] == compass_id, (
+        f"host impostor matched launcher rule: {d['launchers']}"
+    )
+    screenshot("host-refused")
+    impostor_ids = [w["id"] for w in d["windows"] if w["id"] != normal_id]
+    assert len(impostor_ids) == 1
+    send_request(req_impostor, 1, "quit")
+    proc_impostor.wait(timeout=10)
+    # Closing Impostor skips unfocused Compass and returns focus to Normal.
+    d = wait_state(
+        lambda s: len(s["windows"]) == 1 and s["focused"] == normal_id,
+        "impostor-closed-skips-compass",
+    )
+    results.append("G-LAUNCHER-HOST-REFUSED pass host client claiming org.tunaos.compass treated as normal")
+
+    # G-LAUNCHER-FOCUS-RETURN: click centred Compass to focus it, then close it -> focus returns to Normal.
+    subprocess.run(
+        ["xdotool", "mousemove", str(int(wcx)), str(int(wcy)), "click", "1"],
+        env=env,
+        check=True,
+    )
+    wait_state(lambda s: s["focused"] == compass_id, "compass-focused-by-click")
+    send_request(req_compass, 1, "quit")
+    proc_compass.wait(timeout=10)
+    d = wait_state(
+        lambda s: len(s["launchers"]) == 0 and s["focused"] == normal_id,
+        "launcher-closed-focus-returned",
+    )
+    screenshot("focus-return")
+    results.append(f"G-LAUNCHER-FOCUS-RETURN pass closing launcher restored focus to {normal_id}")
+
+    send_request(req_normal, 1, "quit")
+    log = (art / "compositor.log").read_text(errors="replace")
+    assert "panicked" not in log, "compositor or shell panicked"
+    success = True
+finally:
+    for proc in reversed(processes):
+        stop(proc)
+    for log in logs:
+        log.close()
+    shutil.rmtree(runtime, ignore_errors=True)
+
+if success:
+    (art / "assertions.txt").write_text("\n".join(results) + "\n")
+    print("\n".join(results))
+    print(f"launcher proof passed: {art}")

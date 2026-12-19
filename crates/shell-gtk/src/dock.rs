@@ -2210,6 +2210,7 @@ mod tests {
             ("running-indicator-style", "s", "'DEFAULT'"),
             ("multi-monitor", "b", "false"),
             ("preferred-monitor-by-connector", "s", "'primary'"),
+            ("disable-overview-on-startup", "b", "false"),
         ];
         for (name, ty, default) in upstream {
             assert!(schema.has_key(name), "{name}");

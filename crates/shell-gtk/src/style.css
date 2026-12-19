@@ -15,20 +15,9 @@ window {
 }
 
 window.tuna-panel {
-  background-color: #000000;
-  /* GNOME's #panel eases between black and see-through over 250 ms
-     (ease-out-quad) as the overview opens and closes. */
-  transition: background-color 250ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
-}
-
-/* In the overview the bar is see-through (#panel:overview). */
-window.tuna-panel.overview {
+  /* panel_fade.rs draws the #000000 / transparent / #070708 background
+     on crate::anim_clock (GNOME 51 _panel.scss:11-18, 250 ms ease-out-quad). */
   background-color: transparent;
-}
-
-/* Under a folder dialog's shade: the overview behind the bar at 20%. */
-window.tuna-panel.overview.shaded {
-  background-color: #070708;
 }
 
 .tuna-panel {
@@ -221,6 +210,43 @@ popover.tuna-qs.qs-dimmed > contents {
 
 .tuna-qs .qs-power-item:hover {
   background-color: #525256;
+}
+
+/* `decorate-shell`: a tone and a badge the shell draws on the power
+   pill for an extension, or on the shutdown button when there is no
+   battery. Only these three tones exist. */
+.tuna-qs .qs-power-item.tuna-tone-accent,
+.tuna-qs .qs-round.tuna-tone-accent {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+}
+
+.tuna-qs .qs-power-item.tuna-tone-warning,
+.tuna-qs .qs-round.tuna-tone-warning {
+  background-color: @warning_bg_color;
+  color: @warning_fg_color;
+}
+
+.tuna-qs .qs-power-item.tuna-tone-error,
+.tuna-qs .qs-round.tuna-tone-error {
+  background-color: @error_bg_color;
+  color: @error_fg_color;
+}
+
+.tuna-qs .qs-power-item .tuna-badge,
+.tuna-qs .qs-round .tuna-badge {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 999px;
+  padding: 0 4px;
+  background-color: currentColor;
+}
+
+.tuna-qs .qs-power-item .tuna-badge-count,
+.tuna-qs .qs-round .tuna-badge-count {
+  font-size: 0.8em;
+  font-weight: bold;
+  background-color: alpha(currentColor, 0.25);
 }
 
 .tuna-qs .qs-toggle {
@@ -416,17 +442,22 @@ popover.tuna-cal > contents {
 }
 
 /* dateMenu.js gives the displays section St's .vfade: its cards fade
-   out towards an edge they continue beyond. GTK draws an undershoot
-   there, 40px deep where St fades over 68px; the gradient ends in the
+   out towards an edge they continue beyond. GTK's own undershoot is
+   switched off and calendar.rs sizes these overlays to the hidden
+   content, at most 68px (VFADE_OFFSET); the gradient ends in the
    menu's own background. */
-.tuna-cal .datemenu-displays-section > undershoot.top {
-  background: linear-gradient(to bottom, #36363a, rgba(54, 54, 58, 0));
+.tuna-cal .datemenu-displays-section > undershoot.top,
+.tuna-cal .datemenu-displays-section > undershoot.bottom {
+  background: none;
   box-shadow: none;
 }
 
-.tuna-cal .datemenu-displays-section > undershoot.bottom {
+.tuna-cal .datemenu-fade-top {
+  background: linear-gradient(to bottom, #36363a, rgba(54, 54, 58, 0));
+}
+
+.tuna-cal .datemenu-fade-bottom {
   background: linear-gradient(to top, #36363a, rgba(54, 54, 58, 0));
-  box-shadow: none;
 }
 
 .tuna-cal .datemenu-today-button,
@@ -777,19 +808,24 @@ window.tuna-overview-grid {
 }
 
 .overview-dash .dash-tile .overview-icon {
+  /* No fill of its own (GNOME's .overview-tile): an opaque #38383b box
+     showed as a highlighted square behind every icon once the dash went
+     translucent under the shell blur (#1874). The highlights below are
+     white overlays, so they land on #444447 and #4b4b4f over the opaque
+     dash and stay highlights over the blurred one. */
   padding: 6px;
   border-radius: 16px;
-  background-color: #38383b;
+  background-color: transparent;
   color: #fafafb;
 }
 
 .overview-dash .dash-tile:hover .overview-icon {
-  background-color: #444447;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 .overview-dash .dash-tile:checked .overview-icon {
   /* Show Apps while the app grid is up. */
-  background-color: #4b4b4f;
+  background-color: rgba(255, 255, 255, 0.1);
 }
 
 .overview-dash .app-grid-running-dot {
@@ -1849,7 +1885,7 @@ popover.tuna-app-menu .popup-separator-menu-item-separator {
   background-color: rgba(255, 255, 255, 0.1);
 }
 .overview-dash .dash-tile.menu-open .overview-icon {
-  background-color: #444447;
+  background-color: rgba(255, 255, 255, 0.06);
 }
 
 /* The dash's drag placeholder (_dash.scss `.placeholder`): a faint,
@@ -2442,4 +2478,89 @@ window.tuna-dock.dock-right .dock-indicator > .dock-mark-solid {
 .dash-tile .launcher-entry.launcher-urgent {
   border-radius: 8px;
   box-shadow: 0 0 0 2px rgba(255, 163, 72, 0.9);
+}
+
+/* Clipboard Feedback & History (#1556), after os-mockups `25e84f26`.
+   The indicator is a panel pill like the others; on a new copy it lights
+   up (the open fill) and a $green_3 dot on the icon says where the copy
+   went, both fading out over FLASH_MS. */
+.tuna-panel menubutton.panel-button.clipboard-indicator > button {
+  transition: background-color 600ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+.tuna-panel menubutton.panel-button.clipboard-indicator.clipboard-flash > button {
+  background-color: alpha(#ffffff, 0.28);
+}
+.tuna-panel .clipboard-indicator .clipboard-badge {
+  min-width: 6px;
+  min-height: 6px;
+  margin: 0 3px 0 0;
+  border-radius: 999px;
+  background-color: @success_bg_color;
+  opacity: 0;
+  transition: opacity 600ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+.tuna-panel .clipboard-indicator.clipboard-flash .clipboard-badge {
+  opacity: 1;
+}
+/* The history popover: 6px content padding, 12px between a row's icon
+   and its text, 6px between title and subtitle (the spacing scale). */
+popover.tuna-clipboard .clipboard-content {
+  min-width: 320px;
+  padding: 6px;
+}
+popover.tuna-clipboard .clipboard-heading {
+  margin-top: 6px;
+  padding: 0 6px;
+}
+popover.tuna-clipboard .clipboard-edit-page .clipboard-heading {
+  margin-top: 0;
+}
+/* History rows sit on the popover itself, as Current Clipboard does,
+   not on a list's own band. */
+popover.tuna-clipboard list.clipboard-history {
+  background: none;
+}
+popover.tuna-clipboard list.clipboard-history > row {
+  padding: 0;
+  border-radius: 12px;
+}
+popover.tuna-clipboard .clipboard-item {
+  padding: 6px;
+  border-radius: 12px;
+}
+/* Kind icons sit in a round well the size of a picture thumbnail. */
+popover.tuna-clipboard .clipboard-item-icon {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 999px;
+  background-color: alpha(currentColor, 0.1);
+}
+popover.tuna-clipboard .clipboard-item-thumb {
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.1);
+}
+popover.tuna-clipboard button.clipboard-clear-all {
+  border-radius: 999px;
+  padding: 3px 12px;
+}
+/* Edited in place on the popover, in a larger face, as the mockup draws it. */
+popover.tuna-clipboard textview.clipboard-edit-view,
+popover.tuna-clipboard textview.clipboard-edit-view > text {
+  background-color: transparent;
+}
+popover.tuna-clipboard textview.clipboard-edit-view {
+  font-size: 1.2em;
+  padding: 6px 12px;
+}
+
+/* Extensions' menu widgets (docs/extensions.md). */
+.tuna-extension-segments button {
+  min-height: 34px;
+  min-width: 48px;
+}
+.tuna-extension-gauges {
+  padding: 6px 0;
+}
+.tuna-extension-submenu {
+  margin-left: 18px;
 }

@@ -6,20 +6,22 @@
 //! it in the Secret Service, binds it to the Matrix ID ([`binding`]), signs
 //! the binding with the identity device's Matrix key (`device`), backs the
 //! key up in the account's secret storage and restores it on another
-//! machine (`backup`), and answers `org.tunaos.Identity1` on the session
-//! bus (`service`'s docs describe the API).
+//! machine (`backup`), publishes the binding as the MSC4133 profile field
+//! on opt-in, verifies Matrix cross-signing (`cross_signing`), and answers
+//! `org.tunaos.Identity1` on the session bus (`service`'s docs describe
+//! the API).
 //!
 //! matrix-sdk-crypto is used without its `OlmMachine` and crypto store:
 //! the device's `Account` and the secret storage key are synchronous, so
 //! nothing here starts the tokio runtime that crate's dependencies link.
 //! The few client-server calls go through ureq on blocking threads.
 //!
-//! Not here yet, each a follow-up on #1547: cross-signing checks,
-//! publishing the MSC4133 profile field, SAS verification, and resolving
-//! peers.
+//! Follow-ups on #1547: interactive SAS verification, choosing among
+//! several Matrix accounts, and the `.deb` packaging route.
 
 mod backup;
 pub mod binding;
+mod cross_signing;
 mod device;
 mod goa;
 mod keystore;

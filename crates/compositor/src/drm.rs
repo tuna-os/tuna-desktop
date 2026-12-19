@@ -21,7 +21,8 @@
 //! The compositor draws the pointer itself on top of each frame
 //! (`crate::cursor::draw`, called from `runtime.rs`): cursor themes,
 //! requested shapes and client cursor surfaces. No KMS cursor plane is
-//! used.
+//! used yet; [`cursor_thread::SharedPointer`] mirrors the position for the
+//! cursor thread (#1931) that will drive one.
 
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
@@ -48,6 +49,7 @@ use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
 use crate::windows::ManagerInput;
 
 pub mod color;
+pub mod cursor_thread;
 pub mod input_drain;
 pub mod lease;
 pub mod libinput;
@@ -594,6 +596,8 @@ pub struct DrmBackend {
     wake_scanout_blocked: bool,
     wake_event_traces: u8,
     pointer: Point<f64, Logical>,
+    /// Position mirror for the cursor thread (#1931).
+    shared_pointer: cursor_thread::SharedPointer,
     corner_pressure: crate::corner_pressure::CornerPressure,
     /// Dash to Dock's pressure barriers, and the outputs whose hidden
     /// dock a push revealed since the runtime last looked.
@@ -790,6 +794,9 @@ pub fn clamp_to_outputs(
     let mut best = pos;
     let mut best_d = f64::INFINITY;
     for r in outputs {
+        if r.size.w <= 0 || r.size.h <= 0 {
+            continue;
+        }
         let r = r.to_f64();
         let x = pos.x.clamp(r.loc.x, r.loc.x + r.size.w - 1.0);
         let y = pos.y.clamp(r.loc.y, r.loc.y + r.size.h - 1.0);
@@ -1013,6 +1020,7 @@ impl DrmBackend {
             wake_scanout_blocked: false,
             wake_event_traces: 0,
             pointer: (0.0, 0.0).into(),
+            shared_pointer: cursor_thread::SharedPointer::new((0.0, 0.0).into(), Vec::new()),
             vt_chord: VtChord::default(),
             devices: Vec::new(),
             keyboard_leds: Default::default(),
@@ -1056,6 +1064,8 @@ impl DrmBackend {
             )
                 .into();
         }
+        backend.sync_shared_outputs();
+        backend.shared_pointer.resync(backend.pointer);
         // Connector hotplug arrives as a udev change of the DRM device,
         // as Mutter's MetaUdev reports it (`hotplug` signal).
         let udev = match smithay::backend::udev::UdevBackend::new(&seat) {
@@ -1225,6 +1235,7 @@ impl DrmBackend {
             self.rollback_layout = None;
             self.connectors_changed = true;
             self.layout_generation += 1;
+            self.sync_shared_outputs();
         }
         changes
     }
@@ -1401,6 +1412,7 @@ impl DrmBackend {
         // setting again.
         self.privacy_step(|policy, targets| policy.rebuild(targets));
         self.layout_generation += 1;
+        self.sync_shared_outputs();
         Ok(())
     }
 
@@ -1427,6 +1439,7 @@ impl DrmBackend {
                 self.rollback_layout = None;
             }
             self.layout_generation += 1;
+            self.sync_shared_outputs();
         } else if self
             .outputs
             .iter()
@@ -2099,6 +2112,8 @@ impl DrmBackend {
                 if !rects.is_empty() {
                     self.pointer = clamp_to_outputs(attempt, &rects);
                 }
+                self.shared_pointer.set_outputs(rects);
+                self.shared_pointer.resync(self.pointer);
                 let mut inputs = vec![
                     ManagerInput::Motion {
                         pos: self.pointer,
@@ -2353,6 +2368,7 @@ impl DrmBackend {
     fn observe_motion(&mut self, pos: Point<f64, Logical>) {
         self.corner_pressure.observe_position(pos);
         self.pointer = pos;
+        self.shared_pointer.resync(pos);
     }
 
     /// The touchscreens' monitors, retaken when the layout moved.
@@ -2579,6 +2595,22 @@ impl DrmBackend {
             self.corner_pressure.observe_position(pos);
         }
         self.pointer = pos;
+        self.shared_pointer.resync(pos);
+    }
+
+    /// Handle the cursor thread reads the pointer position through (#1931).
+    pub fn shared_pointer(&self) -> cursor_thread::SharedPointer {
+        self.shared_pointer.clone()
+    }
+
+    /// A pointer lock/confine, session lock or input capture began or
+    /// ended: the cursor thread declines motion while this is set.
+    pub fn set_pointer_constrained(&self, constrained: bool) {
+        self.shared_pointer.set_constrained(constrained);
+    }
+
+    fn sync_shared_outputs(&self) {
+        self.shared_pointer.set_outputs(self.output_rects());
     }
 
     fn primary_size(&self) -> Size<i32, Logical> {

@@ -46,7 +46,7 @@ color_filter_gates() {
 
     # The Accessibility menu: its button shows while
     # always-show-universal-access-status is on.
-    gsettings set org.gnome.desktop.a11y always-show-universal-access-status true
+    tuna_gsettings_set org.gnome.desktop.a11y always-show-universal-access-status true
     sleep 1
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-color-filter-button.json" 20 ||
         fail G-COLOR-FILTER-MENU "a11y dump failed"
@@ -91,7 +91,7 @@ color_filter_gates() {
     color_filter_seen=""
     for nick in protanopia-simulation deuteranopia-simulation tritanopia-simulation \
         protanopia-correction tritanopia-correction grayscale; do
-        gsettings set org.tuna.shell.color-filter filter "$nick"
+        tuna_gsettings_set org.tuna.shell.color-filter filter "$nick"
         cstate ".color_filter.filter == \"$nick\"" "$nick" ||
             fail G-COLOR-FILTER-PIXELS "the compositor did not take $nick"
         color_filter_expect G-COLOR-FILTER-PIXELS "$nick" "$nick"
@@ -120,13 +120,13 @@ color_filter_gates() {
     xdotool key Escape
     pass G-COLOR-FILTER-CAPTURE "the screenshot carries the grayscale filter, as GNOME's stage colour effects reach its captures: $color_filter_last"
 
-    gsettings reset org.tuna.shell.color-filter enabled
+    tuna_gsettings_reset org.tuna.shell.color-filter enabled
     xdotool mousemove --window "$WID" $((WIDTH - 4)) $((HEIGHT - 4))
     cstate '.color_filter.filter == "none"' "filter off" ||
         fail G-COLOR-FILTER-RESET "turning the filter off left it on"
     color_filter_expect G-COLOR-FILTER-RESET reset none
     gsettings reset-recursively org.tuna.shell.color-filter
-    gsettings reset org.gnome.desktop.a11y always-show-universal-access-status
+    tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
     pass G-COLOR-FILTER-RESET "off again, the bands are their own colours: $color_filter_last"
     kill "$color_filter_window" 2>/dev/null || true
 }

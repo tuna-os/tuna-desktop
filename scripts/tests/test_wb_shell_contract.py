@@ -432,5 +432,88 @@ cstate() {
         self.assertGreaterEqual(elapsed, 1.3, 'returned before the rebase landed')
 
 
+class RampBreakDuration(unittest.TestCase):
+    # The fade and combined ramps sample seven clock steps, and each
+    # capture costs seconds of wall time in the journey lane, so the ramp
+    # runs ~90s from the break firing to the last capture. A 60s break
+    # ends mid-ramp: the fade switches off and the 2000ms sample reads
+    # brightness 1.0 instead of 0.6444 (run 49728461556, main fb594e66).
+    # The ramp gates must configure a break that outlives the ramp.
+    RAMP_GATES = ('G-WELLBEING-PIXEL-FADE', 'G-WELLBEING-PIXEL-BOTH')
+    # Twice the observed ~90s fire-to-finish, rounded; the gates set 300.
+    MIN_DURATION_SECONDS = 180
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lines = proof_text().splitlines()
+
+    def gate_duration(self, gate):
+        start = next(i for i, line in enumerate(self.lines)
+                     if re.match(r'\s*wb_gate_begin\s+%s\s*$' % gate, line))
+        end = next((i for i in range(start + 1, len(self.lines))
+                    if re.match(r'\s*wb_gate_begin\s+', self.lines[i])),
+                   len(self.lines))
+        found = [int(m.group(1)) for line in self.lines[start:end]
+                 for m in [re.search(r'duration-seconds\s+(\d+)', line)] if m]
+        self.assertEqual(len(found), 1,
+                         f'{gate}: expected one break duration, got {found}')
+        return found[0]
+
+    def test_ramp_gate_break_outlives_ramp(self):
+        for gate in self.RAMP_GATES:
+            duration = self.gate_duration(gate)
+            self.assertGreaterEqual(
+                duration, self.MIN_DURATION_SECONDS,
+                f'{gate}: break lasts {duration}s, below the ~90s a slow-lane '
+                f'ramp needs; the break ends mid-ramp and the fade reads 1.0')
+
+
+
+
+class TransientCloseWaitsForDrawnMenu(unittest.TestCase):
+    """G-TRANSIENT-CLOSE-CLOCK closes only a menu the compositor holds.
+
+    The shell plays BoxPointer.open on its own read of the proof clock,
+    and at opacity 0 GTK draws no buffer at all, so a menu (re)opened on
+    the frozen clock has no frame until the shell ticks after anim_clock
+    (which waits only for the compositor's clock). An Escape or outside
+    click sent before then closes a menu the compositor never retained,
+    with nothing to draw the close from: merge-group runs 49795657623
+    (second Escape) and 49762500139 (outside click). Every close input
+    in the gate must follow a menu_drawn wait made since the menu last
+    opened and the clock last moved.
+    """
+
+    def gate(self):
+        text = proof_text()
+        start = text.index('# BoxPointer.close (#501)')
+        end = text.index('pass G-TRANSIENT-CLOSE-CLOCK', start)
+        return text[start:end].splitlines()
+
+    def test_menu_drawn_waits_for_a_retained_menu(self):
+        body = '\n'.join(self.gate())
+        match = re.search(r'^menu_drawn\(\) \{\n(.*?)^\}', body,
+                          re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, 'menu_drawn() went missing from the gate')
+        self.assertIn('.menu_close.retained == 1', match.group(1))
+
+    def test_every_close_input_follows_menu_drawn(self):
+        inputs = 0
+        drawn = False
+        for line in self.gate():
+            stripped = line.strip()
+            if stripped.startswith(('open_calendar', 'anim_clock ')):
+                drawn = False
+            elif stripped.startswith('menu_drawn ||'):
+                drawn = True
+            elif stripped == 'xdotool key Escape' or (
+                    stripped.startswith('xdotool mousemove') and 'click 1' in stripped
+                    and '$a11y_button' not in stripped):
+                inputs += 1
+                self.assertTrue(drawn, f'close input sent before menu_drawn: {stripped}')
+                drawn = False
+        self.assertEqual(inputs, 3, 'first Escape, second Escape, outside click')
+
+
 if __name__ == '__main__':
     unittest.main()

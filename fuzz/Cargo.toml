@@ -9,7 +9,16 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+# `derive` for the structured extension-request sequences (#1904).
+arbitrary = { version = "=1.5.0", features = ["derive"] }
+serde_json = "1"
+tuna-extension = { path = "../crates/extension" }
 tuna-shell-control = { path = "../crates/shell-control-schema" }
+
+[dev-dependencies]
+# The shell's crash_guard.rs, compiled here beside registry.rs, makes its
+# test directories with it.
+tempfile = "=3.27.0"
 
 [workspace]
 members = ["."]
@@ -24,6 +33,13 @@ bench = false
 [[bin]]
 name = "control_body"
 path = "fuzz_targets/control_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extension_sequence"
+path = "fuzz_targets/extension_sequence.rs"
 test = false
 doc = false
 bench = false

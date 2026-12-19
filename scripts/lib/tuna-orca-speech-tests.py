@@ -57,5 +57,30 @@ class Sections(unittest.TestCase):
         Path(fh.name).unlink()
 
 
+class GnomeReferenceRecorder(unittest.TestCase):
+    """tests/gnome-reference/orca.js writes marks section() reads."""
+
+    def steps(self):
+        import re
+        source = (ROOT / "tests/gnome-reference/orca.js").read_text()
+        return re.findall(r"await step\('([^']+)'", source)
+
+    def test_every_step_orca_js_emits_parses_as_a_section(self):
+        steps = self.steps()
+        self.assertEqual(len(steps), len(set(steps)))
+        for required in ("overview", "dash-first", "app-grid", "calendar", "group-switcher"):
+            self.assertIn(required, steps)
+        # The recorder's format: a mark line, then speech-dispatcher's lines.
+        log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
+        for name in steps:
+            self.assertEqual(m.section(log, name), [f"spoken {name}"])
+
+    def test_a_step_with_no_speech_is_an_empty_section_not_missing(self):
+        steps = self.steps()
+        log = "".join(f"=== {name}\n" for name in steps)
+        for name in steps:
+            self.assertEqual(m.section(log, name), [])
+
+
 if __name__ == "__main__":
     unittest.main()

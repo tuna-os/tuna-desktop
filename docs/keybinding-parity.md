@@ -61,8 +61,9 @@ Not in GNOME 51, so none of them takes a key GNOME or Dakota binds.
 | Binding | Action | Evidence |
 |---|---|---|
 | `<Super><Shift>t` | Floating ⇄ scroll (strip) mode for the whole session | proof:G-SCROLL |
-| `<Super>r`, `<Super><Shift>r` | Scroll mode only: next/previous column width preset | proof:G-SCROLL |
-| `<Super>[`, `<Super>]`, `<Super>,`, `<Super>.` | Scroll mode only: consume/expel windows between columns | proof:G-SCROLL-COLUMNS |
+| `<Super>r`, `<Super><Alt>r` (+ Shift: heights) | Scroll mode only: next/previous width preset | proof:G-SCROLL |
+| `<Super>=`, `<Super>-` (+ Shift: heights), `<Super>Home`/`End`, `<Super>i`/`o`, `<Super>,`/`.`, `<Super>[`/`]`, `<Super><Shift>f`, `<Super>BackSpace` | Scroll mode only: PaperWM's chords ([niri-parity.md](niri-parity.md)); they win over GNOME's binding where it has one | tests/windows.rs |
+| `<Super><Shift>[`, `<Super><Shift>]` | Scroll mode only: consume/expel windows between columns | proof:G-SCROLL-COLUMNS |
 | `<Super>Left`/`Right`, `<Super><Shift>Left`/`Right` | Scroll mode only: focus and move columns (instead of tiling and `move-to-monitor`) | proof:G-SCROLL |
 | `<Super>Up`/`Down` (+ Shift) | Scroll mode only, in a shared column: focus and move windows in it | proof:G-SCROLL-COLUMNS |
 

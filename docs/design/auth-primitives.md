@@ -478,6 +478,15 @@ BuildStream either way.
 
   The second and third need oo7-side review. This is a real gap.
 
+  **Decision (#1702, 2026-12):** option 1 now. The login keyring is
+  created and unlocked with the local password, or the TPM-locked PIN, as
+  `pam_oo7` does today. `pam_tuna.so` does not set `PAM_AUTHTOK`, so a
+  device-flow or passkey login with no password leaves the keyring locked
+  and the session prompts. Long term, propose a TPM-bound unlock upstream
+  to oo7 (option 3). Consider option 2 only if upstream declines, and only
+  after the #1695 security review, because it widens `pam_tuna.so`'s
+  secret surface.
+
 #### GOA tokens
 
 - **Reuse.** GOA keeps its tokens in the keyring.
@@ -485,7 +494,9 @@ BuildStream either way.
 - **Gap.** The login token cannot seed GOA: Google binds tokens to their
   client, and its device flow has no Gmail scopes.
 - **Glue.** The first-session prompt
-  ([accounts-cloud-login.md](accounts-cloud-login.md#googles-limits)).
+  ([accounts-cloud-login.md](accounts-cloud-login.md#googles-limits)). It
+  stays gated on #1692 and `login_hint` support in
+  tuna-os/gnome-online-accounts.
 
 #### A credentials portal
 
@@ -668,7 +679,7 @@ tuna-os/tuna-auth (tuna-os/tuna-auth#2).
 | polkit | polkit 126+ duktape rules | none | wheel via userdb membership |
 | Allowlist | authd / Kanidm models; Google `hd` claim | domain allowlist | `/etc/tuna/auth.d` |
 | Portal grants | permission store; accounts portal (#1548) | none | Settings → Apps |
-| Keyring | oo7 + PAM | **passwordless unlock** | TPM-sealed release, or local password |
+| Keyring | oo7 + PAM | **passwordless unlock** | local password or PIN now; TPM-bound unlock upstream in oo7 later |
 | Lifecycle | `oauth2`, RFC 7009, RFC 7591 | Google needs a fixed client | broker state machine |
 
 ## Risks
@@ -682,7 +693,8 @@ tuna-os/tuna-auth (tuna-os/tuna-auth#2).
    greenfield variant has no upstream at all. Only the prompt JSON is
    shared with upstream (SSSD, GNOME).
 3. **Keyring unlock without a password** has no existing answer, short of
-   always using the local password or PIN.
+   always using the local password or PIN. That is the chosen interim
+   (#1702); a TPM-bound unlock is to be proposed to oo7.
 4. **Platform passkeys are early.** credentialsd calls itself a proposal,
    the portal is experimental and unreleased, and the TPM authenticator is
    planned.
