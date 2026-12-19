@@ -31,6 +31,18 @@ class Selection(unittest.TestCase):
         for event in ("push", "schedule", "workflow_dispatch"):
             self.assertEqual(m.select(event, 7, 2, [])[0], battery)
 
+    def test_a_light_push_runs_the_fast_battery_only(self):
+        # Batched push battery (#2062): light = check + gtk-shell-smoke,
+        # full (and the default) = every lane but the smoke.
+        self.assertEqual(m.select("push", 7, 2, [], push_battery="light")[0],
+                         ["gtk-shell-smoke"])
+        battery = [lane for lane in m.LANES if lane != "gtk-shell-smoke"]
+        self.assertEqual(m.select("push", 7, 2, [], push_battery="full")[0], battery)
+        # The flag never lightens schedule/dispatch/merge_group.
+        self.assertEqual(m.select("schedule", 7, 2, [], push_battery="light")[0], battery)
+        self.assertEqual(m.select("merge_group", 7, 2, [], push_battery="light")[0],
+                         ["gtk-shell-smoke"])
+
     def test_a_merge_group_runs_the_fast_battery_only(self):
         # The queue waits for check and one GTK session, whatever the queued
         # pull requests changed; the push to main the group becomes runs
@@ -325,6 +337,8 @@ class Selection(unittest.TestCase):
         lanes, matrix, core = run("--event", "push")
         self.assertEqual((lanes, matrix, core), (battery, m.vm_matrix("push"), False))
         # The merge queue's fast battery has no marlin-vm, so no Core consumer.
+        lanes, _, core = run("--event", "push", "--push-battery", "light")
+        self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
         lanes, _, core = run("--event", "merge_group")
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
 
@@ -1039,7 +1053,7 @@ class WorkflowSync(unittest.TestCase):
         selector = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")["run"]
         # Every case, a draft pull request included, takes core_apps from the
         # script, and no marlin-vm leg is a Core consumer.
-        self.assertEqual(selector.count('scripts/ci-select-lanes >> "$GITHUB_OUTPUT"')
+        self.assertEqual(selector.count('scripts/ci-select-lanes --push-battery "$PUSH_BATTERY" >> "$GITHUB_OUTPUT"')
                          + selector.count('--base "$BASE_SHA" >> "$GITHUB_OUTPUT"')
                          + selector.count('scripts/ci-select-lanes --draft >> "$GITHUB_OUTPUT"'), 3)
         self.assertNotIn('core_apps=', selector)
