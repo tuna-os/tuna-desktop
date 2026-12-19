@@ -28,6 +28,7 @@ protocols=(
     unstable/primary-selection/primary-selection-unstable-v1.xml
     unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1.xml
     unstable/xdg-foreign/xdg-foreign-unstable-v2.xml
+    staging/color-management/color-management-v1.xml
 )
 sources=()
 interfaces=(wl_compositor wl_subcompositor wl_shm wl_seat wl_output wl_data_device_manager)

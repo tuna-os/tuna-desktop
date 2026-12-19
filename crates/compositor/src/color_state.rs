@@ -333,7 +333,6 @@ pub enum IccModel {
 /// An ICC colour state (`ClutterColorStateIcc`).
 #[derive(Debug, Clone)]
 pub struct Icc {
-    bytes: Arc<[u8]>,
     checksum: [u8; 16],
     model: IccModel,
 }
@@ -355,15 +354,7 @@ impl Icc {
             Some(shaper) => matrix_shaper_model(&shaper),
             None => IccModel::Lut3d(Arc::new(lut3d_model(profile.bytes())?)),
         };
-        Ok(Self {
-            bytes: Arc::from(profile.bytes()),
-            checksum,
-            model,
-        })
-    }
-
-    pub fn bytes(&self) -> &Arc<[u8]> {
-        &self.bytes
+        Ok(Self { checksum, model })
     }
 
     pub fn model(&self) -> &IccModel {

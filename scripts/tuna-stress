@@ -10,10 +10,14 @@ order (``--phases`` runs a subset; warmup and the growth gates always run):
   popup     nested popup storms from four clients
   protocol  adversarial Wayland clients (malformed requests, out-of-order
             destruction, unacknowledged configures, zero and huge buffers,
-            death mid-transaction), commit floods, fresh-buffer churn and
+            death mid-transaction), commit floods, fresh-buffer churn,
+            ICC image description floods, bulk surface churn and
             1000-connection storms, each beside a healthy client
-  dbus      notification, ShowOSD and accelerator-grab floods, tray item
-            registration churn and search-provider query floods
+  dbus      freedesktop and GTK notification floods (with activation data
+            and bytes icons), ShowOSD and accelerator-grab floods, tray
+            item registration churn, search-provider query floods,
+            SessionManager client/EndSessionResponse floods, mount prompt
+            floods, and MPRIS player floods while locked
   scale     a DisplayConfig scale storm while clients map windows and popups
   services  NetworkManager, BlueZ and power-profiles daemons vanish and
             return; the IBus bridge's own ibus-daemon is killed (the bridge
@@ -66,6 +70,8 @@ ADVERSARIES = {
     "commit-flood": ("flood-served", 120),
     "buffer-churn": ("churn-served", 120),
     "connect-storm": ("all-connections-served", 60),
+    "icc-flood": ("icc-bounded", 60),
+    "surface-churn": ("surfaces-served", 60),
     "bad-region": ("region-ignored", 10),
     "fuzz": ("fuzz-served", 300),
 }
@@ -648,6 +654,8 @@ class Stress:
                     raise Failure("unacknowledged client never received a configure")
                 if mode == "commit-flood" and rows[0].get("frames", 0) < 1:
                     raise Failure("flooding client never received a frame callback")
+                if mode == "icc-flood" and (rows[0].get("ready", 0) < 1 or rows[0].get("failed", 0) < 1):
+                    raise Failure("ICC flood did not prove both admission and bound enforcement")
                 evidence.append(rows[0])
             rows = [json.loads(line) for line in
                     (self.out / f"healthy-{mode}.log").read_text().splitlines()
@@ -667,6 +675,14 @@ class Stress:
                 detail = (f"{sum(r['connections'] for r in evidence)} connections, "
                           f"{4 * evidence[0]['concurrent']} open at once, under a {SESSION_NOFILE_SOFT} "
                           f"soft open-file limit; healthy nested popups and input recovered")
+            elif mode == "icc-flood":
+                detail = (f"{sum(r['ready'] for r in evidence)} max-size ICC descriptions admitted and "
+                          f"{sum(r['failed'] for r in evidence)} bounded across four clients; "
+                          "healthy nested popups and input recovered")
+            elif mode == "surface-churn":
+                detail = (f"{sum(r['surfaces'] for r in evidence)} surfaces created and destroyed in "
+                          f"{evidence[0]['batch']}-surface batches under a 5 s deadline; "
+                          "healthy nested popups and input recovered")
             elif mode == "fuzz":
                 detail = (f"{sum(r['requests'] for r in evidence)} random requests over "
                           f"{sum(r['sessions'] for r in evidence)} sessions (seeds "
@@ -707,6 +723,10 @@ class Stress:
         self.accelerator_flood()
         self.tray_churn()
         self.search_flood()
+        self.session_manager_flood()
+        self.gtk_notification_flood()
+        self.mount_handler_flood()
+        self.mpris_flood_while_locked()
         self.sample()
 
     def media_keys(self):
@@ -921,6 +941,256 @@ class Stress:
         self.record("S-SEARCH", queries > 0,
                     f"{queries} provider queries ({calls['GetResultMetas']} result-meta calls) from "
                     "420 keystrokes with every other reply 2.5 s late; input recovered")
+
+    def session_manager_flood(self):
+        GLib = self.glib
+        from gi.repository import Gio
+        bus = self.session_bus()
+        self.wait_for(lambda: self.has_owner(bus, "org.gnome.SessionManager"),
+                      "org.gnome.SessionManager", 30)
+        address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+
+        def clients():
+            return self.call(bus, "org.gnome.SessionManager", "/org/gnome/SessionManager",
+                             "org.gnome.SessionManager", "GetClients", None, "(ao)").unpack()[0]
+
+        big = "s" * 262144
+        conn = self.private_connection(address)
+        paths = []
+        refused = False
+        for _ in range(32):
+            try:
+                path = self.call(conn, "org.gnome.SessionManager", "/org/gnome/SessionManager",
+                                 "org.gnome.SessionManager", "RegisterClient",
+                                 GLib.Variant("(ss)", (big, big)), "(o)").unpack()[0]
+                paths.append(path)
+            except GLib.Error:
+                refused = True
+                break
+        if not paths or not refused:
+            raise Failure(f"SessionManager per-sender client bound failed (accepted={len(paths)}, refused={refused})")
+        app_id = self.call(conn, "org.gnome.SessionManager", paths[0],
+                           "org.gnome.SessionManager.Client", "GetAppId", None, "(s)").unpack()[0]
+        startup_id = self.call(conn, "org.gnome.SessionManager", paths[0],
+                               "org.gnome.SessionManager.Client", "GetStartupId", None, "(s)").unpack()[0]
+        if len(app_id) > 1024 or len(startup_id) > 1024:
+            raise Failure(f"SessionManager retained unbounded strings ({len(app_id)}, {len(startup_id)})")
+        conn.close_sync(None)
+        self.wait_for(lambda: clients() == [], "SessionManager clients pruned after sender left", 15)
+
+        for _ in range(20):
+            peer = self.private_connection(address)
+            self.call(peer, "org.gnome.SessionManager", "/org/gnome/SessionManager",
+                      "org.gnome.SessionManager", "RegisterClient",
+                      GLib.Variant("(ss)", (big, big)), "(o)")
+            peer.close_sync(None)
+        self.wait_for(lambda: clients() == [], "departed SessionManager clients pruned", 15)
+
+        loop_conn = self.private_connection(address)
+        for _ in range(200):
+            path = self.call(loop_conn, "org.gnome.SessionManager", "/org/gnome/SessionManager",
+                             "org.gnome.SessionManager", "RegisterClient",
+                             GLib.Variant("(ss)", ("org.tuna.StressClient", "")), "(o)").unpack()[0]
+            self.call(loop_conn, "org.gnome.SessionManager", path,
+                      "org.gnome.SessionManager.ClientPrivate", "EndSessionResponse",
+                      GLib.Variant("(bs)", (False, big)))
+            self.call(loop_conn, "org.gnome.SessionManager", "/org/gnome/SessionManager",
+                      "org.gnome.SessionManager", "UnregisterClient",
+                      GLib.Variant("(o)", (path,)))
+        loop_conn.close_sync(None)
+        self.wait_for(lambda: clients() == [], "SessionManager loop clients unregistered", 15)
+        self.input_path()
+        self.record("S-SESSION-CLIENTS", True,
+                    f"SessionManager capped at {len(paths)} clients/sender, strings clipped ({len(app_id)} B), "
+                    "20 departed senders pruned, 200 EndSessionResponse+UnregisterClient rounds cleared")
+
+    def gtk_notification_flood(self):
+        GLib = self.glib
+        bus = self.session_bus()
+        self.wait_for(lambda: self.has_owner(bus, "org.gtk.Notifications"),
+                      "org.gtk.Notifications", 30)
+        icon_dir = self.private / "tuna-shell/notification-icons"
+        buttons = GLib.Variant("aa{sv}", [
+            {
+                "label": GLib.Variant("s", f"Action {b}"),
+                "action": GLib.Variant("s", f"app.act{b}_" + ("a" * 8192 if b == 0 else "")),
+                "target": GLib.Variant("s", "t" * 16384),
+            }
+            for b in range(20)
+        ])
+        ids = []
+        for index in range(100):
+            nid = f"gtk-stress-{index}"
+            payload = b"PNG" + index.to_bytes(4, "little") + b"\x00" * (1024 * 1024)
+            bytes_variant = GLib.Variant.new_from_bytes(
+                GLib.VariantType.new("ay"), GLib.Bytes.new(payload), True)
+            icon_variant = GLib.Variant("(sv)", ("bytes", bytes_variant))
+            note = {
+                "title": GLib.Variant("s", f"GTK Stress {index}"),
+                "body": GLib.Variant("s", "Bounded intake"),
+                "icon": icon_variant,
+                "default-action": GLib.Variant("s", "app." + "d" * 8192),
+                "default-action-target": GLib.Variant("s", "x" * 65536),
+                "buttons": buttons,
+            }
+            self.call(bus, "org.gtk.Notifications", "/org/gtk/Notifications",
+                      "org.gtk.Notifications", "AddNotification",
+                      GLib.Variant("(ssa{sv})", ("org.tuna.StressSearch", nid, note)))
+            ids.append(nid)
+        icon_count = len(list(icon_dir.iterdir())) if icon_dir.exists() else 0
+        if not 1 <= icon_count <= 50:
+            raise Failure(f"unexpected notification icon count after 100 notices: {icon_count}")
+        for nid in ids:
+            self.call(bus, "org.gtk.Notifications", "/org/gtk/Notifications",
+                      "org.gtk.Notifications", "RemoveNotification",
+                      GLib.Variant("(ss)", ("org.tuna.StressSearch", nid)))
+        self.wait_for(lambda: not any(icon_dir.iterdir()) if icon_dir.exists() else True,
+                      "notification-icons removed with last notice", 15)
+        queue_file = self.private / "state/tuna-shell/notifications.json"
+        if queue_file.exists() and queue_file.stat().st_size > 262144:
+            raise Failure(f"notifications.json grew too large: {queue_file.stat().st_size} B")
+        self.input_path()
+        self.record("S-GTK-NOTIFY", True,
+                    f"100 org.gtk.Notifications with 20 oversized buttons/targets and 1 MiB bytes icons "
+                    f"pruned to {icon_count} live icons and 0 after removal; input recovered")
+
+    def mount_handler_flood(self):
+        GLib = self.glib
+        from gi.repository import Gio
+        bus = self.session_bus()
+        self.wait_for(lambda: self.has_owner(bus, "org.gtk.MountOperationHandler"),
+                      "org.gtk.MountOperationHandler", 30)
+        address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+
+        def ask_async(conn, oid, results):
+            def done(source, res):
+                try:
+                    results.append(source.call_finish(res).unpack()[0])
+                except GLib.Error:
+                    results.append(-1)
+            conn.call("org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
+                      "org.gtk.MountOperationHandler", "AskQuestion",
+                      GLib.Variant("(sssas)", (oid, "Stress prompt", "", ["Cancel"])),
+                      GLib.VariantType.new("(ua{sv})"), Gio.DBusCallFlags.NONE, 30000, None, done)
+
+        conn_a = self.private_connection(address)
+        results_a = []
+        for index in range(12):
+            ask_async(conn_a, f"a-{index}", results_a)
+        self.wait_for(lambda: results_a.count(1) >= 4, "mount per-sender cap refused extras", 15)
+        self.call(conn_a, "org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
+                  "org.gtk.MountOperationHandler", "Close")
+        self.wait_for(lambda: len(results_a) == 12 and all(r == 1 for r in results_a),
+                      "Close aborted remaining mount prompts", 15)
+        conn_a.close_sync(None)
+        self.wait_state(lambda s: not any(l["namespace"] == "tuna-mount-operation" for l in s["layers"]),
+                        "mount prompt layers closed after Close", 15)
+
+        peers, results_b = [], []
+        for peer_idx in range(6):
+            peer = self.private_connection(address)
+            peers.append(peer)
+            for idx in range(8):
+                ask_async(peer, f"b-{peer_idx}-{idx}", results_b)
+        self.wait_for(lambda: results_b.count(1) >= 16, "mount total prompt cap refused extras", 15)
+        for peer in peers:
+            peer.close_sync(None)
+        self.wait_state(lambda s: not any(l["namespace"] == "tuna-mount-operation" for l in s["layers"]),
+                        "departed callers' mount prompts closed", 15)
+
+        conn_c = self.private_connection(address)
+        results_c = []
+        ask_async(conn_c, "c-0", results_c)
+        self.wait_state(lambda s: any(l["namespace"] == "tuna-mount-operation" for l in s["layers"]),
+                        "fresh mount prompt opened after departed callers", 15)
+        if results_c:
+            raise Failure(f"fresh mount prompt unexpectedly failed: {results_c}")
+        self.call(conn_c, "org.gtk.MountOperationHandler", "/org/gtk/MountOperationHandler",
+                  "org.gtk.MountOperationHandler", "Close")
+        self.wait_for(lambda: results_c == [1], "fresh mount prompt aborted on Close", 15)
+        conn_c.close_sync(None)
+        self.wait_state(lambda s: not any(l["namespace"] == "tuna-mount-operation" for l in s["layers"]),
+                        "fresh mount prompt layer closed", 15)
+        self.input_path()
+        self.record("S-MOUNT-PROMPTS", True,
+                    "MountOperationHandler enforced per-sender (8) and total (32) caps, "
+                    "cleared on Close and on bus departure; input recovered")
+
+    def mpris_flood_while_locked(self):
+        GLib = self.glib
+        from gi.repository import Gio
+        bus = self.session_bus()
+        address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+        node = Gio.DBusNodeInfo.new_for_xml("""<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <property name="Identity" type="s" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+    <property name="DesktopEntry" type="s" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+  </interface>
+</node>""")
+        long_text = "M" * 131072
+        long_artists = [f"Artist {i} " + ("A" * 131072) for i in range(20)]
+        metadata = GLib.Variant("a{sv}", {
+            "xesam:title": GLib.Variant("s", long_text),
+            "xesam:artist": GLib.Variant("as", long_artists),
+            "mpris:artUrl": GLib.Variant("s", "file:///" + "u" * 8192),
+        })
+        props = {
+            "Identity": GLib.Variant("s", long_text),
+            "CanRaise": GLib.Variant("b", False),
+            "DesktopEntry": GLib.Variant("s", ""),
+            "CanPlay": GLib.Variant("b", True),
+            "CanGoPrevious": GLib.Variant("b", True),
+            "CanGoNext": GLib.Variant("b", True),
+            "PlaybackStatus": GLib.Variant("s", "Playing"),
+            "Metadata": metadata,
+        }
+
+        shell_pid = self.state()["shell"]["pid"]
+        self.key("super+l")
+        self.wait_state(lambda s: s["locked"] is True, "locked before MPRIS flood", 15)
+
+        reads = [0]
+        def get_prop(_conn, _sender, _path, _iface, name):
+            reads[0] += 1
+            return props[name]
+
+        connections, names = [], []
+        for c_idx in range(8):
+            conn = self.private_connection(address)
+            for iface in node.interfaces:
+                conn.register_object("/org/mpris/MediaPlayer2", iface, None, get_prop, None)
+            for p_idx in range(5):
+                name = f"org.mpris.MediaPlayer2.stress_{c_idx}_{p_idx}"
+                owned = self.call(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                  "org.freedesktop.DBus", "RequestName",
+                                  GLib.Variant("(su)", (name, 4)), "(u)").unpack()[0]
+                if owned != 1:
+                    raise Failure(f"could not own {name} ({owned})")
+                names.append(name)
+            connections.append(conn)
+        self.wait_for(lambda: reads[0] >= 8, "shell read MPRIS metadata while locked", 30)
+        time.sleep(0.5)
+        self.pump()
+        state = self.state()
+        if not state["locked"] or state["shell"]["pid"] != shell_pid:
+            raise Failure("shell restarted or unlocked during locked MPRIS flood")
+        for conn in connections:
+            conn.close_sync(None)
+        self.wait_for(lambda: not any(self.has_owner(bus, n) for n in names),
+                      "flooded MPRIS names departed", 30)
+        self.unlock()
+        self.input_path()
+        self.record("S-MPRIS-LOCK", True,
+                    f"{len(names)} MPRIS players with oversized metadata registered while locked; "
+                    "shell bounded shown players and text without crashing; unlocked and recovered input")
 
     def phase_scale(self):
         GLib = self.glib
