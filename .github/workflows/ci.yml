@@ -1445,7 +1445,15 @@ jobs:
     # Starts beside check, as every proof lane does; the authentication
     # admission that requires check's success runs in the gtk-shell job.
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
+    # A pull request's gtk-shell lane (these shards and the gtk-shell job)
+    # runs on Pipelines-as-Code (.tekton/gtk-shell.yaml, the check
+    # "Pipelines as Code CI / tuna-gtk-shell"), unless the repository
+    # variable CI_GTK_SHELL_ON_GITHUB is true or the pull request also runs
+    # parity-ledger, which reads the gtk-shell job's artifact here.
+    if: >-
+      contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
+      && (github.event_name != 'pull_request' || vars.CI_GTK_SHELL_ON_GITHUB == 'true'
+          || contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger'))
     # The longest shard took about 30 min; the single job's deadline was
     # 130 min (green runs took 96-99 min by 2026-12-17).
     timeout-minutes: 60
@@ -2231,7 +2239,11 @@ jobs:
     # Authentication callback admission requires this run's successful check;
     # the job waits for it just before that step.
     needs: [select-lanes, gtk-shell-shard]
-    if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell') }}
+    # Pull requests: on Pipelines-as-Code with its shards (see gtk-shell-shard).
+    if: >-
+      ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
+      && (github.event_name != 'pull_request' || vars.CI_GTK_SHELL_ON_GITHUB == 'true'
+          || contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')) }}
     timeout-minutes: 45
     env:
       TUNA_CI_CHECKED_SHA: ${{ github.sha }}

@@ -40,9 +40,9 @@ chmod 1777 "$cache/locks"
 (
     flock 9
     apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 update -qq
-    mapfile -t pkgs < <(packages)
+    # shellcheck disable=SC2046
     apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 \
-        install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
+        install -y -qq --no-install-recommends $(packages) >/dev/null
     # Keep the archive bounded: drop .debs no longer in the index.
     apt-get -o Dir::Cache::archives="$cache/apt/archives" autoclean -qq
 ) 9>"$cache/locks/apt.lock"
