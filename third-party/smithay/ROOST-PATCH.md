@@ -1,9 +1,16 @@
-# Roost Smithay 0.7.0 additive patches
+# Roost Smithay 0.7.1 additive patches
 
-Source: published crates.io smithay 0.7.0, upstream tag v0.7.0,
-crate VCS commit a166cf4c94b5aedc332a65aa1dd753e8148829c3.
-Published crate SHA256: 740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98.
-Original MIT license retained as LICENSE.txt. Version remains 0.7.0.
+Source: published crates.io smithay 0.7.1, upstream tag v0.7.1,
+crate VCS commit 0d24b4a3989d3ffc7c558e702732f0534cd86f25.
+Published crate SHA256: ceb642472a691bf1bd765ec0373f82bbaf45e0f9437be27bf3daa1e7d1ddd05d.
+Original MIT license retained as LICENSE.txt. Version remains 0.7.1.
+
+Re-vendored 2026-12-18 from 0.7.0 (#2041). The 0.7.0 to 0.7.1 delta is one
+source change, the bounds-checked cursor-plane copy in
+src/backend/drm/compositor/mod.rs, plus the version bump. No local patch
+touches that file, so all 47 *-PATCH.diff files re-apply unchanged and none
+was dropped. The per-patch notes below still say "0.7.0" where they were
+written; they describe the base the patch was first made against.
 
 Roost issue #219 needs to advertise a reserved X11 display before starting
 XWayland. The additive XWaylandSockets owner prepares and retains Smithay's
@@ -941,3 +948,146 @@ issues `XKillClient` for Force Quit when the client's pid is unknown
 (`meta_window_x11_kill`). Existing APIs are unchanged. The isolated diff is
 retained in X11-PING-API-PATCH.diff; the pinned version stays 0.7.0.
 
+
+Issue #1956's follow-up changes src/wayland/selection/data_device/device.rs
+and src/wayland/selection/primary_selection/device.rs: a set_selection from
+a client without keyboard focus is still refused, but its source is now
+cancelled, as Mutter's data device does (meta-wayland-data-device.c cancels
+the source of a selection it refuses). Upstream only logged the refusal, so
+the client kept believing it owned the clipboard, and a GTK client went on
+pasting its own copy (one made while the screen was locked survived "Clear
+clipboard", G-CLIPBOARD-CLEAR). A socketpair test in
+crates/compositor/tests/data_device.rs covers it. The isolated diff is
+retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.
+
+## Patch count
+
+There are 47 `*-PATCH.diff` files in this directory, not 48. None was merged
+into another or dropped at the 0.7.1 re-vendor. The "48" in earlier notes
+does not match the files on disk.
+
+In addition to those 47 diffs, several in-tree changes in
+`third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
+only holds a follow-up delta on top of an earlier un-diffed commit). A future
+re-vendor must re-apply the 47 diffs **and** preserve or re-apply every
+un-diffed change below (or extract isolated diffs against upstream first):
+
+- `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
+  `PrivateSurfaceData::reorder` rejects self-placement (`surface.id() ==
+  relative_to.id()`) and returns `Err(())` for a missing child instead of
+  panicking.
+- `src/input/keyboard/mod.rs` (commit `e3a9c908a`, issue #346):
+  `KeyboardHandle::input_discard` and `KbdInternal::pending_modifiers`
+  synchronization, retiring consumed key releases and holding pending modifier
+  changes until the next forwarded event.
+- `src/input/keyboard/mod.rs` (commit `9c03f4a7e`, #940):
+  `KeyboardHandle::clear_forwarded_pressed_keys` to drop client-visible
+  forwarded holds at a focus/security boundary without changing physical or XKB
+  state.
+- `src/input/keyboard/mod.rs` and
+  `src/wayland/input_method/{mod.rs,input_method_handle.rs,input_method_keyboard_grab.rs}`
+  (commits `33c8dba72`, `998a44507`, `a0490142e`, issue #364): `bind` enforces
+  `InputMethodManagerGlobalData::filter`; `InputMethodHandle::add_instance`
+  returns `bool`; unavailable/inert objects ignore requests and clean up child
+  IDs (`InputMethodUserData::track_child`, `owns_instance`); `blocked_grab`
+  prevents late IM grabs from replacing compositor grabs;
+  `InputMethodKeyboard::serial` guards grab teardown; and
+  `KeyboardHandle::input_forward_to_focus` forwards returned keys while keeping
+  the live IM grab (`INPUT-METHOD-REPEAT-API-PATCH.diff` builds on top of
+  `998a44507`'s `unset` retiring block).
+- `src/backend/egl/display.rs` (commit `72146a2aa`): `EGLDisplay::new` /
+  `EGLDisplayHandle::drop` `DISPLAYS` cache and `eglTerminate` race fix
+  (`should_terminate` takeover check and `PoisonError::into_inner` recovery).
+- `src/input/pointer/mod.rs` and
+  `src/wayland/selection/data_device/{device.rs,dnd_grab.rs,mod.rs}` (commits
+  `0460eaf1f`, `5e191a5ca`): `PointerHandle::pending_motion`,
+  `DnDGrab::with_initial_pointer_focus`, and retaining `surface.clone()` across
+  initial DnD motion.
+- `src/backend/renderer/gles/{mod.rs,texture.rs}` (commit `47dce90bf`): base
+  commit adding `GlesRenderer::generate_mipmaps`, `GlesTextureInternal::mipmapped`,
+  and `mipmap_tests`; `MIPMAP-MINIFY-PATCH.diff` only records the follow-up
+  `6a70ab144` LOD-bias delta on top of this base.
+- `src/xwayland/xserver.rs` (commit `72dc867ac`): `DISPLAY_TEST_LOCK` in
+  `socket_preparation_tests` serializing X11 display reuse across parallel
+  tests.
+- `src/backend/drm/surface/gbm.rs`, `src/backend/session/libseat.rs`,
+  `src/backend/winit/mod.rs`, `src/input/keyboard/mod.rs`,
+  `src/wayland/seat/keyboard.rs`, and `src/xwayland/xwm/mod.rs` (commit
+  `3ca601f89`): unused `tracing::error` import cleanups.
+- Outside `src/`: `Cargo.toml` and `Cargo.lock` dependency updates (`libloading`
+  `0.9.0` in `a857c9ef1`, `rand` `0.10.0` in `a59d050bb`, and lockfile-only
+  Renovate bumps; `XKB-BELL-XSETTINGS-API-PATCH.diff` only covers adding
+  `"x11rb/xkb"` to `Cargo.toml`), `.github/workflows/ci.yml` updates (`5e1f0692d`,
+  `7a32e210c`), and removal of `Cargo.toml.orig`.
+
+## Upstream candidates
+
+Triage only. No patch below has been sent to Smithay, and none is merged
+upstream. Sending them needs a person's upstream account. "Upstream
+candidate" means a general Smithay fix or feature that is not tied to
+Roost's shell; "tuna-specific" means keep it local.
+
+| Patch | Class | Reason |
+| --- | --- | --- |
+| CLIPBOARD-SOURCE-ALIVE-PATCH | upstream candidate | Selection source liveness check is a general correctness fix. |
+| COLOR-DAMAGE-API-PATCH | upstream candidate | Generic renderer damage API for color-managed surfaces. |
+| DENIED-SELECTION-CANCEL-PATCH | upstream candidate | Cancels denied selections for clients; protocol-correct behaviour. |
+| DND-CANCEL-API-PATCH | upstream candidate | Smithay has no way to cancel a client drag; general API. |
+| DRM-LEASE-PATCH | upstream candidate | Fixes and API for DRM lease; usable by any compositor. |
+| DRM-SYNCOBJ-PATCH | upstream candidate | Commit-blocking fix in the syncobj protocol handling. |
+| FP16-SAMPLER-PRECISION-PATCH | upstream candidate | Shader precision fix for fp16 textures. |
+| GBM-KEEP-MAPPED-PATCH | upstream candidate | Additive GBM buffer mapping API. |
+| ICON-GEOMETRY-API-PATCH | upstream candidate | Generic `_NET_WM_ICON_GEOMETRY` support in the XWM. |
+| INITIAL-API-PATCH | upstream candidate | XWayland socket ownership and `spawn_on_sockets`; additive, existing API unchanged. |
+| INPUT-METHOD-EPOCH-API-PATCH | upstream candidate | Generic input-method serial/epoch handling. |
+| INPUT-METHOD-REPEAT-API-PATCH | upstream candidate | Key repeat through the input-method grab; general. |
+| INSTANCED-TRIANGLES-PATCH | upstream candidate | Renderer performance change with no Roost dependency. |
+| KEYBOARD-DELIVERY-OBSERVER-PATCH | tuna-specific | Observer hook shaped around Roost's input pipeline. |
+| KEYMAP-STATE-API-PATCH | upstream candidate | `XkbContext::set_modifier_locked` and `KeyboardHandle::set_xkb_config_keeping_locks` are general keyboard APIs. |
+| LOCK-SURFACE-UNMAP-PATCH | upstream candidate | Session-lock surface unmap handling fix. |
+| MIPMAP-MINIFY-PATCH | tuna-specific | Rendering-quality choice tuned for Roost's scene (diff holds only the `6a70ab144` LOD-bias delta over `47dce90bf`). |
+| NATIVE-HDR-API-PATCH | upstream candidate | Connector HDR transactions; large, would need discussion first. |
+| PER-FRAME-READ-FENCE-PATCH | upstream candidate | Renderer synchronisation fix. |
+| RAW-YUV-PLANES-API-PATCH | tuna-specific | Plane access shaped for Roost's colour pipeline. |
+| REGION-RECT-PATCH | upstream candidate | `wl_region` add/subtract correctness fix. |
+| SESSION-LOCK-OUTPUTS-PATCH | upstream candidate | Per-output lock surface bookkeeping; general. |
+| SHM-EARLY-RELEASE-PATCH | upstream candidate | Buffer release timing fix. |
+| SHM-RESIZE-PATCH | upstream candidate | `wl_shm_pool.resize` handling fix. |
+| SLEEP-RESET-API-PATCH | upstream candidate | `discard_pending_frames` for suspend recovery; additive. |
+| TABLET-PAD-API-PATCH | upstream candidate | Tablet pad support; general feature. |
+| TEXT-INPUT-FOCUS-API-PATCH | tuna-specific | Focus routing for Roost's IBus on-screen keyboard. |
+| TEXT-INPUT-V3-V2-PATCH | tuna-specific | text-input v2 bridging for Roost's input-method stack. |
+| TOUCH-SEQUENCE-API-PATCH | upstream candidate | Touch sequence API and touch DnD fix. |
+| UNSCALED-NEAREST-PATCH | tuna-specific | Sampling choice for Roost's scaling policy. |
+| WINDOW-TYPE-API-PATCH | upstream candidate | Completes EWMH window-type atoms; no match in tree is exhaustive. |
+| X11-ACTIVE-WINDOW-API-PATCH | upstream candidate | `_NET_ACTIVE_WINDOW` support in the XWM. |
+| X11-DEMANDS-ATTENTION-API-PATCH | upstream candidate | Demands-attention state in the XWM. |
+| X11-EDGE-CONSTRAINTS-API-PATCH | upstream candidate | Edge-constraint state in the XWM. |
+| X11-FRAMES-API-PATCH | tuna-specific | Server-side frames built for Roost's X11 frame renderer. |
+| X11-ICONIC-STATE-API-PATCH | upstream candidate | Correct `WM_STATE` for iconic windows. |
+| X11-INPUT-FOCUS-API-PATCH | upstream candidate | Input-focus model handling in the XWM. |
+| X11-PING-API-PATCH | upstream candidate | `_NET_WM_PING` support in the XWM. |
+| X11-UNMANAGED-API-PATCH | tuna-specific | Unmanaged-window policy specific to Roost. |
+| XDG-DIALOG-CYCLE-PATCH | upstream candidate | Dialog parent cycle fix in xdg-toplevel. |
+| XDG-FOREIGN-V1-PATCH | upstream candidate | xdg-foreign v1 handler fixes. |
+| XDG-SHELL-FUZZ-PATCH | upstream candidate | Fuzzer-found hangs and panics in xdg-shell; best candidate. |
+| XDG-TOPLEVEL-DRAG-PATCH | upstream candidate | Generic xdg-toplevel-drag support. |
+| XDG-WM-BASE-7-PATCH | upstream candidate | Advertises xdg_wm_base version 7 once handled. |
+| XKB-BELL-XSETTINGS-API-PATCH | tuna-specific | XKB bell and XSETTINGS plumbing for Roost's X11 integration. |
+| XWAYLAND-MAY-GRAB-PATCH | upstream candidate | Grab-permission handling in the XWM. |
+| YUV-CONVERSION-API-PATCH | tuna-specific | YUV conversion path tied to Roost's EGL setup. |
+
+Un-diffed in-tree changes (no `*-PATCH.diff` file to send yet):
+
+| Un-diffed change | Class | Reason |
+| --- | --- | --- |
+| `src/wayland/compositor/tree.rs` (`586e3a310`) | upstream candidate | Subsurface self-placement / missing-child panic fix (issue #203). |
+| `src/input/keyboard/mod.rs` `input_discard` / `pending_modifiers` (`e3a9c908a`) | upstream candidate | General keyboard API for consumed key releases and retained modifier updates (issue #346). |
+| `src/input/keyboard/mod.rs` `clear_forwarded_pressed_keys` (`9c03f4a7e`) | upstream candidate | General keyboard helper to clear forwarded holds at a focus boundary (#940). |
+| `src/input/keyboard/mod.rs` & `src/wayland/input_method/` (`33c8dba72`, `998a44507`, `a0490142e`) | upstream candidate | Input-method `bind` filter enforcement, inert resource/child cleanup, grab-replacement guard, and `input_forward_to_focus` (issue #364). |
+| `src/backend/egl/display.rs` (`72146a2aa`) | upstream candidate | General thread-safety race fix in `EGLDisplay::new` / `DISPLAYS` / `eglTerminate`. |
+| `src/input/pointer/mod.rs` & `src/wayland/selection/data_device/` (`0460eaf1f`, `5e191a5ca`) | upstream candidate | `PointerHandle::pending_motion` and initial DnD target/surface-retention fix. |
+| `src/xwayland/xserver.rs` `DISPLAY_TEST_LOCK` (`72dc867ac`) | upstream candidate | Serializes `XWaylandSockets` tests against parallel display reuse (depends on `INITIAL-API-PATCH`). |
+| Unused `tracing::error` import cleanups (`3ca601f89`) | upstream candidate | Trivial warning cleanup across 6 files. |
+| `src/backend/renderer/gles/{mod.rs,texture.rs}` mipmap base (`47dce90bf`) | tuna-specific | Base for `MIPMAP-MINIFY-PATCH` (`generate_mipmaps`, `mipmapped`, `mipmap_tests`). |
+| `Cargo.toml` / `Cargo.lock` / `.github/workflows/ci.yml` maintenance | tuna-specific | Local vendored dependency updates (`libloading`, `rand`, lockfiles) and CI pins. |

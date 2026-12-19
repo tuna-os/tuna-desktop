@@ -62,6 +62,11 @@ where
                             client = ?client,
                             "denying setting selection by a non-focused client"
                         );
+                        // Tell the client it does not own the selection, as
+                        // Mutter does; otherwise it keeps serving its own copy.
+                        if let Some(source) = source {
+                            source.cancelled();
+                        }
                         return;
                     }
                 };

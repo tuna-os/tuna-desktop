@@ -289,6 +289,15 @@ pub struct Wallpaper {
     picture: String,
 }
 
+/// How a blurred copy of the wallpaper looks: the lock screen's, or Blur
+/// my Shell's overview backdrop (`key` tells its cached copies apart).
+#[derive(Debug, Clone)]
+struct Blur {
+    sigma: f32,
+    brightness: f32,
+    key: Option<String>,
+}
+
 /// The lock screen's blur (`tuna_wallpaper::blur_dim_argb`, a CPU box
 /// blur of the whole output) off the event loop. Run inline it held the
 /// loop for 100-200 ms the first time a lock showed a picture: on
@@ -1366,32 +1375,102 @@ impl Wallpaper {
     ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let output = Size::<i32, Logical>::from((w, h));
         let uri = self.refresh_picture(output, true, geometry)?;
+        self.blurred_element(
+            renderer,
+            output,
+            uri,
+            Blur {
+                sigma: tuna_wallpaper::LOCK_BLUR_SIGMA,
+                brightness: tuna_wallpaper::LOCK_BRIGHTNESS,
+                key: None,
+            },
+            lift,
+            alpha,
+        )
+    }
+
+    /// Blur my Shell's overview backdrop over a `w` x `h` output: the
+    /// desktop's wallpaper blurred with a gaussian of `sigma` physical
+    /// pixels and multiplied by `brightness`, at `alpha` (the overview's
+    /// progress), cached per URI, size and look like the lock's. `None`
+    /// while it is being blurred, or without a picture: the overview's
+    /// flat grey shows meanwhile.
+    pub fn overview_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        (w, h): (i32, i32),
+        geometry: Geometry,
+        sigma: f32,
+        brightness: f32,
+        alpha: f32,
+    ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
+        let output = Size::<i32, Logical>::from((w, h));
+        let uri = self.refresh_picture(output, false, geometry)?;
+        let key = format!(
+            "overview:{}:{}",
+            sigma.to_bits(),
+            brightness.clamp(0.0, 1.0).to_bits()
+        );
+        self.blurred_element(
+            renderer,
+            output,
+            uri,
+            Blur {
+                sigma,
+                brightness: brightness.clamp(0.0, 1.0),
+                key: Some(key),
+            },
+            0,
+            alpha,
+        )
+    }
+
+    /// `uri`'s picture over `output`, blurred and dimmed as `blur` says
+    /// on a worker ([`LockBlurs`]), cached; `None` until it is ready.
+    fn blurred_element(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: Size<i32, Logical>,
+        uri: String,
+        blur: Blur,
+        lift: i32,
+        alpha: f32,
+    ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
+        let (w, h) = (output.w, output.h);
+        // The lock's copies keep the bare URI; other looks add theirs.
+        let cached = match &blur.key {
+            Some(key) => format!("{uri}\n{key}"),
+            None => uri.clone(),
+        };
         if !self
             .locked
             .iter()
-            .any(|(u, s, _)| *u == uri && *s == output)
+            .any(|(u, s, _)| *u == cached && *s == output)
         {
             let full = self
                 .loaded
                 .iter()
                 .find(|l| l.uri == uri && l.size == Some(output))
                 .and_then(|l| l.pixels.clone());
-            let pixels = self
-                .lock_blurs
-                .poll(&uri, output, full, &self.wake, |full, size| {
-                    tuna_wallpaper::blur_dim_argb(
-                        &full,
-                        size.w as u32,
-                        size.h as u32,
-                        tuna_wallpaper::LOCK_BLUR_SIGMA,
-                        tuna_wallpaper::LOCK_BRIGHTNESS,
-                    )
-                })?;
+            let Blur {
+                sigma, brightness, ..
+            } = blur;
+            let pixels =
+                self.lock_blurs
+                    .poll(&cached, output, full, &self.wake, move |full, size| {
+                        tuna_wallpaper::blur_dim_argb(
+                            &full,
+                            size.w as u32,
+                            size.h as u32,
+                            sigma,
+                            brightness,
+                        )
+                    })?;
             if self.locked.len() >= MAX_CARDS {
                 self.locked.remove(0);
             }
             self.locked.push((
-                uri.clone(),
+                cached.clone(),
                 output,
                 MemoryRenderBuffer::from_slice(
                     &pixels,
@@ -1406,7 +1485,7 @@ impl Wallpaper {
         let (_, size, buffer) = self
             .locked
             .iter()
-            .find(|(u, s, _)| *u == uri && *s == output)?;
+            .find(|(u, s, _)| *u == cached && *s == output)?;
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             Point::<f64, Physical>::from((0.0, -f64::from(lift))),
@@ -2685,12 +2764,13 @@ mod tests {
     #[test]
     fn lock_element_never_blurs_on_the_calling_thread() {
         // The render path asks LockBlurs, which spawns; the blur itself
-        // must not appear inline in lock_element again.
+        // must not appear inline in lock_element (or the overview's, which
+        // shares it) again.
         let source = include_str!("wallpaper.rs");
-        let start = source.find("pub fn lock_element(").unwrap();
+        let start = source.find("fn blurred_element(").unwrap();
         let end = start + source[start..].find("\n    }\n").unwrap();
         let body = &source[start..end];
-        assert!(body.contains(".lock_blurs") && body.contains(".poll(&uri, output, full"));
+        assert!(body.contains(".lock_blurs") && body.contains(".poll(&cached, output, full"));
         assert_eq!(body.matches("blur_dim_argb(").count(), 1);
         let closure = body.find("|full, size|").unwrap();
         assert!(body.find("blur_dim_argb(").unwrap() > closure);

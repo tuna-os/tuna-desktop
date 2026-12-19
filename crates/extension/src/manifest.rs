@@ -28,6 +28,30 @@
 //! title = "Keep Login Startup"
 //! ```
 //!
+//! An extension's operating-system needs go in `[sandbox]`
+//! ([`SandboxSpec`]). Adding `[sandbox]` (even empty) opts in to
+//! Landlock, denying everything unless declared; omitting the table
+//! leaves the extension unconfined:
+//!
+//! ```toml
+//! [sandbox]
+//! fs-read = ["~/.config/syncthing"]
+//! fs-write = []
+//! net-connect = ["127.0.0.1:8384"]
+//! ```
+//!
+//! `dbus-talk` is not accepted yet.
+//!
+//! Screenshots describe the extension in a listing, as an app's do in a
+//! software store. The first is the primary one. `file` is relative to
+//! the `screenshots` directory beside the manifest:
+//!
+//! ```toml
+//! [[screenshot]]
+//! file = "org.tuna.extensions.Tailscale/menu.png"
+//! caption = "Tailscale in Quick Settings"
+//! ```
+//!
 //! The shell reads the manifest, never the binary, to decide what to
 //! launch and what to grant. Unknown keys are refused, so a typo in a
 //! capability or a key never silently grants or drops anything.
@@ -45,6 +69,10 @@ use crate::API_VERSION;
 pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 /// Most tray rules one manifest may carry.
 pub const MAX_TRAY_RULES: usize = 8;
+/// Most screenshots one manifest may carry.
+pub const MAX_SCREENSHOTS: usize = 8;
+/// The directory, beside the manifests, that screenshot files are in.
+pub const SCREENSHOTS_DIR: &str = "screenshots";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -67,6 +95,10 @@ struct Raw {
     supersedes_tray_item: Vec<SupersedeRule>,
     #[serde(default)]
     settings: Option<SettingsSpec>,
+    #[serde(default)]
+    sandbox: Option<SandboxSpec>,
+    #[serde(default)]
+    screenshot: Vec<Screenshot>,
 }
 
 /// A validated manifest.
@@ -89,6 +121,112 @@ pub struct Manifest {
     pub supersedes_tray_items: Vec<SupersedeRule>,
     /// What the Extensions window shows as the extension's settings.
     pub settings: Option<SettingsSpec>,
+    /// What the extension asks of the OS sandbox beyond the default, or
+    /// `None` when the manifest does not opt in to Landlock.
+    pub sandbox: Option<SandboxSpec>,
+    /// Pictures for a listing, the primary one first; paths are resolved.
+    pub screenshots: Vec<Screenshot>,
+}
+
+/// Most entries one `[sandbox]` list may carry.
+pub const MAX_SANDBOX_ENTRIES: usize = 32;
+
+/// `[sandbox]`: the needs an extension declares. The default grants
+/// read-only system directories and a private read-write directory,
+/// and no TCP bind or connect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct SandboxSpec {
+    /// Extra paths readable (absolute, `~/…` or `$XDG_RUNTIME_DIR/…`).
+    #[serde(default)]
+    pub fs_read: Vec<String>,
+    /// Extra paths writable (same forms).
+    #[serde(default)]
+    pub fs_write: Vec<String>,
+    /// `host:port` pairs. Landlock filters by port only; the host
+    /// documents intent.
+    #[serde(default)]
+    pub net_connect: Vec<String>,
+}
+
+impl SandboxSpec {
+    /// True when nothing beyond the default is declared.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The TCP ports `net-connect` names.
+    pub fn connect_ports(&self) -> Vec<u16> {
+        self.net_connect
+            .iter()
+            .filter_map(|e| parse_host_port(e).map(|(_, p)| p))
+            .collect()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (key, list) in [
+            ("fs-read", &self.fs_read),
+            ("fs-write", &self.fs_write),
+            ("net-connect", &self.net_connect),
+        ] {
+            if list.len() > MAX_SANDBOX_ENTRIES {
+                return Err(format!(
+                    "sandbox {key}: more than {MAX_SANDBOX_ENTRIES} entries"
+                ));
+            }
+        }
+        for path in self.fs_read.iter().chain(&self.fs_write) {
+            let ok = (path.starts_with('/')
+                || path.starts_with("~/")
+                || path.starts_with("$XDG_RUNTIME_DIR/"))
+                && path.len() <= 4096
+                && !path.contains('\0')
+                && !Path::new(path)
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir));
+            if !ok {
+                return Err(format!(
+                    "sandbox path `{path}` must be absolute, `~/…` or `$XDG_RUNTIME_DIR/…`, without `..`"
+                ));
+            }
+            if path == "/" {
+                return Err("sandbox path `/` grants the whole filesystem".into());
+            }
+        }
+        for entry in &self.net_connect {
+            if parse_host_port(entry).is_none() {
+                return Err(format!("sandbox net-connect `{entry}` is not host:port"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Split `host:port` (`[::1]:80` for IPv6); the port is 1-65535.
+fn parse_host_port(entry: &str) -> Option<(&str, u16)> {
+    let (host, port) = entry.rsplit_once(':')?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    (port != 0).then_some((host, port))
+}
+
+/// One `[[screenshot]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screenshot {
+    /// A PNG; relative to [`SCREENSHOTS_DIR`] in the file, absolute in a
+    /// parsed [`Manifest`]. Not checked to exist: a missing picture never
+    /// stops an extension running.
+    pub file: PathBuf,
+    /// One line on what the picture shows, also its accessible name.
+    pub caption: String,
 }
 
 /// Most rows one `[settings]` table may list.
@@ -299,6 +437,10 @@ impl Manifest {
         if let Some(settings) = &raw.settings {
             settings.validate()?;
         }
+        if let Some(sandbox) = &raw.sandbox {
+            sandbox.validate()?;
+        }
+        let screenshots = resolve_screenshots(raw.screenshot, path)?;
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -311,8 +453,40 @@ impl Manifest {
             gnome_uuids: raw.gnome_uuid,
             supersedes_tray_items: raw.supersedes_tray_item,
             settings: raw.settings,
+            sandbox: raw.sandbox,
+            screenshots,
         })
     }
+}
+
+fn resolve_screenshots(list: Vec<Screenshot>, manifest: &Path) -> Result<Vec<Screenshot>, String> {
+    if list.len() > MAX_SCREENSHOTS {
+        return Err(format!("more than {MAX_SCREENSHOTS} screenshots"));
+    }
+    let dir = manifest
+        .parent()
+        .ok_or_else(|| "manifest has no directory".to_string())?
+        .join(SCREENSHOTS_DIR);
+    list.into_iter()
+        .map(|shot| {
+            let name = shot.file.display();
+            // Only plain names: a listing never reads outside the directory.
+            let plain = shot
+                .file
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)));
+            if !plain || shot.file.extension().is_none_or(|e| e != "png") {
+                return Err(format!("screenshot `{name}` is not a relative .png path"));
+            }
+            if shot.caption.trim().is_empty() || shot.caption.len() > 128 {
+                return Err(format!("screenshot `{name}`: caption must be 1-128 bytes"));
+            }
+            Ok(Screenshot {
+                file: dir.join(&shot.file),
+                caption: shot.caption,
+            })
+        })
+        .collect()
 }
 
 fn resolve_exec(exec: &str, manifest: &Path, system: bool) -> Result<PathBuf, String> {
@@ -367,6 +541,37 @@ process = "tailscale"
     }
 
     #[test]
+    fn sandbox_needs_parse_and_validate() {
+        let base = "id = \"org.t.A\"\nname = \"A\"\nexec = \"/bin/a\"\napi = 1\n";
+        let p = PathBuf::from("/t/org.t.A.toml");
+        let ok = format!(
+            "{base}[sandbox]\nfs-read = [\"~/.config/syncthing\"]\nnet-connect = [\"127.0.0.1:8384\"]\n"
+        );
+        let m = Manifest::parse(&ok, &p, true).unwrap();
+        assert_eq!(m.sandbox.unwrap().connect_ports(), vec![8384]);
+        assert!(Manifest::parse(base, &p, true).unwrap().sandbox.is_none());
+        let empty = format!("{base}[sandbox]\n");
+        assert!(Manifest::parse(&empty, &p, true)
+            .unwrap()
+            .sandbox
+            .is_some_and(|s| s.is_empty()));
+        for bad in [
+            "fs-read = [\"relative\"]",
+            "fs-read = [\"/a/../b\"]",
+            "fs-write = [\"/\"]",
+            "net-connect = [\"host\"]",
+            "net-connect = [\"h:0\"]",
+            "dbus-talk = [\"org.freedesktop.UPower\"]",
+            "typo = []",
+        ] {
+            assert!(
+                Manifest::parse(&format!("{base}[sandbox]\n{bad}\n"), &p, true).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn refuses_unknown_capabilities_and_keys() {
         let bad = GOOD.replace(
             "\"supersede-tray-items\"]",
@@ -406,6 +611,30 @@ process = "tailscale"
             "/usr/../tmp/x",
         );
         assert!(Manifest::parse(&up, &path(), true).is_err());
+    }
+
+    #[test]
+    fn screenshots_resolve_beside_the_manifest_and_are_checked() {
+        let shot = |file: &str, caption: &str| {
+            format!("{GOOD}\n[[screenshot]]\nfile = \"{file}\"\ncaption = \"{caption}\"\n")
+        };
+        let m = Manifest::parse(&shot("ts/menu.png", "Menu"), &path(), true).unwrap();
+        assert_eq!(
+            m.screenshots[0].file,
+            PathBuf::from("/usr/share/tuna/extensions/screenshots/ts/menu.png")
+        );
+        for bad in ["/etc/passwd.png", "../x.png", "a/../../x.png", "x.jpg", ""] {
+            assert!(
+                Manifest::parse(&shot(bad, "Menu"), &path(), true).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(Manifest::parse(&shot("x.png", " "), &path(), true).is_err());
+        let many = format!(
+            "{GOOD}{}",
+            "\n[[screenshot]]\nfile = \"x.png\"\ncaption = \"c\"\n".repeat(MAX_SCREENSHOTS + 1)
+        );
+        assert!(Manifest::parse(&many, &path(), true).is_err());
     }
 
     #[test]

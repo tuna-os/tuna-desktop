@@ -29,3 +29,8 @@ title = "Web Interface Port"
 key = "icon-name"
 title = "Icon"
 subtitle = "An icon name; empty uses the default"
+
+# Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
+[[screenshot]]
+file = "org.tuna.extensions.Syncthing/tile.png"
+caption = "Start and stop Syncthing from Quick Settings"

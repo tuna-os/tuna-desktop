@@ -38,6 +38,7 @@ macro_rules! eprintln {
     }};
 }
 
+pub mod app_scope;
 pub mod apps;
 pub mod control;
 pub mod error;

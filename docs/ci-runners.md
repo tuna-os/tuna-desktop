@@ -179,9 +179,9 @@ the merge-ref workflow invoked `scripts/lib/a11y-focus-proof-tests.py`,
 but the explicit older head checkout lacked it, so `check` stopped with
 `[Errno 2] No such file or directory`. Checking out the merge ref preserves
 the real predicate suite instead of adding a placeholder or making it
-optional. The check job exports its actual checked commit as `tested_sha`;
-the authentication and grid comparison proofs check out that
-exact output. Their admission receipts bind it to the checkout and commit
+optional. The check job exports its actual checked commit as `tested_sha`,
+which is always the workflow event commit (`github.sha`); the
+authentication and grid comparison proofs check out that same commit. Their admission receipts bind it to the checkout and commit
 tree separately from the API's triggering `head_sha` (the PR head, not its
 merge tree). Lane selection remains head-only because it computes the PR
 diff. Record the actual tested commit in evidence, never interchange it with
@@ -243,17 +243,19 @@ that this merge has runtime or current-image qualification.
 Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
-- `select-lanes` and `check` always run; a **draft** pull request runs nothing
-  else (marking it ready for review starts the proof lanes), and its `check`
-  runs GitHub-hosted ([What runs where](#what-runs-where)).
-- The GitHub-hosted lanes (`arch-package`, `drm-smoke`,
-  `gdm51-native-package`, and through them `marlin-vm`, `marlin-image` and
-  the `arch-package` consumers) wait for `check`, so a red `check` does not
-  also burn hosted minutes. `check` takes about 10 minutes (run
-  42332450103: `cargo test` 194 s, `maintained-media-tests` 69 s, apt 52 s).
-  The self-hosted `journey` and `orca-speech` run beside it; `ci-gate` still
-  fails when `check` does. `fprint-phase-proof`, `desktop-proofs` and
-  `gtk-shell` wait for `check`: they check out its `tested_sha` output.
+- `select-lanes` always runs, and `check` always runs on
+  [Pipelines-as-Code](#pipelines-as-code-tuna-check) as the
+  `Pipelines as Code CI / tuna-check` check, not in `ci`; a **draft** pull
+  request runs nothing else (marking it ready for review starts the proof
+  lanes).
+- Every proof lane starts beside `check` instead of after it: hosted
+  minutes are free for this public repository, and with 180 hosted runners
+  the 10-15 minutes `check` takes (run 42332450103: `cargo test` 194 s,
+  `maintained-media-tests` 69 s, apt 52 s) were pure delay on every proof
+  run. `ci-gate` still fails when `check` does. `desktop-proofs` and
+  `gtk-shell` check out the event commit `check` tests, and wait for `check`
+  to finish just before their admission steps, which still require this
+  run attempt's `check` to have succeeded.
   `desktop-proofs` is one job for three short nested-session proofs that
   share a build: the grid-cancel comparison, then `tuna-app-content` and
   `tuna-scroll-proof` on the comparison's fixed build. Each keeps its own
@@ -274,6 +276,56 @@ it can affect:
   `ci-gate` ([below](#queue-supersession-and-closed-pull-requests)).
 - `marlin-tuna-nightly` qualifies the published image on schedule and
   dispatch only; dispatch it on a branch to test a change to it.
+
+## Pipelines-as-Code (tuna-check)
+
+A pull request's `check` runs on the tuna-os k3s cluster through
+[Pipelines-as-Code](https://pipelinesascode.com) (PaC), not on a runner:
+GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
+(Dec 2026), while `check` itself takes 20.
+
+- [.tekton/check.yaml](../.tekton/check.yaml) is a PipelineRun named
+  `tuna-check`; PaC (its GitHub App is installed on the org; Repository CR
+  `tuna-desktop` in namespace `pac-tuna-os`) starts it for every pull
+  request into `main` and every merge-queue branch push
+  (`gh-readonly-queue/main/*`), and reports it as the check
+  `Pipelines as Code CI / tuna-check`. A newer push cancels the older run.
+- It clones the pull request merged into its base (what `refs/pull/N/merge`
+  holds), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
+  own `check` steps on stock `ubuntu:24.04` (pulled through the cluster's
+  registry cache, so a run can land on any node), which
+  [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) first equips like
+  the runner image above: its apt packages (read from the Containerfile),
+  user `runner` with passwordless sudo, rustup and a pinned `sccache`.
+  The script evaluates `if:` and `${{ }}` like the Actions runner and maps
+  the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
+  (on bihar) keeps apt archives, rustup, cargo and `ci-tool` installs, and
+  two flock'd cargo target slots, each wiped past 30 GB; rustc output is
+  shared through the cluster's `sccache` WebDAV cache
+  (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
+  `sccache --show-stats`. Uploaded artifacts are kept only in
+  the run's workspace. A job needing `github.token`, a secret or another
+  job's artifacts cannot run there (the test rejects one).
+- In `ci`, `check` is skipped on `pull_request` and `ci-gate` accepts that.
+  `parity-ledger` reads `check`'s cargo test list, so a pull request that
+  selects it runs `pr-test-list` (`check`'s build steps, by YAML alias) for
+  the list. Push, schedule, dispatch and merge groups still run `check` in
+  `ci`.
+- `tuna-check` and `ci-gate` are both required: `ci-gate` for the proof
+  lanes, which still run here. Setting the repository variable
+  `CI_CHECK_ON_GITHUB` to `true` runs `check` in `ci` again (for example
+  while the cluster is down); `tuna-check` must then stop being required.
+- Logs: the check's details link, or
+  `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
+  `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
+  file rendered by hand (`{{ revision }}` etc.) and `kubectl create -f`.
+
+The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s
+shards hand artifacts to their aggregator jobs and `parity-ledger`,
+`desktop-proofs` reads GitHub's API with the job token, the package lanes
+download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
+`colour-native` and `marlin-vm` need `/dev/kvm` or `/dev/dri`
+(karnataka has KubeVirt and both devices; a later phase).
 
 ## What a merge group runs
 

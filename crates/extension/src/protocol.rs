@@ -47,10 +47,39 @@ pub struct MenuItem {
     /// Trailing icon before `detail` (a battery level icon). Optional.
     #[serde(default)]
     pub detail_icon: String,
+    /// The `id` of the [`MenuItemKind::Submenu`] row this one is inside;
+    /// empty for a top-level row. A submenu may hold one more level of
+    /// submenus. Added within v1.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parent: String,
+    /// A slider's position or a gauge's level, 0 to 100. Added within v1.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub value: u8,
+    /// Text the shell puts on the clipboard when the user chooses this
+    /// row; needs [`Capability::SetClipboard`]. The extension never
+    /// reads the clipboard. Added within v1.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub copy: String,
+    /// Choosing this row opens the app grid. Added within v1.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_applications: bool,
+}
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
 }
 
 fn yes() -> bool {
     true
+}
+
+/// One button on a notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyAction {
+    /// Reported back in [`Event::NotificationAction`]; a valid key.
+    pub id: String,
+    /// The button text: plain, bounded, one line.
+    pub label: String,
 }
 
 impl MenuItem {
@@ -64,7 +93,25 @@ impl MenuItem {
             sensitive: true,
             detail: String::new(),
             detail_icon: String::new(),
+            parent: String::new(),
+            value: 0,
+            copy: String::new(),
+            show_applications: false,
         }
+    }
+
+    /// A row that opens to show the rows whose `parent` is `id`.
+    pub fn submenu(id: &str, label: &str) -> Self {
+        Self {
+            kind: MenuItemKind::Submenu,
+            ..Self::action(id, label)
+        }
+    }
+
+    /// Put the row inside the submenu `id`.
+    pub fn inside(mut self, id: &str) -> Self {
+        self.parent = id.to_owned();
+        self
     }
 
     pub fn check(id: &str, label: &str, checked: bool) -> Self {
@@ -116,6 +163,15 @@ pub enum MenuItemKind {
     Radio,
     Header,
     Separator,
+    /// Opens in place to show its children. Added within v1.
+    Submenu,
+    /// A 0..=100 slider; a change is reported with its value.
+    Slider,
+    /// An icon button; consecutive segments are one linked row, the
+    /// checked one pressed in.
+    Segment,
+    /// A ring showing `value`; consecutive gauges share a row.
+    Gauge,
 }
 
 /// One of the top bar's three boxes (GNOME's `Main.panel._leftBox`,
@@ -210,15 +266,35 @@ pub enum Request {
         #[serde(default)]
         items: Vec<MenuItem>,
     },
+    /// Needs [`Capability::DecorateShell`]. Marks the shell-owned
+    /// control `anchor` with a `tone` (`accent`, `warning` or `error`)
+    /// and an optional `badge` (`"dot"` or a count of 1 to 99). The
+    /// shell draws it; the control's label, icon and action stay the
+    /// shell's. Added within v1 (append-only).
+    SetDecoration {
+        key: String,
+        anchor: String,
+        tone: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        badge: Option<serde_json::Value>,
+    },
     /// Drop a contribution.
     Remove { key: String },
-    /// Needs [`Capability::SendNotification`].
+    /// Needs [`Capability::SendNotification`]. `id` keys the
+    /// notification (a second one with the same `id` replaces it) and is
+    /// required with `actions`: at most three buttons, reported back as
+    /// [`Event::NotificationAction`]. Both are append-only additions to
+    /// API 1; an older shell ignores them.
     Notify {
         title: String,
         #[serde(default)]
         body: String,
         #[serde(default)]
         icon: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<NotifyAction>,
     },
     /// The answer to [`Event::Ping`].
     Pong { serial: u64 },
@@ -232,6 +308,7 @@ impl Request {
             Request::SetPanelMenu { .. } => Some(Capability::AddPanelMenu),
             Request::SetToggle { .. } => Some(Capability::AddQuickSettingsToggle),
             Request::Notify { .. } => Some(Capability::SendNotification),
+            Request::SetDecoration { .. } => Some(Capability::DecorateShell),
             Request::Hello { .. } | Request::Remove { .. } | Request::Pong { .. } => None,
         }
     }
@@ -245,6 +322,7 @@ impl Request {
             Request::SetToggle { .. } => "set-toggle",
             Request::Remove { .. } => "remove",
             Request::Notify { .. } => "notify",
+            Request::SetDecoration { .. } => "set-decoration",
             Request::Pong { .. } => "pong",
         }
     }
@@ -264,7 +342,17 @@ pub enum Event {
         active: bool,
     },
     /// A menu row was chosen.
-    MenuItem { key: String, item: String },
+    /// `value` is a slider's new position.
+    MenuItem {
+        key: String,
+        item: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<u8>,
+    },
+    /// A button of a notification the extension sent was pressed. Only
+    /// actions the extension sent are reported; a dismissal reports
+    /// nothing.
+    NotificationAction { id: String, action: String },
     /// Heartbeat; answer with [`Request::Pong`] (the SDK does).
     Ping { serial: u64 },
     /// A request was refused; the extension keeps running.
@@ -381,11 +469,12 @@ pub fn decode_request(frame: &[u8]) -> Result<Request, DecodeError> {
     serde_json::from_value(value).map_err(|e| DecodeError::Malformed(e.to_string()))
 }
 
-const KNOWN_REQUESTS: [&str; 7] = [
+const KNOWN_REQUESTS: [&str; 8] = [
     "hello",
     "set-indicator",
     "set-panel-menu",
     "set-toggle",
+    "set-decoration",
     "remove",
     "notify",
     "pong",
@@ -425,6 +514,39 @@ mod tests {
         let mut reader = FrameReader::new();
         let frame = reader.read_frame(&mut wire.as_slice()).unwrap().unwrap();
         assert_eq!(decode_request(&frame).unwrap(), request);
+    }
+
+    #[test]
+    fn notify_actions_round_trip_and_old_frames_still_decode() {
+        let request = Request::Notify {
+            title: "Received a file".into(),
+            body: String::new(),
+            icon: String::new(),
+            id: "taildrop".into(),
+            actions: vec![NotifyAction {
+                id: "open".into(),
+                label: "Open".into(),
+            }],
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &request).unwrap();
+        assert_eq!(decode_request(&wire[4..]).unwrap(), request);
+        // No actions: the frame is what API 1 always sent.
+        let plain = br#"{"type":"notify","title":"Hi"}"#;
+        assert!(matches!(
+            decode_request(plain),
+            Ok(Request::Notify { ref id, ref actions, .. }) if id.is_empty() && actions.is_empty()
+        ));
+        let event = Event::NotificationAction {
+            id: "taildrop".into(),
+            action: "open".into(),
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"notification-action","id":"taildrop","action":"open"}"#
+        );
+        assert_eq!(decode_event(json.as_bytes()).unwrap(), event);
     }
 
     #[test]
@@ -473,6 +595,8 @@ mod tests {
             title: "x".into(),
             body: "y".repeat(MAX_FRAME),
             icon: String::new(),
+            id: String::new(),
+            actions: Vec::new(),
         };
         assert!(write_frame(&mut Vec::new(), &huge).is_err());
     }
