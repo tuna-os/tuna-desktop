@@ -564,10 +564,11 @@ NO_LANE = [
     # Products and workflows of their own, never run by a ci.yml lane
     # (WorkflowSync.test_no_lane_scripts_are_not_run_by_a_lane keeps this
     # true): corral installed-image tooling, variant qualification, hero
-    # media, the stress, coverage and VM-release workflows, the GitHub
-    # Pages site generator and its assets (pages.yml runs its tests), and the
-    # contributor-facing try script and justfile. Each is covered by the
-    # always-on check job or by its own workflow's path filter.
+    # media, the stress, coverage, VM-release and bench-vs-gnome
+    # workflows, the GitHub Pages site generator and its assets (pages.yml
+    # runs its tests), and the contributor-facing try script and justfile.
+    # Each is covered by the always-on check job or by its own workflow's
+    # path filter.
     "justfile",
     "scripts/try-tuna-desktop*",
     "scripts/tuna-corral-*",
@@ -583,6 +584,9 @@ NO_LANE = [
     "scripts/lib/vm_firstboot_diagnosis.py",
     "scripts/tuna-site",
     "site/*",
+    "scripts/bench-vs-gnome",
+    "scripts/himachal-bench.sh",
+    "scripts/lib/bench_*.py",
     # The GNOME 51 container runner and the overview motion sampler it
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).
     "tests/gnome-reference/run.sh",

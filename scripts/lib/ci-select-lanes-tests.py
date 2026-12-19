@@ -475,7 +475,10 @@ class Selection(unittest.TestCase):
         for path in ("justfile", "scripts/tuna-corral-journey", "scripts/lib/corral_raw.py",
                      "scripts/tuna-variant-qualification", "scripts/lib/vm_release.py",
                      "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
-                     "site/site.js", ".github/workflows/pages.yml"):
+                     "site/site.js", ".github/workflows/pages.yml",
+                     "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+                     "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
+                     "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
         # Control: a script that is not listed still rotates lanes.
         self.assertIn("gtk-shell", pr("scripts/tuna-journey-helper", run=3))

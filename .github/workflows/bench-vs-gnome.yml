@@ -111,7 +111,7 @@ jobs:
             echo "Images: \`$(cat "$RUNNER_TEMP"/bench/dakota-1/image.txt 2>/dev/null)\`, \`$(cat "$RUNNER_TEMP"/bench/ohio-1/image.txt 2>/dev/null)\`"
             echo
             cat "$RUNNER_TEMP/bench/report.md" 2>/dev/null || python3 scripts/lib/bench_report.py "$RUNNER_TEMP/bench" || true
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           find "$RUNNER_TEMP/bench" -name '*.qcow2' -delete -o -name '*.fd' -delete 2>/dev/null || true
       - uses: actions/upload-artifact@v7.0.2
         if: always()
@@ -120,3 +120,6 @@ jobs:
           path: ${{ runner.temp }}/bench
           if-no-files-found: warn
           retention-days: 90
+      - name: Parity budget
+        if: env.FULL == 'true'
+        run: python3 scripts/lib/bench_parity.py "$RUNNER_TEMP/bench"

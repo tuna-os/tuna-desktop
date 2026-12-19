@@ -213,5 +213,47 @@ class Report(unittest.TestCase):
         self.assertLess(out.index("Dakota GNOME"), out.index("Ohio Tuna"))
 
 
+class Parity(unittest.TestCase):
+    def tree(self, d, figures):
+        """figures: {label: (idle_cpu, idle_wake, overview_cpu, appgrid_cpu)}"""
+        for label, f in figures.items():
+            run = Path(d) / f"{label}-1"
+            run.mkdir()
+            cpu = {"idle1": (f[0], f[1]), "overview": (f[2], 0), "appgrid": (f[3], 0)}
+            phases = [{"name": n, "desktop": {"cpu_s": c, "wakeups_per_s": w},
+                       "workload": {"flips_per_transition_median": 15} if n == "overview" else {}}
+                      for n, (c, w) in cpu.items()]
+            (run / "summary.json").write_text(json.dumps({"label": label, "complete": True, "phases": phases}))
+
+    def run_parity(self, figures):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, figures)
+            return subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+
+    def test_pass(self):
+        r = self.run_parity({"dakota": (1, 2, 10, 2), "dakota-noext": (1, 2, 9, 2), "ohio": (1.4, 2.5, 14, 2.9)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("PASS", r.stdout)
+        self.assertIn("flips per transition", r.stdout)
+
+    def test_fail(self):
+        r = self.run_parity({"dakota": (1, 2, 10, 2), "ohio": (1.4, 20, 14, 2.9)})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("idle wakeups/s", r.stdout.split("FAIL")[1])
+        self.assertIn("10.00x", r.stdout)
+
+    def test_missing(self):
+        self.assertEqual(self.run_parity({"dakota": (1, 2, 10, 2)}).returncode, 2)
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+            s = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(s.read_text())
+            j["phases"] = j["phases"][:1]
+            s.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("metric missing", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
