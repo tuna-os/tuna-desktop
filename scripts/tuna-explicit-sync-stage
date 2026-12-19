@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Name the failing stage of the native explicit-sync VM leg in the job log.
+
+`run STAGE -- COMMAND...` runs COMMAND, passes its output through and appends
+one `stage=... status=... reason=...` line to explicit-sync-stage.txt in the
+artifact directory (failure reason: the command's last non-empty output line).
+`report` prints at most ten lines for the job log's tail: the first failed
+stage, the failed lane assertions and the V-SYNCOBJ detail. It reads the
+GitHub `steps` context (JSON, from STEPS_JSON) for stages that are not
+wrapped. Neither mode loosens a gate: the exit status is the command's own.
+"""
+import argparse
+import collections
+import json
+import os
+import subprocess
+import sys
+
+STAGE_FILE = 'explicit-sync-stage.txt'
+MAX_LINES = 10
+MAX_WIDTH = 240
+
+
+def clip(text):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= MAX_WIDTH else text[:MAX_WIDTH - 3] + '...'
+
+
+def record(directory, stage, status, reason=''):
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, STAGE_FILE), 'a') as stream:
+        stream.write(clip(f'stage={stage} status={status} reason={reason}') + '\n')
+
+
+def run(directory, stage, command):
+    tail = collections.deque(maxlen=1)
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, errors='replace')
+    except OSError as error:
+        record(directory, stage, 'fail', f'cannot start {command[0]}: {error}')
+        return 127
+    with process.stdout:
+        for line in process.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if line.strip():
+                tail.append(line.strip())
+    code = process.wait()
+    if code:
+        record(directory, stage, 'fail', f'exit {code}: {tail[0] if tail else "no output"}')
+    else:
+        record(directory, stage, 'ok')
+    return code
+
+
+def read_lines(path):
+    try:
+        with open(path, errors='replace') as stream:
+            return [line.rstrip('\n') for line in stream if line.strip()]
+    except OSError:
+        return []
+
+
+def report(directory, steps_json):
+    out = []
+    stages = read_lines(os.path.join(directory, STAGE_FILE))
+    failed = [line for line in stages if ' status=fail ' in line]
+    if failed:
+        out.append('explicit-sync failed ' + failed[0])
+    else:
+        try:
+            steps = json.loads(steps_json or '{}')
+        except ValueError:
+            steps = {}
+        bad = [name for name, step in steps.items()
+               if isinstance(step, dict) and step.get('outcome') == 'failure']
+        if bad:
+            out.append(f'explicit-sync failed stage={bad[0]} (step outcome failure; no reason recorded)')
+        else:
+            out.append('explicit-sync failed: no stage recorded a failure '
+                       '(failed before the first explicit-sync step or in an unnamed one)')
+    assertions = read_lines(os.path.join(directory, 'assertions.txt'))
+    bad = [line for line in assertions if line.split()[1:2] == ['fail']]
+    sync = [line for line in assertions if line.startswith('V-SYNCOBJ ')]
+    others = [line for line in bad if not line.startswith('V-SYNCOBJ ')]
+    out += ['failed assertion: ' + line for line in others[:MAX_LINES - 4]]
+    if len(others) > MAX_LINES - 4:
+        out.append(f'... and {len(others) - (MAX_LINES - 4)} more failed assertions in assertions.txt')
+    out += sync[:1]
+    if not os.path.exists(os.path.join(directory, 'assertions.txt')):
+        out.append('no assertions.txt: the lane wrote no verdicts')
+    for line in out[:MAX_LINES]:
+        print(clip(line))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dir', default='vm-lane-artifacts')
+    sub = parser.add_subparsers(dest='mode', required=True)
+    run_parser = sub.add_parser('run')
+    run_parser.add_argument('stage')
+    run_parser.add_argument('command', nargs=argparse.REMAINDER)
+    sub.add_parser('report')
+    args = parser.parse_args(argv)
+    if args.mode == 'run':
+        command = args.command[1:] if args.command[:1] == ['--'] else args.command
+        if not command:
+            parser.error('run needs a command after --')
+        return run(args.dir, args.stage, command)
+    return report(args.dir, os.environ.get('STEPS_JSON', ''))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
