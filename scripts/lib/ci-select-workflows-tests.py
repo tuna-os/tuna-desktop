@@ -138,6 +138,34 @@ class WorkflowSync(unittest.TestCase):
                     on = {key: None for key in ([on] if isinstance(on, str) else on)}
                 self.assertNotIn("pull_request", on)
 
+    def test_every_workflow_is_in_actions_lock(self):
+        lock = load("actions.lock")
+        locked_workflows = lock["workflows"]
+        deps = lock["dependencies"]
+        expected_keys = set()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            workflow = yaml.safe_load(path.read_text()) or {}
+            uses = set()
+            for job in (workflow.get("jobs") or {}).values():
+                refs = [job.get("uses")] + [step.get("uses") for step in job.get("steps") or []]
+                for ref in refs:
+                    if not ref or ref.startswith(("./", "$/")):
+                        continue
+                    repo_path, tag = ref.split("@", 1)
+                    owner, repo = repo_path.split("/")[:2]
+                    uses.add(f"{owner.lower()}/{repo.lower()}@{tag}")
+            if not uses:
+                continue
+            key = f".github/workflows/{path.name}"
+            expected_keys.add(key)
+            with self.subTest(workflow=path.name):
+                self.assertIn(key, locked_workflows)
+                entries = set(locked_workflows[key])
+                self.assertTrue(uses.issubset(entries), f"missing from actions.lock: {sorted(uses - entries)}")
+                for entry in entries:
+                    self.assertIn(entry, deps)
+        self.assertEqual(set(locked_workflows), expected_keys)
+
 
 if __name__ == "__main__":
     unittest.main()
