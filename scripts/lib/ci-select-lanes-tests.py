@@ -81,6 +81,11 @@ class Selection(unittest.TestCase):
         # The reusable-workflow selector picks workflows, not lanes.
         self.assertEqual(pr("scripts/ci-select-workflows"), [])
 
+    def test_pipelines_as_code_files_run_no_lane(self):
+        lanes, reason = m.select("pull_request", 0, 2, [".tekton/check.yaml", "scripts/ci-pac-job"])
+        self.assertEqual(lanes, [])
+        self.assertIn("Pipelines-as-Code", reason)
+
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
                             "scripts/lib/ledger-tests.py", "fuzz/Cargo.toml"), [])
