@@ -250,9 +250,10 @@ contract on the same path**, relaying to the compositor the way
 and no Tuna-specific backend for windows. Gating:
 
 - a `list-windows` grant with the same caller identity, prompt and
-  `allowed-clients`/`denied-clients` keys as the clipboard API's
-  `read-clipboard-history` (`org.tuna.shell.launcher`; Ohio pre-grants
-  `org.tunaos.compass`);
+  allowed/denied lists as the clipboard API's `read-clipboard-history`.
+  Both grants live in `org.tuna.shell.launcher`
+  (`list-windows-*-clients` and `clipboard-history-*-clients`), and Ohio
+  pre-grants `org.tunaos.compass`;
 - denied while locked;
 - `ActivateWindow` and `ActivateWorkspace` go through the compositor's
   normal focus path. `CloseWindow` sends `xdg_toplevel.close`, the same

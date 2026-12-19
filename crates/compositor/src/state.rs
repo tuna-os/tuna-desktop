@@ -47,6 +47,9 @@ pub struct WindowEntry {
     /// Keyboard-focus flag; mirrors [`StateModel::focused`].
     pub focused: bool,
     pub on_all_workspaces: bool,
+    /// Excluded from the shell's window lists (Alt+Tab, overview, dock)
+    /// and `ext-foreign-toplevel-list` (launcher placement rule, #1686).
+    pub skip_taskbar: bool,
 }
 
 /// A single state transition, tagged with the post-mutation revision.
@@ -55,11 +58,14 @@ pub enum StateChange {
     /// A window was inserted (carries the full entry, id included).
     WindowInserted { window: WindowEntry },
     /// A window was removed (id only; entry is gone).
-    WindowRemoved { id: u64 },
+    WindowRemoved { id: u64, skip_taskbar: bool },
     /// A window's title/workspace/flags changed (carries the new entry).
     WindowUpdated { window: WindowEntry },
     /// Keyboard focus moved (None = no window focused).
-    FocusChanged { focused: Option<u64> },
+    FocusChanged {
+        focused: Option<u64>,
+        skip_taskbar: bool,
+    },
     /// Active workspace switched; empty non-active workspaces were
     /// pruned from the list at the same revision.
     ActiveWorkspaceChanged { previous: u32, active: u32 },
@@ -104,6 +110,8 @@ pub struct WindowUpdate {
     /// Replace the active hint.
     pub active: Option<bool>,
     pub on_all_workspaces: Option<bool>,
+    /// Update whether the window is excluded from shell window lists.
+    pub skip_taskbar: Option<bool>,
 }
 
 /// Compositor-owned revisioned window/workspace/focus model.
@@ -391,6 +399,17 @@ impl StateModel {
     /// is registered in the workspace list if new. Bumps the revision and
     /// appends `WindowInserted`.
     pub fn insert(&mut self, title: &str, app_id: Option<&str>, workspace: u32) -> u64 {
+        self.insert_skipped(title, app_id, workspace, false)
+    }
+
+    /// Insert a window with an explicit `skip_taskbar` flag.
+    pub fn insert_skipped(
+        &mut self,
+        title: &str,
+        app_id: Option<&str>,
+        workspace: u32,
+        skip_taskbar: bool,
+    ) -> u64 {
         let workspace = self
             .fixed_workspace_count
             .map_or(workspace, |count| workspace.min(count - 1));
@@ -405,6 +424,7 @@ impl StateModel {
             workspace,
             active: false,
             focused: Some(id) == self.focused,
+            skip_taskbar,
         };
         self.windows.insert(id, window.clone());
         self.commit(StateChange::WindowInserted { window });
@@ -415,18 +435,27 @@ impl StateModel {
     /// id is unknown. Clearing the focused window also clears focus and
     /// appends `FocusChanged` under the same revision.
     pub fn remove(&mut self, id: u64) -> bool {
-        if self.windows.remove(&id).is_none() {
+        let Some(removed) = self.windows.remove(&id) else {
             return false;
-        }
+        };
         self.prune_workspaces();
-        self.commit(StateChange::WindowRemoved { id });
+        self.commit(StateChange::WindowRemoved {
+            id,
+            skip_taskbar: removed.skip_taskbar,
+        });
         if self.focused == Some(id) {
             self.focused = None;
             for window in self.windows.values_mut() {
                 window.focused = false;
             }
             let revision = self.revision;
-            self.push_change(revision, StateChange::FocusChanged { focused: None });
+            self.push_change(
+                revision,
+                StateChange::FocusChanged {
+                    focused: None,
+                    skip_taskbar: false,
+                },
+            );
         }
         true
     }
@@ -475,6 +504,12 @@ impl StateModel {
         if let Some(on_all_workspaces) = patch.on_all_workspaces {
             if window.on_all_workspaces != on_all_workspaces {
                 window.on_all_workspaces = on_all_workspaces;
+                changed = true;
+            }
+        }
+        if let Some(skip_taskbar) = patch.skip_taskbar {
+            if window.skip_taskbar != skip_taskbar {
+                window.skip_taskbar = skip_taskbar;
                 changed = true;
             }
         }
@@ -553,7 +588,15 @@ impl StateModel {
         for window in self.windows.values_mut() {
             window.focused = Some(window.id) == focused;
         }
-        self.commit(StateChange::FocusChanged { focused });
+        let skip_taskbar = focused.is_some_and(|id| {
+            self.windows
+                .get(&id)
+                .is_some_and(|window| window.skip_taskbar)
+        });
+        self.commit(StateChange::FocusChanged {
+            focused,
+            skip_taskbar,
+        });
         true
     }
 
@@ -611,8 +654,19 @@ impl StateModel {
     /// control hub reissues after an activation and before expiry.
     pub fn reissue(&mut self, id: Option<u64>) {
         let windows: Vec<WindowEntry> = match id {
-            Some(id) => self.windows.get(&id).cloned().into_iter().collect(),
-            None => self.windows.values().cloned().collect(),
+            Some(id) => self
+                .windows
+                .get(&id)
+                .filter(|w| !w.skip_taskbar)
+                .cloned()
+                .into_iter()
+                .collect(),
+            None => self
+                .windows
+                .values()
+                .filter(|w| !w.skip_taskbar)
+                .cloned()
+                .collect(),
         };
         for window in windows {
             self.commit(StateChange::WindowUpdated { window });
@@ -1547,5 +1601,64 @@ mod dynamic_workspace_tests {
         assert_eq!(model.active_workspace(), 0);
         assert_eq!(model.window(window).unwrap().workspace, 0);
         assert!(!model.reconcile_dynamic_workspaces(&[]));
+    }
+
+    #[test]
+    fn skip_taskbar_marks_removed_and_focus_changes_and_skips_reissue() {
+        let mut model = StateModel::new();
+        let app = model.insert("App", Some("org.example.App"), 0);
+        let rev0 = model.revision();
+        let launcher = model.insert_skipped("Compass", Some("org.tunaos.compass"), 0, true);
+        assert!(model.window(launcher).unwrap().skip_taskbar);
+
+        model.set_focused(Some(launcher));
+        model.reissue(None);
+        let changes: Vec<StateChange> = model
+            .changes_since(rev0)
+            .unwrap()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert!(changes.contains(&StateChange::FocusChanged {
+            focused: Some(launcher),
+            skip_taskbar: true,
+        }));
+        assert!(!changes.iter().any(|c| matches!(
+            c,
+            StateChange::WindowUpdated { window } if window.id == launcher
+        )));
+
+        model.remove(launcher);
+        let removed: Vec<StateChange> = model
+            .changes_since(rev0)
+            .unwrap()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert!(removed.contains(&StateChange::WindowRemoved {
+            id: launcher,
+            skip_taskbar: true,
+        }));
+
+        // Promoting an ordinary window via update also marks subsequent focus.
+        let rev1 = model.revision();
+        model.update(
+            app,
+            WindowUpdate {
+                skip_taskbar: Some(true),
+                ..Default::default()
+            },
+        );
+        model.set_focused(Some(app));
+        let post: Vec<StateChange> = model
+            .changes_since(rev1)
+            .unwrap()
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        assert!(post.contains(&StateChange::FocusChanged {
+            focused: Some(app),
+            skip_taskbar: true,
+        }));
     }
 }

@@ -83,6 +83,12 @@ pub struct Preview {
     pub active: bool,
     /// Opacity (a dragged preview fades).
     pub alpha: f32,
+    /// The card or thumbnail rectangle this miniature is drawn inside.
+    /// GNOME clips a workspace's clones to it; scroll mode lays strip
+    /// columns out past the screen edges, which would otherwise spill
+    /// over the neighbouring thumbnails and cards (#1674). `None` for
+    /// the active card's previews and anything not in a miniature.
+    pub clip: Option<Rectangle<i32, Logical>>,
 }
 
 /// The whole overview scene for one output.
@@ -304,6 +310,7 @@ pub fn drag_preview_shrinking(
     p.exact = Rectangle::new((pos.x - fx * ew, pos.y - fy * eh).into(), (ew, eh).into());
     p.scale *= k;
     p.alpha = DRAGGING_WINDOW_OPACITY;
+    p.clip = None;
     // Not a click target while it rides the pointer.
     p.active = false;
     layout.previews.push(p);
@@ -375,6 +382,9 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
             {
                 preview.rect.loc.x += offset;
                 preview.exact.loc.x += f64::from(*offset);
+                if let Some(clip) = &mut preview.clip {
+                    clip.loc.x += offset;
+                }
             }
         }
     }
@@ -692,6 +702,10 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
                 exact: lerp_exact(o.exact, t.exact, p),
                 scale: o.scale + (t.scale - o.scale) * p,
                 alpha: mix(o.alpha, t.alpha),
+                clip: match (o.clip, t.clip) {
+                    (Some(a), Some(b)) => Some(lerp_rect(a, b, p)),
+                    _ => t.clip,
+                },
                 ..*t
             },
             None if t.active => Preview {
@@ -1705,6 +1719,9 @@ pub fn transition(
             out.previews.push(Preview {
                 rect: Rectangle::new(preview.rect.loc + shift, preview.rect.size),
                 exact: Rectangle::new(preview.exact.loc + shift.to_f64(), preview.exact.size),
+                clip: preview
+                    .clip
+                    .map(|clip| Rectangle::new(clip.loc + shift, clip.size)),
                 alpha: preview.alpha * p as f32,
                 ..*preview
             });
@@ -2185,6 +2202,7 @@ pub fn layout_directed(
                 scale,
                 active: false,
                 alpha: 1.0,
+                clip: Some(rect),
             });
         }
     }
@@ -2232,6 +2250,7 @@ pub fn layout_directed(
             scale,
             active: true,
             alpha: 1.0,
+            clip: None,
         });
     }
     out
@@ -2313,6 +2332,7 @@ fn thumbnails(
                 scale,
                 active: false,
                 alpha: 1.0,
+                clip: Some(rect),
             });
         }
     }
@@ -2626,6 +2646,7 @@ pub fn app_grid_layout_directed(
                 scale,
                 active: false,
                 alpha: 1.0,
+                clip: Some(rect),
             });
         }
     }
@@ -2895,6 +2916,41 @@ mod tests {
         assert!((1152..=1154).contains(&right.loc.x), "{right:?}");
         // A press on a thumbnail switches to its workspace.
         assert_eq!(hit(&l, (690.0, 110.0).into()), OverviewHit::Workspace(2));
+    }
+
+    /// #1674: miniatures are clipped to their own thumbnail or card; the
+    /// active card's previews and a dragged one are not.
+    #[test]
+    fn miniature_previews_are_clipped_to_their_thumbnail_or_card() {
+        let windows = [
+            win(1, 0, -1458, 32, 826, 736),
+            win(2, 1, 16, 32, 616, 736),
+            win(3, 2, 16, 32, 616, 736),
+        ];
+        let l = layout(output(), 32, &[0, 1], 0, &windows);
+        for p in &l.previews {
+            if p.active {
+                assert_eq!(p.clip, None);
+                continue;
+            }
+            let owner = l
+                .thumbnails
+                .iter()
+                .chain(l.cards.iter())
+                .find(|c| c.rect.contains(p.rect.loc) || Some(c.rect) == p.clip)
+                .unwrap();
+            assert_eq!(p.clip, Some(owner.rect), "preview {}", p.id);
+        }
+        // Window 1 sits far left of the screen: its miniature starts
+        // left of thumbnail 0 but is clipped to it.
+        let off = l.previews.iter().find(|p| p.id == 1 && !p.active);
+        let thumb0 = l.thumbnails[0].rect;
+        assert!(off.is_some_and(|p| p.clip == Some(thumb0)));
+        assert!(l
+            .previews
+            .iter()
+            .filter(|p| !p.active)
+            .all(|p| p.clip.is_some()));
     }
 
     #[test]
@@ -3306,6 +3362,7 @@ mod tests {
             scale: 1.0,
             active: false,
             alpha: 1.0,
+            clip: None,
         });
 
         show_placeholder(&mut l, 1);

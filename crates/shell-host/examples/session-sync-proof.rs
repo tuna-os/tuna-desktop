@@ -134,7 +134,7 @@ fn main() {
         child(&root, &window_bin);
         return;
     }
-    let mut session = NestedSession::default_for_pid();
+    let mut session = NestedSession::first_free_socket();
     session.shell_bin = Some(std::env::current_exe().unwrap());
     session.xwayland = false;
     std::env::set_var("TUNA_SESSION_SYNC_CHILD", "1");

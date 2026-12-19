@@ -28,6 +28,16 @@
 //! title = "Keep Login Startup"
 //! ```
 //!
+//! Screenshots describe the extension in a listing, as an app's do in a
+//! software store. The first is the primary one. `file` is relative to
+//! the `screenshots` directory beside the manifest:
+//!
+//! ```toml
+//! [[screenshot]]
+//! file = "org.tuna.extensions.Tailscale/menu.png"
+//! caption = "Tailscale in Quick Settings"
+//! ```
+//!
 //! The shell reads the manifest, never the binary, to decide what to
 //! launch and what to grant. Unknown keys are refused, so a typo in a
 //! capability or a key never silently grants or drops anything.
@@ -45,6 +55,10 @@ use crate::API_VERSION;
 pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024;
 /// Most tray rules one manifest may carry.
 pub const MAX_TRAY_RULES: usize = 8;
+/// Most screenshots one manifest may carry.
+pub const MAX_SCREENSHOTS: usize = 8;
+/// The directory, beside the manifests, that screenshot files are in.
+pub const SCREENSHOTS_DIR: &str = "screenshots";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
@@ -67,6 +81,8 @@ struct Raw {
     supersedes_tray_item: Vec<SupersedeRule>,
     #[serde(default)]
     settings: Option<SettingsSpec>,
+    #[serde(default)]
+    screenshot: Vec<Screenshot>,
 }
 
 /// A validated manifest.
@@ -89,6 +105,20 @@ pub struct Manifest {
     pub supersedes_tray_items: Vec<SupersedeRule>,
     /// What the Extensions window shows as the extension's settings.
     pub settings: Option<SettingsSpec>,
+    /// Pictures for a listing, the primary one first; paths are resolved.
+    pub screenshots: Vec<Screenshot>,
+}
+
+/// One `[[screenshot]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Screenshot {
+    /// A PNG; relative to [`SCREENSHOTS_DIR`] in the file, absolute in a
+    /// parsed [`Manifest`]. Not checked to exist: a missing picture never
+    /// stops an extension running.
+    pub file: PathBuf,
+    /// One line on what the picture shows, also its accessible name.
+    pub caption: String,
 }
 
 /// Most rows one `[settings]` table may list.
@@ -299,6 +329,7 @@ impl Manifest {
         if let Some(settings) = &raw.settings {
             settings.validate()?;
         }
+        let screenshots = resolve_screenshots(raw.screenshot, path)?;
         Ok(Self {
             id: raw.id,
             name: raw.name,
@@ -311,8 +342,39 @@ impl Manifest {
             gnome_uuids: raw.gnome_uuid,
             supersedes_tray_items: raw.supersedes_tray_item,
             settings: raw.settings,
+            screenshots,
         })
     }
+}
+
+fn resolve_screenshots(list: Vec<Screenshot>, manifest: &Path) -> Result<Vec<Screenshot>, String> {
+    if list.len() > MAX_SCREENSHOTS {
+        return Err(format!("more than {MAX_SCREENSHOTS} screenshots"));
+    }
+    let dir = manifest
+        .parent()
+        .ok_or_else(|| "manifest has no directory".to_string())?
+        .join(SCREENSHOTS_DIR);
+    list.into_iter()
+        .map(|shot| {
+            let name = shot.file.display();
+            // Only plain names: a listing never reads outside the directory.
+            let plain = shot
+                .file
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)));
+            if !plain || shot.file.extension().is_none_or(|e| e != "png") {
+                return Err(format!("screenshot `{name}` is not a relative .png path"));
+            }
+            if shot.caption.trim().is_empty() || shot.caption.len() > 128 {
+                return Err(format!("screenshot `{name}`: caption must be 1-128 bytes"));
+            }
+            Ok(Screenshot {
+                file: dir.join(&shot.file),
+                caption: shot.caption,
+            })
+        })
+        .collect()
 }
 
 fn resolve_exec(exec: &str, manifest: &Path, system: bool) -> Result<PathBuf, String> {
@@ -406,6 +468,30 @@ process = "tailscale"
             "/usr/../tmp/x",
         );
         assert!(Manifest::parse(&up, &path(), true).is_err());
+    }
+
+    #[test]
+    fn screenshots_resolve_beside_the_manifest_and_are_checked() {
+        let shot = |file: &str, caption: &str| {
+            format!("{GOOD}\n[[screenshot]]\nfile = \"{file}\"\ncaption = \"{caption}\"\n")
+        };
+        let m = Manifest::parse(&shot("ts/menu.png", "Menu"), &path(), true).unwrap();
+        assert_eq!(
+            m.screenshots[0].file,
+            PathBuf::from("/usr/share/tuna/extensions/screenshots/ts/menu.png")
+        );
+        for bad in ["/etc/passwd.png", "../x.png", "a/../../x.png", "x.jpg", ""] {
+            assert!(
+                Manifest::parse(&shot(bad, "Menu"), &path(), true).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(Manifest::parse(&shot("x.png", " "), &path(), true).is_err());
+        let many = format!(
+            "{GOOD}{}",
+            "\n[[screenshot]]\nfile = \"x.png\"\ncaption = \"c\"\n".repeat(MAX_SCREENSHOTS + 1)
+        );
+        assert!(Manifest::parse(&many, &path(), true).is_err());
     }
 
     #[test]

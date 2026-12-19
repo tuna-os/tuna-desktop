@@ -253,14 +253,25 @@ class BoundNestedLogs(unittest.TestCase):
 
 
 class GtkShellUploadContract(unittest.TestCase):
-    """#1063: the required evidence must not wait behind the executables."""
+    """#1063: the required evidence must not wait behind the executables.
+
+    The gtk-shell lane runs as gtk-shell-shard jobs whose evidence the
+    gtk-shell job merges and uploads as the gtk-shell artifact. Shard 1
+    detaches the nested binaries; the gtk-shell job, which builds the
+    admitted GTK test executable, detaches it and uploads both as
+    gtk-shell-binaries.
+    """
 
     def setUp(self):
-        self.steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["gtk-shell"]["steps"]
-        self.job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["gtk-shell"]
+        jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+        self.job = jobs["gtk-shell-shard"]
+        self.steps = self.job["steps"]
+        self.aggregator = jobs["gtk-shell"]
+        self.merged_steps = self.aggregator["steps"]
 
-    def upload(self, name):
-        found = [(index, step) for index, step in enumerate(self.steps)
+    def upload(self, name, steps=None):
+        steps = self.steps if steps is None else steps
+        found = [(index, step) for index, step in enumerate(steps)
                  if "upload-artifact" in step.get("uses", "") and step["with"]["name"] == name]
         self.assertEqual(len(found), 1, name)
         return found[0]
@@ -273,37 +284,60 @@ class GtkShellUploadContract(unittest.TestCase):
         self.assertEqual(prepare["if"], "always()")
         self.assertEqual(prepare["run"].split("\n"), [
             "scripts/ci-prepare-artifacts gtk-shell-artifacts",
-            "scripts/ci-prepare-artifacts --detach gtk-shell-binaries gtk-shell-artifacts bin a11y/bin/gtk-tests",
+            "scripts/ci-prepare-artifacts --detach gtk-shell-binaries gtk-shell-artifacts bin",
             ""])
-        evidence_index, evidence = self.upload("gtk-shell")
-        binaries_index, binaries = self.upload("gtk-shell-binaries")
+        evidence_index, evidence = self.upload("gtk-shell-shard-${{ matrix.shard }}")
+        binaries_index, binaries = self.upload("gtk-shell-shard-1-binaries")
         self.assertEqual([evidence_index, binaries_index], [prepared[0] + 1, prepared[0] + 2])
         self.assertEqual(binaries_index, len(self.steps) - 1)
         self.assertEqual(evidence["with"]["path"], "gtk-shell-artifacts/")
         self.assertEqual(binaries["with"]["path"], "gtk-shell-binaries/")
+        # The gtk-shell job adds the GTK test executable, then uploads the
+        # evidence before the executables.
+        detach = [index for index, step in enumerate(self.merged_steps)
+                  if "ci-prepare-artifacts --detach" in step.get("run", "")]
+        self.assertEqual(len(detach), 1)
+        self.assertEqual(self.merged_steps[detach[0]]["run"],
+                         "scripts/ci-prepare-artifacts --detach gtk-shell-binaries gtk-shell-artifacts a11y/bin/gtk-tests")
+        download = self.merged_steps[detach[0] - 1]
+        self.assertIn("download-artifact", download["uses"])
+        self.assertEqual(download["with"], {"name": "gtk-shell-shard-1-binaries", "path": "gtk-shell-binaries"})
+        merged_index, _ = self.upload("gtk-shell", self.merged_steps)
+        all_index, _ = self.upload("gtk-shell-binaries", self.merged_steps)
+        self.assertEqual([merged_index, all_index], [detach[0] + 1, detach[0] + 2])
+        self.assertEqual(all_index, len(self.merged_steps) - 1)
 
     def test_both_uploads_are_required_and_bounded_inside_the_job_deadline(self):
-        _, evidence = self.upload("gtk-shell")
-        _, binaries = self.upload("gtk-shell-binaries")
+        _, evidence = self.upload("gtk-shell-shard-${{ matrix.shard }}")
+        _, shard_binaries = self.upload("gtk-shell-shard-1-binaries")
+        _, merged = self.upload("gtk-shell", self.merged_steps)
+        _, binaries = self.upload("gtk-shell-binaries", self.merged_steps)
         # The evidence always uploads; the executables (~300 MB) upload when
-        # the job failed and on every push, schedule and dispatch run, not on
-        # a passing pull request.
+        # the job failed and on every push, schedule and dispatch run, not
+        # on a passing pull request.
         self.assertEqual(evidence["if"], "always()")
+        self.assertEqual(merged["if"], "always()")
+        self.assertEqual(shard_binaries["if"],
+                         "${{ matrix.shard == 1 && (failure() || github.event_name != 'pull_request') }}")
         self.assertEqual(binaries["if"], "${{ failure() || github.event_name != 'pull_request' }}")
-        for step in (evidence, binaries):
+        for step in (evidence, shard_binaries, merged, binaries):
             self.assertEqual(step["with"]["if-no-files-found"], "error")
             self.assertNotIn("continue-on-error", step)
-        self.assertEqual((evidence["timeout-minutes"], binaries["timeout-minutes"]), (5, 10))
-        self.assertLess(evidence["timeout-minutes"] + binaries["timeout-minutes"], self.job["timeout-minutes"])
+        self.assertEqual((evidence["timeout-minutes"], shard_binaries["timeout-minutes"]), (5, 10))
+        self.assertLess(evidence["timeout-minutes"] + shard_binaries["timeout-minutes"], self.job["timeout-minutes"])
+        self.assertEqual((merged["timeout-minutes"], binaries["timeout-minutes"]), (5, 10))
+        self.assertLess(merged["timeout-minutes"] + binaries["timeout-minutes"], self.aggregator["timeout-minutes"])
 
     def test_the_parity_ledger_still_reads_the_evidence_upload(self):
-        _, evidence = self.upload("gtk-shell")
+        _, evidence = self.upload("gtk-shell", self.merged_steps)
         self.assertEqual(evidence["id"], "gtk_artifact")
-        self.assertEqual(self.job["outputs"]["proof_artifact_id"], "${{ steps.gtk_artifact.outputs.artifact-id }}")
+        self.assertEqual(self.aggregator["outputs"]["proof_artifact_id"],
+                         "${{ steps.gtk_artifact.outputs.artifact-id }}")
         # The executables the proofs ran from are still produced inside the evidence tree.
-        produced = "\n".join(step.get("run", "") for step in self.steps)
-        self.assertIn("gtk-shell-artifacts/a11y/bin/gtk-tests", produced)
-        self.assertIn("mkdir -p gtk-shell-artifacts/bin", produced)
+        self.assertIn("gtk-shell-artifacts/a11y/bin/gtk-tests",
+                      "\n".join(step.get("run", "") for step in self.merged_steps))
+        self.assertIn("mkdir -p gtk-shell-artifacts/bin",
+                      "\n".join(step.get("run", "") for step in self.steps))
 
 
 class GtkShellBinaryCollection(unittest.TestCase):
@@ -318,7 +352,7 @@ class GtkShellBinaryCollection(unittest.TestCase):
     EXAMPLE = "examples/tuna-bell-client"
 
     def setUp(self):
-        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["gtk-shell"]["steps"]
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["gtk-shell-shard"]["steps"]
         found = [step for step in steps if "mkdir -p gtk-shell-artifacts/bin" in step.get("run", "")]
         self.assertEqual(len(found), 1)
         self.step = found[0]
@@ -352,7 +386,8 @@ class GtkShellBinaryCollection(unittest.TestCase):
         return sorted(path.relative_to(bin_dir).as_posix() for path in bin_dir.rglob("*") if path.is_file())
 
     def test_step_always_runs_and_reads_the_job_status(self):
-        self.assertEqual(self.step["if"], "always()")
+        # In shard 1, whose binaries the gtk-shell job uploads.
+        self.assertEqual(self.step["if"], "${{ matrix.shard == 1 && always() }}")
         self.assertEqual(self.step["env"]["JOB_STATUS"], "${{ job.status }}")
 
     def test_everything_built_collects_every_binary_and_library(self):

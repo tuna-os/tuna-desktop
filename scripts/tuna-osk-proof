@@ -53,6 +53,10 @@ if [ -z "${TUNA_PROOF_PRIVATE_BUS:-}" ]; then
 fi
 unset CDPATH
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+# Settings writes wait until the shell has seen them; source before the
+# shell starts (it exports TUNA_SETTINGS_PROBE).
+# shellcheck source=scripts/lib/tuna-settings.sh
+. "$ROOT/scripts/lib/tuna-settings.sh"
 # shellcheck source=scripts/lib/tuna-state-snapshot.sh
 . "$ROOT/scripts/lib/tuna-state-snapshot.sh"
 DISPLAY_ARG=""
@@ -274,7 +278,7 @@ RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG
     echo "source $(git -C "$ROOT" rev-parse HEAD) $(git -C "$ROOT" status --short | head -c 200)"
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk" "$BIN_DIR/tuna-ibus-bridge"
 } >"$ARTIFACTS/manifest.txt" 2>&1 || fail G-OSK-SHOW "build identity failed"
-gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
 TUNA_IBUS_DEBUG=1 RUST_BACKTRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
     PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
     "$BIN_DIR/tuna-compositor" --backend winit --socket "tuna-osk-proof-$$" \
@@ -336,7 +340,7 @@ cstate '.focused_app_id == "tuna-osk-probe" and .text_input != null' "entry focu
 sleep 1.5
 "$PY" "$LIB" never "$WATCH" "$off_t" "$(now)" >"$ARTIFACTS/show-off.txt" ||
     fail G-OSK-SHOW "the keyboard showed with screen-keyboard-enabled off: $(cat "$ARTIFACTS/show-off.txt")"
-gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
 # GSettings' keyfile backend reaches the shell through file monitoring.
 sleep 3
 cstate "$OSK_GONE" 1 || fail G-OSK-SHOW "enabling alone opened the keyboard"
@@ -396,6 +400,13 @@ cstate '.focused_app_id == "tuna-osk-probe" and .text_input != null' 5 ||
     fail G-OSK-TYPE "tapping keys moved the keyboard focus off the entry"
 [ "$(focus_of)" = a ] || fail G-OSK-TYPE "the probe's focus is $(focus_of), not entry a"
 pass G-OSK-TYPE "tapped t u n a: the client's entry a reads '$(text_of a)' and keeps the focus"
+# Frames of the keyboard and its emoji page (key icons, page dots).
+scrot "$ARTIFACTS/osk-keys.png" >/dev/null 2>&1 || true
+session_tap "Emoji" G-OSK-TYPE
+sleep 0.5
+scrot "$ARTIFACTS/osk-emoji.png" >/dev/null 2>&1 || true
+session_tap "ABC" G-OSK-TYPE
+sleep 0.5
 
 # ---- G-OSK-SHIFT: Shift T u, long-press latch N A, unlatch s.
 press "$BX" "$BY" G-OSK-SHIFT
