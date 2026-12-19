@@ -163,8 +163,8 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("docs/parity-ledger.md"),
                          ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech",
-                          "remote-security", "blur-parity", "session-restore-gtk", "arch-package",
-                          "marlin-vm", "parity-ledger"])
+                          "portal-security", "remote-security", "blur-parity", "session-restore-gtk",
+                          "arch-package", "marlin-vm", "parity-ledger"])
         # The rounded-blur parity harness and the blur code it alone covers.
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js"):
@@ -502,8 +502,14 @@ class Selection(unittest.TestCase):
         for run in range(len(m.ROTATION)):
             self.assertEqual(pr("scripts/lib/tuna-service-identity-probe.c", run=run),
                              ["gtk-shell", "remote-security", "arch-package", "marlin-vm"])
-        # Control: another portal helper still rotates.
-        self.assertIn("gtk-shell", pr("scripts/lib/tuna-portal-consent.py", run=0))
+
+    def test_portal_window_proof_inputs_always_run_portal_security(self):
+        for path in ("tests/portal-reference/window_frame.py",
+                     "scripts/lib/tuna-portal-capture-client.py",
+                     "scripts/lib/tuna-portal-consent.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("portal-security", pr(path, run=run))
 
     def test_uinput_emulators_run_drm_smoke_without_rotation(self):
         # Only tuna-drm-smoke drives them; as code paths they rotated lanes
@@ -803,6 +809,7 @@ jobs:
                          {"arch-package", "portal-security", "remote-security", "niri-parity",
                           "blur-parity", "session-restore-gtk", "marlin-image", "marlin-vm",
                           "parity-ledger"})
+        self.assertEqual(lanes("portal-security"), {"portal-security", "parity-ledger"})
         self.assertEqual(lanes("check"), {"parity-ledger"})
         self.assertEqual(lanes("ci-gate"), set())
         # The journey no longer waits for check, yet its shots still feed the ledger and docs.

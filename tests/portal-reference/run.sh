@@ -59,8 +59,10 @@ export TUNA_COMPOSITOR_STATE=/out/compositor-state.json
 env -u WAYLAND_DISPLAY /candidate/usr/bin/tuna-compositor --backend winit --socket portal-proof --width 1280 --height 800 --shell-bin /candidate/usr/bin/tuna-shell-gtk >/out/compositor.log 2>&1 & compositor_pid=$!
 end=$((SECONDS + 30))
 until [ -S "$XDG_RUNTIME_DIR/portal-proof" ] && [ -s "$TUNA_COMPOSITOR_STATE" ]; do [ "$SECONDS" -lt "$end" ] || exit 1; sleep .1; done
+[ "$(readlink "/proc/$compositor_pid/exe")" = /candidate/usr/bin/tuna-compositor ]
+sha256sum "/proc/$compositor_pid/exe" > /out/running-compositor.sha256
 export WAYLAND_DISPLAY=portal-proof GDK_BACKEND=wayland
-python3 /repo/scripts/lib/tuna-test-window.py 'Portal Proof' '#3584e4' >/out/window.log 2>&1 &
+python3 /repo/scripts/lib/tuna-test-window.py 'Portal Proof' '#18b967' >/out/window.log 2>&1 &
 python3 /repo/scripts/lib/tuna-a11y-dump.py tuna-shell-gtk /out/a11y-shell.json 30
 sleep 1
 python3 /repo/scripts/lib/tuna-capture-security-client.py > /out/untrusted-denial.log
@@ -127,6 +129,29 @@ for decision in cancel grant disconnect; do
     wait "$client"
 done
 [ -s /out/grant.png ] && [ -s /out/disconnect.png ] && [ ! -f /out/cancel.png ]
+# The green Portal Proof window stays open as a decoy. This source must
+# be selected by title in the genuine window picker, not by row order.
+window_title='Portal Window Source'
+python3 /repo/scripts/lib/tuna-test-window.py "$window_title" '#d824a1' >/out/window-source.log 2>&1 & window_pid=$!
+python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/window-cancel.png cancel --window >/out/window-cancel.log 2>&1 & client=$!
+python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-window-cancel.json cancel --kind screencast
+wait "$client"
+test ! -e /out/window-cancel.png
+python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/window-grant.png window-close --window >/out/window-grant.log 2>&1 & client=$!
+python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-window-grant.json grant --kind screencast --window-title "$window_title"
+end=$((SECONDS + 30))
+until [ -s /out/window-grant.active ] && jq -e '.capture_streams == 1' "$TUNA_COMPOSITOR_STATE" >/dev/null; do
+    [ "$SECONDS" -lt "$end" ] || exit 1
+    sleep .1
+done
+python3 /repo/tests/portal-reference/window_frame.py /out/window-grant.png > /out/window-frame.json
+kill "$window_pid"
+touch /out/window-grant.revoke
+# The producer exited by SIGTERM, not by the consumer calling Session.Close.
+status=0
+wait "$window_pid" || status=$?
+[ "$status" -eq 143 ]
+wait "$client"
 # Losing the trusted backend process revokes the compositor grant itself.
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/backend-disconnect.png backend-disconnect >/out/backend-disconnect.log 2>&1 & client=$!
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-backend-disconnect.json grant
@@ -158,4 +183,7 @@ wait "$client"
 [ ! -f /out/locked.png ]
 pw-dump > /out/locked-pipewire.json
 jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] // "" | contains("tuna-screen-cast") | not))' /out/locked-pipewire.json >/dev/null
-printf '%s\n' 'GNOME51 genuine portal: Screenshot Access Deny/Allow/readable1280x800PNG and authenticated locked false-result completion with empty URI/unchanged images; untrusted/spoof denial, ScreenCast picker Cancel, Share/FD/frame, foreign owner rejection, Close and client/backend-disconnect/node removal, active external stream revoked on lock, locked denial' > /out/assertions.txt
+printf '%s\n' \
+    'GNOME51 genuine portal: Screenshot Access Deny/Allow/readable1280x800PNG and authenticated locked false-result completion with empty URI/unchanged images; untrusted/spoof denial, ScreenCast picker Cancel, Share/FD/frame, foreign owner rejection, Close and client/backend-disconnect/node removal, active external stream revoked on lock, locked denial' \
+    'G-PORTAL-WINDOW-CAST pass GNOME 51 window picker Cancel and explicit Share, decoded window-only PipeWire frame, Session.Closed and node withdrawal after source exit' \
+    > /out/assertions.txt

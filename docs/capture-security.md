@@ -10,6 +10,26 @@ The D-Bus service scans grants every 100 ms. Losing the creator connection, the 
 
 The packaged `portal-security` lane uses the installed GNOME 51 backend and portal frontend with the CI-built compositor and GTK shell. It records package versions and the exact candidate merge commit. Applications exercise real Cancel/Share consent, OpenPipeWireRemote and a decoded frame. Foreign owners, ordinary unknown callers and a forged portal name are denied. Owner Close, frontend/backend disconnect and lock remove the PipeWire node; the accepted journey requires removal within two seconds. The Ubuntu GTK lane additionally proves UI Stop and active recording revocation on lock, with unchanged accessibility goldens.
 
+`G-PORTAL-WINDOW-CAST` asks the real frontend for one window, cancels
+one request, then selects a named fixture in the GNOME picker and
+grants a fresh request. The client checks the reported source type and
+decodes a PipeWire frame. The proof rejects monitor-sized, blank, wrong
+window and mixed-source frames. Only the selected fixture process exits;
+the client must receive `Session.Closed` and see its node disappear
+without calling `Close`. The job retains the picker tree and image,
+decoded frame, portal results, node withdrawal, runtime versions, and
+candidate package and executable hashes.
+
+GNOME 51.0's [window picker](https://github.com/GNOME/xdg-desktop-portal-gnome/blob/99446c9c9d8197ac4651c5a8e1ee9eb771e1e120/src/screencastwidget.c#L656-L680)
+prefers monitors when allowed and shows only the window list when only
+windows are requested; its [backend](https://github.com/GNOME/xdg-desktop-portal-gnome/blob/99446c9c9d8197ac4651c5a8e1ee9eb771e1e120/src/gnomescreencast.c#L243-L254)
+returns window source metadata, and [Mutter](https://github.com/GNOME/mutter/blob/138a14fbeef09d49ebf5be8a0cb83b042dd5c841/src/backends/meta-screen-cast-session.c#L389)
+closes an unlinked casting session when its stream closes. This proof
+runs packaged Tuna in a private nested session, not on Marlin hardware.
+The matched [Marlin GNOME reference image](https://ghcr.io/v2/tuna-os/marlin/manifests/sha256:e94bb899f2d4a2e78e1e73adcd1a103c00ea3285b30be6dc0d68300a1378ea65)
+(linux/amd64, resolved from `marlin:gnome`) was identified but not booted
+for this comparison.
+
 Remote Desktop shares this authenticated authority and binds keyboard/pointer and linked ScreenCast grants to their original caller. RemoteDesktop.CreateSession, and only the ScreenCast session linked to that grant, additionally admit the installed root-owned gnome-remote-desktop daemon by executable identity, grd bus name and enabled Desktop Sharing GSettings (Tuna Desktop hardening; Mutter 51 has no such gate); it gets no other capture API. Its independent installed libei client must deliver real GTK key/button events, then prove node withdrawal, no further input and an empty held seat on revocation. See [Remote Desktop](remote-desktop.md) for bounds and unsupported capabilities.
 
 No grant is silent (#1162 F2). The compositor publishes mutter 51's remote access handles to the shell over the control socket (wire 0.54 `RemoteAccess`): every started ScreenCast session (plain or linked), every started RemoteDesktop session and every InputCapture session while it captures, each with its kind, id, targets (monitor, window, area or input), owner (shell, portal or grd, with its unique bus name) and whether all its streams were recorded with `is-recording`. The scan publishes a change within its 100 ms period. The shell shows GNOME 51's indicators from `js/ui/status/remoteAccess.js`: the orange `ScreenSharingIndicator` panel button ("Stop Screen Sharing") while any non-recording grant is active, shown at least five seconds, and the orange `media-record-symbolic` privacy icon for a recording grant. The shell's own recorder is a recording grant owned by the shell and keeps only its red "Stop Screencast" button, as GNOME leaves the screenshot UI's screencast out. GNOME 51 adds no quick settings item for either; the panel button is the Stop. Pressing it sends `StopRemoteAccess` for each grant it shows; the compositor accepts only a published grant and the scan revokes it permanently at once, as `meta_remote_access_handle_stop` closes its session: the stream and the PipeWire node go, the owner is told (`Closed`) and its every later call is denied. Stopping a linked ScreenCast ends its RemoteDesktop grant too. Lock still revokes every grant as before. `G-REMOTE-ACCESS-INDICATOR` (`scripts/tuna-gtk-shell-proof --remote-access-only`, and the full proof after `G-PORTAL-CONSENT`) grants a real portal share, finds the button through AT-SPI, presses it, requires node withdrawal within two seconds and the app's portal session `Closed`, then requires the button gone.

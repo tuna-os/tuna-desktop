@@ -16,6 +16,8 @@ remote = len(sys.argv) > 3 and sys.argv[3] == "remote"
 external_capture = "--external-capture" in sys.argv[3:]
 kind = sys.argv[sys.argv.index("--kind") + 1] if "--kind" in sys.argv else None
 request_exit = Path(sys.argv[sys.argv.index("--request-exit") + 1]) if "--request-exit" in sys.argv else None
+window_title = sys.argv[sys.argv.index("--window-title") + 1] if "--window-title" in sys.argv else None
+window_selected = False
 
 def require_pending_request():
     if request_exit is not None and request_exit.exists():
@@ -50,6 +52,34 @@ def require_visible_session():
 def has(acc, state):
     return acc.get_state_set().contains(state)
 
+def select_window(controls):
+    # GNOME 51 uses an activatable AdwActionRow, not a toggle button.
+    # Confirm AT-SPI focus before activating it with the nested keyboard.
+    for control in controls:
+        if control.get_name() != window_title:
+            continue
+        row = control
+        while row is not None and row.get_role() != Atspi.Role.LIST_ITEM:
+            row = row.get_parent()
+        if row is not None:
+            break
+    else:
+        return False
+    target = row.get_index_in_parent()
+    parent = row.get_parent()
+    key = "Tab"
+    for i in range(parent.get_child_count()):
+        sibling = parent.get_child_at_index(i)
+        if sibling is None:
+            continue
+        sibling.clear_cache()
+        if has(sibling, Atspi.StateType.FOCUSED):
+            key = "Return" if i == target else ("Down" if i < target else "Up")
+            break
+    require_pending_request()
+    subprocess.run(["xdotool", "key", key], check=True, timeout=3)
+    return key == "Return"
+
 def walk(acc, nodes, controls):
     try:
         showing = has(acc, Atspi.StateType.SHOWING)
@@ -75,9 +105,15 @@ while time.monotonic() < deadline:
                    and a.get_name() in button_names()]
         if not buttons: continue
         with open(out, "w") as f: json.dump(nodes, f, indent=2)
-        if not external_capture:
+        if not external_capture and not window_title:
             subprocess.run(["scrot", str(Path(out).with_suffix(".png"))], check=True)
         button = buttons[0]
+        if window_title and decision != "cancel" and not window_selected:
+            if has(button, Atspi.StateType.SENSITIVE):
+                raise RuntimeError("window-only picker enabled Share before a window was selected")
+            window_selected = select_window(controls)
+            time.sleep(.15)
+            continue
         if remote and decision != "cancel":
             interaction = [control for control in controls
                            if control.get_role_name() == "switch"
@@ -108,7 +144,7 @@ while time.monotonic() < deadline:
                 time.sleep(.05)
             else:
                 raise RuntimeError("remote interaction consent was not enabled")
-        if decision != "cancel" and not has(button, Atspi.StateType.SENSITIVE):
+        if not window_title and decision != "cancel" and not has(button, Atspi.StateType.SENSITIVE):
             for control in controls:
                 if control.get_role_name() in ("toggle button", "radio button") and control.get_name() not in ("Windows", "Screens"):
                     try:
@@ -117,6 +153,8 @@ while time.monotonic() < deadline:
                         break
                     except Exception: pass
         if has(button, Atspi.StateType.SENSITIVE):
+            if not external_capture and window_title:
+                subprocess.run(["scrot", str(Path(out).with_suffix(".png"))], check=True)
             button_name = button.get_name()
             require_visible_session()
             require_pending_request()

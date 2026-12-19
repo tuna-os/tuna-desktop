@@ -14,6 +14,8 @@ dump_module = importlib.util.module_from_spec(dump_spec)
 dump_spec.loader.exec_module(dump_module)
 out = Path(sys.argv[1])
 mode = sys.argv[2]
+window = "--window" in sys.argv[3:]
+source_type = 2 if window else 1
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 responses = {}
 def response(conn, sender, path, iface, signal, params, data):
@@ -38,18 +40,23 @@ code, result = request("CreateSession", "(a{sv})", (opts,))
 if code: raise RuntimeError("CreateSession failed " + str(code))
 session = result["session_handle"]
 opts = options("select")
-opts.update({"types": GLib.Variant("u", 1), "multiple": GLib.Variant("b", False), "cursor_mode": GLib.Variant("u", 1)})
+opts.update({"types": GLib.Variant("u", source_type), "multiple": GLib.Variant("b", False), "cursor_mode": GLib.Variant("u", 1)})
 code, result = request("SelectSources", "(oa{sv})", (session, opts))
 if code: raise RuntimeError("SelectSources failed " + str(code))
 code, result = request("Start", "(osa{sv})", (session, "", options("start")))
 out.with_suffix(".response.json").write_text(json.dumps({"mode": mode, "response": code, "results": result}, indent=2))
 if mode in ("cancel", "locked"):
     if code == 0: raise RuntimeError(mode + " unexpectedly granted capture")
+    if window and mode == "cancel" and (code != 1 or result.get("streams")):
+        raise RuntimeError(f"expected window picker cancellation, got {code}: {result}")
     print(mode + " denied with response " + str(code))
     sys.exit(0)
 if code != 0: raise RuntimeError("Start failed " + str(code))
-node = result["streams"][0][0]
-size = result["streams"][0][1].get("size")
+streams = result["streams"]
+if window and (len(streams) != 1 or streams[0][1].get("source_type") != source_type):
+    raise RuntimeError(f"expected exactly one window stream, got {streams}")
+node, stream_properties = streams[0]
+size = stream_properties.get("size")
 reply, fds = bus.call_with_unix_fd_list_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote", GLib.Variant("(oa{sv})", (session, {})), None, Gio.DBusCallFlags.NONE, 30000, None, None)
 fd = fds.get(reply.unpack()[0])
 head = "pipewiresrc fd=%d path=%s num-buffers=1 ! videoconvert" % (fd, node)
@@ -113,12 +120,13 @@ except GLib.Error:
     pass
 else:
     raise RuntimeError("another unique caller closed the granted session")
-# The user's Stop in the shell's screen sharing indicator (#1162 F2): the
-# runner presses it, then says so; the app must hear its session close.
+# When the runner withdraws the source, the actual frontend must tell its
+# client the session closed, not just stop supplying frames.
 closed = []
-if mode == "indicator-stop":
+requires_closed_signal = mode in ("indicator-stop", "window-close")
+if requires_closed_signal:
     bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Session", "Closed", session, None, Gio.DBusSignalFlags.NONE, lambda *args: closed.append(time.monotonic()), None)
-if mode in ("revoke", "backend-disconnect", "indicator-stop"):
+if mode in ("revoke", "backend-disconnect", "indicator-stop", "window-close"):
     out.with_suffix(".active").write_text(str(node))
     deadline = time.monotonic() + 30
     while not out.with_suffix(".revoke").exists() and time.monotonic() < deadline:
@@ -155,14 +163,17 @@ while time.monotonic() < deadline:
         raise RuntimeError("PipeWire withdrawal exceeded two seconds")
     if not present:
         out.with_suffix(".revoked.json").write_text(json.dumps(evidence, indent=2))
-        print("grant consumed frame from node " + str(node) + "; " + ("lock" if mode == "revoke" else "backend disconnect" if mode == "backend-disconnect" else "client disconnect" if mode == "disconnect" else "Stop Screen Sharing" if mode == "indicator-stop" else "Close") + " removed PipeWire node in " + str(round(time.monotonic() - revoked_at, 3)) + "s")
+        reason = {"revoke": "lock", "backend-disconnect": "backend disconnect",
+                  "disconnect": "client disconnect", "indicator-stop": "Stop Screen Sharing",
+                  "window-close": "shared window exit"}.get(mode, "Close")
+        print(f"grant consumed frame from node {node}; {reason} removed PipeWire node in {time.monotonic() - revoked_at:.3f}s")
         break
     time.sleep(.05)
 else: raise RuntimeError("Close retained PipeWire capture node")
-if mode == "indicator-stop":
-    deadline = time.monotonic() + 5
+if requires_closed_signal:
+    deadline = revoked_at + 5
     while not closed and time.monotonic() < deadline:
         GLib.MainContext.default().iteration(False)
         time.sleep(.01)
-    if not closed: raise RuntimeError("the app was not told Stop Screen Sharing closed its session")
-    print("the portal closed the app's session " + str(round(closed[0] - revoked_at, 3)) + "s after Stop")
+    if not closed: raise RuntimeError(f"the app did not receive Session.Closed after {reason}")
+    print(f"the portal notified the app after {reason} ({closed[0] - revoked_at:.3f}s)")
