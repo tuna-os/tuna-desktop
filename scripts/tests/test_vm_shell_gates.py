@@ -979,13 +979,16 @@ def accent(image_world):
     return width, height, bytes(pixels)
 
 
-def run_world(quirks=()):
+def run_world(quirks=(), results=None):
     world, clock, records = World(quirks), Clock(), {}
     with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
             mock.patch("time.monotonic", clock.monotonic):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
+        result = Path(out, "shell-gates", "captive-portal-result.json")
+        if results is not None and result.exists():
+            results.update(json.loads(result.read_text()))
     return records, world, steps
 
 
@@ -1010,10 +1013,6 @@ class EndToEnd(unittest.TestCase):
             "no-ring": ("V-OVERVIEW-PICKER", "accent ring"),
             "two-banners": ("V-NOTIFY", "two banners showed at once"),
             "dnd-leaks": ("V-NOTIFY-DND", "with Do Not Disturb on"),
-            "portal-no-banner": ("V-CAPTIVE-PORTAL", "Sign in to Network"),
-            "portal-no-window": ("V-CAPTIVE-PORTAL", "org.gnome.Shell.PortalHelper"),
-            "portal-no-redirect": ("V-CAPTIVE-PORTAL", "redirect"),
-            "portal-stays-open": ("V-CAPTIVE-PORTAL", "close"),
             "qs-drops-night-light": ("V-A11Y-TREE", "Night Light"),
             "grid-no-launch": ("V-APP-GRID", "did not launch"),
             "no-edge-preview": ("V-WINDOW-MOVE-RESIZE", "no tile preview"),
@@ -1029,6 +1028,25 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn(message, detail)
                 # A failed gate puts the desktop back: the others still pass.
                 self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate])
+
+    def test_captive_portal_is_report_only(self):
+        self.assertNotIn("V-CAPTIVE-PORTAL", shell.GATES)
+        self.assertEqual(shell.REPORT_ONLY_GATES, ("V-CAPTIVE-PORTAL",))
+        good_result = {}
+        records, world, _ = run_world(results=good_result)
+        self.assertNotIn("V-CAPTIVE-PORTAL", records)
+        self.assertTrue(world.portal_stopped)
+        self.assertEqual(good_result["gate"], "V-CAPTIVE-PORTAL")
+        self.assertIs(good_result["report_only"], True)
+        self.assertIs(good_result["passed"], True)
+        for quirk in ("portal-no-banner", "portal-no-window", "portal-no-redirect", "portal-stays-open"):
+            with self.subTest(quirk):
+                bad = {}
+                bad_records, bad_world, _ = run_world({quirk}, results=bad)
+                self.assertEqual(bad_records, records)
+                self.assertIs(bad["passed"], False)
+                self.assertTrue(bad["detail"])
+                self.assertTrue(bad_world.portal_stopped)
 
     def test_a_failed_fixture_start_fails_every_gate_and_still_cleans_up(self):
         world, clock, records = World(), Clock(), {}

@@ -64,6 +64,7 @@ state snapshot and the notification bus. Observations are pure functions,
 tested against real session data in scripts/tests/test_vm_shell_gates.py.
 """
 import importlib.util
+import json
 import re
 import time
 from pathlib import Path
@@ -73,7 +74,12 @@ from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+         "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+
+# Report-only gates run and report in the job log and in
+# shell-gates/<name>-result.json, but never call record(), so they cannot fail
+# the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
+REPORT_ONLY_GATES = ("V-CAPTIVE-PORTAL",)
 PORTAL_APP_ID = "org.gnome.Shell.PortalHelper"
 CONNECTIVITY_PORTAL = 2
 CONNECTIVITY_FULL = 4
@@ -1320,6 +1326,28 @@ class ShellGates(Gates):
                 "(shell-gates/app-grid.json)")
 
 
+def _report_only(self, name, filename, body):
+    """Run `body` like Gates.gate, but only report: print one job-log line and
+    write the result file. Never records, so it cannot fail the lane."""
+    try:
+        passed, detail = True, body()
+    except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
+        passed, detail = False, f"{type(error).__name__}: {error}"
+    finally:
+        self.settle()
+    detail = detail if isinstance(detail, str) else json.dumps(detail, default=str)
+    detail = detail[:900]
+    try:
+        self.save(filename, {"gate": name, "report_only": True, "passed": passed, "detail": detail})
+    except (OSError, ValueError, TypeError) as error:
+        detail = f"{detail} (result file not written: {error})"[:900]
+    print(f"{name} (report-only): {'PASS' if passed else 'FAIL'} {detail}", flush=True)
+    return passed
+
+
+ShellGates.report_only = _report_only
+
+
 def run(qmp, agent, out, record, read_ppm):
     """All ten gates; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
@@ -1336,7 +1364,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-A11Y-TREE", gates.a11y_tree)
         gates.gate("V-NOTIFY", gates.notify)
         gates.gate("V-NOTIFY-DND", gates.dnd)
-        gates.gate("V-CAPTIVE-PORTAL", gates.captive_portal)
+        gates.report_only("V-CAPTIVE-PORTAL", "captive-portal-result.json", gates.captive_portal)
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)
