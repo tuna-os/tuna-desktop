@@ -747,10 +747,12 @@ journey-shots	assertions.txt	J-WS-PREPEND
 journey-shots	assertions.txt	J-WS-PREPEND-FOCUS
 journey-shots	assertions.txt	J-WS-PREV
 journey-shots	greeter/assertions.txt	G-GREETER-A11Y-MENU
+journey-shots	greeter/assertions.txt	G-GREETER-ACCESS-DENIED
 journey-shots	greeter/assertions.txt	G-GREETER-CAPS-LOCK
 journey-shots	greeter/assertions.txt	G-GREETER-CHOICE-LIST
 journey-shots	greeter/assertions.txt	G-GREETER-CONFLICT
 journey-shots	greeter/assertions.txt	G-GREETER-CONFLICT-TIMEOUT
+journey-shots	greeter/assertions.txt	G-GREETER-FALLBACK-SESSION
 journey-shots	greeter/assertions.txt	G-GREETER-GIVE-UP
 journey-shots	greeter/assertions.txt	G-GREETER-HYGIENE
 journey-shots	greeter/assertions.txt	G-GREETER-I18N
