@@ -555,7 +555,7 @@
 #                  peek icon and re-masks revealed text live, then
 #                  restores the icon on reset
 #   G-LOCK-POWER-MENU the lock screen's Power button opens Restart… and
-#                  Power Off…, goes inert live when restart-enabled is
+#                  Power Off…, is absent while restart-enabled is
 #                  false, and opens again when re-enabled
 #   G-ACCEL        org.gnome.Shell: an allowlisted caller grabs a media key,
 #                  the key fires AcceleratorActivated, and ShowOSD shows
