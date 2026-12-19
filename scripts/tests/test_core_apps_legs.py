@@ -472,7 +472,8 @@ class Workflow(unittest.TestCase):
     def test_one_leg_job_per_declared_leg_inside_the_unchanged_job_limit(self):
         leg = self.jobs['core-apps-leg']
         self.assertEqual(leg['strategy']['matrix'], {'leg': list(legs.LEGS)})
-        self.assertIs(leg['strategy']['fail-fast'], False)
+        # fail fast on pull requests only (55c957aec); main and dispatch runs every leg
+        self.assertEqual(leg['strategy']['fail-fast'], "${{ github.event_name == 'pull_request' }}")
         self.assertEqual(leg['timeout-minutes'], 60)
         self.assertEqual(self.jobs['marlin-vm']['timeout-minutes'], 60)
         run = self.step(leg, "Complete this leg's original native Core applications")
