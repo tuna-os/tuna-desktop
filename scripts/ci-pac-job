@@ -819,7 +819,10 @@ class Job:
             for match in matches:
                 destination = target if match == base else target / match.relative_to(base)
                 if match.is_dir():
-                    shutil.copytree(match, destination, dirs_exist_ok=True, symlinks=True)
+                    # Sockets and FIFOs a proof leaves behind are not files
+                    # upload-artifact would keep either.
+                    shutil.copytree(match, destination, dirs_exist_ok=True, symlinks=True,
+                                    ignore=special_files)
                 else:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(match, destination)
@@ -854,6 +857,13 @@ class Job:
                             dirs_exist_ok=True, symlinks=True)
         print(f'downloaded {", ".join(names) or "nothing"} into {path}', flush=True)
         return True, {'download-path': str(path)}
+
+
+def special_files(directory, names):
+    import stat
+    return [name for name in names
+            if not stat.S_ISDIR(mode := os.lstat(os.path.join(directory, name)).st_mode)
+            and not stat.S_ISREG(mode) and not stat.S_ISLNK(mode)]
 
 
 def directory_bytes(path):
