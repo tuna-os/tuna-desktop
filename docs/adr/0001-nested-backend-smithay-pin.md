@@ -82,7 +82,7 @@ extending it; do not track upstream git master now.
   nothing.
 
 Re-check trigger: re-evaluate when Smithay publishes a release newer
-than 0.7.0 on crates.io, or when upstream merges colour management. At
+than the vendored one (0.7.1 as of 2026-12-18) on crates.io, or when upstream merges colour management. At
 that point rebase onto the release and drop the patches it absorbs; the
 2026-11-10 audit lists which Tuna patches have an upstream equivalent.
 
@@ -113,6 +113,17 @@ semver-less git pin and still not unblock #341.
 bounds-checked cursor copy in `backend/drm/compositor/mod.rs` that no local
 patch touches, so every patch re-applied unchanged and none was dropped.
 Details are in `third-party/smithay/ROOST-PATCH.md`. The "No Smithay release
-newer than 0.7.0" note above is superseded. Not yet done, tracked as
-follow-ups: a re-vendor cadence, upstreaming patches, a Renovate dashboard
-rule, and the other exact pins.
+newer than 0.7.0" note above is superseded. The Renovate
+dashboard rule is in `renovate.json`.
+
+### Re-vendor cadence
+
+Re-vendor `third-party/smithay` and `third-party/reis` within one month of
+each upstream release. Renovate lists both on the dependency dashboard
+(#47) awaiting approval; it does not open version-string-only PRs. A
+re-vendor replaces the tree with the release, re-applies every
+`*-PATCH.diff`, drops those upstream now covers, and updates
+`ROOST-PATCH.md`, the `=x.y.z` pin and this note in one PR.
+
+Not yet done, tracked as follow-ups: upstreaming patches, and the report on
+the other exact pins (calloop, wayland-*, rustix, postcard).
