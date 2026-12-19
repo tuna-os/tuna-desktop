@@ -52,6 +52,7 @@ spec:
       - name: select
         workspaces:
           - {name: source, workspace: source, subPath: select}
+          - {name: cache, workspace: cache}
         params:
           - {name: repo_url, value: $(params.repo_url)}
           - {name: revision, value: $(params.revision)}
@@ -60,7 +61,7 @@ spec:
           - {name: draft, value: $(params.draft)}
         taskSpec:
           params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}, {name: draft}]
-          workspaces: [{name: source}]
+          workspaces: [{name: source}, {name: cache}]
           results:
             - {name: gtk-shell, description: '"true" when the change selects the gtk-shell lane'}
           stepTemplate:
@@ -71,28 +72,62 @@ spec:
               - {name: EVENT, value: $(params.event)}
               - {name: TARGET, value: $(params.target_branch)}
               - {name: DRAFT, value: $(params.draft)}
+              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
           steps:
             - name: clone
               image: mirror.gcr.io/library/buildpack-deps:noble-scm
               computeResources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: 500m, memory: 1Gi}
+              # scripts/ci-pac-clone, verbatim (the checkout does not exist
+              # yet; test_ci_pac_job.py keeps the copies equal).
               script: |
                 #!/bin/bash
+                # ci-pac-clone — check out the tree GitHub would test, for .tekton/ runs.
+                #
+                # Usage: scripts/ci-pac-clone   (in an empty directory; this file is copied
+                # into the PipelineRun's clone step, since the checkout does not exist yet)
+                #
+                # A pull request: its head ($REV) merged into its base branch's tip
+                # ($TARGET), as refs/pull/N/merge holds. A merge-queue branch push: $REV as
+                # pushed. Writes base=<sha> to .ci-pac-base. Objects come from a bare mirror
+                # on the cache volume ($CI_PAC_CACHE/git), fetched incrementally under
+                # flock, so each task does not download the repository again; the checkout
+                # borrows its objects (git alternates), and the mirror never prunes.
                 set -euo pipefail
-                # The tree GitHub tests: a pull request's head merged into
-                # its base's tip; a merge-queue branch as pushed.
+                : "${REPO:?}" "${REV:?}" "${EVENT:?}" "${TARGET:?}" "${CI_PAC_CACHE:?}"
+                mirror="$CI_PAC_CACHE/git/tuna-desktop.git"
+                base_branch=$TARGET
+                [ "$EVENT" = pull_request ] || base_branch=main
+                mkdir -p "$CI_PAC_CACHE/git"
+                (
+                    flock 9
+                    if [ ! -d "$mirror/objects" ]; then
+                        git init -q --bare "$mirror"
+                        git -C "$mirror" config gc.auto 0
+                        git -C "$mirror" config core.compression 1
+                    fi
+                    for attempt in 1 2 3; do
+                        git -C "$mirror" fetch -q --no-tags "$REPO" \
+                            "+refs/heads/$base_branch:refs/heads/$base_branch" "$REV" && break
+                        [ "$attempt" = 3 ] && exit 1
+                        sleep 10
+                    done
+                    # Keep the fetched head reachable so nothing ever drops it.
+                    git -C "$mirror" update-ref "refs/pac/$REV" "$REV"
+                ) 9>"$CI_PAC_CACHE/git/mirror.lock"
+
                 git init -q .
+                echo "$mirror/objects" > .git/objects/info/alternates
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                git fetch -q --no-tags "$mirror" "+refs/heads/$base_branch:refs/remotes/origin/$base_branch"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
@@ -169,22 +204,55 @@ spec:
               computeResources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: 500m, memory: 1Gi}
+              # scripts/ci-pac-clone, verbatim (the checkout does not exist
+              # yet; test_ci_pac_job.py keeps the copies equal).
               script: |
                 #!/bin/bash
+                # ci-pac-clone — check out the tree GitHub would test, for .tekton/ runs.
+                #
+                # Usage: scripts/ci-pac-clone   (in an empty directory; this file is copied
+                # into the PipelineRun's clone step, since the checkout does not exist yet)
+                #
+                # A pull request: its head ($REV) merged into its base branch's tip
+                # ($TARGET), as refs/pull/N/merge holds. A merge-queue branch push: $REV as
+                # pushed. Writes base=<sha> to .ci-pac-base. Objects come from a bare mirror
+                # on the cache volume ($CI_PAC_CACHE/git), fetched incrementally under
+                # flock, so each task does not download the repository again; the checkout
+                # borrows its objects (git alternates), and the mirror never prunes.
                 set -euo pipefail
-                # The tree GitHub tests: a pull request's head merged into
-                # its base's tip; a merge-queue branch as pushed.
+                : "${REPO:?}" "${REV:?}" "${EVENT:?}" "${TARGET:?}" "${CI_PAC_CACHE:?}"
+                mirror="$CI_PAC_CACHE/git/tuna-desktop.git"
+                base_branch=$TARGET
+                [ "$EVENT" = pull_request ] || base_branch=main
+                mkdir -p "$CI_PAC_CACHE/git"
+                (
+                    flock 9
+                    if [ ! -d "$mirror/objects" ]; then
+                        git init -q --bare "$mirror"
+                        git -C "$mirror" config gc.auto 0
+                        git -C "$mirror" config core.compression 1
+                    fi
+                    for attempt in 1 2 3; do
+                        git -C "$mirror" fetch -q --no-tags "$REPO" \
+                            "+refs/heads/$base_branch:refs/heads/$base_branch" "$REV" && break
+                        [ "$attempt" = 3 ] && exit 1
+                        sleep 10
+                    done
+                    # Keep the fetched head reachable so nothing ever drops it.
+                    git -C "$mirror" update-ref "refs/pac/$REV" "$REV"
+                ) 9>"$CI_PAC_CACHE/git/mirror.lock"
+
                 git init -q .
+                echo "$mirror/objects" > .git/objects/info/alternates
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                git fetch -q --no-tags "$mirror" "+refs/heads/$base_branch:refs/remotes/origin/$base_branch"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
@@ -260,22 +328,55 @@ spec:
               computeResources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: 500m, memory: 1Gi}
+              # scripts/ci-pac-clone, verbatim (the checkout does not exist
+              # yet; test_ci_pac_job.py keeps the copies equal).
               script: |
                 #!/bin/bash
+                # ci-pac-clone — check out the tree GitHub would test, for .tekton/ runs.
+                #
+                # Usage: scripts/ci-pac-clone   (in an empty directory; this file is copied
+                # into the PipelineRun's clone step, since the checkout does not exist yet)
+                #
+                # A pull request: its head ($REV) merged into its base branch's tip
+                # ($TARGET), as refs/pull/N/merge holds. A merge-queue branch push: $REV as
+                # pushed. Writes base=<sha> to .ci-pac-base. Objects come from a bare mirror
+                # on the cache volume ($CI_PAC_CACHE/git), fetched incrementally under
+                # flock, so each task does not download the repository again; the checkout
+                # borrows its objects (git alternates), and the mirror never prunes.
                 set -euo pipefail
-                # The tree GitHub tests: a pull request's head merged into
-                # its base's tip; a merge-queue branch as pushed.
+                : "${REPO:?}" "${REV:?}" "${EVENT:?}" "${TARGET:?}" "${CI_PAC_CACHE:?}"
+                mirror="$CI_PAC_CACHE/git/tuna-desktop.git"
+                base_branch=$TARGET
+                [ "$EVENT" = pull_request ] || base_branch=main
+                mkdir -p "$CI_PAC_CACHE/git"
+                (
+                    flock 9
+                    if [ ! -d "$mirror/objects" ]; then
+                        git init -q --bare "$mirror"
+                        git -C "$mirror" config gc.auto 0
+                        git -C "$mirror" config core.compression 1
+                    fi
+                    for attempt in 1 2 3; do
+                        git -C "$mirror" fetch -q --no-tags "$REPO" \
+                            "+refs/heads/$base_branch:refs/heads/$base_branch" "$REV" && break
+                        [ "$attempt" = 3 ] && exit 1
+                        sleep 10
+                    done
+                    # Keep the fetched head reachable so nothing ever drops it.
+                    git -C "$mirror" update-ref "refs/pac/$REV" "$REV"
+                ) 9>"$CI_PAC_CACHE/git/mirror.lock"
+
                 git init -q .
+                echo "$mirror/objects" > .git/objects/info/alternates
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                git fetch -q --no-tags "$mirror" "+refs/heads/$base_branch:refs/remotes/origin/$base_branch"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
@@ -351,22 +452,55 @@ spec:
               computeResources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: 500m, memory: 1Gi}
+              # scripts/ci-pac-clone, verbatim (the checkout does not exist
+              # yet; test_ci_pac_job.py keeps the copies equal).
               script: |
                 #!/bin/bash
+                # ci-pac-clone — check out the tree GitHub would test, for .tekton/ runs.
+                #
+                # Usage: scripts/ci-pac-clone   (in an empty directory; this file is copied
+                # into the PipelineRun's clone step, since the checkout does not exist yet)
+                #
+                # A pull request: its head ($REV) merged into its base branch's tip
+                # ($TARGET), as refs/pull/N/merge holds. A merge-queue branch push: $REV as
+                # pushed. Writes base=<sha> to .ci-pac-base. Objects come from a bare mirror
+                # on the cache volume ($CI_PAC_CACHE/git), fetched incrementally under
+                # flock, so each task does not download the repository again; the checkout
+                # borrows its objects (git alternates), and the mirror never prunes.
                 set -euo pipefail
-                # The tree GitHub tests: a pull request's head merged into
-                # its base's tip; a merge-queue branch as pushed.
+                : "${REPO:?}" "${REV:?}" "${EVENT:?}" "${TARGET:?}" "${CI_PAC_CACHE:?}"
+                mirror="$CI_PAC_CACHE/git/tuna-desktop.git"
+                base_branch=$TARGET
+                [ "$EVENT" = pull_request ] || base_branch=main
+                mkdir -p "$CI_PAC_CACHE/git"
+                (
+                    flock 9
+                    if [ ! -d "$mirror/objects" ]; then
+                        git init -q --bare "$mirror"
+                        git -C "$mirror" config gc.auto 0
+                        git -C "$mirror" config core.compression 1
+                    fi
+                    for attempt in 1 2 3; do
+                        git -C "$mirror" fetch -q --no-tags "$REPO" \
+                            "+refs/heads/$base_branch:refs/heads/$base_branch" "$REV" && break
+                        [ "$attempt" = 3 ] && exit 1
+                        sleep 10
+                    done
+                    # Keep the fetched head reachable so nothing ever drops it.
+                    git -C "$mirror" update-ref "refs/pac/$REV" "$REV"
+                ) 9>"$CI_PAC_CACHE/git/mirror.lock"
+
                 git init -q .
+                echo "$mirror/objects" > .git/objects/info/alternates
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                git fetch -q --no-tags "$mirror" "+refs/heads/$base_branch:refs/remotes/origin/$base_branch"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
@@ -442,22 +576,55 @@ spec:
               computeResources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: 500m, memory: 1Gi}
+              # scripts/ci-pac-clone, verbatim (the checkout does not exist
+              # yet; test_ci_pac_job.py keeps the copies equal).
               script: |
                 #!/bin/bash
+                # ci-pac-clone — check out the tree GitHub would test, for .tekton/ runs.
+                #
+                # Usage: scripts/ci-pac-clone   (in an empty directory; this file is copied
+                # into the PipelineRun's clone step, since the checkout does not exist yet)
+                #
+                # A pull request: its head ($REV) merged into its base branch's tip
+                # ($TARGET), as refs/pull/N/merge holds. A merge-queue branch push: $REV as
+                # pushed. Writes base=<sha> to .ci-pac-base. Objects come from a bare mirror
+                # on the cache volume ($CI_PAC_CACHE/git), fetched incrementally under
+                # flock, so each task does not download the repository again; the checkout
+                # borrows its objects (git alternates), and the mirror never prunes.
                 set -euo pipefail
-                # The tree GitHub tests: a pull request's head merged into
-                # its base's tip; a merge-queue branch as pushed.
+                : "${REPO:?}" "${REV:?}" "${EVENT:?}" "${TARGET:?}" "${CI_PAC_CACHE:?}"
+                mirror="$CI_PAC_CACHE/git/tuna-desktop.git"
+                base_branch=$TARGET
+                [ "$EVENT" = pull_request ] || base_branch=main
+                mkdir -p "$CI_PAC_CACHE/git"
+                (
+                    flock 9
+                    if [ ! -d "$mirror/objects" ]; then
+                        git init -q --bare "$mirror"
+                        git -C "$mirror" config gc.auto 0
+                        git -C "$mirror" config core.compression 1
+                    fi
+                    for attempt in 1 2 3; do
+                        git -C "$mirror" fetch -q --no-tags "$REPO" \
+                            "+refs/heads/$base_branch:refs/heads/$base_branch" "$REV" && break
+                        [ "$attempt" = 3 ] && exit 1
+                        sleep 10
+                    done
+                    # Keep the fetched head reachable so nothing ever drops it.
+                    git -C "$mirror" update-ref "refs/pac/$REV" "$REV"
+                ) 9>"$CI_PAC_CACHE/git/mirror.lock"
+
                 git init -q .
+                echo "$mirror/objects" > .git/objects/info/alternates
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                git fetch -q --no-tags "$mirror" "+refs/heads/$base_branch:refs/remotes/origin/$base_branch"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
@@ -533,22 +700,55 @@ spec:
               computeResources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: 500m, memory: 1Gi}
+              # scripts/ci-pac-clone, verbatim (the checkout does not exist
+              # yet; test_ci_pac_job.py keeps the copies equal).
               script: |
                 #!/bin/bash
+                # ci-pac-clone — check out the tree GitHub would test, for .tekton/ runs.
+                #
+                # Usage: scripts/ci-pac-clone   (in an empty directory; this file is copied
+                # into the PipelineRun's clone step, since the checkout does not exist yet)
+                #
+                # A pull request: its head ($REV) merged into its base branch's tip
+                # ($TARGET), as refs/pull/N/merge holds. A merge-queue branch push: $REV as
+                # pushed. Writes base=<sha> to .ci-pac-base. Objects come from a bare mirror
+                # on the cache volume ($CI_PAC_CACHE/git), fetched incrementally under
+                # flock, so each task does not download the repository again; the checkout
+                # borrows its objects (git alternates), and the mirror never prunes.
                 set -euo pipefail
-                # The tree GitHub tests: a pull request's head merged into
-                # its base's tip; a merge-queue branch as pushed.
+                : "${REPO:?}" "${REV:?}" "${EVENT:?}" "${TARGET:?}" "${CI_PAC_CACHE:?}"
+                mirror="$CI_PAC_CACHE/git/tuna-desktop.git"
+                base_branch=$TARGET
+                [ "$EVENT" = pull_request ] || base_branch=main
+                mkdir -p "$CI_PAC_CACHE/git"
+                (
+                    flock 9
+                    if [ ! -d "$mirror/objects" ]; then
+                        git init -q --bare "$mirror"
+                        git -C "$mirror" config gc.auto 0
+                        git -C "$mirror" config core.compression 1
+                    fi
+                    for attempt in 1 2 3; do
+                        git -C "$mirror" fetch -q --no-tags "$REPO" \
+                            "+refs/heads/$base_branch:refs/heads/$base_branch" "$REV" && break
+                        [ "$attempt" = 3 ] && exit 1
+                        sleep 10
+                    done
+                    # Keep the fetched head reachable so nothing ever drops it.
+                    git -C "$mirror" update-ref "refs/pac/$REV" "$REV"
+                ) 9>"$CI_PAC_CACHE/git/mirror.lock"
+
                 git init -q .
+                echo "$mirror/objects" > .git/objects/info/alternates
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                git fetch -q --no-tags "$mirror" "+refs/heads/$base_branch:refs/remotes/origin/$base_branch"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
@@ -624,22 +824,55 @@ spec:
               computeResources:
                 requests: {cpu: 100m, memory: 256Mi}
                 limits: {cpu: 500m, memory: 1Gi}
+              # scripts/ci-pac-clone, verbatim (the checkout does not exist
+              # yet; test_ci_pac_job.py keeps the copies equal).
               script: |
                 #!/bin/bash
+                # ci-pac-clone — check out the tree GitHub would test, for .tekton/ runs.
+                #
+                # Usage: scripts/ci-pac-clone   (in an empty directory; this file is copied
+                # into the PipelineRun's clone step, since the checkout does not exist yet)
+                #
+                # A pull request: its head ($REV) merged into its base branch's tip
+                # ($TARGET), as refs/pull/N/merge holds. A merge-queue branch push: $REV as
+                # pushed. Writes base=<sha> to .ci-pac-base. Objects come from a bare mirror
+                # on the cache volume ($CI_PAC_CACHE/git), fetched incrementally under
+                # flock, so each task does not download the repository again; the checkout
+                # borrows its objects (git alternates), and the mirror never prunes.
                 set -euo pipefail
-                # The tree GitHub tests: a pull request's head merged into
-                # its base's tip; a merge-queue branch as pushed.
+                : "${REPO:?}" "${REV:?}" "${EVENT:?}" "${TARGET:?}" "${CI_PAC_CACHE:?}"
+                mirror="$CI_PAC_CACHE/git/tuna-desktop.git"
+                base_branch=$TARGET
+                [ "$EVENT" = pull_request ] || base_branch=main
+                mkdir -p "$CI_PAC_CACHE/git"
+                (
+                    flock 9
+                    if [ ! -d "$mirror/objects" ]; then
+                        git init -q --bare "$mirror"
+                        git -C "$mirror" config gc.auto 0
+                        git -C "$mirror" config core.compression 1
+                    fi
+                    for attempt in 1 2 3; do
+                        git -C "$mirror" fetch -q --no-tags "$REPO" \
+                            "+refs/heads/$base_branch:refs/heads/$base_branch" "$REV" && break
+                        [ "$attempt" = 3 ] && exit 1
+                        sleep 10
+                    done
+                    # Keep the fetched head reachable so nothing ever drops it.
+                    git -C "$mirror" update-ref "refs/pac/$REV" "$REV"
+                ) 9>"$CI_PAC_CACHE/git/mirror.lock"
+
                 git init -q .
+                echo "$mirror/objects" > .git/objects/info/alternates
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                git fetch -q --no-tags "$mirror" "+refs/heads/$base_branch:refs/remotes/origin/$base_branch"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac

@@ -195,6 +195,17 @@ class WorkflowSync(unittest.TestCase):
         self.assertNotIn('libgtk4-layer-shell-dev', packages)
         self.assertNotIn('podman', packages)
 
+    def test_every_clone_step_is_ci_pac_clone(self):
+        """The clone step runs before the checkout exists, so each
+        PipelineRun carries scripts/ci-pac-clone inline; keep them equal."""
+        script = (ROOT / 'scripts/ci-pac-clone').read_text().strip()
+        for path in (ROOT / '.tekton').glob('*.yaml'):
+            tasks = m.load_yaml(path)['spec']['pipelineSpec']['tasks']
+            for task in tasks:
+                clone = [st for st in task['taskSpec']['steps'] if st['name'] == 'clone']
+                self.assertEqual(len(clone), 1, f'{path.name} {task["name"]}')
+                self.assertEqual(clone[0]['script'].strip(), script, f'{path.name} {task["name"]}')
+
     def test_every_action_of_a_pac_job_has_a_cluster_mapping(self):
         jobs = m.load_yaml(ROOT / '.github/workflows/ci.yml')['jobs']
         mapped = {'actions/checkout', 'dtolnay/rust-toolchain', 'Swatinem/rust-cache',
