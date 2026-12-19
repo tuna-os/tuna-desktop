@@ -99,9 +99,17 @@ tested on virtual KMS in CI; physical GPU qualification is still open.
   ```
 
   It verifies the image signature before downloading and refuses an
-  unsigned build; the current `marlin:tuna` build is unsigned, so until a
-  signed one publishes use one of the routes below
+  unsigned build. The trial boots Ohio (`ghcr.io/tuna-os/ohio:stable`),
+  the published stable image that ships Tuna Desktop
   ([details](docs/install.md#test-drive-in-a-vm-one-command)).
+
+- **Install Ohio** on real hardware, the TunaOS image that ships Tuna
+  Desktop: [build the live ISO in your browser with Ohio filled in](https://iso.tunaos.org/?image=ghcr.io/tuna-os/ohio:stable),
+  download it, and write it to a USB stick with balenaEtcher. There is no
+  direct `.iso` file to download; the ISO is built from the published
+  image. Ohio is also listed on the [download page](https://tunaos.org/download#ohio),
+  and the [Ohio repo](https://github.com/tuna-os/ohio#get-ohio) covers the
+  same routes plus `bootc switch` and Escape Hatch.
 
 - **On other distros** (packaging from #1365; none is published yet, so
   build from this checkout):
