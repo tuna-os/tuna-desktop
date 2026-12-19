@@ -81,6 +81,48 @@ class StartupAnimProofTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             m.assert_rgb_close((34, 34, 38), (56, 56, 61), "mismatch")
 
+    def test_session_ready_uses_gtk_panel_namespace(self):
+        # A live-shaped state doc: the GTK shell advertises its panel as
+        # "tuna-panel". The legacy "tuna-shell-panel" never appears under
+        # tuna-shell-gtk, so a doc with only the legacy panel is not ready.
+        doc = {
+            "animation_clock_manual": True,
+            "overview_open": True,
+            "overview_progress": 1.0,
+            "layers": [
+                {"namespace": "tuna-shell-overview", "rect": [540, -40, 200, 200]},
+                {"namespace": "tuna-shell-dash", "rect": [540, 700, 200, 200]},
+                {"namespace": "tuna-panel", "rect": [0, 0, 1280, 32]},
+            ],
+        }
+        self.assertTrue(m.session_ready(doc))
+        legacy = dict(doc)
+        legacy["layers"] = [
+            {"namespace": "tuna-shell-overview", "rect": [540, -40, 200, 200]},
+            {"namespace": "tuna-shell-dash", "rect": [540, 700, 200, 200]},
+            {"namespace": "tuna-shell-panel", "rect": [0, 0, 1280, 32]},
+        ]
+        self.assertFalse(m.session_ready(legacy))
+
+    def test_session_ready_requires_overview_and_manual_clock(self):
+        base = {
+            "animation_clock_manual": True,
+            "overview_open": True,
+            "overview_progress": 1.0,
+            "layers": [
+                {"namespace": "tuna-shell-overview", "rect": [540, -40, 200, 200]},
+                {"namespace": "tuna-shell-dash", "rect": [540, 700, 200, 200]},
+                {"namespace": "tuna-panel", "rect": [0, 0, 1280, 32]},
+            ],
+        }
+        self.assertFalse(m.session_ready({**base, "animation_clock_manual": False}))
+        self.assertFalse(m.session_ready({**base, "overview_open": False}))
+        self.assertFalse(m.session_ready({**base, "overview_progress": 0.5}))
+        no_dash = {**base, "layers": [layer for layer in base["layers"] if layer["namespace"] != "tuna-shell-dash"]}
+        self.assertFalse(m.session_ready(no_dash))
+        # A desktop-first session needs no overview.
+        self.assertTrue(m.session_ready({**base, "overview_open": False}, startup_overview=False))
+
 
 if __name__ == "__main__":
     unittest.main()

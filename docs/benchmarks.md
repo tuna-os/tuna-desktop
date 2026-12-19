@@ -82,7 +82,7 @@ executable among the session user's processes:
   `gnome-shell-calendar-server`, `gnome-shell-portal-helper` and the `gjs`
   `org.gnome.Shell.*` services (Notifications, ScreenSaver).
 - **Tuna:** every `tuna-*` process (`tuna-compositor`, `tuna-shell-gtk`,
-  `tuna-shell-host`, `tuna-ibus-bridge`, `tuna-x11-frames`,
+  `tuna-ibus-bridge`, `tuna-x11-frames`,
   `tuna-wallpaper-svg`) except `tuna-session` and `tuna-greeter`, and its
   `Xwayland`.
 

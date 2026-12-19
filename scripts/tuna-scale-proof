@@ -15,6 +15,10 @@
 #              requests are drawn with GNOME 51's own pixels: each capture
 #              matches tests/gnome-reference/cursor (GNOME Shell 51's
 #              librsvg sprites) at the hotspot within 2 levels (#1523)
+#   S-X11-SCALE  the compositor owns org.gnome.Mutter.X11 and serves
+#              UiScalingFactor, the ceiling of the largest logical scale,
+#              so gsd-xsettings gives X11 clients the monitor scale
+#              instead of falling back to 1 (#1841)
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -141,6 +145,30 @@ logical_w="$(awk -v w="$WIDTH" -v s="$SCALE" 'BEGIN { printf "%d", int(w / s + 0
 cstate ".layers | any(.namespace == \"tuna-panel\" and .rect == [0, 0, $logical_w, 32])" "panel" 60 ||
     fail S-LOGICAL "the top bar is not $logical_w logical pixels wide"
 pass S-LOGICAL "layout is logical: the top bar spans $logical_w = $WIDTH / $SCALE"
+
+# --- S-X11-SCALE (#1841): the compositor owns org.gnome.Mutter.X11 and
+# serves UiScalingFactor, the ceiling of the largest logical scale, so
+# gsd-xsettings gives X11 clients the monitor scale instead of falling
+# back to 1. Without the owner the Get call fails with NameHasNoOwner,
+# which is exactly the reported failure; at scale 1 the value is 1
+# either way, so the 1.25/1.5/2 runs are the ones that prove the value.
+expected_factor="$(awk -v s="$SCALE" 'BEGIN { c = int(s); print (s == c) ? c : c + 1 }')"
+factor=""
+end=$(($(date +%s) + 15))
+while [ "$(date +%s)" -le "$end" ]; do
+    if factor="$(gdbus call --session --dest org.gnome.Mutter.X11 --object-path /org/gnome/Mutter/X11 --method org.freedesktop.DBus.Properties.Get org.gnome.Mutter.X11 UiScalingFactor 2>/dev/null)"; then
+        break
+    fi
+    sleep 0.3
+done
+[ -n "$factor" ] || fail S-X11-SCALE "org.gnome.Mutter.X11 has no owner after 15 s at scale $SCALE"
+# gdbus prints a Properties.Get variant without its type tag
+# ("(<1>,)", not "(<int32 1>,)") on this GLib, so accept both
+# renderings; the served type is still int32, as the unit test and
+# the introspection assertion in mutter.rs prove.
+[ "$factor" = "(<$expected_factor>,)" ] || [ "$factor" = "(<int32 $expected_factor>,)" ] ||
+    fail S-X11-SCALE "UiScalingFactor is $factor, not $expected_factor at scale $SCALE"
+pass S-X11-SCALE "the compositor serves UiScalingFactor $expected_factor at scale $SCALE"
 
 sleep 2
 scrot "$ARTIFACTS/01-panel.png" >/dev/null

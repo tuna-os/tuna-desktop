@@ -2,23 +2,28 @@
 resolver = "2"
 exclude = ["third-party/reis", "third-party/smithay"]
 members = [
+    "crates/agent",
     "crates/auth-prompt",
     "crates/background",
     "crates/backlight",
     "crates/compositor",
+    "crates/crash-agent",
     "crates/extension",
     "crates/extension-ports",
     "crates/gdm",
     "crates/greeter",
     "crates/identityd",
     "crates/ibus",
+    "crates/dictation",
     "crates/osk",
     "crates/output",
+    "crates/portal-accounts",
     "crates/shell-control-schema",
     "crates/shell-host",
     "crates/shell-gtk",
     "crates/wallpaper",
     "crates/magnifier",
+    "crates/mcp",
     "crates/wallpaper-svg",
     "crates/x11-frames",
 ]
@@ -29,7 +34,7 @@ members = [
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-smithay = { version = "=0.7.0", default-features = false, features = ["wayland_frontend", "backend_winit", "desktop"] }
+smithay = { version = "=0.7.1", default-features = false, features = ["wayland_frontend", "backend_winit", "desktop"] }
 calloop = "=0.14.5"
 wayland-protocols = "=0.32.13"
 wayland-protocols-wlr = "=0.3.12"
@@ -61,7 +66,6 @@ zbus = "6"
 image = "0.25"
 jxl-oxide = { version = "0.12", default-features = false, features = ["rayon", "moxcms"] }
 resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
-rhai = "1.26"
 
 # Wallpaper decoding runs in debug builds too (proofs, nested sessions):
 # unoptimised, GNOME's 4K JPEG XL defaults take tens of seconds. The

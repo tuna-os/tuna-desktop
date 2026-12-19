@@ -34,14 +34,15 @@ tuna-compositor: nested Tuna Desktop session (001 developer preview)
 
 Usage: tuna-compositor [--backend auto|winit|drm] [--socket NAME] [--width W] [--height H] [--shell-bin PATH] [--xwayland] [--startup-overview] [--screen-reader] [--greeter] [--initial-setup]
 
-Starts one isolated nested Wayland session on a private
-socket (default tuna-nested-<pid>) and drives it until the
-window closes. --backend auto (default) runs nested when a
+Starts one Wayland session on the first free wayland-N
+socket in XDG_RUNTIME_DIR (wayland-0 at login, wayland-1
+nested inside one, as Mutter picks it; --socket names
+one instead) and drives it until the window closes. --backend auto (default) runs nested when a
 host Wayland/X display exists and as a DRM/KMS hardware
 session otherwise (from GDM or a TTY; needs a seat
 from logind or seatd). --width/--height apply to nested runs.
 The shell binary (default: TUNA_SHELL_BIN, else the
-tuna-shell-host sibling) is spawned supervised with a
+tuna-shell-gtk sibling) is spawned supervised with a
 finite restart budget; WAYLAND_DISPLAY is configured for
 supervised children without mutating process environment.
 --startup-overview opens the overview at start, as GNOME
@@ -72,7 +73,7 @@ fn parse_args(
         match arg.as_str() {
             "--socket" => {
                 if let Some(name) = args.next() {
-                    session.socket_name = name;
+                    session.socket_name = Some(name);
                 }
             }
             "--width" => {
@@ -175,7 +176,7 @@ fn main() -> ExitCode {
         Some(_) => {}
         None => eprintln!("tuna-compositor: open-file limit unchanged (could not raise it)"),
     }
-    let mut session = NestedSession::default_for_pid();
+    let mut session = NestedSession::first_free_socket();
     session.xwayland = tuna_compositor::runtime::xwayland_wanted(
         std::env::var_os("TUNA_XWAYLAND"),
         std::env::var_os("PATH"),
@@ -198,7 +199,12 @@ fn main() -> ExitCode {
     }
     println!(
         "tuna-compositor: nested session on {} ({}x{})",
-        session.socket_name, session.width, session.height
+        session
+            .socket_name
+            .as_deref()
+            .unwrap_or("the first free wayland-N"),
+        session.width,
+        session.height
     );
     match run(&session) {
         Ok(stats) => {

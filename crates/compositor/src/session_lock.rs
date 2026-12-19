@@ -321,6 +321,58 @@ impl State {
             .any(|(s, _)| self.approved_lock_surface(s))
     }
 
+    /// Where `surface`, a lock surface, sits in the global space: the
+    /// origin of the output it covers, so locked pointer, touch and
+    /// tablet input reach it in its own coordinates on any output, not
+    /// only one at `(0, 0)` (#1879).
+    pub fn lock_surface_origin(
+        &self,
+        surface: &WlSurface,
+    ) -> smithay::utils::Point<f64, smithay::utils::Logical> {
+        let output = self
+            .lock_protocol
+            .surfaces
+            .iter()
+            .find(|(lock, _)| lock.wl_surface() == surface)
+            .map(|(_, name)| name.as_str());
+        let (x, y) = output.map_or((0, 0), |name| self.loc_for_output(Some(name)));
+        (f64::from(x), f64::from(y)).into()
+    }
+
+    /// Whether the pointer is on an approved lock surface, so the lock
+    /// client's own cursor request applies (#1879).
+    pub fn pointer_on_lock_surface(&self) -> bool {
+        let Some(focus) = self
+            .seat
+            .get_pointer()
+            .and_then(|pointer| pointer.current_focus())
+        else {
+            return false;
+        };
+        self.lock_surfaces().contains(&focus)
+    }
+
+    /// Forget the session's cursor requests as the lock engages: a
+    /// window's hidden or custom cursor, or a tablet tool's, never shows
+    /// over the lock screen, which shows the arrow until the lock client
+    /// sets its own (#1879).
+    pub fn forget_session_cursors(&mut self) {
+        self.cursor_image = smithay::input::pointer::CursorImageStatus::default_named();
+        self.tablet_cursor_images.clear();
+    }
+
+    /// Whether `image` is a cursor surface of the approved lock client.
+    /// A tool's shape or hidden request carries no client, so while
+    /// locked only the lock client's own surface replaces the arrow
+    /// (#1879).
+    pub fn lock_client_cursor(&self, image: &smithay::input::pointer::CursorImageStatus) -> bool {
+        let smithay::input::pointer::CursorImageStatus::Surface(surface) = image else {
+            return false;
+        };
+        let client = surface.client().map(|c| c.id());
+        client.is_some() && client == self.lock_protocol.owner
+    }
+
     /// Whether the lock client asked to unlock since the last check.
     pub fn take_client_unlock(&mut self) -> bool {
         std::mem::take(&mut self.lock_protocol.client_unlocked)

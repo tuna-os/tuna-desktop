@@ -162,9 +162,9 @@ class UserHelpers(unittest.TestCase):
                     'XDG_RUNTIME_DIR': '/run/user/1001',
                     'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1001/bus'}})
         with patch.object(soak.os, 'getgrouplist', return_value=[1002, 1003]):
-            native = soak.user_context(self.account, 'tuna-nested-123')
+            native = soak.user_context(self.account, 'wayland-0')
         self.assertEqual(native, context | {
-            'env': context['env'] | {'WAYLAND_DISPLAY': 'tuna-nested-123'}})
+            'env': context['env'] | {'WAYLAND_DISPLAY': 'wayland-0'}})
 
     def test_all_health_calls_use_direct_credentials_without_pam_wrappers(self):
         context = {'user': 1001, 'group': 1002, 'extra_groups': [1002], 'env': {}}

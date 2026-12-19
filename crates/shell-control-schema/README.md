@@ -147,14 +147,15 @@ before decoding.
 - Colour filter (0.74): `InputSettings.color_filter` carries Tuna's
   colour-vision filter (`org.tuna.shell.color-filter`, #1643), drawn by
   the compositor as a screen-wide colour transform.
-- Clipboard history (0.75): `CommandKind::SetClipboardHistory { enabled,
+- Clipboard history (0.75, extended 0.80): `CommandKind::SetClipboardHistory { enabled,
   max_items, max_age_secs, sensitive_max_age_secs }` and
   `CommandKind::ClipboardHistory { action }` (activate, remove, clear,
-  clear the clipboard, reveal); the compositor sends
+  clear the clipboard, reveal, prepare edit, edit); the compositor sends
   `Message::ClipboardHistory { current, items }`, `ClipItem` previews of
-  at most 1 KiB and never a sensitive item's text, and answers a reveal
+  at most 1 KiB (never a sensitive item's text) plus optional `ClipThumbnail`
+  RGBA8 thumbnails up to 96x96 for image entries (0.80), and answers a reveal
   with `Message::ClipboardRevealed { id, text }` (a `Secret`, at most
-  4 KiB) (peers >=75).
+  64 KiB) (peers >=80).
 - Shake to find the pointer (0.76): `InputSettings.shake_to_find` carries
   `org.tuna.shell.pointer shake-to-find` (#1647); the compositor detects
   the shake and enlarges the cursor it draws.
@@ -167,6 +168,24 @@ before decoding.
 - Activities bounds (0.78): `CommandKind::SetActivitiesBounds { start,
   width }` tells the compositor where the shell drew Activities, so its
   overview press follows the button when an extension menu sits first.
+- Rotate monitor (0.79): `CommandKind::RotateMonitor` (peers >=79) steps
+  the built-in panel to its next transform as a temporary display
+  configuration (`org.gnome.mutter.keybindings rotate-monitor`, #1536).
+- Overview blur (0.81): `CommandKind::SetOverviewBlur { enabled, sigma,
+  brightness_milli }` (peers >=80) has the compositor draw the wallpaper
+  blurred and dimmed behind the overview, as Blur my Shell's overview
+  component does (`org.tuna.shell.blur overview`).
+- Clipboard history D-Bus grants (0.82):
+  `CommandKind::SetClipboardHistoryClients { allowed, denied }` keeps the
+  compositor synced with `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+  `clipboard-history-denied-clients`; `Message::ClipboardConsent { request }` asks the
+  shell to prompt for `read-clipboard-history` access (peers >=82), and
+  `CommandKind::ClipboardConsent { request, allow }` answers it (#1651).
+- Blur effects (0.83): `CommandKind::SetBlurEffects { effects: BlurEffects }`
+  (peers >=83) carries the colour (RGBA thousandths and a blend mode in
+  Blur my Shell's dropdown order), noise and saturation of the bar's
+  pipeline; every field is bounded (`BlurEffects::is_valid`) and
+  `BlurEffects::NEUTRAL` draws nothing (#1945).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,
@@ -199,8 +218,8 @@ message-agnostic, are in
 
 ## Dependents
 
-`tuna-compositor` (server side), `tuna-shell-host` (client in `control`),
-and `tuna-shell-gtk`.
+`tuna-compositor` (server side), `tuna-shell-host` (client in `control`, shared
+with `tuna-shell-gtk` and `tuna-ibus-bridge`), and `tuna-shell-gtk`.
 
 ## Docs
 

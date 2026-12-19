@@ -12,7 +12,7 @@ records how existing users' settings carry over.
 There are three homes:
 
 - **Built-in.** Core desktop behaviour that belongs in the shell
-  itself, written natively in `tuna-shell-gtk` or `tuna-shell-host`.
+  itself, written natively in `tuna-shell-gtk` (and shared cores in `crates/shell-host`).
 - **Tuna extension.** An out-of-process Rust program on extension API
   v1 ([extensions](extensions.md#tuna-extensions-api-v1)), in the
   `tuna-extension-ports` crate. One binary and one manifest per port.
@@ -46,7 +46,7 @@ its port is written from a description of its behaviour alone.
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Sync Folder Toggle (`syncthing-toggle@projectbluefin.io`) | off | GPL-3.0+ | Tuna extension: Quick Settings toggle for the Syncthing user unit | `org.gnome.shell.extensions.syncthing-toggle`, read in place | ported: `tuna-ext-syncthing` |
-| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs | No settings | planned |
+| Tailscale QS (`tailscale-gnome-qs@tailscale-qs.github.io`) | off | GPL-3.0 | Tuna extension: Quick Settings toggle and menu over the Tailscale LocalAPI; hides `tailscale systray`'s tray icon while it runs; adds tailnet files (Taildrive in Nautilus) | No settings | ported: `tuna-ext-tailscale` |
 
 **Defaults.** Tuna follows GNOME's defaults, and Ohio follows Dakota's
 (owner rule).
@@ -60,10 +60,13 @@ its port is written from a description of its behaviour alone.
   - Bazaar's store pages (`org.tuna.shell.app-menu flatpak-store-pages`);
   - Gradia's actions (`org.tuna.shell.screenshot gradia-integration`).
 - The audio hider and renamer do nothing until a device is listed.
-- Ohio's image (tuna-os/ohio `files/tuna-extensions/`) turns on exactly
-  the equivalents of Dakota's default set:
+- Ohio's image (tuna-os/ohio `files/tuna-extensions/`) turns on the
+  equivalents of Dakota's default set, plus one exception:
   - Valent (for GSConnect), Custom Command Menu and BudsLink, as Tuna extensions;
-  - Caffeine, fuzzy search, Bazaar and Gradia, as built-ins.
+  - Caffeine, fuzzy search, Bazaar and Gradia, as built-ins;
+  - Tailscale, which Dakota leaves off (owner decision, tuna-os/ohio#235).
+    It shows nothing without a running tailscaled, so it costs machines
+    without Tailscale nothing.
 - Image defaults are never taken for the user's choice. The shell
   imports GNOME's `enabled-extensions` only when the user set it.
 
@@ -236,9 +239,23 @@ Dakota enables the extension.
 A Quick Settings toggle titled Tailscale, over the LocalAPI
 (`/run/tailscale/tailscaled.sock`, `GET /localapi/v0/status`,
 `/localapi/v0/prefs`, `PATCH /localapi/v0/prefs` with `…Set` keys),
-polled every 5 s as Ohio's patch does. The menu lists exit nodes, the
-Accept Routes / Accept DNS / Allow LAN Access / Shields Up switches,
-and "Set up Tailscale…". Setup launches
+polled every 5 s as Ohio's patch does. The menu has:
+
+- **Exit Node**: None, the current node, the daemon's suggestion and the
+  tailnet's own exit nodes.
+- **Mullvad**: a submenu of countries, each a submenu of cities, as
+  Tailscale's own apps list them. A city is one row (its current server,
+  else its highest-priority online one), so hundreds of servers fit.
+- **Devices** (upstream's "Nodes"): each device with its address;
+  choosing one copies it (`set-clipboard`). Upstream copies on a long
+  press.
+- The Accept Routes / Accept DNS / Allow LAN Access / Shields Up / SSH
+  Server switches.
+- **Profiles**: the login profiles, switched with
+  `POST /localapi/v0/profiles/<id>`.
+- The tailnet file rows, and "Set up Tailscale…".
+
+Setup launches
 `org.projectbluefin.dakota.TailscaleSetup.desktop` when the operator is
 not the user or the backend needs login, as Ohio's patch does.
 In the top bar it shows the extension's `TailscaleIndicator` as
@@ -259,17 +276,117 @@ installed unmodified as
 "Icons"). Running under another operator still shows the logo, as
 upstream's `running` doesn't depend on the operator.
 Capabilities: `add-indicator`, `add-quick-settings-toggle`,
-`send-notification` and `supersede-tray-items`. The manifest supersedes
+`send-notification`, `set-clipboard` and `supersede-tray-items`. The manifest supersedes
 `tailscale systray`'s StatusNotifier item (`Id` `tailscale`, process
 `tailscale`). Hiding it needs no change to the systray process, and the
 icon returns when the extension is off or crashes.
 
+#### Tailnet files
+
+While Tailscale runs and the user is its operator, the extension also
+brings the tailnet's files to the desktop
+(`crates/extension-ports/src/tailscale/files.rs`, #1906):
+
+- **Tailnet in Nautilus (Taildrive).** tailscaled serves every folder
+  shared on the tailnet over WebDAV at
+  `http://100.100.100.100:8080/<tailnet>/<machine>/<share>`; Nautilus
+  opens it through gvfs. With the node attribute `drive:access`, the
+  extension keeps a `dav://100.100.100.100:8080/<CurrentTailnet.Name>/ Tailnet`
+  line in Nautilus's bookmarks (`$XDG_CONFIG_HOME/gtk-3.0/bookmarks`),
+  and the menu gains **Open Tailnet Files**, which asks the file manager
+  over `org.freedesktop.FileManager1.ShowFolders` (an extension has no
+  display). The line goes when Tailscale stops, the daemon goes, or the
+  extension stops; a stale one is removed on the next start. Other lines
+  are never touched, and the file is replaced atomically.
+  Nautilus's Network view finds machines over mDNS, which does not cross
+  Tailscale; this bookmark is the tailnet's equivalent.
+- **Share Public Folder.** With `drive:share`, a check row shares the
+  user's Public folder (`XDG_PUBLICSHARE_DIR`, GNOME's File Sharing
+  folder) as the Taildrive share `public` (`PUT` / `DELETE
+  /localapi/v0/drive/shares`). A `public` share that points elsewhere is
+  the user's own: the row shows greyed and leaves it alone. Other folders
+  are shared from Nautilus (#1910): an extension has no folder chooser.
+
+Files rows come out of the menu's exit-node budget (32 rows in all).
+
 Implemented as `tuna-ext-tailscale` (`crates/extension-ports/src/tailscale.rs`).
-Off by default, as in Dakota: turn it on in Extensions. Without
-tailscaled (no socket) it shows nothing and checks again on each poll.
-Proof `G-TAILSCALE-INDICATOR` (`scripts/tuna-gtk-shell-proof`) runs it
-in a nested session against a stand-in LocalAPI
-(`scripts/lib/tuna-tailscale-mock.py`).
+Off in Tuna Desktop, as GNOME enables no extension; Ohio turns it on
+(see Defaults). Without tailscaled (no socket) it shows nothing, adds no
+bookmark and receives nothing, and checks again on each poll.
+Proofs `G-TAILSCALE-INDICATOR`, `G-TAILSCALE-FILES` and
+`G-TAILSCALE-DROP` (`scripts/tuna-gtk-shell-proof`) run it in a nested
+session against a stand-in LocalAPI (`scripts/lib/tuna-tailscale-mock.py`):
+the top-bar icons, the Tailnet bookmark, and a received Taildrop file.
+
+**Taildrop.** Files sent to this machine wait in tailscaled's inbox until
+someone runs `tailscale file get`; macOS, Windows and mobile save them to
+Downloads on their own, and the extension does the same
+(`crates/extension-ports/src/taildrop.rs`). A worker thread polls
+`GET /localapi/v0/files/` every 5 s, apart from the main loop, so a long
+transfer never delays the shell's heartbeat. Each waiting file streams
+(`GET /localapi/v0/files/<name>`, with no size cap and a per-read
+timeout; it does not go through `http::unix`'s 4 MiB cap) to a hidden
+`.<name>.part` in the XDG download directory, is linked to a free name
+(`name (1).ext`, never replacing a file), and only then `DELETE`d from
+the inbox. A transfer that ends early leaves no file and stays in the
+inbox for the next poll. A name that is not one plain path component
+(`/`, `\`, control characters, `.`, `..`, over 239 bytes) is refused
+and left in the inbox. One notification per poll's batch: "Received
+<name>", or "Received N files", with "Saved to Downloads" and a **Show
+in Files** button (a notification action, API 1's `notify` `id` and
+`actions`), which shows that batch selected in the file manager
+(`org.freedesktop.FileManager1.ShowItems`); a new batch's notice replaces
+the last one's. tailscaled
+accepts Taildrop only from the user's own devices. The directory is
+`$TUNA_TAILSCALE_DOWNLOADS` when set (tests), else the XDG download
+directory, else `~/Downloads`. Proof `G-TAILSCALE-DROP` leaves a file in
+the stand-in's inbox and checks it lands in Downloads under a free name,
+leaves the inbox, and posts a notification with the Show in Files
+button.
+
+#### Nautilus: Send to Tailscale Device, Share on Tailnet
+
+A nautilus-python plugin ships next to the extension
+(`share/nautilus-python/extensions/tuna-tailscale.py`, installed as
+`/usr/share/nautilus-python/extensions/tuna-tailscale.py` by the .deb
+and Arch recipes). It uses the same LocalAPI socket, with Python's standard
+library and PyGObject only:
+
+| Selection | Menu | LocalAPI |
+|---|---|---|
+| Regular local files | **Send to Tailscale Device** ▸ one row per target, sorted by name | `GET /localapi/v0/file-targets`, leaving out nodes whose `Online` is false; each file is sent with `PUT /localapi/v0/file-put/<StableID>/<escaped name>`, streamed with its `Content-Length`, in a background thread |
+| One local folder, not shared | **Share on Tailnet** | `PUT /localapi/v0/drive/shares` with `{"name", "path"}` |
+| One local folder, shared | **Stop Sharing on Tailnet** | `DELETE /localapi/v0/drive/shares`, with the share's name as the raw body (tailscaled does not read it as JSON) |
+
+The share name is the folder's name in lowercase, with each character
+that tailscaled's `drive.NormalizeShareName` refuses replaced by `_`. A
+`_2`, `_3`… suffix keeps it from replacing another folder's share. A
+notification through `org.freedesktop.Notifications` reports each send
+and share, or the error tailscaled returned.
+
+The plugin adds no menu item unless all of these hold:
+
+- `org.tuna.extensions.Tailscale` is in `org.tuna.shell.extensions
+  enabled-extensions`. Without that schema it counts as off.
+- The socket exists and `GET /localapi/v0/status` answers within 0.3 s
+  with `BackendState` `Running`.
+- For sending, file targets exist or the node has
+  `https://tailscale.com/cap/file-sharing` in `Self.CapMap`. With the
+  capability and no online target, the submenu shows "No Devices Online".
+- For sharing, the node has `drive:share` in `Self.CapMap`.
+
+tailscaled's answers are cached for 5 s, so opening a context menu
+costs at most one short LocalAPI round trip. A daemon that does not
+answer adds no menu items for the next 5 s. `TUNA_TAILSCALE_SOCKET`
+overrides the socket path.
+
+Tests: `scripts/tests/test_nautilus_tailscale.py` (check job) runs the
+plugin against a fake LocalAPI (`scripts/lib/tuna_localapi_fake.py`).
+It covers targets, the file-put and drive/shares requests, and each
+gate. With PyGObject and Nautilus's typelib present, it also checks the
+`enabled-extensions` read and the `Nautilus.MenuItem` tree.
+The journey lane runs the same suite against the copy inside the built
+.deb, after `scripts/check-release-package` checks that the package ships it.
 
 <a id="valent-tuna-extension"></a>
 
@@ -309,6 +426,11 @@ The tile:
 - **Per-device actions.** Under each connected device: Ring, Send Files…,
   Share Clipboard, Messages, Browse Files and Ping. Each is offered only
   while the device enables it.
+- **Device indicators.** GSConnect's `show-indicators`, off by default:
+  a top-bar button for each connected device (at most five), with its
+  battery and actions. The switch is in the Extensions window
+  (`org.tuna.extensions.valent`; `add-panel-menu`). GSConnect's keyboard
+  shortcuts for device actions are not ported.
 - **Footer.** Pair New Device… opens Valent's main window. Valent
   Settings uses `app.preferences`. The tuna-os fork adds that action;
   with stock Valent, which lacks it, the main window opens instead.
@@ -372,13 +494,10 @@ the extension's label grammar:
 - `---Text` / `~~~Text`: a separator plus a section label.
 - `---` / `~~~` / `───`: a separator. Leading, trailing and doubled
   separators are dropped, as GNOME's menus hide them.
-- `*Item`: an item in the submenu named by the row above it. Submenus
-  are flattened to a header, since v1 has no nested menus.
+- `*Item`: an item in the submenu named by the row above it.
 - `$(cmd)`: substituted once with a 2 s timeout.
-- `##showapplications`: opens the app grid.
+- `##showapplications`: the shell shows the app grid.
 - Any other command runs as `bash -c <command>`.
-
-Rows stop at 32, and a final "…" marks any cut.
 
 The menu goes where the upstream extension's `enable()` adds it with
 `Main.panel.addToStatusArea`, from `menulocation-setting` and
@@ -396,10 +515,8 @@ ahead of Activities are the menu's: the shell reports where it drew
 Activities (control `SetActivitiesBounds`) and only that span toggles the
 overview (G-PANEL-EXT-PLACEMENT).
 
-Known gaps:
+Known gap:
 
-- `##showapplications` calls `org.gnome.Shell.ShowApplications`. Tuna's
-  shell answers that only for allowlisted callers, so it does nothing.
 - With `menuoptions-setting` 0 or 1, the button shows
   `utilities-terminal-symbolic` beside the label.
 
@@ -417,14 +534,15 @@ Known gaps:
   This follows Ohio's startup patch.
 - `ServiceVersion` must be `0.0.1`.
 - One top-bar menu shows, per device:
-  - a header with its alias and battery levels;
-  - the two toggle sets, as radio rows;
-  - the visible options box's check and radio rows.
+  - its alias;
+  - a round gauge per battery;
+  - the two toggle sets, as linked buttons;
+  - the visible options box's slider, check and radio rows.
 - The panel label is the battery level when `enable-battery-indicator-text`
   is set. Rows call `UiAction` on the device.
 - With no device, there is no menu.
-- Not ported: sliders, the circular widgets, custom level colours and
-  the hover popup. Declarative v1 cannot draw them.
+- Not ported: custom level colours, the hover popup and the system-tray
+  indicator mode.
 - Upstream schema shipped unchanged:
   `share/tuna/extensions/schemas/org.gnome.shell.extensions.BudsLink-Companion.gschema.xml`.
 
@@ -447,6 +565,8 @@ Known gaps:
 - "Sharing Settings…" opens the web UI.
 - A failed start or stop posts "Unable to Change File Sharing".
 - Polls every 60 s, and every 2 s while a change settles.
+- Upstream's sharing controls, metered-network pause and
+  start-on-login belong to its Quadlet mode.
 - Only `start-stop-only` (Dakota's default) is ported. Quadlet
   provisioning, folder setup and the metered-network pause
   (`resume-when-unmetered`) are not.
@@ -461,7 +581,9 @@ Done: `tuna-ext-power-status`, manifest
 description of the upstream behaviour alone, since upstream declares no
 licence.
 
-A top-bar menu appears only when a restart is due:
+Only when a restart is due, Quick Settings' power button turns yellow
+(pending) or red (overdue), as upstream's does, and a top-bar menu says
+why:
 
 - **Pending** (`system-reboot-symbolic`, "Restart to finish updating"):
   `/run/reboot-required` or `/var/run/reboot-required` exists, or
@@ -472,9 +594,49 @@ A top-bar menu appears only when a restart is due:
 
 Files and uptime are checked every 30 s, and `bootc` every 5 minutes.
 The menu's "Restart…" row calls `org.gnome.SessionManager.Reboot`,
-which shows the shell's own restart confirmation. The port can no
-longer recolour the power button: v1 has no capability for restyling
-shell widgets. Off by default, as in Dakota.
+which shows the shell's own restart confirmation. Capabilities:
+`add-panel-menu` and `decorate-shell`. Off by default, as in
+Dakota.
+
+### Agent Quota (Tuna extension)
+
+Not a port: Tuna's own extension in the same crate, after Omarchy's
+agent usage meter (#1898). `tuna-ext-agent-quota`, manifest
+`share/tuna/extensions/org.tuna.extensions.AgentQuota.toml`
+(`add-panel-menu`), code `crates/extension-ports/src/agent_quota.rs`.
+
+- It reads a `ccleft serve` instance's `GET /readings`: one entry per
+  provider account, with its state and quota windows (remaining
+  percentage, reset time). Read only: no credentials are read or sent.
+- Settings: `org.tuna.extensions.agent-quota` in the ports' schema
+  directory, edited from the Extensions window. `endpoint` (default
+  empty) is the server's base URL; while it is empty nothing is fetched
+  or shown. Only `http://` is supported.
+- A server on another computer (anything but `localhost` or a loopback
+  address, a tailnet address included) is queried only while
+  `allow-remote` is also on, because the requests then leave this
+  computer. Otherwise the meter stays hidden and logs why.
+- The top-bar button's label is the lowest remaining percentage among
+  every account's binding windows. API v1 cannot colour a label, so the
+  icon carries the state: `power-profile-performance-symbolic` when all
+  is well, `dialog-warning-symbolic` at 20 % or less or when an account
+  is limited, `dialog-error-symbolic` at 0 % or when one is exhausted,
+  and `dialog-question-symbolic` when no account reports a percentage
+  (rate limited, sign-in required, errors).
+- Its menu has a header per account (provider, home labels, plan) and
+  a row per window with the percentage left and the time to reset.
+  Accounts without windows say why ("Sign-in required", "Not checked:
+  rate limited" with the retry time). Readings the server marks stale
+  say "out of date". The menu ends with the last update time and
+  Refresh.
+- Polled every 60 s on a worker thread, so the shell's pings are
+  answered meanwhile. When the server cannot be reached the last
+  readings stay, marked unreachable, for 15 minutes; then the button
+  goes until the server answers again.
+- Unit tests parse a fixture captured from a live server
+  (`crates/extension-ports/src/agent_quota/fixtures/readings.json`,
+  identifiers replaced) and drive the loop against a stand-in server
+  through a broker session. No nested proof yet.
 
 ## Order of work
 

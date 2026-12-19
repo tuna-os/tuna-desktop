@@ -14,6 +14,14 @@ DASH_BOTTOM_MARGIN = 12
 # 8-bit channels blended and read back through Xvfb/llvmpipe.
 TOLERANCE = 4
 
+# Layer namespaces the GTK shell advertises (see
+# crates/shell-control-schema/src/layer_namespaces.rs). The panel is
+# "tuna-panel" (GTK_PANEL_NAMESPACE); "tuna-shell-panel" (PANEL_NAMESPACE)
+# is the legacy shell's panel and never appears under tuna-shell-gtk.
+PANEL_NAMESPACE = "tuna-panel"
+OVERVIEW_NAMESPACE = "tuna-shell-overview"
+DASH_NAMESPACE = "tuna-shell-dash"
+
 
 def ease_out_quad(t):
     t = min(max(t, 0.0), 1.0)
@@ -120,3 +128,24 @@ def layer_rect(state_doc, namespace):
         if layer.get("namespace") == namespace:
             return layer["rect"]
     return None
+
+
+def session_ready(state_doc, *, startup_overview=True):
+    """Whether a compositor state doc shows a session ready for the proof.
+
+    The manual animation clock must be active and the GTK panel layer must
+    be present. For a startup-overview session the overview must also be
+    open at progress 1.0 with its search and dash layers present.
+    """
+    if state_doc.get("animation_clock_manual") is not True:
+        return False
+    if layer_rect(state_doc, PANEL_NAMESPACE) is None:
+        return False
+    if not startup_overview:
+        return True
+    return (
+        state_doc.get("overview_open") is True
+        and abs(state_doc.get("overview_progress", 0.0) - 1.0) < 1e-6
+        and layer_rect(state_doc, OVERVIEW_NAMESPACE) is not None
+        and layer_rect(state_doc, DASH_NAMESPACE) is not None
+    )

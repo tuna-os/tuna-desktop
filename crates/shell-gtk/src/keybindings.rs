@@ -112,6 +112,10 @@ pub enum Action {
     /// Tuna's own keyboard shortcuts overlay
     /// (`org.tuna.shell.keybindings show-keyboard-shortcuts`).
     ShowKeyboardShortcuts,
+    /// Open `org.tuna.shell default-agent` (a CLI in a terminal)
+    /// (`org.tuna.shell.keybindings open-agent`, unbound by default;
+    /// #1912, docs/default-agent.md).
+    OpenAgent,
     /// One of mutter's other window keys, carried out by the compositor
     /// on the focused window (`show-desktop` needs none).
     Window(tuna_shell_control::WindowAction),
@@ -125,6 +129,9 @@ pub enum Action {
     /// GNOME's switch-monitor popup (`switch-monitor`, switchMonitor.js):
     /// Mirror, Join Displays, External Only, Built-in Only.
     SwitchMonitor,
+    /// Mutter's `rotate-monitor` (`XF86RotateWindows`, #1536): step the
+    /// built-in panel to its next transform.
+    RotateMonitor,
 }
 
 /// A workspace a key goes to.
@@ -184,6 +191,31 @@ impl Target {
                 _ => Some(workspace),
             })
             .unwrap_or(active)
+    }
+}
+
+/// GNOME 51 windowManager.js:1824-1829: moving a window left from the first
+/// workspace prepends a new one, on dynamic workspaces only. `Target::destination`
+/// clamps to the active workspace there, so the caller needs this to know the
+/// compositor has to be asked anyway.
+pub fn prepends_on_move(
+    target: Target,
+    active: u32,
+    workspaces: &[u32],
+    fixed: Option<u32>,
+) -> bool {
+    let first = workspaces.iter().copied().min().unwrap_or(0);
+    target == Target::Left && fixed.is_none() && active == first
+}
+
+/// Workspace of a window for the switcher popup's occupied maximum after a
+/// prepend: the moved (focused) window lands on the new workspace 0 and every
+/// other window shifts down one.
+pub fn prepended_workspace(workspace: u32, moved: bool) -> u32 {
+    if moved {
+        0
+    } else {
+        workspace + 1
     }
 }
 
@@ -510,6 +542,13 @@ fn specs() -> Vec<Spec> {
             action: Action::SwitchMonitor,
             defaults: vec!["<Super>p", "XF86Display"],
             modes: NORMAL_OVERVIEW | MODE_POPUP,
+        },
+        Spec {
+            schema: Schema::Mutter,
+            key: "rotate-monitor".into(),
+            action: Action::RotateMonitor,
+            defaults: vec!["XF86RotateWindows"],
+            modes: NORMAL_OVERVIEW,
         },
         wm("begin-move", Action::BeginMove, vec!["<Alt>F7"]),
         wm("panel-run-dialog", Action::RunDialog, vec!["<Alt>F2"]),
@@ -950,6 +989,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prepend_popup_counts_moved_window_on_zero() {
+        // A lone window on workspace 0 moves to the new 0: no extra dot.
+        assert_eq!(prepended_workspace(0, true), 0);
+        assert_eq!(prepended_workspace(0, false), 1);
+        assert_eq!(prepended_workspace(2, false), 3);
+    }
+
+    #[test]
+    fn prepends_only_for_left_on_first_dynamic_workspace() {
+        let ws = [0, 1, 2];
+        assert!(prepends_on_move(Target::Left, 0, &ws, None));
+        assert!(!prepends_on_move(Target::Left, 0, &ws, Some(3)));
+        assert!(!prepends_on_move(Target::Right, 0, &ws, None));
+        assert!(!prepends_on_move(Target::Left, 1, &ws, None));
+    }
+
+    #[test]
     fn numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index() {
         let specs = specs();
         for n in 2..=12u32 {
@@ -1141,6 +1197,7 @@ mod tests {
         assert_eq!(find(Action::TileLeft), ["<Super>Left"]);
         assert_eq!(find(Action::TileRight), ["<Super>Right"]);
         assert_eq!(find(Action::SwitchMonitor), ["<Super>p", "XF86Display"]);
+        assert_eq!(find(Action::RotateMonitor), ["XF86RotateWindows"]);
         assert_eq!(
             find(Action::NextInputSource),
             ["<Super>space", "XF86Keyboard"]
@@ -1289,12 +1346,6 @@ mod tests {
         // (Super) opens the overview in the compositor.
         ("set-spew-mark", "debug only: no reader in GNOME Shell 51"),
         ("panel-main-menu", "deprecated: no reader in GNOME Shell 51"),
-        // Not implemented yet (docs/keybinding-parity.md, #1536).
-        (
-            "switch-monitor",
-            "not implemented: GNOME's display switcher",
-        ),
-        ("rotate-monitor", "not implemented: built-in panel rotation"),
     ];
 
     #[test]

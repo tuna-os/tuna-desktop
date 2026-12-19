@@ -7,6 +7,13 @@ import re
 import time
 import uuid
 
+# Readiness budgets are designed, not tuned: 10 s for a local reaction, 30 s
+# for a service or network round trip, and 180 s only where
+# the app itself waits that long on a public service: gnome-maps asks
+# Overpass for [timeout:180] (overpass.js _DEFAULT_TIMEOUT) and its libsoup 3
+# session sets no client timeout (SoupSession:timeout defaults to 0).
+READINESS_BUDGETS = (10, 30, 180)
+
 
 class NativeDesktop:
     def __init__(self, qmp, agent_factory, out, metadata, *, action, source_members, nonce=None):
@@ -90,14 +97,15 @@ class NativeDesktop:
                              f'guest-{domain}-{operation}', request)
 
     def await_state(self, label, read, predicate, timeout=10):
-        if timeout not in (10, 30):
-            raise ValueError('readiness budget must be explicitly designed as 10 or 30 seconds')
+        if timeout not in READINESS_BUDGETS:
+            raise ValueError('readiness budget must be explicitly designed as one of ' + repr(READINESS_BUDGETS) + ' seconds')
         previous = self._deadline
         deadline = time.monotonic() + timeout
         if previous is not None:
             deadline = min(deadline, previous)
         self._deadline = deadline
         observed = late = None
+        last_error = None
         try:
             while time.monotonic() < deadline:
                 try:
@@ -110,6 +118,17 @@ class NativeDesktop:
                         raise
                     late = error
                     break
+                except Exception as error:
+                    # One observation can fail while its subject churns
+                    # (an a11y re-render mid-walk, a bus re-registration):
+                    # the poll retries within budget instead of failing
+                    # the run on a single flapping read. Persistent
+                    # breakage still fails at the deadline, with the last
+                    # read error attached so the TimeoutError diagnoses.
+                    last_error = error
+                    observed = None
+                    time.sleep(min(0.15, max(0, deadline - time.monotonic())))
+                    continue
                 if time.monotonic() >= deadline:
                     break
                 if predicate(observed):
@@ -119,8 +138,14 @@ class NativeDesktop:
             failure = {'last_observation': observed, 'readiness_timeout_sec': timeout}
             if late is not None:
                 failure['late_observation_error'] = str(late)[:2000]
+            failure['last_read_error'] = None if last_error is None else repr(last_error)
             self.retain('failed-' + label, failure)
-            raise TimeoutError('actual readiness absolute deadline expired: ' + label) from late
+            if late is not None:
+                raise TimeoutError('actual readiness absolute deadline expired: ' + label) from late
+            if last_error is None:
+                raise TimeoutError('actual readiness absolute deadline expired: ' + label)
+            raise TimeoutError('actual readiness absolute deadline expired: ' + label
+                               + '; last read error: ' + repr(last_error)) from last_error
         finally:
             self._deadline = previous
 

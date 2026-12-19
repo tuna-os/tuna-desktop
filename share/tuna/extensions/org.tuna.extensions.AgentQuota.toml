@@ -1,0 +1,26 @@
+# Agent quota meter: the AI coding agents' remaining quota in the top
+# bar, read from a `ccleft serve` instance (docs/extension-ports.md,
+# "Agent Quota"). Tuna's own, not a port of a GNOME extension.
+id = "org.tuna.extensions.AgentQuota"
+name = "Agent Quota"
+description = "Shows how much of your AI coding agents' quota is left, from a ccleft server you choose"
+exec = "/usr/libexec/tuna-extensions/tuna-ext-agent-quota"
+api = 1
+# add-panel-menu: the lowest percentage left as the button's label, the
+# accounts and their windows in its menu.
+capabilities = ["add-panel-menu"]
+license = "GPL-3.0-or-later"
+url = "https://github.com/tuna-os/tuna-desktop/blob/main/docs/extension-ports.md#agent-quota-tuna-extension"
+
+[settings]
+schema = "org.tuna.extensions.agent-quota"
+
+[[settings.row]]
+key = "endpoint"
+title = "Quota Server"
+subtitle = "A ccleft serve URL, such as http://127.0.0.1:9464; empty turns the meter off"
+
+[[settings.row]]
+key = "allow-remote"
+title = "Query Another Computer"
+subtitle = "Allow a server that is not this computer; quota requests then leave this computer"

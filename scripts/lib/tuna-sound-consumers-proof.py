@@ -116,7 +116,7 @@ def validate_identity(identity_path, revision, volume_client, bell_client, deliv
     assert identity['source_revision'] == revision, 'frozen source identity mismatch'
     binaries = [volume_client, bell_client]
     if delivered:
-        binaries += [identity_path.parent / name for name in ('tuna-compositor', 'tuna-shell-gtk', 'tuna-shell-host')]
+        binaries += [identity_path.parent / name for name in ('tuna-compositor', 'tuna-shell-gtk')]
     for binary in binaries:
         assert binary.resolve().parent == identity_path.resolve().parent, 'client outside frozen bundle'
         assert hashlib.sha256(binary.read_bytes()).hexdigest() == identity['binary_sha256'][binary.name], 'frozen client byte mismatch'

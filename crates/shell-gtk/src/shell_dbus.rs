@@ -96,6 +96,30 @@ pub struct AcceleratorRequest {
     pub id: u64,
 }
 
+/// Whether a D-Bus caller may grab this combination. A caller's grab takes
+/// the key from the focused client, or from the lock screen, and reports
+/// every press to the caller, so it must not cover the keys people type
+/// with. Without Ctrl, Alt or Super only keys that produce no text and edit
+/// nothing may be grabbed: media and other XF86 keys, function keys, Print
+/// and the like.
+fn caller_may_grab(keysym: u32, mods: u32) -> bool {
+    use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO};
+    if mods & (MOD_CTRL | MOD_ALT | MOD_LOGO) != 0 {
+        return true;
+    }
+    matches!(
+        keysym,
+        // XF86 keys: media, brightness, launchers.
+        0x1008_1000..=0x1008_1fff | 0x1008_fe00..=0x1008_ffff
+        // F1 to F35.
+        | 0xffbe..=0xffe0
+        // Pause, Scroll_Lock, Sys_Req, Print.
+        | 0xff13..=0xff15 | 0xff61
+        // Menu, Cancel, Help, Break.
+        | 0xff67 | 0xff69..=0xff6b
+    )
+}
+
 /// Parse a GNOME accelerator string (`<Super>p`, `XF86AudioRaiseVolume`)
 /// into the compositor's keysym and modifier bits; `None` when it does
 /// not parse or names no key.
@@ -171,6 +195,9 @@ impl Grabs {
         let Some((keysym, mods)) = parse_accelerator(accelerator) else {
             return 0;
         };
+        if !caller_may_grab(keysym, mods) {
+            return 0;
+        }
         if self.reserved.contains(&(keysym, mods))
             || self
                 .by_action
@@ -275,6 +302,9 @@ pub struct Service {
     push_deferred: Cell<bool>,
     /// `/org/gnome/Shell/Introspect`, relayed to the compositor.
     introspect: RefCell<Option<crate::introspect_forward::Relay>>,
+    /// Compass's window contract (#1687) and what it acts on.
+    compass_windows: RefCell<Option<crate::compass_windows::Relay>>,
+    windows_backend: Rc<dyn crate::compass_windows::Backend>,
 }
 
 type GrabReply = Box<dyn FnOnce(Result<glib::Variant, ()>)>;
@@ -318,6 +348,14 @@ struct PendingInternal {
 }
 
 impl Service {
+    /// Tell Compass's window contract that the window set may have
+    /// changed; it signals `WindowsChanged` only if it did (#1687).
+    pub fn sync_compass_windows(&self) {
+        if let Some(relay) = self.compass_windows.borrow().as_ref() {
+            relay.sync(self.windows_backend.as_ref());
+        }
+    }
+
     /// Hand the compositor every grab: the shell's own first, then the
     /// callers' (with their GNOME flags), within the protocol's
     /// [`MAX_ACCELERATORS`](tuna_shell_control::MAX_ACCELERATORS). A
@@ -723,6 +761,17 @@ impl Service {
         let Some(conn) = self.conn.borrow().clone() else {
             return;
         };
+        let token = (!released)
+            .then(|| {
+                gtk4::gdk::Display::default()
+                    .and_then(|display| {
+                        display
+                            .app_launch_context()
+                            .startup_notify_id(None::<&gio::AppInfo>, &[])
+                    })
+                    .map(String::from)
+            })
+            .flatten();
         let _ = conn.emit_signal(
             Some(&sender),
             PATH,
@@ -732,7 +781,12 @@ impl Service {
             } else {
                 "AcceleratorActivated"
             },
-            Some(&accelerator_signal_body(action, time, mode)),
+            Some(&accelerator_signal_body(
+                action,
+                time,
+                mode,
+                token.as_deref(),
+            )),
         );
     }
 }
@@ -740,12 +794,20 @@ impl Service {
 /// The `(ua{sv})` body of AcceleratorActivated/AcceleratorDeactivated;
 /// a `(u32, Variant)` tuple would box the dictionary as `(uv)`, which
 /// GNOME's portal drops.
-fn accelerator_signal_body(action: u32, time: u32, mode: u32) -> glib::Variant {
+fn accelerator_signal_body(
+    action: u32,
+    time: u32,
+    mode: u32,
+    activation_token: Option<&str>,
+) -> glib::Variant {
     let params = glib::VariantDict::new(None);
     params.insert("timestamp", time);
     params.insert("action-mode", mode);
     params.insert("device-node", "");
     params.insert("device-id", 0u32);
+    if let Some(token) = activation_token {
+        params.insert("activation-token", token);
+    }
     glib::Variant::tuple_from_iter([action.to_variant(), params.end()])
 }
 
@@ -830,7 +892,10 @@ fn sender_allowed(conn: &gio::DBusConnection, sender: Option<&str>) -> bool {
 
 /// Own `org.gnome.Shell` and serve it for the session. Another owner
 /// (a real GNOME Shell) keeps the name.
-pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
+pub fn start(
+    actions: Rc<dyn ShellActions>,
+    windows_backend: Rc<dyn crate::compass_windows::Backend>,
+) -> Rc<Service> {
     let service = Rc::new(Service {
         conn: RefCell::new(None),
         grabs: RefCell::new(Grabs::default()),
@@ -845,6 +910,8 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
         pending_call: RefCell::new(None),
         push_deferred: Cell::new(false),
         introspect: RefCell::new(None),
+        compass_windows: RefCell::new(None),
+        windows_backend,
     });
     let node = match gio::DBusNodeInfo::for_xml(XML) {
         Ok(node) => node,
@@ -1003,6 +1070,10 @@ pub fn start(actions: Rc<dyn ShellActions>) -> Rc<Service> {
                 Ok(relay) => *leave_svc.introspect.borrow_mut() = Some(relay),
                 Err(e) => eprintln!("tuna-shell-gtk: org.gnome.Shell Introspect relay: {e}"),
             }
+            match crate::compass_windows::register(&conn, leave_svc.windows_backend.clone()) {
+                Ok(relay) => *leave_svc.compass_windows.borrow_mut() = Some(relay),
+                Err(e) => eprintln!("tuna-shell-gtk: Compass windows contract: {e}"),
+            }
         },
         |_, _| {},
         |_, _| eprintln!("tuna-shell-gtk: org.gnome.Shell is owned elsewhere"),
@@ -1076,12 +1147,29 @@ mod tests {
 
     #[test]
     fn accelerator_signal_body_matches_the_introspected_signature() {
-        let body = accelerator_signal_body(7, 1234, 2);
+        let body = accelerator_signal_body(7, 1234, 2, Some("tok-1"));
         assert_eq!(body.type_().as_str(), "(ua{sv})");
         assert_eq!(body.child_value(0).get::<u32>(), Some(7));
         let params = glib::VariantDict::new(Some(&body.child_value(1)));
         assert_eq!(params.lookup::<u32>("timestamp").ok().flatten(), Some(1234));
         assert_eq!(params.lookup::<u32>("action-mode").ok().flatten(), Some(2));
+        assert_eq!(
+            params
+                .lookup::<String>("activation-token")
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("tok-1")
+        );
+        let without_token = accelerator_signal_body(7, 1234, 2, None);
+        let params_without = glib::VariantDict::new(Some(&without_token.child_value(1)));
+        assert_eq!(
+            params_without
+                .lookup::<String>("activation-token")
+                .ok()
+                .flatten(),
+            None
+        );
     }
 
     #[test]
@@ -1179,7 +1267,34 @@ mod tests {
             pending_call: RefCell::new(None),
             push_deferred: Cell::new(false),
             introspect: RefCell::new(None),
+            compass_windows: RefCell::new(None),
+            windows_backend: Rc::new(NoWindows),
         }
+    }
+
+    /// Compass's window contract has nothing to act on in these tests.
+    struct NoWindows;
+
+    impl crate::compass_windows::Backend for NoWindows {
+        fn locked(&self) -> bool {
+            true
+        }
+        fn snapshot(
+            &self,
+        ) -> (
+            Vec<crate::compass_windows::Window>,
+            Vec<crate::compass_windows::Workspace>,
+        ) {
+            (Vec::new(), Vec::new())
+        }
+        fn activate_window(&self, _: u32) {}
+        fn close_window(&self, _: u32) {}
+        fn activate_workspace(&self, _: usize) {}
+        fn grants(&self) -> (Vec<String>, Vec<String>) {
+            (Vec::new(), Vec::new())
+        }
+        fn ask(&self, _: &str) {}
+        fn dismiss_prompt(&self) {}
     }
 
     type CallResult = Rc<RefCell<Option<Result<glib::Variant, ()>>>>;
@@ -1700,7 +1815,13 @@ mod grab_flag_tests {
     #[test]
     fn unsupported_flags_return_zero_without_installing_and_reply_indexes_remain_stable() {
         let mut grabs = Grabs::default();
-        let requests = [("r", 128), ("s", 8), ("t", 16), ("r", 128), ("u", 0)];
+        let requests = [
+            ("<Super>r", 128),
+            ("<Super>s", 8),
+            ("<Super>t", 16),
+            ("<Super>r", 128),
+            ("<Super>u", 0),
+        ];
         let actions: Vec<_> = requests
             .iter()
             .map(|(key, flags)| grabs.grab_with_flags(":1.70", key, 1, *flags))
@@ -1713,7 +1834,7 @@ mod grab_flag_tests {
             .any(|grab| grab.keysym == u32::from(b's')));
         assert_eq!(grabs.by_action[&1].flags, 128);
         for flags in [1, 2, 4, 8, 32, 64, 256, u32::MAX] {
-            assert_eq!(grabs.grab_with_flags(":1.71", "v", 1, flags), 0);
+            assert_eq!(grabs.grab_with_flags(":1.71", "<Super>v", 1, flags), 0);
         }
     }
 
@@ -1723,7 +1844,101 @@ mod grab_flag_tests {
             next: INTERNAL_BASE - 1,
             ..Default::default()
         };
-        assert_eq!(grabs.grab_with_flags(":1.72", "r", 1, 128), 0);
+        assert_eq!(grabs.grab_with_flags(":1.72", "<Super>r", 1, 128), 0);
         assert!(grabs.by_action.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod caller_grab_rule_tests {
+    use super::*;
+
+    #[test]
+    fn typing_keys_need_a_chord() {
+        for typed in [
+            0x61,
+            0x41,
+            0x31,
+            0x20,
+            0x21,
+            0xff0d,
+            0xff08,
+            0xff09,
+            0xff1b,
+            0xffff,
+            0xff51,
+            0xffb1,
+            0xe9,
+            0x0100_20ac,
+            0xfe51,
+        ] {
+            assert!(!caller_may_grab(typed, 0), "{typed:#x}");
+            assert!(
+                !caller_may_grab(typed, tuna_shell_control::MOD_SHIFT),
+                "{typed:#x} with Shift"
+            );
+            assert!(
+                caller_may_grab(typed, tuna_shell_control::MOD_LOGO),
+                "{typed:#x} with Super"
+            );
+        }
+    }
+
+    #[test]
+    fn keys_that_type_nothing_stay_grabbable_alone() {
+        for key in [
+            0x1008_ff13,
+            0x1008_ff14,
+            0x1008_ff02,
+            0xffbe,
+            0xffc9,
+            0xffe0,
+            0xff61,
+            0xff13,
+            0xff67,
+            0x1008_11b8,
+        ] {
+            assert!(caller_may_grab(key, 0), "{key:#x}");
+            assert!(
+                caller_may_grab(key, tuna_shell_control::MOD_SHIFT),
+                "{key:#x} with Shift"
+            );
+        }
+        assert!(!caller_may_grab(0xffe1, 0));
+    }
+
+    #[test]
+    fn callers_cannot_grab_the_keys_people_type_with() {
+        let all = tuna_shell_control::MODE_NORMAL
+            | tuna_shell_control::MODE_OVERVIEW
+            | tuna_shell_control::MODE_LOCK_SCREEN
+            | tuna_shell_control::MODE_UNLOCK_SCREEN;
+        let mut grabs = Grabs::default();
+        for typed in [
+            "a",
+            "<Shift>a",
+            "1",
+            "<Shift>exclam",
+            "space",
+            "Return",
+            "BackSpace",
+            "Tab",
+            "Left",
+            "KP_1",
+        ] {
+            assert_eq!(grabs.grab(":1.5", typed, all), 0, "{typed} in every mode");
+            assert_eq!(grabs.grab(":1.5", typed, 0), 0, "{typed} in the session");
+        }
+        assert!(grabs.by_action.is_empty());
+        for shortcut in [
+            "XF86AudioRaiseVolume",
+            "<Shift>XF86AudioRaiseVolume",
+            "F12",
+            "Print",
+            "<Super>p",
+            "<Control><Alt>a",
+        ] {
+            assert_ne!(grabs.grab(":1.5", shortcut, all), 0, "{shortcut}");
+        }
     }
 }

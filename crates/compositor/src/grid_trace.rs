@@ -183,12 +183,45 @@ pub(crate) fn send_layer_frames(
     if let Some((before, before_send_us)) = before {
         let after_send_us = state.presentation_now().as_micros();
         drained(before, |surface, callback| {
-            let client = surface.client().map(|client| client.id());
-            emit(after_send_us, "callback_drained", format_args!(
-                "client={client:?} surface={} surface_object={:?} namespace={NAMESPACE} callback={} callback_object={callback:?} before_send_us={before_send_us} after_send_us={after_send_us}",
-                surface.id().protocol_id(), surface.id(), callback.protocol_id()
-            ));
+            emit_callback_drained(surface, &callback, before_send_us, after_send_us);
         });
+    }
+}
+
+fn emit_callback_drained(
+    surface: &WlSurface,
+    callback: &ObjectId,
+    before_send_us: u64,
+    after_send_us: u64,
+) {
+    let client = surface.client().map(|client| client.id());
+    emit(
+        after_send_us,
+        "callback_drained",
+        format_args!(
+            "client={client:?} surface={} surface_object={:?} namespace={NAMESPACE} callback={} callback_object={callback:?} before_send_us={before_send_us} after_send_us={after_send_us}",
+            surface.id().protocol_id(),
+            surface.id(),
+            callback.protocol_id()
+        ),
+    );
+}
+
+/// Record callbacks queued as `done` from a completed page flip when grid
+/// tracing is enabled for that surface's tree.
+pub(crate) fn record_callbacks_sent(
+    state: &State,
+    sent: &[(WlSurface, ObjectId)],
+    before_send_us: u64,
+    after_send_us: u64,
+) {
+    if !enabled() || sent.is_empty() {
+        return;
+    }
+    for (surface, callback) in sent {
+        if grid_surface(state, surface) {
+            emit_callback_drained(surface, callback, before_send_us, after_send_us);
+        }
     }
 }
 

@@ -29,3 +29,7 @@ Wants=org.gnome.SettingsDaemon.Datetime.target org.gnome.SettingsDaemon.Housekee
 Wants=org.gnome.SettingsDaemon.PrintNotifications.target org.gnome.SettingsDaemon.ScreensaverProxy.target
 Wants=org.gnome.SettingsDaemon.Sound.target org.gnome.SettingsDaemon.Wwan.target
 Wants=org.gnome.SettingsDaemon.MediaKeys.target
+
+# Crash to agent (#1913): idle until org.tuna.shell default-agent names an
+# agent.
+Wants=tuna-crash-agent.service

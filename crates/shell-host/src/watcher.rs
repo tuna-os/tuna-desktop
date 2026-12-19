@@ -3,29 +3,25 @@
 //! The shell owns the `org.kde.StatusNotifierWatcher` name (GNOME
 //! sessions run no watcher, so nothing fights for it) and tracks the
 //! items that register. Before the shell runs, the name is D-Bus
-//! activatable: `tuna-shell-host --status-notifier-watcher`
+//! activatable: `tuna-shell-gtk --status-notifier-watcher`
 //! ([`serve_until_replaced`]) holds it, replaceable, so an item started
 //! ahead of the shell (a `default.target` unit such as `tailscale
 //! systray`, whose library never retries) still registers; the shell then
-//! takes the name over and adopts the items the early watcher kept. Icons paint into the bar's right edge beside
-//! the service tiles; a press opens the item's dbusmenu as a popup.
+//! takes the name over and adopts the items the early watcher kept.
 //!
-//! The core ([`IndicatorHost`], layout, paint) is wire-free. The
-//! D-Bus edge ([`WatcherBus`]) polls on the panel's slow tick, or, once
+//! The core ([`IndicatorHost`]) is wire-free. The
+//! D-Bus edge ([`WatcherBus`]) polls on a slow tick, or, once
 //! [`WatcherBus::watch`] is set up, reports registrations, item change
 //! signals and vanished items as they happen — the same degradation
-//! shape as settings and tiles: no bus, or a taken watcher name, reads
+//! shape as settings: no bus, or a taken watcher name, reads
 //! as an empty host, never a hang.
 
 use std::sync::{Arc, Mutex};
 
 use futures_lite::StreamExt;
 
-use crate::overview::{
-    blit_glyph, glyph_index, put_pixel, ACCENT, BYTES_PER_PIXEL, DOT_GAP, DOT_MARGIN, DOT_SIZE,
-    FONT_SCALE, GLYPH_ADVANCE,
-};
-use crate::popup::Rect;
+/// ARGB32 / BGRA8888 pixel width in bytes.
+const BYTES_PER_PIXEL: usize = 4;
 
 /// Well-known watcher name and object path (kde StatusNotifier spec).
 pub const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
@@ -33,8 +29,6 @@ pub const WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
 pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// Fallback item path when a registration carries no object path.
 pub const FALLBACK_ITEM_PATH: &str = "/StatusNotifierItem";
-/// Fallback menu path is per-item; empty means no menu.
-pub const INDICATOR_CELL: i32 = 28;
 
 /// Wire shape of the item `ToolTip` property: `(sa(iiay)ss)`.
 type WireToolTip = (String, Vec<Pixmap>, String, String);
@@ -42,8 +36,8 @@ type WireToolTip = (String, Vec<Pixmap>, String, String);
 /// One `a(iiay)` entry: width, height, big-endian ARGB32 bytes.
 pub type Pixmap = (i32, i32, Vec<u8>);
 
-/// One top-level dbusmenu row for the legacy one-level painter
-/// ([`paint_indicator_menu`]): labelled, visible, non-separator rows
+/// One top-level dbusmenu row for [`IndicatorItem`].
+/// ([`menu_entries`]): labelled, visible, non-separator rows
 /// of the root, submenus arriving as their parent row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuEntry {
@@ -291,135 +285,6 @@ impl IndicatorHost {
     pub fn retain_registered(&mut self, registered: &[String]) {
         self.items.retain(|item| registered.contains(&item.service));
     }
-}
-
-/// Cells for `count` indicators extending left from `right_x` (the
-/// tile row's left edge) in a `strip_h`-high strip.
-pub fn indicator_cells(right_x: i32, strip_h: i32, count: usize) -> Vec<Rect> {
-    (0..count)
-        .map(|index| {
-            let x = right_x - (index as i32 + 1) * INDICATOR_CELL;
-            Rect {
-                x,
-                y: (strip_h - INDICATOR_CELL) / 2,
-                w: INDICATOR_CELL,
-                h: INDICATOR_CELL,
-            }
-        })
-        .collect()
-}
-
-/// Left edge a `count`-cell indicator row starts from, given the
-/// surface `width`: mirror of the tile packing in
-/// [`crate::popup::panel_layout`] (three dots from the right
-/// margin), so cells sit exactly left of the sound tile.
-pub fn indicator_right_x(width: i32) -> i32 {
-    width - DOT_MARGIN - 3 * DOT_SIZE - 2 * DOT_GAP - 4 - 4
-}
-
-/// Cell index under the strip point, if any.
-pub fn indicator_at(cells: &[Rect], x: i32, y: i32) -> Option<usize> {
-    cells.iter().position(|cell| cell.contains(x, y))
-}
-
-/// Paint indicator cells: pixmaps blit centered and clipped, named
-/// icons paint their initial like dock icons.
-pub fn paint_indicators(pixels: &mut [u8], width: i32, cells: &[Rect], items: &[IndicatorItem]) {
-    let stride = width as usize * BYTES_PER_PIXEL;
-    for (cell, item) in cells.iter().zip(items.iter()) {
-        // Cell frame so the indicator reads as a tile.
-        for dx in 0..cell.w {
-            put_pixel(pixels, stride, cell.x + dx, cell.y, ACCENT);
-            put_pixel(pixels, stride, cell.x + dx, cell.y + cell.h - 1, ACCENT);
-        }
-        match &item.icon {
-            IndicatorIcon::Pixmap {
-                width,
-                height,
-                argb,
-            } => {
-                let w = (*width).min(cell.w - 4).max(1);
-                let h = (*height).min(cell.h - 4).max(1);
-                let ox = cell.x + (cell.w - w) / 2;
-                let oy = cell.y + (cell.h - h) / 2;
-                // Nearest-sample the pixmap into the cell.
-                for dy in 0..h {
-                    for dx in 0..w {
-                        let sx = (dx * *width / w).clamp(0, *width - 1) as usize;
-                        let sy = (dy * *height / h).clamp(0, *height - 1) as usize;
-                        let from = (sy * *width as usize + sx) * BYTES_PER_PIXEL;
-                        let into =
-                            ((oy + dy) as usize * stride) + ((ox + dx) as usize * BYTES_PER_PIXEL);
-                        if let (Some(src), Some(dst)) = (
-                            argb.get(from..from + BYTES_PER_PIXEL),
-                            pixels.get_mut(into..into + BYTES_PER_PIXEL),
-                        ) {
-                            dst.copy_from_slice(src);
-                        }
-                    }
-                }
-            }
-            IndicatorIcon::Named(name) => {
-                let face = name.chars().next().unwrap_or('?');
-                if let Some(glyph) = glyph_index(face) {
-                    let gx = cell.x + (cell.w - 4 * FONT_SCALE) / 2;
-                    let gy = cell.y + (cell.h - 5 * FONT_SCALE) / 2;
-                    blit_glyph(pixels, stride, gx, gy, glyph, ACCENT);
-                }
-            }
-        }
-    }
-}
-
-/// Menu rows for an indicator popup: labels truncated to the box.
-pub fn paint_indicator_menu(pixels: &mut [u8], stride: usize, rect: &Rect, item: &IndicatorItem) {
-    const DIM: [u8; 4] = [0x4a, 0x44, 0x44, 0xff];
-    const ROW_H: i32 = 24;
-    let max_chars = ((rect.w - 24) / GLYPH_ADVANCE).max(1) as usize;
-    for (row, entry) in item.menu.iter().enumerate() {
-        let gy = rect.y + 10 + row as i32 * ROW_H;
-        if gy + ROW_H > rect.y + rect.h {
-            break;
-        }
-        let color = if entry.enabled { ACCENT } else { DIM };
-        let mut gx = rect.x + 12;
-        for ch in entry.label.chars().take(max_chars) {
-            if ch == ' ' {
-                gx += GLYPH_ADVANCE;
-                continue;
-            }
-            if let Some(glyph) = glyph_index(ch) {
-                blit_glyph(pixels, stride, gx, gy, glyph, color);
-            }
-            gx += GLYPH_ADVANCE;
-        }
-    }
-}
-
-/// Menu row under the popup point, if any.
-pub fn menu_row_at(rect: &Rect, y: i32, count: usize) -> Option<usize> {
-    const ROW_H: i32 = 24;
-    if count == 0 || y < rect.y + 10 {
-        return None;
-    }
-    let row = ((y - rect.y - 10) / ROW_H) as usize;
-    (row < count).then_some(row)
-}
-
-/// Paint box for indicator-menu row `index`: the inverse of
-/// [`menu_row_at`], so the keyboard focus ring lands where presses
-/// do. Slightly inset from the menu box edges.
-pub fn menu_row_rect(rect: &Rect, index: usize, count: usize) -> Option<Rect> {
-    const ROW_H: i32 = 24;
-    if index >= count {
-        return None;
-    }
-    Some(Rect {
-        x: rect.x + 4,
-        y: rect.y + 10 + index as i32 * ROW_H,
-        w: (rect.w - 8).max(0),
-        h: ROW_H,
-    })
 }
 
 /// Split a registration string into bus name and object path.
@@ -1479,7 +1344,6 @@ impl WatcherBus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overview::{BG, BYTES_PER_PIXEL};
 
     fn item(service: &str, icon: IndicatorIcon) -> IndicatorItem {
         IndicatorItem {
@@ -2004,102 +1868,6 @@ mod tests {
     fn menu_layout_rejects_non_structures() {
         let garbage = zbus::OwnedVariant::try_from(zbus::Variant::U32(7)).expect("converts");
         assert!(parse_menu_layout(&garbage).is_empty());
-    }
-
-    #[test]
-    fn indicator_cells_round_trip_through_hit_test() {
-        let cells = indicator_cells(1000, 32, 3);
-        assert_eq!(cells.len(), 3);
-        for (index, cell) in cells.iter().enumerate() {
-            assert_eq!((cell.w, cell.h), (INDICATOR_CELL, INDICATOR_CELL));
-            let cx = cell.x + cell.w / 2;
-            let cy = cell.y + cell.h / 2;
-            assert_eq!(indicator_at(&cells, cx, cy), Some(index));
-        }
-        // Cells extend left from the right edge in order.
-        assert!(cells[0].x > cells[1].x);
-        assert!(indicator_at(&cells, 0, 0).is_none());
-        assert!(indicator_at(&cells, cells[0].x + 1, 1000).is_none());
-    }
-
-    fn non_bg_count(pixels: &[u8]) -> usize {
-        let (chunks, _) = pixels.as_chunks::<BYTES_PER_PIXEL>();
-        chunks.iter().filter(|pixel| **pixel != BG).count()
-    }
-
-    #[test]
-    fn paint_indicators_and_menu_leave_non_bg_pixels() {
-        let named = item("named.service", IndicatorIcon::Named("test".to_owned()));
-        let pixmap = item(
-            "pixmap.service",
-            IndicatorIcon::Pixmap {
-                width: 2,
-                height: 2,
-                argb: vec![0xff; 2 * 2 * BYTES_PER_PIXEL],
-            },
-        );
-        let items = [named, pixmap];
-        let cells = indicator_cells(400, 32, items.len());
-        let mut pixels = vec![0u8; 400 * 32 * BYTES_PER_PIXEL];
-        for (i, byte) in pixels.iter_mut().enumerate() {
-            *byte = BG[i % BYTES_PER_PIXEL];
-        }
-        paint_indicators(&mut pixels, 400, &cells, &items);
-        assert!(
-            non_bg_count(&pixels) > 0,
-            "named and pixmap icons must paint over the strip face"
-        );
-
-        let rect = crate::popup::Rect {
-            x: 8,
-            y: 40,
-            w: 300,
-            h: 200,
-        };
-        let stride = 320 * BYTES_PER_PIXEL;
-        let with_rows = IndicatorItem {
-            menu: vec![MenuEntry {
-                id: 1,
-                label: "quit".to_owned(),
-                enabled: true,
-            }],
-            ..item("menu.service", IndicatorIcon::Named("m".to_owned()))
-        };
-        let mut menu_pixels = vec![0u8; 320 * 260 * BYTES_PER_PIXEL];
-        for (i, byte) in menu_pixels.iter_mut().enumerate() {
-            *byte = BG[i % BYTES_PER_PIXEL];
-        }
-        paint_indicator_menu(&mut menu_pixels, stride, &rect, &with_rows);
-        assert!(
-            non_bg_count(&menu_pixels) > 0,
-            "a labeled row must paint glyph pixels"
-        );
-        let empty_rows = IndicatorItem {
-            menu: Vec::new(),
-            ..item("menu.service", IndicatorIcon::Named("m".to_owned()))
-        };
-        let mut empty_pixels = vec![0u8; 320 * 260 * BYTES_PER_PIXEL];
-        for (i, byte) in empty_pixels.iter_mut().enumerate() {
-            *byte = BG[i % BYTES_PER_PIXEL];
-        }
-        paint_indicator_menu(&mut empty_pixels, stride, &rect, &empty_rows);
-        assert_eq!(non_bg_count(&empty_pixels), 0);
-    }
-
-    #[test]
-    fn menu_row_at_respects_top_pad_and_count() {
-        let rect = crate::popup::Rect {
-            x: 8,
-            y: 40,
-            w: 300,
-            h: 200,
-        };
-        assert_eq!(menu_row_at(&rect, 49, 2), None);
-        assert_eq!(menu_row_at(&rect, 50, 2), Some(0));
-        assert_eq!(menu_row_at(&rect, 73, 2), Some(0));
-        assert_eq!(menu_row_at(&rect, 74, 2), Some(1));
-        assert_eq!(menu_row_at(&rect, 10_000, 2), None);
-        assert_eq!(menu_row_at(&rect, 60, 0), None);
     }
 
     /// Live stub over a private session bus: a stub

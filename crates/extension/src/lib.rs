@@ -21,10 +21,14 @@
 
 pub mod broker;
 pub mod capability;
+pub mod decoration;
+pub mod dev_dir;
 pub mod discovery;
+pub mod journal;
 pub mod limits;
 pub mod manifest;
 pub mod protocol;
+pub mod sandbox;
 pub mod sdk;
 pub mod supervisor;
 pub mod tray;

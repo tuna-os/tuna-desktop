@@ -28,13 +28,13 @@ budget = 195
 description = ".unwrap() in non-test Rust"
 pattern = '\.unwrap\(\)'
 include = ["**/*.rs"]
-budget = 117
+budget = 116
 
 [metrics.allow]
 description = "#[allow(...)] / #![allow(...)] in non-test Rust"
 pattern = '#!?\[allow\('
 include = ["**/*.rs"]
-budget = 78
+budget = 60
 
 [metrics.ignored-tests]
 description = "#[ignore] tests, anywhere outside vendored trees"
@@ -42,7 +42,7 @@ pattern = '#\[ignore'
 include = ["**/*.rs"]
 exclude = ["third-party/**", "**/vendor/**"]
 exclude-rust-tests = false
-budget = 16
+budget = 17
 
 [metrics.shellcheck-disable]
 description = "shellcheck disable directives in any non-test, non-doc file"
@@ -52,4 +52,4 @@ exclude = [
   "**/tests/**", "**/test/**", "**/*.bats", "**/test_*",
 ]
 exclude-rust-tests = false
-budget = 166
+budget = 162
