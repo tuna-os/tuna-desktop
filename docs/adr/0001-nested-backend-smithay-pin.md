@@ -125,5 +125,29 @@ re-vendor replaces the tree with the release, re-applies every
 `*-PATCH.diff`, drops those upstream now covers, and updates
 `ROOST-PATCH.md`, the `=x.y.z` pin and this note in one PR.
 
-Not yet done, tracked as follow-ups: upstreaming patches, and the report on
-the other exact pins (calloop, wayland-*, rustix, postcard).
+### Exact-pin report (2026-12)
+
+Report only; no pin changed. Latest versions are from `cargo search` /
+`cargo info` on 2026-12-19. Every other `[workspace.dependencies]` entry
+uses a semver range, not an exact pin.
+
+| Crate | Pinned | Latest upstream | Note |
+| --- | --- | --- | --- |
+| smithay | 0.7.1 | 0.7.1 | Up to date (vendored, patched). |
+| calloop | 0.14.5 | 0.14.5 | Up to date. |
+| wayland-protocols | 0.32.13 | 0.32.13 | Up to date. |
+| wayland-protocols-wlr | 0.3.12 | 0.3.12 | Up to date. |
+| wayland-server | 0.31.14 | 0.31.14 | Up to date. |
+| wayland-client | 0.31.15 | 0.31.15 | Up to date. |
+| postcard | 1.2.0 | 2.0.0-rc.5 | Latest stable is 1.2.0; 2.0.0 is only a release candidate, so held. |
+| rustix | 1.1.6 | 1.1.6 | Up to date. |
+| freedesktop-desktop-entry | 0.8.4 | 0.8.4 | Up to date. |
+| xkbcommon | 0.9.0 | 0.9.0 | Up to date. |
+
+reis (vendored, not in `[workspace.dependencies]`) is 0.7.1, the latest.
+
+Not yet done: sending patches to Smithay. The candidates are classified in
+the "Upstream candidates" section of `third-party/smithay/ROOST-PATCH.md`,
+and the exact-pin check is the report above. Sending the candidate patches is
+the only step left and needs a person's upstream account. None has been sent
+or merged.
