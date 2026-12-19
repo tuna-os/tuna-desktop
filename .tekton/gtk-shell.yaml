@@ -1,0 +1,666 @@
+# Pipelines-as-Code: ci.yml's gtk-shell lane (the five gtk-shell-shard jobs
+# and their gtk-shell aggregator) on the tuna-os k3s cluster for pull
+# requests, reported as "Pipelines as Code CI / tuna-gtk-shell". The steps
+# are ci.yml's own, run by scripts/ci-pac-job on stock Ubuntu 24.04 equipped
+# by scripts/ci-pac-bootstrap (see check.yaml and docs/ci-runners.md).
+# `select` runs scripts/ci-select-lanes the way ci.yml's select-lanes job
+# does; when the change selects no gtk-shell lane (docs, a draft, a merge
+# group) the shards are skipped and the check passes.
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  name: tuna-gtk-shell
+  annotations:
+    pipelinesascode.tekton.dev/on-cel-expression: >-
+      (event == "pull_request" && target_branch == "main") ||
+      (event == "push" && target_branch.matches("^(refs/heads/)?gh-readonly-queue/main/"))
+    pipelinesascode.tekton.dev/cancel-in-progress: "true"
+    pipelinesascode.tekton.dev/max-keep-runs: "5"
+spec:
+  params:
+    - {name: repo_url, value: "{{ repo_url }}"}
+    - {name: revision, value: "{{ revision }}"}
+    - {name: event, value: "{{ event_type }}"}
+    - {name: target_branch, value: "{{ target_branch }}"}
+    # "true" for a draft pull request; anything else (a push) is not one.
+    - {name: draft, value: "{{ body.pull_request.draft }}"}
+  taskRunTemplate:
+    serviceAccountName: pac-runner
+  timeouts:
+    pipeline: 150m
+  workspaces:
+    # One volume per run: each task's checkout (subPath) and the artifacts
+    # the shards hand to the aggregator (subPath artifacts).
+    - name: source
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources: {requests: {storage: 60Gi}}
+    - name: cache
+      persistentVolumeClaim: {claimName: tuna-desktop-cache}
+  pipelineSpec:
+    params:
+      - {name: repo_url}
+      - {name: revision}
+      - {name: event}
+      - {name: target_branch}
+      - {name: draft}
+    workspaces:
+      - {name: source}
+      - {name: cache}
+    tasks:
+      - name: select
+        workspaces:
+          - {name: source, workspace: source, subPath: select}
+        params:
+          - {name: repo_url, value: $(params.repo_url)}
+          - {name: revision, value: $(params.revision)}
+          - {name: event, value: $(params.event)}
+          - {name: target_branch, value: $(params.target_branch)}
+          - {name: draft, value: $(params.draft)}
+        taskSpec:
+          params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}, {name: draft}]
+          workspaces: [{name: source}]
+          results:
+            - {name: gtk-shell, description: '"true" when the change selects the gtk-shell lane'}
+          stepTemplate:
+            workingDir: $(workspaces.source.path)
+            env:
+              - {name: REPO, value: $(params.repo_url)}
+              - {name: REV, value: $(params.revision)}
+              - {name: EVENT, value: $(params.event)}
+              - {name: TARGET, value: $(params.target_branch)}
+              - {name: DRAFT, value: $(params.draft)}
+          steps:
+            - name: clone
+              image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                # The tree GitHub tests: a pull request's head merged into
+                # its base's tip; a merge-queue branch as pushed.
+                git init -q .
+                git config user.name ci && git config user.email ci@localhost
+                git remote add origin "$REPO"
+                case "$EVENT" in
+                  pull_request)
+                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
+                    git checkout -q --detach "origin/$TARGET"
+                    git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
+                    echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
+                  *)
+                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
+                    git checkout -q --detach "$REV"
+                    echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
+                esac
+                printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
+                git log -2 --oneline
+            - name: select-lanes
+              image: mirror.gcr.io/library/python:3.12
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: "1", memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                . ./.ci-pac-base
+                pip install -q --disable-pip-version-check --root-user-action=ignore pyyaml
+                args=()
+                case "$EVENT" in
+                  pull_request) args=(--event pull_request --base "$base")
+                                [ "$DRAFT" = true ] && args+=(--draft) ;;
+                  *) args=(--event merge_group) ;;
+                esac
+                lanes=$(scripts/ci-select-lanes "${args[@]}" | sed -n 's/^lanes=//p')
+                echo "lanes: $lanes"
+                python3 -c 'import json,sys; print("true" if "gtk-shell" in json.loads(sys.argv[1]) else "false", end="")' \
+                  "$lanes" > "$(results.gtk-shell.path)"
+      - name: shard-1
+        runAfter: [select]
+        when:
+          - {input: $(tasks.select.results.gtk-shell), operator: in, values: ["true"]}
+        workspaces:
+          - {name: source, workspace: source, subPath: shard-1}
+          - {name: store, workspace: source, subPath: artifacts}
+          - {name: cache, workspace: cache}
+        params:
+          - {name: repo_url, value: $(params.repo_url)}
+          - {name: revision, value: $(params.revision)}
+          - {name: event, value: $(params.event)}
+          - {name: target_branch, value: $(params.target_branch)}
+        taskSpec:
+          params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}]
+          workspaces: [{name: source}, {name: store}, {name: cache}]
+          volumes:
+            - name: dshm
+              emptyDir: {medium: Memory, sizeLimit: 2Gi}
+          stepTemplate:
+            image: mirror.gcr.io/library/ubuntu:24.04
+            workingDir: $(workspaces.source.path)
+            volumeMounts:
+              - {name: dshm, mountPath: /dev/shm}
+            env:
+              - {name: REPO, value: $(params.repo_url)}
+              - {name: REV, value: $(params.revision)}
+              - {name: EVENT, value: $(params.event)}
+              - {name: TARGET, value: $(params.target_branch)}
+              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
+              - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
+              - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
+              - {name: CARGO_INCREMENTAL, value: "0"}
+              # Targets stay in this run's checkout; compiled crates come
+              # from the cluster's shared sccache (see check.yaml).
+              - {name: CI_PAC_TARGET, value: workspace}
+              - {name: RUSTC_WRAPPER, value: sccache}
+              - {name: SCCACHE_WEBDAV_ENDPOINT, value: "http://sccache.build-cache.svc.cluster.local:8080/"}
+              - {name: SCCACHE_WEBDAV_KEY_PREFIX, value: tuna-desktop}
+              - {name: SCCACHE_VERSION, value: v0.21.0}
+              - {name: SCCACHE_SHA256, value: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80}
+              - {name: GIT_CONFIG_COUNT, value: "1"}
+              - {name: GIT_CONFIG_KEY_0, value: safe.directory}
+              - {name: GIT_CONFIG_VALUE_0, value: "*"}
+              - {name: CARGO_TERM_COLOR, value: never}
+          steps:
+            - name: clone
+              image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                # The tree GitHub tests: a pull request's head merged into
+                # its base's tip; a merge-queue branch as pushed.
+                git init -q .
+                git config user.name ci && git config user.email ci@localhost
+                git remote add origin "$REPO"
+                case "$EVENT" in
+                  pull_request)
+                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
+                    git checkout -q --detach "origin/$TARGET"
+                    git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
+                    echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
+                  *)
+                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
+                    git checkout -q --detach "$REV"
+                    echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
+                esac
+                printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
+                git log -2 --oneline
+            - name: job
+              computeResources:
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "3", memory: 8Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                . ./.ci-pac-base
+                case "$EVENT" in pull_request) event=pull_request ;; *) event=merge_group ;; esac
+                exec scripts/ci-pac-bootstrap bash -c '
+                  export SCCACHE_ERROR_LOG=/tmp/sccache.log SCCACHE_LOG=info
+                  sccache --start-server
+                  status=0
+                  scripts/ci-pac-job gtk-shell-shard --matrix shard=1 --event "$0" --base "$1" \
+                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts \
+                    --artifact-store "$2" || status=$?
+                  sccache --show-stats || true
+                  grep -E "storage check|ERROR" /tmp/sccache.log | tail -n 10 || true
+                  exit "$status"' "$event" "$base" "$(workspaces.store.path)"
+      - name: shard-2
+        runAfter: [select]
+        when:
+          - {input: $(tasks.select.results.gtk-shell), operator: in, values: ["true"]}
+        workspaces:
+          - {name: source, workspace: source, subPath: shard-2}
+          - {name: store, workspace: source, subPath: artifacts}
+          - {name: cache, workspace: cache}
+        params:
+          - {name: repo_url, value: $(params.repo_url)}
+          - {name: revision, value: $(params.revision)}
+          - {name: event, value: $(params.event)}
+          - {name: target_branch, value: $(params.target_branch)}
+        taskSpec:
+          params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}]
+          workspaces: [{name: source}, {name: store}, {name: cache}]
+          volumes:
+            - name: dshm
+              emptyDir: {medium: Memory, sizeLimit: 2Gi}
+          stepTemplate:
+            image: mirror.gcr.io/library/ubuntu:24.04
+            workingDir: $(workspaces.source.path)
+            volumeMounts:
+              - {name: dshm, mountPath: /dev/shm}
+            env:
+              - {name: REPO, value: $(params.repo_url)}
+              - {name: REV, value: $(params.revision)}
+              - {name: EVENT, value: $(params.event)}
+              - {name: TARGET, value: $(params.target_branch)}
+              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
+              - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
+              - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
+              - {name: CARGO_INCREMENTAL, value: "0"}
+              # Targets stay in this run's checkout; compiled crates come
+              # from the cluster's shared sccache (see check.yaml).
+              - {name: CI_PAC_TARGET, value: workspace}
+              - {name: RUSTC_WRAPPER, value: sccache}
+              - {name: SCCACHE_WEBDAV_ENDPOINT, value: "http://sccache.build-cache.svc.cluster.local:8080/"}
+              - {name: SCCACHE_WEBDAV_KEY_PREFIX, value: tuna-desktop}
+              - {name: SCCACHE_VERSION, value: v0.21.0}
+              - {name: SCCACHE_SHA256, value: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80}
+              - {name: GIT_CONFIG_COUNT, value: "1"}
+              - {name: GIT_CONFIG_KEY_0, value: safe.directory}
+              - {name: GIT_CONFIG_VALUE_0, value: "*"}
+              - {name: CARGO_TERM_COLOR, value: never}
+          steps:
+            - name: clone
+              image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                # The tree GitHub tests: a pull request's head merged into
+                # its base's tip; a merge-queue branch as pushed.
+                git init -q .
+                git config user.name ci && git config user.email ci@localhost
+                git remote add origin "$REPO"
+                case "$EVENT" in
+                  pull_request)
+                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
+                    git checkout -q --detach "origin/$TARGET"
+                    git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
+                    echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
+                  *)
+                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
+                    git checkout -q --detach "$REV"
+                    echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
+                esac
+                printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
+                git log -2 --oneline
+            - name: job
+              computeResources:
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "3", memory: 8Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                . ./.ci-pac-base
+                case "$EVENT" in pull_request) event=pull_request ;; *) event=merge_group ;; esac
+                exec scripts/ci-pac-bootstrap bash -c '
+                  export SCCACHE_ERROR_LOG=/tmp/sccache.log SCCACHE_LOG=info
+                  sccache --start-server
+                  status=0
+                  scripts/ci-pac-job gtk-shell-shard --matrix shard=2 --event "$0" --base "$1" \
+                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts \
+                    --artifact-store "$2" || status=$?
+                  sccache --show-stats || true
+                  grep -E "storage check|ERROR" /tmp/sccache.log | tail -n 10 || true
+                  exit "$status"' "$event" "$base" "$(workspaces.store.path)"
+      - name: shard-3
+        runAfter: [select]
+        when:
+          - {input: $(tasks.select.results.gtk-shell), operator: in, values: ["true"]}
+        workspaces:
+          - {name: source, workspace: source, subPath: shard-3}
+          - {name: store, workspace: source, subPath: artifacts}
+          - {name: cache, workspace: cache}
+        params:
+          - {name: repo_url, value: $(params.repo_url)}
+          - {name: revision, value: $(params.revision)}
+          - {name: event, value: $(params.event)}
+          - {name: target_branch, value: $(params.target_branch)}
+        taskSpec:
+          params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}]
+          workspaces: [{name: source}, {name: store}, {name: cache}]
+          volumes:
+            - name: dshm
+              emptyDir: {medium: Memory, sizeLimit: 2Gi}
+          stepTemplate:
+            image: mirror.gcr.io/library/ubuntu:24.04
+            workingDir: $(workspaces.source.path)
+            volumeMounts:
+              - {name: dshm, mountPath: /dev/shm}
+            env:
+              - {name: REPO, value: $(params.repo_url)}
+              - {name: REV, value: $(params.revision)}
+              - {name: EVENT, value: $(params.event)}
+              - {name: TARGET, value: $(params.target_branch)}
+              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
+              - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
+              - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
+              - {name: CARGO_INCREMENTAL, value: "0"}
+              # Targets stay in this run's checkout; compiled crates come
+              # from the cluster's shared sccache (see check.yaml).
+              - {name: CI_PAC_TARGET, value: workspace}
+              - {name: RUSTC_WRAPPER, value: sccache}
+              - {name: SCCACHE_WEBDAV_ENDPOINT, value: "http://sccache.build-cache.svc.cluster.local:8080/"}
+              - {name: SCCACHE_WEBDAV_KEY_PREFIX, value: tuna-desktop}
+              - {name: SCCACHE_VERSION, value: v0.21.0}
+              - {name: SCCACHE_SHA256, value: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80}
+              - {name: GIT_CONFIG_COUNT, value: "1"}
+              - {name: GIT_CONFIG_KEY_0, value: safe.directory}
+              - {name: GIT_CONFIG_VALUE_0, value: "*"}
+              - {name: CARGO_TERM_COLOR, value: never}
+          steps:
+            - name: clone
+              image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                # The tree GitHub tests: a pull request's head merged into
+                # its base's tip; a merge-queue branch as pushed.
+                git init -q .
+                git config user.name ci && git config user.email ci@localhost
+                git remote add origin "$REPO"
+                case "$EVENT" in
+                  pull_request)
+                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
+                    git checkout -q --detach "origin/$TARGET"
+                    git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
+                    echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
+                  *)
+                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
+                    git checkout -q --detach "$REV"
+                    echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
+                esac
+                printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
+                git log -2 --oneline
+            - name: job
+              computeResources:
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "3", memory: 8Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                . ./.ci-pac-base
+                case "$EVENT" in pull_request) event=pull_request ;; *) event=merge_group ;; esac
+                exec scripts/ci-pac-bootstrap bash -c '
+                  export SCCACHE_ERROR_LOG=/tmp/sccache.log SCCACHE_LOG=info
+                  sccache --start-server
+                  status=0
+                  scripts/ci-pac-job gtk-shell-shard --matrix shard=3 --event "$0" --base "$1" \
+                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts \
+                    --artifact-store "$2" || status=$?
+                  sccache --show-stats || true
+                  grep -E "storage check|ERROR" /tmp/sccache.log | tail -n 10 || true
+                  exit "$status"' "$event" "$base" "$(workspaces.store.path)"
+      - name: shard-4
+        runAfter: [select]
+        when:
+          - {input: $(tasks.select.results.gtk-shell), operator: in, values: ["true"]}
+        workspaces:
+          - {name: source, workspace: source, subPath: shard-4}
+          - {name: store, workspace: source, subPath: artifacts}
+          - {name: cache, workspace: cache}
+        params:
+          - {name: repo_url, value: $(params.repo_url)}
+          - {name: revision, value: $(params.revision)}
+          - {name: event, value: $(params.event)}
+          - {name: target_branch, value: $(params.target_branch)}
+        taskSpec:
+          params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}]
+          workspaces: [{name: source}, {name: store}, {name: cache}]
+          volumes:
+            - name: dshm
+              emptyDir: {medium: Memory, sizeLimit: 2Gi}
+          stepTemplate:
+            image: mirror.gcr.io/library/ubuntu:24.04
+            workingDir: $(workspaces.source.path)
+            volumeMounts:
+              - {name: dshm, mountPath: /dev/shm}
+            env:
+              - {name: REPO, value: $(params.repo_url)}
+              - {name: REV, value: $(params.revision)}
+              - {name: EVENT, value: $(params.event)}
+              - {name: TARGET, value: $(params.target_branch)}
+              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
+              - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
+              - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
+              - {name: CARGO_INCREMENTAL, value: "0"}
+              # Targets stay in this run's checkout; compiled crates come
+              # from the cluster's shared sccache (see check.yaml).
+              - {name: CI_PAC_TARGET, value: workspace}
+              - {name: RUSTC_WRAPPER, value: sccache}
+              - {name: SCCACHE_WEBDAV_ENDPOINT, value: "http://sccache.build-cache.svc.cluster.local:8080/"}
+              - {name: SCCACHE_WEBDAV_KEY_PREFIX, value: tuna-desktop}
+              - {name: SCCACHE_VERSION, value: v0.21.0}
+              - {name: SCCACHE_SHA256, value: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80}
+              - {name: GIT_CONFIG_COUNT, value: "1"}
+              - {name: GIT_CONFIG_KEY_0, value: safe.directory}
+              - {name: GIT_CONFIG_VALUE_0, value: "*"}
+              - {name: CARGO_TERM_COLOR, value: never}
+          steps:
+            - name: clone
+              image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                # The tree GitHub tests: a pull request's head merged into
+                # its base's tip; a merge-queue branch as pushed.
+                git init -q .
+                git config user.name ci && git config user.email ci@localhost
+                git remote add origin "$REPO"
+                case "$EVENT" in
+                  pull_request)
+                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
+                    git checkout -q --detach "origin/$TARGET"
+                    git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
+                    echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
+                  *)
+                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
+                    git checkout -q --detach "$REV"
+                    echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
+                esac
+                printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
+                git log -2 --oneline
+            - name: job
+              computeResources:
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "3", memory: 8Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                . ./.ci-pac-base
+                case "$EVENT" in pull_request) event=pull_request ;; *) event=merge_group ;; esac
+                exec scripts/ci-pac-bootstrap bash -c '
+                  export SCCACHE_ERROR_LOG=/tmp/sccache.log SCCACHE_LOG=info
+                  sccache --start-server
+                  status=0
+                  scripts/ci-pac-job gtk-shell-shard --matrix shard=4 --event "$0" --base "$1" \
+                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts \
+                    --artifact-store "$2" || status=$?
+                  sccache --show-stats || true
+                  grep -E "storage check|ERROR" /tmp/sccache.log | tail -n 10 || true
+                  exit "$status"' "$event" "$base" "$(workspaces.store.path)"
+      - name: shard-5
+        runAfter: [select]
+        when:
+          - {input: $(tasks.select.results.gtk-shell), operator: in, values: ["true"]}
+        workspaces:
+          - {name: source, workspace: source, subPath: shard-5}
+          - {name: store, workspace: source, subPath: artifacts}
+          - {name: cache, workspace: cache}
+        params:
+          - {name: repo_url, value: $(params.repo_url)}
+          - {name: revision, value: $(params.revision)}
+          - {name: event, value: $(params.event)}
+          - {name: target_branch, value: $(params.target_branch)}
+        taskSpec:
+          params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}]
+          workspaces: [{name: source}, {name: store}, {name: cache}]
+          volumes:
+            - name: dshm
+              emptyDir: {medium: Memory, sizeLimit: 2Gi}
+          stepTemplate:
+            image: mirror.gcr.io/library/ubuntu:24.04
+            workingDir: $(workspaces.source.path)
+            volumeMounts:
+              - {name: dshm, mountPath: /dev/shm}
+            env:
+              - {name: REPO, value: $(params.repo_url)}
+              - {name: REV, value: $(params.revision)}
+              - {name: EVENT, value: $(params.event)}
+              - {name: TARGET, value: $(params.target_branch)}
+              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
+              - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
+              - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
+              - {name: CARGO_INCREMENTAL, value: "0"}
+              # Targets stay in this run's checkout; compiled crates come
+              # from the cluster's shared sccache (see check.yaml).
+              - {name: CI_PAC_TARGET, value: workspace}
+              - {name: RUSTC_WRAPPER, value: sccache}
+              - {name: SCCACHE_WEBDAV_ENDPOINT, value: "http://sccache.build-cache.svc.cluster.local:8080/"}
+              - {name: SCCACHE_WEBDAV_KEY_PREFIX, value: tuna-desktop}
+              - {name: SCCACHE_VERSION, value: v0.21.0}
+              - {name: SCCACHE_SHA256, value: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80}
+              - {name: GIT_CONFIG_COUNT, value: "1"}
+              - {name: GIT_CONFIG_KEY_0, value: safe.directory}
+              - {name: GIT_CONFIG_VALUE_0, value: "*"}
+              - {name: CARGO_TERM_COLOR, value: never}
+          steps:
+            - name: clone
+              image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                # The tree GitHub tests: a pull request's head merged into
+                # its base's tip; a merge-queue branch as pushed.
+                git init -q .
+                git config user.name ci && git config user.email ci@localhost
+                git remote add origin "$REPO"
+                case "$EVENT" in
+                  pull_request)
+                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
+                    git checkout -q --detach "origin/$TARGET"
+                    git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
+                    echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
+                  *)
+                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
+                    git checkout -q --detach "$REV"
+                    echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
+                esac
+                printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
+                git log -2 --oneline
+            - name: job
+              computeResources:
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "3", memory: 8Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                . ./.ci-pac-base
+                case "$EVENT" in pull_request) event=pull_request ;; *) event=merge_group ;; esac
+                exec scripts/ci-pac-bootstrap bash -c '
+                  export SCCACHE_ERROR_LOG=/tmp/sccache.log SCCACHE_LOG=info
+                  sccache --start-server
+                  status=0
+                  scripts/ci-pac-job gtk-shell-shard --matrix shard=5 --event "$0" --base "$1" \
+                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts \
+                    --artifact-store "$2" || status=$?
+                  sccache --show-stats || true
+                  grep -E "storage check|ERROR" /tmp/sccache.log | tail -n 10 || true
+                  exit "$status"' "$event" "$base" "$(workspaces.store.path)"
+      - name: gtk-shell
+        runAfter: [shard-1, shard-2, shard-3, shard-4, shard-5]
+        when:
+          - {input: $(tasks.select.results.gtk-shell), operator: in, values: ["true"]}
+        workspaces:
+          - {name: source, workspace: source, subPath: gtk-shell}
+          - {name: store, workspace: source, subPath: artifacts}
+          - {name: cache, workspace: cache}
+        params:
+          - {name: repo_url, value: $(params.repo_url)}
+          - {name: revision, value: $(params.revision)}
+          - {name: event, value: $(params.event)}
+          - {name: target_branch, value: $(params.target_branch)}
+        taskSpec:
+          params: [{name: repo_url}, {name: revision}, {name: event}, {name: target_branch}]
+          workspaces: [{name: source}, {name: store}, {name: cache}]
+          volumes:
+            - name: dshm
+              emptyDir: {medium: Memory, sizeLimit: 2Gi}
+          stepTemplate:
+            image: mirror.gcr.io/library/ubuntu:24.04
+            workingDir: $(workspaces.source.path)
+            volumeMounts:
+              - {name: dshm, mountPath: /dev/shm}
+            env:
+              - {name: REPO, value: $(params.repo_url)}
+              - {name: REV, value: $(params.revision)}
+              - {name: EVENT, value: $(params.event)}
+              - {name: TARGET, value: $(params.target_branch)}
+              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
+              - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
+              - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
+              - {name: CARGO_INCREMENTAL, value: "0"}
+              # Targets stay in this run's checkout; compiled crates come
+              # from the cluster's shared sccache (see check.yaml).
+              - {name: CI_PAC_TARGET, value: workspace}
+              - {name: RUSTC_WRAPPER, value: sccache}
+              - {name: SCCACHE_WEBDAV_ENDPOINT, value: "http://sccache.build-cache.svc.cluster.local:8080/"}
+              - {name: SCCACHE_WEBDAV_KEY_PREFIX, value: tuna-desktop}
+              - {name: SCCACHE_VERSION, value: v0.21.0}
+              - {name: SCCACHE_SHA256, value: 178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80}
+              - {name: GIT_CONFIG_COUNT, value: "1"}
+              - {name: GIT_CONFIG_KEY_0, value: safe.directory}
+              - {name: GIT_CONFIG_VALUE_0, value: "*"}
+              - {name: CARGO_TERM_COLOR, value: never}
+          steps:
+            - name: clone
+              image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              computeResources:
+                requests: {cpu: 100m, memory: 256Mi}
+                limits: {cpu: 500m, memory: 1Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                # The tree GitHub tests: a pull request's head merged into
+                # its base's tip; a merge-queue branch as pushed.
+                git init -q .
+                git config user.name ci && git config user.email ci@localhost
+                git remote add origin "$REPO"
+                case "$EVENT" in
+                  pull_request)
+                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
+                    git checkout -q --detach "origin/$TARGET"
+                    git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
+                    echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
+                  *)
+                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
+                    git checkout -q --detach "$REV"
+                    echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
+                esac
+                printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
+                git log -2 --oneline
+            - name: job
+              computeResources:
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "3", memory: 8Gi}
+              script: |
+                #!/bin/bash
+                set -euo pipefail
+                . ./.ci-pac-base
+                case "$EVENT" in pull_request) event=pull_request ;; *) event=merge_group ;; esac
+                exec scripts/ci-pac-bootstrap bash -c '
+                  export SCCACHE_ERROR_LOG=/tmp/sccache.log SCCACHE_LOG=info
+                  sccache --start-server
+                  status=0
+                  scripts/ci-pac-job gtk-shell --needs gtk-shell-shard=success --skip-step "Wait for this run'"'"'s check job to finish" --event "$0" --base "$1" \
+                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts \
+                    --artifact-store "$2" || status=$?
+                  sccache --show-stats || true
+                  grep -E "storage check|ERROR" /tmp/sccache.log | tail -n 10 || true
+                  exit "$status"' "$event" "$base" "$(workspaces.store.path)"

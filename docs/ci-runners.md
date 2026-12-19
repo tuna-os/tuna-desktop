@@ -311,8 +311,8 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   selects it runs `pr-test-list` (`check`'s build steps, by YAML alias) for
   the list. Push, schedule, dispatch and merge groups still run `check` in
   `ci`.
-- `tuna-check` and `ci-gate` are both required: `ci-gate` for the proof
-  lanes, which still run here. Setting the repository variable
+- `tuna-check`, `tuna-gtk-shell` and `ci-gate` are all required: `ci-gate`
+  for the proof lanes that still run here. Setting the repository variable
   `CI_CHECK_ON_GITHUB` to `true` runs `check` in `ci` again (for example
   while the cluster is down); `tuna-check` must then stop being required.
 - Logs: the check's details link, or
@@ -320,8 +320,23 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
   file rendered by hand (`{{ revision }}` etc.) and `kubectl create -f`.
 
-The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s
-shards hand artifacts to their aggregator jobs and `parity-ledger`,
+A pull request's `gtk-shell` lane runs there too:
+[.tekton/gtk-shell.yaml](../.tekton/gtk-shell.yaml) (`tuna-gtk-shell`) runs
+`scripts/ci-select-lanes` in a `select` task, then, when the change selects
+`gtk-shell`, the five `gtk-shell-shard` jobs as parallel tasks and the
+`gtk-shell` job after them. The shards hand their artifacts to it through the
+run's volume (`ci-pac-job --artifact-store`), and it skips the one step that
+asks GitHub's API whether `check` finished (`--skip-step`). A change that
+selects no `gtk-shell` lane (documentation, a draft, a merge group) passes at
+once. Targets stay in the run's own volume (`CI_PAC_TARGET=workspace`), and
+compiled crates come from `sccache`. In `ci`, both jobs skip a pull request
+unless the repository variable `CI_GTK_SHELL_ON_GITHUB` is `true`, or the
+pull request also selects `parity-ledger`, which reads the `gtk-shell` job's
+artifact. `parity-ledger` itself stays in `ci`, because it reads the
+artifacts of lanes that stay there.
+
+The other proof lanes stay on GitHub for now: `journey`'s
+shards hand artifacts to their aggregator job and `parity-ledger`,
 `desktop-proofs` reads GitHub's API with the job token, the package lanes
 download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 `colour-native` and `marlin-vm` need `/dev/kvm` or `/dev/dri`

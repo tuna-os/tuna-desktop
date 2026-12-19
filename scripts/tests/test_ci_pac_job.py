@@ -198,7 +198,7 @@ class WorkflowSync(unittest.TestCase):
     def test_every_action_of_a_pac_job_has_a_cluster_mapping(self):
         jobs = m.load_yaml(ROOT / '.github/workflows/ci.yml')['jobs']
         mapped = {'actions/checkout', 'dtolnay/rust-toolchain', 'Swatinem/rust-cache',
-                  'actions/upload-artifact'}
+                  'actions/upload-artifact', 'actions/download-artifact'}
         for name in PAC_JOBS:
             for step in jobs[name]['steps']:
                 uses = step.get('uses', '').split('@', 1)[0]
@@ -206,23 +206,46 @@ class WorkflowSync(unittest.TestCase):
                     continue
                 self.assertIn(uses, mapped, f'{name}: {uses} has no mapping in scripts/ci-pac-job')
 
-    def test_pac_jobs_need_no_token_or_other_jobs(self):
-        """A job whose steps need github.token or another job's artifacts
-        cannot run on the cluster: it has no token and no artifact store."""
+    def test_pac_jobs_need_only_what_the_pipelinerun_provides(self):
+        """No token or secret, `needs` only as --needs gives them, and
+        downloads only of what a job of the same PipelineRun uploads."""
+        import fnmatch
         jobs = m.load_yaml(ROOT / '.github/workflows/ci.yml')['jobs']
-        for name in PAC_JOBS:
-            text = repr(jobs[name]['steps'])
-            self.assertNotIn('download-artifact', text, name)
-            self.assertNotIn('needs.', text, name)
-            self.assertNotIn('secrets.', text, name)
-            for match in re.findall(r'\$\{\{[^}]*github\.token[^}]*\}\}', text):
-                # Allowed only where the step works without one.
-                self.assertIn(name, TOKEN_OPTIONAL, f'{name} uses {match}')
+        for path in (ROOT / '.tekton').glob('*.yaml'):
+            text = path.read_text()
+            run_jobs = set(re.findall(r'scripts/ci-pac-job ([a-z0-9-]+) --', text))
+            skipped = set(re.findall(r'--skip-step "([^"]+)"', text.replace("'\"'\"'", "'")))
+            given = set(re.findall(r'--needs ([a-z0-9-]+)=', text))
+            uploads = [str(step.get('with', {}).get('name', '')) for job in run_jobs
+                       for step in jobs[job]['steps'] if 'upload-artifact' in step.get('uses', '')]
+            uploads = [re.sub(r'\$\{\{.*?\}\}', '*', u) for u in uploads]
+            for job in run_jobs:
+                for step in jobs[job]['steps']:
+                    if m.step_name(step) in skipped:
+                        continue
+                    blob = repr(step)
+                    self.assertNotIn('secrets.', blob, f'{job}: {m.step_name(step)}')
+                    for need in re.findall(r'needs\.([a-z0-9-]+)\.', blob):
+                        self.assertIn(need, given, f'{path.name} {job}: needs.{need} without --needs')
+                    if 'github.token' in blob:
+                        self.assertIn((job, m.step_name(step)), TOKEN_OPTIONAL,
+                                      f'{job}: {m.step_name(step)} needs github.token; --skip-step it')
+                    if 'download-artifact' in step.get('uses', ''):
+                        wanted = step['with'].get('name') or step['with'].get('pattern')
+                        self.assertTrue(any(fnmatch.fnmatchcase(wanted, u) or fnmatch.fnmatchcase(u, wanted)
+                                            for u in uploads),
+                                        f'{path.name} {job}: downloads {wanted}, which no task uploads')
+            self.assertTrue(all(any(m.step_name(st) == name for job in run_jobs for st in jobs[job]['steps'])
+                                for name in skipped), f'{path.name}: --skip-step names a step that is gone')
 
 
-# Jobs whose github.token use is optional on the cluster: check's
-# maintained-media verification gets the base SHA and never calls the API.
-TOKEN_OPTIONAL = {'check'}
+# Steps that pass github.token but run without one on the cluster.
+TOKEN_OPTIONAL = {
+    # The maintained-media verification gets the base SHA; no API call.
+    ('check', 'Reject stale proposed canonical media against actual main source inputs'),
+    # The proof only strips GH_TOKEN from the GTK session's environment.
+    ('gtk-shell', 'Prove GTK authentication transport reset callbacks'),
+}
 
 
 if __name__ == '__main__':

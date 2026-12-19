@@ -28,12 +28,14 @@ runner does:
   dtolnay/rust-toolchain (rustup under the cache), Swatinem/rust-cache (the
   workspaces' target directories become a flock'd slot on the cache volume),
   actions/cache/restore and /save (a directory on the cache volume),
-  actions/upload-artifact (copied under --artifacts, kept for the run's
-  lifetime). actions/download-artifact has no equivalent: a job that needs
-  another job's artifacts stays on GitHub.
+  actions/upload-artifact and actions/download-artifact (a directory, and
+  with --artifact-store one the PipelineRun's tasks share, so a job reads
+  what an earlier task's job uploaded; both kept for the run's lifetime).
 
-The job's `runs-on`, `permissions`, `outputs` and `services` are ignored, and
-`github.token` is empty: a lane that needs a token stays on GitHub.
+The job's `runs-on`, `permissions`, `outputs` and `services` are ignored.
+`needs.<job>.result` comes from --needs (the PipelineRun orders the tasks),
+and `github.token` is empty: a step that needs GitHub's API is named in
+--skip-step, and a job that cannot do without one stays on GitHub.
 """
 import argparse
 import fcntl
@@ -350,6 +352,14 @@ class Job:
         self.workspace = Path.cwd()
         self.cache = Path(args.cache).resolve() if args.cache else None
         self.artifacts = Path(args.artifacts).resolve()
+        # Artifacts shared between the tasks of one PipelineRun (a job's
+        # upload, a later job's download), when given.
+        self.store = Path(args.artifact_store).resolve() if args.artifact_store else None
+        self.skip_steps = set(args.skip_step)
+        self.needs = {}
+        for item in args.needs:
+            job, _, result = item.partition('=')
+            self.needs[job] = {'result': result or 'success', 'outputs': {}}
         self.artifacts.mkdir(parents=True, exist_ok=True)
         self.temp = Path(tempfile.mkdtemp(prefix='runner-temp-'))
         self.env_file_values = {}
@@ -437,7 +447,7 @@ class Job:
             'inputs': inputs or {},
             'vars': {},
             'secrets': {},
-            'needs': {},
+            'needs': self.needs,
             'strategy': {'fail-fast': False, 'job-index': 0, 'job-total': 1},
         }
 
@@ -494,7 +504,10 @@ class Job:
             print(f'::error::step {index} ({name}): {error}', flush=True)
             self.failed = True
             run_it = False
-        if not run_it:
+        if run_it and name in self.skip_steps:
+            print(f'--- [{index}/{total}] skip (--skip-step): {name}', flush=True)
+            run_it = False
+        elif not run_it:
             print(f'--- [{index}/{total}] skip: {name}', flush=True)
             if step_id:
                 steps_ctx[step_id] = {'outcome': 'skipped', 'conclusion': 'skipped', 'outputs': {}}
@@ -586,6 +599,7 @@ class Job:
             'actions/cache/restore': self.cache_restore,
             'actions/cache/save': self.cache_save,
             'actions/upload-artifact': self.upload_artifact,
+            'actions/download-artifact': self.download_artifact,
         }.get(name)
         if handler is None:
             print(f'::error::{ref} has no cluster equivalent in scripts/ci-pac-job', flush=True)
@@ -674,8 +688,10 @@ class Job:
     def rust_cache(self, with_, env):
         """Each workspace's target directory becomes a directory in a slot
         of the cache volume, taken under flock for the rest of the job so
-        two runs never build into one target directory."""
-        if not self.cache:
+        two runs never build into one target directory. With
+        CI_PAC_TARGET=workspace the target directories stay in the
+        (per-run) checkout and only sccache carries compiled crates over."""
+        if not self.cache or os.environ.get('CI_PAC_TARGET') == 'workspace':
             return True, {}
         workspaces = [line.strip() for line in (with_.get('workspaces') or '. -> target').splitlines()
                       if line.strip()]
@@ -775,29 +791,69 @@ class Job:
         return True, {}
 
     def upload_artifact(self, with_, env):
+        """Copy the files as upload-artifact would lay them out: relative
+        to the least common ancestor of what the paths match."""
         name = with_.get('name') or 'artifact'
-        target = self.artifacts / name
-        found = False
+        matches = []
         for pattern in (p.strip() for p in with_.get('path', '').splitlines()):
             if not pattern or pattern.startswith('!'):
                 continue
             path = Path(os.path.expanduser(pattern))
             if not path.is_absolute():
                 path = self.workspace / path
-            matches = [path] if path.exists() else [Path(p) for p in sorted(map(str, path.parent.glob(path.name)))]
-            for match in matches:
-                found = True
-                target.mkdir(parents=True, exist_ok=True)
-                if match.is_dir():
-                    shutil.copytree(match, target, dirs_exist_ok=True, symlinks=True)
-                else:
-                    shutil.copy2(match, target / match.name)
-        if not found:
+            if path.exists():
+                matches.append(path)
+            else:
+                matches += [Path(p) for p in sorted(map(str, path.parent.glob(path.name)))]
+        if not matches:
             level = with_.get('if-no-files-found') or 'warn'
             print(f'::{"error" if level == "error" else "warning"}::artifact {name}: no files found', flush=True)
             return level != 'error', {}
-        print(f'artifact {name} kept at {target}', flush=True)
+        targets = [self.artifacts / name] + ([self.store / name] if self.store else [])
+        if len(matches) == 1 and matches[0].is_dir():
+            base = matches[0]
+        else:
+            base = Path(os.path.commonpath([str(m.parent) for m in matches]))
+        for target in targets:
+            target.mkdir(parents=True, exist_ok=True)
+            for match in matches:
+                destination = target if match == base else target / match.relative_to(base)
+                if match.is_dir():
+                    shutil.copytree(match, destination, dirs_exist_ok=True, symlinks=True)
+                else:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(match, destination)
+        print(f'artifact {name} kept at {targets[-1]}', flush=True)
         return True, {'artifact-id': '0', 'artifact-url': ''}
+
+    def download_artifact(self, with_, env):
+        """From the PipelineRun's artifact store (--artifact-store): `name`
+        into `path`, or every artifact matching `pattern` into
+        `path/<name>/` (or merged with merge-multiple)."""
+        if not self.store:
+            print('::error::download-artifact needs --artifact-store', flush=True)
+            return False, {}
+        if with_.get('artifact-ids'):
+            print('::error::download-artifact by artifact-ids is not supported', flush=True)
+            return False, {}
+        path = Path(os.path.expanduser(with_.get('path') or '.'))
+        if not path.is_absolute():
+            path = self.workspace / path
+        import fnmatch
+        available = sorted(p.name for p in self.store.iterdir()) if self.store.exists() else []
+        if with_.get('name'):
+            if with_['name'] not in available:
+                print(f'::error::artifact {with_["name"]} not found', flush=True)
+                return False, {}
+            shutil.copytree(self.store / with_['name'], path, dirs_exist_ok=True, symlinks=True)
+            return True, {'download-path': str(path)}
+        names = [n for n in available if fnmatch.fnmatchcase(n, with_.get('pattern') or '*')]
+        merge = str(with_.get('merge-multiple') or '').lower() == 'true'
+        for name in names:
+            shutil.copytree(self.store / name, path if merge else path / name,
+                            dirs_exist_ok=True, symlinks=True)
+        print(f'downloaded {", ".join(names) or "nothing"} into {path}', flush=True)
+        return True, {'download-path': str(path)}
 
 
 def directory_bytes(path):
@@ -878,6 +934,12 @@ def main(argv=None):
     parser.add_argument('--head', default='', help='pull request head SHA')
     parser.add_argument('--cache', default=os.environ.get('CI_PAC_CACHE', ''))
     parser.add_argument('--artifacts', default='ci-pac-artifacts')
+    parser.add_argument('--artifact-store', default='',
+                        help='directory shared by the PipelineRun\'s tasks for upload/download-artifact')
+    parser.add_argument('--needs', action='append', default=[], metavar='JOB=RESULT',
+                        help='a `needs` job\'s result (the PipelineRun ran it before this task)')
+    parser.add_argument('--skip-step', action='append', default=[], metavar='NAME',
+                        help='skip the named step (one that needs GitHub, e.g. its API)')
     parser.add_argument('--list', action='store_true', help='list the job\'s steps and exit')
     args = parser.parse_args(argv)
     return Job(args, load_yaml(WORKFLOW)).run()
