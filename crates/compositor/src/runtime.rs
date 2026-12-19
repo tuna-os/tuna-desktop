@@ -1662,19 +1662,9 @@ impl Runtime {
                         // Until then DRM owns the accumulated position; using
                         // the stale manager position would lose relative moves
                         // delivered before the next frame.
-                        // A pointer lock/confine or the lock screen hands
-                        // motion back to the main loop (#1931).
-                        let constrained = rt.is_locked()
-                            || rt.manager.pointer_constraint_owns_motion(&rt.state);
-                        if let Backend::Drm(drm) = &mut rt.backend {
-                            drm.set_pointer_constrained(constrained);
-                        }
-                        if !rt.motion_queue.pending() {
-                            let pos = rt.manager.pointer_pos();
-                            if let Backend::Drm(drm) = &mut rt.backend {
-                                drm.set_pointer(pos);
-                            }
-                        }
+                        // A pointer lock/confine, the lock screen or input
+                        // capture hands motion back to the main loop (#1931).
+                        rt.sync_drm_pointer();
                     })
                     .map_err(|e| RuntimeError::Loop(e.to_string()))?;
                 Some(Backend::Drm(Box::new(drm)))
@@ -2637,6 +2627,8 @@ impl Runtime {
         // no window image may draw over the lock.
         self.switcher_thumbnails.clear();
         self.overlay.show(Vec::new());
+        #[cfg(feature = "drm")]
+        self.sync_drm_pointer();
     }
 
     /// Attempt unlock through PAM: verify `password` for `user` against
@@ -2819,6 +2811,8 @@ impl Runtime {
         // the keyboard from a grabbing popup.
         self.manager.unlock_input(&mut self.state);
         self.overlay.hide();
+        #[cfg(feature = "drm")]
+        self.sync_drm_pointer();
     }
 
     /// logind's `Lock` signal (`loginctl lock-session`): `screenShield.js`
@@ -7379,12 +7373,10 @@ impl Runtime {
         // drawn cursor follows (#89).
         // Not while coalesced motion is pending: the backend's pointer
         // is ahead of the manager's until the frame delivers it.
+        // Lock, constraint and input-capture transitions can also occur
+        // without a libinput event, so mirror them every tick (#1931).
         #[cfg(feature = "drm")]
-        if let Backend::Drm(drm) = &mut self.backend {
-            if !self.motion_queue.pending() {
-                drm.set_pointer(self.manager.pointer_pos());
-            }
-        }
+        self.sync_drm_pointer();
         // Publish the output inventory every tick (multi-monitor): the
         // hub broadcasts on change only, so the steady state costs one
         // short comparison. The inventory is the compositor's tracking
@@ -12564,3 +12556,339 @@ mod power_save_frame_tests {
 #[cfg(test)]
 #[path = "runtime_surface_order_tests.rs"]
 mod surface_order_tests;
+
+/// Whether the cursor thread must decline motion and leave it to the main
+/// loop: session lock, an active or eligible Wayland pointer constraint, or
+/// active InputCapture (#1931).
+#[cfg(feature = "drm")]
+fn pointer_motion_constrained(
+    locked: bool,
+    manager: &WindowManager,
+    state: &State,
+    input_captured: bool,
+) -> bool {
+    locked || manager.pointer_constraint_owns_motion(state) || input_captured
+}
+
+#[cfg(feature = "drm")]
+impl Runtime {
+    /// Mirror the main loop's constraint/lock/capture state and authoritative
+    /// pointer position into the DRM backend's shared cursor state (#1931).
+    fn sync_drm_pointer(&mut self) {
+        let constrained = pointer_motion_constrained(
+            self.is_locked(),
+            &self.manager,
+            &self.state,
+            self.input_capture.is_capturing(),
+        );
+        let motion_pending = self.motion_queue.pending();
+        let pos = self.manager.pointer_pos();
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.set_pointer_constrained(constrained);
+            if !motion_pending {
+                drm.set_pointer(pos);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "drm"))]
+mod cursor_constraint_sync_tests {
+    use super::pointer_motion_constrained;
+    use crate::drm::cursor_thread::SharedPointer;
+    use crate::windows::{ManagerInput, WindowManager};
+    use crate::{State, TestCompositor};
+    use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+    use smithay::utils::{Logical, Point, Rectangle};
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+    use wayland_client::protocol::{
+        wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor,
+        wl_pointer::WlPointer, wl_registry::WlRegistry, wl_seat::WlSeat, wl_shm::WlShm,
+        wl_shm_pool::WlShmPool, wl_surface::WlSurface,
+    };
+    use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
+    use wayland_protocols::wp::pointer_constraints::zv1::client::{
+        zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+    };
+    use wayland_protocols::xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::XdgToplevel,
+        xdg_wm_base::{self, XdgWmBase},
+    };
+
+    #[derive(Default)]
+    struct App {
+        compositor: Option<WlCompositor>,
+        shm: Option<WlShm>,
+        wm_base: Option<XdgWmBase>,
+        seat: Option<WlSeat>,
+        pointer: Option<WlPointer>,
+        constraints: Option<ZwpPointerConstraintsV1>,
+        configure: Option<u32>,
+        synced: bool,
+    }
+
+    impl Dispatch<WlRegistry, ()> for App {
+        fn event(
+            app: &mut Self,
+            registry: &WlRegistry,
+            event: wayland_client::protocol::wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            qh: &QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } = event
+            {
+                match interface.as_str() {
+                    "wl_compositor" => app.compositor = Some(registry.bind(name, 4, qh, ())),
+                    "wl_shm" => app.shm = Some(registry.bind(name, 1, qh, ())),
+                    "xdg_wm_base" => app.wm_base = Some(registry.bind(name, 1, qh, ())),
+                    "wl_seat" => {
+                        let seat: WlSeat = registry.bind(name, version.min(5), qh, ());
+                        app.pointer = Some(seat.get_pointer(qh, ()));
+                        app.seat = Some(seat);
+                    }
+                    "zwp_pointer_constraints_v1" => {
+                        app.constraints = Some(registry.bind(name, 1, qh, ()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    impl Dispatch<WlCallback, ()> for App {
+        fn event(
+            app: &mut Self,
+            _: &WlCallback,
+            _: wayland_client::protocol::wl_callback::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            app.synced = true;
+        }
+    }
+
+    impl Dispatch<XdgWmBase, ()> for App {
+        fn event(
+            _: &mut Self,
+            base: &XdgWmBase,
+            event: xdg_wm_base::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_wm_base::Event::Ping { serial } = event {
+                base.pong(serial);
+            }
+        }
+    }
+
+    impl Dispatch<XdgSurface, ()> for App {
+        fn event(
+            app: &mut Self,
+            _: &XdgSurface,
+            event: xdg_surface::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let xdg_surface::Event::Configure { serial } = event {
+                app.configure = Some(serial);
+            }
+        }
+    }
+
+    wayland_client::delegate_noop!(App: ignore WlCompositor);
+    wayland_client::delegate_noop!(App: ignore WlSurface);
+    wayland_client::delegate_noop!(App: ignore WlShm);
+    wayland_client::delegate_noop!(App: ignore WlShmPool);
+    wayland_client::delegate_noop!(App: ignore WlBuffer);
+    wayland_client::delegate_noop!(App: ignore WlSeat);
+    wayland_client::delegate_noop!(App: ignore WlPointer);
+    wayland_client::delegate_noop!(App: ignore XdgToplevel);
+    wayland_client::delegate_noop!(App: ignore ZwpPointerConstraintsV1);
+    wayland_client::delegate_noop!(App: ignore ZwpLockedPointerV1);
+    wayland_client::delegate_noop!(App: ignore ZwpConfinedPointerV1);
+
+    fn sync(
+        comp: &mut TestCompositor,
+        manager: &mut WindowManager,
+        conn: &Connection,
+        queue: &mut EventQueue<App>,
+        app: &mut App,
+    ) {
+        app.synced = false;
+        conn.display().sync(&queue.handle(), ());
+        for _ in 0..200 {
+            queue.flush().unwrap();
+            comp.pump();
+            manager.reconcile(&mut comp.state);
+            if let Some(guard) = queue.prepare_read() {
+                let _ = guard.read();
+            }
+            queue.dispatch_pending(app).unwrap();
+            if app.synced {
+                return;
+            }
+        }
+        panic!("the compositor never answered the sync");
+    }
+
+    fn sync_shared(
+        shared: &SharedPointer,
+        locked: bool,
+        manager: &WindowManager,
+        state: &State,
+        input_captured: bool,
+    ) {
+        shared.set_constrained(pointer_motion_constrained(
+            locked,
+            manager,
+            state,
+            input_captured,
+        ));
+        shared.resync(manager.pointer_pos());
+    }
+
+    #[test]
+    fn lock_screen_input_capture_and_wayland_constraints_hand_motion_back_to_main_loop() {
+        let mut comp = TestCompositor::new();
+        let output = Output::new(
+            "tuna-0".to_owned(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Tuna Desktop".to_owned(),
+                model: "Test".to_owned(),
+            },
+        );
+        let mode = Mode {
+            size: (1280, 800).into(),
+            refresh: 60_000,
+        };
+        output.change_current_state(Some(mode), None, None, Some((0, 0).into()));
+        comp.state.add_output("tuna-0", Some(output), 1280, 800);
+        let mut manager = comp.window_manager();
+
+        let (server, client) = UnixStream::pair().unwrap();
+        comp.add_client(server);
+        let conn = Connection::from_socket(client).unwrap();
+        let mut queue = conn.new_event_queue();
+        let qh = queue.handle();
+        let mut app = App::default();
+        conn.display().get_registry(&qh, ());
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+
+        let surface = app.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = app
+            .wm_base
+            .as_ref()
+            .unwrap()
+            .get_xdg_surface(&surface, &qh, ());
+        let _toplevel = xdg.get_toplevel(&qh, ());
+        surface.commit();
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        xdg.ack_configure(app.configure.expect("initial configure"));
+
+        let file = tempfile::tempfile().unwrap();
+        file.set_len((200 * 200 * 4) as u64).unwrap();
+        let pool = app
+            .shm
+            .as_ref()
+            .unwrap()
+            .create_pool(file.as_fd(), 200 * 200 * 4, &qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            200,
+            200,
+            200 * 4,
+            wayland_client::protocol::wl_shm::Format::Xrgb8888,
+            &qh,
+            (),
+        );
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 200, 200);
+        surface.commit();
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        if let Some(serial) = app.configure.take() {
+            xdg.ack_configure(serial);
+            surface.commit();
+            sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        }
+
+        let (_, geometry) = manager.visible_windows()[0].clone();
+        let inside: Point<f64, Logical> = (geometry.loc + Point::from((50, 50))).to_f64();
+        manager.on_input(
+            &mut comp.state,
+            ManagerInput::Motion {
+                pos: inside,
+                time: 1,
+            },
+        );
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+
+        let shared = SharedPointer::new(
+            manager.pointer_pos(),
+            vec![Rectangle::new((0, 0).into(), (1280, 800).into())],
+        );
+
+        // Unlocked, unconstrained, uncaptured: the cursor thread moves freely.
+        sync_shared(&shared, false, &manager, &comp.state, false);
+        assert!(!shared.is_constrained());
+        assert_eq!(
+            shared.apply_motion((10.0, 5.0).into()),
+            Some((inside.x + 10.0, inside.y + 5.0).into())
+        );
+
+        // Session lock and InputCapture both hand motion back to the main loop.
+        sync_shared(&shared, true, &manager, &comp.state, false);
+        assert!(shared.is_constrained());
+        assert_eq!(shared.apply_motion((10.0, 0.0).into()), None);
+        sync_shared(&shared, false, &manager, &comp.state, true);
+        assert!(shared.is_constrained());
+        assert_eq!(shared.apply_motion((10.0, 0.0).into()), None);
+        sync_shared(&shared, false, &manager, &comp.state, false);
+        assert!(!shared.is_constrained());
+
+        // Real Wayland pointer lock and confine hand motion back even without
+        // another pointer event, and destroying them returns motion to the thread.
+        let pointer = app.pointer.clone().unwrap();
+        let constraints = app.constraints.clone().unwrap();
+        let locked =
+            constraints.lock_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
+        surface.commit();
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        sync_shared(&shared, false, &manager, &comp.state, false);
+        assert!(shared.is_constrained());
+        assert_eq!(shared.apply_motion((5.0, 5.0).into()), None);
+        locked.destroy();
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        sync_shared(&shared, false, &manager, &comp.state, false);
+        assert!(!shared.is_constrained());
+        assert!(shared.apply_motion((5.0, 5.0).into()).is_some());
+
+        let confined =
+            constraints.confine_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ());
+        surface.commit();
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        sync_shared(&shared, false, &manager, &comp.state, false);
+        assert!(shared.is_constrained());
+        assert_eq!(shared.apply_motion((5.0, 5.0).into()), None);
+        confined.destroy();
+        sync(&mut comp, &mut manager, &conn, &mut queue, &mut app);
+        sync_shared(&shared, false, &manager, &comp.state, false);
+        assert!(!shared.is_constrained());
+        assert!(shared.apply_motion((5.0, 5.0).into()).is_some());
+    }
+}
