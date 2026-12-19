@@ -1,0 +1,70 @@
+name: gnome-reference-capture
+
+# Dispatch-only capture of GNOME 51 reference measurements that need podman
+# and KVM. overview-motion takes the paired frozen-clock overview open/close
+# capture for P-AN-07 (#1748) and uploads it as the gnome51-overview-motion
+# artifact (read-only token; no release is written).
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Which capture to take
+        type: choice
+        options:
+          - overview-motion
+        default: overview-motion
+  # No `pull_request` or `schedule` trigger: the capture is not a check of
+  # the pull request (scripts/ci-select-workflows).
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gnome-reference-capture-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  capture:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+      # Do NOT apt-install podman on a runner that already has one, and
+      # sweep the stale podman locks (see baseline.yml).
+      - name: Install podman
+        run: |
+          sudo apt-get update -qq
+          pkgs=()
+          if sudo sh -c 'command -v podman' >/dev/null 2>&1; then
+            echo "podman already present: $(sudo podman --version)"
+          else
+            pkgs+=(podman)
+          fi
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          fi
+          sudo rm -f /dev/shm/libpod_lock /dev/shm/libpod_rootless_lock_* || true
+      - name: Capture the GNOME 51 overview open/close
+        env:
+          OUT: ${{ runner.temp }}/overview-motion
+        run: |
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --overview-motion --out "$OUT"
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+      - name: Validate the capture into the measured reference
+        env:
+          OUT: ${{ runner.temp }}/overview-motion
+        run: scripts/tuna-overview-motion-reference --capture "$OUT" --out "$OUT/overview-motion-reference.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome51-overview-motion
+          path: ${{ runner.temp }}/overview-motion/
+          retention-days: 90
