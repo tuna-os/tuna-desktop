@@ -1357,16 +1357,22 @@ def portal_dir(key):
     return pathlib.Path(f"/run/tuna-vm-portal-{key}")
 
 
-def portal_server(key):
-    """Local HTTP/1.1 server for V-CAPTIVE-PORTAL: redirects /nm-check in
-    'portal' mode (302 -> /portal) so NetworkManager reports PORTAL and the
-    helper loads /portal, or answers 200 online in 'online' mode."""
+def portal_urls(address, port):
+    """(NetworkManager check uri, redirect Location) for a server on address:port."""
+    base = f"http://{address}:{port}"
+    return f"{base}/nm-check", f"{base}/portal"
+
+
+def portal_http_server(directory, address):
+    """Build (not run) the V-CAPTIVE-PORTAL HTTP/1.1 server bound to `address`:
+    it redirects /nm-check in 'portal' mode (302 -> /portal) so NetworkManager
+    reports PORTAL and the helper loads /portal, or answers 200 online in
+    'online' mode. NetworkManager binds its probe to the device interface, so
+    `address` must be the guest's own IPv4 address, not loopback."""
     import http.server
     import threading
     import urllib.parse
 
-    signal.alarm(300)
-    directory = portal_dir(key)
     mode_path = directory / "mode"
     log_path = directory / "requests.jsonl"
     lock = threading.Lock()
@@ -1406,7 +1412,7 @@ def portal_server(key):
                                 ("Content-Type", "text/plain; charset=utf-8")]
                 else:
                     status = 302
-                    headers.append(("Location", f"http://127.0.0.1:{port}/portal"))
+                    headers.append(("Location", portal_urls(address, port)[1]))
             elif parsed.path == "/portal":
                 status = 200
                 body = (b"<!doctype html><html><head><title>Hotspot Login</title></head>"
@@ -1437,14 +1443,24 @@ def portal_server(key):
         daemon_threads = True
         allow_reuse_address = True
 
-    srv = Server(("127.0.0.1", 0), Handler)
+    return Server((address, 0), Handler)
+
+
+def portal_server(key):
+    """Run the V-CAPTIVE-PORTAL server on the address `portal start` recorded."""
+    import threading
+
+    signal.alarm(300)
+    directory = portal_dir(key)
+    address = (directory / "address").read_text().strip()
+    srv = portal_http_server(directory, address)
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     ready = directory / "ready.json"
     tmp = directory / "ready.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as stream:
-        json.dump({"port": port, "pid": os.getpid()}, stream)
+        json.dump({"port": port, "address": address, "pid": os.getpid()}, stream)
     tmp.replace(ready)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     while True:
@@ -1521,6 +1537,28 @@ def nm_main_connection(bus):
     return {"path": str(path), "id": str(active.get("Id") or ""), "state": int(active.get("State") or 0)}
 
 
+def nm_primary_ipv4(bus, active_path):
+    """First IPv4 address of an active connection (Ip4Config AddressData[0])."""
+    config = nm_props(bus, path=active_path, iface=NM_ACTIVE_IFACE).get("Ip4Config") or "/"
+    if config == "/":
+        raise RuntimeError(f"active connection {active_path} has no IPv4 configuration")
+    addresses = nm_props(bus, path=config, iface="org.freedesktop.NetworkManager.IP4Config").get("AddressData") or []
+    if not addresses or not addresses[0].get("address"):
+        raise RuntimeError(f"active connection {active_path} has no IPv4 address")
+    return str(addresses[0]["address"])
+
+
+def portal_diagnostics(bus, key, uri=""):
+    """One line describing what NetworkManager and the server saw, for failures."""
+    try:
+        props = nm_props(bus)
+        seen = (f"Connectivity={props.get('Connectivity')} ConnectivityCheckUri={props.get('ConnectivityCheckUri')!r} "
+                f"ConnectivityCheckAvailable={props.get('ConnectivityCheckAvailable')}")
+    except Exception as error:
+        seen = f"NetworkManager properties unreadable: {error}"
+    return f"{seen} uri_written={uri!r} requests={json.dumps(portal_requests(key))[:400]}"
+
+
 def portal_requests(key):
     log_path = portal_dir(key) / "requests.jsonl"
     if not log_path.exists():
@@ -1556,8 +1594,11 @@ def portal(action, key):
             raise RuntimeError("NetworkManager Connectivity is already PORTAL (2) before the gate")
         nm_run_existed = NM_CONF_DIR.parent.exists()
         conf_dir_existed = NM_CONF_DIR.exists()
+        address = nm_primary_ipv4(bus, conn["path"])
         directory.mkdir(mode=0o700)
+        uri = ""
         try:
+            portal_write(directory / "address", address)
             portal_write(directory / "orig.json", json.dumps({
                 "orig_enabled": orig_enabled,
                 "orig_connectivity": orig_connectivity,
@@ -1575,7 +1616,7 @@ def portal(action, key):
                              if (directory / "ready.json").exists() else None, 10,
                              "captive-portal HTTP server did not become ready")
             port = int(ready["port"])
-            uri = f"http://127.0.0.1:{port}/nm-check"
+            uri = portal_urls(address, port)[0]
             NM_CONF_DIR.mkdir(parents=True, exist_ok=True)
             portal_write(NM_CONF_FILE, (
                 "[connectivity]\n"
@@ -1587,7 +1628,7 @@ def portal(action, key):
             nm_reload(bus)
             wait_for(lambda: (lambda p: p.get("ConnectivityCheckAvailable") is True
                               and p.get("ConnectivityCheckUri") == uri)(nm_props(bus)), 10,
-                     f"NetworkManager did not reload ConnectivityCheckUri={uri}")
+                     f"NetworkManager did not reload ConnectivityCheckUri={uri}: " + portal_diagnostics(bus, key, uri))
             if not nm_props(bus).get("ConnectivityCheckEnabled"):
                 nm_set_check_enabled(bus, True)
                 wait_for(lambda: nm_props(bus).get("ConnectivityCheckEnabled") is True, 5,
@@ -1596,9 +1637,11 @@ def portal(action, key):
             wait_for(lambda: int(nm_props(bus).get("Connectivity") or 0) == 2
                      and any(r.get("path") == "/nm-check" and r.get("status") == 302
                              for r in portal_requests(key)), 15,
-                     "NetworkManager did not reach PORTAL (2) from the redirecting HTTP server")
+                     "NetworkManager did not reach PORTAL (2) from the redirecting HTTP server: "
+                     + portal_diagnostics(bus, key, uri))
             return {
                 "port": port,
+                "address": address,
                 "uri": uri,
                 "connection_path": conn["path"],
                 "connection_id": conn["id"],
@@ -1624,7 +1667,7 @@ def portal(action, key):
         portal_write(directory / "mode", "online")
         checked = nm_check_connectivity(bus)
         wait_for(lambda: int(nm_props(bus).get("Connectivity") or 0) == 4, 15,
-                 "NetworkManager did not return to FULL (4) connectivity")
+                 "NetworkManager did not return to FULL (4) connectivity: " + portal_diagnostics(bus, key))
         return {"connectivity": 4, "checked": checked, "requests": portal_requests(key)}
     if action == "stop":
         orig = None

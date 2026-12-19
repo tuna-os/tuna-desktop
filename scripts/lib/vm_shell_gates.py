@@ -504,6 +504,10 @@ def captive_portal_problems(started, shown, window, requests, online, output):
     if not isinstance(online, dict) or online.get("connectivity") != CONNECTIVITY_FULL:
         got = online.get("connectivity") if isinstance(online, dict) else None
         problems.append(f"NetworkManager reached connectivity {got}, not FULL ({CONNECTIVITY_FULL}) after sign-in")
+    if problems:
+        paths = [f"{r.get('method')} {r.get('path')} {r.get('status')}" for r in requests or []][:12]
+        seen = started.get("connectivity") if isinstance(started, dict) else None
+        problems.append(f"observed: PORTAL-wait connectivity={seen}, requests={paths}")
     return problems
 
 

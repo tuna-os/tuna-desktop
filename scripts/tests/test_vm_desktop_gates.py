@@ -535,10 +535,6 @@ class GuestWatch(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def load_guest():
     path = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
     loader = importlib.machinery.SourceFileLoader("tuna_vm_desktop_gates_guest", str(path))
@@ -580,3 +576,38 @@ class GuestPortalDispatch(unittest.TestCase):
             guest.wait_for = lambda cond, timeout, msg: self.assertTrue(cond())
             self.assertTrue(guest.stop("abc")["confirmed"])
             self.assertEqual(seen, [])
+
+
+class GuestPortalServer(unittest.TestCase):
+    def probe(self, address, mode):
+        import http.client
+        import threading
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "mode").write_text(mode)
+            srv = guest.portal_http_server(Path(tmp), address)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                port = srv.server_address[1]
+                conn = http.client.HTTPConnection(address, port, timeout=5)
+                conn.request("GET", "/nm-check")
+                resp = conn.getresponse()
+                resp.read()
+                return guest, port, resp.status, resp.getheader("Location")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_portal_mode_redirects_to_the_bound_address(self):
+        for address in ("127.0.0.1", "127.0.0.2"):
+            guest, port, status, location = self.probe(address, "portal")
+            self.assertEqual(status, 302)
+            self.assertEqual(location, f"http://{address}:{port}/portal")
+            self.assertEqual(guest.portal_urls(address, port)[0], f"http://{address}:{port}/nm-check")
+
+    def test_online_mode_answers_200(self):
+        self.assertEqual(self.probe("127.0.0.1", "online")[2], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

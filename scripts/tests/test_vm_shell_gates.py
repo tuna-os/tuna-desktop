@@ -1246,12 +1246,14 @@ class PanelLayout(unittest.TestCase):
         import subprocess
         import time
         source = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+        address = "127.0.0.2"  # not the default loopback: the server must use the address it is given
         with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "address").write_text(address)
             runner = (
                 "import ast, json, os, pathlib, signal, sys, time\n"
                 f"src = pathlib.Path({str(source)!r}).read_text()\n"
                 "tree = ast.parse(src)\n"
-                "body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'portal_server']\n"
+                "body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('portal_urls', 'portal_http_server', 'portal_server')]\n"
                 "scope = {'json': json, 'os': os, 'signal': signal, 'time': time,\n"
                 f"         'portal_dir': lambda _k: pathlib.Path({tmp!r})}}\n"
                 "exec(compile(ast.Module(body=body, type_ignores=[]), 'probe', 'exec'), scope)\n"
@@ -1266,16 +1268,17 @@ class PanelLayout(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertTrue(ready.exists(), "portal_server never wrote ready.json")
                 port = json.loads(ready.read_text())["port"]
+                self.assertEqual(json.loads(ready.read_text())["address"], address)
 
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn = http.client.HTTPConnection(address, port, timeout=5)
                 conn.request("GET", "/nm-check")
                 resp = conn.getresponse()
                 resp.read()
                 conn.close()
                 self.assertEqual(resp.status, 302)
-                self.assertEqual(resp.getheader("Location"), f"http://127.0.0.1:{port}/portal")
+                self.assertEqual(resp.getheader("Location"), f"http://{address}:{port}/portal")
 
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn = http.client.HTTPConnection(address, port, timeout=5)
                 conn.request("GET", "/portal")
                 resp = conn.getresponse()
                 body = resp.read().decode()
@@ -1284,7 +1287,7 @@ class PanelLayout(unittest.TestCase):
                 self.assertIn("Hotspot Login", body)
 
                 Path(tmp, "mode").write_text("online")
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn = http.client.HTTPConnection(address, port, timeout=5)
                 conn.request("GET", "/nm-check")
                 resp = conn.getresponse()
                 body = resp.read().decode()
