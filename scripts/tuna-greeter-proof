@@ -2445,6 +2445,10 @@ pass G-GREETER-I18N "in de_DE.UTF-8 the greeter showed 'Nicht aufgeführt?' and 
 # --- H: unoffered default session fallback and OpenSession AccessDenied ---
 CURRENT_GATE=G-GREETER-FALLBACK-SESSION
 control SetFallbackSession "'gnome-greeter'"
+# Grace logged in during G-GREETER-RECONNECT; end that session first, else
+# the login below re-authenticates into her running session and GDM switches
+# to it instead of starting the fallback session.
+control EndSessions "'grace'"
 rm -f "$CSTATE"
 m="$(mark)"; g="$(gmark)"
 start_login_screen "tuna-greeter-fallback-$$"
@@ -2499,8 +2503,11 @@ set -e
 COMPOSITOR_PID=""
 [ "$denied_status" -ne 0 ] || fail G-GREETER-ACCESS-DENIED "the greeter compositor exited 0 after OpenSession AccessDenied"
 open_calls="$(gcount "$g" "$(call OpenSession)")"
-[ "$open_calls" -ge 1 ] && [ "$open_calls" -le 6 ] ||
+if [ "$open_calls" -ge 1 ] && [ "$open_calls" -le 6 ]; then
+    :
+else
     fail G-GREETER-ACCESS-DENIED "expected 1..6 bounded OpenSession calls without retry loop, got $open_calls"
+fi
 reg_calls="$(gcount "$g" '.kind == "call" and (.member == "RegisterSession" or .member == "RegisterDisplay")')"
 [ "$reg_calls" = 0 ] || fail G-GREETER-ACCESS-DENIED "greeter called Register* ($reg_calls) after OpenSession AccessDenied"
 tail -n "+$((m + 1))" "$LOG" | grep -qF "Can only be called before user is logged in" ||
