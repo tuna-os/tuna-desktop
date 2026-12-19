@@ -8,7 +8,7 @@ Original MIT license retained as LICENSE.txt. Version remains 0.7.1.
 Re-vendored 2026-12-18 from 0.7.0 (#2041). The 0.7.0 to 0.7.1 delta is one
 source change, the bounds-checked cursor-plane copy in
 src/backend/drm/compositor/mod.rs, plus the version bump. No local patch
-touches that file, so all 48 *-PATCH.diff files re-apply unchanged and none
+touches that file, so all 47 *-PATCH.diff files re-apply unchanged and none
 was dropped. The per-patch notes below still say "0.7.0" where they were
 written; they describe the base the patch was first made against.
 
@@ -959,3 +959,73 @@ pasting its own copy (one made while the screen was locked survived "Clear
 clipboard", G-CLIPBOARD-CLEAR). A socketpair test in
 crates/compositor/tests/data_device.rs covers it. The isolated diff is
 retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.
+
+## Patch count
+
+There are 47 `*-PATCH.diff` files in this directory, not 48. None was merged
+into another or dropped at the 0.7.1 re-vendor. The "48" in earlier notes
+does not match the files on disk. One in-tree change has no diff file: the
+`src/wayland/compositor/tree.rs` subsurface-placement fix described under
+issue #203 above was applied to the tree directly. Counting it gives 48
+changes, but only 47 are retained as isolated diffs. A re-vendor must
+re-apply the 47 diffs and then redo or keep the `tree.rs` edit by hand.
+
+## Upstream candidates
+
+Triage only. No patch below has been sent to Smithay, and none is merged
+upstream. Sending them needs a person's upstream account. "Upstream
+candidate" means a general Smithay fix or feature that is not tied to
+Roost's shell; "tuna-specific" means keep it local.
+
+| Patch | Class | Reason |
+| --- | --- | --- |
+| CLIPBOARD-SOURCE-ALIVE-PATCH | upstream candidate | Selection source liveness check is a general correctness fix. |
+| COLOR-DAMAGE-API-PATCH | upstream candidate | Generic renderer damage API for color-managed surfaces. |
+| DENIED-SELECTION-CANCEL-PATCH | upstream candidate | Cancels denied selections for clients; protocol-correct behaviour. |
+| DND-CANCEL-API-PATCH | upstream candidate | Smithay has no way to cancel a client drag; general API. |
+| DRM-LEASE-PATCH | upstream candidate | Fixes and API for DRM lease; usable by any compositor. |
+| DRM-SYNCOBJ-PATCH | upstream candidate | Commit-blocking fix in the syncobj protocol handling. |
+| FP16-SAMPLER-PRECISION-PATCH | upstream candidate | Shader precision fix for fp16 textures. |
+| GBM-KEEP-MAPPED-PATCH | upstream candidate | Additive GBM buffer mapping API. |
+| ICON-GEOMETRY-API-PATCH | upstream candidate | Generic `_NET_WM_ICON_GEOMETRY` support in the XWM. |
+| INITIAL-API-PATCH | upstream candidate | XWayland socket ownership and `spawn_on_sockets`; additive, existing API unchanged. |
+| INPUT-METHOD-EPOCH-API-PATCH | upstream candidate | Generic input-method serial/epoch handling. |
+| INPUT-METHOD-REPEAT-API-PATCH | upstream candidate | Key repeat through the input-method grab; general. |
+| INSTANCED-TRIANGLES-PATCH | upstream candidate | Renderer performance change with no Roost dependency. |
+| KEYBOARD-DELIVERY-OBSERVER-PATCH | tuna-specific | Observer hook shaped around Roost's input pipeline. |
+| KEYMAP-STATE-API-PATCH | upstream candidate | `set_xkb_config_keeping_locks` and `input_discard` are general keyboard APIs. |
+| LOCK-SURFACE-UNMAP-PATCH | upstream candidate | Session-lock surface unmap handling fix. |
+| MIPMAP-MINIFY-PATCH | tuna-specific | Rendering-quality choice tuned for Roost's scene. |
+| NATIVE-HDR-API-PATCH | upstream candidate | Connector HDR transactions; large, would need discussion first. |
+| PER-FRAME-READ-FENCE-PATCH | upstream candidate | Renderer synchronisation fix. |
+| RAW-YUV-PLANES-API-PATCH | tuna-specific | Plane access shaped for Roost's colour pipeline. |
+| REGION-RECT-PATCH | upstream candidate | `wl_region` add/subtract correctness fix. |
+| SESSION-LOCK-OUTPUTS-PATCH | upstream candidate | Per-output lock surface bookkeeping; general. |
+| SHM-EARLY-RELEASE-PATCH | upstream candidate | Buffer release timing fix. |
+| SHM-RESIZE-PATCH | upstream candidate | `wl_shm_pool.resize` handling fix. |
+| SLEEP-RESET-API-PATCH | upstream candidate | `discard_pending_frames` for suspend recovery; additive. |
+| TABLET-PAD-API-PATCH | upstream candidate | Tablet pad support; general feature. |
+| TEXT-INPUT-FOCUS-API-PATCH | tuna-specific | Focus routing for Roost's IBus on-screen keyboard. |
+| TEXT-INPUT-V3-V2-PATCH | tuna-specific | text-input v2 bridging for Roost's input-method stack. |
+| TOUCH-SEQUENCE-API-PATCH | upstream candidate | Touch sequence API and touch DnD fix. |
+| UNSCALED-NEAREST-PATCH | tuna-specific | Sampling choice for Roost's scaling policy. |
+| WINDOW-TYPE-API-PATCH | upstream candidate | Completes EWMH window-type atoms; no match in tree is exhaustive. |
+| X11-ACTIVE-WINDOW-API-PATCH | upstream candidate | `_NET_ACTIVE_WINDOW` support in the XWM. |
+| X11-DEMANDS-ATTENTION-API-PATCH | upstream candidate | Demands-attention state in the XWM. |
+| X11-EDGE-CONSTRAINTS-API-PATCH | upstream candidate | Edge-constraint state in the XWM. |
+| X11-FRAMES-API-PATCH | tuna-specific | Server-side frames built for Roost's X11 frame renderer. |
+| X11-ICONIC-STATE-API-PATCH | upstream candidate | Correct `WM_STATE` for iconic windows. |
+| X11-INPUT-FOCUS-API-PATCH | upstream candidate | Input-focus model handling in the XWM. |
+| X11-PING-API-PATCH | upstream candidate | `_NET_WM_PING` support in the XWM. |
+| X11-UNMANAGED-API-PATCH | tuna-specific | Unmanaged-window policy specific to Roost. |
+| XDG-DIALOG-CYCLE-PATCH | upstream candidate | Dialog parent cycle fix in xdg-toplevel. |
+| XDG-FOREIGN-V1-PATCH | upstream candidate | xdg-foreign v1 handler fixes. |
+| XDG-SHELL-FUZZ-PATCH | upstream candidate | Fuzzer-found hangs and panics in xdg-shell; best candidate. |
+| XDG-TOPLEVEL-DRAG-PATCH | upstream candidate | Generic xdg-toplevel-drag support. |
+| XDG-WM-BASE-7-PATCH | upstream candidate | Advertises xdg_wm_base version 7 once handled. |
+| XKB-BELL-XSETTINGS-API-PATCH | tuna-specific | XKB bell and XSETTINGS plumbing for Roost's X11 integration. |
+| XWAYLAND-MAY-GRAB-PATCH | upstream candidate | Grab-permission handling in the XWM. |
+| YUV-CONVERSION-API-PATCH | tuna-specific | YUV conversion path tied to Roost's EGL setup. |
+
+The `compositor/tree.rs` subsurface-placement fix (issue #203) is also an
+upstream candidate, but has no diff file to send yet.
