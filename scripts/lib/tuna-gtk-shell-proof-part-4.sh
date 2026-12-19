@@ -1183,7 +1183,7 @@ EOF
     sleep 0.7
     lock_power_probe opened >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump after the Power click failed"
     lock_power_menu_shown opened ||
-        fail G-LOCK-POWER-MENU "clicking the lock Power button did not offer Restart… and Power Off…"
+        fail G-LOCK-POWER-MENU "clicking the lock Power button did not offer Restart… and Power Off…: $(jq -c '[.[] | select(.name == "Power" or .name == "Restart…" or .name == "Power Off…")]' "$ARTIFACTS/a11y-lockdown-lockpower-opened.json")"
     xdotool key Escape
     sleep 0.5
     tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled false
@@ -1199,7 +1199,7 @@ EOF
     sleep 0.7
     lock_power_probe restored >/dev/null || fail G-LOCK-POWER-MENU "accessibility dump after re-enable failed"
     lock_power_menu_shown restored ||
-        fail G-LOCK-POWER-MENU "re-enabling restart-enabled did not restore the lock power menu"
+        fail G-LOCK-POWER-MENU "re-enabling restart-enabled did not restore the lock power menu: $(jq -c '[.[] | select(.name == "Power" or .name == "Restart…" or .name == "Power Off…")]' "$ARTIFACTS/a11y-lockdown-lockpower-restored.json")"
     xdotool key Escape
     sleep 0.5
     tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled

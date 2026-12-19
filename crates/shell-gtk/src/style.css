@@ -1465,7 +1465,7 @@ window.tuna-lock .unlock-screen-panel .system-status-icon {
   color: #ffffff;
   margin: 0 16px 0 0;
 }
-/* The power MenuButton (shown only with restart-enabled) must look like
+/* The power ToggleButton (shown only with restart-enabled) must look like
    the static icon: no button chrome, padding or minimum size. */
 window.tuna-lock .unlock-screen-panel button.system-status-icon {
   background: none;
