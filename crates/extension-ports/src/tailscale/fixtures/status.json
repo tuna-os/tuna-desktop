@@ -19,6 +19,7 @@
   "nodekey:01": {
    "ID": "nHome000000CNTRL",
    "HostName": "homeserver",
+   "TailscaleIPs": ["100.64.0.11"],
    "DNSName": "homeserver.example.ts.net.",
    "OS": "linux",
    "Online": true,
@@ -51,6 +52,7 @@
   "nodekey:04": {
    "ID": "nPhone00000CNTRL",
    "HostName": "phone",
+   "TailscaleIPs": ["100.64.0.12"],
    "DNSName": "phone.example.ts.net.",
    "OS": "android",
    "Online": true,
@@ -60,6 +62,7 @@
   "nodekey:05": {
    "ID": "nOld0000000CNTRL",
    "HostName": "old-router",
+   "TailscaleIPs": ["100.64.0.13"],
    "DNSName": "old-router.example.ts.net.",
    "OS": "linux",
    "Online": false,

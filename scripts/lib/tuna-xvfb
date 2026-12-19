@@ -27,6 +27,19 @@ ready=$(mktemp "${TMPDIR:-/tmp}/tuna-xvfb.XXXXXX")
 cleanup() {
     if [ -n "$xvfb" ]; then
         kill "$xvfb" 2>/dev/null || true
+        # Xvfb can swallow a single SIGTERM if it lands mid-reset; retry and
+        # fall back to SIGKILL so the wrapper never hangs past session grace.
+        tries=0
+        while kill -0 "$xvfb" 2>/dev/null && [ "$tries" -lt 40 ]; do
+            sleep 0.05
+            tries=$((tries + 1))
+            if [ "$tries" -eq 10 ]; then
+                kill "$xvfb" 2>/dev/null || true
+            fi
+        done
+        if kill -0 "$xvfb" 2>/dev/null; then
+            kill -KILL "$xvfb" 2>/dev/null || true
+        fi
         wait "$xvfb" 2>/dev/null || true
     fi
     if [ -n "$lock" ]; then rm -f "$lock"; fi
@@ -35,6 +48,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
+has_reset=0
+for arg in "$@"; do
+    case "$arg" in
+        -noreset | -reset) has_reset=1 ;;
+    esac
+done
+[ "$has_reset" = 1 ] || set -- -noreset "$@"
 while [ "$n" -lt "$last" ]; do
     # noclobber: created only if absent (O_EXCL), as X servers lock.
     if (set -C && printf '%10d\n' "$$" >"/tmp/.X$n-lock") 2>/dev/null; then

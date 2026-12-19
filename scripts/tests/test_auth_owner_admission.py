@@ -86,7 +86,7 @@ class Admission(unittest.TestCase):
         original = copy.deepcopy(self.rows)
         for target in [0, 1]:
             for field, wrong in [('kind', ['example']), ('profile', not original[target]['profile']['test']),
-                                 ('package', 'wrong-package'), ('source', str(ROOT/'crates/shell-host/src/main.rs'))]:
+                                 ('package', 'wrong-package'), ('source', str(ROOT/'crates/shell-host/src/lib.rs'))]:
                 self.rows = copy.deepcopy(original)
                 if field == 'kind': self.rows[target]['target']['kind'] = wrong
                 elif field == 'profile': self.rows[target]['profile']['test'] = wrong
@@ -105,7 +105,7 @@ class Admission(unittest.TestCase):
     def test_final_admission_reuses_exact_matcher(self):
         self.admit()
         rows = self.rows
-        rows[0]['target']['src_path'] = str(ROOT/'crates/shell-host/src/main.rs')
+        rows[0]['target']['src_path'] = str(ROOT/'crates/shell-host/src/lib.rs')
         (self.out/'build.json').write_text('\n'.join(map(json.dumps, rows))+'\n')
         with self.assertRaises(AssertionError): self.execute(BLOCKS[1])
 

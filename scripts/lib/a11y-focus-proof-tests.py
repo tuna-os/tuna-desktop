@@ -40,6 +40,8 @@ set -eu
 ARTIFACTS="$2" WIDTH=1280 HEIGHT=800 WID=1
 xdotool() { :; }
 gsettings() { :; }
+tuna_gsettings_set() { :; }
+tuna_gsettings_reset() { :; }
 sleep() { :; }
 cstate() { :; }
 a11y_focus_timeline() { :; }

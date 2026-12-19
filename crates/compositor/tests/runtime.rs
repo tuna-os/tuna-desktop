@@ -1,8 +1,8 @@
 //! T1 nested runtime loop + launch tests.
 //!
 //! Covers `tuna_compositor::runtime` without window mapping or input
-//! (T2 scope): default session identity and a live launch
-//! smoke test that skips cleanly when no host display/EGL exists.
+//! (T2 scope): default session identity, `wayland-N` socket choice and
+//! a live launch smoke test that skips cleanly when no host display/EGL exists.
 //!
 //! Conventions follow the sibling harnesses (`handshake.rs`,
 //! `recovery.rs`): bounded retry loops, plain assert macros. All code
@@ -47,19 +47,88 @@ fn private_launch_env(command: &mut Command) -> tempfile::TempDir {
     root
 }
 
-/// `default_for_pid` names the socket after our pid and picks a positive
-/// default output size.
+/// The default session names no socket, so the runtime binds the first
+/// free `wayland-N` as Mutter does, and picks a positive output size.
 #[test]
-fn default_session_names_socket_after_pid_with_positive_size() {
-    let session = NestedSession::default_for_pid();
-    let pid = std::process::id().to_string();
-    assert!(
-        session.socket_name.contains(&pid),
-        "socket name {:?} does not contain pid {pid}",
-        session.socket_name
-    );
+fn default_session_takes_the_first_free_wayland_n_with_positive_size() {
+    let session = NestedSession::first_free_socket();
+    assert_eq!(session.socket_name, None);
     assert!(session.width > 0, "default width must be positive");
     assert!(session.height > 0, "default height must be positive");
+}
+
+/// Wait for `path` to appear while `child` runs. `false`: it exited first.
+fn wait_for_socket(child: &mut std::process::Child, path: &std::path::Path) -> bool {
+    for _ in 0..RETRY_ROUNDS * 4 {
+        if path.exists() {
+            return true;
+        }
+        if child.try_wait().expect("poll nested compositor").is_some() {
+            return false;
+        }
+        std::thread::sleep(RETRY_SLEEP);
+    }
+    false
+}
+
+/// Two compositors started without `--socket` in one runtime directory
+/// listen on `wayland-0` and `wayland-1`, as a login session and a nested
+/// one inside it do with Mutter; each supervised shell is handed its
+/// compositor's own name. Skips like the launch smoke test without a host
+/// display.
+#[test]
+fn compositors_without_socket_take_wayland_0_then_wayland_1() {
+    let mut first_command = Command::new(COMPOSITOR_BIN);
+    let first_root = private_launch_env(&mut first_command);
+    let runtime = first_root.path().join("runtime");
+    let mut second_command = Command::new(COMPOSITOR_BIN);
+    let _second_root = private_launch_env(&mut second_command);
+    second_command.env("XDG_RUNTIME_DIR", &runtime);
+    for command in [&mut first_command, &mut second_command] {
+        // A relative host WAYLAND_DISPLAY names a socket in the real runtime
+        // directory, not this private one (where it would be the first
+        // compositor).
+        if std::env::var_os("WAYLAND_DISPLAY")
+            .is_some_and(|display| !std::path::Path::new(&display).is_absolute())
+        {
+            command.env_remove("WAYLAND_DISPLAY");
+        }
+        command
+            .args(["--width", "640", "--height", "480"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+    }
+    let mut first = first_command.spawn().expect("spawn first compositor");
+    if !wait_for_socket(&mut first, &runtime.join("wayland-0")) {
+        let _ = first.kill();
+        let _ = first.wait();
+        eprintln!("SKIP: no host display/EGL for nested launch");
+        return;
+    }
+    let mut second = second_command.spawn().expect("spawn second compositor");
+    let second_bound = wait_for_socket(&mut second, &runtime.join("wayland-1"))
+        && wait_for_socket(&mut second, &runtime.join("tuna-wayland-1.control"));
+    let first_control = runtime.join("tuna-wayland-0.control").exists();
+    for child in [&mut second, &mut first] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(
+        second_bound,
+        "the second compositor did not take wayland-1 and tuna-wayland-1.control"
+    );
+    assert!(first_control, "the control socket follows the bound name");
+    let mut said = String::new();
+    second
+        .stdout
+        .take()
+        .expect("second compositor stdout")
+        .read_to_string(&mut said)
+        .expect("read second compositor stdout");
+    assert!(
+        said.contains("tuna-compositor: Wayland socket wayland-1"),
+        "second compositor reported {said:?}"
+    );
 }
 
 /// Live launch smoke test: run the real binary (which drives

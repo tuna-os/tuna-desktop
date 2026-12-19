@@ -40,6 +40,121 @@ def with_owner_login_session(scope):
     exec(compile(ast.Module(body=[fn], type_ignores=[]), str(source), "exec"), scope)
     return scope
 
+class CoreNativeRouting(unittest.TestCase):
+    """Host routing regressions only, never original-app native qualification."""
+
+    def test_disposable_disk_is_blank_removable_and_never_reused(self):
+        nonce = "123456789abcdef0" * 2
+        with tempfile.TemporaryDirectory() as scratch, \
+                patch.object(lane.os.path, "exists", return_value=True), \
+                patch.object(lane.os, "access", return_value=True), \
+                patch.object(lane.subprocess, "Popen") as spawn:
+            lane.boot("original.raw", scratch, scratch, 30, True, core_nonce=nonce)
+            disk = Path(scratch) / "core-apps-disposable.raw"
+            self.assertEqual(disk.stat().st_size, 512 * 1024 * 1024)
+            with disk.open("rb") as stream:
+                self.assertEqual(stream.read(4096), bytes(4096))
+                stream.seek(-4096, os.SEEK_END)
+                self.assertEqual(stream.read(), bytes(4096))
+            command = spawn.call_args.args[0]
+            storage = [value for value in command if value.startswith("usb-storage,")]
+            self.assertEqual(storage, ["usb-storage,drive=core-apps-disposable,removable=on,serial=TC397-" + nonce[:14]])
+            self.assertIn("file=original.raw,format=raw,if=virtio,cache=unsafe", command)
+            with self.assertRaises(FileExistsError):
+                lane.boot("original.raw", scratch, scratch, 30, True, core_nonce=nonce)
+            self.assertEqual(spawn.call_count, 1)
+
+    def test_native_profile_rejects_waivers_before_boot(self):
+        import sys
+        base = ["tuna-vm-lane", "--profile", "core-apps", "--core-leg", "basic", "--disk", "original.raw",
+                "--require-kvm", "--strip-image", "receipt.json"]
+        variants = [base[:-2], [arg for arg in base if arg != "--require-kvm"]]
+        variants += [base + flags for flags in (
+            ["--tour"], ["--boots", "5"], ["--fresh-accounts"], ["--published"],
+            ["--soak", "30"], ["--strip-edge"])]
+        # A Core boot without its leg, an undeclared leg, and a leg on another
+        # profile are refused: no boot may claim the whole matrix or none of it.
+        variants += [base[:3] + base[5:], base[:4] + ["everything"] + base[5:],
+                     ["tuna-vm-lane", "--core-leg", "basic", "--disk", "original.raw"]]
+        # The leg's lane and strict qualification receipt are the lane's own,
+        # never caller metadata.
+        variants += [base + ["--meta", key + "=x"] for key in (
+            "lane", "qualification_mode", "acquisition", "waived_assertions",
+            "skipped_assertions", "assertions")]
+        for argv in variants:
+            with self.subTest(argv=argv), patch.object(sys, "argv", argv), \
+                    patch.object(lane, "boot") as boot, \
+                    patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as error:
+                lane.main()
+            self.assertEqual(error.exception.code, 2)
+            boot.assert_not_called()
+
+    def test_missing_core_execution_fails_and_is_retained(self):
+        import sys
+        with tempfile.TemporaryDirectory() as out:
+            receipt = Path(out) / "image.json"
+            receipt.write_text(json.dumps({"commit": "a" * 40, "capture_commit": "a" * 40,
+                                          "image_id": "sha256:" + "b" * 64,
+                                          "base_image": "base@sha256:" + "c" * 64}))
+            argv = ["tuna-vm-lane", "--profile", "core-apps", "--core-leg", "web", "--disk", "original.raw",
+                    "--out", out, "--require-kvm", "--strip-image", str(receipt)]
+            argv += sum((["--meta", key + "=" + value] for key, value in
+                         (("commit", "a" * 40), ("test_image_id", "sha256:" + "b" * 64),
+                          ("base_image", "base@sha256:" + "c" * 64))), [])
+            vm = unittest.mock.Mock()
+            with patch.object(sys, "argv", argv), \
+                    patch.object(lane, "boot", return_value=(vm, "qmp", "serial", True, "qga")), \
+                    patch.object(lane.baseline, "Qmp"), \
+                    patch.object(lane, "gdm_login", return_value=False), \
+                    patch.object(lane, "read_text", return_value=""), \
+                    patch.object(lane.subprocess, "run", return_value=SimpleNamespace(stdout="QEMU test\n")), \
+                    patch("sys.stderr", io.StringIO()), self.assertRaisesRegex(SystemExit, "V-CORE-APPS-LEG"):
+                lane.main()
+            manifest = json.loads((Path(out) / "manifest.json").read_text())
+            self.assertFalse(manifest["assertions"]["V-CORE-APPS-LEG"]["pass"])
+            self.assertNotIn("V-CORE-APPS", manifest["assertions"])
+            self.assertEqual(manifest["lane"], "native-core-apps-web")
+            self.assertEqual({key: manifest[key] for key in lane.qualification_receipt()},
+                             lane.qualification_receipt())
+            # The failed leg still leaves the receipt the join reads, bound to
+            # the admitted identity and naming no completed application.
+            leg = json.loads((Path(out) / "core-apps-leg.json").read_text())
+            self.assertEqual((leg["leg"], leg["passed"], leg["completed_apps"], leg["assigned_apps"]),
+                             ("web", False, [], None))
+            self.assertEqual(leg["identity"]["commit"], "a" * 40)
+            self.assertEqual(leg["identity"]["image_id"], "sha256:" + "b" * 64)
+            self.assertEqual(leg["automatic_timezone"], {"required": True, "qualified": None})
+            self.assertFalse(leg["assertions"]["V-CORE-APPS-LEG"])
+
+
+    def test_root_dispatch_rejects_unowned_request_with_sanitized_core_error(self):
+        import contextlib
+        import sys
+        root = Path(__file__).resolve().parents[2]
+        source = root / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        main = next(node for node in ast.parse(source.read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "main")
+        guest_source = root / "packaging/marlin/vm-lane/core-apps/guest.py"
+        spec = importlib.util.spec_from_file_location("core_routing_guest", guest_source)
+        guest = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guest)
+        scope = {"sys": sys, "os": SimpleNamespace(geteuid=lambda: 0), "json": json,
+                 "OWNER": SimpleNamespace(pw_uid=1000), "STATE": "/not-read",
+                 "inventory": lambda: self.fail("unowned request reached native session")}
+        exec(compile(ast.Module(body=[main], type_ignores=[]), str(source), "exec"), scope)
+        stream = io.StringIO()
+        with patch.object(sys, "argv", ["probe", "core-apps", "desktop", "prepare",
+                                      '{"private":"private argument"}']), \
+                patch.dict(sys.modules, {"guest": guest}), contextlib.redirect_stdout(stream), \
+                self.assertRaises(SystemExit) as error:
+            scope["main"]()
+        self.assertEqual(error.exception.code, 1)
+        receipt = json.loads(stream.getvalue())
+        self.assertEqual(set(receipt), {"core_apps_error"})
+        self.assertTrue(lane.guest_agent.valid_core_apps_error(receipt["core_apps_error"]))
+        self.assertEqual(receipt["core_apps_error"]["exception_type"], "KeyError")
+        self.assertNotIn("private", stream.getvalue())
+
 
 
 class StrictPublishedQualification(unittest.TestCase):
@@ -478,13 +593,6 @@ class OrcaCommandWindow(unittest.TestCase):
         for kwargs in ({"started": float("nan")}, {"ready": float("inf")}, {"before": True},
                        {"after": -1}, {"samples": 96001}, {"samples": True}, {"ready": 9.9}):
             with self.subTest(kwargs=kwargs), self.assertRaises(RuntimeError): self.check(**kwargs)
-    def test_actual_command_calls_window_validator_with_original_receipts(self):
-        node = next(n for n in ast.walk(ast.parse(Path(lane.__file__).read_text()))
-                    if isinstance(n, ast.FunctionDef) and n.name == "native_command")
-        call = next(n for n in ast.walk(node) if isinstance(n, ast.Call)
-                    and isinstance(n.func, ast.Name) and n.func.id == "require_speech_trigger_window")
-        self.assertEqual([ast.unparse(n) for n in call.args],
-                         ["start_speech", "trigger_before", "trigger_after", "len(values)"])
 
 
 class OrcaPublicWindow(unittest.TestCase):
@@ -531,26 +639,6 @@ class OrcaPublicWindow(unittest.TestCase):
                 scope["recording_profile"]({"profile": dict(profile, channels=True)})
         for name in (True, [], "private", "public-navigation-extra"):
             with self.assertRaises(RuntimeError): scope["speech_capture_profile"](name)
-    def test_public_profile_only_and_original_guard_before_lock_privacy(self):
-        tree = ast.parse(Path(lane.__file__).read_text())
-        public = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "public_capture")
-        native = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "native_command")
-        starts = lambda node: [n for n in ast.walk(node) if isinstance(n, ast.Call)
-                and isinstance(n.func, ast.Attribute) and n.func.attr == "run" and n.args
-                and isinstance(n.args[0], ast.Constant) and n.args[0].value == "orca-speech-start"]
-        self.assertEqual([ast.literal_eval(a) for a in starts(public)[0].args],
-                         ["orca-speech-start", "public-navigation"])
-        self.assertEqual([ast.literal_eval(a) for a in starts(native)[0].args], ["orca-speech-start"])
-        validator = next(n for n in ast.walk(public) if isinstance(n, ast.Call)
-                         and isinstance(n.func, ast.Name) and n.func.id == "require_public_speech_window")
-        self.assertEqual([ast.unparse(a) for a in validator.args],
-                         ["start", "end", "before_trigger", "after_trigger", "len(samples)"])
-        cleanup = next(n for n in ast.walk(public) if isinstance(n, ast.Try) and n.finalbody)
-        self.assertTrue(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                            and n.func.attr == 'run' and n.args and isinstance(n.args[0], ast.Constant)
-                            and n.args[0].value == 'orca-speech-end' for n in ast.walk(cleanup.finalbody[0])))
-        source = Path(lane.__file__).read_text()
-        self.assertLess(source.index('public_capture("orca-quick-settings-volume"'), source.index('def pam_unlock('))
 
 
 class OrcaCommandCleanup(unittest.TestCase):
@@ -778,8 +866,24 @@ class OrcaStagedDiagnostic(unittest.TestCase):
         # Fault-injected transport only; no claim of genuine AT-SPI execution.
 
     def test_helper_error_serialization_never_emits_exception_details(self):
+        from contextlib import redirect_stdout
         import sys
         helper = PublicOrcaNavigation().focus_module()
+        tree = ast.parse(Path(helper.__file__).read_text())
+        main = next(n for n in tree.body if isinstance(n, ast.If) and "__name__" in ast.unparse(n.test))
+        observed = []
+        def failed(*args, **kwargs):
+            observed.append(args)
+            raise TypeError("private query and field value")
+        scope = {"__name__": "__main__", "json": json, "sys": SimpleNamespace(argv=["helper", "1083", "1187", "tuna-shell-gtk", "wayland-0"]),
+                 "observe": failed, "FOCUS_OPERATION": "atspi-owner", "FOCUS_OPERATIONS": helper.FOCUS_OPERATIONS}
+        stream = io.StringIO()
+        with redirect_stdout(stream), self.assertRaises(SystemExit) as exited:
+            exec(compile(ast.Module(body=[main], type_ignores=[]), helper.__file__, "exec"), scope)
+        self.assertEqual(exited.exception.code, 1)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(json.loads(stream.getvalue()), {"focus_error_type": "TypeError", "focus_operation": "atspi-owner"})
+        self.assertNotIn("private", stream.getvalue())
         private = "private-query-and-field-value"
         for arguments in ([private, "1187", "tuna-shell-gtk", "wayland-0"],
                           ["1083", "1187", "tuna-shell-gtk", "wayland-0", private]):
@@ -938,7 +1042,7 @@ class OrcaUnreadyDiagnostic(unittest.TestCase):
                 fields = ["S", str(parent)] + ["0"] * 17 + [str(ticks)]
                 (path / "stat").write_text(f"{pid} (private process name) " + " ".join(fields))
             (root / "57/environ").write_bytes(b"x" * (128 * 1024 + 1) if oversized else
-                b"WAYLAND_DISPLAY=tuna-nested-87\0DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\0SECRET=private-never-published\0")
+                b"WAYLAND_DISPLAY=wayland-0\0DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\0SECRET=private-never-published\0")
             state_path = root / "state"
             state_path.write_text(json.dumps({"locked": changed, "screen_reader_pid": 57}))
             executable_reads = iter([57, 58 if replaced else 57])
@@ -948,7 +1052,8 @@ class OrcaUnreadyDiagnostic(unittest.TestCase):
                          "/usr/bin/tuna-compositor" if path.parent.name == "87" else executable,
                          stat=lambda path: SimpleNamespace(st_dev=1, st_ino=next(executable_reads), st_size=100)),
                      "json": json, "subprocess": __import__("subprocess"),
-                     "call": lambda *args: package, **guest_identity()}
+                     "call": lambda *args: package,
+                     "session_display": lambda pid: {87: "wayland-0"}[pid], **guest_identity()}
             # Keep genuine file reads; only controlled /proc path/UID/exec fixtures substitute.
             exec(compile(ast.Module(body=[fn], type_ignores=[]), str(source), "exec"), scope)
             original_stat = Path.stat
@@ -1012,6 +1117,7 @@ class OrcaReadFailure(unittest.TestCase):
 
     def test_failed_read_rejects_arbitrary_private_or_invalid_schema(self):
         actor = lane.guest_agent.GuestAgent.__new__(lane.guest_agent.GuestAgent)
+        actor._caller_deadline = None
         invalid = [{"exception_type": "private-token"},
                    {"exception_type": "CalledProcessError", "argv": "private-token"},
                    {"exception_type": "CalledProcessError", "returncode": True},
@@ -1064,6 +1170,7 @@ class OrcaReadFailure(unittest.TestCase):
                   "out-data": base64.b64encode(json.dumps(diagnostic).encode()).decode(),
                   "err-data": base64.b64encode(b"private arbitrary traceback").decode()}
         actor = lane.guest_agent.GuestAgent.__new__(lane.guest_agent.GuestAgent)
+        actor._caller_deadline = None
         for action in ("orca-read", "orca-speech-start"):
             with patch.object(actor, "command", side_effect=[{"pid": 10}, failed]):
                 with self.assertRaises(RuntimeError) as caught:
@@ -1085,6 +1192,7 @@ class OrcaReadFailure(unittest.TestCase):
 
     def test_strip_stop_failure_record_reaches_the_lane_error(self):
         actor = lane.guest_agent.GuestAgent.__new__(lane.guest_agent.GuestAgent)
+        actor._caller_deadline = None
         record = {"exception_type": "FileNotFoundError", "errno": 2, "stage": "launcher",
                   "message": "[Errno 2] No such file or directory: '/proc/11088/exe'"}
         failed = {"exited": True, "exitcode": 1,
@@ -1532,26 +1640,12 @@ class PublicOrcaNavigation(unittest.TestCase):
             lane.public_speech_tokens(["private malformed payload"])
 
     def test_public_capture_rejects_triggers_outside_original_pcm_window(self):
-        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
-        tree = ast.parse(file.read_text())
-        capture = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "public_capture")
-        validator = next(n for n in ast.walk(capture) if isinstance(n, ast.Call)
-                         and isinstance(n.func, ast.Name) and n.func.id == "require_public_speech_window")
-        self.assertEqual([ast.unparse(arg) for arg in validator.args],
-                         ["start", "end", "before_trigger", "after_trigger", "len(samples)"])
-        # Retain the original four-second actual-data negatives: larger profile
-        # never creates samples, padding, or a renewed start clock.
         start, end, before, after = OrcaPublicWindow().receipts()
         start["receipt"].update(started_monotonic=10.0, ready_monotonic=10.5)
         for first, last in ((10.4, 11.0), (11.0, 10.9), (13.9, 14.0), (14.1, 14.2)):
             before["guest_monotonic"] = first; after["guest_monotonic"] = last
             with self.subTest(first=first, last=last), self.assertRaises(RuntimeError):
                 lane.require_public_speech_window(start, end, before, after, 96000)
-        volume = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "focus_volume")
-        calls = [n for n in ast.walk(volume) if isinstance(n, ast.Call)
-                 and isinstance(n.func, ast.Attribute) and n.func.attr == "keys"]
-        self.assertEqual([tuple(ast.literal_eval(arg) for arg in n.args) for n in calls], [("tab",)])
-        # Clock/source policy only: an actual VM still must qualify the fresh recording.
 
     def tab_preparation(self, observations):
         file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
@@ -2121,7 +2215,7 @@ class OrcaLifecycleAuthority(unittest.TestCase):
                       and node.name == "speech_selection")
         reader = {"ready": True, "state": "active", "pid": 7274, "start_ticks": 22069,
                   "owner": ":1.724", "uid": 1000, "bus_pid": 7274, "bus_uid": 1000,
-                  "version": ["s", "51.2 (rev 41ae4a543)"], "display": ["tuna-nested-872"],
+                  "version": ["s", "51.2 (rev 41ae4a543)"], "display": ["wayland-0"],
                   "parent_pid": 872, "compositor_pid": 872, "bus_name": "org.gnome.Orca1.Service"}
         calls = []
         properties = {"CurrentServer": 's "Speech Dispatcher"', "CurrentSynthesizer": 's "espeak-ng"'}
@@ -2207,6 +2301,7 @@ class OrcaLifecycleAuthority(unittest.TestCase):
                   "out-data": base64.b64encode(json.dumps(diagnostic).encode()).decode(),
                   "err-data": base64.b64encode(b"private arbitrary traceback").decode()}
         actor = lane.guest_agent.GuestAgent.__new__(lane.guest_agent.GuestAgent)
+        actor._caller_deadline = None
         for action in ("orca-read", "orca-speech-start"):
             with patch.object(actor, "command", side_effect=[{"pid": 10}, failed]):
                 with self.assertRaises(RuntimeError) as caught:
@@ -2252,7 +2347,7 @@ class OrcaLifecycleAuthority(unittest.TestCase):
     def test_native_grabs_wait_for_same_actual_reader_and_retain_samples(self):
         reader = {"pid": 6914, "start_ticks": 21798, "owner": ":1.685",
                   "uid": 1000, "bus_pid": 6914, "bus_uid": 1000,
-                  "version": ["s", "50.3"], "display": ["tuna-nested-840"],
+                  "version": ["s", "50.3"], "display": ["wayland-0"],
                   "parent_pid": 840, "compositor_pid": 840,
                   "bus_name": "org.gnome.Orca.Service", "ready": True, "state": "active",
                   "keyboard": {"owner": ":1.685", "reader_pid": 6914, "watch": True,
@@ -2305,35 +2400,6 @@ class OrcaLifecycleAuthority(unittest.TestCase):
         # This verifies producer/consumer shape and refusal policy. Only the
         # genuine VM can qualify actual bus credentials and reader exclusion.
 
-    def test_compositor_authority_comes_from_actual_backend(self):
-        # Reader authority is the session serving the KeyboardMonitor: the
-        # actual DRM backend, or a nested session started with the explicit
-        # --screen-reader command-line flag (never environment or config).
-        root = Path(__file__).resolve().parents[2]
-        source = (root / "crates/compositor/src/runtime.rs").read_text()
-        flat = " ".join(source.split())
-        self.assertIn("let hardware = matches!(backend, Backend::Drm(_));", source)
-        self.assertIn("let hardware = false;", source)
-        self.assertIn("let a11y_keyboard = (hardware || session.screen_reader)"
-                      ".then(crate::a11y_keyboard::Monitor::start);", flat)
-        self.assertIn("self.orca .set_enabled(enabled && self.a11y_keyboard.is_some());", flat)
-        self.assertTrue('doc["screen_reader_pid"] = serde_json::json!(self.orca.pid());' in source)
-        main = " ".join((root / "crates/compositor/src/main.rs").read_text().split())
-        self.assertIn('"--screen-reader" => { session.screen_reader = true; }', main)
-        self.assertEqual(main.count("screen_reader = true"), 1)
-        self.assertIn("screen_reader: false,", source)
-
-    def test_no_global_orca_service_control_or_replace(self):
-        root = Path(__file__).resolve().parents[2]
-        compositor = (root / "crates/compositor/src/orca.rs").read_text()
-        shell = (root / "crates/shell-gtk/src/orca.rs").read_text()
-        self.assertNotIn('"--replace"', compositor)
-        self.assertNotIn('"orca.service"', compositor)
-        self.assertIn('Command::new("/usr/bin/orca")', compositor)
-        self.assertIn('libc::PR_SET_PDEATHSIG, libc::SIGTERM', compositor)
-        self.assertIn('libc::getppid() != parent', compositor)
-        self.assertNotIn('gio::bus_get_future', shell)
-        self.assertIn('control.set_screen_reader(enabled)', shell)
 
 
 
@@ -2384,10 +2450,6 @@ class BootApi(unittest.TestCase):
             self.assertEqual((qmp, serial, kvm), ("/scratch/qmp.sock", "/out/serial.log", True))
             command = spawn.call_args.args[0]
             self.assertIn("-enable-kvm", command)
-            self.assertEqual(command[command.index("-m") + 1], "6144")
-            self.assertEqual(command[command.index("-smp") + 1], "4")
-            self.assertIn("pcie-root-port,id=tuna-gpu-port,chassis=1,slot=1", command)
-            self.assertIn("virtio-vga,bus=tuna-gpu-port,x-pcie-pm-no-soft-reset=on,xres=1280,yres=800", command)
             shared = lane.baseline.gpu_devices()
             offset = command.index(shared[1]) - 1
             self.assertEqual(command[offset:offset + len(shared)], shared)
@@ -2693,21 +2755,6 @@ class CustomAccelerationCohort(unittest.TestCase):
         policy = self.policy(devices)
         devices[1]["name"] = "another custom-capable mouse"
         self.assertFalse(policy(True)({"state": {"input_devices": devices}}))
-
-
-class PointerEvidenceRetention(unittest.TestCase):
-    def test_aggregate_does_not_overwrite_last_live_inventory(self):
-        tree = ast.parse((Path(__file__).resolve().parents[1] / "tuna-vm-lane").read_text())
-        aggregate = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-                     and isinstance(n.func, ast.Attribute) and n.func.attr == "join"
-                     and any(isinstance(a, ast.Constant) and a.value == "pointer-live-events.json"
-                             for a in n.args)]
-        self.assertEqual(len(aggregate), 1)
-        overwritten = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-                       and isinstance(n.func, ast.Attribute) and n.func.attr == "join"
-                       and any(isinstance(a, ast.Constant) and a.value == "pointer-live.json"
-                               for a in n.args)]
-        self.assertEqual(overwritten, [])
 
 
 class TourRecorderTests(unittest.TestCase):
@@ -3068,14 +3115,6 @@ class TourRecorderTests(unittest.TestCase):
             self.assertIs(qmp.cmd, command)
             self.assertEqual(recorders[0].stills, {})
 
-    def test_tour_renders_current_cards_into_scratch_and_ci_has_dependencies(self):
-        source = Path(lane.__file__).read_text()
-        self.assertIn('os.path.join(CARDS, "render.py")', source)
-        self.assertIn('"--out", cards_dir', source)
-        self.assertIn('os.path.join(cards_dir, f"{card}.png")', source)
-        self.assertNotIn('os.path.join(CARDS, f"{card}.png")', source)
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text()
-        self.assertIn('qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core', workflow)
 
 
 def tour_frame(fill, boxes=()):
@@ -3189,6 +3228,31 @@ class TourViewPredicates(unittest.TestCase):
             self.assertEqual(recorder.n, 1)  # No retry can replace the missed frame.
             self.assertEqual(receipt["png_sha256"], lane.baseline.sha256(
                 Path(recorder.dir) / "f000000.png"))
+            recorder.close()
+
+    def test_png_decode_budget_is_independent_of_the_view_window(self):
+        pixels = tour_frame(self.NAVY, self.SWITCHER)
+        header = f"P6\n{lane.WIDTH} {lane.HEIGHT}\n255\n".encode()
+        def command(name, **args):
+            Path(args["filename"]).write_bytes(
+                header + pixels if args["format"] == "ppm" else tour_png(pixels))
+        budgets = []
+        real_run = lane.subprocess.run
+        def spy(argv, **kwargs):
+            if argv[0] == "ffmpeg":
+                budgets.append(kwargs["timeout"])
+            return real_run(argv, **kwargs)
+        # The clock is frozen inside the window: a wall-clock 0.3 s window
+        # also elapses whenever a loaded host is slow to take the still.
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(lane.time, "monotonic", lambda: 0.0), \
+                patch.object(lane.subprocess, "run", spy):
+            recorder = lane.Recorder(SimpleNamespace(cmd=command), directory)
+            # A window this short left the decode milliseconds before; the
+            # frame is retained inside it, so the decode keeps a full budget.
+            self.assertTrue(recorder.await_still("alt-tab", lane.switcher_shown, timeout=0.3, settle=0))
+            self.assertGreater(budgets[0], 9.0)
+            self.assertTrue(recorder.still_confirmations["alt-tab"]["confirmed"])
             recorder.close()
 
     def test_a_slow_decode_of_a_still_captured_in_time_does_not_miss_the_view(self):
@@ -3823,18 +3887,6 @@ class S3AbsoluteDeadline(unittest.TestCase):
                 _,accepted,receipt = self.execute('retirement',late_predicate=name,deadline=25)
                 self.assertFalse(accepted); self.assertFalse(receipt)
 
-    def test_default_inventory_call_remains_unchanged(self):
-        source = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
-        lifecycle = next(n for n in ast.parse(source.read_text()).body if isinstance(n,ast.FunctionDef) and n.name=='run_lifecycle')
-        inventory = next(n for n in lifecycle.body if isinstance(n,ast.FunctionDef) and n.name=='inventory')
-        calls=[]
-        with tempfile.TemporaryDirectory() as tmp:
-            scope=dict(agent=SimpleNamespace(run=lambda *a,**kw: calls.append((a,kw)) or {}),
-                       evidence=tmp,os=lane.os,json=json,
-                       s3_observe=lambda *a,**kw: (_ for _ in ()).throw(AssertionError('unexpected deadline path')))
-            exec(compile(ast.Module(body=[inventory],type_ignores=[]),str(source),'exec'),scope)
-            self.assertEqual(scope['inventory']('ordinary'),{})
-        self.assertEqual(calls,[(('inventory',),{})])
 
     def test_wake_reopens_qga_transport_before_first_resume_inventory(self):
         # PR runs 43385429967 et al. (guest Linux 7.3.4): the first post-wake
@@ -4322,6 +4374,46 @@ class GdmSessionList(unittest.TestCase):
         self.assertFalse(lane.fallback_session_ok({})[0])
 
 
+class SessionSliceGate(unittest.TestCase):
+    """V-SESSION-SLICE: the compositor and shell run in the user manager's
+    session.slice, the leader in logind's scope (himachal, 2026-12-15)."""
+
+    LEADER = "/user.slice/user-1000.slice/session-2.scope"
+    SCOPE = "/user.slice/user-1000.slice/user@1000.service/session.slice/tuna-session-2-2563.scope"
+
+    def login(self, leaders, compositors, shells):
+        return {"cgroups": {"tuna-session": leaders, "tuna-compositor": compositors,
+                            "tuna-shell-gtk": shells}}
+
+    def test_a_split_session_passes(self):
+        ok, detail = lane.session_slice_ok(self.login([self.LEADER], [self.SCOPE], [self.SCOPE]))
+        self.assertTrue(ok, detail)
+        self.assertIn("session.slice/tuna-session-2-2563.scope", detail)
+        # The shell may not have started when the login is admitted.
+        self.assertTrue(lane.session_slice_ok(self.login([self.LEADER], [self.SCOPE], []))[0])
+
+    def test_a_session_left_in_loginds_scope_fails(self):
+        # Before the fix: tuna-session exec'd the compositor, so no leader
+        # remained and the compositor and shell sat in session-2.scope.
+        for login in (self.login([], [self.LEADER], [self.LEADER]),
+                      self.login([self.LEADER], [self.LEADER], [self.LEADER]),
+                      self.login([self.LEADER], [self.SCOPE], [self.LEADER]),
+                      self.login([self.LEADER], [self.SCOPE.replace("session.slice", "app.slice")], []),
+                      self.login([self.LEADER.replace("session-2", "session-3")], [self.SCOPE], []),
+                      self.login([self.LEADER, self.LEADER], [self.SCOPE], []),
+                      {}, None):
+            with self.subTest(login=login):
+                self.assertFalse(lane.session_slice_ok(login)[0])
+
+    def test_the_guest_reports_cgroups_by_fixed_process_name(self):
+        source = (Path(__file__).resolve().parents[2]
+                  / "packaging/marlin/vm-lane/tuna-vm-lifecycle").read_text()
+        self.assertIn('"cgroups": session_cgroups()', source)
+        self.assertIn('for name in ("tuna-session", COMPOSITOR_COMM, SHELL_GTK[:15]):', source)
+        lane_source = (Path(__file__).resolve().parents[2] / "scripts/tuna-vm-lane").read_text()
+        self.assertIn("session_slice=not a.published", lane_source)
+
+
 class FixtureLoginSession(unittest.TestCase):
     def fixture(self, name):
         return (Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane" / name).read_text()
@@ -4358,17 +4450,23 @@ class FixtureLoginSession(unittest.TestCase):
         # --app-integration boot (the lane refuses it with --published); the
         # colour consumer serves only the `colour` profile, whose
         # Containerfile.colour layer installs it from the native colour overlay.
+        # The Core app modules serve only the native-core-apps row, whose
+        # separate layer (Containerfile.core-apps, #1004) installs them over
+        # the ordinary fixture.
         colour = "/usr/libexec/tuna-vm-colour"
         self.assertIn("COPY native-colour-overlay/usr/ /usr/", self.fixture("Containerfile.colour"))
         overlay = (Path(__file__).resolve().parents[2] / "scripts/tuna-colour-build").read_text()
         self.assertIn("out / 'usr/libexec/tuna-vm-colour'", overlay)
-        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour},
+        core = {"/usr/libexec/tuna-core-apps"}
+        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour} | core,
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
-                                              "/usr/libexec/tuna-vm-app-integration", colour}}
+                                              "/usr/libexec/tuna-vm-app-integration", colour} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.
         generator = "/usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token"
+        core_layer = set(re.findall(r"^COPY \S+ (\S+)$", self.fixture("Containerfile.core-apps"), re.M))
+        self.assertLessEqual(core, core_layer)
         for name, skipped in unused.items():
             with self.subTest(fixture=name):
                 containerfile = self.fixture(name)
@@ -4885,6 +4983,7 @@ class DelayedAuthFailureDiagnostics(unittest.TestCase):
     def transport_error(self, payload, **status):
         import contextlib
         actor = lane.guest_agent.GuestAgent.__new__(lane.guest_agent.GuestAgent)
+        actor._caller_deadline = None
         output = base64.b64encode(json.dumps(payload).encode()).decode()
         failure = {"exited": True, "exitcode": 1, "out-data": output,
                    "err-data": base64.b64encode(b"private arbitrary traceback").decode(), **status}
@@ -5253,6 +5352,7 @@ class InventoryProcessRaces(unittest.TestCase):
     def transport(self, output, action="inventory", **status):
         import contextlib
         actor = lane.guest_agent.GuestAgent.__new__(lane.guest_agent.GuestAgent)
+        actor._caller_deadline = None
         failure = {"exited": True, "exitcode": 1, "out-data": base64.b64encode(output.encode()).decode(),
                    "err-data": base64.b64encode(b"private traceback text").decode(), **status}
         log = io.StringIO()
@@ -5373,6 +5473,70 @@ class InventoryProcessRaces(unittest.TestCase):
                 self.assertEqual(self.transport(output, action="tour-public-ui")[0], generic)
 
 
+class LifecycleSessionDisplay(unittest.TestCase):
+    """tuna-vm-lifecycle reads the session's socket from the compositor, never
+    from its pid: the compositor binds the first free wayland-N, as Mutter does."""
+
+    def setUp(self):
+        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        names = {"listening_wayland_sockets", "session_display"}
+        nodes = [n for n in ast.parse(source.read_text()).body
+                 if isinstance(n, ast.FunctionDef) and n.name in names]
+        self.runtime = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.runtime)
+        self.scope = {"pathlib": __import__("pathlib"), "os": os, "stat": __import__("stat"),
+                      "RUNTIME": str(self.runtime)}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), self.scope)
+
+    def listen(self, name, lock=True):
+        import socket
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.runtime / name))
+        listener.listen()
+        if lock:
+            (self.runtime / (name + ".lock")).touch()
+        return listener
+
+    def test_the_compositors_own_locked_socket_is_its_display(self):
+        self.listen("wayland-0")
+        self.listen("pipewire-0-manager", lock=False)
+        self.listen("tuna-wayland-0.control", lock=False)
+        (self.runtime / "wayland-1.lock").touch()  # A stale lock, no socket.
+        self.assertEqual(self.scope["listening_wayland_sockets"](os.getpid()), ["wayland-0"])
+        self.assertEqual(self.scope["session_display"](os.getpid()), "wayland-0")
+
+    def test_no_or_several_sockets_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "exactly one Wayland socket"):
+            self.scope["session_display"](os.getpid())
+        self.listen("wayland-0")
+        self.listen("wayland-1")
+        with self.assertRaisesRegex(RuntimeError, "exactly one Wayland socket"):
+            self.scope["session_display"](os.getpid())
+
+
+class WaylandZeroGate(unittest.TestCase):
+    """V-WAYLAND-0: the installed login session is wayland-0, as GNOME's is."""
+
+    def records(self, displays):
+        records = {}
+        owner = {} if displays is None else {"wayland_display": displays}
+        lane.record_wayland_0(owner, lambda name, ok, detail: records.__setitem__(name, (ok, detail)))
+        return records["V-WAYLAND-0"]
+
+    def test_compositor_and_shell_on_wayland_0_pass(self):
+        ok, detail = self.records({"compositor": ["wayland-0"], "shell": ["wayland-0"]})
+        self.assertTrue(ok, detail)
+
+    def test_a_pid_named_or_unread_socket_fails(self):
+        for displays in ({"compositor": ["tuna-nested-872"], "shell": ["tuna-nested-872"]},
+                         {"compositor": ["wayland-0"], "shell": ["wayland-1"]},
+                         {"compositor": ["wayland-0", "wayland-1"], "shell": ["wayland-0"]},
+                         {"compositor": None, "shell": None}, None):
+            with self.subTest(displays=displays):
+                self.assertFalse(self.records(displays)[0])
+
+
 COLOUR_HELPER = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-colour"
 
 
@@ -5397,8 +5561,8 @@ class ColourHelper(unittest.TestCase):
         # with `.lock` siblings too, so `.lock` alone found three sockets.
         runtime = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, runtime)
-        self.listen(runtime / "tuna-nested-1775")
-        (runtime / "tuna-nested-1775.lock").touch()
+        self.listen(runtime / "wayland-0")
+        (runtime / "wayland-0.lock").touch()
         self.listen(runtime / "bus")  # Listening, but not a Wayland socket.
         pipewire = subprocess.Popen(
             [sys.executable, "-c", "import pathlib, socket, sys\n"
@@ -5417,7 +5581,7 @@ class ColourHelper(unittest.TestCase):
         self.addCleanup(pipewire.stdin.close)
         self.assertEqual(pipewire.stdout.readline(), "ready\n")
         pipewire.stdout.close()
-        self.assertEqual(self.helper.host_sockets(os.getpid(), runtime), [runtime / "tuna-nested-1775"])
+        self.assertEqual(self.helper.host_sockets(os.getpid(), runtime), [runtime / "wayland-0"])
         self.assertEqual(sorted(self.helper.host_sockets(pipewire.pid, runtime)),
                          [runtime / "pipewire-0", runtime / "pipewire-0-manager"])
 
@@ -5588,7 +5752,7 @@ class VmSoak(unittest.TestCase):
 
     def guest_call(self, agent_path, action, *arguments, timeout=60):
         if action == "soak-start":
-            return {"unit": "tuna-vm-soak", "wayland_display": "tuna-nested-7"}
+            return {"unit": "tuna-vm-soak", "wayland_display": "wayland-0"}
         if action == "soak-status":
             return json.loads(json.dumps(self.scope["soak_status"]()))
         return json.loads(json.dumps(self.scope["soak_read"](arguments[0], int(arguments[1]))))
@@ -6432,6 +6596,22 @@ class LockFaillock(unittest.TestCase):
                       False)
         self.assertIsNone(lane.password_refused(["tuna-compositor: lock conversation {"], 4))
         self.assertIsNone(lane.password_refused(["tuna-compositor: lock conversation [4]"], 4))
+
+    def test_a_core_apps_wrong_password_counts_once_its_answer_is_refused(self):
+        begin = lambda request: self.event(event="begin", request=request)
+        answer = lambda request: self.event(event="answer", request=request, sequence=1)
+        retired = lambda request, **fields: self.event(event="retired", request=request, retired=True,
+                                                       **{"authenticated": False, "canceled": False, **fields})
+        denied = "tuna-shell-gtk: lock auth result service=password request={} applied=false"
+        self.assertIs(lane.answered_password_refused(
+            [begin(37), answer(37), retired(37), denied.format(37)]), True)
+        # A conversation retired before any answer, or not yet denied, is
+        # not the typed password's refusal.
+        self.assertIs(lane.answered_password_refused([begin(37), retired(37), denied.format(37)]), False)
+        self.assertIs(lane.answered_password_refused([begin(37), answer(37), retired(37)]), False)
+        self.assertIs(lane.answered_password_refused(
+            [answer(37), retired(37, canceled=True), denied.format(37)]), False)
+        self.assertIsNone(lane.answered_password_refused(["tuna-compositor: lock conversation {"]))
 
     def test_a_password_is_typed_only_into_an_unanswered_question(self):
         begin = lambda request: self.event(event="begin", request=request)

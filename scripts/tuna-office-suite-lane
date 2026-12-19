@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Per-leg report for the gtk-office-suite qualification lane (#1757).
+
+The lane is one cross-repo journey on an installed Tuna Desktop image: first
+boot preinstalls the suite, then each leg below is exercised by a real GTK
+app. A driver writes one JSON file of results; this script validates it and
+prints a per-leg Markdown table for #397 and gtk-office-suite#1209.
+
+  scripts/tuna-office-suite-lane --results DIR/office-suite.json [--require-all]
+
+Results: {"image": "...", "legs": {"<leg id>": {"status": "pass|fail|blocked|skipped", "detail": "..."}}}
+A leg that is absent is reported `not-run`, never `pass`. Exit status is 2 on
+unreadable or malformed input, 1 when no leg has a result, when any leg failed, or, with --require-all, when any leg is not `pass`.
+"""
+import argparse
+import json
+import sys
+
+LEGS = {
+    "preinstall": ("Fresh image: first-boot preinstall of the suite", []),
+    "open-docx": ("Open docx from Files: thumbnail, correct app, no default-app prompt loop", ["flatpark-integration"]),
+    "open-xlsx": ("Open xlsx from Files: thumbnail, correct app, no default-app prompt loop", ["flatpark-integration"]),
+    "open-pptx": ("Open pptx from Files: thumbnail, correct app, no default-app prompt loop", ["flatpark-integration"]),
+    "portal-save": ("Edit and save through the file-chooser portal", []),
+    "overview-search": ("Overview search finds the document", ["flatpark-integration"]),
+    "notifications": ("Lifafa/Mandelbrot notification behaviour", []),
+    "screencast": ("Decks present / Mandelbrot call screen-share", ["#1636"]),
+}
+STATUSES = {"pass", "fail", "blocked", "skipped"}
+
+
+def report(data):
+    if not isinstance(data, dict):
+        raise ValueError("results must be a JSON object")
+    legs = data.get("legs")
+    if not isinstance(legs, dict):
+        raise ValueError('results need a "legs" object')
+    unknown = sorted(set(legs) - set(LEGS))
+    if unknown:
+        raise ValueError(f"unknown legs: {', '.join(unknown)}")
+    rows, outcome = [], {}
+    for leg, (title, deps) in LEGS.items():
+        entry = legs.get(leg)
+        if entry is None:
+            status, detail = "not-run", ""
+        else:
+            if not isinstance(entry, dict):
+                raise ValueError(f"leg {leg}: entry must be an object")
+            status, detail = entry.get("status"), entry.get("detail", "")
+            if not isinstance(status, str) or status not in STATUSES:
+                raise ValueError(f"leg {leg}: bad status {status!r}")
+        outcome[leg] = status
+        if not isinstance(detail, str):
+            raise ValueError(f"leg {leg}: detail must be a string")
+        detail = " ".join(detail.split()).replace("|", "\\|")
+        note = detail or (f"needs {', '.join(deps)}" if deps and status != "pass" else "")
+        rows.append(f"| `{leg}` | {title} | {status} | {note} |")
+    head = ["| leg | check | result | note |", "|---|---|---|---|"]
+    return "\n".join(head + rows), outcome
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--results", required=True)
+    ap.add_argument("--require-all", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        with open(args.results) as f:
+            data = json.load(f)
+        table, outcome = report(data)
+    except (OSError, ValueError) as e:
+        print(f"tuna-office-suite-lane: {e}", file=sys.stderr)
+        return 2
+    print(f"image: {data.get('image', 'unknown')}\n")
+    print(table)
+    values = set(outcome.values())
+    if values == {"not-run"}:
+        print("\nno leg has a result: the lane ran nothing", file=sys.stderr)
+        return 1
+    if "fail" in values or (args.require_all and values != {"pass"}):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

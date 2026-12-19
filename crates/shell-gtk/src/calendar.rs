@@ -23,6 +23,63 @@ const MIN_DISPLAYS_HEIGHT: i32 = 96;
 /// The margin around each card (style.css, GNOME's `%card`).
 const CARD_MARGIN: f64 = 4.0;
 
+/// St's `.vfade` offset as recalled from GNOME Shell's stylesheet
+/// (`-st-vfade-offset: 68px`). NOT yet checked against the 51
+/// stylesheet (none is available to the build); #1072 checks it with
+/// the paired GNOME 51 frames, and P-PN-04 records that.
+const VFADE_OFFSET: f64 = 68.0;
+
+/// How deep the top and bottom fades are for a scroll position: at
+/// most `VFADE_OFFSET`, shrunk to the content hidden past that edge so
+/// the fade does not pop in. Whether St shrinks likewise is unverified.
+fn fade_extents(value: f64, page: f64, upper: f64) -> (f64, f64) {
+    let top = value.clamp(0.0, VFADE_OFFSET);
+    let bottom = (upper - page - value).clamp(0.0, VFADE_OFFSET);
+    (top, bottom)
+}
+
+/// Wraps the displays section in an overlay drawing St's `.vfade`
+/// lookalike: a gradient into the menu background at each edge the
+/// content continues beyond, sized from the scroll position. St masks
+/// the cards' own pixels; GTK has no such mask, so this approximates
+/// it (recorded deviation, P-PN-04).
+fn fade_overlay(section: &gtk::ScrolledWindow) -> gtk::Overlay {
+    let fade_top = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    fade_top.add_css_class("datemenu-fade-top");
+    fade_top.set_valign(gtk::Align::Start);
+    let fade_bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    fade_bottom.add_css_class("datemenu-fade-bottom");
+    fade_bottom.set_valign(gtk::Align::End);
+    for fade in [&fade_top, &fade_bottom] {
+        fade.set_can_target(false);
+        fade.set_can_focus(false);
+        fade.set_visible(false);
+    }
+    let sync_fades = {
+        let (fade_top, fade_bottom) = (fade_top.clone(), fade_bottom.clone());
+        move |adjustment: &gtk::Adjustment| {
+            let (top, bottom) = fade_extents(
+                adjustment.value(),
+                adjustment.page_size(),
+                adjustment.upper(),
+            );
+            for (fade, depth) in [(&fade_top, top), (&fade_bottom, bottom)] {
+                fade.set_visible(depth >= 1.0);
+                fade.set_size_request(-1, depth.round() as i32);
+            }
+        }
+    };
+    let adjustment = section.vadjustment();
+    adjustment.connect_value_changed(sync_fades.clone());
+    adjustment.connect_changed(sync_fades.clone());
+    sync_fades(&adjustment);
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(section));
+    overlay.add_overlay(&fade_top);
+    overlay.add_overlay(&fade_bottom);
+    overlay
+}
+
 /// The locale's first weekday, 0 = Sunday, computed the way
 /// gnome-shell's `shell_util_get_week_start` does from glibc.
 pub fn week_start() -> i8 {
@@ -135,8 +192,8 @@ impl CalendarUi {
 
         // dateMenu.js `_displaysSection`: the cards in a box
         // ($base_padding apart) inside a scroll view without a
-        // scrollbar (`St.PolicyType.EXTERNAL`). Its `.vfade` is the
-        // undershoot gradient in style.css.
+        // scrollbar (`St.PolicyType.EXTERNAL`). Its `.vfade` is approximated
+        // by the overlay gradients built by `fade_overlay()`.
         let displays = gtk::Box::new(gtk::Orientation::Vertical, 6);
         displays.add_css_class("datemenu-displays-box");
         displays.append(&events);
@@ -156,7 +213,8 @@ impl CalendarUi {
             .propagate_natural_height(true)
             .build();
         displays_section.add_css_class("datemenu-displays-section");
-        column.append(&displays_section);
+        let displays_overlay = fade_overlay(&displays_section);
+        column.append(&displays_overlay);
         // No gap under the month grid while no card shows.
         let cards: [gtk::Widget; 3] = [
             events.clone().upcast(),
@@ -164,7 +222,7 @@ impl CalendarUi {
             weather.button.clone().upcast(),
         ];
         let sync_section = {
-            let (section, cards) = (displays_section.clone(), cards.clone());
+            let (section, cards) = (displays_overlay.clone(), cards.clone());
             move || section.set_visible(cards.iter().any(|card| card.get_visible()))
         };
         for card in &cards {
@@ -505,4 +563,22 @@ fn resolve_calendar_entry(day: Date) -> Option<tuna_shell_host::apps::AppEntry> 
         entry.argv.push(format!("calendar:///{}", day).into());
     }
     Some(entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fades_are_68px_deep_and_shrink_to_the_hidden_content() {
+        // Unscrolled: nothing hidden above, plenty below.
+        assert_eq!(fade_extents(0.0, 200.0, 500.0), (0.0, 68.0));
+        // Mid-scroll: both edges fade over the full 68px.
+        assert_eq!(fade_extents(100.0, 200.0, 500.0), (68.0, 68.0));
+        // Near the ends the fade is only as deep as what is hidden.
+        assert_eq!(fade_extents(10.0, 200.0, 500.0), (10.0, 68.0));
+        assert_eq!(fade_extents(290.0, 200.0, 500.0), (68.0, 10.0));
+        // Nothing to scroll: no fade at all.
+        assert_eq!(fade_extents(0.0, 200.0, 200.0), (0.0, 0.0));
+    }
 }

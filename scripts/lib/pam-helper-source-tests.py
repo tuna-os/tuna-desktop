@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class SourceContracts(unittest.TestCase):
     def test_fixed_helper_entry_precedes_any_desktop_initialization(self):
         main = (ROOT / 'crates/compositor/src/main.rs').read_text().split('fn main() -> ExitCode {', 1)[1]
-        self.assertLess(main.index('pam_helper::entry()'), main.index('NestedSession::default_for_pid'))
+        self.assertLess(main.index('pam_helper::entry()'), main.index('NestedSession::first_free_socket'))
         self.assertIn('std::env::args_os().count() != 2', main)
 
     def test_helper_is_authentication_only_and_live_factory_is_held_self(self):
@@ -166,7 +166,7 @@ class SourceContracts(unittest.TestCase):
         for token in ('PAM_PROMPT_ECHO_ON', 'PAM_PROMPT_ECHO_OFF', 'PAM_TEXT_INFO', 'PAM_ERROR_MSG', 'pam_set_data', 'fork()'):
             self.assertIn(token, fixture)
         ci = (ROOT / '.github/workflows/ci.yml').read_text()
-        gtk = re.search(r'(?ms)^  gtk-shell:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)', ci)
+        gtk = re.search(r'(?ms)^  gtk-shell-shard:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)', ci)
         self.assertIsNotNone(gtk)
         self.assertIn('libpam-wrapper libpam0g-dev', gtk.group(1))
         for name in ('ci.yml', 'measured-coverage.yml'):

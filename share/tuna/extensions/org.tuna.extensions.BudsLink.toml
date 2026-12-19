@@ -18,3 +18,8 @@ schema = "org.gnome.shell.extensions.BudsLink-Companion"
 key = "enable-battery-indicator-text"
 title = "Battery Level Text"
 subtitle = "Show the battery level next to the top bar icon"
+
+# Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
+[[screenshot]]
+file = "org.tuna.extensions.BudsLink/menu.png"
+caption = "Battery levels and noise control for your earbuds"

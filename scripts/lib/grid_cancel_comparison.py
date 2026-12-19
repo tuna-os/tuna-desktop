@@ -25,7 +25,6 @@ OLD_PATCH = "0050999ead67c1fcc56a81402c6d2377ed39a2e234900eb35a6525654d4761ef"
 ROLES = {
     "tuna-compositor": ("tuna-compositor", "bin", "crates/compositor/src/main.rs"),
     "tuna-shell-gtk": ("tuna-shell-gtk", "bin", "crates/shell-gtk/src/main.rs"),
-    "tuna-shell-host": ("tuna-shell-host", "bin", "crates/shell-host/src/main.rs"),
     "tuna-ibus-bridge": ("tuna-shell-host", "bin", "crates/shell-host/src/bin/tuna-ibus-bridge.rs"),
     "icon-probe": ("tuna-compositor", "example", "crates/compositor/examples/icon-probe.rs"),
     "shortcut-inhibit-client": ("tuna-compositor", "example", "crates/compositor/examples/shortcut-inhibit-client.rs"),

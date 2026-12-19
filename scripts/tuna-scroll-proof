@@ -114,7 +114,7 @@ fi
 echo "tuna-scroll-proof: display $DISPLAY geometry $(xdotool getdisplaygeometry)"
 echo "tuna-scroll-proof: building"
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" \
-    -p tuna-compositor -p tuna-shell-host
+    -p tuna-compositor -p tuna-shell-gtk
 # Where cargo put them: CI shares one build between proofs (CARGO_TARGET_DIR).
 BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
 
@@ -128,7 +128,7 @@ python3 -m venv "$PW_ENV"
 #
 echo "tuna-scroll-proof: starting compositor on socket $SOCKET"
 "$BIN/tuna-compositor" --socket "$SOCKET" \
-    --shell-bin "$BIN/tuna-shell-host" \
+    --shell-bin "$BIN/tuna-shell-gtk" \
     >"$LOG" 2>&1 &
 COMPOSITOR_PID=$!
 
@@ -247,6 +247,46 @@ fi
 sleep 3
 scrot "$ARTIFACTS/02-strip.png" >/dev/null
 echo "tuna-scroll-proof: shot 02-strip.png"
+
+# Super+Shift+W cycles PaperWM's open-window-position (right -> left).
+xdotool key Super_L+Shift+w
+for _ in $(seq 1 20); do
+    grep -q "open-window-position now Left" "$LOG" && break
+    sleep 0.5
+done
+if ! grep -q "open-window-position now Left" "$LOG"; then
+    echo "tuna-scroll-proof: Super+Shift+W did not cycle open-window-position" >&2
+    tail -30 "$LOG" >&2 || true
+    exit 1
+fi
+# Three more presses reach below; two more come back to right.
+for _ in 1 2 3; do
+    xdotool key Super_L+Shift+w
+    sleep 0.5
+done
+if ! grep -q "open-window-position now Below" "$LOG"; then
+    echo "tuna-scroll-proof: Super+Shift+W did not reach open-window-position below" >&2
+    exit 1
+fi
+xdotool key Super_L+Shift+w
+sleep 0.5
+xdotool key Super_L+Shift+w
+sleep 0.5
+
+# Super+T picks the focused window up (PaperWM take mode); a second
+# Super+T drops it back where it stands, leaving the strip as it was.
+xdotool key Super_L+t
+sleep 0.5
+xdotool key Super_L+t
+for _ in $(seq 1 20); do
+    grep -q "take-mode dropped 1" "$LOG" && break
+    sleep 0.5
+done
+if ! grep -q "take-mode taken 1" "$LOG" || ! grep -q "take-mode dropped 1" "$LOG"; then
+    echo "tuna-scroll-proof: Super+T did not take and drop a window" >&2
+    tail -30 "$LOG" >&2 || true
+    exit 1
+fi
 
 # Focus the first column, then cycle it wider with Super+R.
 xdotool key Super_L+Left

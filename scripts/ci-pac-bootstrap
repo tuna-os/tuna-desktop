@@ -1,0 +1,103 @@
+#!/bin/bash
+# ci-pac-bootstrap — turn a stock ubuntu:24.04 container into what ci.yml's
+# jobs expect of GitHub's runner, then run a command as that runner.
+#
+# Usage (as root, in the repository checkout):
+#   scripts/ci-pac-bootstrap COMMAND [ARG...]
+#
+# The Pipelines-as-Code runs (.tekton/) use the stock image from the
+# cluster's registry cache instead of the node-local runner image, so a run
+# can land on any node. This installs the runner image's apt packages
+# (.github/runners/image/Containerfile, read here so the two cannot drift;
+# podman and gh excepted) with the .deb archives kept on the cache volume,
+# creates user `runner` (uid 1001, passwordless sudo) with the directories
+# systemd-logind would, installs rustup and the pinned sccache on the cache
+# volume once, and runs COMMAND as runner. Environment it relies on:
+#   CI_PAC_CACHE   the cache volume (apt archives, rustup, cargo, tools)
+#   RUSTUP_HOME, CARGO_HOME   on the cache volume
+#   SCCACHE_VERSION, SCCACHE_SHA256   the pinned sccache release
+set -euo pipefail
+
+cache=${CI_PAC_CACHE:?}
+export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
+containerfile=.github/runners/image/Containerfile
+# Not needed by the jobs run here, or from a third-party repository.
+exclude=' podman podman-docker buildah skopeo passt slirp4netns uidmap gh '
+
+packages() {
+    # The release-wide lists; a `26.04)` case branch is not this release's.
+    awk '/apt-get install -y --no-install-recommends/ && !/[0-9]\.[0-9]+\)/ { on = 1; next }
+         on && /(&&|;;|esac)/ { on = 0 }
+         on' "$containerfile" | sed 's/[\\]//g' | tr -s ' \t' '\n' |
+        grep -E '^[a-z0-9][a-z0-9.+-]+$' | while read -r name; do
+            [[ "$exclude" == *" $name "* ]] || echo "$name"
+        done
+}
+
+mkdir -p "$cache/apt/archives/partial" "$cache/locks"
+# Root (apt) and runner (rustup, cargo target slots) both take locks here.
+chmod 1777 "$cache/locks"
+(
+    flock 9
+    apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 update -qq
+    mapfile -t pkgs < <(packages)
+    apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 \
+        install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
+    # Keep the archive bounded: drop .debs no longer in the index.
+    apt-get -o Dir::Cache::archives="$cache/apt/archives" autoclean -qq
+) 9>"$cache/locks/apt.lock"
+
+# GitHub's images run jobs as `runner` (uid 1001) with passwordless sudo;
+# the stock image's `ubuntu` user holds uid 1000.
+if ! id runner >/dev/null 2>&1; then
+    useradd -m -u 1001 -s /bin/bash runner
+    echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner
+    echo 'Defaults env_keep += "DEBIAN_FRONTEND"' > /etc/sudoers.d/env_keep
+    chmod 0440 /etc/sudoers.d/runner /etc/sudoers.d/env_keep
+fi
+install -d -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
+install -d -m 0700 -o runner -g runner /run/user/1001
+chown runner:runner "$cache" "$PWD"
+chown -R runner:runner "$PWD"
+for dir in "$RUSTUP_HOME" "$CARGO_HOME" "$cache/tools" "$cache/target"; do
+    install -d -o runner -g runner "$dir"
+done
+
+as_runner() {
+    runuser -u runner -- env HOME=/home/runner USER=runner LOGNAME=runner \
+        XDG_RUNTIME_DIR=/run/user/1001 XDG_CONFIG_HOME=/home/runner/.config \
+        PATH="$CARGO_HOME/bin:$cache/tools/sccache-${SCCACHE_VERSION:-none}:/home/runner/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+        "$@"
+}
+
+# rustup and its proxies, once, on the cache volume; ci.yml's
+# dtolnay/rust-toolchain step then installs or updates the toolchain.
+(
+    flock 9
+    if [ ! -x "$CARGO_HOME/bin/rustup" ]; then
+        as_runner sh -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+            --default-toolchain none --no-modify-path'
+    fi
+) 9>"$cache/locks/rustup-init.lock"
+
+# sccache, the pinned musl release, once.
+if [ -n "${SCCACHE_VERSION:-}" ]; then
+    tools="$cache/tools/sccache-$SCCACHE_VERSION"
+    (
+        flock 9
+        if [ ! -x "$tools/sccache" ]; then
+            tmp=$(mktemp -d)
+            name="sccache-$SCCACHE_VERSION-x86_64-unknown-linux-musl"
+            curl -fsSL -o "$tmp/s.tgz" \
+                "https://github.com/mozilla/sccache/releases/download/$SCCACHE_VERSION/$name.tar.gz"
+            echo "${SCCACHE_SHA256:?}  $tmp/s.tgz" | sha256sum -c -
+            tar -xzf "$tmp/s.tgz" -C "$tmp"
+            install -d -o runner -g runner "$tools"
+            install -m 0755 -o runner -g runner "$tmp/$name/sccache" "$tools/sccache.new"
+            mv "$tools/sccache.new" "$tools/sccache"
+            rm -rf "$tmp"
+        fi
+    ) 9>"$cache/locks/sccache-install.lock"
+fi
+
+as_runner "$@"

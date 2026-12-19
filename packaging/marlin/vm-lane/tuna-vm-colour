@@ -56,10 +56,11 @@ def holds_kms_node(pid):
 def host_sockets(pid, runtime):
     """Wayland sockets in `runtime` that process `pid` itself listens on.
 
-    The session socket is named by the compositor (tuna-nested-<pid>), not
-    wayland-N. A `<name>.lock` sibling marks a Wayland socket, but PipeWire
-    locks its pipewire-0 and pipewire-0-manager sockets the same way, so
-    only the sockets the compositor holds listening count."""
+    The compositor names its own socket (the first free wayland-N, as
+    Mutter does, unless --socket names one). A `<name>.lock` sibling marks
+    a Wayland socket, but PipeWire locks its pipewire-0 and
+    pipewire-0-manager sockets the same way, so only the sockets the
+    compositor holds listening count."""
     held = set()
     for fd in Path('/proc', str(pid), 'fd').iterdir():
         try:

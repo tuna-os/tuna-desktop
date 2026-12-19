@@ -115,15 +115,23 @@ pub fn other_user_visible(allowed: bool, facts: &SeatFacts, user_switch_enabled:
     allowed && can_switch(facts) && user_switch_enabled
 }
 
+/// `org.gnome.desktop.screensaver` and its `user-switch-enabled` key.
+pub const SCREENSAVER_SCHEMA: &str = "org.gnome.desktop.screensaver";
+pub const KEY_USER_SWITCH_ENABLED: &str = "user-switch-enabled";
+
+/// `org.gnome.desktop.screensaver` when installed with `user-switch-enabled`.
+pub fn screensaver_settings() -> Option<gio::Settings> {
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCREENSAVER_SCHEMA, true))
+        .filter(|schema| schema.has_key(KEY_USER_SWITCH_ENABLED))
+        .map(|_| gio::Settings::new(SCREENSAVER_SCHEMA))
+}
+
 /// `org.gnome.desktop.screensaver user-switch-enabled`, true (its
 /// default) when the schema or key is absent.
 pub fn screensaver_user_switch_enabled() -> bool {
-    const SCHEMA: &str = "org.gnome.desktop.screensaver";
-    const KEY: &str = "user-switch-enabled";
-    gio::SettingsSchemaSource::default()
-        .and_then(|source| source.lookup(SCHEMA, true))
-        .filter(|schema| schema.has_key(KEY))
-        .map(|_| gio::Settings::new(SCHEMA).boolean(KEY))
+    screensaver_settings()
+        .map(|settings| settings.boolean(KEY_USER_SWITCH_ENABLED))
         .unwrap_or(true)
 }
 
@@ -364,7 +372,7 @@ async fn probe_all(bus: &gio::DBusConnection, paths: &[String]) -> Vec<SessionPr
 /// The user's sessions, newest first (`sd_uid_get_sessions`, which is
 /// logind's `User.Sessions` list).
 async fn user_sessions(bus: &gio::DBusConnection) -> Result<Vec<SessionProbe>, glib::Error> {
-    let uid = unsafe { libc::getuid() };
+    let uid = rustix::process::getuid().as_raw();
     let user = object_path(
         call(
             bus,

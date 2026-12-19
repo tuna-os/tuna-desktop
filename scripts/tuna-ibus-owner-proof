@@ -66,7 +66,7 @@ for tool in ibus-daemon ibus Xvfb dbus-daemon pgrep ps python3; do
 done
 ibus_daemon=$(command -v ibus-daemon)
 
-cargo build --locked --manifest-path "$root/Cargo.toml" -p tuna-compositor -p tuna-shell-host
+cargo build --locked --manifest-path "$root/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host --bin tuna-compositor --bin tuna-shell-gtk --bin tuna-ibus-bridge
 bin_dir=${CARGO_TARGET_DIR:-$root/target}/debug
 
 pass() {
@@ -418,7 +418,7 @@ SHIM
             env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u IBUS_ADDRESS -u BUS_DONE "$@"
             while [ ! -e "$BUS_DONE" ]; do sleep 0.2; done' sh \
         "$bin_dir/tuna-compositor" --backend winit --socket "$socket" \
-        --width 1024 --height 768 --shell-bin "$bin_dir/tuna-shell-host" >"$log" 2>&1 &
+        --width 1024 --height 768 --shell-bin "$bin_dir/tuna-shell-gtk" >"$log" 2>&1 &
     runner=$!
     local ready=0
     for _ in $(seq 1 120); do

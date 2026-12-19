@@ -216,7 +216,7 @@ app_menu_proof() {
     AM_GATE=G-APP-MENU
     AM_PIDS=""
     am_fixtures
-    gsettings set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['org.tuna.ProofNoFavorite.desktop']"
 
     # --- a running app's icon in the dash, opened by a right click ---
     am_window "Menu 1"
@@ -532,8 +532,8 @@ am_seed_legacy_favorites() {
 app_menu_flatpak_proof() {
     AM_GATE=G-APP-MENU-FLATPAK
     amf_id=org.tuna.TestFlatpak
-    gsettings set org.tuna.shell.app-menu flatpak-store-pages true
-    gsettings set org.tuna.shell.app-menu store-app-id 'tuna-test-store'
+    tuna_gsettings_set org.tuna.shell.app-menu flatpak-store-pages true
+    tuna_gsettings_set org.tuna.shell.app-menu store-app-id 'tuna-test-store'
     cat >"$XDG_DATA_HOME/applications/tuna-test-store.desktop" <<STUB
 [Desktop Entry]
 Type=Application
@@ -618,16 +618,16 @@ EOF
     am_grid_pt "$ARTIFACTS/amf-grid-after.json" "AAA Menu Flatpak" >/dev/null &&
         fail G-APP-MENU-FLATPAK "the uninstalled app stayed in the grid"
     am_overview_close
-    gsettings reset org.tuna.shell.app-menu flatpak-store-pages
-    gsettings reset org.tuna.shell.app-menu store-app-id
+    tuna_gsettings_reset org.tuna.shell.app-menu flatpak-store-pages
+    tuna_gsettings_reset org.tuna.shell.app-menu store-app-id
     pass G-APP-MENU-FLATPAK "a Flatpak app's App Details launches the store with appstream:<id>, and Uninstall… asks Keep or Delete Data and runs flatpak uninstall, as Bazaar Companion"
 }
 
 updates_indicator_proof() {
     AM_GATE=G-UPDATES
     upd_label="Updates available: 2 apps, 1 runtime"
-    gsettings set org.tuna.shell.app-menu store-app-id 'tuna-test-store'
-    gsettings set org.tuna.shell.updates enabled true
+    tuna_gsettings_set org.tuna.shell.app-menu store-app-id 'tuna-test-store'
+    tuna_gsettings_set org.tuna.shell.updates enabled true
     am_try=0
     until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/upd-panel.json" 20 >/dev/null &&
         showing "$ARTIFACTS/upd-panel.json" "$upd_label" || [ "$am_try" -gt 30 ]; do
@@ -650,12 +650,12 @@ updates_indicator_proof() {
     until [ -e "$ARTIFACTS/amf-store" ] || [ "$am_try" -gt 25 ]; do am_try=$((am_try + 1)); sleep 0.4; done
     [ -e "$ARTIFACTS/amf-store" ] || fail G-UPDATES "the Updates tile did not open the store"
     sleep 1
-    gsettings set org.tuna.shell.updates enabled false
+    tuna_gsettings_set org.tuna.shell.updates enabled false
     sleep 1.5
     am_dump upd-off
     hidden "$ARTIFACTS/upd-off.json" "$upd_label" || fail G-UPDATES "the icon stayed after the indicator was turned off"
-    gsettings reset org.tuna.shell.updates enabled
-    gsettings reset org.tuna.shell.app-menu store-app-id
+    tuna_gsettings_reset org.tuna.shell.updates enabled
+    tuna_gsettings_reset org.tuna.shell.app-menu store-app-id
     pass G-UPDATES "the update indicator shows Flatpak updates in the top bar and Quick Settings, its tile opens the store, and it hides when turned off"
 }
 
@@ -706,7 +706,7 @@ am_drag_drop() {
 dash_pin_dnd_proof() {
     AM_GATE=G-DASH-PIN-DND
     am_fixtures_pin
-    gsettings set org.gnome.shell favorite-apps "['tuna-pin-One.desktop', 'tuna-pin-Three.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['tuna-pin-One.desktop', 'tuna-pin-Three.desktop']"
     sleep 1
     am_grid_open
     am_dump am-dnd-start
@@ -799,13 +799,13 @@ dash_pin_dnd_proof() {
 favorites_live_proof() {
     AM_GATE=G-FAVORITES-LIVE
     am_shell="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk)" || fail G-FAVORITES-LIVE "GTK shell process absent"
-    gsettings set org.gnome.shell favorite-apps "['tuna-pin-One.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['tuna-pin-One.desktop']"
     am_overview_open
     am_dump am-live-1
     [ "$(am_dash_names "$ARTIFACTS/am-live-1.json")" = "AAA Pin One" ] ||
         fail G-FAVORITES-LIVE "the dash shows '$(am_dash_names "$ARTIFACTS/am-live-1.json")', not the one favorite"
     # Written while the overview shows: the dash follows with no restart.
-    gsettings set org.gnome.shell favorite-apps "['tuna-pin-One.desktop', 'tuna-pin-Two.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['tuna-pin-One.desktop', 'tuna-pin-Two.desktop']"
     am_try=0
     while [ "$am_try" -lt 12 ]; do
         am_dump am-live-2
@@ -816,7 +816,7 @@ favorites_live_proof() {
     [ "$(am_dash_names "$ARTIFACTS/am-live-2.json")" = "AAA Pin One,AAA Pin Two" ] ||
         fail G-FAVORITES-LIVE "a second favorite written by gsettings did not reach the open dash ('$(am_dash_names "$ARTIFACTS/am-live-2.json")')"
     # Reordered and one dropped, an app that is not installed ignored.
-    gsettings set org.gnome.shell favorite-apps "['tuna-pin-Three.desktop', 'org.example.Gone.desktop', 'tuna-pin-Two.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['tuna-pin-Three.desktop', 'org.example.Gone.desktop', 'tuna-pin-Two.desktop']"
     am_try=0
     while [ "$am_try" -lt 12 ]; do
         am_dump am-live-3
@@ -829,14 +829,14 @@ favorites_live_proof() {
     scrot "$ARTIFACTS/am-live-dash.png" >/dev/null
     # Written while the overview is closed: it shows when it opens.
     am_overview_close
-    gsettings set org.gnome.shell favorite-apps "['tuna-pin-Two.desktop', 'tuna-pin-One.desktop']"
+    tuna_gsettings_set org.gnome.shell favorite-apps "['tuna-pin-Two.desktop', 'tuna-pin-One.desktop']"
     sleep 1
     am_overview_open
     am_dump am-live-4
     [ "$(am_dash_names "$ARTIFACTS/am-live-4.json")" = "AAA Pin Two,AAA Pin One" ] ||
         fail G-FAVORITES-LIVE "a list written while the overview was closed showed '$(am_dash_names "$ARTIFACTS/am-live-4.json")' on opening"
     # And emptied.
-    gsettings set org.gnome.shell favorite-apps "[]"
+    tuna_gsettings_set org.gnome.shell favorite-apps "[]"
     am_try=0
     while [ "$am_try" -lt 12 ]; do
         am_dump am-live-5
