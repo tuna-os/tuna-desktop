@@ -17,6 +17,9 @@ then asserts from outside the guest:
              width at y=5, over a non-uniform desktop (not a blank or
              splash screen)
   V-NOPANIC  no "panicked" anywhere in the serial log
+  V-WAYLAND-0  the login session's compositor listens on wayland-0 and hands
+             its shell WAYLAND_DISPLAY=wayland-0, as GNOME's does (source-built
+             image only: published packages before it used tuna-nested-<pid>)
   V-NO-UPDATER  the test layer's masked updaters never started, only vetted
              timers armed or fired, and the serial journal shows no updater
              or update notification (no gate depends on the time of day)
@@ -944,6 +947,17 @@ def strict_published_repeat(repeat, final_boot, expected_boots=5):
                 or type(outcome.get("returncode")) is not int or outcome["returncode"] != 0):
             return False
     return boots[-1] == final_boot
+
+
+def record_wayland_0(owner, record):
+    """V-WAYLAND-0: the login session is wayland-0, where libwayland clients
+    with no WAYLAND_DISPLAY (scripts, SSH-launched tools, test harnesses)
+    connect, as under GNOME. The compositor binds the first free wayland-N."""
+    displays = owner.get("wayland_display") or {}
+    ok = displays.get("compositor") == ["wayland-0"] and displays.get("shell") == ["wayland-0"]
+    record("V-WAYLAND-0", ok,
+           f"compositor listens on {displays.get('compositor')}, shell WAYLAND_DISPLAY "
+           f"{displays.get('shell')}; GNOME's login session is wayland-0")
 
 
 def record_datetime_gates(result, published, record):
@@ -3704,6 +3718,40 @@ def await_login(agent, deadline):
     return False, login
 
 
+# V-SESSION-SLICE: tuna-session stays in logind's session-N.scope as the
+# session leader and runs the compositor, and with it the shell, in
+# tuna-session-N-<pid>.scope in the user manager's session.slice, where
+# GNOME Shell runs and which uresourced and systemd-oomd protect; a
+# compositor left in logind's scope got none of that protection and the
+# lock screen stalled under memory pressure (himachal, 2026-12-15).
+LEADER_SCOPE_RE = re.compile(r"/user\.slice/user-\d+\.slice/session-([A-Za-z0-9]+)\.scope")
+SESSION_SLICE_RE = re.compile(r"/user\.slice/user-\d+\.slice/user@\d+\.service/session\.slice/"
+                              r"tuna-session-([A-Za-z0-9]+)-\d+\.scope")
+
+
+def session_slice_ok(login):
+    """(ok, detail): one leader in logind's scope, one compositor in its
+    session.slice scope for that same logind session, and every shell seen
+    so far in the compositor's scope."""
+    cgroups = (login or {}).get("cgroups") or {}
+    leaders = cgroups.get("tuna-session") or []
+    compositors = cgroups.get("tuna-compositor") or []
+    shells = cgroups.get("tuna-shell-gtk") or []
+    observed = f"leader {leaders}, compositor {compositors}, shell {shells}"
+    if len(leaders) != 1 or len(compositors) != 1:
+        return False, f"expected one tuna-session leader and one compositor: {observed}"
+    leader = LEADER_SCOPE_RE.fullmatch(leaders[0])
+    scope = SESSION_SLICE_RE.fullmatch(compositors[0])
+    if leader is None:
+        return False, f"the session leader is not in logind's session scope: {observed}"
+    if scope is None or scope.group(1) != leader.group(1):
+        return False, f"the compositor is not in its session's session.slice scope: {observed}"
+    if any(shell != compositors[0] for shell in shells):
+        return False, f"the shell is not in the compositor's scope: {observed}"
+    return True, (f"leader in session-{leader.group(1)}.scope; compositor and "
+                  f"{len(shells)} shell process(es) in session.slice/{compositors[0].rsplit('/', 1)[-1]}")
+
+
 def await_reference_login(agent, deadline, *, profile):
     """Only the independent observer admits paired native session principals."""
     from vm_gnome_reference import session_status
@@ -3718,13 +3766,15 @@ def await_reference_login(agent, deadline, *, profile):
     return False, observed if observed and observed["session"]["started"] else None
 
 
-def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_greeter=False):
+def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_greeter=False,
+              session_slice=False):
     """Drive the original GDM user list and password prompt.
 
     Paired DEV fixtures alone save a session choice; normal Tuna fixtures
     still prove the shipped fallback without preselection. With tuna_greeter
     the login screen must be Tuna's (V-GREETER-TUNA, #1164); the reference
-    fixtures keep GNOME Shell's.
+    fixtures keep GNOME Shell's. With session_slice (the current build) the
+    session must run in session.slice (V-SESSION-SLICE).
     """
     if reference_profile not in (None, "tuna", "gnome"):
         raise ValueError("unknown native login profile")
@@ -3829,6 +3879,9 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
                        f"shipped non-root GDM greeter → user list (selection attempt {attempt}) → password PAM "
                        f"login → real non-root gdm-password {'stock GNOME 51.1' if reference_profile == 'gnome' else 'Tuna Desktop'} "
                        "session; original payload identities verified")
+                if session_slice and reference_profile is None:
+                    ok, detail = session_slice_ok(login)
+                    record("V-SESSION-SLICE", ok, detail)
                 return True
             if login is not None:
                 # A real session started but failed admission; never type into it.
@@ -4212,7 +4265,10 @@ def run_tour(qmp, out, serial_path, public_ui_observer=None):
             keys(media_key)
             wait(3)
         rec.mark("quick-settings")
-        qmp.click(WIDTH - 40, 12)
+        # Super+S, the keyboard path V-ORCA-SHELL-QUICK-SETTINGS proves: the
+        # click at the status area's right edge left it closed (an empty
+        # public view and an unconfirmed still on main since Dec 15).
+        keys("meta_l", "s")
         wait(4)
         rec.public_still("quick-settings", public_ui_observer)
         keys("esc")
@@ -5159,7 +5215,8 @@ def main():
     try:
         qmp = (X11ScanoutQmp if a.profile == "colour" else baseline.Qmp)(qmp_path)
         try:
-            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=not a.published)
+            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=not a.published,
+                                 session_slice=not a.published)
         except (OSError, RuntimeError, ValueError) as error:
             record("V-GDM-LOGIN", False, str(error))
             login_ok = False
@@ -5239,6 +5296,8 @@ def main():
                                          for p in owner["processes"]))
                 with open(os.path.join(out, "session-owner.json"), "w") as stream:
                     json.dump(owner, stream, indent=2)
+                if not a.published:
+                    record_wayland_0(owner, record)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 log(f"guest session ownership probe failed: {error}")
             finally:
@@ -5371,6 +5430,8 @@ def main():
            "tuna-shell-gtk started under supervision" if shell
            else "no tuna-shell-gtk: keybindings line")
     results.setdefault("V-PANEL", (False, "session never came up, no screendump checked"))
+    if not a.published:
+        results.setdefault("V-WAYLAND-0", (False, "the session's socket was never read"))
     if a.profile == "colour":
         results.setdefault("V-COLOUR", (False, "native session never admitted; required colour consumer did not run"))
     if a.tour:

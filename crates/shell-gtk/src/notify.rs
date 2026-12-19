@@ -820,6 +820,12 @@ impl NotifyUi {
         bus.on_change(move || {
             let _ = wake.try_send(());
         });
+        // An app. action whose app owns no bus name (ServiceUnknown) falls
+        // back to opening the app on the GTK main loop.
+        let (open_tx, open_rx) = async_channel::unbounded::<String>();
+        bus.on_open_app(move |app_id: &str| {
+            let _ = open_tx.try_send(app_id.to_owned());
+        });
         // An app a notification activates gets an activation token, as
         // GNOME's `global.create_app_launch_context()` mints one.
         // GNOME's `context.get_startup_notify_id(app.get_app_info(), [])`.
@@ -946,6 +952,20 @@ impl NotifyUi {
                         break;
                     };
                     ui.update();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&ui);
+            glib::spawn_future_local(async move {
+                while let Ok(app_id) = open_rx.recv().await {
+                    let Some(ui) = weak.upgrade() else {
+                        break;
+                    };
+                    ui.gtk_followup(&Invoked::Gtk {
+                        app_id,
+                        open_app: true,
+                    });
                 }
             });
         }

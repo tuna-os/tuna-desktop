@@ -1,0 +1,23 @@
+[package]
+name = "tuna-mcp"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "tuna-mcp: a stdio Model Context Protocol server that lets a coding agent read and change Tuna Desktop's documented settings through typed, allowlisted tools (docs/agent-tools.md)"
+
+[[bin]]
+name = "tuna-mcp"
+path = "src/main.rs"
+
+# JSON-RPC 2.0 over stdio is written here on serde_json rather than taken
+# from an MCP SDK: rmcp needs a tokio runtime, which the workspace keeps out
+# (crates/identityd/Cargo.toml), plus schemars, chrono and darling for the
+# five methods a tools-only server answers (docs/agent-tools.md#why-no-sdk).
+[dependencies]
+tuna-extension = { path = "../extension", version = "0.1.0" }
+serde_json.workspace = true
+glib.workspace = true
+gio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

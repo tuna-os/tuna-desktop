@@ -1,9 +1,9 @@
 # ADR 0008: v1 beta track and v1 release scope
 
 - Status: Decided
-- Decision date: 2026-10-15 (items 3 and 4: 2026-10-10 and 2026-10-13; item 6: 2026-11-16)
+- Decision date: 2026-10-15 (items 3 and 4: 2026-10-10 and 2026-10-13; item 6: 2026-11-16; item 7: 2026-12-16)
 - Owner: project (the owner delegated these decisions to the coordinating agent on 2026-10-15)
-- Related: epic #577, v1 definition (`docs/v1.md`), [ADR 0007](0007-gnome51-marlin-baseline.md), #664 prerelease versioning
+- Related: epic #577, v1 definition (`docs/v1.md`), [ADR 0007](0007-gnome51-marlin-baseline.md), #664 prerelease versioning, #1363 daily-driver cutline
 
 ## Context
 
@@ -24,6 +24,15 @@ The v1 bar in `docs/v1.md` covers every GNOME 51 capability verified, responsive
    - GDM's policy keys (banner, hidden user list, disabled restart buttons, allowed authentication methods).
 
    The rollout replaces the GNOME Shell greeter outright on every variant; images keep no GNOME Shell greeter as a fallback. This supersedes the roadmap's post-1.0 "GDM replacement" backlog item and the earlier choice of stock GDM for v1. Tracked in epic #1164 and ledger row P-LK-03.
+7. **Daily-driver cutline for the next beta** (owner decision on #1363, delegated). The next beta that claims to be "daily-drivable" on a laptop is gated on laptop fundamentals:
+   - physical GPU qualification, one machine per GPU vendor (#1049);
+   - suspend and resume with the session locked on resume (#1416);
+   - VT switching away from and back to the session (#1417);
+   - lid close and open, and external display hot-plug;
+   - pointer settings and gestures (#343, #593);
+   - baseline colour management (#867).
+
+   Long-tail Settings parity and fine motion-timing parity (#498) stay in v1 but do not gate that beta. The v1 bar is unchanged: full GNOME 51 parity, as in `docs/v1.md`. This narrows what the beta track gates on, not what v1 requires. Item 5's emulated proof still applies to the device-only rows, and the physical GPU runs in this item do not move item 3's waiver of GPU performance comparisons.
 
 ## Alternatives
 
@@ -32,6 +41,7 @@ The v1 bar in `docs/v1.md` covers every GNOME 51 capability verified, responsive
 - **Defer the hardware-only rows entirely.** Rejected: it would remove user-visible capabilities from v1. Only the physical proof moves.
 - **Keep stock GDM's GNOME Shell greeter for v1.** Rejected by the owner on 2026-11-16: the login screen is the first thing a user sees, and it should be Tuna Desktop's.
 - **Write a full display manager that replaces GDM's daemon.** Rejected: PAM, seat, VT and session handoff are security-critical. GDM already does them, and its greeter API lets another greeter reuse them.
+- **Gate the next beta on full Settings parity.** Rejected for the daily-driver beta (#1363): real-hardware dogfooding produces the useful bug reports, and long-tail Settings rows do not block daily use. They still gate v1.
 - **Keep the GNOME Shell greeter installed as a fallback.** Rejected by the owner: the rollout replaces it. Recovery when the greeter fails relies on GDM's own greeter restart and on text-console login. The qualification gates must show the Tuna greeter starting on every boot of every variant.
 
 ## Consequences
@@ -41,3 +51,4 @@ The v1 bar in `docs/v1.md` covers every GNOME 51 capability verified, responsive
 - The rows in item 5 need emulated-device proofs. Their ledger notes must say "emulated" until physical evidence exists.
 - Item 6 adds release gates. The greeter must pass the VM lane's login gates (V-GREETER-LIST, V-GDM-LOGIN and the rest) and new gates for each area named in item 6, on every variant's image digest. It must also show greeter start time and memory no worse than the GNOME Shell greeter on Marlin.
 - A greeter failure means no graphical login, so greeter crash and restart behaviour is part of the recovery gate.
+- The daily-driver beta's release notes list each item 7 area with its evidence, or name it as a known limitation. Settings rows outside item 7 stay in the parity ledger and do not hold that beta.

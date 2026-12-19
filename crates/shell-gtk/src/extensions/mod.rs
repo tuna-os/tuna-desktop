@@ -14,17 +14,25 @@
 //! changes, the restart budget, the crash notice, and the tray items
 //! superseded while an extension runs.
 //!
+//! Crash recovery lives in [`crash_guard`]: a breadcrumb names the
+//! extensions whose data the shell is handling, so a shell restarted
+//! after a crash holds those back, and safe mode holds back all (#1900).
+//!
 //! Settings: `org.tuna.shell.extensions` (`enabled-extensions`,
 //! `disable-user-extensions`, `revoked-capabilities`). The Extensions
 //! window (`tuna-extensions`) reads state over
 //! `org.tuna.Shell.Extensions` on the session bus.
 
+pub mod crash_guard;
+mod dev;
 pub mod registry;
+mod watch;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -33,7 +41,8 @@ use std::time::{Duration, Instant};
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use tuna_extension::broker::{Contribution, Fault, Outcome, Session};
-use tuna_extension::discovery::{self, Origin};
+use tuna_extension::decoration::{self, Anchor, Badge, Claim};
+use tuna_extension::discovery::{self, Installed, Origin};
 use tuna_extension::limits::{HEARTBEAT_SECONDS, HELLO_TIMEOUT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::protocol::{
     Event, FrameError, FrameReader, IndicatorArea, MenuItem, MenuItemKind, PanelBox, PanelPlacement,
@@ -47,6 +56,7 @@ pub const SCHEMA: &str = "org.tuna.shell.extensions";
 pub const BUS_NAME: &str = "org.tuna.Shell.Extensions";
 pub const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
 const NOTICE_ICON: &str = "application-x-addon-symbolic";
+const WATCH_QUIET: Duration = Duration::from_millis(150);
 /// Extensions' icons, under each extensions directory.
 pub const ICONS_SUBDIR: &str = "icons";
 
@@ -59,6 +69,25 @@ const XML: &str = r#"<node>
   </interface>
 </node>"#;
 
+/// The Extensions window, open at extension `id` (`tuna-extensions
+/// --show ID`), launched as the shell launches apps.
+fn open_extensions_window(id: &str) {
+    let action = tuna_shell_host::apps::DesktopAction {
+        id: "show".into(),
+        name: "Details".into(),
+        argv: details_argv(id),
+        terminal: false,
+    };
+    if let Err(e) = tuna_shell_host::apps::launch_action("org.tuna.Extensions", &action) {
+        eprintln!("tuna-shell-gtk: opening Extensions: {e}");
+    }
+}
+
+/// `tuna-extensions --show ID`: one argument each, never a shell line.
+fn details_argv(id: &str) -> Vec<std::ffi::OsString> {
+    vec!["tuna-extensions".into(), "--show".into(), id.into()]
+}
+
 /// Adds a toggle and its optional menu to the Quick Settings grid.
 pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
 
@@ -67,6 +96,21 @@ pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
 pub struct QsHooks {
     pub add: Rc<AddTile>,
     pub remove: Rc<dyn Fn(&gtk::Widget)>,
+}
+
+/// A shell-owned control extensions may decorate, handed over by the
+/// code that builds it. The extension never touches the widgets: the
+/// host sets a tone class, the badge text and the accessible
+/// description, and clears them again.
+pub struct DecorationTarget {
+    pub anchor: Anchor,
+    pub control: gtk::Widget,
+    /// A label the shell placed inside the control, hidden until used.
+    pub badge: gtk::Label,
+    /// Another control of the shell's, with its own badge, that takes
+    /// the mark while `control` is hidden: the battery pill's anchor
+    /// falls back to the shutdown button on a machine with no battery.
+    pub fallback: Option<(gtk::Widget, gtk::Label)>,
 }
 
 /// From the reader threads.
@@ -102,11 +146,16 @@ struct Conn {
     generation: u64,
     session: Session,
     child: Option<Child>,
+    /// What containment the process launched with; the Extensions window
+    /// will list it. Until then it is named in fault logs.
+    sandbox: tuna_extension::sandbox::Status,
     out: mpsc::SyncSender<Vec<u8>>,
     drawn: BTreeMap<String, Drawn>,
     /// Its system indicators, GNOME's one `SystemIndicator` per
     /// extension: made at its first, kept while it runs.
     status: Option<gtk::Box>,
+    /// Orders enabling for decoration ownership: later wins.
+    enabled_seq: u64,
 }
 
 /// The top bar's left, center and right boxes.
@@ -116,18 +165,44 @@ struct PanelBoxes {
     right: gtk::Box,
 }
 
+struct Development {
+    installed: Installed,
+    lease: dev::Lease,
+}
+
 pub struct Host {
     registry: RefCell<Registry>,
     conns: RefCell<HashMap<String, Conn>>,
+    discovery_watches: RefCell<Vec<watch::Watch>>,
+    binary_watches: RefCell<BTreeMap<String, watch::Binary>>,
+    dev_dir: RefCell<Option<PathBuf>>,
+    development: RefCell<BTreeMap<String, Development>>,
+    watch_timeout: Cell<Option<glib::SourceId>>,
+    rescan_pending: Cell<bool>,
     panel: gtk::Box,
     boxes: RefCell<Option<PanelBoxes>>,
     /// Quick Settings indicators, among the system indicators.
     system: gtk::Box,
     qs: RefCell<Option<QsHooks>>,
-    notify: Rc<crate::notify::NotifyUi>,
+    /// Shell-owned controls that may be decorated.
+    targets: RefCell<Vec<DecorationTarget>>,
+    next_seq: std::cell::Cell<u64>,
+    notify: Option<Rc<crate::notify::NotifyUi>>,
+    /// Live keyed notifications: (extension id, key) to the center id.
+    notices: RefCell<HashMap<(String, String), u64>>,
+    /// Submenus the user has open: (extension, key, row), kept across
+    /// refills.
+    open_submenus: RefCell<BTreeSet<(String, String, String)>>,
     settings: Option<gio::Settings>,
+    /// Opens the app grid, once the overview exists.
+    show_applications: RefCell<Option<Rc<dyn Fn()>>>,
     tx: async_channel::Sender<Msg>,
     bus: RefCell<Option<gio::DBusConnection>>,
+    /// This session's crash-recovery files ([`crash_guard`]).
+    guard_dir: Option<std::path::PathBuf>,
+    breadcrumb: RefCell<crash_guard::Breadcrumb>,
+    /// Whether a timeout to expire the breadcrumb is pending.
+    breadcrumb_timer: std::cell::Cell<bool>,
 }
 
 impl Host {
@@ -139,17 +214,41 @@ impl Host {
         system.add_css_class("tuna-extension-system-indicators");
         system.set_visible(false);
         let (tx, rx) = async_channel::bounded::<Msg>(1024);
+        Self::assemble(panel, system, tx, rx, Some(notify))
+    }
+
+    fn assemble(
+        panel: gtk::Box,
+        system: gtk::Box,
+        tx: async_channel::Sender<Msg>,
+        rx: async_channel::Receiver<Msg>,
+        notify: Option<Rc<crate::notify::NotifyUi>>,
+    ) -> Rc<Self> {
         let host = Rc::new(Self {
             registry: RefCell::new(Registry::default()),
             conns: RefCell::new(HashMap::new()),
+            discovery_watches: RefCell::new(Vec::new()),
+            binary_watches: RefCell::new(BTreeMap::new()),
+            dev_dir: RefCell::new(None),
+            development: RefCell::new(BTreeMap::new()),
+            watch_timeout: Cell::new(None),
+            rescan_pending: Cell::new(false),
             panel,
             boxes: RefCell::new(None),
             system,
             qs: RefCell::new(None),
+            targets: RefCell::new(Vec::new()),
+            next_seq: std::cell::Cell::new(0),
             notify,
+            notices: RefCell::new(HashMap::new()),
+            open_submenus: RefCell::new(BTreeSet::new()),
             settings: crate::settings(SCHEMA),
+            show_applications: RefCell::new(None),
             tx,
             bus: RefCell::new(None),
+            guard_dir: crash_guard::default_session_dir(),
+            breadcrumb: RefCell::new(crash_guard::Breadcrumb::open(None)),
+            breadcrumb_timer: std::cell::Cell::new(false),
         });
         let weak = Rc::downgrade(&host);
         glib::spawn_future_local(async move {
@@ -164,6 +263,20 @@ impl Host {
             }
         });
         host
+    }
+
+    /// A host with no notification surface, for the headless GTK tests:
+    /// widgets are built but nothing posts to the notification daemon.
+    #[cfg(test)]
+    pub fn headless() -> Rc<Self> {
+        let panel = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        panel.add_css_class("tuna-extension-indicators");
+        panel.set_visible(false);
+        let system = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        system.add_css_class("tuna-extension-system-indicators");
+        system.set_visible(false);
+        let (tx, rx) = async_channel::bounded::<Msg>(1024);
+        Self::assemble(panel, system, tx, rx, None)
     }
 
     /// The box of extension indicators and menus for the top bar.
@@ -223,6 +336,73 @@ impl Host {
             child = ext.next_sibling();
         }
         self.system.set_visible(any);
+        self.refresh_decorations();
+    }
+
+    /// Register a control extensions may decorate.
+    pub fn attach_decoration_target(self: &Rc<Self>, target: DecorationTarget) {
+        if target.fallback.is_some() {
+            // UPower shows and hides the preferred control at any time.
+            let weak = Rc::downgrade(self);
+            target.control.connect_visible_notify(move |_| {
+                if let Some(host) = weak.upgrade() {
+                    host.refresh_decorations();
+                }
+            });
+        }
+        self.targets.borrow_mut().push(target);
+        self.refresh_decorations();
+    }
+
+    /// Who owns each anchor right now: the most recently enabled
+    /// extension with a decoration on it.
+    fn decoration_owners(&self) -> std::collections::BTreeMap<Anchor, Claim> {
+        let conns = self.conns.borrow();
+        let registry = self.registry.borrow();
+        let claims = conns.iter().flat_map(|(id, conn)| {
+            let name = registry
+                .entry(id)
+                .map(|e| e.installed.manifest.name.clone())
+                .unwrap_or_else(|| id.clone());
+            conn.session
+                .contributions()
+                .values()
+                .filter_map(move |c| match c {
+                    Contribution::Decoration {
+                        anchor,
+                        tone,
+                        badge,
+                    } => Some((
+                        *anchor,
+                        Claim {
+                            extension_id: id.clone(),
+                            extension_name: name.clone(),
+                            enabled_seq: conn.enabled_seq,
+                            tone: *tone,
+                            badge: *badge,
+                        },
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        decoration::resolve(claims)
+    }
+
+    /// Draw the winning decoration on each anchor and clear the rest.
+    /// Called whenever a connection or contribution changes, so
+    /// quarantine, safe mode and disabling (which drop the connection)
+    /// remove a decoration at once.
+    fn refresh_decorations(&self) {
+        let owners = self.decoration_owners();
+        for target in self.targets.borrow().iter() {
+            apply_decoration(target, owners.get(&target.anchor));
+        }
+    }
+
+    /// How a menu row's `show_applications` opens the app grid.
+    pub fn set_show_applications(&self, show: impl Fn() + 'static) {
+        *self.show_applications.borrow_mut() = Some(Rc::new(show));
     }
 
     pub fn attach_quick_settings(&self, hooks: QsHooks) {
@@ -248,6 +428,19 @@ impl Host {
                 }
             });
         }
+        // Before the first scan: a restarted shell holds back what its
+        // predecessor was showing when it crashed (#1900).
+        let recovery =
+            crash_guard::recover(self.guard_dir.as_deref(), crash_guard::Start::from_env());
+        if recovery.safe_mode || !recovery.quarantined.is_empty() {
+            eprintln!(
+                "tuna-shell-gtk: extensions: safe mode {}, quarantined {:?}",
+                recovery.safe_mode, recovery.quarantined
+            );
+        }
+        self.registry.borrow_mut().recover(&recovery);
+        *self.breadcrumb.borrow_mut() = crash_guard::Breadcrumb::open(self.guard_dir.as_deref());
+        self.watch_discovery();
         self.migrate_gnome_once();
         self.reload();
         self.serve_dbus();
@@ -284,21 +477,139 @@ impl Host {
                 .collect(),
             disable_user_extensions: s.boolean("disable-user-extensions"),
             revoked,
+            developing: BTreeSet::new(),
+        }
+    }
+
+    fn watch_discovery(self: &Rc<Self>) {
+        let notify = self.watch_callback(true);
+        let dirs: BTreeSet<_> = discovery::default_dirs()
+            .into_iter()
+            .map(|(dir, _)| dir)
+            .collect();
+        let mut watches = self.discovery_watches.borrow_mut();
+        watches.extend(
+            dirs.into_iter()
+                .map(|dir| watch::Watch::new(dir, watch::Interest::Manifests, notify.clone())),
+        );
+        if let Ok(dir) = dev::directory() {
+            watches.push(watch::Watch::new(
+                dir.clone(),
+                watch::Interest::Directory,
+                notify,
+            ));
+            *self.dev_dir.borrow_mut() = Some(dir);
+        }
+    }
+
+    fn watch_callback(self: &Rc<Self>, rescan: bool) -> Rc<dyn Fn()> {
+        let weak = Rc::downgrade(self);
+        Rc::new(move || {
+            let Some(host) = weak.upgrade() else { return };
+            if rescan {
+                host.rescan_pending.set(true);
+            }
+            if let Some(source) = host.watch_timeout.take() {
+                source.remove();
+            }
+            let weak = Rc::downgrade(&host);
+            host.watch_timeout
+                .set(Some(glib::timeout_add_local_once(WATCH_QUIET, move || {
+                    let Some(host) = weak.upgrade() else { return };
+                    host.watch_timeout.take();
+                    // Reconcile manifests first: a simultaneous manifest and
+                    // binary update must not relaunch the same ID twice.
+                    if host.rescan_pending.replace(false) {
+                        host.reload();
+                    }
+                    let mut registry = host.registry.borrow_mut();
+                    let actions = host
+                        .binary_watches
+                        .borrow_mut()
+                        .iter_mut()
+                        .filter_map(|(id, watch)| watch.refresh().then_some(id))
+                        .flat_map(|id| registry.binary_updated(id))
+                        .collect::<Vec<_>>();
+                    drop(registry);
+                    if !actions.is_empty() {
+                        host.run(actions);
+                        host.changed();
+                    }
+                })));
+        })
+    }
+
+    fn watch_binary(self: &Rc<Self>, id: &str, path: &Path) {
+        let mut watches = self.binary_watches.borrow_mut();
+        if let Some(watch) = watches.get_mut(id).filter(|w| w.path() == path) {
+            // The launch takes this image, even if a monitor event was
+            // already queued, so that event must not replace it again.
+            watch.refresh();
+        } else {
+            watches.insert(
+                id.to_owned(),
+                watch::Binary::new(path.to_owned(), self.watch_callback(false)),
+            );
         }
     }
 
     /// Rescan manifests and re-apply settings.
     pub fn reload(self: &Rc<Self>) {
-        let found = discovery::discover(&discovery::default_dirs());
+        for watch in self.discovery_watches.borrow_mut().iter_mut() {
+            watch.refresh();
+        }
+        let mut found = discovery::discover(&discovery::default_dirs());
         for (path, why) in &found.problems {
             eprintln!("tuna-shell-gtk: extension {}: {why}", path.display());
         }
-        let actions = self
-            .registry
-            .borrow_mut()
-            .reconcile(found, self.read_settings());
+        let mut settings = self.read_settings();
+        self.load_development(&mut found, &mut settings);
+        let actions = self.registry.borrow_mut().reconcile(found, settings);
         self.run(actions);
         self.changed();
+    }
+
+    fn load_development(self: &Rc<Self>, found: &mut discovery::Found, settings: &mut Settings) {
+        let mut sessions = self.development.borrow_mut();
+        sessions.retain(|id, _| {
+            !settings.disable_user_extensions && !found.extensions.contains_key(id)
+        });
+        if let Some(dir) = self.dev_dir.borrow().as_ref() {
+            for path in dev::pending(dir) {
+                let (installed, mut lease) = match dev::accept(&path) {
+                    Ok(session) => session,
+                    Err(error) => {
+                        eprintln!("tuna-shell-gtk: extension development request: {error}");
+                        continue;
+                    }
+                };
+                let id = &installed.manifest.id;
+                if settings.disable_user_extensions {
+                    lease.reject("User extensions are disabled");
+                } else if found.extensions.contains_key(id) || sessions.contains_key(id) {
+                    lease.reject(
+                        "An extension with this ID is already installed or under development",
+                    );
+                } else if lease.accept().is_ok() {
+                    let weak = Rc::downgrade(self);
+                    let id = id.clone();
+                    let session_id = id.clone();
+                    lease.on_disconnect(move || {
+                        if let Some(host) = weak.upgrade() {
+                            host.development.borrow_mut().remove(&session_id);
+                            host.reload();
+                        }
+                    });
+                    sessions.insert(id, Development { installed, lease });
+                }
+            }
+        }
+        for (id, session) in sessions.iter() {
+            settings.developing.insert(id.clone());
+            found
+                .extensions
+                .insert(id.clone(), session.installed.clone());
+        }
     }
 
     /// Carry GNOME Shell's `enabled-extensions` over once
@@ -362,7 +673,7 @@ impl Host {
                 _ => String::new(),
             };
             let (read, default) = out.split_once("#\n").unwrap_or((out.as_str(), ""));
-            apply(registry::user_gnome_list(read, default));
+            apply(user_gnome_list(read, default));
         });
     }
 
@@ -385,12 +696,16 @@ impl Host {
                         }
                     });
                 }
-                Action::Notice { title, body } => {
-                    self.notify.post("Extensions", NOTICE_ICON, &title, &body);
-                }
+                Action::Notice { id, title, body } => self.notice(&id, &title, &body),
                 Action::TrayRules(rules) => crate::tray::set_superseding(rules),
             }
         }
+        let registry = self.registry.borrow();
+        self.binary_watches.borrow_mut().retain(|id, _| {
+            registry.entry(id).is_some_and(|entry| {
+                entry.developing || matches!(entry.state, State::Starting | State::Running)
+            })
+        });
     }
 
     fn launch(self: &Rc<Self>, id: &str, generation: u64) {
@@ -399,7 +714,15 @@ impl Host {
         };
         let manifest = &entry.installed.manifest;
         let revoked = self.registry.borrow().revoked(id);
-        let launched = match supervisor::launch(manifest) {
+        self.watch_binary(id, &manifest.exec);
+        let launched = match self.development.borrow().get(id) {
+            Some(session) => session
+                .lease
+                .stderr()
+                .and_then(|stderr| supervisor::launch_with_stderr(manifest, stderr)),
+            None => supervisor::launch(manifest),
+        };
+        let launched = match launched {
             Ok(launched) => launched,
             Err(e) => {
                 let id = id.to_owned();
@@ -429,9 +752,15 @@ impl Host {
                 generation,
                 session: Session::new(manifest, &revoked, Instant::now()),
                 child: Some(launched.child),
+                sandbox: launched.sandbox,
                 out: out_tx,
                 drawn: BTreeMap::new(),
                 status: None,
+                enabled_seq: {
+                    let seq = self.next_seq.get() + 1;
+                    self.next_seq.set(seq);
+                    seq
+                },
             },
         );
         let weak = Rc::downgrade(self);
@@ -485,12 +814,87 @@ impl Host {
         }
     }
 
+    /// "“X” was turned off", with Restart (a fresh budget, as the
+    /// Extensions window's button) and Details (the Extensions window at
+    /// that extension, with its logs).
+    fn notice(self: &Rc<Self>, id: &str, title: &str, body: &str) {
+        // About no one extension (safe mode): nothing to restart or show.
+        if id.is_empty() {
+            if let Some(notify) = self.notify.as_ref() {
+                notify.post("Extensions", NOTICE_ICON, title, body);
+            }
+            return;
+        }
+        let _ = tuna_extension::journal::line(
+            id,
+            tuna_extension::journal::WARNING,
+            &format!("tuna-shell-gtk: {title}"),
+        );
+        let Some(notify) = self.notify.as_ref() else {
+            return;
+        };
+        let actions = [
+            ("restart".to_owned(), "Restart".to_owned()),
+            ("details".to_owned(), "Details".to_owned()),
+        ];
+        let Some(notice) = notify.post_with_actions(
+            "Extensions",
+            NOTICE_ICON,
+            title,
+            body,
+            &actions,
+            tuna_shell_host::notifications::Urgency::Normal,
+            None,
+        ) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let restart_id = id.to_owned();
+        notify.on_notification_action(
+            notice,
+            "restart",
+            Rc::new(move || {
+                if let Some(host) = weak.upgrade() {
+                    let actions = host.registry.borrow_mut().manual_restart(&restart_id);
+                    host.run(actions);
+                    host.changed();
+                }
+            }),
+        );
+        let details_id = id.to_owned();
+        notify.on_notification_action(
+            notice,
+            "details",
+            Rc::new(move || open_extensions_window(&details_id)),
+        );
+    }
+
     fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
-        eprintln!("tuna-shell-gtk: extension {id} {fault}");
+        let sandbox = self
+            .conns
+            .borrow()
+            .get(id)
+            .map(|c| c.sandbox.describe())
+            .unwrap_or_else(|| "no connection".into());
         let actions = self
             .registry
             .borrow_mut()
             .failed(id, generation, &fault, Instant::now());
+        if actions.is_empty() {
+            return;
+        }
+        eprintln!("tuna-shell-gtk: extension {id} {fault} ({sandbox})");
+        // The extension's own log (its journal identifier) says why the
+        // shell stopped it, beside what the extension printed.
+        let _ = tuna_extension::journal::line(
+            id,
+            tuna_extension::journal::WARNING,
+            &format!("tuna-shell-gtk: the extension {fault}"),
+        );
+        if let Some(dev) = self.development.borrow().get(id) {
+            dev.lease
+                .report_failure(&format!("tuna-extensions: {id} {fault}"));
+        }
         self.run(actions);
         self.changed();
     }
@@ -527,12 +931,19 @@ impl Host {
     }
 
     fn frame(self: &Rc<Self>, id: &str, generation: u64, frame: &[u8]) {
+        self.frame_at(id, generation, frame, Instant::now());
+    }
+
+    /// [`Self::frame`] with the clock the broker sees. The headless
+    /// extension tests advance it so a long hostile sequence does not
+    /// trip the per-second rate limit.
+    fn frame_at(self: &Rc<Self>, id: &str, generation: u64, frame: &[u8], now: Instant) {
         let outcome = {
             let mut conns = self.conns.borrow_mut();
             let Some(conn) = conns.get_mut(id).filter(|c| c.generation == generation) else {
                 return;
             };
-            conn.session.handle_frame(frame, Instant::now())
+            conn.session.handle_frame(frame, now)
         };
         match outcome {
             Err(fault) => self.fault(id, generation, fault),
@@ -544,7 +955,14 @@ impl Host {
                 self.changed();
             }
             Ok(Outcome::Reply(event)) => self.send(id, &event),
-            Ok(Outcome::Notify { title, body, icon }) => {
+            Ok(Outcome::Notify {
+                title,
+                body,
+                icon,
+                id: key,
+                actions,
+            }) => {
+                self.mark(id);
                 let name = self
                     .registry
                     .borrow()
@@ -552,9 +970,51 @@ impl Host {
                     .map(|e| e.installed.manifest.name.clone())
                     .unwrap_or_else(|| id.to_owned());
                 let icon = if icon.is_empty() { NOTICE_ICON } else { &icon };
-                self.notify.post(&name, icon, &title, &body);
+                // The headless test host has no notification surface.
+                let Some(notify) = self.notify.as_ref() else {
+                    return;
+                };
+                if key.is_empty() {
+                    notify.post(&name, icon, &title, &body);
+                    return;
+                }
+                // A resend with the same key replaces the live one.
+                let slot = (id.to_owned(), key.clone());
+                let replaces = self.notices.borrow().get(&slot).copied();
+                if let Some(old) = replaces {
+                    notify.drop_notification_actions(old);
+                }
+                let listed: Vec<(String, String)> = actions
+                    .iter()
+                    .map(|a| (a.id.clone(), a.label.clone()))
+                    .collect();
+                let posted = notify.post_with_actions(
+                    &name,
+                    icon,
+                    &title,
+                    &body,
+                    &listed,
+                    tuna_shell_host::notifications::Urgency::Normal,
+                    replaces,
+                );
+                let Some(notice) = posted else { return };
+                self.notices.borrow_mut().insert(slot, notice);
+                for action in &actions {
+                    let host = Rc::downgrade(self);
+                    let (owner, key, action) = (id.to_owned(), key.clone(), action.id.clone());
+                    notify.on_notification_action(
+                        notice,
+                        &action.clone(),
+                        Rc::new(move || {
+                            if let Some(host) = host.upgrade() {
+                                host.notification_action(&owner, &key, &action);
+                            }
+                        }),
+                    );
+                }
             }
             Ok(Outcome::Removed(key)) => {
+                self.mark(id);
                 let drawn = self
                     .conns
                     .borrow_mut()
@@ -565,8 +1025,33 @@ impl Host {
                 }
                 self.relayout();
             }
-            Ok(Outcome::Upsert(key)) => self.draw(id, &key),
+            Ok(Outcome::Upsert(key)) => {
+                self.mark(id);
+                self.draw(id, &key);
+            }
         }
+    }
+
+    /// `id`'s data is being applied or drawn: name it in the breadcrumb
+    /// until [`crash_guard::WINDOW`] after its last change.
+    fn mark(self: &Rc<Self>, id: &str) {
+        self.breadcrumb.borrow_mut().touch(id, Instant::now());
+        if !self.breadcrumb_timer.replace(true) {
+            self.arm_breadcrumb_expiry(crash_guard::WINDOW);
+        }
+    }
+
+    fn arm_breadcrumb_expiry(self: &Rc<Self>, after: Duration) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(after, move || {
+            let Some(host) = weak.upgrade() else { return };
+            let now = Instant::now();
+            let next = host.breadcrumb.borrow_mut().expire(now);
+            match next {
+                Some(next) => host.arm_breadcrumb_expiry(next.saturating_duration_since(now)),
+                None => host.breadcrumb_timer.set(false),
+            }
+        });
     }
 
     fn undraw(&self, drawn: Drawn) {
@@ -606,6 +1091,12 @@ impl Host {
             };
             (c, conn.drawn.remove(key))
         };
+        // A decoration draws nothing of its own: the shell's control
+        // takes the winning claim.
+        if matches!(contribution, Contribution::Decoration { .. }) {
+            self.refresh_decorations();
+            return;
+        }
         let drawn = match (contribution, old) {
             (
                 Contribution::Indicator {
@@ -721,6 +1212,7 @@ impl Host {
 
     fn build(self: &Rc<Self>, id: &str, key: &str, c: Contribution) -> Option<Drawn> {
         match c {
+            Contribution::Decoration { .. } => None,
             Contribution::Indicator {
                 icon,
                 label,
@@ -852,96 +1344,27 @@ impl Host {
         while let Some(child) = list.first_child() {
             list.remove(&child);
         }
-        for item in items {
-            match item.kind {
-                MenuItemKind::Separator => {
-                    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-                    separator.add_css_class(if qs_menu.is_some() {
-                        "qs-menu-separator"
-                    } else {
-                        "popup-separator-menu-item-separator"
-                    });
-                    list.append(&separator);
-                }
-                MenuItemKind::Header => {
-                    let label = gtk::Label::new(Some(&item.label));
-                    label.set_xalign(0.0);
-                    label.add_css_class("dim-label");
-                    label.add_css_class("tuna-extension-menu-header");
-                    list.append(&label);
-                }
-                MenuItemKind::Action | MenuItemKind::Check | MenuItemKind::Radio => {
-                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                    if !item.icon.is_empty() {
-                        let icon = gtk::Image::from_icon_name(&item.icon);
-                        icon.add_css_class("popup-menu-icon");
-                        row.append(&icon);
-                    }
-                    let label = gtk::Label::new(Some(&item.label));
-                    label.set_xalign(0.0);
-                    label.set_hexpand(true);
-                    row.append(&label);
-                    if !item.detail_icon.is_empty() {
-                        let icon = gtk::Image::from_icon_name(&item.detail_icon);
-                        icon.add_css_class("popup-menu-icon");
-                        row.append(&icon);
-                    }
-                    if !item.detail.is_empty() {
-                        let detail = gtk::Label::new(Some(&item.detail));
-                        detail.add_css_class("dim-label");
-                        row.append(&detail);
-                    }
-                    if item.kind != MenuItemKind::Action {
-                        let ornament = gtk::Image::from_icon_name(match item.kind {
-                            MenuItemKind::Radio => "ornament-dot-checked-symbolic",
-                            _ => "ornament-check-symbolic",
-                        });
-                        ornament.add_css_class("popup-menu-ornament");
-                        ornament.set_visible(item.checked);
-                        row.append(&ornament);
-                    }
-                    let button = gtk::Button::builder().child(&row).build();
-                    button.add_css_class(if qs_menu.is_some() {
-                        "qs-menu-item"
-                    } else {
-                        "popup-menu-item"
-                    });
-                    button.set_sensitive(item.sensitive);
-                    let name = if item.detail.is_empty() {
-                        item.label.clone()
-                    } else {
-                        format!("{}, {}", item.label, item.detail)
-                    };
-                    button.update_property(&[gtk::accessible::Property::Label(&name)]);
-                    if item.kind != MenuItemKind::Action {
-                        button.update_state(&[gtk::accessible::State::Checked(if item.checked {
-                            gtk::AccessibleTristate::True
-                        } else {
-                            gtk::AccessibleTristate::False
-                        })]);
-                    }
-                    let (weak, owner, k, row_id) = (
-                        Rc::downgrade(self),
-                        id.to_owned(),
-                        key.to_owned(),
-                        item.id.clone(),
-                    );
-                    let popover = popover.cloned();
-                    button.connect_clicked(move |_| {
-                        if let Some(popover) = popover.as_ref() {
-                            popover.popdown();
-                        }
-                        if let Some(host) = weak.upgrade() {
-                            host.menu_item(&owner, &k, &row_id);
-                        }
-                    });
-                    list.append(&button);
-                }
-            }
-        }
+        let menu = Menu {
+            host: self,
+            id,
+            key,
+            popover,
+            class: if qs_menu.is_some() {
+                "qs-menu-item"
+            } else {
+                "popup-menu-item"
+            },
+            separator: if qs_menu.is_some() {
+                "qs-menu-separator"
+            } else {
+                "popup-separator-menu-item-separator"
+            },
+        };
+        menu.fill(list, items, "");
     }
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
+        self.mark(id);
         let event = self
             .conns
             .borrow()
@@ -952,12 +1375,42 @@ impl Host {
         }
     }
 
-    fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str) {
+    fn notification_action(self: &Rc<Self>, id: &str, notification: &str, action: &str) {
         let event = self
             .conns
             .borrow()
             .get(id)
-            .and_then(|c| c.session.menu_item(key, item));
+            .and_then(|c| c.session.notification_action(notification, action));
+        if let Some(event) = event {
+            self.send(id, &event);
+        }
+    }
+
+    /// The user chose a row (`value` is a slider's). What the row asks
+    /// of the shell (copy, app grid) happens here, on their action only.
+    fn menu_item(self: &Rc<Self>, id: &str, key: &str, item: &str, value: Option<u8>) {
+        self.mark(id);
+        let (event, copy, apps) = {
+            let conns = self.conns.borrow();
+            let Some(conn) = conns.get(id) else { return };
+            let row = conn.session.row(key, item);
+            (
+                conn.session.menu_item(key, item, value),
+                row.map(|r| r.copy.clone()).unwrap_or_default(),
+                row.is_some_and(|r| r.show_applications),
+            )
+        };
+        if !copy.is_empty() {
+            if let Some(display) = gtk::gdk::Display::default() {
+                display.clipboard().set_text(&copy);
+            }
+        }
+        if apps {
+            let show = self.show_applications.borrow().clone();
+            if let Some(show) = show {
+                show();
+            }
+        }
         if let Some(event) = event {
             self.send(id, &event);
         }
@@ -969,6 +1422,7 @@ impl Host {
     pub fn list_json(&self) -> String {
         let registry = self.registry.borrow();
         let conns = self.conns.borrow();
+        let owners = self.decoration_owners();
         let mut list: Vec<serde_json::Value> = registry
             .entries()
             .values()
@@ -979,6 +1433,24 @@ impl Host {
                     .map(|c| c.session.granted().iter().map(|c| c.as_str()).collect())
                     .unwrap_or_default();
                 let revoked = registry.revoked(&m.id);
+                // Who owns each decoratable anchor, for extensions that
+                // may decorate at all.
+                let anchors: Vec<serde_json::Value> =
+                    if m.capabilities.contains(&Capability::DecorateShell) {
+                        Anchor::ALL
+                            .iter()
+                            .map(|a| {
+                                serde_json::json!({
+                                    "anchor": a.as_str(),
+                                    "label": a.label(),
+                                    "owner": owners.get(a).map(|c| c.extension_name.clone()),
+                                    "mine": owners.get(a).is_some_and(|c| c.extension_id == m.id),
+                                })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 serde_json::json!({
                     "id": m.id,
                     "name": m.name,
@@ -986,16 +1458,19 @@ impl Host {
                     "license": m.license,
                     "url": m.url,
                     "path": e.installed.path,
-                    "origin": if e.installed.origin == Origin::System { "system" } else { "user" },
+                    "origin": if e.developing { "development" } else if e.installed.origin == Origin::System { "system" } else { "user" },
                     "enabled": e.enabled,
                     "state": e.state.name(),
-                    "error": match &e.state { State::Failed(why) => Some(why.clone()), _ => e.last_error.clone() },
+                    "error": e.state.held().map(str::to_owned).or_else(|| e.last_error.clone()),
                     "capabilities": m.capabilities.iter().map(|c| serde_json::json!({
                         "name": c.as_str(),
                         "description": c.describe(),
                         "revoked": revoked.contains(c),
                     })).collect::<Vec<_>>(),
                     "granted": granted,
+                    // Who owns each decoratable anchor, for extensions
+                    // that may decorate at all.
+                    "anchors": anchors,
                 })
             })
             .collect();
@@ -1048,6 +1523,7 @@ impl Host {
                             }
                             "Restart" => {
                                 let id = params.child_value(0).str().unwrap_or("").to_owned();
+                                crash_guard::release(host.guard_dir.as_deref(), &id);
                                 let actions = host.registry.borrow_mut().manual_restart(&id);
                                 host.run(actions);
                                 host.changed();
@@ -1074,11 +1550,305 @@ impl Host {
     }
 }
 
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(source) = self.watch_timeout.take() {
+            source.remove();
+        }
+    }
+}
+
 fn encode(event: &Event) -> Vec<u8> {
     let mut frame = Vec::new();
     // Events are small and shell-built: they always fit a frame.
     let _ = tuna_extension::protocol::write_frame(&mut frame, event);
     frame
+}
+
+/// One menu being filled.
+#[derive(Clone, Copy)]
+struct Menu<'a> {
+    host: &'a Rc<Host>,
+    id: &'a str,
+    key: &'a str,
+    popover: Option<&'a gtk::Popover>,
+    class: &'static str,
+    separator: &'static str,
+}
+
+impl Menu<'_> {
+    /// Append the rows whose submenu is `parent` to `list`.
+    fn fill(&self, list: &gtk::Box, items: &[MenuItem], parent: &str) {
+        let mut rows = items.iter().filter(|i| i.parent == parent).peekable();
+        while let Some(item) = rows.next() {
+            match item.kind {
+                MenuItemKind::Separator => {
+                    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    separator.add_css_class(self.separator);
+                    list.append(&separator);
+                }
+                MenuItemKind::Header => {
+                    let label = gtk::Label::new(Some(&item.label));
+                    label.set_xalign(0.0);
+                    label.add_css_class("dimmed");
+                    label.add_css_class("tuna-extension-menu-header");
+                    list.append(&label);
+                }
+                MenuItemKind::Action | MenuItemKind::Check | MenuItemKind::Radio => {
+                    list.append(&self.row(item));
+                }
+                MenuItemKind::Submenu => self.submenu(list, items, item),
+                MenuItemKind::Slider => list.append(&self.slider(item)),
+                MenuItemKind::Segment => {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    row.add_css_class("linked");
+                    row.add_css_class("tuna-extension-segments");
+                    row.set_halign(gtk::Align::Center);
+                    row.append(&self.segment(item));
+                    while let Some(next) = rows.next_if(|i| i.kind == MenuItemKind::Segment) {
+                        row.append(&self.segment(next));
+                    }
+                    list.append(&row);
+                }
+                MenuItemKind::Gauge => {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 18);
+                    row.add_css_class("tuna-extension-gauges");
+                    row.set_halign(gtk::Align::Center);
+                    row.append(&gauge(item));
+                    while let Some(next) = rows.next_if(|i| i.kind == MenuItemKind::Gauge) {
+                        row.append(&gauge(next));
+                    }
+                    list.append(&row);
+                }
+            }
+        }
+    }
+
+    fn choose(&self, item: &MenuItem) -> impl Fn() + 'static {
+        let (weak, id, key, row) = (
+            Rc::downgrade(self.host),
+            self.id.to_owned(),
+            self.key.to_owned(),
+            item.id.clone(),
+        );
+        let popover = self.popover.cloned();
+        move || {
+            if let Some(popover) = popover.as_ref() {
+                popover.popdown();
+            }
+            if let Some(host) = weak.upgrade() {
+                host.menu_item(&id, &key, &row, None);
+            }
+        }
+    }
+
+    fn row(&self, item: &MenuItem) -> gtk::Button {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        if !item.icon.is_empty() {
+            let icon = gtk::Image::from_icon_name(&item.icon);
+            icon.add_css_class("popup-menu-icon");
+            row.append(&icon);
+        }
+        let label = gtk::Label::new(Some(&item.label));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        row.append(&label);
+        if !item.detail_icon.is_empty() {
+            let icon = gtk::Image::from_icon_name(&item.detail_icon);
+            icon.add_css_class("popup-menu-icon");
+            row.append(&icon);
+        }
+        if !item.detail.is_empty() {
+            let detail = gtk::Label::new(Some(&item.detail));
+            detail.add_css_class("dimmed");
+            row.append(&detail);
+        }
+        if matches!(item.kind, MenuItemKind::Check | MenuItemKind::Radio) {
+            let ornament = gtk::Image::from_icon_name(match item.kind {
+                MenuItemKind::Radio => "ornament-dot-checked-symbolic",
+                _ => "ornament-check-symbolic",
+            });
+            ornament.add_css_class("popup-menu-ornament");
+            ornament.set_visible(item.checked);
+            row.append(&ornament);
+        }
+        let button = gtk::Button::builder().child(&row).build();
+        button.add_css_class(self.class);
+        button.set_sensitive(item.sensitive);
+        let name = if item.detail.is_empty() {
+            item.label.clone()
+        } else {
+            format!("{}, {}", item.label, item.detail)
+        };
+        button.update_property(&[gtk::accessible::Property::Label(&name)]);
+        if matches!(item.kind, MenuItemKind::Check | MenuItemKind::Radio) {
+            button.update_state(&[gtk::accessible::State::Checked(if item.checked {
+                gtk::AccessibleTristate::True
+            } else {
+                gtk::AccessibleTristate::False
+            })]);
+        }
+        let choose = self.choose(item);
+        button.connect_clicked(move |_| choose());
+        button
+    }
+
+    /// A row that opens in place, as GNOME's `PopupSubMenuMenuItem`.
+    fn submenu(&self, list: &gtk::Box, items: &[MenuItem], item: &MenuItem) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        if !item.icon.is_empty() {
+            let icon = gtk::Image::from_icon_name(&item.icon);
+            icon.add_css_class("popup-menu-icon");
+            row.append(&icon);
+        }
+        let label = gtk::Label::new(Some(&item.label));
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        row.append(&label);
+        // The row chooses nothing: it only opens.
+        let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
+        row.append(&arrow);
+        let button = gtk::Button::builder().child(&row).build();
+        button.add_css_class(self.class);
+        button.set_sensitive(item.sensitive);
+        button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+        let children = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        children.add_css_class("tuna-extension-submenu");
+        self.fill(&children, items, &item.id);
+        let slot = (self.id.to_owned(), self.key.to_owned(), item.id.clone());
+        let show = {
+            let (arrow, children, button) = (arrow.clone(), children.clone(), button.clone());
+            move |open: bool| {
+                children.set_visible(open);
+                arrow.set_icon_name(Some(if open {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }));
+                button.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+            }
+        };
+        show(self.host.open_submenus.borrow().contains(&slot));
+        let host = Rc::downgrade(self.host);
+        button.connect_clicked(move |_| {
+            let Some(host) = host.upgrade() else { return };
+            let open = !host.open_submenus.borrow().contains(&slot);
+            if open {
+                host.open_submenus.borrow_mut().insert(slot.clone());
+            } else {
+                host.open_submenus.borrow_mut().remove(&slot);
+            }
+            show(open);
+        });
+        list.append(&button);
+        list.append(&children);
+    }
+
+    fn slider(&self, item: &MenuItem) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.add_css_class(self.class);
+        if !item.icon.is_empty() {
+            row.append(&gtk::Image::from_icon_name(&item.icon));
+        }
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        scale.set_value(f64::from(item.value));
+        scale.set_hexpand(true);
+        scale.set_width_request(180);
+        scale.set_sensitive(item.sensitive);
+        scale.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+        // Report where it came to rest, not every step of a drag.
+        let pending: Rc<std::cell::Cell<Option<u8>>> = Rc::default();
+        let (weak, id, key, row_id) = (
+            Rc::downgrade(self.host),
+            self.id.to_owned(),
+            self.key.to_owned(),
+            item.id.clone(),
+        );
+        scale.connect_value_changed(move |scale| {
+            let value = scale.value().round().clamp(0.0, 100.0) as u8;
+            if pending.replace(Some(value)).is_some() {
+                return;
+            }
+            let (pending, weak) = (pending.clone(), weak.clone());
+            let (id, key, row_id) = (id.clone(), key.clone(), row_id.clone());
+            glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                if let (Some(value), Some(host)) = (pending.take(), weak.upgrade()) {
+                    host.menu_item(&id, &key, &row_id, Some(value));
+                }
+            });
+        });
+        row.append(&scale);
+        row
+    }
+
+    fn segment(&self, item: &MenuItem) -> gtk::ToggleButton {
+        let button = gtk::ToggleButton::new();
+        if item.icon.is_empty() {
+            button.set_label(&item.label);
+        } else {
+            button.set_icon_name(&item.icon);
+            button.set_tooltip_text(Some(&item.label));
+        }
+        button.set_active(item.checked);
+        button.set_sensitive(item.sensitive);
+        button.update_property(&[gtk::accessible::Property::Label(&item.label)]);
+        // Unlike a row, a segment leaves the menu open (BudsLink's noise
+        // control), so the result shows.
+        let choose = Menu {
+            popover: None,
+            ..*self
+        }
+        .choose(item);
+        button.connect_clicked(move |_| choose());
+        button
+    }
+}
+
+/// A battery's ring: `value` percent of a circle, its icon inside and the
+/// level under it.
+fn gauge(item: &MenuItem) -> gtk::Box {
+    let area = gtk::DrawingArea::new();
+    area.set_content_width(48);
+    area.set_content_height(48);
+    let level = f64::from(item.value) / 100.0;
+    area.set_draw_func(move |area, cr, width, height| {
+        let (x, y) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+        let radius = x.min(y) - 3.0;
+        let fg = area.color();
+        let (r, g, b) = (
+            f64::from(fg.red()),
+            f64::from(fg.green()),
+            f64::from(fg.blue()),
+        );
+        cr.set_line_width(4.0);
+        cr.set_source_rgba(r, g, b, 0.25);
+        cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
+        let _ = cr.stroke();
+        let start = -std::f64::consts::FRAC_PI_2;
+        // Upstream BudsLink's: green, amber from 20% down.
+        let (r, g, b) = if level > 0.20 {
+            (0.20, 0.82, 0.48)
+        } else {
+            (0.90, 0.65, 0.04)
+        };
+        cr.set_source_rgb(r, g, b);
+        cr.arc(x, y, radius, start, start + level * std::f64::consts::TAU);
+        let _ = cr.stroke();
+    });
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&area));
+    if !item.icon.is_empty() {
+        overlay.add_overlay(&gtk::Image::from_icon_name(&item.icon));
+    }
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    column.append(&overlay);
+    column.append(&gtk::Label::new(Some(&item.detail)));
+    column.set_accessible_role(gtk::AccessibleRole::Group);
+    column.update_property(&[gtk::accessible::Property::Label(&format!(
+        "{}, {}",
+        item.label, item.detail
+    ))]);
+    column
 }
 
 /// Which of `children` existing children a widget added at `position`
@@ -1102,6 +1872,58 @@ fn panel_content() -> (gtk::Box, gtk::Image, gtk::Label) {
     content.append(&image);
     content.append(&label);
     (content, image, label)
+}
+
+/// Tone, badge and description for one anchor, or all cleared.
+fn apply_decoration(target: &DecorationTarget, claim: Option<&Claim>) {
+    let preferred = (&target.control, &target.badge);
+    let Some((fallback, fallback_badge)) = &target.fallback else {
+        return decorate(preferred, claim);
+    };
+    let other = (fallback, fallback_badge);
+    // The control's own flag: a closed popover hides neither.
+    let (shown, hidden) = if target.control.get_visible() {
+        (preferred, other)
+    } else {
+        (other, preferred)
+    };
+    decorate(hidden, None);
+    decorate(shown, claim);
+}
+
+fn decorate((control, badge_label): (&gtk::Widget, &gtk::Label), claim: Option<&Claim>) {
+    for tone in decoration::Tone::ALL {
+        control.remove_css_class(&format!("tuna-tone-{}", tone.as_str()));
+    }
+    match claim {
+        Some(claim) => {
+            control.add_css_class("tuna-decorated");
+            control.add_css_class(&format!("tuna-tone-{}", claim.tone.as_str()));
+            match claim.badge {
+                Some(badge) => {
+                    badge_label.set_label(&badge.text());
+                    badge_label.set_visible(true);
+                    badge_label.set_css_classes(&[
+                        "tuna-badge",
+                        if matches!(badge, Badge::Dot) {
+                            "tuna-badge-dot"
+                        } else {
+                            "tuna-badge-count"
+                        },
+                    ]);
+                }
+                None => badge_label.set_visible(false),
+            }
+            control
+                .update_property(&[gtk::accessible::Property::Description(&claim.description())]);
+        }
+        None => {
+            control.remove_css_class("tuna-decorated");
+            badge_label.set_visible(false);
+            // Back to the shell's own value (unset), not an empty string.
+            control.reset_property(gtk::AccessibleProperty::Description);
+        }
+    }
 }
 
 /// A Quick Settings indicator's icon. GNOME's system indicators carry
@@ -1199,9 +2021,30 @@ fn spawn_writer(mut socket: UnixStream, rx: mpsc::Receiver<Vec<u8>>) {
     }
 }
 
+/// GNOME's `enabled-extensions` as the user set it, from `dconf read`
+/// (`read`, the effective value) and `dconf read -d` (`default`, what
+/// the system's dconf databases give). Unset, or equal to the system
+/// default, means the image chose it: `None`. Here rather than in the
+/// toolkit-free `registry` so that file stays free of GLib: the fuzz
+/// target compiles it directly.
+fn user_gnome_list(read: &str, default: &str) -> Option<Vec<String>> {
+    let read = read.trim();
+    if read.is_empty() || read == default.trim() {
+        return None;
+    }
+    glib::Variant::parse(Some(glib::VariantTy::STRING_ARRAY), read)
+        .ok()?
+        .get::<Vec<String>>()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::insert_after;
+    use super::*;
+    use std::cell::Cell;
+
+    use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
+    use tuna_extension::protocol::Request;
+    use tuna_extension::Manifest;
 
     /// GNOME's `addToStatusArea(role, indicator, position, box)` puts the
     /// item at `position` in the box: 0 first, past the end last.
@@ -1214,5 +2057,440 @@ mod tests {
         assert_eq!(insert_after(1, u32::MAX), Some(0));
         assert_eq!(insert_after(0, 3), None);
         assert_eq!(insert_after(8, 2), Some(1));
+    }
+
+    /// Build an extension session and its connection inside a headless
+    /// host, as the shell's reader thread would after hello.
+    fn connected(
+        host: &Rc<Host>,
+        id: &str,
+        capabilities: &[Capability],
+    ) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let manifest = test_manifest(id, capabilities);
+        let now = std::time::Instant::now();
+        let mut session = Session::new(&manifest, &BTreeSet::new(), now);
+        let hello = Request::Hello {
+            api: tuna_extension::API_VERSION,
+            id: id.to_owned(),
+        };
+        let mut frame = Vec::new();
+        tuna_extension::protocol::write_frame(&mut frame, &hello).unwrap();
+        assert!(matches!(
+            session.handle_frame(&frame[4..], now),
+            Ok(Outcome::Welcome(_))
+        ));
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        host.conns.borrow_mut().insert(
+            id.to_owned(),
+            Conn {
+                generation: 0,
+                session,
+                child: None,
+                sandbox: tuna_extension::sandbox::Status::default(),
+                out: tx,
+                drawn: BTreeMap::new(),
+                status: None,
+                enabled_seq: host.next_seq.get(),
+            },
+        );
+        host.next_seq.set(host.next_seq.get() + 1);
+        rx
+    }
+
+    fn test_manifest(id: &str, capabilities: &[Capability]) -> Manifest {
+        let caps: Vec<String> = capabilities
+            .iter()
+            .map(|c| format!("\"{}\"", c.as_str()))
+            .collect();
+        let text = format!(
+            "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\ncapabilities = [{}]\n",
+            caps.join(", ")
+        );
+        // The file stem must match the id, as discovery requires.
+        let path = std::path::PathBuf::from(format!("/x/{id}.toml"));
+        Manifest::parse(&text, &path, true).unwrap()
+    }
+
+    fn frame(request: &Request) -> Vec<u8> {
+        let mut frame = Vec::new();
+        tuna_extension::protocol::write_frame(&mut frame, request).unwrap();
+        frame[4..].to_vec()
+    }
+
+    fn indicator(key: &str) -> Request {
+        Request::SetIndicator {
+            key: key.into(),
+            icon: "network-vpn-symbolic".into(),
+            label: "VPN".into(),
+            tooltip: "Connected".into(),
+            area: IndicatorArea::Panel,
+        }
+    }
+
+    fn menu(key: &str, placement: Option<PanelPlacement>) -> Request {
+        Request::SetPanelMenu {
+            key: key.into(),
+            icon: "open-menu-symbolic".into(),
+            label: "Menu".into(),
+            tooltip: String::new(),
+            items: vec![
+                MenuItem::header("Header"),
+                MenuItem::action("row", "Row"),
+                MenuItem::check("check", "Check", true),
+                MenuItem::separator(),
+            ],
+            placement,
+        }
+    }
+
+    fn toggle(key: &str, title: &str, items: Vec<MenuItem>) -> Request {
+        Request::SetToggle {
+            key: key.into(),
+            title: title.into(),
+            subtitle: "Subtitle".into(),
+            icon: "network-vpn-symbolic".into(),
+            active: true,
+            menu_title: String::new(),
+            items,
+        }
+    }
+
+    fn children(widget: &impl IsA<gtk::Widget>) -> usize {
+        let mut count = 0;
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            count += 1;
+            child = next.next_sibling();
+        }
+        count
+    }
+
+    fn render(host: &Rc<Host>, id: &str, request: &Request) {
+        host.frame(id, 0, &frame(request));
+    }
+
+    /// [`render`] with the broker clock `now`; the hostile test advances
+    /// it one second per request so the rate limit sees a realistic
+    /// sustained stream rather than a flood.
+    fn render_at(host: &Rc<Host>, id: &str, request: &Request, now: Instant) {
+        host.frame_at(id, 0, &frame(request), now);
+    }
+
+    fn drawn_keys(host: &Rc<Host>, id: &str) -> Vec<String> {
+        host.conns
+            .borrow()
+            .get(id)
+            .map(|conn| conn.drawn.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn no_display() -> bool {
+        // GTK belongs to the thread that first initialized it; another
+        // test thread that got there first counts as no display here.
+        let elsewhere = gtk::is_initialized() && !gtk::is_initialized_main_thread();
+        if !elsewhere && gtk::init().is_ok() {
+            return false;
+        }
+        assert!(
+            std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none(),
+            "a display is required: run under xvfb-run with GDK_BACKEND=x11"
+        );
+        eprintln!("extension widget tests: no display, skipped");
+        true
+    }
+
+    /// libtest runs every test on a thread of its own and GTK may only be
+    /// used from the thread that initialized it, so the widget scenarios
+    /// share one test.
+    // Ignored like every widget test in this crate: gtk::init() takes the
+    // default main context for good, which the other tests'
+    // test_dispatch_guard() then never gets. ci.yml runs it alone under
+    // xvfb with --include-ignored.
+    #[test]
+    #[ignore = "initializes GTK; run alone under xvfb (ci.yml)"]
+    fn headless_host_renders_updates_and_stays_bounded_under_a_hostile_sequence() {
+        if no_display() {
+            return;
+        }
+        renders_indicator_menu_and_toggle_updates();
+        keeps_contribution_and_menu_bounds_under_a_hostile_sequence();
+    }
+
+    fn renders_indicator_menu_and_toggle_updates() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless();
+        let left = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let right = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        host.set_panel_boxes(&left, &center, &right);
+        let added = Rc::new(RefCell::new(Vec::<services::Tile>::new()));
+        let removed = Rc::new(Cell::new(0usize));
+        host.attach_quick_settings(QsHooks {
+            add: {
+                let added = added.clone();
+                Rc::new(move |tile, _menu| added.borrow_mut().push(tile.clone()))
+            },
+            remove: {
+                let removed = removed.clone();
+                Rc::new(move |_| removed.set(removed.get() + 1))
+            },
+        });
+        let _events = connected(
+            &host,
+            "org.fuzz.All",
+            &[
+                Capability::AddIndicator,
+                Capability::AddPanelMenu,
+                Capability::AddQuickSettingsToggle,
+            ],
+        );
+
+        // Every contribution kind renders.
+        render(&host, "org.fuzz.All", &indicator("i"));
+        assert_eq!(drawn_keys(&host, "org.fuzz.All"), vec!["i".to_owned()]);
+        assert_eq!(children(&host.panel()), 1);
+        render(
+            &host,
+            "org.fuzz.All",
+            &menu(
+                "m",
+                Some(PanelPlacement {
+                    panel_box: PanelBox::Right,
+                    position: 0,
+                }),
+            ),
+        );
+        assert_eq!(children(&right), 1, "a placed menu goes in its box");
+        render(
+            &host,
+            "org.fuzz.All",
+            &toggle("t", "Toggle", vec![MenuItem::action("a", "A")]),
+        );
+        assert_eq!(added.borrow().len(), 1);
+        assert_eq!(children(&host.system_indicators()), 0);
+
+        // Updating in place changes no widget count; moving a menu moves
+        // the widget between boxes.
+        render(
+            &host,
+            "org.fuzz.All",
+            &menu(
+                "m",
+                Some(PanelPlacement {
+                    panel_box: PanelBox::Left,
+                    position: 0,
+                }),
+            ),
+        );
+        assert_eq!(children(&right), 0, "the old placement is removed");
+        assert_eq!(children(&left), 1, "the new placement is used");
+        render(&host, "org.fuzz.All", &indicator("i"));
+        assert_eq!(children(&host.panel()), 1, "indicator updates in place");
+
+        // A toggle losing its menu is rebuilt without a menu arrow, and
+        // removing the contribution removes the tile.
+        render(&host, "org.fuzz.All", &toggle("t", "Toggle", vec![]));
+        assert_eq!(removed.get(), 1, "the old tile is removed");
+        assert_eq!(added.borrow().len(), 2, "the plain tile replaces it");
+        render(&host, "org.fuzz.All", &Request::Remove { key: "t".into() });
+        assert_eq!(removed.get(), 2);
+        assert!(drawn_keys(&host, "org.fuzz.All").contains(&"m".to_owned()));
+        assert!(!drawn_keys(&host, "org.fuzz.All").contains(&"t".to_owned()));
+
+        // Quick Settings indicators get their own per-extension box.
+        render(
+            &host,
+            "org.fuzz.All",
+            &Request::SetIndicator {
+                key: "status".into(),
+                icon: "network-vpn-symbolic".into(),
+                label: "VPN".into(),
+                tooltip: String::new(),
+                area: IndicatorArea::QuickSettings,
+            },
+        );
+        assert_eq!(children(&host.system_indicators()), 1);
+        render(
+            &host,
+            "org.fuzz.All",
+            &Request::SetIndicator {
+                key: "status".into(),
+                icon: "network-vpn-symbolic".into(),
+                label: "VPN2".into(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+            },
+        );
+        assert_eq!(children(&host.panel()), 2, "changing area rebuilds it");
+    }
+
+    fn keeps_contribution_and_menu_bounds_under_a_hostile_sequence() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless();
+        let added = Rc::new(Cell::new(0usize));
+        host.attach_quick_settings(QsHooks {
+            add: {
+                let added = added.clone();
+                Rc::new(move |_, _| added.set(added.get() + 1))
+            },
+            remove: Rc::new(|_| {}),
+        });
+        let _events = connected(
+            &host,
+            "org.fuzz.Hostile",
+            &[
+                Capability::AddIndicator,
+                Capability::AddPanelMenu,
+                Capability::AddQuickSettingsToggle,
+                Capability::SendNotification,
+            ],
+        );
+        let hostile_icon = "../../etc/passwd";
+        let hostile_text = "x".repeat(MAX_TEXT + 1);
+        let many_items: Vec<MenuItem> = (0..MAX_MENU_ITEMS + 8)
+            .map(|i| MenuItem::action(&format!("row{i}"), "Row"))
+            .collect();
+
+        // Eight valid contributions, then a quota-refused ninth.
+        for index in 0..MAX_CONTRIBUTIONS {
+            render(
+                &host,
+                "org.fuzz.Hostile",
+                &toggle(&format!("t{index}"), "Toggle", vec![]),
+            );
+        }
+        render(&host, "org.fuzz.Hostile", &indicator("ninth"));
+        assert_eq!(
+            host.conns
+                .borrow()
+                .get("org.fuzz.Hostile")
+                .unwrap()
+                .session
+                .contributions()
+                .len(),
+            MAX_CONTRIBUTIONS
+        );
+        assert_eq!(added.get(), MAX_CONTRIBUTIONS);
+
+        // Invalid content is refused without reaching any widget.
+        let mut bad_toggle = toggle("bad-icon", "Bad", vec![]);
+        if let Request::SetToggle { icon, .. } = &mut bad_toggle {
+            *icon = hostile_icon.into();
+        }
+        for bad in [
+            bad_toggle,
+            Request::SetIndicator {
+                key: "bad-icon2".into(),
+                icon: hostile_icon.into(),
+                label: String::new(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+            },
+            Request::SetIndicator {
+                key: "bad-text".into(),
+                icon: "network-vpn-symbolic".into(),
+                label: hostile_text.clone(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+            },
+            Request::SetPanelMenu {
+                key: "bad-items".into(),
+                icon: "open-menu-symbolic".into(),
+                label: String::new(),
+                tooltip: String::new(),
+                items: many_items.clone(),
+                placement: None,
+            },
+        ] {
+            render(&host, "org.fuzz.Hostile", &bad);
+        }
+        assert!(!drawn_keys(&host, "org.fuzz.Hostile").contains(&"bad-icon".to_owned()));
+        assert!(!drawn_keys(&host, "org.fuzz.Hostile").contains(&"bad-text".to_owned()));
+        assert!(!drawn_keys(&host, "org.fuzz.Hostile").contains(&"bad-items".to_owned()));
+
+        // A key cannot change contribution kind; removing frees a slot.
+        render(&host, "org.fuzz.Hostile", &indicator("t0"));
+        assert_eq!(
+            host.conns
+                .borrow()
+                .get("org.fuzz.Hostile")
+                .unwrap()
+                .session
+                .contribution("t0")
+                .map(Contribution::capability),
+            Some(Capability::AddQuickSettingsToggle)
+        );
+        render(
+            &host,
+            "org.fuzz.Hostile",
+            &Request::Remove { key: "t0".into() },
+        );
+        render(&host, "org.fuzz.Hostile", &indicator("t0"));
+        assert_eq!(
+            host.conns
+                .borrow()
+                .get("org.fuzz.Hostile")
+                .unwrap()
+                .session
+                .contribution("t0")
+                .map(Contribution::capability),
+            Some(Capability::AddIndicator)
+        );
+
+        // A flood with arbitrary keys/removals cannot grow the drawn map
+        // past the contribution limit. One second per request keeps the
+        // broker's sustained rate limit out of the way.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut now = Instant::now();
+        for _ in 0..512 {
+            now += Duration::from_secs(1);
+            let key = format!("k{}", next() % 64);
+            let request = match next() % 4 {
+                0 => Request::Remove { key },
+                1 => toggle(&key, "Toggle", vec![]),
+                2 => menu(&key, None),
+                _ => Request::SetIndicator {
+                    key,
+                    icon: "network-vpn-symbolic".into(),
+                    label: String::new(),
+                    tooltip: String::new(),
+                    area: if next() % 2 == 0 {
+                        IndicatorArea::Panel
+                    } else {
+                        IndicatorArea::QuickSettings
+                    },
+                },
+            };
+            render_at(&host, "org.fuzz.Hostile", &request, now);
+            let conns = host.conns.borrow();
+            let conn = conns.get("org.fuzz.Hostile").unwrap();
+            assert!(conn.session.contributions().len() <= MAX_CONTRIBUTIONS);
+            assert!(conn.drawn.len() <= conn.session.contributions().len());
+        }
+    }
+
+    #[test]
+    fn only_a_users_own_gnome_list_counts() {
+        let user = "['gsconnect@andyholmes.github.io']";
+        let image = "['caffeine@patapon.info', 'gsconnect@andyholmes.github.io']";
+        assert_eq!(
+            user_gnome_list(user, image),
+            Some(vec!["gsconnect@andyholmes.github.io".to_string()])
+        );
+        assert_eq!(user_gnome_list(image, image), None, "the image's default");
+        assert_eq!(user_gnome_list("", image), None);
+        assert_eq!(user_gnome_list("\n", ""), None, "unset everywhere");
+        assert_eq!(
+            user_gnome_list("@as []", ""),
+            Some(Vec::new()),
+            "the user turned everything off"
+        );
+        assert_eq!(user_gnome_list("not a variant", ""), None);
     }
 }

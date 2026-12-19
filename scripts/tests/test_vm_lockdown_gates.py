@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import vm_lockdown_gates as lockdown  # noqa: E402
+import subprocess as lockdown_subprocess  # noqa: E402
 
 
 def valid_dconf():
@@ -39,6 +40,114 @@ def valid_probes():
         },
         "scene": {"locked": False, "lock_screen_allowed": False},
     }
+
+
+def load_guest_gates():
+    """Load packaging/marlin/vm-lane/tuna-vm-desktop-gates as a module.
+
+    The guest script resolves its session owner at import time, so the
+    lookup is stubbed; nothing else at module level touches the system.
+    """
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+
+    path = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+    loader = SourceFileLoader("tuna_vm_desktop_gates", str(path))
+    spec = importlib.util.spec_from_loader("tuna_vm_desktop_gates", loader)
+    module = importlib.util.module_from_spec(spec)
+    owner = mock.Mock()
+    owner.pw_uid = 1000
+    owner.pw_dir = "/home/tuna-test"
+    with mock.patch("pwd.getpwnam", return_value=owner):
+        spec.loader.exec_module(module)
+    return module
+
+
+class ExposedTextMasked(unittest.TestCase):
+    def test_masked_is_uniform_not_one_codepoint(self):
+        gates = load_guest_gates()
+        masked = gates.exposed_text_masked
+        # GTK picks the invisible character per font: U+2022 BULLET under
+        # some fonts, U+25CF BLACK CIRCLE under Cantarell, the lock
+        # screen's font. The U+2022-only check reported the VM's masked
+        # entry as revealed in every state, so both codepoints (and any
+        # other single repeated character) must read as masked.
+        self.assertTrue(masked(["\u2022"] * 6))
+        self.assertTrue(masked(["\u25CF"] * 6))
+        self.assertTrue(masked(["*"] * 6))
+        # The gate types "secret": revealed text is never uniform.
+        self.assertFalse(masked(list("secret")))
+        # A partial reveal is not masked either.
+        self.assertFalse(masked(["\u25CF"] * 5 + ["s"]))
+        self.assertFalse(masked(["s"] + ["\u25CF"] * 5))
+        # Empty and single-character observations cannot distinguish
+        # the states, so they fail closed instead of reading masked.
+        self.assertFalse(masked([]))
+        self.assertFalse(masked(["\u25CF"]))
+
+
+class FixtureCommandHang(unittest.TestCase):
+    """V-LOCKDOWN's owner-side gsettings queries run straight after
+    V-LOGOUT, while the owner's user manager tears the old session down
+    (one queue run had `gsettings writable` hang for its whole 15 s). A
+    hang is reported with what the processes were blocked on and retried
+    once after the manager is idle; the answer is still asserted, and a
+    second hang still fails."""
+
+    class Proc:
+        def __init__(self, script, argv):
+            self.pid = 4242
+            self.returncode = None
+            self._outcome = script.pop(0)
+            self.argv = argv
+
+        def communicate(self, timeout=None):
+            if self._outcome == "hang" and timeout is not None:
+                self._outcome = "killed"
+                raise lockdown_subprocess.TimeoutExpired(self.argv, timeout)
+            self.returncode = 0 if self._outcome not in ("killed", "fail") else 1
+            return ("false\n" if self.returncode == 0 else "", "")
+
+    def run_with(self, script):
+        gates = load_guest_gates()
+        idle_calls = []
+        with mock.patch.object(gates.subprocess, "Popen",
+                               side_effect=lambda argv, **_: self.Proc(script, argv)), \
+                mock.patch.object(gates, "process_tree", return_value="4242 runuser S do_wait; 4243 gsettings S futex"), \
+                mock.patch.object(gates.os, "killpg"), \
+                mock.patch.object(gates, "await_user_manager_idle",
+                                  side_effect=lambda: idle_calls.append(1) or []):
+            result = gates.call_user_dconf("gsettings", "writable", "org.gnome.desktop.lockdown",
+                                           "disable-command-line", timeout=1)
+        return result, idle_calls
+
+    def test_one_hang_is_retried_after_the_manager_is_idle(self):
+        result, idle_calls = self.run_with(["hang", "ok"])
+        self.assertEqual(result.stdout.strip(), "false")
+        self.assertEqual(idle_calls, [1])
+
+    def test_answer_without_hang_needs_no_wait(self):
+        result, idle_calls = self.run_with(["ok"])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(idle_calls, [])
+
+    def test_two_hangs_fail_with_what_was_blocked(self):
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_with(["hang", "hang"])
+        message = str(caught.exception)
+        self.assertIn("hung twice", message)
+        self.assertIn("gsettings S futex", message)
+
+    def test_a_refusal_is_not_retried(self):
+        gates = load_guest_gates()
+        script = ["fail"]
+        with mock.patch.object(gates.subprocess, "Popen",
+                               side_effect=lambda argv, **_: self.Proc(script, argv)):
+            with self.assertRaises(gates.subprocess.CalledProcessError):
+                gates.call_user_dconf("gsettings", "set", "x", "y", "false")
+            script.append("fail")
+            self.assertEqual(gates.call_user_dconf("gsettings", "set", "x", "y", "false",
+                                                   check=False).returncode, 1)
 
 
 class Observations(unittest.TestCase):

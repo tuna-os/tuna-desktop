@@ -37,13 +37,13 @@ so_closed='any(.[]; .name == "Keyboard Shortcuts" and .showing) | not'
 shortcuts_overlay_proof() {
     custom=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/
     custom_schema=org.gnome.settings-daemon.plugins.media-keys.custom-keybinding
-    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$custom']" ||
+    tuna_gsettings_set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$custom']" ||
         fail G-SHORTCUTS-OVERLAY "could not list a custom shortcut"
-    gsettings set "$custom_schema:$custom" name 'Proof Terminal'
-    gsettings set "$custom_schema:$custom" command 'true'
-    gsettings set "$custom_schema:$custom" binding '<Control><Alt>t'
+    tuna_gsettings_set "$custom_schema:$custom" name 'Proof Terminal'
+    tuna_gsettings_set "$custom_schema:$custom" command 'true'
+    tuna_gsettings_set "$custom_schema:$custom" binding '<Control><Alt>t'
     # A binding rebound before the overlay opens shows its new chord.
-    gsettings set org.gnome.desktop.wm.keybindings maximize "['<Super>F9']"
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "['<Super>F9']"
     sleep 1
 
     xdotool key super+question
@@ -77,7 +77,7 @@ shortcuts_overlay_proof() {
     xdotool type --delay 60 "maximize"
     so_until search-max 'any(.[]; .name == "Maximize window" and .showing)' ||
         fail G-SHORTCUTS-OVERLAY "searching 'maximize' did not find maximize"
-    gsettings set org.gnome.desktop.wm.keybindings maximize "['<Super><Alt>m']"
+    tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "['<Super><Alt>m']"
     so_until live 'any(.[]; .name == "Maximize window" and .showing and (.description | contains("Super+Alt+M")))' ||
         fail G-SHORTCUTS-OVERLAY "the open overlay did not follow maximize's rebind to Super+Alt+M"
 
@@ -91,8 +91,8 @@ shortcuts_overlay_proof() {
     so_until closed-escape "$so_closed" || fail G-SHORTCUTS-OVERLAY "Escape did not close the overlay"
 
     # The key itself rebinds live through org.tuna.shell.keybindings.
-    gsettings set org.tuna.shell.keybindings show-keyboard-shortcuts "['<Super>k']"
-    gsettings reset org.gnome.desktop.wm.keybindings maximize
+    tuna_gsettings_set org.tuna.shell.keybindings show-keyboard-shortcuts "['<Super>k']"
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
     sleep 1.5
     xdotool key super+question
     sleep 1.5
@@ -103,7 +103,7 @@ shortcuts_overlay_proof() {
     so_until rebound "$so_open" || fail G-SHORTCUTS-OVERLAY "the rebound Super+K did not open the overlay"
     xdotool key Escape
     so_until rebound-closed "$so_closed" || fail G-SHORTCUTS-OVERLAY "Escape did not close the overlay"
-    gsettings reset org.tuna.shell.keybindings show-keyboard-shortcuts
-    gsettings reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
+    tuna_gsettings_reset org.tuna.shell.keybindings show-keyboard-shortcuts
+    tuna_gsettings_reset org.gnome.settings-daemon.plugins.media-keys custom-keybindings
     pass G-SHORTCUTS-OVERLAY "Super+? (real Super+Shift+/) opens the shortcuts overlay on a tuna-shortcuts layer listing a rebound maximize, its own key, the overview gesture and a custom shortcut; typing searches; a rebind while open updates it; Super+? and Escape close it; its key rebinds live"
 }

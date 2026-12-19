@@ -26,14 +26,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [control_frame, control_body]
+        target: [control_frame, control_body, extension_sequence]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly-2026-12-08
+          toolchain: nightly-2026-12-12
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -53,7 +53,14 @@ jobs:
           mkdir -p "fuzz/corpus/$TARGET"
           cp "fuzz/seeds/$TARGET/"* "fuzz/corpus/$TARGET/"
           set -o pipefail
-          cargo fuzz run "$TARGET" -- -max_total_time="$BUDGET" -max_len=1048580 -timeout=5 -rss_limit_mb=2048 2>&1 | tee "fuzz/$TARGET.log"
+          # Structured request sequences are small; decoder inputs may
+          # still use the large frame bound.
+          if [ "$TARGET" = extension_sequence ]; then
+            max_len=65536
+          else
+            max_len=1048580
+          fi
+          cargo fuzz run "$TARGET" -- -max_total_time="$BUDGET" -max_len="$max_len" -timeout=5 -rss_limit_mb=2048 2>&1 | tee "fuzz/$TARGET.log"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

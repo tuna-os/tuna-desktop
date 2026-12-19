@@ -5339,7 +5339,7 @@ checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
 
 [[package]]
 name = "smithay"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "appendlist",
  "atomic_float",
@@ -5890,6 +5890,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-agent"
+version = "0.1.0"
+
+[[package]]
 name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
@@ -5963,9 +5967,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-crash-agent"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde_json",
+ "tuna-agent",
+]
+
+[[package]]
+name = "tuna-dictation"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "rustix 1.1.6",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "tuna-ibus",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "tuna-extension"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -6056,6 +6085,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-mcp"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "serde_json",
+ "tempfile",
+ "tuna-extension",
+]
+
+[[package]]
 name = "tuna-osk"
 version = "0.1.0"
 dependencies = [
@@ -6076,6 +6116,14 @@ dependencies = [
  "postcard",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tuna-portal-accounts"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "zbus",
 ]
 
 [[package]]
@@ -6108,8 +6156,10 @@ dependencies = [
  "roxmltree",
  "rustix 1.1.6",
  "serde_json",
+ "signal-hook",
  "svgtypes",
  "tempfile",
+ "tuna-agent",
  "tuna-auth-prompt",
  "tuna-background",
  "tuna-backlight",

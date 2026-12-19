@@ -133,10 +133,15 @@ impl Binding {
     /// Reads a binding and checks its back-signature. Version 1 carries
     /// exactly one key, because `p2panda_signature` is one signature.
     pub fn from_json(json: &str) -> Result<Self, BindingError> {
-        let object = match serde_json::from_str(json) {
-            Ok(Value::Object(object)) => object,
-            Ok(_) => return Err(BindingError::Malformed("not a JSON object".into())),
-            Err(error) => return Err(BindingError::Malformed(error.to_string())),
+        let value: Value = serde_json::from_str(json)
+            .map_err(|error| BindingError::Malformed(error.to_string()))?;
+        Self::from_value(value)
+    }
+
+    /// Reads a binding from a JSON value and checks its back-signature.
+    pub fn from_value(value: Value) -> Result<Self, BindingError> {
+        let Value::Object(object) = value else {
+            return Err(BindingError::Malformed("not a JSON object".into()));
         };
         let text = |name: &str| -> Result<String, BindingError> {
             object
@@ -212,6 +217,11 @@ impl Binding {
     pub fn to_json(&self) -> String {
         canonical_json(&Value::Object(self.object.clone()))
             .expect("a binding holds only canonical values")
+    }
+
+    /// The binding as a JSON object value.
+    pub fn to_value(&self) -> Value {
+        Value::Object(self.object.clone())
     }
 
     /// `ed25519:<device_id>`, the device signature's key ID.
@@ -293,7 +303,7 @@ fn back_signature_message(user_id: &str) -> Vec<u8> {
 
 /// `@localpart:server`, as the spec's grammar allows it in practice: a
 /// non-empty localpart and server name, no whitespace, at most 255 bytes.
-fn check_user_id(user_id: &str) -> Result<(), BindingError> {
+pub(crate) fn check_user_id(user_id: &str) -> Result<(), BindingError> {
     let well_formed = user_id.len() <= MAX_USER_ID_LEN
         && user_id
             .strip_prefix('@')

@@ -1,5 +1,9 @@
 //! Bundle GNOME Shell's on-screen keyboard layouts and emoji list
-//! (osk-layouts/README.md) as GNOME's gnome-shell-osk-layouts.gresource does.
+//! (osk-layouts/README.md) as GNOME's gnome-shell-osk-layouts.gresource does,
+//! and the icons the keyboard draws: GNOME Shell 51's own (no icon theme has
+//! them), taken from the shell's copies (`../shell-gtk/icons/README.md`) so
+//! every program that embeds the keyboard (the shell, the greeter) shows
+//! them.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -28,6 +32,45 @@ fn main() {
         &[root],
         manifest.to_str().expect("utf-8"),
         "osk-layouts.gresource",
+    );
+    bundle_icons(&out);
+}
+
+/// GNOME Shell's icons the keyboard's keys and menus name (`view.rs`, and
+/// the layouts' `iconName`s that are not in the Adwaita icon theme).
+const ICONS: [&str; 9] = [
+    "scalable/status/osk-caps-lock-symbolic.svg",
+    "scalable/status/osk-delete-symbolic.svg",
+    "scalable/status/osk-emoji-picker-symbolic.svg",
+    "scalable/status/osk-enter-symbolic.svg",
+    "scalable/status/osk-hide-symbolic.svg",
+    "scalable/status/osk-layout-symbolic.svg",
+    "scalable/status/osk-shift-symbolic.svg",
+    "scalable/status/osk-zwnj-symbolic.svg",
+    "scalable/actions/ornament-dot-checked-symbolic.svg",
+];
+
+fn bundle_icons(out: &str) {
+    let root = Path::new("../shell-gtk/icons");
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gresources>\n  <gresource prefix=\"/org/tuna/Osk/icons\">\n",
+    );
+    for icon in ICONS {
+        let path = root.join(icon);
+        println!("cargo:rerun-if-changed={}", path.display());
+        assert!(path.is_file(), "missing keyboard icon {}", path.display());
+        let _ = writeln!(
+            xml,
+            "    <file preprocess=\"xml-stripblanks\">{icon}</file>"
+        );
+    }
+    xml.push_str("  </gresource>\n</gresources>\n");
+    let manifest = Path::new(out).join("osk-icons.gresource.xml");
+    write_if_changed(&manifest, &xml);
+    glib_build_tools::compile_resources(
+        &[root],
+        manifest.to_str().expect("utf-8"),
+        "osk-icons.gresource",
     );
 }
 

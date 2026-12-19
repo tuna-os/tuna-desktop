@@ -1,0 +1,11 @@
+[package]
+name = "tuna-portal-accounts"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "org.tunaos.portal.Accounts: identity for Flatpak apps without tokens or keys, prototype of phase 3 of the accounts design (#1548)"
+
+[dependencies]
+zbus.workspace = true
+futures-lite = "2"
+

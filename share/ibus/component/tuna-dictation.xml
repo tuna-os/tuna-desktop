@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tuna Desktop's dictation input method (#1915, docs/dictation.md).
+     Listed only: nothing runs until the person adds the "Dictation (Tuna)"
+     input source and switches to it. -->
+<component>
+    <name>org.freedesktop.IBus.TunaDictation</name>
+    <description>Dictation: speech to text through a local transcription server</description>
+    <exec>/usr/libexec/tuna-dictation-engine --ibus</exec>
+    <version>0.1.0</version>
+    <author>Tuna Desktop contributors</author>
+    <license>GPL-3.0-or-later</license>
+    <homepage>https://github.com/tuna-os/tuna-desktop</homepage>
+    <textdomain>tuna-desktop</textdomain>
+    <engines>
+        <engine>
+            <name>tuna-dictation</name>
+            <language>other</language>
+            <license>GPL-3.0-or-later</license>
+            <author>Tuna Desktop contributors</author>
+            <layout>default</layout>
+            <longname>Dictation (Tuna)</longname>
+            <description>Press F9 to dictate; the text is typed where the cursor is</description>
+            <icon>audio-input-microphone-symbolic</icon>
+            <symbol>dic</symbol>
+            <rank>0</rank>
+        </engine>
+    </engines>
+</component>
