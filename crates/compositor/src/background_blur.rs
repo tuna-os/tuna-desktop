@@ -69,6 +69,27 @@ impl Default for EffectParams {
     }
 }
 
+impl EffectParams {
+    /// From the shell's `SetBlurEffects`. The neutral message is
+    /// [`EffectParams::default`], Mutter's look: `saturation_milli` scales
+    /// Mutter's saturation (1000 keeps it), and a `noise_milli` of 0 keeps
+    /// Mutter's grain. An unsupported blend mode draws as Normal.
+    pub fn from_wire(effects: &tuna_shell_control::BlurEffects) -> Self {
+        let unit = |milli: u32| milli.min(1000) as f32 / 1000.0;
+        let [r, g, b, a] = effects.color_rgba_milli.map(unit);
+        Self {
+            saturation: BLUR_SATURATION * (effects.saturation_milli.min(4000) as f32 / 1000.0),
+            noise: if effects.noise_milli == 0 {
+                BLUR_NOISE
+            } else {
+                unit(effects.noise_milli)
+            },
+            color: [r, g, b, a],
+            blend_mode: effects.blend_mode,
+        }
+    }
+}
+
 /// `mode` as drawn: an unsupported index is Normal, logged once.
 pub(crate) fn resolve_blend_mode(mode: u32) -> u32 {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1072,6 +1093,35 @@ mod tests {
         );
         assert_eq!(resolve_blend_mode(14), 0);
         assert_eq!(resolve_blend_mode(13), 13);
+    }
+
+    #[test]
+    fn the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params() {
+        use tuna_shell_control::BlurEffects;
+        assert_eq!(
+            EffectParams::from_wire(&BlurEffects::NEUTRAL),
+            EffectParams::default()
+        );
+        let p = EffectParams::from_wire(&BlurEffects {
+            color_rgba_milli: [1000, 500, 0, 350],
+            blend_mode: 3,
+            noise_milli: 100,
+            saturation_milli: 2000,
+        });
+        assert_eq!(p.color, [1.0, 0.5, 0.0, 0.35]);
+        assert_eq!(p.blend_mode, 3);
+        assert_eq!(p.noise, 0.1);
+        assert_eq!(p.saturation, BLUR_SATURATION * 2.0);
+        // Over-range values are clamped even if validation was skipped.
+        let p = EffectParams::from_wire(&BlurEffects {
+            color_rgba_milli: [u32::MAX; 4],
+            blend_mode: 99,
+            noise_milli: u32::MAX,
+            saturation_milli: u32::MAX,
+        });
+        assert_eq!(p.color, [1.0; 4]);
+        assert_eq!(p.noise, 1.0);
+        assert_eq!(p.saturation, BLUR_SATURATION * 4.0);
     }
 
     #[test]

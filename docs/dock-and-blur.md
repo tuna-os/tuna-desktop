@@ -260,8 +260,19 @@ order: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Darken, 5 Lighten,
 Normal and is logged once; alpha 0 draws nothing. The defaults leave the
 render as it was (saturation 1.25, grain 0.015, no tint).
 
-Nothing sends a colour yet: the control protocol, `SetBlurStyle` and the
-shell carry no effect list, so the tint is compositor-side only. The wire
-format, per-part styles and the stock pipelines' `color`, `noise` and
-`luminosity` effects are the follow-up to #1945 once the blur-parity work
-lands.
+The shell sends the top bar's pipeline's `color` (colour and `blend_mode`),
+`noise` and `luminosity` (`saturation_multiplicator`) effects with
+`SetBlurEffects` (control protocol 0.83), beside `SetBlurStyle`: the colour
+as RGBA thousandths, the blend mode below 32, noise 0 to 1000 and
+saturation 0 to 4000 thousandths; the compositor denies anything out of
+range. The message is sent on every connection; one with no effects (alpha
+0, noise 0, saturation 1000) leaves the composite at Mutter's look. In the
+compositor the saturation scales Mutter's 1.25, and a noise of 0 keeps
+Mutter's grain. They apply to every surface `SetBlurStyle` styles: the
+shell's own surfaces and the windows blurred behind. The stock
+`pipeline_default_light` (white at 0.5, Overlay), `pipeline_classic_dark_background`
+(grey 0.4 at alpha 0.35, mode 17, drawn as Normal) and `pipeline_liquid_glass`
+(saturation 1.1, noise 0.1) are parsed in `blur_my_shell::tests`.
+
+Not yet: per-part styles, `refraction` and `wave`, and a G-BLUR-APPS gate
+that shows a tint behind the Blueshell probe window (#1945).

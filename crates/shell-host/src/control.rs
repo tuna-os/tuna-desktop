@@ -836,6 +836,20 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Send the colour, noise and saturation effects of Blur my Shell's
+    /// pipeline (0.83). Returns the request id.
+    pub fn set_blur_effects(
+        &mut self,
+        effects: tuna_shell_control::BlurEffects,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurEffects { effects },
+        })?;
+        Ok(id)
+    }
+
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
     /// dimmed to `brightness_milli` behind the overview, or GNOME's flat
     /// backdrop (`None`). Returns the request id.

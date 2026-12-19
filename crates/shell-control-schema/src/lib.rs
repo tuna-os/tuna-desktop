@@ -365,9 +365,12 @@ impl ProtocolVersion {
     /// commands and the compositor-to-shell `ClipboardConsent` message
     /// (`org.tuna.Shell.ClipboardHistory1` client grants, #1651).
     /// Positional postcard peers must ship together.
+    /// `0.83` appends `CommandKind::SetBlurEffects`: the colour, noise and
+    /// saturation effects of Blur my Shell's pipeline (#1945).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 82,
+        minor: 83,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -768,6 +771,56 @@ pub enum CommandKind {
     /// (nothing is granted or denied, and the app is asked again on its
     /// next call).
     ClipboardConsent { request: u64, allow: Option<bool> },
+    /// Since 0.83: the non-blur effects of Blur my Shell's pipeline, drawn
+    /// after the blur of the surfaces `SetBlurStyle` styles (#1945). A
+    /// colour with `color_rgba_milli` (thousandths, each at most 1000;
+    /// alpha 0 draws none) blended by `blend_mode` (Blur my Shell's
+    /// dropdown order, below 32; an unsupported mode draws as Normal),
+    /// `noise_milli` of grain (at most 1000) and `saturation_milli`
+    /// (1000 leaves colours as they are, at most 4000). Out-of-range
+    /// values are rejected, see [`BlurEffects::is_valid`].
+    SetBlurEffects { effects: BlurEffects },
+}
+
+/// Since 0.83: see [`CommandKind::SetBlurEffects`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurEffects {
+    pub color_rgba_milli: [u32; 4],
+    pub blend_mode: u32,
+    pub noise_milli: u32,
+    pub saturation_milli: u32,
+}
+
+impl BlurEffects {
+    /// Largest colour component or noise amount, in thousandths.
+    pub const MAX_UNIT_MILLI: u32 = 1000;
+    /// Blend modes are numbered below this.
+    pub const MAX_BLEND_MODES: u32 = 32;
+    /// Largest saturation multiplier, in thousandths.
+    pub const MAX_SATURATION_MILLI: u32 = 4000;
+    /// Draws nothing: no colour, no grain, saturation as it is.
+    pub const NEUTRAL: Self = Self {
+        color_rgba_milli: [0; 4],
+        blend_mode: 0,
+        noise_milli: 0,
+        saturation_milli: 1000,
+    };
+
+    /// Whether every field is within its bound.
+    pub fn is_valid(&self) -> bool {
+        self.color_rgba_milli
+            .iter()
+            .all(|c| *c <= Self::MAX_UNIT_MILLI)
+            && self.blend_mode < Self::MAX_BLEND_MODES
+            && self.noise_milli <= Self::MAX_UNIT_MILLI
+            && self.saturation_milli <= Self::MAX_SATURATION_MILLI
+    }
+}
+
+impl Default for BlurEffects {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
 }
 
 /// mutter 51 `MetaMonitorSwitchConfigType`, in its order.
@@ -3674,11 +3727,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_82() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 82));
-        // A 0.81 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 81).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 83).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_83() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 83));
+        // A 0.82 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6095,5 +6148,71 @@ mod clipboard_consent_wire_tests {
             decode_frame(&encode_frame(&too_long)),
             Err(DecodeError::TitleTooLong { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod blur_effects_wire_tests {
+    use super::*;
+
+    #[test]
+    fn set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded() {
+        let mut buffer = [0_u8; 64];
+        let consent = postcard::to_slice(
+            &CommandKind::ClipboardConsent {
+                request: 1,
+                allow: None,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let kind = CommandKind::SetBlurEffects {
+            effects: BlurEffects {
+                color_rgba_milli: [1000, 500, 0, 350],
+                blend_mode: 3,
+                noise_milli: 100,
+                saturation_milli: 1100,
+            },
+        };
+        let mut buffer = [0_u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            consent + 1
+        );
+        let message = Message::Command { id: 3, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        assert!(BlurEffects::NEUTRAL.is_valid());
+        let ok = BlurEffects {
+            color_rgba_milli: [1000; 4],
+            blend_mode: 31,
+            noise_milli: 1000,
+            saturation_milli: 4000,
+        };
+        assert!(ok.is_valid());
+        for bad in [
+            BlurEffects {
+                color_rgba_milli: [0, 0, 1001, 0],
+                ..ok
+            },
+            BlurEffects {
+                color_rgba_milli: [0, 0, 0, 1001],
+                ..ok
+            },
+            BlurEffects {
+                blend_mode: 32,
+                ..ok
+            },
+            BlurEffects {
+                noise_milli: 1001,
+                ..ok
+            },
+            BlurEffects {
+                saturation_milli: 4001,
+                ..ok
+            },
+        ] {
+            assert!(!bad.is_valid(), "{bad:?}");
+        }
     }
 }

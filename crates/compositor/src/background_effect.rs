@@ -213,7 +213,16 @@ impl BackgroundEffects {
 
     /// Blur my Shell's sigma and brightness.
     pub(crate) fn set_style(&mut self, style: BlurStyle) {
-        self.style = style;
+        // `SetBlurStyle` carries no effects: keep the ones last sent.
+        self.style = BlurStyle {
+            effects: self.style.effects,
+            ..style
+        };
+    }
+
+    /// The colour, grain and saturation the shell sent (`SetBlurEffects`).
+    pub(crate) fn set_effects(&mut self, effects: crate::background_blur::EffectParams) {
+        self.style.effects = effects;
     }
 
     /// The style in force.
