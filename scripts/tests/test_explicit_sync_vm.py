@@ -458,7 +458,7 @@ class StageReportTests(unittest.TestCase):
             buffer = io.StringIO()
             with contextlib.redirect_stdout(buffer):
                 stage.report(directory, '')
-            lines = buffer.getvalue().splitlines()
+            lines = [l for l in buffer.getvalue().splitlines() if not l.startswith('::')]
             self.assertLessEqual(len(lines), 10)
             self.assertIn('stage=lane', lines[0])
             self.assertTrue(lines[-1].startswith('V-SYNCOBJ fail'))
@@ -473,6 +473,72 @@ class StageReportTests(unittest.TestCase):
                 stage.report(directory, json.dumps({'a': {'outcome': 'success'}, 'bind-image': {'outcome': 'failure'}}))
             self.assertIn('stage=bind-image', buffer.getvalue())
             self.assertIn('no assertions.txt', buffer.getvalue())
+
+    def report_output(self, stage, directory, steps='', summary=None):
+        import contextlib
+        import io
+        buffer = io.StringIO()
+        old = os.environ.pop('GITHUB_STEP_SUMMARY', None)
+        if summary:
+            os.environ['GITHUB_STEP_SUMMARY'] = summary
+        try:
+            with contextlib.redirect_stdout(buffer):
+                stage.report(directory, steps)
+        finally:
+            os.environ.pop('GITHUB_STEP_SUMMARY', None)
+            if old is not None:
+                os.environ['GITHUB_STEP_SUMMARY'] = old
+        return buffer.getvalue()
+
+    def test_report_annotates_escapes_caps_and_summarises(self):
+        stage = self.load()
+        self.assertEqual(stage.escape('a%b\r\nc'), 'a%25b%0D%0Ac')
+        with tempfile.TemporaryDirectory() as directory:
+            stage.record(directory, 'image-build', 'fail', '100% bad')
+            with open(os.path.join(directory, 'assertions.txt'), 'w') as stream:
+                for index in range(20):
+                    stream.write(f'A-{index} fail detail\n')
+            summary = os.path.join(directory, 'summary.md')
+            text = self.report_output(stage, directory, summary=summary)
+            annotations = [l for l in text.splitlines() if l.startswith('::error title=explicit-sync stage::')]
+            self.assertEqual(len(annotations), 8)
+            self.assertEqual(len([l for l in text.splitlines() if not l.startswith('::')]), 8)
+            self.assertIn('100%25 bad', annotations[0])
+            with open(summary) as stream:
+                self.assertEqual(stream.read().count('\n- `'), 8)
+
+    def test_report_falls_back_to_steps_json_without_stage_file(self):
+        stage = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            text = self.report_output(stage, directory, json.dumps({'bind-image': {'outcome': 'failure'}}))
+            self.assertIn('::error title=explicit-sync stage::explicit-sync failed stage=bind-image', text)
+
+    def test_run_failure_emits_annotation_immediately(self):
+        import contextlib
+        import io
+        stage = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                code = stage.run(directory, 'image-build', ['sh', '-c', 'echo 50% done >&2; exit 2'])
+            self.assertEqual(code, 2)
+            self.assertIn('::error title=explicit-sync image-build::exit 2: 50%25 done', buffer.getvalue())
+
+
+class FailureRecordTests(unittest.TestCase):
+    def test_guest_failure_record_passes_its_validator(self):
+        import vm_guest_agent
+        key, valid = vm_guest_agent.FAILURE_RECORDS['explicit-sync']
+        self.assertIs(valid, vm_guest_agent.valid_explicit_sync_error)
+        for error in (RuntimeError('x'), FileNotFoundError(2, 'gone'), KeyError('k'), ZeroDivisionError()):
+            try:
+                raise error
+            except Exception as caught:
+                record = guest.failure_record(caught)
+            self.assertEqual(key, 'explicit_sync_error')
+            self.assertTrue(valid(record), record)
+        self.assertFalse(valid({**record, 'stage': 'state-read'}))
+        self.assertFalse(valid({**record, 'extra': 1}))
 
 
 if __name__ == '__main__':

@@ -26,6 +26,11 @@ def clip(text):
     return text if len(text) <= MAX_WIDTH else text[:MAX_WIDTH - 3] + '...'
 
 
+def escape(text):
+    """Escape a workflow-command message (%, CR, LF)."""
+    return str(text).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
+
 def record(directory, stage, status, reason=''):
     os.makedirs(directory, exist_ok=True)
     with open(os.path.join(directory, STAGE_FILE), 'a') as stream:
@@ -48,7 +53,10 @@ def run(directory, stage, command):
                 tail.append(line.strip())
     code = process.wait()
     if code:
-        record(directory, stage, 'fail', f'exit {code}: {tail[0] if tail else "no output"}')
+        reason = f'exit {code}: {tail[0] if tail else "no output"}'
+        record(directory, stage, 'fail', reason)
+        print(f'::error title={escape("explicit-sync " + stage).replace(":", "%3A").replace(",", "%2C")}::'
+              f'{escape(clip(reason))}', flush=True)
     else:
         record(directory, stage, 'ok')
     return code
@@ -90,8 +98,17 @@ def report(directory, steps_json):
     out += sync[:1]
     if not os.path.exists(os.path.join(directory, 'assertions.txt')):
         out.append('no assertions.txt: the lane wrote no verdicts')
-    for line in out[:MAX_LINES]:
-        print(clip(line))
+    out = [clip(line) for line in out[:MAX_LINES]]
+    for line in out:
+        print(line)
+        print(f'::error title=explicit-sync stage::{escape(line)}')
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        try:
+            with open(summary, 'a') as stream:
+                stream.write('### explicit-sync failure\n\n' + ''.join(f'- `{line}`\n' for line in out))
+        except OSError:
+            pass
     return 0
 
 
