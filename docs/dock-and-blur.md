@@ -248,3 +248,31 @@ blur regions need GTK 4.24, which the gtk-shell lane does not have.
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.
+
+### Effects
+
+The compositor's blur composite (`crates/compositor/src/background_blur.rs`)
+runs saturation, grain and then an optional colour tint after the blur. The
+tint is an RGBA colour and a `blend_mode` index in Blur my Shell's dropdown
+order: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Darken, 5 Lighten,
+6 Plus darker, 7 Plus lighter, 8 Color dodge, 9 Color burn, 10 Hard light,
+11 Soft light, 12 Difference, 13 Exclusion. An unsupported index draws as
+Normal and is logged once; alpha 0 draws nothing. The defaults leave the
+render as it was (saturation 1.25, grain 0.015, no tint).
+
+The shell sends the top bar's pipeline's `color` (colour and `blend_mode`),
+`noise` and `luminosity` (`saturation_multiplicator`) effects with
+`SetBlurEffects` (control protocol 0.83), beside `SetBlurStyle`: the colour
+as RGBA thousandths, the blend mode below 32, noise 0 to 1000 and
+saturation 0 to 4000 thousandths; the compositor denies anything out of
+range. The message is sent on every connection; one with no effects (alpha
+0, noise 0, saturation 1000) leaves the composite at Mutter's look. In the
+compositor the saturation scales Mutter's 1.25, and a noise of 0 keeps
+Mutter's grain. They apply to every surface `SetBlurStyle` styles: the
+shell's own surfaces and the windows blurred behind. The stock
+`pipeline_default_light` (white at 0.5, Overlay), `pipeline_classic_dark_background`
+(grey 0.4 at alpha 0.35, mode 17, drawn as Normal) and `pipeline_liquid_glass`
+(saturation 1.1, noise 0.1) are parsed in `blur_my_shell::tests`.
+
+Not yet: per-part styles, `refraction` and `wave`, and a G-BLUR-APPS gate
+that shows a tint behind the Blueshell probe window (#1945).

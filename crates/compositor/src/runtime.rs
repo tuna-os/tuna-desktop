@@ -1237,6 +1237,10 @@ pub struct Runtime {
     pad_osd_labels_sent: Option<tuna_shell_control::PadOsdLabels>,
     /// Window list org.gnome.Shell.Introspect serves (window sharing).
     introspect: crate::introspect::Handle,
+    /// `org.tuna.Shell.ClipboardHistory1` D-Bus service (#1651).
+    clipboard_dbus: Option<crate::clipboard_dbus::Handle>,
+    clipboard_grants: crate::clipboard_dbus::ClipboardGrants,
+    pending_clipboard_paste: Option<PendingClipboardPaste>,
     /// The touchpad swipe the shell holds (#60, GNOME's
     /// `TouchpadSwipeGesture`) and the tracker it drives.
     shell_swipe: crate::touchpad_swipe::TouchpadSwipe,
@@ -1365,6 +1369,52 @@ pub struct Runtime {
     proof_swipe_sequence: Option<u64>,
     #[cfg(feature = "drm")]
     performance_trace: crate::performance_trace::Trace,
+}
+
+struct PendingClipboardPaste {
+    caller_app_id: String,
+    caller_pid: Option<u32>,
+    exclude_window: Option<u64>,
+    shift_app_ids: Vec<String>,
+    deadline: Instant,
+}
+
+fn app_ids_match(a: &str, b: &str) -> bool {
+    let a = a.strip_suffix(".desktop").unwrap_or(a);
+    let b = b.strip_suffix(".desktop").unwrap_or(b);
+    a.eq_ignore_ascii_case(b)
+}
+
+/// The focused window a clipboard `Paste` may type into: its id, its
+/// app id, its verified sandbox app id and its client's pid.
+type PasteTarget = (u64, Option<String>, Option<String>, Option<u32>);
+
+fn window_belongs_to_caller(
+    caller_app_id: &str,
+    caller_pid: Option<u32>,
+    win_app_id: Option<&str>,
+    win_sandboxed_app_id: Option<&str>,
+    win_pid: Option<u32>,
+) -> bool {
+    if caller_pid.is_some() && win_pid == caller_pid {
+        return true;
+    }
+    if caller_app_id.is_empty() {
+        return false;
+    }
+    win_sandboxed_app_id.is_some_and(|s| app_ids_match(s, caller_app_id))
+        || win_app_id.is_some_and(|s| app_ids_match(s, caller_app_id))
+}
+
+fn matches_shift_app(
+    shift_app_ids: &[String],
+    win_app_id: Option<&str>,
+    win_sandboxed_app_id: Option<&str>,
+) -> bool {
+    shift_app_ids.iter().any(|candidate| {
+        win_app_id.is_some_and(|w| app_ids_match(w, candidate))
+            || win_sandboxed_app_id.is_some_and(|w| app_ids_match(w, candidate))
+    })
 }
 
 /// Control socket path for a session: alongside the Wayland socket in the
@@ -1992,6 +2042,22 @@ impl Runtime {
         #[cfg(feature = "drm")]
         let privacy_screen_settings =
             hardware.then(|| crate::privacy_screen_settings::PrivacyScreenSettings::start(&wake));
+        let clipboard_dbus =
+            if crate::login_services::Service::ClipboardHistory.runs(session.greeter) {
+                let (handle, source) = crate::clipboard_dbus::start();
+                event_loop
+                    .handle()
+                    .insert_source(source, |event, _, rt: &mut Runtime| {
+                        if let calloop::channel::Event::Msg(request) = event {
+                            rt.on_clipboard_dbus_request(request);
+                        }
+                    })
+                    .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+                Some(handle)
+            } else {
+                None
+            };
+
         let loop_handle = event_loop.handle();
         let state_path = std::env::var_os("TUNA_COMPOSITOR_STATE")
             .map(std::path::PathBuf::from)
@@ -2154,6 +2220,9 @@ impl Runtime {
             tablet_virtual_keys: Default::default(),
             pad_osd_labels_sent: None,
             introspect,
+            clipboard_dbus,
+            clipboard_grants: Default::default(),
+            pending_clipboard_paste: None,
             idle_since: Instant::now(),
             unlock_results,
             unlock_slot: crate::auth_owner::Slot::default(),
@@ -3543,6 +3612,14 @@ impl Runtime {
         let overview_blur_json = self
             .overview_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        // Launcher placement rule (#1686): configured app ids, sorted.
+        let mut launcher_app_ids: Vec<&str> = self
+            .manager
+            .launcher_app_ids()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        launcher_app_ids.sort_unstable();
         let mut doc = serde_json::json!({
             "rendered_frames": self.stats.frames,
             "x11_display": self.x11_display.map(|d| format!(":{d}")),
@@ -3624,6 +3701,23 @@ impl Runtime {
                 .collect::<Vec<_>>(),
             // Mosaic (experiment): on, arranging, and its last layout.
             "mosaic": self.manager.mosaic_summary(),
+            // Launcher placement rule (#1686): configured app ids and live launchers.
+            "launcher_app_ids": launcher_app_ids,
+            "launchers": snapshot
+                .windows
+                .iter()
+                .filter(|w| self.manager.is_launcher(w.id))
+                .filter_map(|w| {
+                    let g = self.manager.geometry(w.id)?;
+                    Some(serde_json::json!({
+                        "id": w.id,
+                        "app_id": w.app_id,
+                        "focused": w.focused,
+                        "rect": [g.loc.x, g.loc.y, g.size.w, g.size.h],
+                        "layout": format!("{:?}", self.manager.window_layout(w.id)?),
+                    }))
+                })
+                .collect::<Vec<_>>(),
             "above": snapshot
                 .windows
                 .iter()
@@ -6037,6 +6131,261 @@ impl Runtime {
         }
     }
 
+    fn on_clipboard_dbus_request(&mut self, request: crate::clipboard_dbus::Request) {
+        use crate::clipboard_dbus::{Method, RpcError};
+        let locked = self.is_locked();
+        let enabled = self.state.clipboard_history.settings().enabled;
+        let auth = self
+            .clipboard_grants
+            .authorize(request.app_id.as_deref(), locked, enabled);
+        match request.method {
+            Method::List {
+                offset,
+                limit,
+                reply,
+            } => {
+                reply.send(auth.map(|()| self.state.clipboard_history.dbus_list(offset, limit)));
+            }
+            Method::Get {
+                id,
+                mime_type,
+                reply,
+            } => {
+                reply.send(auth.and_then(|()| {
+                    self.state
+                        .clipboard_history
+                        .dbus_get(id, &mime_type)
+                        .map(|b| b.to_vec())
+                        .ok_or(RpcError::NotFound)
+                }));
+            }
+            Method::Select { id, reply } => {
+                let res = auth.and_then(|()| {
+                    if !self.state.clipboard_history.contains_public(id) {
+                        return Err(RpcError::NotFound);
+                    }
+                    self.state.clipboard_history_action(
+                        tuna_shell_control::ClipboardHistoryAction::Activate { id },
+                    );
+                    Ok(())
+                });
+                reply.send(res);
+            }
+            Method::Paste {
+                id,
+                shift_app_ids,
+                reply,
+            } => {
+                let res = auth.and_then(|()| {
+                    if !self.state.clipboard_history.contains_public(id) {
+                        return Err(RpcError::NotFound);
+                    }
+                    self.state.clipboard_history_action(
+                        tuna_shell_control::ClipboardHistoryAction::Activate { id },
+                    );
+                    let caller_app_id = request.app_id.unwrap_or_default();
+                    self.start_clipboard_paste(caller_app_id, request.pid, shift_app_ids);
+                    Ok(())
+                });
+                reply.send(res);
+            }
+            Method::Delete { id, reply } => {
+                let res = auth.and_then(|()| {
+                    if self.state.clipboard_history.dbus_delete(id) {
+                        Ok(())
+                    } else {
+                        Err(RpcError::NotFound)
+                    }
+                });
+                reply.send(res);
+            }
+            Method::Clear { reply } => {
+                reply.send(auth.map(|()| self.state.clipboard_history.clear()));
+            }
+        }
+        self.sync_clipboard_dbus();
+    }
+
+    fn sync_clipboard_dbus(&mut self) {
+        if let Some(generation) = self.state.clipboard_history.take_dbus_changed() {
+            if let Some(handle) = &self.clipboard_dbus {
+                handle.emit_changed(generation);
+            }
+        }
+        if let Some(request) = self.clipboard_grants.take_consent_update() {
+            self.control
+                .queue_message(tuna_shell_control::Message::ClipboardConsent { request });
+        }
+    }
+
+    fn focused_clipboard_paste_target(&self) -> Option<PasteTarget> {
+        if self.is_locked() || self.control.overview_open() {
+            return None;
+        }
+        let kb_focus = self.state.seat.get_keyboard()?.current_focus()?;
+        let id = self.manager.model().focused()?;
+        let surface = self.manager.surface_of(id)?;
+        if surface != kb_focus {
+            return None;
+        }
+        let app_id = self
+            .manager
+            .model()
+            .window(id)
+            .and_then(|w| w.app_id.clone());
+        let sandboxed = self.state.authenticated_sandboxed_app_id(&surface);
+        let pid = self.state.authenticated_client_pid(&surface);
+        Some((id, app_id, sandboxed, pid))
+    }
+
+    fn start_clipboard_paste(
+        &mut self,
+        caller_app_id: String,
+        caller_pid: Option<u32>,
+        shift_app_ids: Vec<String>,
+    ) {
+        if let Some((id, app_id, sandboxed, pid)) = self.focused_clipboard_paste_target() {
+            if !window_belongs_to_caller(
+                &caller_app_id,
+                caller_pid,
+                app_id.as_deref(),
+                sandboxed.as_deref(),
+                pid,
+            ) {
+                let use_shift =
+                    matches_shift_app(&shift_app_ids, app_id.as_deref(), sandboxed.as_deref());
+                self.inject_clipboard_paste(use_shift);
+                self.pending_clipboard_paste = None;
+                return;
+            }
+            self.pending_clipboard_paste = Some(PendingClipboardPaste {
+                caller_app_id,
+                caller_pid,
+                exclude_window: Some(id),
+                shift_app_ids,
+                deadline: Instant::now() + Duration::from_secs(2),
+            });
+            return;
+        }
+        self.pending_clipboard_paste = Some(PendingClipboardPaste {
+            caller_app_id,
+            caller_pid,
+            exclude_window: None,
+            shift_app_ids,
+            deadline: Instant::now() + Duration::from_secs(2),
+        });
+    }
+
+    fn advance_pending_clipboard_paste(&mut self) {
+        if self.is_locked() {
+            self.pending_clipboard_paste = None;
+            return;
+        }
+        let Some(pending) = &self.pending_clipboard_paste else {
+            return;
+        };
+        if Instant::now() >= pending.deadline {
+            self.pending_clipboard_paste = None;
+            return;
+        }
+        let Some((id, app_id, sandboxed, pid)) = self.focused_clipboard_paste_target() else {
+            return;
+        };
+        if pending.exclude_window == Some(id)
+            || window_belongs_to_caller(
+                &pending.caller_app_id,
+                pending.caller_pid,
+                app_id.as_deref(),
+                sandboxed.as_deref(),
+                pid,
+            )
+        {
+            return;
+        }
+        let shift_app_ids = pending.shift_app_ids.clone();
+        self.pending_clipboard_paste = None;
+        let use_shift = matches_shift_app(&shift_app_ids, app_id.as_deref(), sandboxed.as_deref());
+        self.inject_clipboard_paste(use_shift);
+    }
+
+    fn inject_clipboard_paste(&mut self, use_shift: bool) {
+        use smithay::backend::input::KeyState;
+        use smithay::input::keyboard::{xkb::keysyms, Keycode};
+        use smithay::wayland::input_method::InputMethodKeyboardGrab;
+
+        let Some(keyboard) = self.state.seat.get_keyboard() else {
+            return;
+        };
+        let ctrl = self
+            .manager
+            .keycode_for_keysym(&mut self.state, keysyms::KEY_Control_L)
+            .map(|(code, _)| code)
+            .unwrap_or(crate::windows::CTRL_LEFT_KEYCODE);
+        let shift = self
+            .manager
+            .keycode_for_keysym(&mut self.state, keysyms::KEY_Shift_L)
+            .map(|(code, _)| code)
+            .unwrap_or(crate::windows::SHIFT_LEFT_KEYCODE);
+        let v_key = self
+            .manager
+            .keycode_for_keysym(&mut self.state, keysyms::KEY_v)
+            .map(|(code, _)| code)
+            .unwrap_or(47);
+
+        let pressed = keyboard.pressed_keys();
+        let ctrl_code = Keycode::from(ctrl + crate::windows::XKB_X11_OFFSET);
+        let shift_code = Keycode::from(shift + crate::windows::XKB_X11_OFFSET);
+        let v_code = Keycode::from(v_key + crate::windows::XKB_X11_OFFSET);
+        let press_ctrl = !pressed.contains(&ctrl_code);
+        let press_shift = use_shift && !pressed.contains(&shift_code);
+
+        let ime_grab = keyboard
+            .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().is_some())
+            .unwrap_or(false);
+        let time = self.lock_now_ms() as u32;
+
+        let mut sequence: Vec<(Keycode, KeyState)> = Vec::with_capacity(6);
+        if press_ctrl {
+            sequence.push((ctrl_code, KeyState::Pressed));
+        }
+        if press_shift {
+            sequence.push((shift_code, KeyState::Pressed));
+        }
+        sequence.push((v_code, KeyState::Pressed));
+        sequence.push((v_code, KeyState::Released));
+        if press_shift {
+            sequence.push((shift_code, KeyState::Released));
+        }
+        if press_ctrl {
+            sequence.push((ctrl_code, KeyState::Released));
+        }
+
+        for (code, key_state) in sequence {
+            let ((), mods_changed) =
+                keyboard.input_intercept(&mut self.state, code, key_state, |_, _, _| ());
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            if ime_grab {
+                keyboard.input_forward_to_focus(
+                    &mut self.state,
+                    code,
+                    key_state,
+                    serial,
+                    time,
+                    mods_changed,
+                );
+            } else {
+                keyboard.input_forward(
+                    &mut self.state,
+                    code,
+                    key_state,
+                    serial,
+                    time,
+                    mods_changed,
+                );
+            }
+        }
+    }
+
     fn on_screencast_request(&mut self, request: crate::mutter::ToLoop) {
         match request {
             crate::mutter::ToLoop::RemoteInput {
@@ -6765,6 +7114,8 @@ impl Runtime {
             self.manager.focus_deadline(),
             // The oldest clipboard history entry's expiry (#1556).
             self.state.clipboard_history.next_deadline(),
+            // Pending D-Bus `Paste` waiting for focus to move (#1651).
+            self.pending_clipboard_paste.as_ref().map(|p| p.deadline),
             // A client's drag resting on the Activities button or a
             // window preview (#1189).
             self.dnd_overview.deadline(),
@@ -6952,6 +7303,10 @@ impl Runtime {
         // Clipboard history (#1556): nothing is recorded while locked.
         let locked = self.is_locked();
         self.state.clipboard_history.set_locked(locked);
+        self.clipboard_grants.set_locked(locked);
+        if locked {
+            self.pending_clipboard_paste = None;
+        }
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
         // Entries past their age go; the shell hears of any change.
@@ -6962,6 +7317,7 @@ impl Runtime {
         for (id, text) in self.state.clipboard_history.take_reveals() {
             self.control.push_clipboard_reveal(id, text);
         }
+        self.sync_clipboard_dbus();
         self.admit_security_contexts();
         crate::grid_trace::event(&self.state, "flush_begin", format_args!("site=pre_render"));
         let flushed = self.display.flush_clients();
@@ -7175,6 +7531,11 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        if let Some(effects) = outcome.blur_effects {
+            let params = crate::background_blur::EffectParams::from_wire(&effects);
+            eprintln!("tuna-compositor: blur effects: {params:?}");
+            self.state.protocols.background_effects.set_effects(params);
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -7206,10 +7567,22 @@ impl Runtime {
             self.state
                 .clipboard_history
                 .set_settings(settings, Instant::now());
+            self.clipboard_grants.set_enabled(settings.enabled);
+            if let Some(handle) = &self.clipboard_dbus {
+                handle.publish_settings(settings);
+            }
+        }
+        if let Some((allowed, denied)) = outcome.clipboard_clients {
+            self.clipboard_grants.set_clients(allowed, denied);
+        }
+        for (request, allow) in outcome.clipboard_consent {
+            self.clipboard_grants.answer_consent(request, allow, locked);
         }
         for action in outcome.clipboard_actions {
             self.state.clipboard_history_action(action);
         }
+        self.advance_pending_clipboard_paste();
+        self.sync_clipboard_dbus();
         if let Some(policy) = outcome.blur_windows {
             eprintln!(
                 "tuna-compositor: blur behind windows: apps {:?} all {} except {:?}",
@@ -8118,6 +8491,11 @@ impl Runtime {
                 self.active_at = now;
                 self.publish_state();
             }
+            // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
+            self.manager.set_launcher_app_ids(
+                &mut self.state,
+                raw.launcher_app_ids.as_deref().unwrap_or_default(),
+            );
             // A new look repaints at once, even with nothing else moving.
             if look != (self.manager.focus_indicator(), self.manager.high_contrast()) {
                 self.active_at = now;
@@ -9619,12 +9997,24 @@ fn previews_to_elements(
             scale: scale.into(),
             output_scale: view.scale.into(),
         };
+        // A miniature stays inside its own thumbnail or card (#1674).
+        let clip = preview.clip.map(|clip| {
+            let from = view.physical(f64::from(clip.loc.x), f64::from(clip.loc.y));
+            let to = view.physical(
+                f64::from(clip.loc.x + clip.size.w),
+                f64::from(clip.loc.y + clip.size.h),
+            );
+            smithay::utils::Rectangle::from_extremities(from, to)
+        });
         for element in
             surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, preview.alpha)
         {
-            out.push(crate::scaled_surface::ScaledSurface::minified(
-                element, placement, renderer, mipmaps,
-            ));
+            out.push(
+                crate::scaled_surface::ScaledSurface::minified(
+                    element, placement, renderer, mipmaps,
+                )
+                .clipped(clip),
+            );
         }
     }
     crate::layer::front_to_back(out)
@@ -9776,6 +10166,7 @@ fn switcher_preview(
         scale,
         active: false,
         alpha: f32::from(t.opacity) / 255.0,
+        clip: None,
     }
 }
 
@@ -9947,10 +10338,14 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness) = if surface.styled {
-                (style.radius, style.brightness)
+            let (radius, brightness, effects) = if surface.styled {
+                (style.radius, style.brightness, style.effects)
             } else {
-                (crate::background_blur::BLUR_RADIUS, 1.0)
+                (
+                    crate::background_blur::BLUR_RADIUS,
+                    1.0,
+                    crate::background_blur::EffectParams::default(),
+                )
             };
             let behind = crate::background_blur::Behind {
                 index,
@@ -9958,6 +10353,7 @@ impl Scene {
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
                 brightness,
+                effects,
             };
             let Some(sample) = behind.sample() else {
                 continue;
@@ -11145,6 +11541,7 @@ fn draw_slots(
                     blur.radius,
                     blur.alpha,
                     blur.brightness,
+                    &blur.effects,
                     output,
                 )?;
             }

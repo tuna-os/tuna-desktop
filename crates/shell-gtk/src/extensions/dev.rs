@@ -146,6 +146,7 @@ fn installed(path: PathBuf) -> io::Result<Installed> {
             supersedes_tray_items: Vec::new(),
             settings: None,
             sandbox: None,
+            screenshots: Vec::new(),
         }
     };
     Ok(Installed {

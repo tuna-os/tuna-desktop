@@ -213,23 +213,28 @@ popover.tuna-qs.qs-dimmed > contents {
 }
 
 /* `decorate-shell`: a tone and a badge the shell draws on the power
-   pill for an extension. Only these three tones exist. */
-.tuna-qs .qs-power-item.tuna-tone-accent {
+   pill for an extension, or on the shutdown button when there is no
+   battery. Only these three tones exist. */
+.tuna-qs .qs-power-item.tuna-tone-accent,
+.tuna-qs .qs-round.tuna-tone-accent {
   background-color: @accent_bg_color;
   color: @accent_fg_color;
 }
 
-.tuna-qs .qs-power-item.tuna-tone-warning {
+.tuna-qs .qs-power-item.tuna-tone-warning,
+.tuna-qs .qs-round.tuna-tone-warning {
   background-color: @warning_bg_color;
   color: @warning_fg_color;
 }
 
-.tuna-qs .qs-power-item.tuna-tone-error {
+.tuna-qs .qs-power-item.tuna-tone-error,
+.tuna-qs .qs-round.tuna-tone-error {
   background-color: @error_bg_color;
   color: @error_fg_color;
 }
 
-.tuna-qs .qs-power-item .tuna-badge {
+.tuna-qs .qs-power-item .tuna-badge,
+.tuna-qs .qs-round .tuna-badge {
   min-width: 8px;
   min-height: 8px;
   border-radius: 999px;
@@ -237,7 +242,8 @@ popover.tuna-qs.qs-dimmed > contents {
   background-color: currentColor;
 }
 
-.tuna-qs .qs-power-item .tuna-badge-count {
+.tuna-qs .qs-power-item .tuna-badge-count,
+.tuna-qs .qs-round .tuna-badge-count {
   font-size: 0.8em;
   font-weight: bold;
   background-color: alpha(currentColor, 0.25);
@@ -436,17 +442,22 @@ popover.tuna-cal > contents {
 }
 
 /* dateMenu.js gives the displays section St's .vfade: its cards fade
-   out towards an edge they continue beyond. GTK draws an undershoot
-   there, 40px deep where St fades over 68px; the gradient ends in the
+   out towards an edge they continue beyond. GTK's own undershoot is
+   switched off and calendar.rs sizes these overlays to the hidden
+   content, at most 68px (VFADE_OFFSET); the gradient ends in the
    menu's own background. */
-.tuna-cal .datemenu-displays-section > undershoot.top {
-  background: linear-gradient(to bottom, #36363a, rgba(54, 54, 58, 0));
+.tuna-cal .datemenu-displays-section > undershoot.top,
+.tuna-cal .datemenu-displays-section > undershoot.bottom {
+  background: none;
   box-shadow: none;
 }
 
-.tuna-cal .datemenu-displays-section > undershoot.bottom {
+.tuna-cal .datemenu-fade-top {
+  background: linear-gradient(to bottom, #36363a, rgba(54, 54, 58, 0));
+}
+
+.tuna-cal .datemenu-fade-bottom {
   background: linear-gradient(to top, #36363a, rgba(54, 54, 58, 0));
-  box-shadow: none;
 }
 
 .tuna-cal .datemenu-today-button,
@@ -2540,4 +2551,16 @@ popover.tuna-clipboard textview.clipboard-edit-view > text {
 popover.tuna-clipboard textview.clipboard-edit-view {
   font-size: 1.2em;
   padding: 6px 12px;
+}
+
+/* Extensions' menu widgets (docs/extensions.md). */
+.tuna-extension-segments button {
+  min-height: 34px;
+  min-width: 48px;
+}
+.tuna-extension-gauges {
+  padding: 6px 0;
+}
+.tuna-extension-submenu {
+  margin-left: 18px;
 }

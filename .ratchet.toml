@@ -42,7 +42,7 @@ pattern = '#\[ignore'
 include = ["**/*.rs"]
 exclude = ["third-party/**", "**/vendor/**"]
 exclude-rust-tests = false
-budget = 16
+budget = 17
 
 [metrics.shellcheck-disable]
 description = "shellcheck disable directives in any non-test, non-doc file"
@@ -52,4 +52,4 @@ exclude = [
   "**/tests/**", "**/test/**", "**/*.bats", "**/test_*",
 ]
 exclude-rust-tests = false
-budget = 166
+budget = 162

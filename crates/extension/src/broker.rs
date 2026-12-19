@@ -69,15 +69,36 @@ impl Contribution {
     /// Whether `item` names an activatable row of this contribution's
     /// menu: the shell reports only rows the extension drew.
     pub fn has_item(&self, item: &str) -> bool {
-        let items = match self {
-            Contribution::PanelMenu { items, .. } | Contribution::Toggle { items, .. } => items,
-            Contribution::Indicator { .. } | Contribution::Decoration { .. } => return false,
-        };
-        items.iter().any(|i| {
+        self.item(item).is_some()
+    }
+
+    /// The activatable row `item`, if this contribution's menu has it.
+    pub fn item(&self, item: &str) -> Option<&MenuItem> {
+        self.items().iter().find(|i| {
             i.id == item
                 && i.sensitive
-                && !matches!(i.kind, MenuItemKind::Header | MenuItemKind::Separator)
+                && !matches!(
+                    i.kind,
+                    MenuItemKind::Header
+                        | MenuItemKind::Separator
+                        | MenuItemKind::Submenu
+                        | MenuItemKind::Gauge
+                )
         })
+    }
+
+    fn items(&self) -> &[MenuItem] {
+        match self {
+            Contribution::PanelMenu { items, .. } | Contribution::Toggle { items, .. } => items,
+            Contribution::Indicator { .. } | Contribution::Decoration { .. } => &[],
+        }
+    }
+
+    fn items_mut(&mut self) -> &mut [MenuItem] {
+        match self {
+            Contribution::PanelMenu { items, .. } | Contribution::Toggle { items, .. } => items,
+            Contribution::Indicator { .. } | Contribution::Decoration { .. } => &mut [],
+        }
     }
 }
 
@@ -407,7 +428,16 @@ impl Session {
         }
     }
 
-    fn upsert(&mut self, kind: &str, key: String, c: Contribution) -> Result<Outcome, Fault> {
+    fn upsert(&mut self, kind: &str, key: String, mut c: Contribution) -> Result<Outcome, Fault> {
+        // Copying rows need their own grant; revoked, they copy nothing.
+        if c.items().iter().any(|i| !i.copy.is_empty()) {
+            if !self.declared.contains(&Capability::SetClipboard) {
+                return Err(Fault::Undeclared(Capability::SetClipboard));
+            }
+            if !self.granted.contains(&Capability::SetClipboard) {
+                c.items_mut().iter_mut().for_each(|i| i.copy.clear());
+            }
+        }
         if !limits::valid_key(&key) {
             return Ok(deny(kind, "invalid key"));
         }
@@ -431,6 +461,11 @@ impl Session {
     /// must disappear now. Later requests for it are refused.
     pub fn revoke(&mut self, cap: Capability) -> Vec<String> {
         self.granted.remove(&cap);
+        if cap == Capability::SetClipboard {
+            for c in self.contributions.values_mut() {
+                c.items_mut().iter_mut().for_each(|i| i.copy.clear());
+            }
+        }
         let gone: Vec<String> = self
             .contributions
             .iter()
@@ -495,14 +530,21 @@ impl Session {
     }
 
     /// The event for a menu row, only for rows the extension drew.
-    pub fn menu_item(&self, key: &str, item: &str) -> Option<Event> {
-        self.contributions
-            .get(key)
-            .filter(|c| c.has_item(item))
-            .map(|_| Event::MenuItem {
-                key: key.to_owned(),
-                item: item.to_owned(),
-            })
+    /// `value` is kept only for a slider.
+    pub fn menu_item(&self, key: &str, item: &str, value: Option<u8>) -> Option<Event> {
+        let row = self.row(key, item)?;
+        Some(Event::MenuItem {
+            key: key.to_owned(),
+            item: item.to_owned(),
+            value: value
+                .filter(|_| row.kind == MenuItemKind::Slider)
+                .map(|v| v.min(100)),
+        })
+    }
+
+    /// The activatable row the shell drew for `key`, if any.
+    pub fn row(&self, key: &str, item: &str) -> Option<&MenuItem> {
+        self.contributions.get(key)?.item(item)
     }
 }
 
@@ -534,13 +576,36 @@ fn check_text(text: &str) -> Result<(), String> {
     }
 }
 
+/// A country, then its cities, is the deepest menu needed.
+const MAX_SUBMENU_DEPTH: usize = 2;
+
 fn check_items(items: &[MenuItem]) -> Result<(), String> {
     if items.len() > MAX_MENU_ITEMS {
         return Err(format!("more than {MAX_MENU_ITEMS} menu items"));
     }
     let mut ids = BTreeSet::new();
+    // Each submenu and how deep it is (1 at the top level).
+    let mut submenus = BTreeMap::new();
     for item in items {
         check_text(&item.label)?;
+        check_text(&item.copy)?;
+        if item.value > 100 {
+            return Err("a value must be 0 to 100".into());
+        }
+        let mut depth = 0;
+        if !item.parent.is_empty() {
+            depth = *submenus
+                .get(item.parent.as_str())
+                .ok_or_else(|| format!("`{}` is not a submenu above its row", item.parent))?;
+        }
+        if item.kind == MenuItemKind::Submenu {
+            if depth >= MAX_SUBMENU_DEPTH {
+                return Err(format!(
+                    "submenus are {MAX_SUBMENU_DEPTH} levels deep at most"
+                ));
+            }
+            submenus.insert(item.id.as_str(), depth + 1);
+        }
         check_icon(&item.icon, false)?;
         check_text(&item.detail)?;
         check_icon(&item.detail_icon, false)?;
@@ -649,3 +714,61 @@ fn check_notification(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    fn menu(items: Vec<MenuItem>) -> Result<(), String> {
+        check_items(&items)
+    }
+
+    #[test]
+    fn submenu_rows_need_their_submenu_above_and_two_levels() {
+        let sub = MenuItem::submenu("s", "Devices");
+        assert!(menu(vec![sub.clone(), MenuItem::action("a", "A").inside("s")]).is_ok());
+        assert!(menu(vec![MenuItem::action("a", "A").inside("s"), sub.clone()]).is_err());
+        let inner = MenuItem::submenu("t", "T").inside("s");
+        assert!(menu(vec![
+            sub.clone(),
+            inner.clone(),
+            MenuItem::action("r", "R").inside("t")
+        ])
+        .is_ok());
+        let third = MenuItem::submenu("u", "U").inside("t");
+        assert!(menu(vec![sub, inner, third]).is_err());
+    }
+
+    #[test]
+    fn only_sliders_report_a_value_and_submenus_and_gauges_report_nothing() {
+        let kinds = [
+            ("slider", MenuItemKind::Slider),
+            ("row", MenuItemKind::Action),
+            ("sub", MenuItemKind::Submenu),
+            ("gauge", MenuItemKind::Gauge),
+        ];
+        let c = Contribution::Toggle {
+            title: "t".into(),
+            subtitle: String::new(),
+            icon: "a".into(),
+            active: false,
+            menu_title: String::new(),
+            items: kinds
+                .into_iter()
+                .map(|(id, kind)| MenuItem {
+                    kind,
+                    ..MenuItem::action(id, id)
+                })
+                .collect(),
+        };
+        assert!(c.has_item("slider") && c.has_item("row"));
+        assert!(!c.has_item("sub") && !c.has_item("gauge"));
+    }
+
+    #[test]
+    fn values_past_100_are_refused() {
+        let mut row = MenuItem::action("a", "A");
+        row.value = 101;
+        assert!(menu(vec![row]).is_err());
+    }
+}

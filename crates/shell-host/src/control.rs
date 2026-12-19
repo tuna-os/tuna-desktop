@@ -100,6 +100,8 @@ pub enum Handled {
     PointerOutput,
     /// Show or dismiss the shortcut consent dialog.
     ShortcutConsent(Option<(u64, String)>),
+    /// Show or dismiss the clipboard-history access consent dialog (#1651).
+    ClipboardConsent(Option<(u64, String)>),
     /// Show GNOME's display-change confirmation with this countdown in
     /// seconds; a newer one replaces an open dialog.
     ConfirmDisplayChange(u32),
@@ -764,6 +766,36 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Update `org.tuna.shell.launcher` `clipboard-history-allowed-clients` and
+    /// `clipboard-history-denied-clients` in the compositor (#1651). Returns the request id.
+    pub fn set_clipboard_history_clients(
+        &mut self,
+        allowed: Vec<String>,
+        denied: Vec<String>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetClipboardHistoryClients { allowed, denied },
+        })?;
+        Ok(id)
+    }
+
+    /// Answer the compositor's pending clipboard-history consent request (#1651).
+    /// `allow` is `None` when the prompt was closed unanswered.
+    pub fn clipboard_consent(
+        &mut self,
+        request: u64,
+        allow: Option<bool>,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::ClipboardConsent { request, allow },
+        })?;
+        Ok(id)
+    }
+
     /// Dash to Dock's pressure threshold for the hidden dock's edge (0:
     /// off). Returns the request id.
     pub fn set_dock_pressure(&mut self, threshold: u32) -> Result<u64, ControlError> {
@@ -800,6 +832,20 @@ impl ControlClient {
                 sigma,
                 brightness_milli,
             },
+        })?;
+        Ok(id)
+    }
+
+    /// Send the colour, noise and saturation effects of Blur my Shell's
+    /// pipeline (0.83). Returns the request id.
+    pub fn set_blur_effects(
+        &mut self,
+        effects: tuna_shell_control::BlurEffects,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurEffects { effects },
         })?;
         Ok(id)
     }
@@ -1492,6 +1538,7 @@ impl ControlClient {
                 Ok(Handled::PointerOutput)
             }
             Message::ShortcutConsent { request } => Ok(Handled::ShortcutConsent(request)),
+            Message::ClipboardConsent { request } => Ok(Handled::ClipboardConsent(request)),
             Message::ConfirmDisplayChange { timeout_secs } => {
                 Ok(Handled::ConfirmDisplayChange(timeout_secs))
             }
@@ -1906,6 +1953,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::DockPressure { .. } => "DockPressure",
         Message::ClipboardHistory { .. } => "ClipboardHistory",
         Message::ClipboardRevealed { .. } => "ClipboardRevealed",
+        Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(..) => "ShowPadOsd",

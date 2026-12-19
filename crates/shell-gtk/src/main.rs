@@ -119,6 +119,7 @@ mod calendar;
 mod captive_portal;
 mod cli;
 mod clipboard;
+mod clipboard_consent;
 mod close_dialog;
 mod compass_windows;
 mod ctrl_alt_tab;
@@ -273,6 +274,10 @@ fn is_would_block(e: &ControlError) -> bool {
         || matches!(e, ControlError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock)
 }
 
+/// The `read-clipboard-history` grant lists last sent to the compositor,
+/// with the connection they went to: `(generation, allowed, denied)`.
+type SentClipboardClients = (u64, Vec<String>, Vec<String>);
+
 /// What one drain of the control socket brought that the views act on
 /// once the model is current.
 #[derive(Default)]
@@ -288,6 +293,7 @@ struct Drained {
     accelerators: Vec<(u32, u32, u32, bool)>,
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
     consent: Option<Option<(u64, String)>>,
+    clipboard_consent: Option<Option<(u64, String)>>,
     /// The latest display-change confirmation countdown, in seconds.
     display_change: Option<u32>,
     /// Close dialogs over windows that stopped answering pings, in order.
@@ -438,6 +444,7 @@ fn drain(
             }
             Handled::WindowMenu(request) => out.menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
+            Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
             Handled::ConfirmDisplayChange(secs) => out.display_change = Some(secs),
             Handled::ShowCloseDialog(request) => {
                 out.close_dialogs.push(close_dialog::Update::Show(request));
@@ -1643,13 +1650,24 @@ fn quick_settings_popover(
         .sync_create()
         .invert_boolean()
         .build();
+    let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
+    let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
+    // Room for a `decorate-shell` badge on a machine with no battery.
+    let power_badge = gtk::Label::new(None);
+    power_badge.set_visible(false);
+    let power_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    power_box.set_halign(gtk::Align::Center);
+    power_box.append(&gtk::Image::from_icon_name("system-shutdown-symbolic"));
+    power_box.append(&power_badge);
+    power.set_child(Some(&power_box));
+    // What `from_icon_name` gave it, which the theme sizes by.
+    power.add_css_class("image-button");
     extension_host.attach_decoration_target(extensions::DecorationTarget {
         anchor: tuna_extension::decoration::Anchor::QuickSettingsPower,
         control: power_item.clone().upcast(),
         badge: power_item_badge,
+        fallback: Some((power.clone().upcast(), power_badge)),
     });
-    let lock = qs_round("system-lock-screen-symbolic", "Lock Screen");
-    let power = qs_round("system-shutdown-symbolic", "Power Off Menu");
     top.append(&power_item);
     top.append(&laptop_spacer);
     top.append(&screenshot);
@@ -3621,6 +3639,10 @@ fn build(app: &adw::Application) {
         switcheroo::Switcheroo::new(),
         Rc::new(ShellActions(shell.clone())),
     );
+    {
+        let overview = overview_ui.clone();
+        extension_host.set_show_applications(move || overview::OverviewUi::show_apps(&overview));
+    }
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
     let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     let switcher_ui = switcher::SwitcherUi::new(app.upcast_ref(), apps.clone());
@@ -4303,7 +4325,23 @@ fn build(app: &adw::Application) {
                             model.fixed_workspace_count(),
                         );
                         let focused = model.windows().iter().find(|w| w.active).map(|w| w.id);
-                        if workspace != active {
+                        let prepend = matches!(action, Action::MoveToWorkspace(t)
+                        if keybindings::prepends_on_move(
+                            t,
+                            active,
+                            model.workspaces(),
+                            model.fixed_workspace_count(),
+                        )) && focused.is_some();
+                        if prepend {
+                            // GNOME prepends a workspace; the compositor does
+                            // the insert, move and follow.
+                            if let Some(id) = focused {
+                                let _ = control.window_action(
+                                    id,
+                                    tuna_shell_control::WindowAction::MoveToWorkspaceLeft,
+                                );
+                            }
+                        } else if workspace != active {
                             if matches!(action, Action::MoveToWorkspace(_)) {
                                 // Mutter moves the window and follows it.
                                 let Some(id) = focused else { return };
@@ -4322,7 +4360,9 @@ fn build(app: &adw::Application) {
                                 .windows()
                                 .iter()
                                 .map(|w| {
-                                    if moved && w.active {
+                                    if prepend {
+                                        keybindings::prepended_workspace(w.workspace, w.active)
+                                    } else if moved && w.active {
                                         workspace
                                     } else {
                                         w.workspace
@@ -4778,6 +4818,18 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    let clipboard_consent = {
+        let shell = shell.clone();
+        clipboard_consent::Consent::new(
+            app.upcast_ref(),
+            clipboard_consent::settings(),
+            Rc::new(move |request, allow| {
+                if let Some(control) = shell.borrow_mut().control.as_mut() {
+                    let _ = control.clipboard_consent(request, allow);
+                }
+            }),
+        )
+    };
     let display_change_dialog = {
         let shell = shell.clone();
         display_change::DisplayChange::new(
@@ -4887,9 +4939,12 @@ fn build(app: &adw::Application) {
         let shell_rc = shell.clone();
         let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
+        let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
+            Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
+        let clipboard_clients_sent: Rc<RefCell<Option<SentClipboardClients>>> = Rc::default();
         let activities_button = activities.clone();
         // Where Activities is, for the compositor's Activities press:
         // after each panel frame (an extension menu placed ahead of it
@@ -4956,6 +5011,12 @@ fn build(app: &adw::Application) {
                 resync_after(Duration::ZERO);
             });
         }
+        // So do the clipboard history's grant lists (#1651): a revocation
+        // takes effect on the client's next call.
+        {
+            let resync_after = resync_after.clone();
+            clipboard_consent.watch(move || resync_after(Duration::ZERO));
+        }
         let sync: Rc<dyn Fn(Drained)> = {
             let (chrome, notify, switcher_ui) =
                 (chrome.clone(), notify.clone(), switcher_ui.clone());
@@ -4969,8 +5030,11 @@ fn build(app: &adw::Application) {
             let gnome_shell = gnome_shell.clone();
             let window_attention = window_attention.clone();
             let brightness_controller = brightness_controller.clone();
-            let (clipboard_ui, clipboard_settings) =
-                (clipboard_ui.clone(), clipboard_settings.clone());
+            let (clipboard_ui, clipboard_settings, clipboard_consent) = (
+                clipboard_ui.clone(),
+                clipboard_settings.clone(),
+                clipboard_consent.clone(),
+            );
             Rc::new(move |drained: Drained| {
                 let Drained {
                     results,
@@ -4978,6 +5042,7 @@ fn build(app: &adw::Application) {
                     accelerators,
                     menus,
                     consent,
+                    clipboard_consent: clipboard_consent_update,
                     display_change,
                     close_dialogs: close_dialog_updates,
                     popups,
@@ -5155,8 +5220,14 @@ fn build(app: &adw::Application) {
                 }
                 if locked {
                     shortcut_consent.dismiss();
-                } else if let Some(request) = consent {
-                    shortcut_consent.sync(request);
+                    clipboard_consent.dismiss();
+                } else {
+                    if let Some(request) = consent {
+                        shortcut_consent.sync(request);
+                    }
+                    if let Some(request) = clipboard_consent_update {
+                        clipboard_consent.sync(request);
+                    }
                 }
                 // Compass's WindowsChanged, once per batch (#1687).
                 gnome_shell.sync_compass_windows();
@@ -5289,6 +5360,13 @@ fn build(app: &adw::Application) {
                             {
                                 blur_style_sent.set(Some(key));
                             }
+                            // Its colour, noise and saturation.
+                            let key = (control.connection_generation(), shell_blur.blur_effects());
+                            if blur_effects_sent.get() != Some(key)
+                                && control.set_blur_effects(key.1).is_ok()
+                            {
+                                blur_effects_sent.set(Some(key));
+                            }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
                             let key = (control.connection_generation(), shell_blur.overview_blur());
@@ -5333,6 +5411,18 @@ fn build(app: &adw::Application) {
                                 .is_ok()
                         {
                             clipboard_sent.set(Some(key));
+                        }
+                        let (allowed, denied) = clipboard_consent.clients();
+                        let clients_key = (control.connection_generation(), allowed, denied);
+                        if clipboard_clients_sent.borrow().as_ref() != Some(&clients_key)
+                            && control
+                                .set_clipboard_history_clients(
+                                    clients_key.1.clone(),
+                                    clients_key.2.clone(),
+                                )
+                                .is_ok()
+                        {
+                            *clipboard_clients_sent.borrow_mut() = Some(clients_key);
                         }
                     }
                 }

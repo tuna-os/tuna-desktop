@@ -324,6 +324,9 @@ accepted for this surface (#1972):
 - **A short allowlist.** One anchor: `quick-settings-power`. Adding
   `clock` or any other needs its own issue and an entry here approved by
   a maintainer; `Anchor::ALL` is the only list (`crates/extension/src/decoration.rs`).
+  With no battery the pill is hidden and the same anchor marks the
+  shutdown button beside it; its action and accessible name stay the
+  shell's.
 - **Tone and badge only.** Tones are `accent`, `warning`, `error`; the
   badge is a dot or a count of at most two digits. The shell renders
   them. The control's label, icon, action and accessible name are not

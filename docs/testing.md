@@ -128,7 +128,7 @@ everything. The other PR-time workflows are reusable (`workflow_call`) and
 | `vm-release` | `vm-release.yml` | the VM release scripts |
 | `perf-baseline` | `performance-baseline.yml` | performance scripts and budgets |
 | `stress` | `stress.yml` | the stress harness |
-| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates |
+| `fuzz` | `fuzz.yml` | `fuzz/`, the schema crates, the extension API and the shell lifecycle registry |
 | `bench` | `bench-vs-gnome.yml` | the GNOME-against-Tuna benchmark; one short pass, or the full run with the `bench-full` label |
 | `corral-tools` | `corral-visual-tools.yml` | the corral capture tools |
 
@@ -212,8 +212,8 @@ untracked candidate source remains visible to Git-based source checks.
 The same writer policy and native-platform separation apply to measured
 coverage, fuzzing, nested stress and visual capture. Workflows without a
 main-push trigger seed on their existing scheduled or manual main runs;
-their branch runs remain restore-only. The two fuzz targets retain their
-shared nightly dependency cache, separate from other jobs and profiles.
+their branch runs remain restore-only. The fuzz targets retain their shared
+nightly dependency cache, separate from other jobs and profiles.
 
 Ubuntu keys include the native distro ID/version in addition to the
 pinned cache action's compiler, architecture, environment and dependency
@@ -327,7 +327,7 @@ survive lock, and sensitive entries are dropped on lock. G-CLIPBOARD-CLEAR:
 Clear All empties History while keeping the current clipboard, and Clear
 clipboard hides the indicator and leaves nothing to paste. With `org.tuna.shell.clipboard
 toggle-clipboard-history` set to Super+V, the clipboard history takes that
-chord from GNOME's notification list (unit-tested in `crates/shell-gtk/src/keybindings.rs`). `clipboard-history.png` in DIR shows the open history.
+chord from GNOME's notification list (unit-tested in `crates/shell-gtk/src/keybindings.rs`). G-CLIPBOARD-DBUS: `org.tuna.Shell.ClipboardHistory1` serves its public metadata without a grant, rejects unidentified callers (`NotAllowed`), prompts `"Allow “org.tuna.ClipboardDbusProof” to see and paste your clipboard history?"` on first call from a bubblewrap `/.flatpak-info` caller (`scripts/lib/tuna-clipboard-dbus-client.py`), persists `Allow` in `org.tuna.shell.launcher clipboard-history-allowed-clients`, withholds concealed entries from `List`/`Get`, delivers `Paste` (`Ctrl+V`, and `Ctrl+Shift+V` when the focused window matches `shift_app_ids`), honours `Delete` and `Clear`, refuses every method while locked (`Locked` for the granted app, `NotAllowed` with no prompt for another, during and after the lock), and persists `Deny` in `clipboard-history-denied-clients` without re-prompting. `clipboard-history.png` in DIR shows the open history.
 The same run then executes G-CLIPBOARD-PERSIST (#1207, P-SY-11) with real
 GTK apps (`scripts/lib/tuna-clipboard-proof.sh`, and
 `scripts/lib/tuna-test-window.py` clipboard requests on `Gdk.Clipboard`):
@@ -1083,11 +1083,11 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 
 | CI job | Command | Extra packages | What it asserts |
 |---|---|---|---|
-| `journey` | `scripts/tuna-journey --artifacts journey-artifacts` | `xvfb xdotool x11-apps scrot jq dbus at-spi2-core python3-pyatspi`, Mesa EGL (`libegl1 libgl1-mesa-dri`) | Overview, search, launch from search, Escape, workspace switch, Alt+Tab in `tuna-shell-gtk`; writes `assertions.txt` |
-| `journey` | `scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb` | as above | The Debian package builds and passes its checks |
+| `journey-package` | `scripts/tuna-journey --artifacts journey-artifacts` | `xvfb xdotool x11-apps scrot jq dbus at-spi2-core python3-pyatspi`, Mesa EGL (`libegl1 libgl1-mesa-dri`) | Overview, search, launch from search, Escape, workspace switch, Alt+Tab in `tuna-shell-gtk`; writes `assertions.txt` |
+| `journey-package` | `scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb` | as above | The Debian package builds and passes its checks |
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
-| `gtk-shell` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --artifacts gtk-shell-artifacts` | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
+| `gtk-shell-shard` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --shard N --artifacts gtk-shell-artifacts`, N = 1 to 4 ([Proof shards](#proof-shards)) | gtk4-layer-shell (`scripts/ci-install-gtk4-layer-shell`), `xwayland pipewire wireplumber at-spi2-core python3-pyatspi fonts-cantarell ffmpeg libpam-wrapper` and the GStreamer PipeWire plugins; see the job for the full list | GTK shell panel, calendar, quick settings, overview, notifications, lock and unlock, AT-SPI trees; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
@@ -2248,6 +2248,93 @@ compositor retires the bridge's group, and in the unit run the stub
 manager stops its unit. It writes `assertions.txt` (`G-IBUS-OWNER-*`),
 which the parity-ledger job reads.
 
+## Proof shards
+
+The two longest lanes run as matrices of five jobs each, and a job named
+after the lane merges what they wrote:
+
+- `gtk-shell-shard` 1 to 4 each start their own nested session and run one
+  part of `scripts/tuna-gtk-shell-proof` (`--shard N` sources
+  `scripts/lib/tuna-gtk-shell-proof-part-1.sh` to `-part-4.sh` alone);
+  shard 5 runs no part. The
+  job's other steps (the slices, the native and standalone proofs, the
+  Python suites) are spread over the five so each takes about the same
+  time. The `gtk-shell` job downloads the five `gtk-shell-shard-N`
+  artifacts, merges them into one `gtk-shell` artifact laid out as the
+  single job's was, seals the walkthrough and exposes the same
+  `proof_artifact_id`, so `parity-ledger` and `docs-shots` read it
+  unchanged. It also builds the admitted GTK test executable
+  (`a11y/bin/gtk-tests`) and runs the proofs that read its admission:
+  the authentication transport proof admits only a job named `gtk-shell`
+  in this run (`scripts/lib/auth_proof_identity.py`), after waiting for
+  this run's `check`. The shards, like every proof lane, start beside
+  `check`.
+- `journey-package` builds and checks the `.deb` once (with the companion
+  fixtures and `tuna-journey`); `journey-shard` 1 to 4 install it and run
+  one part of `--installed-package --shard N` each, and shard 5 the
+  installed greeter. The `journey` job merges their `journey-artifacts` and
+  `package-artifacts/installed` into `journey-shots` and
+  `tuna-deb-installed-proof`.
+
+A part run alone first recreates the state the earlier parts leave behind
+that its gates rely on (`shard_enter_N` in the proof: the app windows with
+Beta focused, XWayland's XEyes and the GL window placed and stacked as
+the full run leaves them, the column order scroll mode saved when part 1
+last left it, the cursor client, the settings and audio fixture values
+part 1 ends on, the stubs part 3 restarts), then ends with the checks the full run makes at its end over
+its own session: `G-SHELL-STABLE`, the panic check and the session log's
+`G-IME-VARIANT-TYPES` and `G-IME-TRACE-PRIVATE` (shard 1 also checks the
+accessible trees `A11Y-GOLDEN` compares, which part 1 dumps). Without `--shard` the proof
+runs every part in sequence, as before; `--shard` combines with
+`--installed-package` but not with the `--*-only` slices.
+
+A gate whose outcome depends on the session's history stays in the part
+that history is in: `G-TRANSIENT-CLOSE-CLOCK` reopens a menu on the frozen
+animation clock, which in a fresh session never stepped past its first
+frame in CI (two runs of 2026-12-17), while the full run passes, so part 1
+runs through it. Run one part locally with
+
+    just proof gtk-shell-proof --shard 2
+
+When a gate starts relying on something an earlier part leaves behind (a
+window, a setting, a stub, a variable), the shard that runs it fails while
+the full run passes. To see what differs, compare the session at the
+part's start in a full run and in the shard run: the processes of the
+session, `gsettings list-recursively`, the compositor state
+(`$CSTATE`) and the shell variables (`set`). Then extend that part's
+`shard_enter_N`; never weaken the gate.
+
+The merge (`scripts/lib/tuna-proof-shards.py merge`) copies every shard's
+files into one tree. `assertions.txt` files at the same path are
+concatenated in shard order; files several shards wrote with different
+contents (each session's `nested.log`, for instance) are kept once per
+shard under `shards/<shard>/`. The aggregator then requires that together
+the shards passed exactly the gates of a full unsharded run:
+
+    python3 scripts/lib/tuna-proof-shards.py check \
+      --manifest scripts/lib/tuna-proof-shards.manifest gtk-shell=gtk-shell-artifacts
+
+fails, listing every `MISSING`, `UNEXPECTED` or `FAILED` gate, unless the
+(assertions file, gate) pairs passed match the manifest's lines for that
+artifact. The manifest is checked in: one `ARTIFACT<TAB>FILE<TAB>GATE` line
+per gate a full run passes, for the `gtk-shell` artifact (the main proof
+and every slice and standalone proof writing an `assertions.txt` under
+it), `journey-shots` and `tuna-deb-installed-proof`. A pull request that
+adds, renames or moves a gate regenerates it from a green full run, which
+a `workflow_dispatch` of `ci` produces:
+
+    gh run download RUN -n gtk-shell -D full/gtk-shell
+    gh run download RUN -n journey-shots -D full/journey-shots
+    gh run download RUN -n tuna-deb-installed-proof -D full/installed
+    python3 scripts/lib/tuna-proof-shards.py manifest gtk-shell=full/gtk-shell \
+      journey-shots=full/journey-shots tuna-deb-installed-proof=full/installed \
+      > scripts/lib/tuna-proof-shards.manifest
+
+A sharded run is as good as a full one for this: the aggregators upload
+the merged artifacts under the same names. Review the diff: every removed
+line is a gate CI no longer passes. `scripts/lib/tuna-proof-shards-tests.py`
+covers the merge and the check.
+
 ## Parity ledger check
 
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
@@ -2297,6 +2384,16 @@ captures.
 `scripts/tuna-gnome-reference` captures GNOME 51 in, for comparison with
 `scripts/lib/tuna-parity-compare.py`. CI does not run it. The workflow and
 the states are in [pixel parity with GNOME 51](gnome-parity.md).
+
+`scripts/tuna-gnome-reference --orca` records a real GNOME 51 Orca session on
+a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
+turned on through `screen-reader-enabled` and driven by
+`tests/gnome-reference/orca.js` through the dash, the app grid, the calendar
+and a held Ctrl+Alt+Tab. `target/gnome-reference-orca/spoken.log` holds what it
+said, one `=== <step>` mark per step, and `image.txt` the package versions. It
+asserts nothing and CI does not run it yet; its `spoken.log` is the reference
+for future `G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
+`scripts/tuna-orca-speech-proof`.
 
 ## Rounded background blur parity
 
@@ -2573,17 +2670,20 @@ separate lanes.
 
 ## Control decoder fuzzing
 
-The `control decoder fuzz` workflow exercises both arbitrary length-prefixed
-frames and mutated postcard bodies with a generated valid length prefix.
-Successful decodes must re-encode into another valid frame. Seed inputs
-include a Hello, a truncated varint, and an oversized declared frame.
+The `control decoder fuzz` workflow runs the control decoder targets and
+the extension request-sequence target. The decoder targets exercise both
+arbitrary length-prefixed frames and mutated postcard bodies with a
+generated valid length prefix. Successful decodes must re-encode into
+another valid frame. Their seed inputs include a Hello, a truncated
+varint, and an oversized declared frame.
 
 Pull requests touching the decoder or fuzz harness run each target for
 60 seconds; the nightly lane runs each for 600 seconds. The address
 sanitizer, five-second per-input timeout and 2 GiB RSS limit turn crashes,
 hangs and runaway allocation into failures. Logs, the resulting corpus,
 and crash artifacts are retained for 14 days. A found crash needs a small
-regression test in the protocol crate before its fix is merged.
+regression test in the protocol crate before its fix is merged. The
+third target is documented in [Extension request-sequence fuzzing](#extension-request-sequence-fuzzing).
 
 To reproduce locally, install the pinned tool and toolchain, then run:
 
@@ -2595,3 +2695,41 @@ cargo +nightly-2026-11-13 fuzz run control_body -- -max_total_time=60 -max_len=1
 
 This covers the control decoders of #203; Wayland request handlers are
 fuzzed live by the nested stress suite's `protocol` phase.
+
+## Extension request-sequence fuzzing
+
+The `extension_sequence` target (#1904) fuzzes what the shell does after
+a valid hello instead of the frame decoder. It builds arbitrary
+sequences of extension requests plus shell-side events (settings/registry
+rescans, revocation, restart timers, manual restart, heartbeats and clock
+jumps) and drives them through the real broker `Session` and the real
+`crates/shell-gtk/src/extensions/registry.rs` lifecycle. After every
+operation it asserts the shell's bounds hold: at most 8 live
+contributions, at most 32 menu rows, bounded text and themed icon names,
+a granted capability behind every contribution, and tray-superseding
+rules only from running extensions that declared and still hold the
+grant. A panic is a finding.
+
+The target uses `arbitrary` for structured inputs and keeps the
+broker/registry model in `fuzz/src/extension_sequences.rs`; the shell's
+registry stays toolkit-free so the fuzz crate compiles it directly
+(the GNOME `enabled-extensions` GVariant parse lives in the GTK module
+that calls it). Pull requests touching `fuzz/`, `crates/extension/`,
+the shell lifecycle registry, or the fuzz workflow run it for 60 seconds;
+the nightly lane runs it for 600 seconds. The seed corpus includes an
+empty input and named seeds for hello, contributions, quota, tray and
+revocation.
+
+Widgets are not fuzzed in the fuzz process (the GTK stack needs a
+display). The `gtk-shell` lane's "Prove extension request sequences stay
+bounded in GTK" step runs the `extensions::tests::headless_host_*` tests
+under private X11/D-Bus. They build the real indicator, panel menu and
+Quick Settings toggle widgets, including updates, moves between panel
+boxes, area changes and removals, and drive a hostile sequence of quota
+pressure, invalid icons/text/menus and 512 arbitrary updates. To run them
+locally:
+
+```sh
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 \
+  cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk extensions::tests::headless_host -- --test-threads=1 --nocapture
+```

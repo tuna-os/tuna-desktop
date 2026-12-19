@@ -541,11 +541,11 @@ fn events_only_name_what_the_extension_drew() {
         ],
     };
     s.handle_frame(&frame(&r), now).unwrap();
-    assert!(s.menu_item("t", "go").is_some());
-    assert!(s.menu_item("t", "off").is_none(), "insensitive");
-    assert!(s.menu_item("t", "").is_none(), "header");
-    assert!(s.menu_item("t", "nope").is_none());
-    assert!(s.menu_item("other", "go").is_none());
+    assert!(s.menu_item("t", "go", None).is_some());
+    assert!(s.menu_item("t", "off", None).is_none(), "insensitive");
+    assert!(s.menu_item("t", "", None).is_none(), "header");
+    assert!(s.menu_item("t", "nope", None).is_none());
+    assert!(s.menu_item("other", "go", None).is_none());
     assert!(s.press("t", true).is_some());
     assert!(s.press("other", true).is_none());
 }

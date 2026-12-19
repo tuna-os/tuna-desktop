@@ -761,6 +761,17 @@ impl Service {
         let Some(conn) = self.conn.borrow().clone() else {
             return;
         };
+        let token = (!released)
+            .then(|| {
+                gtk4::gdk::Display::default()
+                    .and_then(|display| {
+                        display
+                            .app_launch_context()
+                            .startup_notify_id(None::<&gio::AppInfo>, &[])
+                    })
+                    .map(String::from)
+            })
+            .flatten();
         let _ = conn.emit_signal(
             Some(&sender),
             PATH,
@@ -770,7 +781,12 @@ impl Service {
             } else {
                 "AcceleratorActivated"
             },
-            Some(&accelerator_signal_body(action, time, mode)),
+            Some(&accelerator_signal_body(
+                action,
+                time,
+                mode,
+                token.as_deref(),
+            )),
         );
     }
 }
@@ -778,12 +794,20 @@ impl Service {
 /// The `(ua{sv})` body of AcceleratorActivated/AcceleratorDeactivated;
 /// a `(u32, Variant)` tuple would box the dictionary as `(uv)`, which
 /// GNOME's portal drops.
-fn accelerator_signal_body(action: u32, time: u32, mode: u32) -> glib::Variant {
+fn accelerator_signal_body(
+    action: u32,
+    time: u32,
+    mode: u32,
+    activation_token: Option<&str>,
+) -> glib::Variant {
     let params = glib::VariantDict::new(None);
     params.insert("timestamp", time);
     params.insert("action-mode", mode);
     params.insert("device-node", "");
     params.insert("device-id", 0u32);
+    if let Some(token) = activation_token {
+        params.insert("activation-token", token);
+    }
     glib::Variant::tuple_from_iter([action.to_variant(), params.end()])
 }
 
@@ -1123,12 +1147,29 @@ mod tests {
 
     #[test]
     fn accelerator_signal_body_matches_the_introspected_signature() {
-        let body = accelerator_signal_body(7, 1234, 2);
+        let body = accelerator_signal_body(7, 1234, 2, Some("tok-1"));
         assert_eq!(body.type_().as_str(), "(ua{sv})");
         assert_eq!(body.child_value(0).get::<u32>(), Some(7));
         let params = glib::VariantDict::new(Some(&body.child_value(1)));
         assert_eq!(params.lookup::<u32>("timestamp").ok().flatten(), Some(1234));
         assert_eq!(params.lookup::<u32>("action-mode").ok().flatten(), Some(2));
+        assert_eq!(
+            params
+                .lookup::<String>("activation-token")
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some("tok-1")
+        );
+        let without_token = accelerator_signal_body(7, 1234, 2, None);
+        let params_without = glib::VariantDict::new(Some(&without_token.child_value(1)));
+        assert_eq!(
+            params_without
+                .lookup::<String>("activation-token")
+                .ok()
+                .flatten(),
+            None
+        );
     }
 
     #[test]

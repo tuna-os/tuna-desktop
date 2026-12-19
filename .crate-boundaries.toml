@@ -72,6 +72,13 @@ forbid = ["@glib"]
 reason = """GSettings reading is the opt-in `gio` feature for the GTK frontends; the compositor
 reads the session file without GIO."""
 
+[[rule]]
+name = "portal-accounts"
+crates = ["tuna-portal-accounts"]
+forbid = ["@workspace", "@wayland", "@gtk", "@glib", "@pixbuf", "@wire", "@media", "@kms", "@x11"]
+reason = """The Accounts portal answers Flatpak apps over D-Bus (#1548); consent UI and the
+permission store sit behind traits, so the core links no toolkit, compositor or wire protocol."""
+
 # --- Wire protocol ----------------------------------------------------------
 
 [[rule]]

@@ -5339,7 +5339,7 @@ checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
 
 [[package]]
 name = "smithay"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "appendlist",
  "atomic_float",
@@ -6116,6 +6116,14 @@ dependencies = [
  "postcard",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tuna-portal-accounts"
+version = "0.1.0"
+dependencies = [
+ "futures-lite",
+ "zbus",
 ]
 
 [[package]]

@@ -10,7 +10,9 @@
 //!   or with `pipeline-auto-mode` (the default) one for the light and one
 //!   for the dark style (`conveniences/style.js` `get_pipeline_id`). The
 //!   look Tuna can draw is the pipeline's blur: its radius and brightness
-//!   (`effects/blur/dual_kawase_params.js`). A pipeline the part names
+//!   (`effects/blur/dual_kawase_params.js`), then its colour (`color`
+//!   and `blend_mode`), noise and luminosity (`saturation_multiplicator`)
+//!   effects (`SetBlurEffects`); refraction and wave are not drawn. A pipeline the part names
 //!   that does not exist is `pipeline_default`, as the extension's
 //!   settings updater repairs it (`queue_missing_pipeline_references`).
 //!   The root `sigma` and `brightness` are read only without pipelines,
@@ -18,6 +20,7 @@
 //!   sigma (`migrate_dynamic_blur_pipelines`).
 
 use gio::prelude::*;
+use tuna_shell_control::BlurEffects;
 
 /// Blur my Shell's blur effects: the current dual Kawase blur and the
 /// gaussian blurs of earlier pipelines.
@@ -35,6 +38,9 @@ pub struct PipelineBlur {
     pub radius: f64,
     /// What the blurred backdrop is multiplied by, 0 to 1.
     pub brightness: f64,
+    /// The pipeline's colour, noise and luminosity effects, for
+    /// `SetBlurEffects`; neutral when it has none.
+    pub effects: BlurEffects,
     /// The pipeline's other effects, which Tuna does not draw yet.
     pub undrawn: Vec<String>,
 }
@@ -61,6 +67,23 @@ fn number(value: &glib::Variant) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
+/// A colour effect's `color`, an RGBA tuple of doubles, in thousandths.
+fn color_milli(value: &glib::Variant) -> Option<[u32; 4]> {
+    if value.n_children() != 4 {
+        return None;
+    }
+    let mut out = [0; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = milli(number(&value.child_value(i))?, 1.0);
+    }
+    Some(out)
+}
+
+/// `value` in thousandths, bounded to `0..=max` first.
+fn milli(value: f64, max: f64) -> u32 {
+    (value.clamp(0.0, max) * 1000.0).round() as u32
+}
+
 /// The blur of pipeline `id` in `pipelines` (Blur my Shell's
 /// `a{sa{sv}}`): its first blur effect's `unscaled_radius` (or `radius`)
 /// and `brightness`, with the extension's defaults (30, 0.6) for one it
@@ -82,6 +105,8 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
         .filter(|effects| effects.is_container());
     let mut blur = None;
     let mut undrawn = Vec::new();
+    let mut effects_out = BlurEffects::NEUTRAL;
+    let (mut has_color, mut has_noise, mut has_luminosity) = (false, false, false);
     for effect in effects.iter().flat_map(|effects| effects.iter()) {
         let effect = effect.as_variant().unwrap_or(effect);
         if !effect.is_type(glib::VariantTy::VARDICT) {
@@ -94,12 +119,6 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
         else {
             continue;
         };
-        if !BLUR_EFFECTS.contains(&kind.as_str()) || blur.is_some() {
-            if !BLUR_EFFECTS.contains(&kind.as_str()) {
-                undrawn.push(kind);
-            }
-            continue;
-        }
         let params = effect
             .lookup_value("params", Some(glib::VariantTy::VARDICT))
             .map(|p| glib::VariantDict::new(Some(&p)));
@@ -109,6 +128,44 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
                 .and_then(|p| p.lookup_value(name, None))
                 .and_then(|v| number(&v))
         };
+        // The first colour, noise and luminosity effect are drawn.
+        match kind.as_str() {
+            "color" if !has_color => {
+                has_color = true;
+                if let Some(color) = params
+                    .as_ref()
+                    .and_then(|p| p.lookup_value("color", None))
+                    .and_then(|v| color_milli(&v))
+                {
+                    effects_out.color_rgba_milli = color;
+                }
+                if let Some(mode) = param("blend_mode") {
+                    effects_out.blend_mode = mode.max(0.0) as u32;
+                }
+                continue;
+            }
+            "noise" if !has_noise => {
+                has_noise = true;
+                if let Some(noise) = param("noise") {
+                    effects_out.noise_milli = milli(noise, 1.0);
+                }
+                continue;
+            }
+            "luminosity" if !has_luminosity => {
+                has_luminosity = true;
+                if let Some(saturation) = param("saturation_multiplicator") {
+                    effects_out.saturation_milli = milli(saturation, 4.0);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if !BLUR_EFFECTS.contains(&kind.as_str()) || blur.is_some() {
+            if !BLUR_EFFECTS.contains(&kind.as_str()) {
+                undrawn.push(kind);
+            }
+            continue;
+        }
         let radius = param("unscaled_radius").or_else(|| param("radius"));
         blur = Some((
             radius.unwrap_or(30.0).clamp(0.0, 100.0),
@@ -119,6 +176,7 @@ pub fn pipeline_blur(pipelines: &glib::Variant, id: &str) -> Option<PipelineBlur
     Some(PipelineBlur {
         radius,
         brightness,
+        effects: effects_out,
         undrawn,
     })
 }
@@ -223,14 +281,43 @@ mod tests {
         assert_eq!(default.wire(), (15, 600));
         let migrated = pipeline_blur(&pipelines, "pipeline_migrated_dynamic_blur").unwrap();
         assert_eq!(migrated.wire(), (30, 600));
-        // An int32 brightness, and the colour Tuna does not draw yet.
+        assert_eq!(default.effects, BlurEffects::NEUTRAL);
+        // An int32 brightness, and a white colour at 0.5 in Overlay.
         let light = pipeline_blur(&pipelines, "pipeline_default_light").unwrap();
         assert_eq!((light.radius, light.brightness), (30.0, 1.0));
-        assert_eq!(light.undrawn, vec!["color".to_owned()]);
-        // No blur effect: nothing blurred.
+        assert!(light.undrawn.is_empty());
+        assert_eq!(
+            light.effects,
+            BlurEffects {
+                color_rgba_milli: [1000, 1000, 1000, 500],
+                blend_mode: 3,
+                ..BlurEffects::NEUTRAL
+            }
+        );
+        // Grey 0.4 at alpha 0.35, mode 17 (the compositor draws it as Normal).
+        let dark = pipeline_blur(&pipelines, "pipeline_classic_dark_background").unwrap();
+        assert_eq!(
+            dark.effects,
+            BlurEffects {
+                color_rgba_milli: [400, 400, 400, 350],
+                blend_mode: 17,
+                ..BlurEffects::NEUTRAL
+            }
+        );
+        assert!(dark.effects.is_valid());
+        // No blur effect: nothing blurred; saturation and noise drawn,
+        // refraction not.
         let glass = pipeline_blur(&pipelines, "pipeline_liquid_glass").unwrap();
         assert_eq!((glass.radius, glass.brightness), (0.0, 1.0));
-        assert_eq!(glass.undrawn, ["luminosity", "refraction", "noise"]);
+        assert_eq!(glass.undrawn, ["refraction"]);
+        assert_eq!(
+            glass.effects,
+            BlurEffects {
+                noise_milli: 100,
+                saturation_milli: 1100,
+                ..BlurEffects::NEUTRAL
+            }
+        );
         assert!(pipeline_blur(&pipelines, "pipeline_missing").is_none());
     }
 

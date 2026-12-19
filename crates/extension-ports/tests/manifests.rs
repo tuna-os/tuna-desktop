@@ -124,3 +124,27 @@ fn recipes_shipping_ports_install_the_tailscale_nautilus_plugin() {
     }
     assert!(shipping >= 2, "the .deb and Arch recipes ship the ports");
 }
+
+/// Every port has a listing picture, and every one it names is shipped as
+/// a PNG (scripts/tuna-extension-screenshots).
+#[test]
+fn listing_screenshots_are_shipped() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/tuna/extensions");
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        let m = Manifest::parse(&std::fs::read_to_string(&path).unwrap(), &path, true).unwrap();
+        // Agent Quota has no nested proof gate to take its picture in
+        // yet (docs/parity-ledger.md P-EX-10).
+        if m.id != "org.tuna.extensions.AgentQuota" {
+            assert!(!m.screenshots.is_empty(), "{}: no screenshot", m.id);
+        }
+        for shot in &m.screenshots {
+            let data = std::fs::read(&shot.file)
+                .unwrap_or_else(|e| panic!("{}: {e}", shot.file.display()));
+            assert!(data.starts_with(b"\x89PNG"), "{}", shot.file.display());
+        }
+    }
+}

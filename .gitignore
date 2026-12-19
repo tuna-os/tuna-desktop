@@ -13,3 +13,6 @@ __pycache__/
 
 # Agent and tool state written to a home-relative path must not be committed.
 /.local/
+
+# Fontconfig cache written by local runs.
+/.fontconfig/

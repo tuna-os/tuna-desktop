@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use tuna_extension::broker::{Contribution, Outcome, Session};
+use tuna_extension::limits::MAX_MENU_ITEMS;
 use tuna_extension::protocol::{write_frame, FrameReader, MenuItemKind};
 use tuna_extension::Manifest;
 
@@ -21,6 +22,7 @@ fn poll() -> Poll {
         status: serde_json::from_str(STATUS).unwrap(),
         prefs: serde_json::from_str(PREFS).unwrap(),
         suggested: String::new(),
+        profiles: Value::Null,
     }
 }
 
@@ -31,6 +33,7 @@ fn with_prefs(edit: impl Fn(&mut Value)) -> Poll {
         status: serde_json::from_str(STATUS).unwrap(),
         prefs,
         suggested: String::new(),
+        profiles: Value::Null,
     }
 }
 
@@ -41,6 +44,7 @@ fn with_backend(state: &str) -> Poll {
         status,
         prefs: serde_json::from_str(PREFS).unwrap(),
         suggested: String::new(),
+        profiles: Value::Null,
     }
 }
 
@@ -247,18 +251,15 @@ fn exit_nodes_list_own_first_then_mullvad_and_skip_offline() {
         .filter(|i| i.id.starts_with("exit:"))
         .map(|i| i.label.as_str())
         .collect();
-    assert_eq!(
-        exits,
-        vec![
-            "None",
-            "homeserver",
-            "ca-tor-wg-204 · Toronto",
-            "us-lax-wg-402 · Los Angeles, CA"
-        ]
-    );
+    assert_eq!(exits, vec!["None", "homeserver"]);
     assert!(items.iter().any(|i| i.id == "exit:none" && i.checked));
-    assert!(!items.iter().any(|i| i.label.contains("old-router")));
-    assert!(!items.iter().any(|i| i.label == "phone"));
+    let offered = |name: &str| {
+        items
+            .iter()
+            .any(|i| i.id.starts_with("exit:") && i.label == name)
+    };
+    assert!(!offered("old-router"));
+    assert!(!offered("phone"));
 }
 
 #[test]
@@ -304,48 +305,188 @@ fn patch_bodies_carry_their_set_keys() {
     );
     assert_eq!(
         menu_action(&v, "pref:RunSSH"),
-        Action::Nothing,
-        "not offered"
+        Action::Patch(json!({"RunSSH": true, "RunSSHSet": true}))
     );
     assert_eq!(menu_action(&v, "setup"), Action::Setup);
 }
 
-/// The owner's tailnet offers ~500 Mullvad exit nodes: the menu stays
-/// within the broker's row limit and says how many it left out.
-#[test]
-fn hundreds_of_exit_nodes_are_capped() {
+/// `countries` × `cities` × `servers` Mullvad exit nodes on top of the
+/// fixture's two.
+fn with_mullvad(countries: usize, cities: usize, servers: usize) -> Value {
     let mut status: Value = serde_json::from_str(STATUS).unwrap();
     let peers = status["Peer"].as_object_mut().unwrap();
-    for n in 0..500 {
-        peers.insert(
-            format!("nodekey:m{n}"),
-            json!({"ID": format!("nM{n:04}CNTRL"), "HostName": format!("xx-{n:03}-wg"), "Online": true,
-                   "ExitNodeOption": true, "Tags": ["tag:mullvad-exit-node"],
-                   "Location": {"Country": format!("C{:02}", n % 60), "City": "X", "Priority": n % 7}}),
-        );
+    for c in 0..countries {
+        for t in 0..cities {
+            for n in 0..servers {
+                let id = format!("nM{c:02}x{t:02}x{n:02}CNTRL");
+                peers.insert(
+                    format!("nodekey:{id}"),
+                    json!({"ID": id, "HostName": format!("c{c:02}-t{t}-wg-{n}"), "Online": true,
+                           "ExitNodeOption": true, "Tags": ["tag:mullvad-exit-node"],
+                           "Location": {"Country": format!("Country {c:02}"),
+                                        "CountryCode": format!("C{c:02}"),
+                                        "City": format!("City {t}"), "Priority": n}}),
+                );
+            }
+        }
     }
+    status
+}
+
+fn menu_of(status: Value, exit: &str) -> (View, Vec<MenuItem>) {
+    let mut prefs: Value = serde_json::from_str(PREFS).unwrap();
+    prefs["ExitNodeID"] = json!(exit);
     let v = view(
         &Poll::Ok {
             status,
-            prefs: serde_json::from_str(PREFS).unwrap(),
+            prefs,
             suggested: String::new(),
+            profiles: Value::Null,
         },
         "user",
     )
     .unwrap();
-    let (_, _, items) = toggle(&v);
-    assert_eq!(items.len(), MAX_MENU_ITEMS);
-    let more = items.iter().find(|i| i.id == "more").unwrap();
-    // homeserver, Canada, USA and 60 more countries: 63 rows, 22 shown.
-    assert_eq!(more.label, "41 more in the Tailscale CLI");
-    assert!(!more.sensitive);
-    // The broker accepts the toggle as built.
+    let items = toggle(&v).2;
+    (v, items)
+}
+
+fn accepted(request: &Request) {
     let (mut s, now) = session();
     let mut frame = Vec::new();
-    write_frame(&mut frame, &v.request).unwrap();
+    write_frame(&mut frame, request).unwrap();
     assert_eq!(
         s.handle_frame(&frame[4..], now),
         Ok(Outcome::Upsert("toggle".into()))
+    );
+}
+
+/// Mullvad is a tree, country then city, with one row per city.
+#[test]
+fn mullvad_is_a_tree_by_country_and_city() {
+    let (v, items) = menu_of(with_mullvad(2, 2, 3), "");
+    let tree: Vec<(&str, &str, &str)> = items
+        .iter()
+        .filter(|i| i.id == "mullvad" || i.id.starts_with("mullvad:") || i.id.starts_with("city:"))
+        .map(|i| (i.id.as_str(), i.label.as_str(), i.parent.as_str()))
+        .collect();
+    assert_eq!(tree[0], ("mullvad", "Mullvad", ""));
+    // Countries by name: Canada first (from the fixture), USA last.
+    assert_eq!(tree[1], ("mullvad:CA", "Canada", "mullvad"));
+    assert_eq!(tree[2], ("city:nTor0000000CNTRL", "Toronto", "mullvad:CA"));
+    assert_eq!(tree[3], ("mullvad:C00", "Country 00", "mullvad"));
+    // The highest-priority server of each city.
+    assert_eq!(tree[4], ("city:nM00x00x02CNTRL", "City 0", "mullvad:C00"));
+    assert_eq!(tree[5], ("city:nM00x01x02CNTRL", "City 1", "mullvad:C00"));
+    assert_eq!(tree.last().unwrap().1, "Los Angeles, CA");
+    assert_eq!(
+        menu_action(&v, "city:nM00x01x02CNTRL"),
+        Action::Patch(json!({"ExitNodeID": "nM00x01x02CNTRL", "ExitNodeIDSet": true}))
+    );
+    accepted(&v.request);
+}
+
+/// The current server stands for its city even if another ranks higher,
+/// and the tree says where it is.
+#[test]
+fn the_current_mullvad_server_is_marked_in_the_tree() {
+    let id = "nM01x01x00CNTRL";
+    let (v, items) = menu_of(with_mullvad(2, 2, 3), id);
+    let row = |id: &str| items.iter().find(|i| i.id == id).unwrap();
+    assert!(row(&format!("city:{id}")).checked);
+    assert_eq!(row(&format!("city:{id}")).detail, "c01-t1-wg-0");
+    assert_eq!(row("mullvad:C01").detail, "City 1");
+    assert_eq!(row("mullvad").detail, "Country 01");
+    assert!(row(&format!("exit:{id}")).checked, "listed on top too");
+    assert_eq!(toggle(&v).0, "c01-t1-wg-0 · City 1");
+    accepted(&v.request);
+}
+
+/// Mullvad's real size (about 50 countries, 90 cities, hundreds of
+/// servers) fits whole; past the row budget, countries are counted.
+#[test]
+fn hundreds_of_mullvad_servers_fit_the_menu() {
+    let (v, items) = menu_of(with_mullvad(47, 2, 6), "");
+    assert!(!items.iter().any(|i| i.id == "mullvad:more"));
+    assert_eq!(
+        items.iter().filter(|i| i.id.starts_with("city:")).count(),
+        96
+    );
+    accepted(&v.request);
+
+    let (v, items) = menu_of(with_mullvad(98, 2, 1), "");
+    assert!(items.len() <= MAX_MENU_ITEMS);
+    let more = items.iter().find(|i| i.id == "mullvad:more").unwrap();
+    assert!(more.label.ends_with("more countries in the Tailscale CLI"));
+    accepted(&v.request);
+}
+
+/// Upstream's "Nodes": the tailnet's devices, choosing one copies its
+/// address.
+#[test]
+fn devices_copy_their_address() {
+    let mut status: Value = serde_json::from_str(STATUS).unwrap();
+    status["Peer"]["nodekey:04"]["TailscaleIPs"] = json!(["100.64.0.9", "fd7a::9"]);
+    status["Peer"]["nodekey:05"]["TailscaleIPs"] = json!([]);
+    let (v, items) = menu_of(status, "");
+    let devices: Vec<(&str, &str, &str, &str)> = items
+        .iter()
+        .filter(|i| i.parent == "devices")
+        .map(|i| {
+            (
+                i.label.as_str(),
+                i.icon.as_str(),
+                i.detail.as_str(),
+                i.copy.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        devices,
+        [
+            (
+                "homeserver",
+                "computer-symbolic",
+                "100.64.0.11",
+                "100.64.0.11"
+            ),
+            ("old-router", "network-offline-symbolic", "", ""),
+            ("phone", "phone-symbolic", "100.64.0.9", "100.64.0.9"),
+        ]
+    );
+    accepted(&v.request);
+}
+
+#[test]
+fn profiles_are_listed_and_switched() {
+    let profiles = json!({
+        "all": [
+            {"ID": "ab12", "Name": "me@example.com", "NetworkProfile": {"DomainName": "home.ts.net"}},
+            {"ID": "cd34", "Name": "me@work.example", "NetworkProfile": {"DomainName": "work.ts.net"}},
+        ],
+        "current": {"ID": "cd34"},
+    });
+    let rows = profile_rows(&profiles);
+    assert_eq!(rows[0].label, "Profiles");
+    assert_eq!(rows[0].detail, "me@work.example");
+    assert_eq!(
+        (rows[1].id.as_str(), rows[1].checked),
+        ("profile:ab12", false)
+    );
+    assert_eq!(
+        (rows[2].id.as_str(), rows[2].checked),
+        ("profile:cd34", true)
+    );
+    assert!(profile_rows(&Value::Null).is_empty());
+    assert_eq!(
+        menu_action(&view(&poll(), "user").unwrap(), "profile:ab12"),
+        Action::SwitchProfile("ab12".into())
+    );
+    let api = LocalApi {
+        socket: "/nonexistent".into(),
+    };
+    assert_eq!(
+        api.switch_profile("../prefs"),
+        Err("not a profile id".into())
     );
 }
 
@@ -364,43 +505,11 @@ fn menu_shape() {
             "Accept Routes",
             "Accept DNS",
             "Allow LAN Access",
-            "Shields Up"
+            "Shields Up",
+            "SSH Server"
         ]
     );
     assert_eq!(items.last().unwrap().id, "setup");
-}
-
-/// Hundreds of Mullvad servers collapse to one per country (the
-/// highest-priority one), and the daemon's suggestion comes first.
-#[test]
-fn mullvad_is_one_row_per_country_and_the_suggestion_leads() {
-    let mut status: Value = serde_json::from_str(STATUS).unwrap();
-    let peers = status["Peer"].as_object_mut().unwrap();
-    peers.insert(
-        "nodekey:06".into(),
-        json!({"ID": "nTor2000000CNTRL", "HostName": "ca-tor-wg-205", "Online": true, "ExitNodeOption": true,
-               "Tags": ["tag:mullvad-exit-node"],
-               "Location": {"Country": "Canada", "City": "Toronto", "Priority": 200}}),
-    );
-    let poll = Poll::Ok {
-        status,
-        prefs: serde_json::from_str(PREFS).unwrap(),
-        suggested: "nLax0000000CNTRL".into(),
-    };
-    let (_, _, items) = toggle(&view(&poll, "user").unwrap());
-    let exits: Vec<&str> = items
-        .iter()
-        .filter(|i| i.id.starts_with("exit:") && i.id != "exit:none")
-        .map(|i| i.label.as_str())
-        .collect();
-    assert_eq!(
-        exits,
-        vec![
-            "us-lax-wg-402 · Los Angeles, CA",
-            "homeserver",
-            "ca-tor-wg-205 · Toronto"
-        ]
-    );
 }
 
 fn manifest() -> Manifest {

@@ -409,6 +409,7 @@ fn loop_publishes_refreshes_and_hides_when_unset() {
         &Event::MenuItem {
             key: KEY.into(),
             item: REFRESH.into(),
+            value: None,
         },
     )
     .unwrap();

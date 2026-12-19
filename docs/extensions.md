@@ -60,9 +60,9 @@ replaces, for [settings migration](#settings-and-the-extensions-window).
 
 ### Capabilities
 
-Everything else is denied. No capability reaches input, the clipboard,
-pixels, window contents, the compositor, the shell control socket or
-capture.
+Everything else is denied. No capability reaches input, pixels, window
+contents, the compositor, the shell control socket or capture, and none
+reads the clipboard.
 
 | Capability | What it allows |
 |---|---|
@@ -70,6 +70,7 @@ capture.
 | `add-panel-menu` | A top-bar button that opens a menu of declarative rows |
 | `add-quick-settings-toggle` | A Quick Settings toggle, optionally with a menu of rows |
 | `send-notification` | Shell notifications, rate-limited |
+| `set-clipboard` | Menu rows that, when the user chooses one, put the row's `copy` text on the clipboard. Write only, and only on that choice |
 | `supersede-tray-items` | Hide the StatusNotifier tray items named in the manifest while the extension runs |
 | `decorate-shell` | Add a tone and a badge to an allowlisted shell-owned control (see [Decorating shell controls](#decorating-shell-controls)) |
 
@@ -99,7 +100,7 @@ Each frame is a 4-byte big-endian length followed by UTF-8 JSON, at most
 |---|---|
 | `welcome {api, granted}` | after hello |
 | `activate {key, active}` | an indicator or menu button was pressed, or a toggle switched (`active` is the requested state) |
-| `menu-item {key, item}` | a menu row was chosen; only rows the extension drew are ever reported |
+| `menu-item {key, item, value}` | a menu row was chosen; only rows the extension drew are ever reported. `value` comes only from a slider |
 | `notification-action {id, action}` | a button on a notification the extension sent was pressed; only actions it sent on that `id` are reported, and a dismissal reports nothing |
 | `ping {serial}` | heartbeat, every 5 s |
 | `denied {request, reason}` | a request was refused; the extension keeps running |
@@ -113,8 +114,22 @@ position, box)` does (a position past the end appends; the left box
 starts with Activities and the center box with the clock). Without it the
 menu sits with the other extension items left of the tray. A changed
 placement moves the menu.
-Menu rows have `id`, `label`, `icon` and `kind` (`action`, `check`,
-`radio`, `header` or `separator`), plus `checked` and `sensitive`.
+Menu rows have `id`, `label`, `icon` and `kind`, plus `checked` and
+`sensitive`. The kinds:
+
+| `kind` | Row |
+|---|---|
+| `action`, `check`, `radio` | A row to choose |
+| `header`, `separator` | A section label, a line |
+| `submenu` | Opens in place onto the rows whose `parent` is its `id`, which must come after it. A submenu may hold one more level of submenus. It reports nothing |
+| `slider` | A slider at `value` (0 to 100); where it comes to rest is reported |
+| `segment` | Neighbouring segments are one row of linked toggle buttons; choosing one leaves the menu open |
+| `gauge` | Neighbouring gauges are one row of rings filled to `value`, with `icon` inside and `detail` under; green, amber from 20 down. It reports nothing |
+
+A row may also carry `copy` (needs `set-clipboard`) and
+`show_applications`, which opens the app grid when the user chooses the
+row. These kinds and fields were added within API 1: a shell that
+predates them rejects a menu that uses them.
 Icons are themed icon names only, never paths or URIs. Text is plain
 (never markup), bounded, and free of control characters, line and paragraph separators and bidi controls. It holds on every path: the Extensions window shows manifest and fault text as plain text, and a fault never repeats bytes the process sent.
 
@@ -222,7 +237,7 @@ method to start an arbitrary executable.
 |---|---|
 | Frame size | 64 KiB, or the connection closes |
 | Contributions per extension | 8 |
-| Menu rows | 32 |
+| Menu rows, submenus' included | 256 |
 | Text / notification body | 256 / 1024 bytes |
 | Request rate | 50/s sustained, burst 100, or the connection closes |
 | Notifications | burst 5, then one every 2 s; excess refused |
@@ -359,7 +374,9 @@ more. `set-decoration {key, anchor, tone, badge}` marks `anchor`; `remove
 
 - `anchor` is from a shell-owned allowlist. It holds one entry:
   `quick-settings-power`, the battery/power pill that leads the Quick
-  Settings system row. Anything else (`clock` included) is refused with
+  Settings system row. On a machine with no battery the pill is hidden,
+  and the mark goes on the shutdown button instead. Anything else
+  (`clock` included) is refused with
   `denied`. A new anchor needs its own issue and an entry in the
   [security model](security-model.md#decorating-shell-controls),
   approved by a maintainer.
@@ -394,6 +411,31 @@ on the next tray update. `process` is matched against the basenames of
 the owner's executable and `argv[0]`, so `tailscale systray` matches
 `process = "tailscale"` (`crates/extension/src/tray.rs`,
 `crates/shell-gtk/src/tray.rs`).
+
+### Screenshots
+
+A manifest lists its pictures for a store-like listing, the primary one
+first. `file` is a PNG path relative to the `screenshots` directory beside
+the manifest (no `..`, at most eight), `caption` one line that also names
+the picture to screen readers. `Manifest::screenshots` holds the resolved
+paths; a missing file never stops an extension. The Extensions window does
+not show them yet.
+
+```toml
+[[screenshot]]
+file = "org.tuna.extensions.Tailscale/menu.png"
+caption = "Exit nodes and Taildrive files in Quick Settings"
+```
+
+The shipped ports' pictures are generated, never drawn by hand:
+`scripts/tuna-gtk-shell-proof --extensions-only` takes each one inside its
+port's gate, against stand-in services, and
+`scripts/tuna-extension-screenshots collect <artifacts>` copies the changed
+ones into `share/tuna/extensions/screenshots`. CI's gtk-shell lane runs
+both: it fails when a named picture was not taken, and uploads changed
+pictures as the `extension-screenshots` artifact to commit. A new port adds
+an `extension_shot` call to its gate (`scripts/lib/tuna-extension-shots.sh`)
+and names the picture in its manifest.
 
 ### Settings and the Extensions window
 
@@ -471,8 +513,8 @@ what each key holds.
 | App Indicators | `org.tuna.shell.tray enabled` | none |
 | Fuzzy App Search | `org.tuna.shell.search fuzzy-app-search` | none |
 | Gradia Screenshots | `org.tuna.shell.screenshot gradia-integration` | none |
-| Store Pages | `org.tuna.shell.app-menu flatpak-store-pages` | none; shown once the Bazaar built-in installs its key |
-| Screen Brightness | none | `org.tuna.shell.brightness floor`; shown once the key is installed (#1664) |
+| Store Pages | `org.tuna.shell.app-menu flatpak-store-pages` | `store-app-id` |
+| Screen Brightness | none | `org.tuna.shell.brightness floor` (#1664) |
 | Sound Outputs | none | each output in `available-output-names` (and any already hidden or renamed): a switch writing `excluded-output-names` and a name writing `output-names-map` |
 
 The Dock and Blur switches show Tuna's own key. A GNOME
@@ -531,9 +573,10 @@ schema default are reset, not written. Upstream's Hello world default in
 
 The shipped ports declare these pages:
 
-- Custom Command Menu: button type, text and icon, plus the command list.
+- Custom Command Menu: button type, text, icon, menu location and position, plus the command list.
 - Sync Folder: service name, port and icon.
 - BudsLink: battery level text.
+- Valent: device indicators.
 
 Each page lists only keys the port reads.
 
@@ -551,6 +594,19 @@ Each page lists only keys the port reads.
 - `cargo test -p tuna-shell-gtk extensions:: tray::`: the lifecycle
   (enable, disable, crash loop, notice, manual restart, stale
   connections) and tray superseding on hide, restore, crash and revoke.
+- `cargo fuzz run extension_sequence` (#1904): arbitrary request
+  sequences after hello through the broker and the shell's real lifecycle
+  registry, which the fuzz crate compiles directly from
+  `crates/shell-gtk/src/extensions/registry.rs`. Every operation checks
+  the contribution quota, menu and text bounds, icon names, the
+  capability behind each live contribution, and that only running,
+  granted extensions supersede tray items. Settings rescans, revocation,
+  restart timers, manual restart, heartbeats and clock jumps are part of
+  the sequence. The headless GTK tests
+  `extensions::tests::headless_host_*` (gtk-shell lane, step "Prove
+  extension request sequences stay bounded in GTK") drive the same
+  contribution model through the real indicator, menu and toggle widget
+  path.
 - Proof `G-EXTENSIONS` (`scripts/tuna-gtk-shell-proof`): in a nested
   session the sample is enabled through gsettings and draws its
   indicator, which reacts to a press. It hides a tray item while it runs.
