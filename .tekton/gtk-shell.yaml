@@ -260,7 +260,9 @@ spec:
                 git log -2 --oneline
             - name: job
               computeResources:
-                requests: {cpu: "1", memory: 2Gi}
+                # The nested sessions' gates are timing-sensitive: reserve
+                # most of the 4 vCPUs a GitHub-hosted runner gives a shard.
+                requests: {cpu: "3", memory: 4Gi}
                 limits: {cpu: "4", memory: 8Gi}
               script: |
                 #!/bin/bash
@@ -384,7 +386,9 @@ spec:
                 git log -2 --oneline
             - name: job
               computeResources:
-                requests: {cpu: "1", memory: 2Gi}
+                # The nested sessions' gates are timing-sensitive: reserve
+                # most of the 4 vCPUs a GitHub-hosted runner gives a shard.
+                requests: {cpu: "3", memory: 4Gi}
                 limits: {cpu: "4", memory: 8Gi}
               script: |
                 #!/bin/bash
@@ -508,7 +512,9 @@ spec:
                 git log -2 --oneline
             - name: job
               computeResources:
-                requests: {cpu: "1", memory: 2Gi}
+                # The nested sessions' gates are timing-sensitive: reserve
+                # most of the 4 vCPUs a GitHub-hosted runner gives a shard.
+                requests: {cpu: "3", memory: 4Gi}
                 limits: {cpu: "4", memory: 8Gi}
               script: |
                 #!/bin/bash
@@ -632,7 +638,9 @@ spec:
                 git log -2 --oneline
             - name: job
               computeResources:
-                requests: {cpu: "1", memory: 2Gi}
+                # The nested sessions' gates are timing-sensitive: reserve
+                # most of the 4 vCPUs a GitHub-hosted runner gives a shard.
+                requests: {cpu: "3", memory: 4Gi}
                 limits: {cpu: "4", memory: 8Gi}
               script: |
                 #!/bin/bash
@@ -756,7 +764,9 @@ spec:
                 git log -2 --oneline
             - name: job
               computeResources:
-                requests: {cpu: "1", memory: 2Gi}
+                # The nested sessions' gates are timing-sensitive: reserve
+                # most of the 4 vCPUs a GitHub-hosted runner gives a shard.
+                requests: {cpu: "3", memory: 4Gi}
                 limits: {cpu: "4", memory: 8Gi}
               script: |
                 #!/bin/bash
@@ -880,7 +890,9 @@ spec:
                 git log -2 --oneline
             - name: job
               computeResources:
-                requests: {cpu: "1", memory: 2Gi}
+                # The nested sessions' gates are timing-sensitive: reserve
+                # most of the 4 vCPUs a GitHub-hosted runner gives a shard.
+                requests: {cpu: "3", memory: 4Gi}
                 limits: {cpu: "4", memory: 8Gi}
               script: |
                 #!/bin/bash
