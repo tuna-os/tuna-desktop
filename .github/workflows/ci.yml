@@ -727,7 +727,7 @@ jobs:
     if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey')
     timeout-minutes: 45
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4, 5]
     steps:
@@ -1404,7 +1404,7 @@ jobs:
     # 130 min (green runs took 96-99 min by 2026-12-17).
     timeout-minutes: 60
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4, 5]
     env:
@@ -3149,7 +3149,7 @@ jobs:
     # source-input-equivalent lifecycle image and requalify it without mutation.
     name: ${{ matrix.artifact }}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix: ${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}
     runs-on: ubuntu-26.04
     needs: [select-lanes, arch-package, gdm51-native-package]
@@ -3658,7 +3658,7 @@ jobs:
     # the matrix: it uploads a receipt and native-core-apps joins them.
     name: native-core-apps-${{ matrix.leg }}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         # scripts/lib/core_apps_legs.py LEGS; the join fails on any difference.
         leg: [basic, data, media, system, web]
