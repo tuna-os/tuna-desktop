@@ -17,7 +17,7 @@ COPY --chmod=0755 scripts/lib/tuna-explicit-sync-guest.py /usr/libexec/tuna-vm-e
 RUN sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test -x /usr/bin/seatd \
-    && test -x /usr/bin/tuna-shell-host \
+    && test -x /usr/bin/tuna-shell-gtk \
     && test -x /usr/libexec/tuna-explicit-sync-client \
     && test -x /usr/libexec/tuna-vm-explicit-sync
 LABEL org.opencontainers.image.title="marlin-tuna-native-explicit-sync-fixture" \

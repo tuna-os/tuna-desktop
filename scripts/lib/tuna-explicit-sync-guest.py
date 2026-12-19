@@ -31,7 +31,7 @@ ROOT = Path('/run/tuna-explicit-sync-proof')
 CLIENT = Path('/usr/libexec/tuna-explicit-sync-client')
 SEATD = Path('/usr/bin/seatd')
 SEATD_SOCK = Path('/run/seatd.sock')
-SHELL_HOST = Path('/usr/bin/tuna-shell-host')
+SHELL_BIN = Path('/usr/bin/tuna-shell-gtk')
 PROOF_SOCKET_NAME = 'tuna-syncobj-proof'
 CASES = ('ordering', 'destroy', 'unmap', 'disconnect', 'surface-exists', 'invalid-timeline',
          'no-surface', 'unsupported-buffer', 'no-buffer', 'no-acquire', 'no-release', 'conflicting-points',
@@ -405,8 +405,8 @@ def initialize(value):
         text=True, timeout=1).splitlines())
     if set(packages) != {'mesa', 'libdrm', 'wayland', 'tuna-desktop', 'seatd'}:
         raise RuntimeError('actual installed native graphics/package facts unavailable')
-    if not SEATD.is_file() or not SHELL_HOST.is_file():
-        raise RuntimeError('seatd or tuna-shell-host missing')
+    if not SEATD.is_file() or not SHELL_BIN.is_file():
+        raise RuntimeError('seatd or tuna-shell-gtk missing')
 
     drm = drm_inventory()
     virtio_card = drm['virtio_card']
@@ -500,7 +500,7 @@ def initialize(value):
         with open(directory / 'proof-compositor.log', 'wb') as plog:
             proof_comp = subprocess.Popen(
                 ['/usr/bin/tuna-compositor', '--backend', 'drm',
-                 '--socket', PROOF_SOCKET_NAME, '--shell-bin', str(SHELL_HOST)],
+                 '--socket', PROOF_SOCKET_NAME, '--shell-bin', str(SHELL_BIN)],
                 stdin=subprocess.DEVNULL, stdout=plog, stderr=subprocess.STDOUT,
                 env=comp_env, preexec_fn=principal, start_new_session=True, close_fds=True)
         proof_info = process(proof_comp.pid)
@@ -535,7 +535,7 @@ def initialize(value):
         'compositor': owner,
         'backend': 'drm',
         'client_sha256': digest(CLIENT),
-        'shell_host_sha256': digest(SHELL_HOST),
+        'shell_sha256': digest(SHELL_BIN),
         'guest_helper_sha256': digest(__file__),
         'protocol_source': json.loads(protocol_source),
         'protocol_source_sha256': hashlib.sha256(protocol_source).hexdigest(),
@@ -550,7 +550,7 @@ def initialize(value):
             'drm_device_env': virtio_card['dev_path'],
             'socket_name': PROOF_SOCKET_NAME,
             'runtime_dir': str(proof_dirs['runtime']),
-            'shell_bin': str(SHELL_HOST),
+            'shell_bin': str(SHELL_BIN),
             'gpu': {
                 'card': virtio_card['dev_path'],
                 'driver': virtio_card['driver'],

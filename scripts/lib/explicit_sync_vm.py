@@ -77,9 +77,9 @@ def run(qmp, agent_factory, out, image, inventory, vm):
             or re.fullmatch('[0-9a-f]{64}', image.get('package_sha256', '')) is None):
         raise RuntimeError('explicit sync requires original same-run installed image/package admission')
     expected = image.get('member_sha256', {}).get('/usr/bin/tuna-compositor', '')
-    expected_shell = image.get('member_sha256', {}).get('/usr/bin/tuna-shell-host', '')
+    expected_shell = image.get('member_sha256', {}).get('/usr/bin/tuna-shell-gtk', '')
     if re.fullmatch('[0-9a-f]{64}', expected) is None or re.fullmatch('[0-9a-f]{64}', expected_shell) is None:
-        raise RuntimeError('admission lacks installed compositor/shell-host hash')
+        raise RuntimeError('admission lacks installed compositor/shell hash')
     verify_native_payload(image)
     owners = [row for row in inventory['processes'] if row['executable'] == 'tuna-compositor'
               and row['uid'] == inventory['session_uid'] and row['uid'] != 0]
@@ -203,8 +203,8 @@ def run(qmp, agent_factory, out, image, inventory, vm):
             raise RuntimeError('native helper XML differs from exact archive-verified locked dependency')
         if state['guest_helper_sha256'] != helper_hash:
             raise RuntimeError('installed proof helper differs from exact source')
-        if state.get('shell_host_sha256') != expected_shell:
-            raise RuntimeError('installed tuna-shell-host differs from admitted image')
+        if state.get('shell_sha256') != expected_shell:
+            raise RuntimeError('installed tuna-shell-gtk differs from admitted image')
         verify_native_payload(image, state)
         system = state['system']
         if (not system['kernel_release'] or not system['machine']

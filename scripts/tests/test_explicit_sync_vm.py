@@ -42,7 +42,7 @@ def make_image():
         'package_sha256': 'c' * 64,
         'member_sha256': {
             '/usr/bin/tuna-compositor': 'd' * 64,
-            '/usr/bin/tuna-shell-host': 'e' * 64,
+            '/usr/bin/tuna-shell-gtk': 'e' * 64,
         },
     }
     image['member_sha256'].update({
@@ -68,7 +68,7 @@ def make_guest_state(nonce, image, owner, proof_pid=234, seatd_pid=233):
             'sha256': image['member_sha256']['/usr/bin/tuna-compositor'],
         },
         'backend': 'drm',
-        'shell_host_sha256': image['member_sha256']['/usr/bin/tuna-shell-host'],
+        'shell_sha256': image['member_sha256']['/usr/bin/tuna-shell-gtk'],
         'guest_helper_sha256': guest_helper_sha,
         'protocol_source': {
             'cargo_lock_sha256': hashlib.sha256(lock_bytes).hexdigest(),
@@ -120,7 +120,7 @@ def make_guest_state(nonce, image, owner, proof_pid=234, seatd_pid=233):
             'drm_device_env': '/dev/dri/card1',
             'socket_name': 'tuna-syncobj-proof',
             'runtime_dir': '/run/tuna-explicit-sync-proof/nonce/proof-compositor/runtime',
-            'shell_bin': '/usr/bin/tuna-shell-host',
+            'shell_bin': '/usr/bin/tuna-shell-gtk',
             'gpu': {
                 'card': '/dev/dri/card1',
                 'driver': 'virtio_gpu',
@@ -413,6 +413,66 @@ class DrmInventoryAndSchemas(unittest.TestCase):
                 {'nonce': nonce, 'case': '_proof', 'name': 'state.json', 'offset': 0}))
         with self.assertRaises(ValueError):
             guest.request('ack', json.dumps({'nonce': nonce}))
+
+    def test_guest_shell_is_a_binary_the_package_installs_and_admission_hashes(self):
+        # tuna-shell-host is a library crate the package builds but never
+        # installs; the native fixture image ships tuna-shell-gtk.
+        pkgbuild = (ROOT / 'packaging/arch/PKGBUILD').read_text()
+        installed = pkgbuild.split('for bin in tuna-compositor tuna-session', 1)[1].split(';', 1)[0]
+        shell = guest.SHELL_BIN
+        self.assertEqual(shell.parent, Path('/usr/bin'))
+        self.assertIn(shell.name, installed.split())
+        containerfile = (ROOT / 'packaging/marlin/vm-lane/Containerfile.explicit-sync').read_text()
+        self.assertIn(f'test -x {shell}', containerfile)
+        sys.path.insert(0, str(ROOT / 'scripts/lib'))
+        import vm_strip_image
+        self.assertIn(str(shell), vm_strip_image.inspection_program('explicit-sync'))
+
+
+class StageReportTests(unittest.TestCase):
+    def load(self):
+        from importlib.machinery import SourceFileLoader
+        return SourceFileLoader('stage', str(ROOT / 'scripts/tuna-explicit-sync-stage')).load_module()
+
+    def test_run_records_failing_stage_and_reason_and_keeps_exit_status(self):
+        stage = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            code = stage.main(['--dir', directory, 'run', 'image-build', '--', 'sh', '-c',
+                               'echo first; echo "test -x /usr/bin/x failed" >&2; exit 3'])
+            self.assertEqual(code, 3)
+            self.assertEqual(stage.main(['--dir', directory, 'run', 'lane', '--', 'true']), 0)
+            lines = Path(directory, 'explicit-sync-stage.txt').read_text().splitlines()
+            self.assertEqual(lines, ['stage=image-build status=fail reason=exit 3: test -x /usr/bin/x failed',
+                                     'stage=lane status=ok reason='])
+
+    def test_report_is_compact_and_names_stage_and_assertions(self):
+        import contextlib
+        import io
+        stage = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, 'explicit-sync-stage.txt').write_text(
+                'stage=lane status=fail reason=exit 1: tuna-vm-lane: FAILED V-SYNCOBJ\n')
+            Path(directory, 'assertions.txt').write_text(
+                'V-SESSION pass ok\n' + ''.join(f'V-X{i} fail broke {i}\n' for i in range(20))
+                + 'V-SYNCOBJ fail admission lacks installed compositor/shell hash\n')
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                stage.report(directory, '')
+            lines = buffer.getvalue().splitlines()
+            self.assertLessEqual(len(lines), 10)
+            self.assertIn('stage=lane', lines[0])
+            self.assertTrue(lines[-1].startswith('V-SYNCOBJ fail'))
+
+    def test_report_falls_back_to_the_failed_step_outcome(self):
+        import contextlib
+        import io
+        stage = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                stage.report(directory, json.dumps({'a': {'outcome': 'success'}, 'bind-image': {'outcome': 'failure'}}))
+            self.assertIn('stage=bind-image', buffer.getvalue())
+            self.assertIn('no assertions.txt', buffer.getvalue())
 
 
 if __name__ == '__main__':

@@ -3206,6 +3206,7 @@ jobs:
         # xdotool sizes QEMU's full-screen window to the WM-less Xvfb screen.
         run: sudo apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
       - name: Install the owned native protocol virgl launcher
+        id: virgl-launcher
         if: matrix.profile == 'explicit-sync'
         run: |
           sudo apt-get install -y --no-install-recommends libegl-mesa0 libegl1 libgl1-mesa-dri libgbm1
@@ -3225,6 +3226,7 @@ jobs:
         with:
           cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
+        id: native-base
         if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-native-base |
           sudo apt-get install -y --no-install-recommends skopeo
@@ -3313,6 +3315,7 @@ jobs:
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
+        id: build-fixture
         if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
@@ -3337,13 +3340,15 @@ jobs:
             sudo podman tag localhost/marlin-tuna-vm-colour:ci localhost/marlin-tuna-vm:ci
           fi
           if [[ "$MATRIX_PROFILE" == explicit-sync ]]; then
-            sudo podman build -f packaging/marlin/vm-lane/Containerfile.explicit-sync \
+            scripts/tuna-explicit-sync-stage run image-build -- \
+              sudo podman build -f packaging/marlin/vm-lane/Containerfile.explicit-sync \
               -t localhost/marlin-tuna-vm-explicit-sync:ci .
             sudo podman tag localhost/marlin-tuna-vm-explicit-sync:ci localhost/marlin-tuna-vm:ci
           fi
           # Final overlay follows the colour layer and every Syu.
           # FROM receives an immutable prior image ID, never a mutable tag.
       - name: Overlay the reference GDM 51 on the final fixture image
+        id: gdm51-overlay
         if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-build-gdm51 |
           mkdir -p vm-lane-artifacts/gdm51
@@ -3364,6 +3369,7 @@ jobs:
           trap - EXIT
           sudo chown -R "$(id -u):$(id -g)" vm-lane-artifacts/gdm51
       - name: Inspect the actual final native image without rebuilding it
+        id: inspect-image
         if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           MATRIX_PROFILE: ${{ matrix.profile }}
@@ -3384,6 +3390,7 @@ jobs:
           sudo podman run --rm localhost/marlin-tuna-vm:ci sh -c 'bootc --version; ls -ld /home; ls /usr/lib/bootc/install/ && cat /usr/lib/bootc/install/*' || true
           df -h / /mnt
       - name: Bind installed acceptance to the original package and immutable final image
+        id: bind-image
         if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           IMAGE_FIXTURE: ${{ matrix.profile }}
@@ -3419,6 +3426,7 @@ jobs:
             --package-basename "$PRODUCT_PACKAGE_BASENAME" --product-commit "$PRODUCT_COMMIT" \
             --out /mnt/vm/native-product
       - name: Install the image to a raw disk with bootc
+        id: bootc-install
         run: &vm-bootc-install |
           # Marlin boots with systemd-boot, not bootupd, so it installs
           # on bootc's composefs backend; a sealed composefs root needs
@@ -3494,10 +3502,12 @@ jobs:
           --meta "commit=${{ github.sha }}"
           --meta "run_id=${{ github.run_id }}"
       - name: Prove all native explicit-sync timelines and DMA buffers
+        id: explicit-sync-lane
         if: matrix.profile == 'explicit-sync'
         env:
           PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
         run: >-
+          scripts/tuna-explicit-sync-stage run lane --
           env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
           scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out vm-lane-artifacts
           --profile explicit-sync --require-kvm --strip-image vm-lane-artifacts/strip-image.json
@@ -3571,6 +3581,11 @@ jobs:
           path: vm-lane-artifacts/tour/
           if-no-files-found: ignore
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 30 }}
+      - name: Name the failing explicit-sync stage
+        if: failure() && matrix.profile == 'explicit-sync'
+        env:
+          STEPS_JSON: ${{ toJSON(steps) }}
+        run: scripts/tuna-explicit-sync-stage report
       # Retention is not publication: only fully qualified trusted Main data is
       # uploaded, and readers also require success of the entire original run.
       - name: Retain the qualified native product data
