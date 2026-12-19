@@ -794,6 +794,9 @@ pub fn clamp_to_outputs(
     let mut best = pos;
     let mut best_d = f64::INFINITY;
     for r in outputs {
+        if r.size.w <= 0 || r.size.h <= 0 {
+            continue;
+        }
         let r = r.to_f64();
         let x = pos.x.clamp(r.loc.x, r.loc.x + r.size.w - 1.0);
         let y = pos.y.clamp(r.loc.y, r.loc.y + r.size.h - 1.0);
@@ -1061,6 +1064,8 @@ impl DrmBackend {
             )
                 .into();
         }
+        backend.sync_shared_outputs();
+        backend.shared_pointer.resync(backend.pointer);
         // Connector hotplug arrives as a udev change of the DRM device,
         // as Mutter's MetaUdev reports it (`hotplug` signal).
         let udev = match smithay::backend::udev::UdevBackend::new(&seat) {
@@ -1230,6 +1235,7 @@ impl DrmBackend {
             self.rollback_layout = None;
             self.connectors_changed = true;
             self.layout_generation += 1;
+            self.sync_shared_outputs();
         }
         changes
     }
@@ -1406,6 +1412,7 @@ impl DrmBackend {
         // setting again.
         self.privacy_step(|policy, targets| policy.rebuild(targets));
         self.layout_generation += 1;
+        self.sync_shared_outputs();
         Ok(())
     }
 
@@ -1432,6 +1439,7 @@ impl DrmBackend {
                 self.rollback_layout = None;
             }
             self.layout_generation += 1;
+            self.sync_shared_outputs();
         } else if self
             .outputs
             .iter()
@@ -2595,10 +2603,14 @@ impl DrmBackend {
         self.shared_pointer.clone()
     }
 
-    /// A pointer lock/confine or the lock screen began or ended: the cursor
-    /// thread declines motion while this is set.
+    /// A pointer lock/confine, session lock or input capture began or
+    /// ended: the cursor thread declines motion while this is set.
     pub fn set_pointer_constrained(&self, constrained: bool) {
         self.shared_pointer.set_constrained(constrained);
+    }
+
+    fn sync_shared_outputs(&self) {
+        self.shared_pointer.set_outputs(self.output_rects());
     }
 
     fn primary_size(&self) -> Size<i32, Logical> {

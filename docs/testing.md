@@ -31,13 +31,15 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run.
+[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run;
+on a pull request `check` runs on the cluster as `tuna-check`
+([ci-runners.md](ci-runners.md#pipelines-as-code-tuna-check)).
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
-  `Cargo.lock`, `third-party/` or `scripts/tuna-nested`: every lane,
-  `gtk-shell-smoke` included.
+  `Cargo.lock`, `third-party/` (excluding `*.md`) or `scripts/tuna-nested`:
+  every lane, `gtk-shell-smoke` included.
 - most documentation, other workflows, `fuzz/`, the script self-tests and
   the crate layering rules (`.crate-boundaries.toml`,
   `scripts/tuna-crate-boundaries`, which `check` runs): no
@@ -1417,6 +1419,12 @@ old behaviour produces:
   than the whole desktop, and the switcher popup stays on A, the
   primary. With an animating GTK client on B, B's flip rate during A's
   slide stays at least 80 percent of its rate before it;
+- `D-WORKSPACE-SLIDE-EVERY` (P-AN-05): with
+  `workspaces-only-on-primary` false and a client on each output,
+  Super+Page_Down slides both (clipped to each output's rectangle): the
+  kernel readback shows A's and B's CRTCs flipping through the slide, the
+  compositor's `workspace_slide.in_flight.per_output` reports each output's
+  own width plus the 100 px spacing, and the popup stays on A;
 - `D-SCALE-MIXED` (P-SY-03): a GNOME `monitors.xml` gives A a fractional
   scale and B scale 2 in the smallest mode Mutter allows both in; a GTK
   window Alt-dragged to span them gets B's scale over

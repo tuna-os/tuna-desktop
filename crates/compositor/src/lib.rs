@@ -1899,6 +1899,14 @@ impl State {
             .collect()
     }
 
+    /// Each output's name and logical width.
+    pub fn output_logical_widths(&self) -> Vec<(String, i32)> {
+        self.outputs
+            .iter()
+            .map(|entry| (entry.name.clone(), entry.size.w))
+            .collect()
+    }
+
     /// Native barrier geometry shares the live primary and logical output inventory.
     pub fn hot_corner_outputs(
         &self,

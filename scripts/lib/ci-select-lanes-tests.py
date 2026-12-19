@@ -31,6 +31,18 @@ class Selection(unittest.TestCase):
         for event in ("push", "schedule", "workflow_dispatch"):
             self.assertEqual(m.select(event, 7, 2, [])[0], battery)
 
+    def test_a_light_push_runs_the_fast_battery_only(self):
+        # Batched push battery (#2062): light = check + gtk-shell-smoke,
+        # full (and the default) = every lane but the smoke.
+        self.assertEqual(m.select("push", 7, 2, [], push_battery="light")[0],
+                         ["gtk-shell-smoke"])
+        battery = [lane for lane in m.LANES if lane != "gtk-shell-smoke"]
+        self.assertEqual(m.select("push", 7, 2, [], push_battery="full")[0], battery)
+        # The flag never lightens schedule/dispatch/merge_group.
+        self.assertEqual(m.select("schedule", 7, 2, [], push_battery="light")[0], battery)
+        self.assertEqual(m.select("merge_group", 7, 2, [], push_battery="light")[0],
+                         ["gtk-shell-smoke"])
+
     def test_a_merge_group_runs_the_fast_battery_only(self):
         # The queue waits for check and one GTK session, whatever the queued
         # pull requests changed; the push to main the group becomes runs
@@ -69,9 +81,22 @@ class Selection(unittest.TestCase):
         # The reusable-workflow selector picks workflows, not lanes.
         self.assertEqual(pr("scripts/ci-select-workflows"), [])
 
+    def test_pipelines_as_code_files_run_no_lane(self):
+        lanes, reason = m.select("pull_request", 0, 2, [".tekton/check.yaml", "scripts/ci-pac-job"])
+        self.assertEqual(lanes, [])
+        self.assertIn("Pipelines-as-Code", reason)
+
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
                             "scripts/lib/ledger-tests.py", "fuzz/Cargo.toml"), [])
+
+    def test_third_party_markdown_runs_no_lane(self):
+        self.assertEqual(pr("docs/adr/0001-nested-backend-smithay-pin.md",
+                            "third-party/smithay/ROOST-PATCH.md",
+                            "third-party/reis/ROOST-PATCH.md"), [])
+        for path in ("third-party/smithay/Cargo.toml",
+                     "third-party/smithay/INITIAL-API-PATCH.diff"):
+            self.assertEqual(pr(path), m.LANES, path)
 
     def test_doc_reference_resolver_runs_no_lane(self):
         # #1219: the check job runs the resolver, its self-test and allowlist;
@@ -317,6 +342,8 @@ class Selection(unittest.TestCase):
         lanes, matrix, core = run("--event", "push")
         self.assertEqual((lanes, matrix, core), (battery, m.vm_matrix("push"), False))
         # The merge queue's fast battery has no marlin-vm, so no Core consumer.
+        lanes, _, core = run("--event", "push", "--push-battery", "light")
+        self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
         lanes, _, core = run("--event", "merge_group")
         self.assertEqual((lanes, core), (["gtk-shell-smoke"], False))
 
@@ -467,7 +494,10 @@ class Selection(unittest.TestCase):
         for path in ("justfile", "scripts/tuna-corral-journey", "scripts/lib/corral_raw.py",
                      "scripts/tuna-variant-qualification", "scripts/lib/vm_release.py",
                      "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
-                     "site/site.js", ".github/workflows/pages.yml"):
+                     "site/site.js", ".github/workflows/pages.yml",
+                     "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+                     "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
+                     "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)
         # Control: a script that is not listed still rotates lanes.
         self.assertIn("gtk-shell", pr("scripts/tuna-journey-helper", run=3))
@@ -1028,7 +1058,7 @@ class WorkflowSync(unittest.TestCase):
         selector = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")["run"]
         # Every case, a draft pull request included, takes core_apps from the
         # script, and no marlin-vm leg is a Core consumer.
-        self.assertEqual(selector.count('scripts/ci-select-lanes >> "$GITHUB_OUTPUT"')
+        self.assertEqual(selector.count('scripts/ci-select-lanes --push-battery "$PUSH_BATTERY" >> "$GITHUB_OUTPUT"')
                          + selector.count('--base "$BASE_SHA" >> "$GITHUB_OUTPUT"')
                          + selector.count('scripts/ci-select-lanes --draft >> "$GITHUB_OUTPUT"'), 3)
         self.assertNotIn('core_apps=', selector)
