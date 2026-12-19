@@ -31,7 +31,9 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run.
+[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run;
+on a pull request `check` runs on the cluster as `tuna-check`
+([ci-runners.md](ci-runners.md#pipelines-as-code-tuna-check)).
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 

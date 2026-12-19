@@ -205,6 +205,9 @@ SELF = "scripts/ci-select-lanes"
 # The reusable-workflow selector: check runs its tests too, and the
 # workflows it picks are no proof lane.
 WORKFLOW_SELECTOR = "scripts/ci-select-workflows"
+# Pipelines-as-Code (.tekton/) and the runner of ci.yml jobs it calls: they
+# run check on the cluster (its tests are check's), never a proof lane.
+PAC = [".tekton/*", "scripts/ci-pac-*"]
 
 PACKAGE_CONSUMERS = ["arch-package", "portal-security", "remote-security",
                      "niri-parity", "marlin-image", "marlin-vm"]
@@ -597,6 +600,9 @@ WORKFLOW_JOB_LANE = {
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
+    # A pull request's cargo test list for the ledger when check ran on
+    # Pipelines-as-Code (.tekton/check.yaml).
+    "pr-test-list": "parity-ledger",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
@@ -745,6 +751,9 @@ def select(event, run_number, size, changed, wf_lanes=None):
             continue
         if path == WORKFLOW_SELECTOR:
             reasons.append(f"{path}: reusable-workflow selector; check runs its tests")
+            continue
+        if matches(path, PAC):
+            reasons.append(f"{path}: Pipelines-as-Code check runner; no proof lane")
             continue
         # Markdown docs under third-party/ (e.g. ROOST-PATCH.md) are not runtime inputs;
         # let them fall through to NO_LANE's "*.md" rule instead of forcing every lane.
