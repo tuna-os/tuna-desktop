@@ -4427,6 +4427,10 @@ impl Runtime {
     /// its due timers.
     fn client_dnd_tick(&mut self) {
         self.client_dnd_sync();
+        let scrolls = !self.is_locked()
+            && self.state.client_dnd_overview_active()
+            && !self.control.overview_open();
+        self.manager.set_client_dnd_edge(&self.state, scrolls);
         if !self.dnd_overview.active() {
             return;
         }
