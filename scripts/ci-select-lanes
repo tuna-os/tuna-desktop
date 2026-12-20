@@ -112,7 +112,7 @@ NEEDS = {
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
     "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
-                      "remote-security", "blur-parity", "session-restore-gtk"],
+                      "remote-security", "portal-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
@@ -490,6 +490,11 @@ OWNED = [
     ("scripts/lib/tuna-drm-lease-probe.c", ["drm-smoke"]),
     ("scripts/tuna-portal-security", ["portal-security"]),
     ("scripts/lib/tuna-portal-artifact*", ["portal-security"]),
+    # V-GTK3-PORTAL: a GTK3 app's FileChooser journey through the portal.
+    ("scripts/lib/tuna-gtk3-portal-*", ["portal-security"]),
+    ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),
+    ("scripts/lib/tuna_picker_gtk3.py", ["portal-security"]),
+    ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
