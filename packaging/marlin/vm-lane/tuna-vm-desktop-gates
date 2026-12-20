@@ -1597,6 +1597,7 @@ def portal(action, key):
         address = nm_primary_ipv4(bus, conn["path"])
         directory.mkdir(mode=0o700)
         uri = ""
+        server_proc = None
         try:
             portal_write(directory / "address", address)
             portal_write(directory / "orig.json", json.dumps({
@@ -1609,7 +1610,7 @@ def portal(action, key):
             }))
             portal_write(directory / "mode", "portal")
             with open(directory / "server.log", "w") as stderr:
-                subprocess.Popen([sys.executable, SELF, "--portal-server", key],
+                server_proc = subprocess.Popen([sys.executable, SELF, "--portal-server", key],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=stderr, start_new_session=True)
             ready = wait_for(lambda: json.loads((directory / "ready.json").read_text())
@@ -1652,7 +1653,19 @@ def portal(action, key):
                 "requests": portal_requests(key),
             }
         except Exception:
-            portal("stop", key)
+            # Reap our own child first: an unwaited child stays a zombie in /proc,
+            # which would make portal stop wait out terminate() and then raise.
+            if server_proc is not None and server_proc.poll() is None:
+                server_proc.terminate()
+                try:
+                    server_proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server_proc.kill()
+                    server_proc.wait()
+            try:
+                portal("stop", key)
+            except Exception:
+                pass
             raise
     if action == "status":
         return {

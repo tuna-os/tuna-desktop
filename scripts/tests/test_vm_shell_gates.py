@@ -1029,6 +1029,17 @@ class EndToEnd(unittest.TestCase):
                 # A failed gate puts the desktop back: the others still pass.
                 self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate])
 
+    def test_report_only_gate_survives_unexpected_exceptions(self):
+        good, _, _ = run_world()
+        for error in (IndexError("boom"), AttributeError("boom")):
+            with self.subTest(type(error).__name__):
+                result = {}
+                with mock.patch.object(shell.ShellGates, "captive_portal", side_effect=error):
+                    records, _, _ = run_world(results=result)
+                self.assertEqual(records, good)
+                self.assertIs(result["passed"], False)
+                self.assertIn(type(error).__name__, result["detail"])
+
     def test_captive_portal_is_report_only(self):
         self.assertNotIn("V-CAPTIVE-PORTAL", shell.GATES)
         self.assertEqual(shell.REPORT_ONLY_GATES, ("V-CAPTIVE-PORTAL",))

@@ -1331,7 +1331,7 @@ def _report_only(self, name, filename, body):
     write the result file. Never records, so it cannot fail the lane."""
     try:
         passed, detail = True, body()
-    except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
+    except Exception as error:
         passed, detail = False, f"{type(error).__name__}: {error}"
     finally:
         self.settle()
