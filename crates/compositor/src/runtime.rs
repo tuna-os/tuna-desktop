@@ -7560,6 +7560,11 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        // A workspace key the shell owns ran into the first or last
+        // workspace: the next frame's slide step bumps the strip.
+        if let Some(direction) = outcome.workspace_edge {
+            self.manager.set_edge_bump(direction);
+        }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
             eprintln!("tuna-compositor: blur effects: {params:?}");

@@ -1966,6 +1966,21 @@ fn a_workspace_key_with_nowhere_to_go_notes_the_edge() {
     assert_eq!(f.manager.take_edge_bump(), None);
 }
 
+/// The shell owns the workspace keys in its own session and reports an
+/// edge over the control socket: the manager hands it to the strip once,
+/// by sign, and a zero direction notes nothing (#1726).
+#[test]
+fn a_shell_reported_edge_is_the_next_bump() {
+    let mut f = two_windows();
+    f.manager.set_edge_bump(5);
+    assert_eq!(f.manager.take_edge_bump(), Some(1));
+    assert_eq!(f.manager.take_edge_bump(), None);
+    f.manager.set_edge_bump(-1);
+    assert_eq!(f.manager.take_edge_bump(), Some(-1));
+    f.manager.set_edge_bump(0);
+    assert_eq!(f.manager.take_edge_bump(), None);
+}
+
 /// One schedule tick's dynamic-workspace compaction, as the runtime
 /// runs it every frame after input and the control poll.
 fn tick_compaction(manager: &mut WindowManager) {

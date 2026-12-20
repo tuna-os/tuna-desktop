@@ -7926,6 +7926,15 @@ impl WindowManager {
         std::mem::take(&mut self.workspace_popups)
     }
 
+    /// A workspace key the shell owns ran into an edge: `direction`'s sign
+    /// (-1 before the first workspace, 1 past the last) is what
+    /// [`Self::take_edge_bump`] returns next. A zero direction is ignored.
+    pub fn set_edge_bump(&mut self, direction: i32) {
+        if direction != 0 {
+            self.edge_bump = Some(direction.signum());
+        }
+    }
+
     /// The edge a workspace key or wheel step ran into since the last
     /// call: -1 before the first workspace, 1 past the last.
     pub fn take_edge_bump(&mut self) -> Option<i32> {
