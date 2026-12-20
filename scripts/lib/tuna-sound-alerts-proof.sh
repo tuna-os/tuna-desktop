@@ -20,6 +20,12 @@
 #   G-QS-VOLUME-FEEDBACK dragging the output slider plays no feedback
 #                   until the drag ends, then exactly one; a scroll plays
 #                   one; a playing sink or event-sounds off plays none
+#   G-SOUND-MIXER   the mixer's card-profile and per-app-volume actions
+#                   (#1733, first slice) build the wpctl write for a live
+#                   target and refuse a vanished device or stream, leaving
+#                   state unchanged. Unit scope only: PipeWire/WirePlumber
+#                   persists the result across restarts; balance/fade,
+#                   alert selection and the XWayland bell are later slices
 sound_alerts_feedback() {
     awk -v id="$1" '$2 == "--id" && $3 == id' "$ARTIFACTS/canberra-calls" | wc -l
 }
@@ -316,4 +322,16 @@ TROUGH_XY
     "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
     xdotool key Escape
     pass G-QS-VOLUME-FEEDBACK "the real output slider sounds audio-volume-change once when a drag ends and once per scroll, never mid-drag, over a playing sink or with event-sounds off"
+    sound_alerts_mixer_proof
+}
+
+# The mixer actions' unit test, run by name as a visible gate; the test's
+# negative controls are the missing device and stream.
+sound_alerts_mixer_proof() {
+    local out
+    out="$(cd "$ROOT" && cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk \
+        audio_state::tests::mixer_lists_inputs_profiles_and_app_volumes_and_refuses_missing_targets \
+        -- --exact 2>&1)" || { printf '%s\n' "$out" >&2; fail G-SOUND-MIXER "the mixer unit test failed"; }
+    printf '%s\n' "$out" | grep -q "1 passed" || fail G-SOUND-MIXER "the mixer unit test did not run"
+    pass G-SOUND-MIXER "profile and per-app volume actions build their wpctl writes, and a missing device or stream is refused with state unchanged (unit scope)"
 }

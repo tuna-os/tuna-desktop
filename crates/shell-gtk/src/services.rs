@@ -1269,8 +1269,18 @@ impl AudioUi {
         }
         // Keep menu actors alive on volume/recording events; rebuild only
         // when the set or selection of output routes actually changes.
-        if snapshot.outputs != self.last.borrow().outputs {
-            self.rebuild_outputs(&snapshot.outputs);
+        let mixer_key = |s: &crate::audio_state::Snapshot| {
+            (
+                s.profiles.clone(),
+                s.app_volumes
+                    .iter()
+                    .map(|a| (a.stream, a.name.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mixer_changed = mixer_key(&snapshot) != mixer_key(&self.last.borrow());
+        if mixer_changed || snapshot.outputs != self.last.borrow().outputs {
+            self.rebuild_outputs(&snapshot);
             self.publish_available_outputs(&snapshot.outputs);
         }
         *self.last.borrow_mut() = snapshot;
@@ -1279,7 +1289,8 @@ impl AudioUi {
     /// Fill the sound output menu: the outputs the user has not hidden
     /// (the one in use always stays), under their custom names
     /// (`audio_devices`). GNOME offers the menu with more than one row.
-    fn rebuild_outputs(&self, outputs: &[crate::audio_state::Output]) {
+    fn rebuild_outputs(&self, snapshot: &crate::audio_state::Snapshot) {
+        let outputs = &snapshot.outputs;
         let w = &self.widgets;
         let prefs = self
             .devices
@@ -1334,7 +1345,71 @@ impl AudioUi {
             });
             w.sound_list.append(&button);
         }
-        w.sound_arrow.set_visible(rows.len() > 1);
+        // Mixer rows (Settings' profile choice and per-app volumes); each
+        // group is absent when its list is empty. Persistence is
+        // PipeWire/WirePlumber's own.
+        for card in &snapshot.profiles {
+            let names: Vec<&str> = card.profiles.iter().map(|p| p.name.as_str()).collect();
+            let drop = gtk::DropDown::from_strings(&names);
+            if let Some(i) = card.profiles.iter().position(|p| p.selected) {
+                drop.set_selected(i as u32);
+            }
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let label = gtk::Label::new(Some(&card.name));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&label);
+            row.append(&drop);
+            let device = card.device;
+            let indexes: Vec<u64> = card.profiles.iter().map(|p| p.index).collect();
+            let state = self.state_snapshot();
+            drop.connect_selected_notify(move |d| {
+                let Some(&index) = indexes.get(d.selected() as usize) else {
+                    return;
+                };
+                if let Some(argv) = state.set_profile_argv(device, index) {
+                    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+                    audio_command(&args, |_| {});
+                }
+            });
+            w.sound_list.append(&row);
+        }
+        for app in &snapshot.app_volumes {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let label = gtk::Label::new(Some(&app.name));
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_width_chars(10);
+            row.append(&label);
+            let scale = gtk::Scale::with_range(
+                gtk::Orientation::Horizontal,
+                0.0,
+                crate::audio_state::APP_VOLUME_MAX,
+                1.0,
+            );
+            scale.set_hexpand(true);
+            scale.set_draw_value(false);
+            scale.set_value(app.percent);
+            scale.update_property(&[gtk::accessible::Property::Label(&app.name)]);
+            let stream = app.stream;
+            let state = self.state_snapshot();
+            scale.connect_value_changed(move |s| {
+                if let Some(argv) = state.set_app_volume_argv(stream, s.value()) {
+                    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+                    audio_command(&args, |_| {});
+                }
+            });
+            row.append(&scale);
+            w.sound_list.append(&row);
+        }
+        w.sound_arrow.set_visible(
+            rows.len() > 1 || !snapshot.profiles.is_empty() || !snapshot.app_volumes.is_empty(),
+        );
+    }
+
+    fn state_snapshot(&self) -> crate::audio_state::Snapshot {
+        self.state.borrow().snapshot()
     }
 
     /// Keep `available-output-names` listing the outputs' original
@@ -1631,8 +1706,8 @@ fn audio(w: &Rc<Widgets>) {
                 return;
             }
             if let Some(ui) = weak.upgrade() {
-                let outputs = ui.last.borrow().outputs.clone();
-                ui.rebuild_outputs(&outputs);
+                let snapshot = ui.last.borrow().clone();
+                ui.rebuild_outputs(&snapshot);
             }
         });
     }

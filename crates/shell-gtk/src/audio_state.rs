@@ -67,15 +67,42 @@ pub struct AppVolume {
 
 /// Per-app volume ceiling: Settings' mixer allows no more than the
 /// +11 dB over-amplification limit the sliders use (about 120 %).
-#[allow(dead_code)] // consumed by the mixer UI slice that follows
 pub const APP_VOLUME_MAX: f64 = 120.0;
 
-#[allow(dead_code)] // consumed by the mixer UI slice that follows
+/// Mixer actions. Scope of this slice: card profile and per-app volume only.
+/// Restart persistence is PipeWire/WirePlumber's own state (`wpctl` writes
+/// are stored by WirePlumber); the shell keeps nothing. Balance, fade,
+/// subwoofer, alert selection, feedback sounds and the XWayland bell are
+/// later slices.
 impl Snapshot {
+    /// `wpctl` argv that switches a card profile; None (a no-op) when the
+    /// device vanished or the profile is unknown.
+    pub fn set_profile_argv(&self, device: u64, index: u64) -> Option<Vec<String>> {
+        let (device, index) = self.profile_choice(device, index)?;
+        Some(vec![
+            "wpctl".into(),
+            "set-profile".into(),
+            device.to_string(),
+            index.to_string(),
+        ])
+    }
+
+    /// `wpctl` argv that sets one application stream's volume; None (a
+    /// no-op) when the stream is gone or the level is not a number.
+    pub fn set_app_volume_argv(&self, stream: u64, percent: f64) -> Option<Vec<String>> {
+        let (stream, percent) = self.app_volume_choice(stream, percent)?;
+        Some(vec![
+            "wpctl".into(),
+            "set-volume".into(),
+            stream.to_string(),
+            crate::logic::wpctl_volume_arg_with_limit(percent, APP_VOLUME_MAX),
+        ])
+    }
+
     /// The (device, profile index) to apply for a profile choice, or None
     /// when the device vanished or the profile is unknown: an unavailable
     /// choice leaves the card as it is.
-    pub fn profile_choice(&self, device: u64, index: u64) -> Option<(u64, u64)> {
+    fn profile_choice(&self, device: u64, index: u64) -> Option<(u64, u64)> {
         self.profiles
             .iter()
             .find(|d| d.device == device)?
@@ -87,7 +114,7 @@ impl Snapshot {
 
     /// Clamp a requested per-app level to the mixer range; None when the
     /// stream is gone or the request is not a number.
-    pub fn app_volume_choice(&self, stream: u64, percent: f64) -> Option<(u64, f64)> {
+    fn app_volume_choice(&self, stream: u64, percent: f64) -> Option<(u64, f64)> {
         (percent.is_finite() && self.app_volumes.iter().any(|a| a.stream == stream))
             .then(|| (stream, percent.clamp(0.0, APP_VOLUME_MAX)))
     }
@@ -883,11 +910,24 @@ mod tests {
         assert_eq!(a.app_volume_choice(70, -3.0), Some((70, 0.0)));
         assert_eq!(a.app_volume_choice(71, 50.0), None);
         assert_eq!(a.app_volume_choice(70, f64::NAN), None);
+        assert_eq!(
+            a.set_profile_argv(40, 0),
+            Some(vec![
+                "wpctl".into(),
+                "set-profile".into(),
+                "40".into(),
+                "0".into()
+            ])
+        );
+        assert_eq!(a.set_profile_argv(40, 2), None);
+        assert_eq!(a.set_profile_argv(41, 0), None);
+        assert_eq!(a.set_app_volume_argv(70, 500.0).unwrap()[3], "1.2000");
+        assert_eq!(a.set_app_volume_argv(71, 50.0), None);
         // The device unplugged: the choice is refused, state is otherwise unchanged.
         feed(&mut s, json!([{"id":40,"info":null}]));
         let b = s.snapshot();
         assert!(b.profiles.is_empty());
-        assert_eq!(b.profile_choice(40, 0), None);
+        assert_eq!(b.set_profile_argv(40, 0), None);
         assert_eq!(b.app_volumes, a.app_volumes);
     }
 }
