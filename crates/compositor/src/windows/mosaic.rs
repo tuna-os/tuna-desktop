@@ -19,8 +19,12 @@
 //!   the 2026-12 mockup (#1722). Only one is in front, centred over the
 //!   work area: the focused one, else the one that was in front, else the
 //!   newest. The others are stashed along the bottom edge in open order,
-//!   in slots [`STASH_WIDTH`] wide (the scale a renderer draws them at is
-//!   reported in the state snapshot). Focusing a stashed window brings it
+//!   in slots [`STASH_WIDTH`] wide. The slots (and the scale a renderer
+//!   would draw them at) are computed and reported in the state snapshot
+//!   but not yet applied: the renderer slice that draws stashed windows
+//!   scaled down has not landed, so overflowing windows keep the old
+//!   placement (centred when they start to overflow, then left where
+//!   they are). Focusing a stashed window brings it
 //!   forward and stashes the previous one. The front one stays where it is
 //!   (or where the user drags it) until it is stashed or fits again.
 //! - While a maximized or fullscreen window covers the work area Mosaic
@@ -437,14 +441,16 @@ impl WindowManager {
             let Some(tile) = inputs.tiles.iter().find(|t| t.id == *id) else {
                 continue;
             };
-            if Some(*id) == front {
-                // Already in front and overflowing: stays where it is.
-                if previous_front == Some(*id) && overflowing.contains(id) {
-                    continue;
-                }
+            // Slots are computed and reported below, but not applied yet:
+            // overflowing windows keep the old placement. One already
+            // overflowing stays where it is; one that newly overflows is
+            // centred over the work area.
+            if !overflowing.contains(id) {
                 let x = work.x + (work.w - tile.w).max(0) / 2;
                 let y = work.y + (work.h - tile.h).max(0) / 2;
                 targets.push((*id, (x, y)));
+            }
+            if Some(*id) == front {
                 continue;
             }
             let scale = ((STASH_WIDTH * 1000 + tile.w - 1) / tile.w.max(1)).clamp(1, 1000);
@@ -453,7 +459,6 @@ impl WindowManager {
             let y = (work.y + work.h - h - STASH_GAP).max(work.y);
             slot_x += w + STASH_GAP;
             stash.push((*id, Rect::new(x, y, w, h), scale as u32));
-            targets.push((*id, (x, y)));
         }
         let mut moved: HashMap<u64, (i32, i32)> = HashMap::new();
         for (id, (x, y)) in targets {

@@ -9740,13 +9740,14 @@ fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
         let g = m.geometry(id).unwrap();
         (g.loc.x, g.loc.y)
     };
-    assert_eq!(
-        loc(&f.manager, stashed),
-        (
-            rect[0].as_i64().unwrap() as i32,
-            rect[1].as_i64().unwrap() as i32
-        )
+    // Slots are reported but not applied yet: the stashed window stays
+    // inside the work area, centred as before.
+    let (sx, sy) = loc(&f.manager, stashed);
+    assert!(
+        (0..=1280).contains(&sx) && (0..=800).contains(&sy),
+        "{sx},{sy}"
     );
+    assert_eq!((sx, sy), (0, 316), "stashed window keeps centred placement");
     assert_eq!(loc(&f.manager, front), (0, 316), "the front one is centred");
 
     // Focusing the stashed window brings it forward, stashes the other.
@@ -9756,6 +9757,7 @@ fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
     assert_eq!(summary["front"], serde_json::json!(stashed), "{summary}");
     assert_eq!(summary["stash"][0]["id"], serde_json::json!(front));
     assert_eq!(loc(&f.manager, stashed), (0, 316));
+    assert_eq!(loc(&f.manager, front), (0, 316));
 }
 
 /// Mosaic (experiment, #1722): while a maximized window covers the work
