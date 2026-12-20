@@ -568,6 +568,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # The gtk-office-suite qualification lane reporter: only the check job
+    # runs its unit tests, and no ci.yml lane runs it yet (#1757).
+    "scripts/tuna-office-suite-lane",
     # Products and workflows of their own, never run by a ci.yml lane
     # (WorkflowSync.test_no_lane_scripts_are_not_run_by_a_lane keeps this
     # true): corral installed-image tooling, variant qualification, hero
@@ -621,8 +624,9 @@ WORKFLOW_JOB_LANE = {
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
-# Jobs that run on every pull request regardless of selection.
-WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate"}
+# Jobs that run on every pull request regardless of selection (check on
+# Pipelines-as-Code; pr-gate is a pull request's required ci-gate).
+WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate", "pr-gate"}
 
 
 def matches(path, patterns):
