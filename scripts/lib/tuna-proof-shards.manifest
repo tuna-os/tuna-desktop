@@ -563,11 +563,13 @@ gtk-shell	modal-dim/assertions.txt	MD-PREFERENCE
 gtk-shell	modal-dim/assertions.txt	MD-UNDIM
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-FREEZE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SHRINK
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-STASH
 gtk-shell	motion-pairing/assertions.txt	MP-CLEANUP
 gtk-shell	motion-pairing/assertions.txt	MP-DIALOG-DIM
 gtk-shell	motion-pairing/assertions.txt	MP-INSTANT

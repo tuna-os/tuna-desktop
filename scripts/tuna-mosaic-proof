@@ -29,6 +29,13 @@ Gates (assertions.txt):
                      its own size, disjoint inside the work area (#1720)
   G-MOSAIC-GROW      closing five of them lets the other three grow back
                      to their own sizes
+  G-MOSAIC-STASH     two fixed-size windows too big to tile together: one is
+                     in front, the other is stashed 256 px wide on the bottom
+                     edge; clicking the stashed one brings it forward and
+                     stashes the previous one (#1722)
+  G-MOSAIC-FREEZE    maximizing one of two tiled windows leaves the other
+                     and the arrangement where they are; restoring puts
+                     both back at their recorded rectangles (#1722)
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -137,11 +144,24 @@ def screenshot(name):
     subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
 
 
-def open_window(title, size, color, fixed=False):
+def open_window(title, size, color, fixed=False, extra=None):
     return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
                  f"window-{title.lower()}",
                  {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
-                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0"})
+                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0",
+                  **(extra or {})})
+
+
+def request(path, generation, kind):
+    """Ask a window started with TUNA_TEST_REQUESTS=path to `kind`; wait for its ack."""
+    path.write_text(json.dumps({"generation": generation, "request": kind}))
+    ack = Path(str(path) + ".ack")
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        if ack.exists() and ack.read_text().strip() == str(generation):
+            return
+        time.sleep(.05)
+    raise AssertionError(f"window never acknowledged {kind}")
 
 
 def rects(data):
@@ -349,6 +369,72 @@ try:
     screenshot("05-grown-back")
     valid_arrangement(three, "grown")
     results.append("G-MOSAIC-GROW pass closing 5 of 8 lets A, B and E grow back to their own sizes")
+
+    # Stash (#1722): two overflowing windows, one in front, one stashed.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty-before-stash")
+    for title, color in (("Stash1", "#c01c28"), ("Stash2", "#613583")):
+        clients[title] = open_window(title, (1100, 700), color, fixed=True)
+        wait(settled(len(clients)), f"stash-open-{title.lower()}")
+    def stashed(d):
+        m = d["mosaic"]
+        return settled(2)(d) and len(m["overflow"]) == 2 and len(m["stash"]) == 1 and m["front"] is not None
+    two = wait(stashed, "two-overflow")
+    time.sleep(.5)
+    two = wait(stashed, "two-overflow")
+    screenshot("06-stash")
+    mosaic = two["mosaic"]
+    front, entry = mosaic["front"], mosaic["stash"][0]
+    assert front in mosaic["overflow"], f"front window {front} is not an overflowing one"
+    assert entry["id"] in mosaic["overflow"] and entry["id"] != front, f"stash entry {entry} is not the other window"
+    work = mosaic["work_area"]
+    slot = entry["rect"]
+    assert slot[2] == 256, f"stashed window is {slot[2]} px wide, not 256"
+    assert slot[1] + slot[3] == work[1] + work[3] - 8, f"stash slot {slot} is not 8 px above work area {work}"
+    assert rects(two)[entry["id"]][:2] == slot[:2], f"stashed window at {rects(two)[entry['id']][:2]}, not at its slot {slot}"
+    subprocess.run(["xdotool", "mousemove", str(slot[0] + 40), str(slot[1] + 10), "click", "1"], env=env, check=True)
+    swapped = wait(lambda d: d["mosaic"]["front"] == entry["id"]
+                   and [s["id"] for s in d["mosaic"]["stash"]] == [front], "stash-swapped", timeout=15)
+    screenshot("07-stash-swapped")
+    results.append(f"G-MOSAIC-STASH pass window {front} in front, {entry['id']} stashed 256 px wide at {slot[:2]}; "
+                   f"clicking it brought it forward and stashed {front}")
+
+    # Freeze while covered (#1722): maximizing one tiled window moves nothing else.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty-before-freeze")
+    req = art / "freeze-requests.json"
+    req.unlink(missing_ok=True)
+    Path(str(req) + ".ack").unlink(missing_ok=True)
+    clients["Fa"] = open_window("Fa", (560, 380), "#3584e4", extra={"TUNA_TEST_REQUESTS": str(req)})
+    wait(settled(1), "freeze-open-fa")
+    clients["Fb"] = open_window("Fb", (480, 300), "#2ec27e")
+    wait(settled(2), "freeze-open-fb")
+    def tiled_two(d):
+        return settled(2)(d) and len(d["mosaic"]["tiled"]) == 2
+    pair = wait(tiled_two, "freeze-tiled")
+    time.sleep(.5)
+    pair = wait(tiled_two, "freeze-tiled")
+    recorded = rects(pair)
+    recorded_tiled = list(pair["mosaic"]["tiled"])
+    fa = next(w["id"] for w in pair["windows"] if w["app_id"] == "tuna-test-fa")
+    fb = next(i for i in recorded if i != fa)
+    work = pair["mosaic"]["work_area"]
+    request(req, 1, "maximize")
+    covered = wait(lambda d: rects(d)[fa][2] >= work[2] - 4 and rects(d)[fa][3] >= work[3] - 4, "freeze-maximized")
+    time.sleep(.5)
+    covered = wait(lambda d: rects(d)[fa][2] >= work[2] - 4 and rects(d)[fa][3] >= work[3] - 4, "freeze-maximized")
+    screenshot("08-freeze-covered")
+    assert rects(covered)[fb] == recorded[fb], f"{rects(covered)[fb]} moved while covered, was {recorded[fb]}"
+    assert covered["mosaic"]["tiled"] == recorded_tiled, "arrangement changed while a window covered the work area"
+    request(req, 2, "unmaximize")
+    def restored(d):
+        return tiled_two(d) and all(abs(a - b) <= 4 for i in (fa, fb) for a, b in zip(rects(d)[i], recorded[i]))
+    wait(restored, "freeze-restored", timeout=15)
+    screenshot("09-freeze-restored")
+    results.append(f"G-MOSAIC-FREEZE pass maximizing {fa} left {fb} at {recorded[fb]}; "
+                   "restoring put both back where they were")
 
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"
