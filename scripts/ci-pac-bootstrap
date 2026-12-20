@@ -59,6 +59,11 @@ install -d -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
 install -d -m 0700 -o runner -g runner /run/user/1001
 chown runner:runner "$cache" "$PWD"
 chown -R runner:runner "$PWD"
+# The chown makes every index entry's stat data stale, and Ubuntu 24.04's
+# git 2.43 then segfaults (exit 139, nothing on stderr) when runner diffs a
+# commit against the work tree of the blobless clone: tuna-doc-refs failed
+# that way in every merge-group run. Refresh the index first.
+runuser -u runner -- env HOME=/home/runner git -c safe.directory='*' update-index -q --refresh >/dev/null || true
 for dir in "$RUSTUP_HOME" "$CARGO_HOME" "$cache/tools" "$cache/target"; do
     install -d -o runner -g runner "$dir"
 done
