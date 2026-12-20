@@ -35,6 +35,62 @@ pub struct Snapshot {
     /// None until the default node reports a recognized playback state.
     pub sink_running: Option<bool>,
     pub outputs: Vec<Output>,
+    /// Input ports of every `Audio/Source`, as `outputs` is for sinks.
+    pub inputs: Vec<Output>,
+    /// Card profiles (Settings' mixer profile choice), per device.
+    pub profiles: Vec<DeviceProfiles>,
+    /// One entry per playing application stream (Settings' per-app volumes).
+    pub app_volumes: Vec<AppVolume>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Profile {
+    pub index: u64,
+    pub name: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceProfiles {
+    pub device: u64,
+    pub name: String,
+    pub profiles: Vec<Profile>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppVolume {
+    pub stream: u64,
+    pub name: String,
+    pub percent: f64,
+    pub muted: bool,
+}
+
+/// Per-app volume ceiling: Settings' mixer allows no more than the
+/// +11 dB over-amplification limit the sliders use (about 120 %).
+#[allow(dead_code)] // consumed by the mixer UI slice that follows
+pub const APP_VOLUME_MAX: f64 = 120.0;
+
+#[allow(dead_code)] // consumed by the mixer UI slice that follows
+impl Snapshot {
+    /// The (device, profile index) to apply for a profile choice, or None
+    /// when the device vanished or the profile is unknown: an unavailable
+    /// choice leaves the card as it is.
+    pub fn profile_choice(&self, device: u64, index: u64) -> Option<(u64, u64)> {
+        self.profiles
+            .iter()
+            .find(|d| d.device == device)?
+            .profiles
+            .iter()
+            .any(|p| p.index == index)
+            .then_some((device, index))
+    }
+
+    /// Clamp a requested per-app level to the mixer range; None when the
+    /// stream is gone or the request is not a number.
+    pub fn app_volume_choice(&self, stream: u64, percent: f64) -> Option<(u64, f64)> {
+        (percent.is_finite() && self.app_volumes.iter().any(|a| a.stream == stream))
+            .then(|| (stream, percent.clamp(0.0, APP_VOLUME_MAX)))
+    }
 }
 
 impl AudioState {
@@ -284,6 +340,25 @@ impl AudioState {
             {
                 snapshot.source = node_level(object);
             }
+            if class == "Stream/Output/Audio" {
+                if let Some((percent, muted)) = node_level(object) {
+                    snapshot.app_volumes.push(AppVolume {
+                        stream: id,
+                        name: props["application.name"]
+                            .as_str()
+                            .or_else(|| props["media.name"].as_str())
+                            .unwrap_or("Application")
+                            .to_owned(),
+                        percent,
+                        muted,
+                    });
+                }
+            }
+            if class == "Audio/Source" {
+                snapshot
+                    .inputs
+                    .extend(self.ports(id, object, default_source.as_deref(), "Input"));
+            }
             if class != "Audio/Sink" {
                 continue;
             }
@@ -295,61 +370,126 @@ impl AudioState {
                     _ => None,
                 };
             }
-            let name = props["node.description"]
-                .as_str()
-                .or_else(|| props["node.nick"].as_str())
-                .unwrap_or("Audio Output");
-            let device_id = number(&props["device.id"]);
-            let profile_device = number(&props["card.profile.device"]);
-            let mut routes = Vec::new();
-            if let (Some(device_id), Some(profile_device)) = (device_id, profile_device) {
-                if let Some(device) = self.objects.get(&device_id) {
-                    let params = &device["info"]["params"];
-                    for route in params["EnumRoute"].as_array().into_iter().flatten() {
-                        if route["direction"] != "Output"
-                            || route["available"] == "no"
-                            || !route["devices"].as_array().is_some_and(|ids| {
-                                ids.iter().any(|v| number(v) == Some(profile_device))
-                            })
-                        {
-                            continue;
-                        }
-                        let Some(index) = number(&route["index"]) else {
-                            continue;
-                        };
-                        let selected = is_default_sink
-                            && params["Route"].as_array().is_some_and(|r| {
-                                r.iter().any(|r| {
-                                    number(&r["index"]) == Some(index)
-                                        && number(&r["device"]) == Some(profile_device)
-                                })
-                            });
-                        let port = route["description"]
-                            .as_str()
-                            .or_else(|| route["name"].as_str())
-                            .unwrap_or("Output");
-                        routes.push(Output {
-                            sink: id,
-                            device: Some(device_id),
-                            route: Some((index, profile_device)),
-                            name: format!("{port} – {name}"),
-                            selected,
-                        });
-                    }
-                }
+            snapshot
+                .outputs
+                .extend(self.ports(id, object, default_sink.as_deref(), "Output"));
+        }
+        snapshot.profiles = self.device_profiles();
+        snapshot
+    }
+
+    fn device_profiles(&self) -> Vec<DeviceProfiles> {
+        let mut out = Vec::new();
+        for (&id, object) in &self.objects {
+            let params = &object["info"]["params"];
+            if object["type"].as_str() != Some("PipeWire:Interface:Device") {
+                continue;
             }
-            if routes.is_empty() {
-                routes.push(Output {
-                    sink: id,
-                    device: None,
-                    route: None,
-                    name: name.to_owned(),
-                    selected: is_default_sink,
+            let current = params["Profile"]
+                .as_array()
+                .and_then(|p| p.first())
+                .and_then(|p| number(&p["index"]));
+            let profiles: Vec<Profile> = params["EnumProfile"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["available"] != "no")
+                .filter_map(|p| {
+                    let index = number(&p["index"])?;
+                    Some(Profile {
+                        index,
+                        name: p["description"]
+                            .as_str()
+                            .or_else(|| p["name"].as_str())?
+                            .to_owned(),
+                        selected: current == Some(index),
+                    })
+                })
+                .collect();
+            if !profiles.is_empty() {
+                let props = &object["info"]["props"];
+                out.push(DeviceProfiles {
+                    device: id,
+                    name: props["device.description"]
+                        .as_str()
+                        .or_else(|| props["device.nick"].as_str())
+                        .unwrap_or("Audio Device")
+                        .to_owned(),
+                    profiles,
                 });
             }
-            snapshot.outputs.extend(routes);
         }
-        snapshot
+        out
+    }
+
+    /// Ports of one sink or source node: one entry per available route of
+    /// its device in `direction`, or the bare node when it has none.
+    fn ports(
+        &self,
+        id: u64,
+        object: &Value,
+        default: Option<&str>,
+        direction: &str,
+    ) -> Vec<Output> {
+        let props = &object["info"]["props"];
+        let is_default = default.is_some() && props["node.name"].as_str() == default;
+        let name = props["node.description"]
+            .as_str()
+            .or_else(|| props["node.nick"].as_str())
+            .unwrap_or(if direction == "Input" {
+                "Audio Input"
+            } else {
+                "Audio Output"
+            });
+        let device_id = number(&props["device.id"]);
+        let profile_device = number(&props["card.profile.device"]);
+        let mut routes = Vec::new();
+        if let (Some(device_id), Some(profile_device)) = (device_id, profile_device) {
+            if let Some(device) = self.objects.get(&device_id) {
+                let params = &device["info"]["params"];
+                for route in params["EnumRoute"].as_array().into_iter().flatten() {
+                    if route["direction"] != direction
+                        || route["available"] == "no"
+                        || !route["devices"].as_array().is_some_and(|ids| {
+                            ids.iter().any(|v| number(v) == Some(profile_device))
+                        })
+                    {
+                        continue;
+                    }
+                    let Some(index) = number(&route["index"]) else {
+                        continue;
+                    };
+                    let selected = is_default
+                        && params["Route"].as_array().is_some_and(|r| {
+                            r.iter().any(|r| {
+                                number(&r["index"]) == Some(index)
+                                    && number(&r["device"]) == Some(profile_device)
+                            })
+                        });
+                    let port = route["description"]
+                        .as_str()
+                        .or_else(|| route["name"].as_str())
+                        .unwrap_or(direction);
+                    routes.push(Output {
+                        sink: id,
+                        device: Some(device_id),
+                        route: Some((index, profile_device)),
+                        name: format!("{port} – {name}"),
+                        selected,
+                    });
+                }
+            }
+        }
+        if routes.is_empty() {
+            routes.push(Output {
+                sink: id,
+                device: None,
+                route: None,
+                name: name.to_owned(),
+                selected: is_default,
+            });
+        }
+        routes
     }
 }
 
@@ -700,5 +840,54 @@ mod tests {
         });
         assert_eq!(scan.mute_required, BTreeSet::from([50]));
         assert!(scan.muted_now.is_empty());
+    }
+
+    #[test]
+    fn mixer_lists_inputs_profiles_and_app_volumes_and_refuses_missing_targets() {
+        let mut s = AudioState::default();
+        feed(
+            &mut s,
+            json!([
+                {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[
+                    {"subject":0,"key":"default.audio.source","value":{"name":"mic"}}]},
+                {"id":49,"info":{"props":{"media.class":"Audio/Source","node.name":"mic","node.description":"Built-in Mic","device.id":"40","card.profile.device":1},"params":{"Props":[{"channelVolumes":[0.125],"mute":false}]}}},
+                {"id":40,"type":"PipeWire:Interface:Device","info":{"props":{"device.description":"Built-in Audio"},"params":{
+                    "EnumRoute":[
+                        {"index":3,"direction":"Input","description":"Microphone","devices":[1]},
+                        {"index":5,"direction":"Input","description":"Line In","available":"no","devices":[1]}],
+                    "Route":[{"index":3,"device":1}],
+                    "EnumProfile":[{"index":0,"name":"off"},{"index":1,"description":"Duplex"},{"index":2,"name":"gone","available":"no"}],
+                    "Profile":[{"index":1}]}}},
+                {"id":70,"info":{"state":"running","props":{"media.class":"Stream/Output/Audio","application.name":"Player"},"params":{"Props":[{"channelVolumes":[0.512],"mute":true}]}}}
+            ]),
+        );
+        let a = s.snapshot();
+        assert_eq!(a.inputs.len(), 1);
+        assert!(a.inputs[0].selected);
+        assert_eq!(a.inputs[0].route, Some((3, 1)));
+        assert_eq!(a.profiles.len(), 1);
+        let names: Vec<_> = a.profiles[0]
+            .profiles
+            .iter()
+            .map(|p| (p.index, p.selected))
+            .collect();
+        assert_eq!(names, [(0, false), (1, true)]);
+        assert_eq!(a.app_volumes.len(), 1);
+        assert_eq!(a.app_volumes[0].name, "Player");
+        assert!((a.app_volumes[0].percent - 80.0).abs() < 1e-9 && a.app_volumes[0].muted);
+        // Negative controls: unavailable profile, missing device or stream.
+        assert_eq!(a.profile_choice(40, 0), Some((40, 0)));
+        assert_eq!(a.profile_choice(40, 2), None);
+        assert_eq!(a.profile_choice(41, 0), None);
+        assert_eq!(a.app_volume_choice(70, 500.0), Some((70, APP_VOLUME_MAX)));
+        assert_eq!(a.app_volume_choice(70, -3.0), Some((70, 0.0)));
+        assert_eq!(a.app_volume_choice(71, 50.0), None);
+        assert_eq!(a.app_volume_choice(70, f64::NAN), None);
+        // The device unplugged: the choice is refused, state is otherwise unchanged.
+        feed(&mut s, json!([{"id":40,"info":null}]));
+        let b = s.snapshot();
+        assert!(b.profiles.is_empty());
+        assert_eq!(b.profile_choice(40, 0), None);
+        assert_eq!(b.app_volumes, a.app_volumes);
     }
 }
