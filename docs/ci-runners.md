@@ -85,7 +85,8 @@ run by itself, so labelling never cancels a run in progress.
 
 | Runner (when opted in) | Lanes |
 | --- | --- |
-| `tuna-ci-24.04` | select-lanes, check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger, docs-shots and ci-gate |
+| `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
+| `tuna-ci-24.04`, whatever `CI_RUNNERS` | select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
 | GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
@@ -108,16 +109,24 @@ Why the always-hosted lanes stay hosted:
   with a `packages: write` token. Publishing stays on GitHub's ephemeral VMs
   so a compromised long-lived node (or its shared image store) can never
   sign or push a release image.
-- **select-lanes, native-reference-context, parity-ledger, docs-shots and
-  ci-gate** run for seconds to a few minutes (git, Python, artifacts,
+- **native-reference-context, parity-ledger and docs-shots** (and, before
+  `&runner-light`, select-lanes and ci-gate) run for seconds to a few minutes (git, Python, artifacts,
   shellcheck, jq). On 26-27 Nov 2026, on the old fixed pool, they waited 35
   to 131 minutes for a self-hosted slot, so they were pinned to GitHub-hosted
   runners. In December 2026 the hosted side became the bottleneck instead:
   org-wide hosted queues of several hundred runs held select-lanes and
   ci-gate for hours while the autoscaling karnataka scale set sat idle. They
-  now follow `&runner-24` like check (merge groups stay hosted), so the
-  routing for every movable job lives in one expression (select-lanes holds
-  the anchor).
+  follow `&runner-24` like check (merge groups stay hosted), so the routing
+  for every movable job lives in one expression (check holds the anchor).
+- **select-lanes, ci-gate and pr-gate** take `&runner-light`: the pool for
+  every repository run (merge groups, drafts and bot pull requests
+  included) even while `CI_RUNNERS` is `hosted`. On 19 Dec 2026, with 60 to
+  120 runs in the org's hosted queue, select-lanes and the required ci-gate
+  each waited there while the pool sat idle. Forks stay hosted. Setting the
+  repository variable `CI_LIGHT_RUNNERS` to `hosted` sends the three back
+  to `ubuntu-24.04`, for example while the pool is down: the required
+  ci-gate runs on this alias, so a pool outage holds every merge until the
+  variable is set.
 
 The required `gdm51-native-package` factory remains GitHub-hosted and feeds
 only the ordinary lifecycle images' final GDM overlay and fresh-account
@@ -252,7 +261,7 @@ it can affect:
   minutes are free for this public repository, and with 180 hosted runners
   the 10-15 minutes `check` takes (run 42332450103: `cargo test` 194 s,
   `maintained-media-tests` 69 s, apt 52 s) were pure delay on every proof
-  run. `ci-gate` still fails when `check` does. `desktop-proofs` and
+  run. The gates still fail when `check` does. `desktop-proofs` and
   `gtk-shell` check out the event commit `check` tests, and wait for `check`
   to finish just before their admission steps, which still require this
   run attempt's `check` to have succeeded.
@@ -306,15 +315,17 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   `sccache --show-stats`. Uploaded artifacts are kept only in
   the run's workspace. A job needing `github.token`, a secret or another
   job's artifacts cannot run there (the test rejects one).
-- In `ci`, `check` is skipped on `pull_request` and `ci-gate` accepts that.
-  `parity-ledger` reads `check`'s cargo test list, so a pull request that
-  selects it runs `pr-test-list` (`check`'s build steps, by YAML alias) for
-  the list. Push, schedule, dispatch and merge groups still run `check` in
-  `ci`.
-- `tuna-check` and `ci-gate` are both required: `ci-gate` for the proof
-  lanes, which still run here. Setting the repository variable
-  `CI_CHECK_ON_GITHUB` to `true` runs `check` in `ci` again (for example
-  while the cluster is down); `tuna-check` must then stop being required.
+- In `ci`, `check` is skipped on `pull_request` and `merge_group`, which
+  `tuna-check` covers, and the gates accept that. `parity-ledger` reads
+  `check`'s cargo test list, so a pull request or group that selects it
+  runs `pr-test-list` (`check`'s build steps, by YAML alias) for the list.
+  Push, schedule and dispatch still run `check` in `ci`.
+- `tuna-check` and `ci-gate` are both required; see
+  [The required ci-gate](#the-required-ci-gate). Setting the repository
+  variable `CI_CHECK_ON_GITHUB` to `true` runs `check` in `ci` again (for
+  example while the cluster is down), and the required `ci-gate` then waits
+  for it; `tuna-check` must then stop being required. Leaving the variable
+  set while the cluster is up runs `check` twice per pull request.
 - Logs: the check's details link, or
   `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
   `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
@@ -327,14 +338,37 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 `colour-native` and `marlin-vm` need `/dev/kvm` or `/dev/dri`
 (karnataka has KubeVirt and both devices; a later phase).
 
+## The required ci-gate
+
+Ruleset 28229332 requires `Pipelines as Code CI / tuna-check` and
+`ci-gate`. On a pull request or merge group, the check named `ci-gate` is
+the job `pr-gate`. It needs only `select-lanes` and `check`, and `check` is
+skipped there unless `CI_CHECK_ON_GITHUB=true`. It runs on `&runner-light`.
+The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
+those events. On push, schedule and dispatch it reports as `ci-gate`,
+where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
+`pr-gate` is skipped. Each job's `name:` expression picks its name for the
+event. `FastRequiredGate` in `scripts/lib/ci-select-lanes-tests.py` checks
+that each event reports exactly one `ci-gate`.
+
+The proof lanes (gtk-shell, journey, the package lanes, marlin-vm and the
+other KVM/DRM lanes) still run on GitHub for every selected pull request
+and show red on `proof-lanes`. They no longer hold a merge: their hosted
+queue time (up to hours in December 2026) was the merge latency. A
+regression they catch shows on the pull request and on the push battery
+after the merge. To make them block merges again, require `proof-lanes` in
+the ruleset next to `ci-gate`.
+
 ## What a merge group runs
 
 The merge queue requires `ci-gate` on each merge group (ruleset 28229332).
-A group runs a fixed fast battery, not every lane: `select-lanes`, `check`
-and `gtk-shell-smoke`, which runs beside `check`. Both run on GitHub-hosted
-`ubuntu-24.04`, not the self-hosted pool: pull request runs kept every
-self-hosted slot busy, and a group's `check` waited over 40 minutes for one
-(27 Nov 2026). The
+A group runs a fixed fast battery, not every lane: `select-lanes`,
+`gtk-shell-smoke`, and `check` on Pipelines-as-Code (`tuna-check`; `ci`
+runs `check` for a group only when `CI_CHECK_ON_GITHUB=true`). The smoke
+runs on GitHub-hosted `ubuntu-24.04`, not the self-hosted pool: pull request
+runs kept every self-hosted slot busy, and a group's `check` waited over 40
+minutes for one (27 Nov 2026). It reports through `proof-lanes`, not the
+required `ci-gate`. The
 smoke is one nested GTK session, `scripts/tuna-gtk-shell-proof
 --smoke-only`: the session starts, the bar maps (`G-PANEL`, `A11Y-PANEL`),
 three app windows map (`G-WINDOWS`), the overview opens and picks one
