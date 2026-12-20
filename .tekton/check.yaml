@@ -30,10 +30,6 @@ spec:
     # the clone step alone can take ~1h when the cluster is slow, so the
     # budget must cover a slow clone plus a ~25m check.
     pipeline: 120m
-    # Without this the check TaskRun fell back to the cluster's 1h default
-    # and died with TaskRunTimeout ("failed to finish within 1h0m0s") long
-    # before the pipeline budget; give it the whole pipeline budget.
-    tasks: 120m
   workspaces:
     - name: source
       volumeClaimTemplate:

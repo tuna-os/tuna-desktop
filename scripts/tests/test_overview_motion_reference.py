@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'tuna-overview-motion-reference'
+SAMPLER = Path(__file__).resolve().parents[2] / 'tests' / 'gnome-reference' / 'overview-motion.js'
 FIXTURE = Path(__file__).resolve().parent / 'fixtures' / 'overview-motion'
 
 
@@ -74,10 +75,27 @@ class OverviewMotionReference(unittest.TestCase):
         settled = json.loads(out.read_text())['directions']['close']['settled']
         self.assertEqual(settled, {'card': None, 'overview_visible': False})
 
-    def test_accepts_close_settled_shaped_like_the_sampler_output(self):
+    def test_sampler_record_without_card_carries_the_overview_block(self):
+        """Run the sampler's own record() with stubbed Main/stage/St; its
+        card-less result must feed the validator's close-settled check."""
+        js = SAMPLER.read_text()
+        start = js.index('function find(')
+        end = js.index('async function screenshot(')
+        harness = (
+            "class Widget {}\n"
+            "const St = {Widget};\n"
+            "const Main = {overview: {visible: false, _overview: {controls: {_stateAdjustment: {value: 0}}}}};\n"
+            "const global = {stage: {get_children: () => []}};\n"
+            + js[start:end] +
+            "\nprocess.stdout.write(JSON.stringify(record()));\n")
+        done = subprocess.run(['node', '--input-type=module', '-e', harness],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rec = json.loads(done.stdout)
+        self.assertIsNone(rec['card'])
+        self.assertEqual(rec['overview'], {'visible': False, 'animation_progress': 0})
         raw = copy.deepcopy(self.raw)
-        raw['settled']['close'] = {'png': 'overview-close-settled.png', 'card': None,
-                                   'overview': {'visible': False, 'animation_progress': 0}}
+        raw['settled']['close'].update(rec)
         done, _ = self.run_script(raw)
         self.assertEqual(done.returncode, 0, done.stderr)
 
