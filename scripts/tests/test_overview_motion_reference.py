@@ -74,6 +74,13 @@ class OverviewMotionReference(unittest.TestCase):
         settled = json.loads(out.read_text())['directions']['close']['settled']
         self.assertEqual(settled, {'card': None, 'overview_visible': False})
 
+    def test_accepts_close_settled_shaped_like_the_sampler_output(self):
+        raw = copy.deepcopy(self.raw)
+        raw['settled']['close'] = {'png': 'overview-close-settled.png', 'card': None,
+                                   'overview': {'visible': False, 'animation_progress': 0}}
+        done, _ = self.run_script(raw)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_rejects_close_settled_without_card_when_overview_visible(self):
         def mutate(r):
             r['settled']['close'].update(card=None, overview={'visible': True})
