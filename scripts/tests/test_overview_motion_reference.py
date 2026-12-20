@@ -66,6 +66,24 @@ class OverviewMotionReference(unittest.TestCase):
     def test_rejects_no_card(self):
         self.rejects(lambda r: r['samples']['open'][1].update(card=None), 'no workspace card')
 
+    def test_accepts_close_settled_without_card_when_overview_hidden(self):
+        raw = copy.deepcopy(self.raw)
+        raw['settled']['close'].update(card=None, overview={'visible': False})
+        done, out = self.run_script(raw)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        settled = json.loads(out.read_text())['directions']['close']['settled']
+        self.assertEqual(settled, {'card': None, 'overview_visible': False})
+
+    def test_rejects_close_settled_without_card_when_overview_visible(self):
+        def mutate(r):
+            r['settled']['close'].update(card=None, overview={'visible': True})
+        self.rejects(mutate, 'close settled: no workspace card')
+
+    def test_rejects_open_settled_without_card(self):
+        def mutate(r):
+            r['settled']['open'].update(card=None, overview={'visible': False})
+        self.rejects(mutate, 'open settled: no workspace card')
+
     def test_rejects_missing_transitions(self):
         self.rejects(lambda r: r['transitions'].pop('open'), 'open: no transitions')
 
