@@ -651,6 +651,19 @@ impl Pointer {
         }
     }
 
+    /// The client cursor request that stays in force once pointer focus
+    /// may have moved. A request belongs to the focus it was made for
+    /// (wl_pointer.set_cursor is answered to an enter): a surface that
+    /// hid the cursor (a video player) must not leave it hidden over the
+    /// next surface, which has yet to answer its own enter (#1895).
+    pub fn status_after_focus(status: CursorImageStatus, focus_changed: bool) -> CursorImageStatus {
+        if focus_changed {
+            CursorImageStatus::default_named()
+        } else {
+            status
+        }
+    }
+
     /// The pointer on the lock screen (#1879): the lock client's own
     /// request once the pointer is on its surface, else the default
     /// arrow. Nothing from the session behind the lock shows over it: not
@@ -2167,6 +2180,20 @@ mod tests {
         assert_eq!(
             Pointer::resolve(&CursorImageStatus::Hidden, None, true),
             Pointer::Hidden
+        );
+    }
+
+    /// #1895: a player's hidden cursor request ends with its focus, so
+    /// the next surface (or the same one re-entered) shows the arrow
+    /// until it asks otherwise, while motion within one focus keeps it.
+    #[test]
+    fn hidden_request_does_not_outlive_pointer_focus() {
+        let kept = Pointer::status_after_focus(CursorImageStatus::Hidden, false);
+        assert_eq!(Pointer::resolve(&kept, None, true), Pointer::Hidden);
+        let moved = Pointer::status_after_focus(CursorImageStatus::Hidden, true);
+        assert_eq!(
+            Pointer::resolve(&moved, None, true),
+            Pointer::Named(CursorIcon::Default, "client")
         );
     }
 
