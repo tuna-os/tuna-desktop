@@ -5,9 +5,9 @@
 //! The caller is identified from `/proc/<pid>/root/.flatpak-info` ([`caller`]);
 //! the decisions live in [`core`]; [`service`] is the bus interface.
 //! The binary serves the interface with [`host::HostBackend`], which keeps
-//! grants in the permission store and fails closed otherwise: with no
-//! consent dialog yet, an app without a grant is refused and no account is
-//! reported.
+//! grants in the permission store and queries `org.tunaos.Identity1`;
+//! consent (shell dialog) and `SignIn` (browser launch) still fail closed:
+//! an app without a grant is refused.
 //! Follow-ups: the shell consent dialog, the Settings → Apps revocation
 //! row, the browser OAuth device flow behind `SignIn`, and the Flatpak
 //! test-app journey. No proof lane runs the binary yet.
