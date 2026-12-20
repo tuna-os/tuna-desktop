@@ -288,9 +288,11 @@ def run(qmp, agent_factory, out, image, inventory, vm):
                     'graphics': latest['cases'][case].get('graphics'),
                 }
 
+    initialized = False
     try:
         attempted = True
         latest = invoke('init', pid=owner['pid'], start_ticks=owner['start_ticks'], uid=owner['uid'], sha256=expected)
+        initialized = True
         facts(latest)
         ready_deadline = min(deadline, time.monotonic() + 30)
         while not latest['proof_instance'].get('ready'):
@@ -335,14 +337,29 @@ def run(qmp, agent_factory, out, image, inventory, vm):
                 receipt['guest'] = latest
                 if not transport_safe:
                     raise RuntimeError('finite root action departure unconfirmed; VM must retire without new QGA stream')
+                if not initialized:
+                    # Init failed: keep the DRM evidence the helper left behind
+                    # so the failure names its counts and virgl state.
+                    inventory_path = destination / 'explicit-sync-drm-inventory.json'
+                    try:
+                        fetch_file('_proof', 'explicit-sync-drm-inventory.json', inventory_path)
+                    except (OSError, RuntimeError, ValueError, TimeoutError, KeyError, TypeError):
+                        inventory_path.unlink(missing_ok=True)
                 cleanup_deadline = time.monotonic() + 25
                 while True:
-                    latest = invoke('cleanup', bounded=False)
+                    try:
+                        latest = invoke('cleanup', bounded=False)
+                    except RuntimeError as cleanup_error:
+                        if not initialized and 'initialize did not complete' in str(cleanup_error):
+                            latest = None  # nothing was created; the init failure stands
+                            break
+                        raise
                     if latest['active'] is None:
                         break
                     if time.monotonic() >= cleanup_deadline:
                         raise RuntimeError('native worker retirement unconfirmed; VM must retire')
                     time.sleep(0.02)
+            if attempted and latest is not None:
                 receipt['guest'] = latest
                 proof_cleanup = latest.get('proof_instance_cleanup', {})
                 receipt['proof_instance_cleanup'] = proof_cleanup

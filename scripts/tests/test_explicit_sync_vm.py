@@ -146,7 +146,7 @@ def make_guest_state(nonce, image, owner, proof_pid=234, seatd_pid=233):
 
 
 class HostTransportBoundaries(unittest.TestCase):
-    def exercise(self, uncertain):
+    def exercise(self, uncertain, uninitialized=False):
         with tempfile.TemporaryDirectory() as directory:
             calls = []
             acquisitions = []
@@ -160,6 +160,8 @@ class HostTransportBoundaries(unittest.TestCase):
                     if operation == 'init':
                         self.guest_exec_state = 'unknown' if uncertain else 'none'
                         raise TimeoutError('test finite request failure')
+                    if uninitialized and operation == 'cleanup':
+                        raise RuntimeError('guest lifecycle explicit-sync failed (exit=1): {"message": "initialize did not complete"}')
                     return {'active': None, 'cases': {}, 'proof_instance_cleanup': {'compositor_reaped': True, 'seatd_reaped': True}}
 
                 def close(self):
@@ -200,8 +202,14 @@ class HostTransportBoundaries(unittest.TestCase):
 
     def test_known_terminal_failure_still_runs_finite_cleanup(self):
         calls, receipt = self.exercise(False)
-        self.assertEqual([call[1] for call in calls], ['init', 'cleanup'])
+        self.assertEqual([call[1] for call in calls], ['init', 'file', 'cleanup'])
         self.assertNotIn('cleanup_failure', receipt)
+
+    def test_cleanup_after_failed_init_is_not_a_second_failure(self):
+        calls, receipt = self.exercise(False, uninitialized=True)
+        self.assertEqual([call[1] for call in calls], ['init', 'file', 'cleanup'])
+        self.assertNotIn('cleanup_failure', receipt)
+        self.assertIn('test finite request failure', receipt['failure'])
 
 
 class SecondCompositorDisambiguation(unittest.TestCase):
@@ -577,6 +585,88 @@ class FailureRecordTests(unittest.TestCase):
             self.assertTrue(valid(record), record)
         self.assertFalse(valid({**record, 'stage': 'state-read'}))
         self.assertFalse(valid({**record, 'extra': 1}))
+
+
+class FailureMessageTests(unittest.TestCase):
+    def setUp(self):
+        import contextlib
+        self.original_locked = guest.locked
+        guest.locked = lambda directory: contextlib.nullcontext()  # needs root ownership otherwise
+
+    def tearDown(self):
+        guest.locked = self.original_locked
+
+    def sysfs_without_render(self, root):
+        virtio_dev = root / 'devices/virtio0'
+        (root / 'drivers/virtio_gpu').mkdir(parents=True)
+        virtio_dev.mkdir(parents=True)
+        (virtio_dev / 'driver').symlink_to(root / 'drivers/virtio_gpu')
+        sysfs = root / 'class_drm'
+        (sysfs / 'card0').mkdir(parents=True)
+        (sysfs / 'card0/device').symlink_to(virtio_dev)
+        return sysfs
+
+    def test_render_node_failure_message_reaches_validator(self):
+        import vm_guest_agent
+        key, valid = vm_guest_agent.FAILURE_RECORDS['explicit-sync']
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                guest.drm_inventory(self.sysfs_without_render(Path(directory)))
+            except RuntimeError as caught:
+                error = caught
+                record = guest.failure_record(caught)
+        self.assertIn('expected one virtio_gpu render node, found 0', record['message'])
+        self.assertIn('cards=1 renders=0 virtio_cards=1', record['message'])
+        self.assertEqual(error.inventory['counts'], 'cards=1 renders=0 virtio_cards=1')
+        self.assertTrue(valid(record), record)
+        self.assertEqual(key, 'explicit_sync_error')
+
+    def test_message_bounds_and_ascii_enforced(self):
+        import vm_guest_agent
+        valid = vm_guest_agent.valid_explicit_sync_error
+        record = guest.failure_record(RuntimeError('x' * 500 + '\u00e9\n'))
+        self.assertEqual(len(record['message']), 200)
+        self.assertTrue(valid(record))
+        self.assertEqual(guest.failure_record(RuntimeError('caf\u00e9\n'))['message'], 'caf??')
+        self.assertFalse(valid({**record, 'message': 'x' * 201}))
+        self.assertFalse(valid({**record, 'message': 'caf\u00e9'}))
+        self.assertFalse(valid({**record, 'message': 'line\nbreak'}))
+        self.assertFalse(valid({**record, 'message': 5}))
+
+    def test_dispatch_after_failed_init_names_the_cause(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nonce = 'b' * 32
+            (root / nonce).mkdir()
+            original = guest.ROOT
+            guest.ROOT = root
+            try:
+                with self.assertRaisesRegex(RuntimeError, 'initialize did not complete'):
+                    guest.dispatch('state', {'nonce': nonce})
+                with self.assertRaisesRegex(RuntimeError, 'initialize did not complete'):
+                    guest.dispatch('cleanup', {'nonce': nonce})
+            finally:
+                guest.ROOT = original
+
+    def test_failed_init_inventory_is_readable_without_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nonce = 'c' * 32
+            (root / nonce).mkdir()
+            error = RuntimeError('expected one virtio_gpu render node, found 0 (x)')
+            error.inventory = {'cards': [], 'renders': [], 'counts': 'x'}
+            original = guest.ROOT
+            guest.ROOT = root
+            try:
+                guest.record_inventory_failure(root / nonce, error)
+                part = guest.dispatch('file', {'nonce': nonce, 'case': '_proof',
+                                               'name': guest.INVENTORY_FILE, 'offset': 0})
+            finally:
+                guest.ROOT = original
+            data = json.loads(base64.b64decode(part['data']))
+            self.assertEqual(data['counts'], 'x')
+            self.assertIn('virtio_kernel_log', data)
+            self.assertIn('explicit-sync-drm-inventory.json', guest.PROOF_LOGS)
 
 
 if __name__ == '__main__':

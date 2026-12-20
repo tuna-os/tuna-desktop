@@ -209,13 +209,17 @@ def valid_tour_public_ui_error(value):
 def valid_explicit_sync_error(value):
     """tuna-explicit-sync-guest's failure record: always the unstaged
     observation-exception code, a fixed type, bounded errno/returncode and
-    the helper's own (function, line) frames."""
+    the helper's own (function, line) frames and an optional message of at
+    most 200 printable-ASCII characters."""
     oserrors = {"OSError", "FileNotFoundError", "PermissionError", "ProcessLookupError"}
     types = oserrors | {"RuntimeError", "ValueError", "TypeError", "KeyError", "IndexError",
                         "AttributeError", "StopIteration", "JSONDecodeError", "UnicodeDecodeError",
                         "CalledProcessError", "TimeoutExpired", "OtherError"}
     base = {"stage", "exception_type", "code", "frames"}
-    if type(value) is not dict or not base <= set(value) or not set(value) <= base | {"errno", "returncode"}:
+    if type(value) is not dict or not base <= set(value) or not set(value) <= base | {"errno", "returncode", "message"}:
+        return False
+    if "message" in value and (type(value["message"]) is not str or len(value["message"]) > 200
+                               or any(not " " <= c <= "~" for c in value["message"])):
         return False
     if (value["stage"] != "unstaged" or value["code"] != "observation-exception"
             or type(value["exception_type"]) is not str or value["exception_type"] not in types):

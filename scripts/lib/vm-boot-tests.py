@@ -5515,7 +5515,12 @@ class InventoryProcessRaces(unittest.TestCase):
         self.assertEqual(message, "guest lifecycle explicit-sync failed (exit=1): " + json.dumps(record))
         self.assertEqual(log, "tuna-vm-lane: explicit-sync failure " + json.dumps(record) + "\n")
         generic = "guest lifecycle explicit-sync failed (exit=1)"
-        for value in (None, {}, {**record, "message": "private"}, {**record, "stage": "state-read"},
+        with_message = {**record, "message": "expected one virtio_gpu render node, found 0 (cards=1)"}
+        message, log = self.transport(json.dumps({"explicit_sync_error": with_message}), action="explicit-sync")
+        self.assertIn("expected one virtio_gpu render node, found 0", message)
+        self.assertIn("expected one virtio_gpu render node, found 0", log)
+        for value in (None, {}, {**record, "message": "x" * 201}, {**record, "message": "caf\u00e9"},
+                      {**record, "message": 7}, {**record, "stage": "state-read"},
                       {**record, "exception_type": "private"}):
             with self.subTest(value=value):
                 output = json.dumps({"explicit_sync_error": value})

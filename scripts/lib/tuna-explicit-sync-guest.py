@@ -40,7 +40,8 @@ CASES = ('ordering', 'destroy', 'unmap', 'disconnect', 'surface-exists', 'invali
 CHECKPOINTS = ('red-presented', 'green-blocked', 'green-presented', 'blue-presented')
 ARTIFACTS = ('events.jsonl', 'stderr.log', 'default-format-table.bin', 'surface-format-table.bin',
              'producer-red.ppm', 'producer-green.ppm', 'producer-blue.ppm', 'producer-legacy-v3-red.ppm')
-PROOF_LOGS = ('proof-compositor.log', 'seatd.log')
+INVENTORY_FILE = 'explicit-sync-drm-inventory.json'
+PROOF_LOGS = ('proof-compositor.log', 'seatd.log', INVENTORY_FILE)
 SCHEMAS = {'init': {'nonce', 'pid', 'start_ticks', 'uid', 'sha256'},
            'start': {'nonce', 'case'}, 'state': {'nonce'}, 'finish': {'nonce'}, 'cleanup': {'nonce'},
            'file': {'nonce', 'case', 'name', 'offset'}}
@@ -186,6 +187,33 @@ def read_optional(path):
         return None
 
 
+def virtio_kernel_log(limit=40):
+    """At most `limit` kernel log lines naming virtio_gpu or virgl (shows
+    whether virgl 3D was negotiated; without it no renderD node exists)."""
+    for command in (['journalctl', '-k', '--no-pager', '-o', 'short-monotonic'], ['dmesg']):
+        try:
+            text = subprocess.run(command, capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = [line[:300] for line in text.splitlines()
+                 if re.search('virtio_gpu|virgl', line, re.IGNORECASE)]
+        if lines:
+            return lines[-limit:]
+    return []
+
+
+def record_inventory_failure(directory, error):
+    """Best effort: the lane copies this file even though init failed."""
+    inventory = getattr(error, 'inventory', None)
+    if inventory is None:
+        return
+    inventory = dict(inventory, message=str(error), virtio_kernel_log=virtio_kernel_log())
+    path = directory / INVENTORY_FILE
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(inventory, stream, indent=2)
+
+
 def drm_inventory(sysfs_root=Path('/sys/class/drm')):
     """Enumerate DRM cards, connectors, and render nodes from sysfs."""
     cards = []
@@ -223,13 +251,20 @@ def drm_inventory(sysfs_root=Path('/sys/class/drm')):
                 'driver': driver,
             })
     virtio_cards = [row for row in cards if row['driver'] == 'virtio_gpu']
+    counts = f'cards={len(cards)} renders={len(renders)} virtio_cards={len(virtio_cards)}'
+
+    def refuse(message):
+        error = RuntimeError(f'{message} ({counts})')
+        error.inventory = {'cards': cards, 'renders': renders, 'counts': counts}
+        raise error
+
     if len(virtio_cards) != 1:
-        raise RuntimeError(f'expected one virtio_gpu DRM card, found {len(virtio_cards)}')
+        refuse(f'expected one virtio_gpu DRM card, found {len(virtio_cards)}')
     virtio_card = virtio_cards[0]
     virtio_renders = [row for row in renders
                       if row['driver'] == 'virtio_gpu' and row['device_real'] == virtio_card['device_real']]
     if len(virtio_renders) != 1:
-        raise RuntimeError(f'expected one virtio_gpu render node, found {len(virtio_renders)}')
+        refuse(f'expected one virtio_gpu render node, found {len(virtio_renders)}')
     return {'cards': cards, 'renders': renders,
             'virtio_card': virtio_card, 'virtio_render': virtio_renders[0]}
 
@@ -366,7 +401,11 @@ def probe_proof_ready(directory, state):
     proof_held = held_drm_paths(proof_pid)
     if proof['gpu']['card'] not in proof_held or display['gpu']['card'] in proof_held:
         raise RuntimeError('proof compositor DRM fds do not match virtio-only binding')
-    drm = drm_inventory()
+    try:
+        drm = drm_inventory()
+    except RuntimeError as error:
+        record_inventory_failure(directory, error)
+        raise
     virtio_card = drm['virtio_card']
     if not any(conn['status'] == 'connected' and conn['enabled'] == 'enabled'
                for conn in virtio_card['connectors']):
@@ -408,7 +447,11 @@ def initialize(value):
     if not SEATD.is_file() or not SHELL_BIN.is_file():
         raise RuntimeError('seatd or tuna-shell-gtk missing')
 
-    drm = drm_inventory()
+    try:
+        drm = drm_inventory()
+    except RuntimeError as error:
+        record_inventory_failure(directory, error)
+        raise
     virtio_card = drm['virtio_card']
     virtio_render = drm['virtio_render']
     display_held = held_drm_paths(owner['pid'])
@@ -928,6 +971,10 @@ def dispatch(action, value):
         return initialize(value)
     directory = require_nonce(value['nonce'])
     with locked(directory):
+        if not (directory / 'state.json').exists():
+            if action == 'file' and value['case'] == '_proof' and value['name'] == INVENTORY_FILE:
+                return artifact(directory, value)
+            raise RuntimeError('initialize did not complete')
         state = load(directory)
         if action not in {'cleanup', 'file'}:
             check_owner(state)
@@ -947,8 +994,9 @@ def dispatch(action, value):
 
 
 def failure_record(error):
-    """Fixed type plus this helper's own (function, line) frames; never
-    exception text, argv, paths, subprocess output or locals."""
+    """Fixed type, this helper's own (function, line) frames and a bounded
+    printable-ASCII message (at most 200 characters, anything else '?'); never
+    argv, subprocess output or locals."""
     oserrors = {'OSError', 'FileNotFoundError', 'PermissionError', 'ProcessLookupError'}
     types = oserrors | {'RuntimeError', 'ValueError', 'TypeError', 'KeyError', 'IndexError',
                         'AttributeError', 'StopIteration', 'JSONDecodeError', 'UnicodeDecodeError',
@@ -956,6 +1004,7 @@ def failure_record(error):
     kind = type(error).__name__
     result = {'stage': 'unstaged', 'exception_type': kind if kind in types else 'OtherError',
               'code': 'observation-exception'}
+    result['message'] = ''.join(c if ' ' <= c <= '~' else '?' for c in str(error))[:200]
     number = getattr(error, 'errno', None)
     if kind in oserrors and type(number) is int and 0 <= number <= 4095:
         result['errno'] = number
