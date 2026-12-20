@@ -157,6 +157,10 @@ Notes:
   coordinate when it lands.
   - Upstream has no app-facing protocol yet, so Tuna offers it as a
     user choice in the window menu.
+- **14** is built: `org.tuna.shell.workspaces edge-feedback`. A key step
+  with nowhere to go bumps the strip 0.04 workspace and a swipe stretches
+  at most 0.12; neither moves with animations off or Reduced Motion.
+  Keys the shell owns (Ctrl+Alt+arrows) are not covered yet.
 - **12**: the mockup's low-battery pop-ups stay with gsd-power. Only the
   indicator is in scope.
 

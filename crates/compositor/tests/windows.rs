@@ -1946,6 +1946,26 @@ fn super_page_keys_switch_and_shift_moves_focused() {
     assert_eq!(f.manager.model().focused(), Some(f.id_b));
 }
 
+#[test]
+fn a_workspace_key_with_nowhere_to_go_notes_the_edge() {
+    let mut f = two_windows();
+    let chord = |f: &mut Fixture, key| {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, key);
+        release(&mut f.manager, &mut f.comp, key);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    // Super+PageUp on the first workspace goes nowhere: an edge before it.
+    chord(&mut f, PAGE_UP_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.take_edge_bump(), Some(-1));
+    assert_eq!(f.manager.take_edge_bump(), None);
+    // A key that switches notes nothing.
+    chord(&mut f, PAGE_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), 1);
+    assert_eq!(f.manager.take_edge_bump(), None);
+}
+
 /// One schedule tick's dynamic-workspace compaction, as the runtime
 /// runs it every frame after input and the control poll.
 fn tick_compaction(manager: &mut WindowManager) {
