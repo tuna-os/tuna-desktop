@@ -607,6 +607,8 @@ NO_LANE = [
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).
     "tests/gnome-reference/run.sh",
     "tests/gnome-reference/overview-motion.js",
+    "tests/gnome-reference/workspace-motion.js",
+    ".github/workflows/gnome-motion-reference.yml",
 ]
 
 
