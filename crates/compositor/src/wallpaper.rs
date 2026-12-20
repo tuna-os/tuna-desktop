@@ -540,10 +540,11 @@ struct IdentitySnapshot {
 }
 
 impl IdentitySnapshot {
-    /// Observed again on a timer ([`SAFETY_RECHECK`]): a slideshow, or a
-    /// source no complete watch vouches for.
+    /// Observed again on a timer ([`SAFETY_RECHECK`]): a source no complete
+    /// watch vouches for. A slideshow whose watch is complete is not: its
+    /// pictures are watched, and its clock is [`Wallpaper::clock_deadline`].
     fn timed(&self) -> bool {
-        self.value.timeline.is_some() || !self.watch.as_ref().is_some_and(|watch| watch.complete)
+        !self.watch.as_ref().is_some_and(|watch| watch.complete)
     }
 }
 
@@ -859,25 +860,44 @@ impl Wallpaper {
             self.drop_file = DropFile::Stale;
         }
     }
-    /// Whether the picture last asked for is a slideshow: it changes with
-    /// the wall clock, which no event reports, so it is sampled by being
-    /// drawn.
-    pub(crate) fn follows_clock(&self) -> bool {
-        self.animation_samples.iter().any(|sample| {
-            self.current_uris.iter().any(|uri| {
-                sample
-                    .key
-                    .strip_prefix(uri.as_str())
-                    .is_some_and(|rest| rest.starts_with('\n'))
+    /// When the slideshow picture last asked for goes stale: the next step
+    /// of a transition, or the end of a still slide. The wall clock
+    /// changes it, which no event reports, so it is sampled by being
+    /// drawn. `None` for a still picture, or a slideshow that never
+    /// changes.
+    pub(crate) fn clock_deadline(&self) -> Option<std::time::Instant> {
+        self.animation_samples
+            .iter()
+            .filter(|sample| {
+                self.current_uris.iter().any(|uri| {
+                    sample
+                        .key
+                        .strip_prefix(uri.as_str())
+                        .is_some_and(|rest| rest.starts_with('\n'))
+                })
             })
-        })
+            .filter(|sample| sample.sample.interval.is_finite())
+            .filter_map(|sample| {
+                let step = std::time::Duration::try_from_secs_f64(sample.sample.interval).ok()?;
+                sample.sampled_mono.checked_add(step)
+            })
+            .min()
     }
     /// When a current source is next observed again on a timer: only one
     /// no watch vouches for, or a slideshow ([`SAFETY_RECHECK`]). A
     /// watched picture is observed again when its watch reports a change,
     /// which wakes the loop itself (#503).
     pub(crate) fn maintenance_deadline(&self) -> Option<std::time::Instant> {
-        self.identities
+        let now = std::time::Instant::now();
+        let clock = self.clock_deadline().map(|at| {
+            if at <= now {
+                now + std::time::Duration::from_millis(16)
+            } else {
+                at
+            }
+        });
+        let identity = self
+            .identities
             .iter()
             .filter(|item| self.current_uris.contains(&item.uri))
             .filter(|item| {
@@ -904,7 +924,8 @@ impl Wallpaper {
                     deadline
                 })
             })
-            .min()
+            .min();
+        [clock, identity].into_iter().flatten().min()
     }
 
     /// Empty wallpaper (solid clear until a drop file appears).
@@ -2482,6 +2503,30 @@ mod tests {
         let (_send, receive) = std::sync::mpsc::channel();
         wallpaper.identity_pending.push(("old".into(), receive));
         assert_eq!(wallpaper.maintenance_deadline(), None);
+    }
+
+    #[test]
+    fn a_watched_slideshow_is_not_rechecked_on_a_timer() {
+        let (stop, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let snapshot = |complete: bool| IdentitySnapshot {
+            uri: "show".into(),
+            value: std::sync::Arc::new(SourceObservation {
+                timeline: Some(Timeline {
+                    start: 0.0,
+                    total: 2.0,
+                    slides: vec![],
+                }),
+                ..Default::default()
+            }),
+            observed: std::time::Instant::now(),
+            watch: Some(SourceWatch {
+                changed: Default::default(),
+                complete,
+                _stop: stop.try_clone().unwrap(),
+            }),
+        };
+        assert!(!snapshot(true).timed());
+        assert!(snapshot(false).timed());
     }
 
     /// A 2x2 picture of one colour: every colour encodes to the same length.
@@ -4084,14 +4129,20 @@ mod tests {
         );
         // Such a picture changes with the clock, which no event reports,
         // so the loop keeps drawing it; a still picture does not.
-        assert!(wallpaper.follows_clock());
+        // Two still hours: the next look is the end of the slide, not a
+        // tick every half second.
+        let deadline = wallpaper.clock_deadline().expect("slideshow deadline");
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(left > std::time::Duration::from_secs(60), "{left:?}");
+        assert!(left <= std::time::Duration::from_secs(3600), "{left:?}");
+        assert_eq!(wallpaper.maintenance_deadline(), Some(deadline));
         std::fs::write(
             wallpaper_drop_path(),
             "file:///no-such-still-picture.png\n#023c88\n#3584e4\n",
         )
         .unwrap();
         wallpaper.refresh((8, 8).into(), test_geometry());
-        assert!(!wallpaper.follows_clock());
+        assert!(wallpaper.clock_deadline().is_none());
     }
 
     #[test]
