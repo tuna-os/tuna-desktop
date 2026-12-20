@@ -207,8 +207,11 @@ class Selection(unittest.TestCase):
                      "scripts/lib/motion_pairing.py",
                      "tests/gnome-reference/motion-reference.json"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
+        for path in ("scripts/lib/tuna-gtk3-portal-proof.py", "scripts/lib/tuna_gtk3_portal_evidence.py",
+                     "scripts/lib/tuna_picker_gtk3.py", "scripts/lib/tuna-portal-filechooser-client.py"):
+            self.assertIn("portal-security", pr(path), path)
         self.assertEqual(pr("docs/parity-ledger.md"),
-                         ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech",
+                         ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech", "portal-security",
                           "remote-security", "blur-parity", "session-restore-gtk", "arch-package",
                           "marlin-vm", "parity-ledger"])
         # The rounded-blur parity harness and the blur code it alone covers.
