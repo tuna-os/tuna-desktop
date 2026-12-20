@@ -78,11 +78,19 @@ require the successful current-run `check`; the ledger also consumes its
 test list, and image publication waits for it. Package and screenshot
 consumers still wait for their producing proof jobs.
 
-`ci-gate` requires both infrastructure jobs to succeed and fails when any
-selected job fails or is cancelled. Only unselected proof lanes may be
-skipped; the `native-core-apps` join in particular must succeed whenever its
-consumer was selected, so a skipped join fails the gate too. To run every
-lane on a branch, dispatch `ci` on it.
+The `ci-gate` job requires both infrastructure jobs to succeed and fails
+when any selected job fails or is cancelled. Only unselected proof lanes may
+be skipped; the `native-core-apps` join in particular must succeed whenever
+its consumer was selected, so a skipped join fails the gate too. To run
+every lane on a branch, dispatch `ci` on it.
+
+On push, schedule and dispatch that job reports as the check `ci-gate`. On a
+pull request or merge group it reports as `proof-lanes`, and the check named
+`ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
+only for `select-lanes` and, when `CI_CHECK_ON_GITHUB=true`, `check`. A pull
+request therefore merges on `tuna-check` and `pr-gate` without waiting on
+the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
+the pull request. See [ci-runners.md](ci-runners.md#the-required-ci-gate).
 
 ### Merge queue
 
@@ -90,15 +98,16 @@ lane on a branch, dispatch `ci` on it.
 queue entry: a temporary branch holding `main` plus the queued pull
 requests ahead of that entry. A merge group is not a `pull_request`; it
 runs a fixed fast battery: `scripts/ci-select-lanes` selects only
-`gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes`,
-`check` and that one GTK session beside it, on the repository's own
-runners. `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
+`gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes` and
+that one GTK session, and `check` runs on Pipelines-as-Code (`tuna-check`
+triggers on the queue's `gh-readonly-queue/main/*` branches). `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
 --smoke-only`: session start, the bar (`G-PANEL`, `A11Y-PANEL`), three app
 windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
 and `G-SHELL-STABLE`. Every other lane runs on the push to `main` the group
-becomes and nightly. Its `ci-gate` is the status the merge queue rule
-requires.
+becomes and nightly. The merge queue rule requires `tuna-check` and the
+group's `ci-gate` (from `pr-gate`). The smoke reports through
+`proof-lanes`.
 
 Two things to keep in mind:
 
@@ -116,8 +125,8 @@ Two things to keep in mind:
 
 ### Workflows `ci` calls on a pull request
 
-A pull request starts one workflow run, `ci`, and its `ci-gate` covers
-everything. The other PR-time workflows are reusable (`workflow_call`) and
+A pull request starts one workflow run, `ci`, and its `proof-lanes` check
+(the `ci-gate` job) covers everything. The other PR-time workflows are reusable (`workflow_call`) and
 `ci` calls each one as a job of its own when the change touches its paths:
 
 | `ci` job | Workflow | Runs when the change touches |

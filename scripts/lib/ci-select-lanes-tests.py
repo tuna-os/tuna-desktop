@@ -20,6 +20,27 @@ _loader.exec_module(m)
 COLOUR_SOURCES = ("crates/compositor/src/color_manager", "crates/compositor/src/screencast.rs")
 COLOUR_LANES = ["drm-smoke", "gtk-shell", "arch-package", "marlin-vm"]
 
+def evaluate(expression, event, check_on_github=""):
+    """A job's `if:` or `name:` for an event: the subset of GitHub's
+    expression syntax ci.yml's gates use (event name, CI_CHECK_ON_GITHUB,
+    !cancelled(), ==, !=, &&, ||, which return an operand)."""
+    body = str(expression).strip()
+    if body.startswith("${{"):
+        body = body[3:-2]
+    names = {"github.event_name": repr(event), "vars.CI_CHECK_ON_GITHUB": repr(check_on_github),
+             "!cancelled()": "True", "&&": " and ", "||": " or ", "!": " not "}
+    tokens = re.findall(r"'[^']*'|!cancelled\(\)|[\w.-]+|&&|\|\||==|!=|!|[()]|\S", body)
+    python = []
+    for token in tokens:
+        if token in names:
+            python.append(names[token])
+        elif token in ("==", "!=", "(", ")") or token.startswith("'"):
+            python.append(token)
+        else:
+            raise AssertionError(f"unexpected token {token!r} in {expression!r}")
+    return eval(" ".join(python), {"__builtins__": {}}, {})
+
+
 def pr(*changed, run=0, size=2):
     return m.select("pull_request", run, size, list(changed))[0]
 
@@ -914,7 +935,7 @@ class WorkflowSync(unittest.TestCase):
         # Every run but a cancelled (superseded) one: failed and skipped jobs
         # still reach the gate.
         self.assertEqual(gate.get("if"), "${{ !cancelled() }}")
-        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate"})
+        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate"})
 
     def test_no_lane_scripts_are_not_run_by_a_lane(self):
         # NO_LANE promises that editing a listed tool cannot change a lane's
@@ -924,7 +945,7 @@ class WorkflowSync(unittest.TestCase):
         # Jobs calling a reusable workflow run no script of this repository's
         # lanes: scripts/ci-select-workflows picks them.
         lane_jobs = {name: job for name, job in self.jobs.items()
-                     if name not in ("check", "select-lanes", "ci-gate") and "uses" not in job}
+                     if name not in ("check", "select-lanes", "ci-gate", "pr-gate") and "uses" not in job}
         tracked = subprocess.run(["git", "ls-files", "justfile", "scripts"], cwd=ROOT, check=True,
                                  capture_output=True, text=True).stdout.split()
         texts = {}
@@ -1088,9 +1109,13 @@ class WorkflowSync(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         triggers = workflow.get("on", workflow.get(True))
         self.assertIn("merge_group", triggers)
-        # The gate must not be skipped for the event, and a merge group's
-        # jobs take GitHub-hosted ubuntu-24.04 (never a self-hosted slot).
+        # The job reporting "ci-gate" for a merge group (pr-gate) must run
+        # for the event. check, when CI_CHECK_ON_GITHUB brings it back to a
+        # merge group, takes GitHub-hosted ubuntu-24.04 (never a self-hosted
+        # slot).
         self.assertEqual(self.jobs["ci-gate"]["if"], "${{ !cancelled() }}")
+        self.assertTrue(evaluate(self.jobs["pr-gate"]["if"], "merge_group"))
+        self.assertEqual(evaluate(self.jobs["pr-gate"]["name"], "merge_group"), "ci-gate")
         self.assertIn("github.event_name != 'merge_group'", self.jobs["check"]["runs-on"])
         self.assertTrue(self.jobs["check"]["runs-on"].endswith("|| 'ubuntu-24.04' }}"))
         # Canonical media is compared with the group's base, not with a
@@ -1143,8 +1168,9 @@ class WorkflowSync(unittest.TestCase):
 
     def test_a_merge_group_runs_only_jobs_whose_needs_it_runs(self):
         # Every lane job is gated on its lane; on a merge group only
-        # select-lanes, check, the smoke and the gate run, and none of them
-        # waits on a job the group skips (a skipped need skips the job).
+        # select-lanes, the smoke and the two gates run (check runs on
+        # Pipelines-as-Code as tuna-check), and none of them waits on a job
+        # the group skips (a skipped need skips the job).
         # The reusable workflows ci.yml calls run on pull requests only.
         lanes = m.select("merge_group", 0, 2, [])[0]
         pattern = r"contains\(fromJSON\(needs\.select-lanes\.outputs\.lanes\), '([^']+)'\)"
@@ -1156,12 +1182,14 @@ class WorkflowSync(unittest.TestCase):
                 self.assertIn("github.event_name == 'pull_request'", str(job.get("if", "")), name)
                 continue
             gated = re.findall(pattern, str(job.get("if", "")))
-            if name not in ("select-lanes", "check", "ci-gate"):
+            if name not in ("select-lanes", "check", "ci-gate", "pr-gate"):
                 self.assertTrue(gated, f"{name} runs whatever the selection")
+            if name in ("check", "pr-gate") and not evaluate(job["if"], "merge_group"):
+                continue
             if not gated or any(lane in lanes for lane in gated):
                 running.add(name)
-        self.assertEqual(running, {"select-lanes", "check", "gtk-shell-smoke", "ci-gate"})
-        for name in running - {"ci-gate"}:
+        self.assertEqual(running, {"select-lanes", "gtk-shell-smoke", "ci-gate", "pr-gate"})
+        for name in running - {"ci-gate", "pr-gate"}:
             self.assertLessEqual(set(self.needs(self.jobs[name])), running, name)
 
     def test_the_smoke_runs_its_slice_on_gtk_shells_setup(self):
@@ -1207,6 +1235,86 @@ class WorkflowSync(unittest.TestCase):
         # The comparison admits only the job it runs in.
         contract = (ROOT / "scripts/lib/grid_cancel_comparison.py").read_text()
         self.assertIn('\nJOB = "desktop-proofs"\n', contract)
+
+
+class FastRequiredGate(unittest.TestCase):
+    """A pull request merges on tuna-check (Pipelines-as-Code) and a ci-gate
+    that waits for nothing in GitHub's hosted queue: the proof lanes report
+    as "proof-lanes", and check does not run twice."""
+
+    EVENTS = ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch")
+
+    def setUp(self):
+        self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+
+    def reported_name(self, job_id, event, check_on_github=""):
+        job = self.jobs[job_id]
+        if not evaluate(job["if"], event, check_on_github):
+            return None
+        return evaluate(job["name"], event) if "name" in job else job_id
+
+    def test_each_event_reports_exactly_one_ci_gate(self):
+        for event in self.EVENTS:
+            for flag in ("", "true"):
+                with self.subTest(event=event, check_on_github=flag):
+                    # Other jobs report under their id, never "ci-gate".
+                    candidates = [job for job, body in self.jobs.items()
+                                  if job == "ci-gate" or "ci-gate" in str(body.get("name", ""))]
+                    named = [job for job in candidates
+                             if self.reported_name(job, event, flag) == "ci-gate"]
+                    expected = "pr-gate" if event in ("pull_request", "merge_group") else "ci-gate"
+                    self.assertEqual(named, [expected])
+        # The full aggregator keeps its name where tuna-beta-plan and
+        # vm_release.py read it, and reports as proof-lanes elsewhere.
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(self.reported_name("ci-gate", event), "proof-lanes")
+        # pr-gate's own name never collides with ci-gate on the events
+        # that skip it (a skipped job still reports a check run).
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertEqual(evaluate(self.jobs["pr-gate"]["name"], event), "pr-gate")
+
+    def test_the_required_gate_waits_only_for_selection_and_check(self):
+        gate = self.jobs["pr-gate"]
+        self.assertEqual(set(gate["needs"]), {"select-lanes", "check"})
+        self.assertNotIn("pr-gate", {need for job in self.jobs.values() for need in
+                                     ([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", []))})
+        self.assertLessEqual(gate["timeout-minutes"], 5)
+
+    def test_check_runs_on_github_only_where_pipelines_as_code_does_not(self):
+        check = self.jobs["check"]["if"]
+        tekton = (ROOT / ".tekton/check.yaml").read_text()
+        # tuna-check covers pull requests and the merge queue's branches.
+        self.assertIn('event == "pull_request"', tekton)
+        self.assertIn("gh-readonly-queue/main/", tekton)
+        for event in self.EVENTS:
+            with self.subTest(event=event):
+                self.assertEqual(bool(evaluate(check, event)), event not in ("pull_request", "merge_group"))
+                # The rollback switch brings it back everywhere.
+                self.assertTrue(evaluate(check, event, "true"))
+        # Both gates accept a skipped check exactly when check's `if` skips it.
+        for name in ("ci-gate", "pr-gate"):
+            env = self.jobs[name]["steps"][0]["env"]
+            self.assertEqual(env["CHECK_HERE"], "${{ " + check + " }}")
+
+    @unittest.skipUnless(__import__("shutil").which("jq"), "the gate expression runs under jq")
+    def test_the_required_gate_verdict(self):
+        step = self.jobs["pr-gate"]["steps"][0]
+        expression = re.search(r"jq -e '([^']+)'", step["run"]).group(1)
+
+        def passes(check_here, select="success", check="skipped"):
+            results = {"select-lanes": {"result": select}, "check": {"result": check}}
+            return subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
+                                  capture_output=True, env={"CHECK_HERE": check_here}).returncode == 0
+        self.assertTrue(passes("false"))
+        self.assertTrue(passes("false", check="success"))
+        self.assertTrue(passes("true", check="success"))
+        # CI_CHECK_ON_GITHUB=true: check must run here and pass.
+        self.assertFalse(passes("true"))
+        self.assertFalse(passes("true", check="failure"))
+        self.assertFalse(passes("false", check="failure"))
+        self.assertFalse(passes("false", check="cancelled"))
+        self.assertFalse(passes("false", select="failure"))
+        self.assertFalse(passes("false", select="skipped"))
 
 
 if __name__ == "__main__":
