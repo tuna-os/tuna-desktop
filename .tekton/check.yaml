@@ -102,6 +102,12 @@ spec:
               # saturated karnataka's NVMe.
               - {name: CARGO_PROFILE_DEV_DEBUG, value: line-tables-only}
               - {name: CARGO_PROFILE_TEST_DEBUG, value: line-tables-only}
+              # One cargo target slot per run Kueue admits on a node at once
+              # (the largest per-node pac-repo-tuna-desktop nominalQuota in
+              # tuna-os/cluster's tekton-kueue/queues.yaml: bihar 3); each
+              # node's tuna-desktop-cache is its own hostPath. With fewer, an
+              # admitted run holds its quota while it waits for a slot (#2142).
+              - {name: CI_PAC_TARGET_SLOTS, value: "3"}
               # The cluster's shared Rust compile cache (sccache's WebDAV
               # backend in namespace build-cache), keyed under this repo.
               - {name: RUSTC_WRAPPER, value: sccache}
