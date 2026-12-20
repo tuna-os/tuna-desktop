@@ -30,6 +30,10 @@ spec:
     # the clone step alone can take ~1h when the cluster is slow, so the
     # budget must cover a slow clone plus a ~25m check.
     pipeline: 120m
+    # Without this the check TaskRun keeps Tekton's 1h default and dies
+    # with TaskRunTimeout at 59m (tuna-check-4b2q8 on #2133, -sj2ff on
+    # #2129) even though the pipeline budget is 120m.
+    tasks: 120m
   workspaces:
     - name: source
       volumeClaimTemplate:
