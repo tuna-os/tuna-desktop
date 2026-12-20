@@ -155,8 +155,15 @@ notified="$(gdbus call --session --dest org.freedesktop.Notifications \
     --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.Notify \
     "Tuna Blur Proof" 0 "" "Blur proof" "A banner over the stripes" '[]' \
-    '{"urgency": <byte 2>}' 0)"
+    '{"urgency": <byte 2>}' 0)" || {
+    echo "shell blur: Notify failed (step: banner)" >&2
+    exit 1
+}
 notification="$(printf '%s' "$notified" | tr -dc '0-9')"
+[ -n "$notification" ] || {
+    echo "shell blur: Notify returned no id: $notified (step: banner)" >&2
+    exit 1
+}
 wait_for "[$BANNERS | select(.blur_region != null)] | length == 1" "banner: tuna-shell-banners commits a region"
 capture banner
 # Blur my Shell's popup blur-notifications switch takes the region away.
