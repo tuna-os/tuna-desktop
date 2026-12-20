@@ -1893,6 +1893,19 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
         gauge_settings.connect_changed(Some(crate::battery_gauge::KEY), move |_, _| refresh());
         std::mem::forget(gauge_settings);
     }
+    if let Some(a11y) = crate::settings(crate::battery_gauge::A11Y_SCHEMA) {
+        if a11y
+            .settings_schema()
+            .is_some_and(|s| s.has_key(crate::battery_gauge::HIGH_CONTRAST_KEY))
+        {
+            let refresh = refresh.clone();
+            a11y.connect_changed(
+                Some(crate::battery_gauge::HIGH_CONTRAST_KEY),
+                move |_, _| refresh(),
+            );
+            std::mem::forget(a11y);
+        }
+    }
     // UPower gone answers no properties: no battery, the power icon.
     watch_name(conn, NAME, move |_| refresh());
 }
