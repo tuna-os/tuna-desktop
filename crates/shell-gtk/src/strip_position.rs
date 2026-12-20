@@ -40,13 +40,22 @@ pub fn visible(scrolling: bool) -> bool {
     scrolling
 }
 
-fn refresh(image: &gtk::Image, strip: &gio::Settings) {
+/// What the indicator shows for `strip`: (visible, icon, tooltip).
+pub fn indicator(strip: &gio::Settings) -> (bool, &'static str, &'static str) {
     let nick = strip.string(KEY_POSITION);
-    image.set_icon_name(Some(icon(&nick)));
-    let tip = tooltip(&nick);
+    (
+        visible(strip.boolean(KEY_ENABLED)),
+        icon(&nick),
+        tooltip(&nick),
+    )
+}
+
+fn refresh(image: &gtk::Image, strip: &gio::Settings) {
+    let (shown, name, tip) = indicator(strip);
+    image.set_icon_name(Some(name));
     image.set_tooltip_text(Some(tip));
     image.update_property(&[gtk::accessible::Property::Label(tip)]);
-    image.set_visible(visible(strip.boolean(KEY_ENABLED)));
+    image.set_visible(shown);
 }
 
 /// Drive `image` from `strip`. Without the `open-window-position` key
@@ -100,10 +109,8 @@ mod tests {
     }
 
     #[test]
-    fn indicator_follows_both_keys() {
-        if gtk::init().is_err() {
-            return; // no display
-        }
+    fn indicator_reads_both_keys() {
+        let _guard = crate::test_dispatch_guard();
         let fixture = SettingsFixture::new(
             r#"<schemalist>
   <enum id="t.Pos">
@@ -118,16 +125,12 @@ mod tests {
 </schemalist>"#,
         );
         let strip = fixture.settings("t.strip");
-        let image = gtk::Image::new();
-        wire(&image, Some(&strip));
-        assert!(!image.is_visible(), "hidden while floating");
+        assert!(!indicator(&strip).0);
         strip.set_boolean("enabled", true).unwrap();
-        assert!(image.is_visible());
-        assert_eq!(image.icon_name().as_deref(), Some(icon("right")));
+        assert_eq!(indicator(&strip), (true, icon("right"), tooltip("right")));
         strip.set_string("open-window-position", "left").unwrap();
-        assert_eq!(image.icon_name().as_deref(), Some(icon("left")));
-        assert_eq!(image.tooltip_text().as_deref(), Some(tooltip("left")));
+        assert_eq!(indicator(&strip), (true, icon("left"), tooltip("left")));
         strip.set_boolean("enabled", false).unwrap();
-        assert!(!image.is_visible());
+        assert!(!indicator(&strip).0);
     }
 }
