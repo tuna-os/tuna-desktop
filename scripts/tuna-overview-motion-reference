@@ -11,6 +11,11 @@ workspace card's rectangle, corner clip radius and box-shadow at each
 sampled animation time and once settled. Input with a missing direction,
 sample, frame or field is rejected, so a partial capture cannot become the
 measured reference for P-AN-07.
+
+Every timed sample and the open settled record must have a workspace card.
+The close settled record has none once the overview is hidden, so a null card
+there is accepted only when it records overview.visible as false and is
+emitted as {"card": null, "overview_visible": false}.
 """
 import argparse
 import hashlib
@@ -77,11 +82,17 @@ def distil(capture, directory):
         settled = capture["settled"].get(name)
         if not settled or not (directory / settled.get("png", "")).is_file():
             fail(f"{name}: settled frame is missing")
+        if name == "close" and settled.get("card") is None:
+            if (settled.get("overview") or {}).get("visible") is not False:
+                fail("close settled: no workspace card recorded")
+            settled_out = {"card": None, "overview_visible": False}
+        else:
+            settled_out = card(f"{name} settled", settled)
         out[name] = {
             "transitions": [{f: t[f] for f in TRANSITION_FIELDS} | {"target": t.get("target")}
                             for t in transitions],
             "samples": rows,
-            "settled": card(f"{name} settled", settled),
+            "settled": settled_out,
         }
     return out
 
