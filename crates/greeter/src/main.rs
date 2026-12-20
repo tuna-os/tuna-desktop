@@ -1093,6 +1093,9 @@ impl Greeter {
                     Ok(()) => return,
                     Err(error) => {
                         eprintln!("tuna-greeter: GDM: {}", error.message());
+                        if !should_retry_connect(&error) {
+                            return;
+                        }
                         drop(greeter);
                         glib::timeout_future(RECONNECT).await;
                     }
@@ -1576,6 +1579,13 @@ fn main() -> glib::ExitCode {
     app.run_with_args::<&str>(&[])
 }
 
+/// GDM answers `AccessDenied` ("Can only be called before user is logged
+/// in") when the greeter runs inside a user session. That never changes, so
+/// retrying only floods GDM; every other failure is transient.
+fn should_retry_connect(error: &glib::Error) -> bool {
+    !gdm::access_denied(error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1592,6 +1602,14 @@ mod tests {
         let start = rest.find("<default>").unwrap() + "<default>".len();
         let end = rest.find("</default>").unwrap();
         rest[start..end].trim()
+    }
+
+    #[test]
+    fn access_denied_from_gdm_stops_the_reconnect_loop() {
+        let denied = glib::Error::new(gio::DBusError::AccessDenied, "Can only be called");
+        assert!(!should_retry_connect(&denied));
+        let other = glib::Error::new(gio::IOErrorEnum::TimedOut, "slow");
+        assert!(should_retry_connect(&other));
     }
 
     #[test]
