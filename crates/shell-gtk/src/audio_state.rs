@@ -37,87 +37,14 @@ pub struct Snapshot {
     pub outputs: Vec<Output>,
     /// Input ports of every `Audio/Source`, as `outputs` is for sinks.
     pub inputs: Vec<Output>,
-    /// Card profiles (Settings' mixer profile choice), per device.
-    pub profiles: Vec<DeviceProfiles>,
-    /// One entry per playing application stream (Settings' per-app volumes).
-    pub app_volumes: Vec<AppVolume>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Profile {
-    pub index: u64,
-    pub name: String,
-    pub selected: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct DeviceProfiles {
-    pub device: u64,
-    pub name: String,
-    pub profiles: Vec<Profile>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct AppVolume {
-    pub stream: u64,
-    pub name: String,
-    pub percent: f64,
-    pub muted: bool,
-}
-
-/// Per-app volume ceiling: Settings' mixer allows no more than the
-/// +11 dB over-amplification limit the sliders use (about 120 %).
-pub const APP_VOLUME_MAX: f64 = 120.0;
-
-/// Mixer actions. Scope of this slice: card profile and per-app volume only.
-/// Restart persistence is PipeWire/WirePlumber's own state (`wpctl` writes
-/// are stored by WirePlumber); the shell keeps nothing. Balance, fade,
-/// subwoofer, alert selection, feedback sounds and the XWayland bell are
-/// later slices.
-impl Snapshot {
-    /// `wpctl` argv that switches a card profile; None (a no-op) when the
-    /// device vanished or the profile is unknown.
-    pub fn set_profile_argv(&self, device: u64, index: u64) -> Option<Vec<String>> {
-        let (device, index) = self.profile_choice(device, index)?;
-        Some(vec![
-            "wpctl".into(),
-            "set-profile".into(),
-            device.to_string(),
-            index.to_string(),
-        ])
-    }
-
-    /// `wpctl` argv that sets one application stream's volume; None (a
-    /// no-op) when the stream is gone or the level is not a number.
-    pub fn set_app_volume_argv(&self, stream: u64, percent: f64) -> Option<Vec<String>> {
-        let (stream, percent) = self.app_volume_choice(stream, percent)?;
-        Some(vec![
-            "wpctl".into(),
-            "set-volume".into(),
-            stream.to_string(),
-            crate::logic::wpctl_volume_arg_with_limit(percent, APP_VOLUME_MAX),
-        ])
-    }
-
-    /// The (device, profile index) to apply for a profile choice, or None
-    /// when the device vanished or the profile is unknown: an unavailable
-    /// choice leaves the card as it is.
-    fn profile_choice(&self, device: u64, index: u64) -> Option<(u64, u64)> {
-        self.profiles
-            .iter()
-            .find(|d| d.device == device)?
-            .profiles
-            .iter()
-            .any(|p| p.index == index)
-            .then_some((device, index))
-    }
-
-    /// Clamp a requested per-app level to the mixer range; None when the
-    /// stream is gone or the request is not a number.
-    fn app_volume_choice(&self, stream: u64, percent: f64) -> Option<(u64, f64)> {
-        (percent.is_finite() && self.app_volumes.iter().any(|a| a.stream == stream))
-            .then(|| (stream, percent.clamp(0.0, APP_VOLUME_MAX)))
-    }
+/// Whether `pick` is still one of the live `inputs` (same source node and
+/// route). A choice made from a stale menu row is refused, not applied.
+pub fn still_listed(inputs: &[Output], pick: &Output) -> bool {
+    inputs
+        .iter()
+        .any(|i| i.sink == pick.sink && i.route == pick.route)
 }
 
 impl AudioState {
@@ -367,20 +294,6 @@ impl AudioState {
             {
                 snapshot.source = node_level(object);
             }
-            if class == "Stream/Output/Audio" {
-                if let Some((percent, muted)) = node_level(object) {
-                    snapshot.app_volumes.push(AppVolume {
-                        stream: id,
-                        name: props["application.name"]
-                            .as_str()
-                            .or_else(|| props["media.name"].as_str())
-                            .unwrap_or("Application")
-                            .to_owned(),
-                        percent,
-                        muted,
-                    });
-                }
-            }
             if class == "Audio/Source" {
                 snapshot
                     .inputs
@@ -401,52 +314,7 @@ impl AudioState {
                 .outputs
                 .extend(self.ports(id, object, default_sink.as_deref(), "Output"));
         }
-        snapshot.profiles = self.device_profiles();
         snapshot
-    }
-
-    fn device_profiles(&self) -> Vec<DeviceProfiles> {
-        let mut out = Vec::new();
-        for (&id, object) in &self.objects {
-            let params = &object["info"]["params"];
-            if object["type"].as_str() != Some("PipeWire:Interface:Device") {
-                continue;
-            }
-            let current = params["Profile"]
-                .as_array()
-                .and_then(|p| p.first())
-                .and_then(|p| number(&p["index"]));
-            let profiles: Vec<Profile> = params["EnumProfile"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|p| p["available"] != "no")
-                .filter_map(|p| {
-                    let index = number(&p["index"])?;
-                    Some(Profile {
-                        index,
-                        name: p["description"]
-                            .as_str()
-                            .or_else(|| p["name"].as_str())?
-                            .to_owned(),
-                        selected: current == Some(index),
-                    })
-                })
-                .collect();
-            if !profiles.is_empty() {
-                let props = &object["info"]["props"];
-                out.push(DeviceProfiles {
-                    device: id,
-                    name: props["device.description"]
-                        .as_str()
-                        .or_else(|| props["device.nick"].as_str())
-                        .unwrap_or("Audio Device")
-                        .to_owned(),
-                    profiles,
-                });
-            }
-        }
-        out
     }
 
     /// Ports of one sink or source node: one entry per available route of
@@ -870,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn mixer_lists_inputs_profiles_and_app_volumes_and_refuses_missing_targets() {
+    fn inputs_list_available_routes_and_fall_back_to_the_bare_node() {
         let mut s = AudioState::default();
         feed(
             &mut s,
@@ -878,56 +746,28 @@ mod tests {
                 {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[
                     {"subject":0,"key":"default.audio.source","value":{"name":"mic"}}]},
                 {"id":49,"info":{"props":{"media.class":"Audio/Source","node.name":"mic","node.description":"Built-in Mic","device.id":"40","card.profile.device":1},"params":{"Props":[{"channelVolumes":[0.125],"mute":false}]}}},
-                {"id":40,"type":"PipeWire:Interface:Device","info":{"props":{"device.description":"Built-in Audio"},"params":{
+                {"id":50,"info":{"props":{"media.class":"Audio/Source","node.name":"usb","node.description":"USB Mic"},"params":{"Props":[{"channelVolumes":[0.125],"mute":false}]}}},
+                {"id":40,"type":"PipeWire:Interface:Device","info":{"props":{},"params":{
                     "EnumRoute":[
                         {"index":3,"direction":"Input","description":"Microphone","devices":[1]},
                         {"index":5,"direction":"Input","description":"Line In","available":"no","devices":[1]}],
-                    "Route":[{"index":3,"device":1}],
-                    "EnumProfile":[{"index":0,"name":"off"},{"index":1,"description":"Duplex"},{"index":2,"name":"gone","available":"no"}],
-                    "Profile":[{"index":1}]}}},
-                {"id":70,"info":{"state":"running","props":{"media.class":"Stream/Output/Audio","application.name":"Player"},"params":{"Props":[{"channelVolumes":[0.512],"mute":true}]}}}
+                    "Route":[{"index":3,"device":1}]}}}
             ]),
         );
         let a = s.snapshot();
-        assert_eq!(a.inputs.len(), 1);
+        assert_eq!(a.inputs.len(), 2);
         assert!(a.inputs[0].selected);
         assert_eq!(a.inputs[0].route, Some((3, 1)));
-        assert_eq!(a.profiles.len(), 1);
-        let names: Vec<_> = a.profiles[0]
-            .profiles
-            .iter()
-            .map(|p| (p.index, p.selected))
-            .collect();
-        assert_eq!(names, [(0, false), (1, true)]);
-        assert_eq!(a.app_volumes.len(), 1);
-        assert_eq!(a.app_volumes[0].name, "Player");
-        assert!((a.app_volumes[0].percent - 80.0).abs() < 1e-9 && a.app_volumes[0].muted);
-        // Negative controls: unavailable profile, missing device or stream.
-        assert_eq!(a.profile_choice(40, 0), Some((40, 0)));
-        assert_eq!(a.profile_choice(40, 2), None);
-        assert_eq!(a.profile_choice(41, 0), None);
-        assert_eq!(a.app_volume_choice(70, 500.0), Some((70, APP_VOLUME_MAX)));
-        assert_eq!(a.app_volume_choice(70, -3.0), Some((70, 0.0)));
-        assert_eq!(a.app_volume_choice(71, 50.0), None);
-        assert_eq!(a.app_volume_choice(70, f64::NAN), None);
-        assert_eq!(
-            a.set_profile_argv(40, 0),
-            Some(vec![
-                "wpctl".into(),
-                "set-profile".into(),
-                "40".into(),
-                "0".into()
-            ])
-        );
-        assert_eq!(a.set_profile_argv(40, 2), None);
-        assert_eq!(a.set_profile_argv(41, 0), None);
-        assert_eq!(a.set_app_volume_argv(70, 500.0).unwrap()[3], "1.2000");
-        assert_eq!(a.set_app_volume_argv(71, 50.0), None);
-        // The device unplugged: the choice is refused, state is otherwise unchanged.
-        feed(&mut s, json!([{"id":40,"info":null}]));
-        let b = s.snapshot();
-        assert!(b.profiles.is_empty());
-        assert_eq!(b.set_profile_argv(40, 0), None);
-        assert_eq!(b.app_volumes, a.app_volumes);
+        // The unavailable "Line In" route is excluded; the device-less
+        // source falls back to its bare node.
+        assert!(a.inputs.iter().all(|i| !i.name.contains("Line In")));
+        assert_eq!(a.inputs[1].sink, 50);
+        assert_eq!(a.inputs[1].route, None);
+        assert_eq!(a.inputs[1].name, "USB Mic");
+        assert!(!a.inputs[1].selected);
+        // A pick whose source vanished is refused.
+        assert!(still_listed(&a.inputs, &a.inputs[1]));
+        feed(&mut s, json!([{"id":50,"info":null}]));
+        assert!(!still_listed(&s.snapshot().inputs, &a.inputs[1]));
     }
 }

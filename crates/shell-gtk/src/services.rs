@@ -363,6 +363,9 @@ pub struct Widgets {
     /// The sound output menu's rows and the slider's arrow opening it.
     pub sound_list: gtk::Box,
     pub sound_arrow: gtk::ToggleButton,
+    /// The microphone slider's input menu rows and the arrow opening it.
+    pub input_list: gtk::Box,
+    pub input_arrow: gtk::ToggleButton,
     pub brightness: gtk::Scale,
     pub brightness_controller: Rc<crate::brightness_service::Controller>,
 }
@@ -1269,28 +1272,80 @@ impl AudioUi {
         }
         // Keep menu actors alive on volume/recording events; rebuild only
         // when the set or selection of output routes actually changes.
-        let mixer_key = |s: &crate::audio_state::Snapshot| {
-            (
-                s.profiles.clone(),
-                s.app_volumes
-                    .iter()
-                    .map(|a| (a.stream, a.name.clone()))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let mixer_changed = mixer_key(&snapshot) != mixer_key(&self.last.borrow());
-        if mixer_changed || snapshot.outputs != self.last.borrow().outputs {
-            self.rebuild_outputs(&snapshot);
+        if snapshot.outputs != self.last.borrow().outputs {
+            self.rebuild_outputs(&snapshot.outputs);
             self.publish_available_outputs(&snapshot.outputs);
         }
+        if snapshot.inputs != self.last.borrow().inputs {
+            self.rebuild_inputs(&snapshot.inputs);
+        }
         *self.last.borrow_mut() = snapshot;
+    }
+
+    /// Fill the sound input menu (the microphone slider's), as the output
+    /// menu is filled. The menu is offered with more than one input.
+    fn rebuild_inputs(self: &Rc<Self>, inputs: &[crate::audio_state::Output]) {
+        let w = &self.widgets;
+        while let Some(child) = w.input_list.first_child() {
+            w.input_list.remove(&child);
+        }
+        for input in inputs {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.append(&gtk::Image::from_icon_name(
+                "audio-input-microphone-symbolic",
+            ));
+            let label = gtk::Label::new(Some(&input.name));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&label);
+            let check = gtk::Image::from_icon_name("ornament-check-symbolic");
+            check.set_visible(input.selected);
+            row.append(&check);
+            let button = gtk::Button::builder().child(&row).build();
+            button.add_css_class("qs-menu-item");
+            button.update_property(&[gtk::accessible::Property::Label(&input.name)]);
+            let input = input.clone();
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |b| {
+                if let Some(popover) = b
+                    .ancestor(gtk::Popover::static_type())
+                    .and_downcast::<gtk::Popover>()
+                {
+                    popover.popdown();
+                }
+                // A source that vanished since the menu was built is a no-op.
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if !crate::audio_state::still_listed(&ui.last.borrow().inputs, &input) {
+                    return;
+                }
+                let source = input.sink.to_string();
+                if let (Some(device), Some((index, profile_device))) = (input.device, input.route) {
+                    let params =
+                        format!("{{ index: {index}, device: {profile_device}, save: true }}");
+                    audio_command(
+                        &["pw-cli", "set-param", &device.to_string(), "Route", &params],
+                        move |ok| {
+                            if ok {
+                                wpctl(&["set-default", &source], |_| {});
+                            }
+                        },
+                    );
+                } else {
+                    wpctl(&["set-default", &source], |_| {});
+                }
+            });
+            w.input_list.append(&button);
+        }
+        w.input_arrow.set_visible(inputs.len() > 1);
     }
 
     /// Fill the sound output menu: the outputs the user has not hidden
     /// (the one in use always stays), under their custom names
     /// (`audio_devices`). GNOME offers the menu with more than one row.
-    fn rebuild_outputs(&self, snapshot: &crate::audio_state::Snapshot) {
-        let outputs = &snapshot.outputs;
+    fn rebuild_outputs(&self, outputs: &[crate::audio_state::Output]) {
         let w = &self.widgets;
         let prefs = self
             .devices
@@ -1345,71 +1400,7 @@ impl AudioUi {
             });
             w.sound_list.append(&button);
         }
-        // Mixer rows (Settings' profile choice and per-app volumes); each
-        // group is absent when its list is empty. Persistence is
-        // PipeWire/WirePlumber's own.
-        for card in &snapshot.profiles {
-            let names: Vec<&str> = card.profiles.iter().map(|p| p.name.as_str()).collect();
-            let drop = gtk::DropDown::from_strings(&names);
-            if let Some(i) = card.profiles.iter().position(|p| p.selected) {
-                drop.set_selected(i as u32);
-            }
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let label = gtk::Label::new(Some(&card.name));
-            label.set_xalign(0.0);
-            label.set_hexpand(true);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            row.append(&label);
-            row.append(&drop);
-            let device = card.device;
-            let indexes: Vec<u64> = card.profiles.iter().map(|p| p.index).collect();
-            let state = self.state_snapshot();
-            drop.connect_selected_notify(move |d| {
-                let Some(&index) = indexes.get(d.selected() as usize) else {
-                    return;
-                };
-                if let Some(argv) = state.set_profile_argv(device, index) {
-                    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-                    audio_command(&args, |_| {});
-                }
-            });
-            w.sound_list.append(&row);
-        }
-        for app in &snapshot.app_volumes {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let label = gtk::Label::new(Some(&app.name));
-            label.set_xalign(0.0);
-            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_width_chars(10);
-            row.append(&label);
-            let scale = gtk::Scale::with_range(
-                gtk::Orientation::Horizontal,
-                0.0,
-                crate::audio_state::APP_VOLUME_MAX,
-                1.0,
-            );
-            scale.set_hexpand(true);
-            scale.set_draw_value(false);
-            scale.set_value(app.percent);
-            scale.update_property(&[gtk::accessible::Property::Label(&app.name)]);
-            let stream = app.stream;
-            let state = self.state_snapshot();
-            scale.connect_value_changed(move |s| {
-                if let Some(argv) = state.set_app_volume_argv(stream, s.value()) {
-                    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-                    audio_command(&args, |_| {});
-                }
-            });
-            row.append(&scale);
-            w.sound_list.append(&row);
-        }
-        w.sound_arrow.set_visible(
-            rows.len() > 1 || !snapshot.profiles.is_empty() || !snapshot.app_volumes.is_empty(),
-        );
-    }
-
-    fn state_snapshot(&self) -> crate::audio_state::Snapshot {
-        self.state.borrow().snapshot()
+        w.sound_arrow.set_visible(rows.len() > 1);
     }
 
     /// Keep `available-output-names` listing the outputs' original
@@ -1664,6 +1655,7 @@ fn audio(w: &Rc<Widgets>) {
     w.panel_mic.set_visible(false);
     w.panel_camera.set_visible(false);
     w.sound_arrow.set_visible(false);
+    w.input_arrow.set_visible(false);
     let ui = Rc::new(AudioUi {
         widgets: w.clone(),
         state: RefCell::default(),
@@ -1706,8 +1698,8 @@ fn audio(w: &Rc<Widgets>) {
                 return;
             }
             if let Some(ui) = weak.upgrade() {
-                let snapshot = ui.last.borrow().clone();
-                ui.rebuild_outputs(&snapshot);
+                let outputs = ui.last.borrow().outputs.clone();
+                ui.rebuild_outputs(&outputs);
             }
         });
     }

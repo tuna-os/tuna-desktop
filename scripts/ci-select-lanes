@@ -249,8 +249,6 @@ OWNED = [
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-bell-pixels.py", ["gtk-shell", "journey"]),
-    # The mixer actions G-SOUND-MIXER runs (#1733).
-    ("crates/shell-gtk/src/audio_state.rs", ["gtk-shell"]),
     # Sourced by it: G-WINDOW-ATTENTION (#1185).
     ("scripts/lib/tuna-window-attention-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the clipboard history gates (#1556) and their client.

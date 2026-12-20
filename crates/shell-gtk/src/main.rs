@@ -1944,6 +1944,28 @@ fn quick_settings_popover(
     mic.set_hexpand(true);
     mic.update_property(&[gtk::accessible::Property::Label("Microphone")]);
     mic_row.append(&mic);
+    // The input slider has a device menu like the output slider's
+    // (volume.js), offered with more than one input.
+    let input_menu_ui = QsMenu::new("audio-input-microphone-symbolic", "Sound Input");
+    let input_list = input_menu_ui.list();
+    let input_arrow = gtk::ToggleButton::new();
+    input_arrow.set_icon_name("go-next-symbolic");
+    input_arrow.add_css_class("qs-slider-menu-button");
+    input_arrow.update_property(&[gtk::accessible::Property::Label("Open sound input menu")]);
+    input_arrow.set_visible(false);
+    {
+        let motion = input_menu_ui.motion.clone();
+        input_arrow.connect_toggled(move |a| motion.set_open(a.is_active()));
+    }
+    {
+        let arrow = input_arrow.clone();
+        input_menu_ui.revealer.connect_visible_notify(move |r| {
+            if arrow.is_active() != r.is_visible() {
+                arrow.set_active(r.is_visible());
+            }
+        });
+    }
+    mic_row.append(&input_arrow);
     mic_row.set_visible(false);
 
     // Brightness: hidden without a backlight.
@@ -2209,6 +2231,20 @@ fn quick_settings_popover(
         let menu = sound_menu_ui.revealer.clone();
         popover.connect_closed(move |_| menu.set_visible(false));
     }
+    {
+        let popover = popover.clone();
+        input_menu_ui.revealer.connect_visible_notify(move |menu| {
+            if menu.is_visible() {
+                popover.add_css_class(QS_DIMMED);
+            } else {
+                popover.remove_css_class(QS_DIMMED);
+            }
+        });
+    }
+    {
+        let menu = input_menu_ui.revealer.clone();
+        popover.connect_closed(move |_| menu.set_visible(false));
+    }
     for settings in [
         &all_networks,
         &wired_settings,
@@ -2380,6 +2416,8 @@ fn quick_settings_popover(
         brightness_row: brightness_row.clone(),
         sound_list,
         sound_arrow,
+        input_list,
+        input_arrow,
         brightness,
         brightness_controller: brightness_controller.clone(),
     }));
@@ -2438,6 +2476,7 @@ fn quick_settings_popover(
     col.append(&volume_row);
     col.append(&sound_menu_ui.revealer);
     col.append(&mic_row);
+    col.append(&input_menu_ui.revealer);
     col.append(&brightness_row);
     col.append(&brightness_menu_ui.revealer);
     col.append(&grid.grid);
