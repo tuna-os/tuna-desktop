@@ -2459,6 +2459,15 @@ swipe_timed update -90 40010
 cstate '.touchpad_swipe.active and .overview_open and .overview_progress == 1 and .overview_state > 1.299 and .overview_state < 1.301 and (.layers | any(.namespace == "tuna-shell-appgrid"))' "app grid held part way" ||
     fail G-SWIPE-APPGRID "a held swipe up from the window picker did not draw the app grid part way"
 snapshot_state "$CSTATE" "$ARTIFACTS/swipe-appgrid-held.json"
+# The shell's grid slides up with the fingers while it fades in (GNOME's
+# app display rises from below the monitor, overviewControls.js:113-134):
+# held 0.3 of the way it is partly opaque and partly shifted down.
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-held opacity=0.300 dy=" ||
+    fail G-SWIPE-APPGRID "the shell's grid was not drawn part way while the swipe held it"
+tail -c +"$((grid_swipe_mark + 1))" "$LOG" | grep "grid-anim grid-swipe-held opacity=0.300 dy=" | tail -1 |
+    awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+           exit !(v["dy"] > 0 && v["dy"] < v["height"]) }' ||
+    fail G-SWIPE-APPGRID "a held swipe did not draw the grid part way up from below the monitor"
 swipe_timed update -60 40020
 cstate '.touchpad_swipe.active and .overview_state > 1.499 and .overview_state < 1.501' "app grid follows" ||
     fail G-SWIPE-APPGRID "the app grid stopped following the fingers"
@@ -2470,6 +2479,8 @@ cstate '.overview_open and .overview_state == 2 and .overview_app_grid and (.lay
     fail G-SWIPE-APPGRID "the swipe did not settle on the app grid"
 log_wait "$grid_swipe_mark" "grid-anim grid-swipe-in settle" ||
     fail G-SWIPE-APPGRID "the shell's grid did not ease in on the swipe's release"
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-rest shown=true opacity=1.000 dy=0.0" ||
+    fail G-SWIPE-APPGRID "the settled grid was not fully opaque and in place"
 snapshot_state "$CSTATE" "$ARTIFACTS/swipe-appgrid-settled.json"
 grid_swipe_mark="$(log_mark)"
 swipe_timed begin 0 41000
@@ -2484,6 +2495,8 @@ cstate '.overview_open and .overview_state == 1 and (.overview_app_grid | not)' 
     fail G-SWIPE-APPGRID "the swipe down did not come back to the window picker"
 log_wait "$grid_swipe_mark" "grid-anim grid-swipe-out" ||
     fail G-SWIPE-APPGRID "the shell's grid did not leave on the swipe's release"
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-rest shown=false" ||
+    fail G-SWIPE-APPGRID "the grid did not settle hidden after the swipe down"
 cstate '(.layers | any(.namespace == "tuna-shell-appgrid")) | not' "grid hidden" ||
     fail G-SWIPE-APPGRID "the app grid surface stayed mapped on the window picker"
 xdotool key Escape

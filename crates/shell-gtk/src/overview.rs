@@ -3473,9 +3473,15 @@ impl OverviewUi {
         if self.grid.is_visible() {
             self.grid_fade.stop();
             content.set_opacity(shown);
-            set_grid_slide(
-                &content,
-                crate::grid_animation::swipe_slide(shown, self.grid_height()),
+            let dy = crate::grid_animation::swipe_slide(shown, self.grid_height());
+            set_grid_slide(&content, dy);
+            crate::grid_animation::trace(
+                "grid-swipe-held",
+                format_args!(
+                    "opacity={:.3} dy={dy:.1} height={:.1}",
+                    content.opacity(),
+                    self.grid_height()
+                ),
             );
         }
     }
@@ -3902,6 +3908,17 @@ impl OverviewUi {
                         content.set_can_target(true);
                         set_grid_slide(&content, 0.0);
                     }
+                }
+                let content = grid.upgrade().and_then(|grid| grid.child());
+                if let (true, Some(content)) = (slide, content) {
+                    crate::grid_animation::trace(
+                        "grid-swipe-rest",
+                        format_args!(
+                            "shown={shown} opacity={:.3} dy={:.1}",
+                            content.opacity(),
+                            grid_slide(&content)
+                        ),
+                    );
                 }
             });
     }
