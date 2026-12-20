@@ -93,7 +93,15 @@ async function startOrca() {
     if (name) {
         print(`GREF orca started by the setting: ${name}`);
     } else {
-        Gio.Subprocess.new(['orca'], Gio.SubprocessFlags.NONE);
+        for (const key of ['WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS',
+            'XDG_RUNTIME_DIR', 'XDG_CURRENT_DESKTOP', 'GTK_MODULES', 'NO_AT_BRIDGE'])
+            print(`GREF orca env ${key}=${GLib.getenv(key)}`);
+        // Orca's output goes to OUT/orca.log so a refused or crashed Orca
+        // leaves its reason behind.
+        const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
+        launcher.set_stdout_file_path(`${OUT}/orca.log`);
+        launcher.set_stderr_file_path(`${OUT}/orca.log`);
+        launcher.spawnv(['orca']);
         name = await waitForOrca(60);
         if (!name)
             throw new Error('Orca never appeared on the session bus');
@@ -112,6 +120,16 @@ async function step(name, action) {
 }
 
 export async function run() {
+    try {
+        await runSession();
+    } catch (e) {
+        print(`GREF orca error: ${e.message}`);
+        print(e.stack);
+        throw e;
+    }
+}
+
+async function runSession() {
     await Scripting.disableHelperAutoExit();
     await Scripting.sleep(3000);
     await startOrca();

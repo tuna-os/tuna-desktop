@@ -54,7 +54,8 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 IMAGE=localhost/tuna-gnome51-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/gnome-reference" >/dev/null
-rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/speechd"
+rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/speechd" \
+    "$OUT"/*.log
 # The image identity and GNOME package versions behind these frames.
 {
     printf 'image %s\n' "$("${podman[@]}" image inspect --format '{{.Id}}' "$IMAGE")"
@@ -79,15 +80,35 @@ capture() {
         -v "$OUT:/out:Z" \
         "$IMAGE" /gref/run.sh >"$OUT/gnome-shell.log" 2>&1
 }
-# A headless gnome-shell occasionally stalls at startup; one retry.
-capture || capture || {
-    echo "tuna-gnome-reference: gnome-shell failed; see $OUT/gnome-shell.log" >&2
-    exit 1
+# Print the tail of each log that exists, so a failure shows its cause in the
+# job log and not only in an artifact.
+show_logs() {
+    local f
+    for f in "$OUT"/gnome-shell.attempt*.log "$OUT/gnome-shell.log" "$OUT/orca.log" \
+        "$OUT/atspi.log" "$OUT/stubs.log" "$OUT"/speechd/*; do
+        [ -f "$f" ] || continue
+        echo "----- tail of $f -----" >&2
+        tail -n 120 "$f" >&2 || true
+    done
 }
-grep -q "$DONE" "$OUT/gnome-shell.log" || {
-    echo "tuna-gnome-reference: capture incomplete; see $OUT/gnome-shell.log" >&2
+# A headless gnome-shell occasionally stalls at startup; one retry. Each
+# attempt's log is kept (gnome-shell.attempt<N>.log).
+ok=0
+for attempt in 1 2; do
+    if capture; then ok=1; fi
+    cp "$OUT/gnome-shell.log" "$OUT/gnome-shell.attempt$attempt.log"
+    [ "$ok" = 1 ] && break
+done
+if [ "$ok" != 1 ]; then
+    echo "tuna-gnome-reference: gnome-shell failed twice; see $OUT/gnome-shell.attempt*.log" >&2
+    show_logs
     exit 1
-}
+fi
+if ! grep -q "$DONE" "$OUT/gnome-shell.log"; then
+    echo "tuna-gnome-reference: capture incomplete (no '$DONE'); see $OUT/gnome-shell.log" >&2
+    show_logs
+    exit 1
+fi
 if [ "$SCRIPT" = orca.js ]; then
     echo "tuna-gnome-reference: GNOME 51 Orca session in $OUT/spoken.log ($(grep -c '^=== ' "$OUT/spoken.log" || true) steps)"
     exit 0

@@ -13,14 +13,32 @@ permissions:
 
 jobs:
   record:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      # Do NOT apt-install podman on a runner that already has one, and
+      # sweep the stale podman locks (see gnome-reference-capture.yml).
+      - name: Install podman
+        run: |
+          sudo apt-get update -qq
+          pkgs=()
+          if sudo sh -c 'command -v podman' >/dev/null 2>&1; then
+            echo "podman already present: $(sudo podman --version)"
+          else
+            pkgs+=(podman)
+          fi
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
+          fi
+          sudo rm -f /dev/shm/libpod_lock /dev/shm/libpod_rootless_lock_* || true
       - name: Record GNOME 51 Orca session
         run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --orca --out "$PWD/gnome-reference-orca"
+      - name: Take ownership of the recording
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" "$PWD/gnome-reference-orca" || true
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
