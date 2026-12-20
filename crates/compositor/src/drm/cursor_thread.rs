@@ -142,6 +142,12 @@ impl CursorThread {
         self.tx.as_ref().is_some_and(|tx| tx.send(delta).is_ok())
     }
 
+    /// How many relative motions the thread declined because the
+    /// `SharedPointer` was constrained (pointer lock or confine, session
+    /// lock, input capture). The main loop must handle that motion itself.
+    ///
+    /// The count is read with `Relaxed` ordering, so it is only exact after
+    /// a later commit has been observed.
     pub fn declined(&self) -> usize {
         self.declined.load(std::sync::atomic::Ordering::Relaxed)
     }
