@@ -451,6 +451,12 @@ pub struct LockCard {
 
 /// The lock screen's end of the confirmation: `Some(card)` shows or
 /// updates it, `None` hides it. Returns whether a lock surface shows it.
+/// True when the dialog was drawn on the lock surface but the lock host
+/// no longer takes it, so the overlay window must show it instead.
+fn lock_card_needs_overlay(was_on_lock: bool, host_took_it: bool) -> bool {
+    was_on_lock && !host_took_it
+}
+
 pub type LockCardHost = Rc<dyn Fn(Option<LockCard>) -> bool>;
 
 /// Whether this shell runs inside another desktop.
@@ -1242,8 +1248,14 @@ impl PowerUi {
         self.confirm.set_label(confirm);
         self.battery_warning
             .set_visible(content.battery_warning(self.battery_is_low(), checked));
-        if self.on_lock.get() {
-            self.present_on_lock();
+        if self.on_lock.get() && lock_card_needs_overlay(true, self.present_on_lock()) {
+            // The lock surfaces are gone (unlocked while the card was up):
+            // the dialog moves to its overlay window so the countdown is
+            // never running with nothing on screen.
+            self.fade.present();
+            if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
+                cancel.grab_focus();
+            }
         }
     }
 
@@ -1784,6 +1796,15 @@ fn open_args(params: &glib::Variant) -> Option<(u32, u32, Vec<String>)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unlock_with_card_up_falls_back_to_overlay() {
+        use super::lock_card_needs_overlay;
+        // Card on the lock surface, lock host gone after unlock: overlay.
+        assert!(lock_card_needs_overlay(true, false));
+        assert!(!lock_card_needs_overlay(true, true));
+        assert!(!lock_card_needs_overlay(false, false));
+    }
+
     use super::*;
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;
