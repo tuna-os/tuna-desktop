@@ -284,7 +284,19 @@ mod tests {
         assert_eq!(last, (130.0, 100.0).into());
         p.set_constrained(true);
         assert!(th.motion((10.0, 0.0).into()));
-        drop(th); // joins, so the declined motion has been processed
+        // The thread checks the constraint when it processes a motion, so
+        // wait for the decline before releasing it.
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while th.declined() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(th.declined(), 1);
+        p.set_constrained(false);
+        assert!(th.motion((10.0, 0.0).into()));
+        let next = plane_rx.recv_timeout(Duration::from_millis(500)).unwrap();
+        assert_eq!(next, (140.0, 100.0).into());
+        assert_eq!(th.declined(), 1);
+        drop(th);
         assert!(plane_rx.try_recv().is_err());
     }
 }
