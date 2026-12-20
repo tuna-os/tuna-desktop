@@ -155,6 +155,7 @@ gtk-shell	assertions.txt	G-LOCK-FOCUS
 gtk-shell	assertions.txt	G-LOCK-KEY
 gtk-shell	assertions.txt	G-LOCK-MANUAL-FADE
 gtk-shell	assertions.txt	G-LOCK-POINTER
+gtk-shell	assertions.txt	G-LOCK-POWER-MENU
 gtk-shell	assertions.txt	G-LOCK-SLIDE
 gtk-shell	assertions.txt	G-LOCK-SWIPE-SECURITY
 gtk-shell	assertions.txt	G-LOCK-WITH-MENU-OPEN

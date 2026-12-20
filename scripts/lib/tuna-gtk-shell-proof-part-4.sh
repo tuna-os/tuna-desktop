@@ -1057,6 +1057,73 @@ gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/Scree
 cstate '.locked' "still locked after SetActive(false)" 5 || fail G-SCREENSAVER "D-Bus unlocked without authentication"
 pass G-SCREENSAVER "GetActive reports the compositor lock; SetActive(false) cannot bypass PAM"
 
+# Lock-screen power rows follow org.gnome.desktop.screensaver restart-enabled
+# (gnome-shell 51 systemActions.js, #365). Drawn inside the lock surface: the
+# compositor shows only lock surfaces while locked. Still locked here.
+lockpow_dump() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-power-$1.json" 20 "${@:2}"
+}
+lockpow_log_lines=$(wc -l < "$POWER_LOG" 2>/dev/null || echo 0)
+lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-lock-power-default.json" "Power" ||
+    fail G-LOCK-POWER-MENU "the Power toggle showed with restart-enabled at its default"
+tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
+sleep 1.5
+lockpow_dump on || fail G-LOCK-POWER-MENU "accessibility dump failed"
+showing "$ARTIFACTS/a11y-lock-power-on.json" "Power" ||
+    fail G-LOCK-POWER-MENU "restart-enabled true did not show Power on the lock screen"
+hidden "$ARTIFACTS/a11y-lock-power-on.json" "Restart…" ||
+    fail G-LOCK-POWER-MENU "the rows were open before Power was pressed"
+lockpow_dump open --press "Power" || fail G-LOCK-POWER-MENU "could not press Power on the lock screen"
+scrot "$ARTIFACTS/23c-lock-power-rows.png" >/dev/null
+for label in "Restart…" "Power Off…"; do
+    showing "$ARTIFACTS/a11y-lock-power-open.json" "$label" ||
+        fail G-LOCK-POWER-MENU "no '$label' row on the lock screen"
+done
+xdotool key Escape
+sleep 1
+lockpow_dump esc || fail G-LOCK-POWER-MENU "accessibility dump failed"
+for label in "Restart…" "Power Off…"; do
+    hidden "$ARTIFACTS/a11y-lock-power-esc.json" "$label" ||
+        fail G-LOCK-POWER-MENU "Escape left '$label' showing"
+done
+cstate '.locked' "locked after Escape" 5 || fail G-LOCK-POWER-MENU "Escape unlocked the session"
+lockpow_dump reopen --press "Power" || fail G-LOCK-POWER-MENU "could not reopen the power rows"
+lockpow_dump restart --press "Restart…" || fail G-LOCK-POWER-MENU "could not press Restart…"
+scrot "$ARTIFACTS/23d-lock-power-confirm.png" >/dev/null
+jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-lock-power-restart.json" >/dev/null ||
+    fail G-LOCK-POWER-MENU "Restart… showed no confirmation on the lock screen"
+lockpow_dump cancel --press "Cancel" || fail G-LOCK-POWER-MENU "could not press Cancel"
+if jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-lock-power-cancel.json" >/dev/null; then
+    fail G-LOCK-POWER-MENU "the confirmation stayed after Cancel"
+fi
+cstate '.locked' "locked after Cancel" 5 || fail G-LOCK-POWER-MENU "Cancel unlocked the session"
+[ "$(wc -l < "$POWER_LOG" 2>/dev/null || echo 0)" -eq "$lockpow_log_lines" ] ||
+    fail G-LOCK-POWER-MENU "Cancel still reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
+# Escape also cancels the confirmation.
+lockpow_dump reopen2 --press "Power" || fail G-LOCK-POWER-MENU "could not reopen the power rows"
+lockpow_dump restart2 --press "Restart…" || fail G-LOCK-POWER-MENU "could not press Restart… again"
+xdotool key Escape
+sleep 1
+lockpow_dump esc2 || fail G-LOCK-POWER-MENU "accessibility dump failed"
+if jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-lock-power-esc2.json" >/dev/null; then
+    fail G-LOCK-POWER-MENU "Escape left the confirmation up"
+fi
+cstate '.locked' "locked after confirmation Escape" 5 || fail G-LOCK-POWER-MENU "Escape unlocked the session"
+# disable-log-out hides Power live.
+tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
+sleep 1.5
+lockpow_dump lockdown || fail G-LOCK-POWER-MENU "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-lock-power-lockdown.json" "Power" ||
+    fail G-LOCK-POWER-MENU "Power still showed with disable-log-out"
+tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
+tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
+sleep 1.5
+lockpow_dump restored || fail G-LOCK-POWER-MENU "accessibility dump failed"
+hidden "$ARTIFACTS/a11y-lock-power-restored.json" "Power" ||
+    fail G-LOCK-POWER-MENU "Power stayed after restart-enabled was reset"
+pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open, Escape closes them, Restart… shows a lock-surface confirmation that Cancel and Escape dismiss without reaching logind, disable-log-out hides Power, and resetting restores"
+
 # GNOME's lock screen (ext-session-lock): a click lifts the curtain, a
 # wrong password is refused and the session stays locked, the right one
 # unlocks it and the windows come back.

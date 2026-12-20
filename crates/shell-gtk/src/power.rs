@@ -439,6 +439,20 @@ pub fn lock_power_actions_visible(
         })
 }
 
+/// What the end-session confirmation shows when it is drawn inside the
+/// lock surface instead of on the overlay layer (the compositor draws
+/// only lock surfaces while locked, so an overlay dialog is invisible).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockCard {
+    pub title: String,
+    pub body: String,
+    pub confirm: String,
+}
+
+/// The lock screen's end of the confirmation: `Some(card)` shows or
+/// updates it, `None` hides it. Returns whether a lock surface shows it.
+pub type LockCardHost = Rc<dyn Fn(Option<LockCard>) -> bool>;
+
 /// Whether this shell runs inside another desktop.
 pub fn is_nested() -> bool {
     std::env::var("TUNA_SESSION_KIND").map_or(true, |kind| kind != "hardware")
@@ -855,6 +869,10 @@ pub struct PowerUi {
     /// "Other users are logged in" and its list (`_sessionSection`).
     sessions: gtk::Box,
     session_list: gtk::Box,
+    /// The lock screen's confirmation card, once it registers.
+    lock_card: RefCell<Option<LockCardHost>>,
+    /// The open dialog is on a lock surface, not the overlay window.
+    on_lock: Cell<bool>,
     /// The open dialog's content.
     content: Cell<Content>,
     /// The user's AccountsService real name, once loaded.
@@ -972,6 +990,8 @@ impl PowerUi {
             application_list,
             sessions,
             session_list,
+            lock_card: RefCell::new(None),
+            on_lock: Cell::new(false),
             content: Cell::new(Content {
                 action: Action::LogOut,
                 update_restart: false,
@@ -1183,10 +1203,12 @@ impl PowerUi {
         self.list_sessions(content, serial);
         self.load_real_name(content, serial);
         self.sync();
-        self.fade.present();
-        // Cancel holds the focus when the dialog opens, as in GNOME.
-        if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
-            cancel.grab_focus();
+        if !self.present_on_lock() {
+            self.fade.present();
+            // Cancel holds the focus when the dialog opens, as in GNOME.
+            if let Some(cancel) = self.confirm.prev_sibling().and_downcast::<gtk::Button>() {
+                cancel.grab_focus();
+            }
         }
         let me = self.clone();
         let id = glib::timeout_add_local(Duration::from_secs(1), move || {
@@ -1220,6 +1242,54 @@ impl PowerUi {
         self.confirm.set_label(confirm);
         self.battery_warning
             .set_visible(content.battery_warning(self.battery_is_low(), checked));
+        if self.on_lock.get() {
+            self.present_on_lock();
+        }
+    }
+
+    /// The lock screen registers where the confirmation is drawn while
+    /// the session is locked.
+    pub fn set_lock_card_host(&self, host: LockCardHost) {
+        *self.lock_card.borrow_mut() = Some(host);
+    }
+
+    /// Show (or refresh) the open dialog on the lock surface. False when
+    /// no lock surface took it, so the overlay window must.
+    fn present_on_lock(&self) -> bool {
+        let Some(host) = self.lock_card.borrow().clone() else {
+            return false;
+        };
+        let card = LockCard {
+            title: self.title.text().to_string(),
+            body: self.body.text().to_string(),
+            confirm: self
+                .confirm
+                .label()
+                .map(|l| l.to_string())
+                .unwrap_or_default(),
+        };
+        let shown = host(Some(card));
+        self.on_lock.set(shown);
+        shown
+    }
+
+    /// Take the confirmation off the lock surface.
+    fn hide_lock_card(&self) {
+        if self.on_lock.replace(false) {
+            if let Some(host) = self.lock_card.borrow().clone() {
+                host(None);
+            }
+        }
+    }
+
+    /// The lock card's Cancel (or Escape).
+    pub fn cancel_from_lock(&self) {
+        self.cancel();
+    }
+
+    /// The lock card's confirm button.
+    pub fn confirm_from_lock(self: &Rc<Self>) {
+        self.run_pending(false);
     }
 
     /// `_isBatteryLow`, from UPower's cached DisplayDevice properties.
@@ -1431,6 +1501,7 @@ impl PowerUi {
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
         self.fade.hide();
+        self.hide_lock_card();
         if open {
             self.emit("Canceled");
             self.emit("Closed");
@@ -1444,6 +1515,7 @@ impl PowerUi {
         let confirming = self.confirming.replace(false);
         let open = self.pending.take().is_some() || confirming;
         self.fade.hide();
+        self.hide_lock_card();
         if open {
             self.emit("Closed");
         }
@@ -1465,6 +1537,7 @@ impl PowerUi {
     fn run_pending(self: &Rc<Self>, boot_menu: bool) {
         self.stop_timer();
         self.fade.hide();
+        self.hide_lock_card();
         self.alt_capture.set(false);
         let Some(action) = self.pending.take() else {
             return;

@@ -124,6 +124,32 @@ struct Screen {
     /// Toggle that opens the in-surface Restart…/Power Off… rows.
     power_toggle: gtk::ToggleButton,
     power_rows: gtk::Box,
+    /// The end-session confirmation drawn inside the lock surface.
+    card: gtk::Box,
+    card_title: gtk::Label,
+    card_body: gtk::Label,
+    card_cancel: gtk::Button,
+    card_confirm: gtk::Button,
+}
+
+/// What Escape does on the lock screen, most local first: an open
+/// confirmation card is cancelled, then open power rows are closed, then
+/// the prompt is cancelled; otherwise the key goes on as any key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LockEscape {
+    CancelCard,
+    ClosePowerRows,
+    Other,
+}
+
+fn lock_escape(card_open: bool, rows_open: bool) -> LockEscape {
+    if card_open {
+        LockEscape::CancelCard
+    } else if rows_open {
+        LockEscape::ClosePowerRows
+    } else {
+        LockEscape::Other
+    }
 }
 
 impl Screen {
@@ -760,9 +786,56 @@ impl LockUi {
     }
 
     /// Hand the lock screen the session's power plumbing.
-    pub fn set_power_ui(&self, power_ui: Rc<crate::power::PowerUi>) {
+    pub fn set_power_ui(self: &Rc<Self>, power_ui: Rc<crate::power::PowerUi>) {
+        let weak = Rc::downgrade(self);
+        power_ui.set_lock_card_host(Rc::new(move |card| {
+            weak.upgrade().is_some_and(|ui| ui.set_card(card))
+        }));
         *self.power_ui.borrow_mut() = Some(power_ui);
         self.sync_power_menu();
+    }
+
+    /// Show, refresh or hide the end-session confirmation on every lock
+    /// surface. False when there is no lock surface to carry it.
+    fn set_card(&self, card: Option<crate::power::LockCard>) -> bool {
+        let screens = self.screens.borrow();
+        if screens.is_empty() {
+            return false;
+        }
+        for screen in screens.iter() {
+            match &card {
+                Some(card) => {
+                    screen.card_title.set_text(&card.title);
+                    screen.card_body.set_text(&card.body);
+                    screen.card_confirm.set_label(&card.confirm);
+                    if !screen.card.is_visible() {
+                        screen.card.set_visible(true);
+                        screen.card_cancel.grab_focus();
+                    }
+                }
+                None => screen.card.set_visible(false),
+            }
+        }
+        card.is_some()
+    }
+
+    fn card_open(&self) -> bool {
+        self.screens.borrow().iter().any(|s| s.card.is_visible())
+    }
+
+    fn rows_open(&self) -> bool {
+        self.screens
+            .borrow()
+            .iter()
+            .any(|s| s.power_rows.is_visible())
+    }
+
+    /// Close the Restart…/Power Off… rows on every monitor.
+    fn close_power_rows(&self) {
+        for screen in self.screens.borrow().iter() {
+            screen.power_toggle.set_active(false);
+            screen.power_rows.set_visible(false);
+        }
     }
 
     /// systemActions.js 51 `_updatePowerOff` / `_updateReboot` while
@@ -792,10 +865,7 @@ impl LockUi {
     /// A power row was chosen: close the rows, re-check the rule, then
     /// run the action through the existing end-session plumbing.
     fn power_row_clicked(self: &Rc<Self>, action: crate::power::Action) {
-        for screen in self.screens.borrow().iter() {
-            screen.power_toggle.set_active(false);
-            screen.power_rows.set_visible(false);
-        }
+        self.close_power_rows();
         if !self.power_menu_visible() {
             self.sync_power_menu();
             return;
@@ -838,6 +908,7 @@ impl LockUi {
     /// `_showPrompt`), a printable key that lifted it starting the
     /// answer (`startPreemptiveInput`).
     fn lift(self: &Rc<Self>, curtain: &Curtain, entry: &PromptEntry, preemptive: Option<char>) {
+        self.close_power_rows();
         curtain.show_page(Page::Prompt);
         self.drive(|auth, port| auth.show_prompt(port, preemptive.is_some()));
         entry.focus();
@@ -854,6 +925,7 @@ impl LockUi {
     /// Back or Escape (authPrompt.js `cancel`): a later step goes back to
     /// the first; otherwise the clock comes back.
     fn cancel_prompt(self: &Rc<Self>) {
+        self.close_power_rows();
         if self.drive(|auth, port| auth.cancel(port)) {
             for screen in self.screens.borrow().iter() {
                 screen.curtain.show_page(Page::Clock);
@@ -1070,6 +1142,49 @@ impl LockUi {
         bar.set_valign(gtk::Align::Start);
         overlay.add_overlay(&bar);
         overlay.add_overlay(&power_rows);
+        // End-session confirmation drawn inside the lock surface: the
+        // overlay-layer dialog is not drawn while the session is locked.
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        card.add_css_class("unlock-power-card");
+        card.set_halign(gtk::Align::Center);
+        card.set_valign(gtk::Align::Center);
+        card.set_visible(false);
+        let card_title = gtk::Label::new(None);
+        card_title.add_css_class("message-dialog-title");
+        card_title.set_wrap(true);
+        let card_body = gtk::Label::new(None);
+        card_body.add_css_class("message-dialog-description");
+        card_body.set_wrap(true);
+        let card_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        card_buttons.set_halign(gtk::Align::End);
+        let card_cancel = gtk::Button::with_label("Cancel");
+        let card_confirm = gtk::Button::with_label("Confirm");
+        card_confirm.add_css_class("destructive-action");
+        card_buttons.append(&card_cancel);
+        card_buttons.append(&card_confirm);
+        card.append(&card_title);
+        card.append(&card_body);
+        card.append(&card_buttons);
+        {
+            let weak = Rc::downgrade(self);
+            card_cancel.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    if let Some(power) = ui.power_ui.borrow().clone() {
+                        power.cancel_from_lock();
+                    }
+                }
+            });
+            let weak = Rc::downgrade(self);
+            card_confirm.connect_clicked(move |_| {
+                if let Some(ui) = weak.upgrade() {
+                    let power = ui.power_ui.borrow().clone();
+                    if let Some(power) = power {
+                        power.confirm_from_lock();
+                    }
+                }
+            });
+        }
+        overlay.add_overlay(&card);
         // unlockDialog.js `_otherUserButton`: bottom right (bottom left in
         // RTL), one button's size in from both edges (UnlockDialogLayout),
         // faded with the prompt and reachable only while the prompt is the
@@ -1236,6 +1351,24 @@ impl LockUi {
                 show_prompt.clone(),
             );
             keys.connect_key_pressed(move |controller, key, _, _| {
+                if key == gtk::gdk::Key::Escape {
+                    if let Some(ui) = weak.upgrade() {
+                        match lock_escape(ui.card_open(), ui.rows_open()) {
+                            LockEscape::CancelCard => {
+                                let power = ui.power_ui.borrow().clone();
+                                if let Some(power) = power {
+                                    power.cancel_from_lock();
+                                }
+                                return glib::Propagation::Stop;
+                            }
+                            LockEscape::ClosePowerRows => {
+                                ui.close_power_rows();
+                                return glib::Propagation::Stop;
+                            }
+                            LockEscape::Other => {}
+                        }
+                    }
+                }
                 if key == gtk::gdk::Key::Escape && curtain.active() == Page::Prompt {
                     if let Some(ui) = weak.upgrade() {
                         ui.cancel_prompt();
@@ -1307,8 +1440,16 @@ impl LockUi {
         // moved the curtain is never also a click.
         let click = gtk::GestureClick::new();
         {
-            let (curtain, show_prompt) = (curtain.clone(), show_prompt.clone());
+            let (weak, curtain, show_prompt) =
+                (Rc::downgrade(self), curtain.clone(), show_prompt.clone());
             click.connect_released(move |_, _, _, _| {
+                // A click elsewhere dismisses the open power rows first.
+                if let Some(ui) = weak.upgrade() {
+                    if ui.rows_open() {
+                        ui.close_power_rows();
+                        return;
+                    }
+                }
                 if curtain.active() != Page::Prompt {
                     show_prompt(None);
                 }
@@ -1525,6 +1666,10 @@ impl LockUi {
             let (weak, entry) = (Rc::downgrade(self), Rc::downgrade(&entry));
             let lock_keyboard = keyboard.as_ref().map(Rc::downgrade);
             curtain.connect_settled(move |page| {
+                // The curtain changed pages: the power rows go away.
+                if let Some(ui) = weak.upgrade() {
+                    ui.close_power_rows();
+                }
                 if page != Page::Clock {
                     // The prompt arrived without a user lift
                     // (auth-driven show): a sensitive entry takes the
@@ -1629,6 +1774,11 @@ impl LockUi {
             power_icon: power.clone(),
             power_toggle: power_toggle.clone(),
             power_rows: power_rows.clone(),
+            card,
+            card_title,
+            card_body,
+            card_cancel,
+            card_confirm,
         };
         screen.apply(&self.auth.borrow().view());
         self.screens.borrow_mut().push(screen);
@@ -2159,5 +2309,42 @@ mod lock_retry_tests {
                 "{selector} must not pad the entry"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_power_tests {
+    use super::{lock_escape, LockEscape};
+
+    #[test]
+    fn escape_closes_the_most_local_power_surface_first() {
+        assert_eq!(lock_escape(true, true), LockEscape::CancelCard);
+        assert_eq!(lock_escape(true, false), LockEscape::CancelCard);
+        assert_eq!(lock_escape(false, true), LockEscape::ClosePowerRows);
+        assert_eq!(lock_escape(false, false), LockEscape::Other);
+    }
+
+    #[test]
+    fn power_rows_and_card_are_styled_for_the_lock_curtain() {
+        let css = include_str!("style.css");
+        for selector in [
+            "window.tuna-lock .unlock-power-rows",
+            "window.tuna-lock .unlock-power-card",
+        ] {
+            assert!(
+                css.contains(&format!("{selector} {{")),
+                "no rule: {selector}"
+            );
+        }
+    }
+
+    #[test]
+    fn lock_power_actions_hidden_unless_key_on_and_allowed() {
+        use crate::power::{lock_power_actions_visible as visible, Action};
+        let both = [Action::Restart, Action::PowerOff];
+        assert!(!visible(false, &both, true));
+        assert!(visible(true, &both, true));
+        assert!(!visible(true, &both, false));
+        assert!(!visible(true, &[Action::Suspend], true));
     }
 }
