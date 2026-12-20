@@ -623,8 +623,9 @@ WORKFLOW_JOB_LANE = {
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
-# Jobs that run on every pull request regardless of selection.
-WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate"}
+# Jobs that run on every pull request regardless of selection (check on
+# Pipelines-as-Code; pr-gate is a pull request's required ci-gate).
+WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate", "pr-gate"}
 
 
 def matches(path, patterns):
