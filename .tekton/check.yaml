@@ -25,7 +25,11 @@ spec:
   taskRunTemplate:
     serviceAccountName: pac-runner
   timeouts:
-    pipeline: 75m
+    # 75m cancelled two runs at exactly the budget (tuna-check-9jfkn on
+    # #2091, tuna-check-sjptc on #2095) while other runs pass at 47-51m:
+    # the clone step alone can take ~1h when the cluster is slow, so the
+    # budget must cover a slow clone plus a ~25m check.
+    pipeline: 120m
   workspaces:
     - name: source
       volumeClaimTemplate:
