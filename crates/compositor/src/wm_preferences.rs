@@ -42,6 +42,7 @@ const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
 pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const KEY_STRIP_ENABLED: &str = "enabled";
 const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
+const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
@@ -90,6 +91,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) focus_indicator: String,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
+    /// `open-window-position`'s nick; `None` when the schema lacks the key.
+    pub(crate) open_window_position: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +119,8 @@ trait NativeReader {
     fn read(&mut self) -> Result<RawWmPreferences, ReadError>;
     /// Write `org.tuna.shell.strip enabled` (no-op without the schema).
     fn write_strip_enabled(&mut self, _enabled: bool) {}
+    /// Write `org.tuna.shell.strip open-window-position`.
+    fn write_open_window_position(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
         panic!("not a native watch fixture");
@@ -258,6 +263,36 @@ impl Reader {
                             local.borrow_mut().as_mut().and_then(|l| l.native.as_mut())
                         {
                             native.write_strip_enabled(enabled);
+                        }
+                    })
+                }));
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&self.shared.context));
+        self.shared.wake.signal();
+    }
+    /// Persist a Super+Shift+W cycle, like [`Self::write_strip_enabled`].
+    pub(crate) fn write_open_window_position(&self, nick: &'static str) {
+        let stopped = self
+            .shared
+            .state
+            .lock()
+            .map(|s| s.stopped || s.status == CacheStatus::Quarantined)
+            .unwrap_or(true);
+        if stopped {
+            return;
+        }
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-write"),
+            glib::Priority::DEFAULT,
+            move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    LOCAL.with(|local| {
+                        if let Some(native) =
+                            local.borrow_mut().as_mut().and_then(|l| l.native.as_mut())
+                        {
+                            native.write_open_window_position(nick);
                         }
                     })
                 }));
@@ -474,6 +509,8 @@ struct GioReader {
     strip: Option<gio::Settings>,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
+    /// Whether `strip` has `open-window-position` (an enum, read as its nick).
+    open_position: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
@@ -555,6 +592,9 @@ impl GioReader {
             .map(|schema| gio::Settings::new_full(schema, backend, None));
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
+        self.open_position = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_WINDOW_POSITION, "s")]));
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -597,6 +637,7 @@ impl GioReader {
             wayland,
             strip: None,
             touchpad_swipe: false,
+            open_position: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -677,6 +718,16 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                open_window_position: if self.open_position {
+                    Some(
+                        strip
+                            .value(KEY_OPEN_WINDOW_POSITION)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
             }),
             None => None,
         };
@@ -719,6 +770,18 @@ impl NativeReader for GioReader {
         if let Some(strip) = &self.strip {
             if strip.boolean(KEY_STRIP_ENABLED) != enabled {
                 let _ = strip.set_boolean(KEY_STRIP_ENABLED, enabled);
+            }
+        }
+    }
+    fn write_open_window_position(&mut self, nick: &'static str) {
+        self.write_position(nick);
+    }
+}
+impl GioReader {
+    fn write_position(&self, nick: &str) {
+        if let Some(strip) = self.strip.as_ref().filter(|_| self.open_position) {
+            if strip.string(KEY_OPEN_WINDOW_POSITION) != nick {
+                let _ = strip.set_string(KEY_OPEN_WINDOW_POSITION, nick);
             }
         }
     }

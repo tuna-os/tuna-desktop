@@ -56,6 +56,14 @@
     <value nick="ring" value="1"/>
     <value nick="none" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.OpenWindowPosition">
+    <value nick="right" value="0"/>
+    <value nick="left" value="1"/>
+    <value nick="start" value="2"/>
+    <value nick="end" value="3"/>
+    <value nick="below" value="4"/>
+    <value nick="above" value="5"/>
+  </enum>
   <enum id="org.tuna.shell.ColorFilter">
     <value nick="protanopia-correction" value="1"/>
     <value nick="deuteranopia-correction" value="2"/>
@@ -103,6 +111,17 @@
         "paperwm" draws PaperWM's selection: a translucent rounded
         rectangle in the accent colour just outside the focused window.
         "ring" draws niri's thin focus ring. "none" draws nothing.
+      </description>
+    </key>
+    <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
+      <default>'right'</default>
+      <summary>Where the scrolling layout opens new windows</summary>
+      <description>
+        PaperWM's open-window-position. "right" and "left" open a new
+        column beside the focused one, "start" and "end" at either end of
+        the strip, "below" and "above" stack the window into the focused
+        column. Super+Shift+W cycles the value, and the top panel shows it
+        while the scrolling layout is on.
       </description>
     </key>
     <key name="touchpad-swipe" enum="org.tuna.shell.TouchpadSwipe">
