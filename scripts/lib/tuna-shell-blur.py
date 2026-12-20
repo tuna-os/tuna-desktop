@@ -29,7 +29,9 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       smoothed
   G-SHELL-BLUR-BANNER a notification's banner makes the tuna-shell-banners
                       layer commit a region, the stripes behind it are
-                      smoothed and white text keeps 4.5:1 on it; Blur my
+                      smoothed (median step against the unblurred on-again
+                      capture; banner-off only checks the region goes)
+                      and white text keeps 4.5:1 on it; Blur my
                       Shell's popup blur-notifications false removes the
                       region
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
@@ -226,12 +228,13 @@ def main():
     menu_step, menu_grey = region_stats(extra_img["datemenu"], menu, median=True)
     menu_plain, _ = region_stats(extra_img["on-again"], menu, median=True)
     banner = regions_of(extra_meta["banner"], "tuna-shell-banners")
-    banner_step, banner_grey = region_stats(extra_img["banner"], banner)
-    plain_step, _ = region_stats(extra_img["banner-off"], banner)
+    banner_step, banner_grey = region_stats(extra_img["banner"], banner, median=True)
+    plain_step, _ = region_stats(extra_img["on-again"], banner, median=True)
+    off_step, _ = region_stats(extra_img["banner-off"], banner, median=True)
     report["datemenu"] = {"regions": menu, "median_step": menu_step,
                         "unblurred_median_step": menu_plain, "median_grey": menu_grey}
-    report["banner"] = {"regions": banner, "mean_step": banner_step, "median_grey": banner_grey,
-                        "unblurred_mean_step": plain_step,
+    report["banner"] = {"regions": banner, "median_step": banner_step, "median_grey": banner_grey,
+                        "unblurred_median_step": plain_step, "off_median_step": off_step,
                         "regions_when_off": regions_of(extra_meta["banner-off"], "tuna-shell-banners")}
     menu_ok = bool(menu) and menu_step is not None and menu_plain is not None \
         and menu_step < menu_plain / 2 \
@@ -247,9 +250,9 @@ def main():
         and (1.05 / (luminance(banner_grey) + 0.05)) >= TEXT_CONTRAST
     verdict("G-SHELL-BLUR-BANNER", banner_ok,
             f"a notification's banner makes tuna-shell-banners commit a blur region "
-            f"({len(banner)} rectangles), the stripes behind it are smoothed (mean step "
-            f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} with "
-            f"blur-notifications false), white text keeps {TEXT_CONTRAST}:1 (median grey "
+            f"({len(banner)} rectangles), the stripes behind it are smoothed (median step "
+            f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
+            f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
             f"{banner_grey}) and the switch removes the region")
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
