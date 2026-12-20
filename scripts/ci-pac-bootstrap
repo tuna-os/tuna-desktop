@@ -37,15 +37,23 @@ packages() {
 mkdir -p "$cache/apt/archives/partial" "$cache/locks"
 # Root (apt) and runner (rustup, cargo target slots) both take locks here.
 chmod 1777 "$cache/locks"
+# The container's root is thrown away after the job, so dpkg need not fsync
+# each file: with fsync it sat 8+ minutes in jbd2_log_wait_commit on
+# karnataka's busy root disk, on every run, warm cache or not (2026-12-20).
+echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/90unsafe-io
+apt-get -o Acquire::Retries=3 update -qq
+mapfile -t pkgs < <(packages)
+# Only the shared .deb archive needs the lock: hold it for the download, not
+# for the install, so concurrent runs do not queue behind each other's dpkg.
 (
     flock 9
-    apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 update -qq
-    mapfile -t pkgs < <(packages)
     apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 \
-        install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
+        install -y -qq --no-install-recommends --download-only "${pkgs[@]}" >/dev/null
     # Keep the archive bounded: drop .debs no longer in the index.
     apt-get -o Dir::Cache::archives="$cache/apt/archives" autoclean -qq
 ) 9>"$cache/locks/apt.lock"
+apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 \
+    install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
 
 # GitHub's images run jobs as `runner` (uid 1001) with passwordless sudo;
 # the stock image's `ubuntu` user holds uid 1000.
