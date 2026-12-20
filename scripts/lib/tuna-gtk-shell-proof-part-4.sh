@@ -1068,59 +1068,51 @@ lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"
 hidden "$ARTIFACTS/a11y-lock-power-default.json" "Power" ||
     fail G-LOCK-POWER-MENU "the Power toggle showed with restart-enabled at its default"
 tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
-sleep 1.5
-lockpow_dump on || fail G-LOCK-POWER-MENU "accessibility dump failed"
-showing "$ARTIFACTS/a11y-lock-power-on.json" "Power" ||
+end_dump_until lock-power-on 'any(.[]; .showing and .name == "Power")' 10 ||
     fail G-LOCK-POWER-MENU "restart-enabled true did not show Power on the lock screen"
 hidden "$ARTIFACTS/a11y-lock-power-on.json" "Restart…" ||
     fail G-LOCK-POWER-MENU "the rows were open before Power was pressed"
 lockpow_dump open --press "Power" || fail G-LOCK-POWER-MENU "could not press Power on the lock screen"
+end_dump_until lock-power-open 'any(.[]; .showing and .name == "Restart…") and any(.[]; .showing and .name == "Power Off…")' 10 ||
+    fail G-LOCK-POWER-MENU "the Restart… and Power Off… rows did not show on the lock screen"
 scrot "$ARTIFACTS/23c-lock-power-rows.png" >/dev/null
-for label in "Restart…" "Power Off…"; do
-    showing "$ARTIFACTS/a11y-lock-power-open.json" "$label" ||
-        fail G-LOCK-POWER-MENU "no '$label' row on the lock screen"
-done
 xdotool key Escape
-sleep 1
-lockpow_dump esc || fail G-LOCK-POWER-MENU "accessibility dump failed"
-for label in "Restart…" "Power Off…"; do
-    hidden "$ARTIFACTS/a11y-lock-power-esc.json" "$label" ||
-        fail G-LOCK-POWER-MENU "Escape left '$label' showing"
-done
+end_dump_until lock-power-esc '(any(.[]; .showing and (.name == "Restart…" or .name == "Power Off…")) | not)' 5 ||
+    fail G-LOCK-POWER-MENU "Escape left the power rows showing"
 cstate '.locked' "locked after Escape" 5 || fail G-LOCK-POWER-MENU "Escape unlocked the session"
 lockpow_dump reopen --press "Power" || fail G-LOCK-POWER-MENU "could not reopen the power rows"
+end_dump_until lock-power-reopen 'any(.[]; .showing and .name == "Restart…")' 5 ||
+    fail G-LOCK-POWER-MENU "the power rows did not reopen"
 lockpow_dump restart --press "Restart…" || fail G-LOCK-POWER-MENU "could not press Restart…"
-scrot "$ARTIFACTS/23d-lock-power-confirm.png" >/dev/null
-jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-lock-power-restart.json" >/dev/null ||
+# PowerUi::activate calls SessionManager.Reboot over D-Bus; the lock card opens
+# only when EndSessionDialog.Open returns.
+end_dump_until lock-power-restart 'any(.[]; .showing and (.name | test("automatically in")))' 10 ||
     fail G-LOCK-POWER-MENU "Restart… showed no confirmation on the lock screen"
+scrot "$ARTIFACTS/23d-lock-power-confirm.png" >/dev/null
 lockpow_dump cancel --press "Cancel" || fail G-LOCK-POWER-MENU "could not press Cancel"
-if jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-lock-power-cancel.json" >/dev/null; then
+end_dump_until lock-power-cancel '(any(.[]; .showing and (.name | test("automatically in"))) | not)' 5 ||
     fail G-LOCK-POWER-MENU "the confirmation stayed after Cancel"
-fi
 cstate '.locked' "locked after Cancel" 5 || fail G-LOCK-POWER-MENU "Cancel unlocked the session"
 [ "$(wc -l < "$POWER_LOG" 2>/dev/null || echo 0)" -eq "$lockpow_log_lines" ] ||
     fail G-LOCK-POWER-MENU "Cancel still reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
 # Escape also cancels the confirmation.
 lockpow_dump reopen2 --press "Power" || fail G-LOCK-POWER-MENU "could not reopen the power rows"
+end_dump_until lock-power-reopen2 'any(.[]; .showing and .name == "Restart…")' 5 ||
+    fail G-LOCK-POWER-MENU "the power rows did not reopen"
 lockpow_dump restart2 --press "Restart…" || fail G-LOCK-POWER-MENU "could not press Restart… again"
+end_dump_until lock-power-restart2 'any(.[]; .showing and (.name | test("automatically in")))' 10 ||
+    fail G-LOCK-POWER-MENU "Restart… showed no confirmation on the lock screen the second time"
 xdotool key Escape
-sleep 1
-lockpow_dump esc2 || fail G-LOCK-POWER-MENU "accessibility dump failed"
-if jq -e 'any(.[]; .showing and (.name | test("automatically in")))' "$ARTIFACTS/a11y-lock-power-esc2.json" >/dev/null; then
+end_dump_until lock-power-esc2 '(any(.[]; .showing and (.name | test("automatically in"))) | not)' 5 ||
     fail G-LOCK-POWER-MENU "Escape left the confirmation up"
-fi
 cstate '.locked' "locked after confirmation Escape" 5 || fail G-LOCK-POWER-MENU "Escape unlocked the session"
 # disable-log-out hides Power live.
 tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
-sleep 1.5
-lockpow_dump lockdown || fail G-LOCK-POWER-MENU "accessibility dump failed"
-hidden "$ARTIFACTS/a11y-lock-power-lockdown.json" "Power" ||
+end_dump_until lock-power-lockdown '(any(.[]; .showing and .name == "Power") | not)' 10 ||
     fail G-LOCK-POWER-MENU "Power still showed with disable-log-out"
 tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
 tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
-sleep 1.5
-lockpow_dump restored || fail G-LOCK-POWER-MENU "accessibility dump failed"
-hidden "$ARTIFACTS/a11y-lock-power-restored.json" "Power" ||
+end_dump_until lock-power-restored '(any(.[]; .showing and .name == "Power") | not)' 10 ||
     fail G-LOCK-POWER-MENU "Power stayed after restart-enabled was reset"
 pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open, Escape closes them, Restart… shows a lock-surface confirmation that Cancel and Escape dismiss without reaching logind, disable-log-out hides Power, and resetting restores"
 
