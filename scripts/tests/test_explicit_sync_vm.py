@@ -513,6 +513,44 @@ class StageReportTests(unittest.TestCase):
             text = self.report_output(stage, directory, json.dumps({'bind-image': {'outcome': 'failure'}}))
             self.assertIn('::error title=explicit-sync stage::explicit-sync failed stage=bind-image', text)
 
+    def test_report_slug_output_and_failure_directory(self):
+        stage = self.load()
+        long_stage = 'x' * 80
+        cases = [
+            ('stage=lane status=fail reason=r\n', 'V-A pass ok\nV-B fail no\nV-SYNCOBJ fail no\n', '', 'lane-V-SYNCOBJ'),
+            ('stage=lane status=fail reason=r\n', 'V-LIFECYCLE-X fail no\n', '', 'lane-V-LIFECYCLE-X'),
+            ('stage=image-build status=fail reason=r\n', None, '', 'image-build'),
+            (None, None, json.dumps({'a': {'outcome': 'success'}, 'bind-image': {'outcome': 'failure'}}), 'bind-image'),
+            (None, None, '', 'unknown'),
+            (f'stage={long_stage} status=fail reason=r\n', None, '', 'x' * 60),
+            ('stage=we!rd/st age status=fail reason=r\n', None, '', 'we-rd-st'),
+        ]
+        for stage_text, assertions, steps, expected in cases:
+            with tempfile.TemporaryDirectory() as directory:
+                if stage_text:
+                    Path(directory, 'explicit-sync-stage.txt').write_text(stage_text)
+                if assertions:
+                    Path(directory, 'assertions.txt').write_text(assertions)
+                output = os.path.join(directory, 'out.txt')
+                failure = os.path.join(directory, 'failure')
+                old = os.environ.get('GITHUB_OUTPUT')
+                os.environ['GITHUB_OUTPUT'] = output
+                try:
+                    import contextlib
+                    import io
+                    with contextlib.redirect_stdout(io.StringIO()) as buffer:
+                        self.assertEqual(stage.report(directory, steps, failure), 0)
+                finally:
+                    if old is None:
+                        os.environ.pop('GITHUB_OUTPUT', None)
+                    else:
+                        os.environ['GITHUB_OUTPUT'] = old
+                self.assertTrue(Path(output).read_text().startswith(f'slug={expected}'), (expected, Path(output).read_text()))
+                printed = [l for l in buffer.getvalue().splitlines() if not l.startswith('::')]
+                self.assertEqual(Path(failure, 'report.txt').read_text().splitlines(), printed)
+                self.assertEqual(Path(failure, 'explicit-sync-stage.txt').exists(), bool(stage_text))
+                self.assertEqual(Path(failure, 'assertions.txt').exists(), bool(assertions))
+
     def test_run_failure_emits_annotation_immediately(self):
         import contextlib
         import io

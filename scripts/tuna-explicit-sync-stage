@@ -13,6 +13,8 @@ import argparse
 import collections
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -70,12 +72,25 @@ def read_lines(path):
         return []
 
 
-def report(directory, steps_json):
+def slugify(stage, assertion=''):
+    slug = re.sub(r'[^A-Za-z0-9-]+', '-', '-'.join(part for part in (stage, assertion) if part)).strip('-')
+    return slug[:60].rstrip('-') or 'unknown'
+
+
+def first_failed_id(failed):
+    ids = [line.split()[0] for line in failed]
+    return 'V-SYNCOBJ' if 'V-SYNCOBJ' in ids else (ids[0] if ids else '')
+
+
+def report(directory, steps_json, out_dir=None):
     out = []
+    stage_name = ''
     stages = read_lines(os.path.join(directory, STAGE_FILE))
     failed = [line for line in stages if ' status=fail ' in line]
     if failed:
         out.append('explicit-sync failed ' + failed[0])
+        match = re.match(r'stage=(\S+)', failed[0])
+        stage_name = match.group(1) if match else ''
     else:
         try:
             steps = json.loads(steps_json or '{}')
@@ -84,6 +99,7 @@ def report(directory, steps_json):
         bad = [name for name, step in steps.items()
                if isinstance(step, dict) and step.get('outcome') == 'failure']
         if bad:
+            stage_name = bad[0]
             out.append(f'explicit-sync failed stage={bad[0]} (step outcome failure; no reason recorded)')
         else:
             out.append('explicit-sync failed: no stage recorded a failure '
@@ -99,6 +115,7 @@ def report(directory, steps_json):
     if not os.path.exists(os.path.join(directory, 'assertions.txt')):
         out.append('no assertions.txt: the lane wrote no verdicts')
     out = [clip(line) for line in out[:MAX_LINES]]
+    slug = slugify(stage_name, first_failed_id(bad)) if stage_name else 'unknown'
     for line in out:
         print(line)
         print(f'::error title=explicit-sync stage::{escape(line)}')
@@ -109,6 +126,21 @@ def report(directory, steps_json):
                 stream.write('### explicit-sync failure\n\n' + ''.join(f'- `{line}`\n' for line in out))
         except OSError:
             pass
+    github_output = os.environ.get('GITHUB_OUTPUT')
+    if github_output:
+        try:
+            with open(github_output, 'a') as stream:
+                stream.write(f'slug={slug}\n')
+        except OSError:
+            pass
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, 'report.txt'), 'w') as stream:
+            stream.write(''.join(line + '\n' for line in out))
+        for name in (STAGE_FILE, 'assertions.txt'):
+            source = os.path.join(directory, name)
+            if os.path.exists(source):
+                shutil.copy(source, os.path.join(out_dir, name))
     return 0
 
 
@@ -119,14 +151,15 @@ def main(argv=None):
     run_parser = sub.add_parser('run')
     run_parser.add_argument('stage')
     run_parser.add_argument('command', nargs=argparse.REMAINDER)
-    sub.add_parser('report')
+    report_parser = sub.add_parser('report')
+    report_parser.add_argument('--out', default='explicit-sync-failure')
     args = parser.parse_args(argv)
     if args.mode == 'run':
         command = args.command[1:] if args.command[:1] == ['--'] else args.command
         if not command:
             parser.error('run needs a command after --')
         return run(args.dir, args.stage, command)
-    return report(args.dir, os.environ.get('STEPS_JSON', ''))
+    return report(args.dir, os.environ.get('STEPS_JSON', ''), args.out)
 
 
 if __name__ == '__main__':
