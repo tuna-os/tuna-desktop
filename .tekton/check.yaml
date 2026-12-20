@@ -30,6 +30,9 @@ spec:
     # the clone step alone can take ~1h when the cluster is slow, so the
     # budget must cover a slow clone plus a ~25m check.
     pipeline: 120m
+    # Without this the check TaskRun fell back to the cluster's 1h default
+    # (tuna-check-sj2ff: TaskRunTimeout at 1h0m0s) despite the 120m pipeline.
+    tasks: 120m
   workspaces:
     - name: source
       volumeClaimTemplate:
