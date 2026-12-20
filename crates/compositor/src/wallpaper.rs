@@ -4136,6 +4136,23 @@ mod tests {
         assert!(left > std::time::Duration::from_secs(60), "{left:?}");
         assert!(left <= std::time::Duration::from_secs(3600), "{left:?}");
         assert_eq!(wallpaper.maintenance_deadline(), Some(deadline));
+        // A past-due slide end is a bounded retry, and the draw it asks
+        // for re-samples the slideshow, which clears the deadline: no spin.
+        let interval = wallpaper.animation_samples[0].sample.interval;
+        wallpaper.animation_samples[0].sampled_mono -=
+            std::time::Duration::from_secs_f64(interval + 1.0);
+        let retry = wallpaper.maintenance_deadline().expect("past-due retry");
+        assert!(
+            retry.saturating_duration_since(std::time::Instant::now())
+                <= std::time::Duration::from_millis(16)
+        );
+        wallpaper.refresh((8, 8).into(), test_geometry());
+        let next = wallpaper.maintenance_deadline().expect("next slide end");
+        assert!(
+            next.saturating_duration_since(std::time::Instant::now())
+                > std::time::Duration::from_secs(60),
+            "the re-sample cleared the due deadline"
+        );
         std::fs::write(
             wallpaper_drop_path(),
             "file:///no-such-still-picture.png\n#023c88\n#3584e4\n",
