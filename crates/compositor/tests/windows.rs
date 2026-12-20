@@ -9698,6 +9698,95 @@ fn mosaic_arranges_floating_windows_without_overlap() {
     assert_eq!(f.manager.mosaic_summary()["active"], false);
 }
 
+/// Mosaic (experiment, #1722): of two overflowing windows only one floats
+/// centred in front; the other is stashed along the bottom edge, and
+/// focusing it swaps them.
+#[test]
+fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
+    let mut f = layout_windows();
+    for (client, conn, queue) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    assert!(f.manager.resize_window(f.id_a, 1300, 200));
+    assert!(f.manager.resize_window(f.id_b, 1300, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(
+        summary["overflow"].as_array().unwrap().len(),
+        2,
+        "{summary}"
+    );
+    let front = summary["front"].as_u64().unwrap();
+    let stashed = f.id_a.min(f.id_b) + f.id_a.max(f.id_b) - front;
+    let stash = summary["stash"].as_array().unwrap();
+    assert_eq!(stash.len(), 1, "{summary}");
+    assert_eq!(stash[0]["id"], serde_json::json!(stashed));
+    // About 256 px wide, flush with the bottom edge of the work area.
+    let rect = stash[0]["rect"].as_array().unwrap();
+    assert_eq!(rect[2], serde_json::json!(256), "{summary}");
+    assert_eq!(
+        rect[1].as_i64().unwrap() + rect[3].as_i64().unwrap(),
+        800 - 8
+    );
+    let loc = |m: &WindowManager, id| {
+        let g = m.geometry(id).unwrap();
+        (g.loc.x, g.loc.y)
+    };
+    assert_eq!(
+        loc(&f.manager, stashed),
+        (
+            rect[0].as_i64().unwrap() as i32,
+            rect[1].as_i64().unwrap() as i32
+        )
+    );
+    assert_eq!(loc(&f.manager, front), (0, 316), "the front one is centred");
+
+    // Focusing the stashed window brings it forward, stashes the other.
+    assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["front"], serde_json::json!(stashed), "{summary}");
+    assert_eq!(summary["stash"][0]["id"], serde_json::json!(front));
+    assert_eq!(loc(&f.manager, stashed), (0, 316));
+}
+
+/// Mosaic (experiment, #1722): while a maximized window covers the work
+/// area the layout is held; restoring it with the same arrangement moves
+/// nothing.
+#[test]
+fn mosaic_holds_layout_while_a_window_covers_the_work_area() {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let (a, b) = (
+        f.manager.geometry(f.id_a).unwrap(),
+        f.manager.geometry(f.id_b).unwrap(),
+    );
+    let tiled = f.manager.mosaic_summary()["tiled"].clone();
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    f.manager.reconcile(&mut f.comp.state);
+    // The other window did not move while alpha covers the screen.
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b);
+    assert_eq!(f.manager.mosaic_summary()["tiled"], tiled);
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap(), a);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b);
+    assert_eq!(f.manager.mosaic_summary()["tiled"], tiled);
+}
+
 /// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
 /// the parent, and a window on another output is left where it is.
 #[test]
