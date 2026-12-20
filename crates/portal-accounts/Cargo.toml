@@ -9,6 +9,5 @@ description = "org.tunaos.portal.Accounts: identity for Flatpak apps without tok
 zbus.workspace = true
 futures-lite = "2"
 
-
 [dev-dependencies]
 zbus = { workspace = true, features = ["p2p"] }
