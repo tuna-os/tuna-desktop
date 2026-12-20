@@ -2271,6 +2271,13 @@ if [ "$INSTALLED_PACKAGE" = 0 ] && [ -z "${TUNA_PROOF_BIN_DIR:-}" ]; then
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example protocol-probe
     fi
     cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example tuna-bell-client
+    # G-SOUND-MIXER's unit test runs here, where cargo still has its
+    # toolchain: the proof session later runs without one (rustup found no
+    # default in CI). The gate reads this log.
+    mkdir -p "$ARTIFACTS"
+    cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-shell-gtk --bin tuna-shell-gtk \
+        audio_state::tests::mixer_lists_inputs_profiles_and_app_volumes_and_refuses_missing_targets \
+        -- --exact >"$ARTIFACTS/mixer-unit-test.log" 2>&1 || true
     if [ "$SUBSURFACE_ONLY" = 1 ]; then
         cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor --example tuna-subsurface-client
     fi

@@ -328,10 +328,9 @@ TROUGH_XY
 # The mixer actions' unit test, run by name as a visible gate; the test's
 # negative controls are the missing device and stream.
 sound_alerts_mixer_proof() {
-    local out
-    out="$(cd "$ROOT" && cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk \
-        audio_state::tests::mixer_lists_inputs_profiles_and_app_volumes_and_refuses_missing_targets \
-        -- --exact 2>&1)" || { printf '%s\n' "$out" >&2; fail G-SOUND-MIXER "the mixer unit test failed"; }
-    printf '%s\n' "$out" | grep -q "1 passed" || fail G-SOUND-MIXER "the mixer unit test did not run"
+    local log="$ARTIFACTS/mixer-unit-test.log"
+    [ -s "$log" ] || fail G-SOUND-MIXER "the mixer unit test did not run"
+    grep -q "test result: ok. 1 passed; 0 failed" "$log" ||
+        { cat "$log" >&2; fail G-SOUND-MIXER "the mixer unit test failed"; }
     pass G-SOUND-MIXER "profile and per-app volume actions build their wpctl writes, and a missing device or stream is refused with state unchanged (unit scope)"
 }
