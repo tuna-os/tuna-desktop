@@ -75,7 +75,7 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("datemenu", "banner", "banner-off")
+EXTRA = ("on-again", "datemenu", "banner", "banner-off")
 
 
 def luminance(value):
@@ -102,9 +102,10 @@ def regions_of(meta, namespace=None):
     return out
 
 
-def region_stats(image, rects):
-    """Mean step between neighbouring pixels and the median grey over the
-    rectangles, inset a few pixels from their edges."""
+def region_stats(image, rects, median=False):
+    """Mean (or, with median, median) step between neighbouring pixels and
+    the median grey over the rectangles, inset a few pixels from their
+    edges. The median ignores the opaque text a popover draws."""
     steps, greys = [], []
     for x, y, w, h in rects:
         for row in range(y + 4, y + h - 4):
@@ -114,6 +115,9 @@ def region_stats(image, rects):
     if not steps:
         return None, None
     greys.sort()
+    if median:
+        steps.sort()
+        return steps[len(steps) // 2], greys[len(greys) // 2]
     return sum(steps) / len(steps), greys[len(greys) // 2]
 
 
@@ -219,20 +223,23 @@ def main():
     extra_meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in EXTRA}
     extra_img = {step: Image.open(out / f"shell-{step}.png").convert("L") for step in EXTRA}
     menu = regions_of(extra_meta["datemenu"])
-    menu_step, menu_grey = region_stats(extra_img["datemenu"], menu)
+    menu_step, menu_grey = region_stats(extra_img["datemenu"], menu, median=True)
+    menu_plain, _ = region_stats(extra_img["on-again"], menu, median=True)
     banner = regions_of(extra_meta["banner"], "tuna-shell-banners")
     banner_step, banner_grey = region_stats(extra_img["banner"], banner)
     plain_step, _ = region_stats(extra_img["banner-off"], banner)
-    report["datemenu"] = {"regions": menu, "mean_step": menu_step, "median_grey": menu_grey}
+    report["datemenu"] = {"regions": menu, "median_step": menu_step,
+                        "unblurred_median_step": menu_plain, "median_grey": menu_grey}
     report["banner"] = {"regions": banner, "mean_step": banner_step, "median_grey": banner_grey,
                         "unblurred_mean_step": plain_step,
                         "regions_when_off": regions_of(extra_meta["banner-off"], "tuna-shell-banners")}
-    menu_ok = bool(menu) and menu_step is not None and menu_step < SMOOTH \
+    menu_ok = bool(menu) and menu_step is not None and menu_plain is not None \
+        and menu_step < menu_plain / 2 \
         and menu_grey is not None \
         and (1.05 / (luminance(menu_grey) + 0.05)) >= TEXT_CONTRAST
     verdict("G-SHELL-BLUR-MENU", menu_ok,
             f"the date menu's popup commits a blur region ({len(menu)} rectangles), the stripes "
-            f"behind it are blurred (mean step {round(menu_step or 0, 2)}) and white text keeps "
+            f"behind it are blurred (median step {round(menu_step or 0, 2)} against {round(menu_plain or 0, 2)} unblurred) and white text keeps "
             f"{TEXT_CONTRAST}:1 on it (median grey {menu_grey})")
     banner_ok = bool(banner) and not report["banner"]["regions_when_off"] \
         and banner_step is not None and plain_step is not None and banner_step < plain_step / 2 \
