@@ -568,6 +568,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # The gtk-office-suite qualification lane reporter: only the check job
+    # runs its unit tests, and no ci.yml lane runs it yet (#1757).
+    "scripts/tuna-office-suite-lane",
     # Products and workflows of their own, never run by a ci.yml lane
     # (WorkflowSync.test_no_lane_scripts_are_not_run_by_a_lane keeps this
     # true): corral installed-image tooling, variant qualification, hero

@@ -317,6 +317,8 @@ jobs:
       - run: python3 scripts/tests/test_protocol_xml_stage.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
+      # The gtk-office-suite qualification lane reporter (#1757).
+      - run: python3 scripts/tests/test_office_suite_lane.py
       # Relative links and repo paths in the Markdown this change edits
       # resolve (#1219); a schedule run has no base and checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
