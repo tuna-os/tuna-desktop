@@ -2,11 +2,19 @@ name: gnome-orca-reference
 
 # Records one real GNOME 51 Orca session (dash, app grid, calendar and the
 # Ctrl+Alt+Tab group switcher) with scripts/tuna-gnome-reference --orca and
-# uploads spoken.log. Manual and non-gating: it asserts nothing. The
+# uploads spoken.log. Non-gating: it asserts nothing. It runs on manual
+# dispatch and on pull requests that touch the recorder itself. The
 # G-ORCA-SPEECH gate strings in scripts/tuna-orca-speech-proof are taken
 # from the uploaded recording by a maintainer (issue #352).
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - tests/gnome-reference/orca.js
+      - tests/gnome-reference/run.sh
+      - tests/gnome-reference/Containerfile
+      - scripts/tuna-gnome-reference
+      - .github/workflows/gnome-orca-reference.yml
 
 permissions:
   contents: read
@@ -36,6 +44,17 @@ jobs:
           sudo rm -f /dev/shm/libpod_lock /dev/shm/libpod_rootless_lock_* || true
       - name: Record GNOME 51 Orca session
         run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --orca --out "$PWD/gnome-reference-orca"
+      - name: Show the failure summary in the check
+        if: failure()
+        run: |
+          if [ -f gnome-reference-orca/failure-summary.txt ]; then
+            {
+              echo '### GNOME 51 Orca recording failed'
+              echo '```'
+              cat gnome-reference-orca/failure-summary.txt
+              echo '```'
+            } >>"$GITHUB_STEP_SUMMARY"
+          fi
       - name: Take ownership of the recording
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" "$PWD/gnome-reference-orca" || true

@@ -81,15 +81,46 @@ capture() {
         "$IMAGE" /gref/run.sh >"$OUT/gnome-shell.log" 2>&1
 }
 # Print the tail of each log that exists, so a failure shows its cause in the
-# job log and not only in an artifact.
+# job log and not only in an artifact. The last output is a short failure
+# summary (also written to $OUT/failure-summary.txt), so the cause is never
+# cut off by the job log tail.
 show_logs() {
-    local f
+    local f last="" files=()
+    for f in "$OUT"/gnome-shell.attempt*.log; do [ -f "$f" ] && last="$f"; done
     for f in "$OUT"/gnome-shell.attempt*.log "$OUT/gnome-shell.log" "$OUT/orca.log" \
         "$OUT/atspi.log" "$OUT/stubs.log" "$OUT"/speechd/*; do
         [ -f "$f" ] || continue
+        # gnome-shell.log is a copy of the last attempt: do not print it twice.
+        if [ "$f" = "$OUT/gnome-shell.log" ] && [ -n "$last" ] && cmp -s "$f" "$last"; then
+            continue
+        fi
         echo "----- tail of $f -----" >&2
-        tail -n 120 "$f" >&2 || true
+        tail -n 60 "$f" >&2 || true
     done
+    for f in "$OUT"/gnome-shell.attempt*.log "$OUT/orca.log" "$OUT"/speechd/*; do
+        [ -f "$f" ] && files+=("$f")
+    done
+    {
+        echo "===== tuna-gnome-reference failure summary ====="
+        echo "-- gnome-shell session exit status per attempt --"
+        for f in "$OUT"/gnome-shell.attempt*.log; do
+            [ -f "$f" ] || continue
+            printf '%s: ' "$(basename "$f")"
+            grep 'gnome-shell session exit status' "$f" | tail -n 1 || echo "(no exit status line)"
+        done
+        echo "-- last 60 matching lines --"
+        if [ "${#files[@]}" -gt 0 ]; then
+            grep -hE 'GREF |JS ERROR|Error|error|Traceback|exit status|orca|Orca|speech' "${files[@]}" \
+                2>/dev/null | tail -n 60 || true
+        fi
+        echo "-- orca.log --"
+        if [ -f "$OUT/orca.log" ]; then
+            tail -n 30 "$OUT/orca.log"
+        else
+            echo "orca.log: absent (Orca was never launched directly)"
+        fi
+    } >"$OUT/failure-summary.txt" 2>&1
+    cat "$OUT/failure-summary.txt" >&2
 }
 # A headless gnome-shell occasionally stalls at startup; one retry. Each
 # attempt's log is kept (gnome-shell.attempt<N>.log).
