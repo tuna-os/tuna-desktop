@@ -12,6 +12,9 @@
 #   overview      the overview open: GNOME's see-through bar, the dash
 #   near          a maximized window reaches the bar
 #   on-again      the window is gone
+#   datemenu      the date menu open (a popup of the bar's layer surface)
+#   banner        a notification's banner showing
+#   banner-off    the banner still showing, blur-notifications false
 #   off-again     disabled while the shell runs
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -119,6 +122,34 @@ kill "$client"
 wait_for ".windows | length == 0"
 wait_for "$PANEL | .blur_region != null"
 capture on-again
+# The date menu: clicking the clock opens a popover, an xdg popup of the
+# bar's layer surface; it commits its own blur region.
+POPUPS='[.layers[].popups[]?]'
+xdotool mousemove --window "$wid" 960 16 click 1
+wait_for "$POPUPS | any(.blur_region != null)"
+capture datemenu
+xdotool key --clearmodifiers Escape
+wait_for "$POPUPS | length == 0"
+# A notification: the banners layer commits a blur region while the
+# banner shows. Urgency 2 and no timeout keep it up until closed.
+BANNERS='.layers[] | select(.namespace == "tuna-shell-banners")'
+notified="$(gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.Notify \
+    "Tuna Blur Proof" 0 "" "Blur proof" "A banner over the stripes" '[]' \
+    '{"urgency": <byte 2>}' 0)"
+notification="$(printf '%s' "$notified" | tr -dc '0-9')"
+wait_for "[$BANNERS | select(.blur_region != null)] | length == 1"
+capture banner
+# Blur my Shell's popup blur-notifications switch takes the region away.
+gsettings set org.tuna.shell.blur-my-shell.popup blur-notifications false
+wait_for "[$BANNERS | select(.blur_region != null)] | length == 0"
+capture banner-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-notifications
+gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.CloseNotification "$notification" >/dev/null
+wait_for "[$BANNERS | select(.blur_region != null)] | length == 0"
 gsettings set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again
