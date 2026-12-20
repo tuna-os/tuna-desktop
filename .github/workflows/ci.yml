@@ -2782,6 +2782,11 @@ jobs:
           name: tuna-arch
           path: blur-package
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      # V-BACKGROUND-EFFECT: the ext_background_effect_v1 pixel-lifetime
+      # oracle (blur absent before the commit, present while the object
+      # lives, gone after destroy) against captured-pixel fixtures.
+      - run: sudo apt-get install -y --no-install-recommends python3-pil
+      - run: python3 scripts/lib/background-effect-oracle-tests.py
       - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/no-shell.sh
       - run: |
           mkdir -p blur-candidate
