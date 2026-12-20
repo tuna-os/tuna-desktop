@@ -359,6 +359,7 @@ class NativePointerMotion(unittest.TestCase):
         # not the stale manager position. Once drained, manager constraints win.
         self.assertIn("rt.sync_drm_pointer()", callback)
         self.assertNotIn("drm.set_pointer(", callback)
+        self.assertEqual(runtime.count("drm.set_pointer("), 1)
         body = runtime.split("fn sync_drm_pointer(&mut self) {", 1)[1].split(
             "\n    }\n", 1)[0]
         self.assertEqual(body.count("drm.set_pointer("), 1)
