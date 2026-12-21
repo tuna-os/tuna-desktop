@@ -122,9 +122,11 @@ function shadow(node) {
 }
 
 function record() {
+    const overview = {visible: Main.overview.visible, animation_progress: Main.overview._overview?.controls
+        ?._stateAdjustment?.value ?? null};
     const actor = card();
     if (!actor)
-        return {card: null};
+        return {card: null, overview};
     const node = actor.get_theme_node();
     const [x, y] = actor.get_transformed_position();
     const [w, h] = actor.get_transformed_size();
@@ -141,8 +143,7 @@ function record() {
             clip_radius: clip,
             box_shadow: shadow(node),
         },
-        overview: {visible: Main.overview.visible, animation_progress: Main.overview._overview?.controls
-            ?._stateAdjustment?.value ?? null},
+        overview,
     };
 }
 

@@ -191,6 +191,12 @@ pub(crate) struct Blurred {
     /// The shell's own surface, or a window blurred behind as a whole:
     /// drawn with the [`BlurStyle`].
     pub styled: bool,
+    /// The render element ids of the surface and its subsurfaces, for a
+    /// window blurred behind as a whole (empty: the blur sits under the
+    /// surface's own element). GTK offloads a maximized window's content
+    /// to a subsurface below the toplevel, so the blur goes beneath the
+    /// tree's back-most element (`background_blur::back_most`).
+    pub tree: Vec<Id>,
 }
 
 impl BackgroundEffects {
@@ -293,6 +299,13 @@ impl BackgroundEffects {
             .iter()
             .filter_map(|(weak, region)| Some((weak.upgrade().ok()?, region.clone(), true)))
             .filter(|(surface, _, _)| blur_region(surface).is_none());
+        let whole = |surface: &WlSurface| {
+            blur_region(surface).is_none()
+                && self
+                    .windows
+                    .iter()
+                    .any(|(weak, _)| weak.upgrade().ok().as_ref() == Some(surface))
+        };
         requested
             .chain(windows)
             .filter_map(|(surface, rects, styled)| {
@@ -334,6 +347,19 @@ impl BackgroundEffects {
                     rects,
                     size,
                     styled,
+                    tree: if whole(&surface) {
+                        let mut tree = Vec::new();
+                        smithay::wayland::compositor::with_surface_tree_downward(
+                            &surface,
+                            (),
+                            |_, _, ()| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+                            |child, _, ()| tree.push(Id::from_wayland_resource(child)),
+                            |_, _, ()| true,
+                        );
+                        tree
+                    } else {
+                        Vec::new()
+                    },
                 })
             })
             .collect()
