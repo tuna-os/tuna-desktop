@@ -266,9 +266,9 @@ pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching an
 # Parental session limits are exposed through the live wellbeing consumer,
 # without connecting this slice to authentication or logind Unlock.
 parental_deadline=$(( $(date +%s) + 120 ))
+parental_start_mark="$(log_mark)"
 printf '%s\n' "$parental_deadline" >"$TUNA_MALCONTENT_TIMER_STUB.tmp"
 mv "$TUNA_MALCONTENT_TIMER_STUB.tmp" "$TUNA_MALCONTENT_TIMER_STUB"
-parental_start_mark="$(log_mark)"
 wellbeing_clock "$((parental_deadline - 61))"
 log_wait "$parental_start_mark" "parental state Active unlock_allowed=true" 15 ||
     fail G-WELLBEING-PARENTAL "the live shell did not consume the Malcontent estimate"

@@ -678,7 +678,9 @@ impl ParentalLimitSource {
         self.state
     }
 
-    /// False while the parental limit is hard-locked. The lock-screen and
+    /// False while the parental limit is hard-locked: from reaching the
+    /// deadline until timerd reports an extended deadline, no limit, or
+    /// limits disabled. Losing timerd keeps the lock. The lock-screen and
     /// logind paths are deliberately not connected in this slice.
     pub fn unlock_allowed(&self) -> bool {
         self.state != ParentalLimitState::ParentalLimitReached
@@ -738,6 +740,13 @@ impl ParentalLimitSource {
     }
 
     /// Apply a fresh `EstimatedTimesChanged` payload.
+    ///
+    /// Only an available timerd releases a reached limit: to `Disabled` when
+    /// session limits are off, or to `Active` when there is no limit or the
+    /// deadline is in the future and later than the previous one. A missing
+    /// timerd keeps the lock whatever else the snapshot says, so a service
+    /// crash cannot bypass it. Every release makes the next
+    /// [`poll`](Self::poll) return [`ParentalLimitEvent::NoticeCleared`].
     pub fn estimated_times_changed(&mut self, snapshot: MalcontentTimerSnapshot, now_secs: i64) {
         let previous_limit = self.snapshot.limit_at_secs;
         let was_locked = self.state == ParentalLimitState::ParentalLimitReached;
@@ -751,14 +760,27 @@ impl ParentalLimitSource {
         {
             self.notice_clear_pending = true;
         }
-        if was_locked
-            && self.state != ParentalLimitState::Disabled
-            && snapshot
-                .limit_at_secs
-                .is_some_and(|new_limit| new_limit > now_secs && Some(new_limit) > previous_limit)
-        {
-            self.state = ParentalLimitState::Active;
+        if !was_locked {
+            return;
         }
+        if !snapshot.timerd_available {
+            // Keep the last deadline timerd vouched for, so that a later
+            // extension is compared with it and not with this snapshot.
+            self.snapshot.limit_at_secs = previous_limit;
+            return;
+        }
+        let released = if !snapshot.session_limits_enabled {
+            ParentalLimitState::Disabled
+        } else if snapshot
+            .limit_at_secs
+            .is_none_or(|new_limit| new_limit > now_secs && Some(new_limit) > previous_limit)
+        {
+            ParentalLimitState::Active
+        } else {
+            return;
+        };
+        self.state = released;
+        self.notice_clear_pending = true;
     }
 
     fn apply_snapshot(&mut self, snapshot: MalcontentTimerSnapshot) {
@@ -2607,14 +2629,7 @@ fn dispatch_parental_limit(
     hooks: &ShellHooks,
     resident: &mut Option<u64>,
     events: &[ParentalLimitEvent],
-    cleared: bool,
 ) {
-    if cleared {
-        if let Some(id) = resident.take() {
-            eprintln!("tuna-shell-gtk: wellbeing: parental notice {id} removed");
-            (hooks.remove_notice)(id);
-        }
-    }
     for event in events {
         let notice = match event {
             ParentalLimitEvent::Warning { .. } => Notice {
@@ -2823,15 +2838,7 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
     if rt.borrow().stopped {
         return;
     }
-    let (
-        hooks,
-        mut effect,
-        mut limit_notice,
-        mut parental_notice,
-        events,
-        parental_events,
-        parental_cleared,
-    ) = {
+    let (hooks, mut effect, mut limit_notice, mut parental_notice, events, parental_events) = {
         let mut r = rt.borrow_mut();
         let _ = r.clock.refresh();
         let controlled = r.clock.is_controlled();
@@ -2865,8 +2872,6 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
                 r.parental.unlock_allowed()
             );
         }
-        let parental_cleared = previous_parental_state == ParentalLimitState::ParentalLimitReached
-            && parental_state == ParentalLimitState::Active;
         (
             r.hooks.clone(),
             r.effect,
@@ -2874,16 +2879,10 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
             r.parental_notice,
             poll.events,
             parental_events,
-            parental_cleared,
         )
     };
     dispatch_screen_time(&hooks, &mut effect, &mut limit_notice, &events);
-    dispatch_parental_limit(
-        &hooks,
-        &mut parental_notice,
-        &parental_events,
-        parental_cleared,
-    );
+    dispatch_parental_limit(&hooks, &mut parental_notice, &parental_events);
     let mut r = rt.borrow_mut();
     maybe_send_effect(&hooks, &mut r.sent_effect, &effect);
     r.effect = effect;
@@ -3268,12 +3267,12 @@ mod tests {
         let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
         let mut resident = None;
         let warning = source.poll(T0 + 40);
-        dispatch_parental_limit(&hooks, &mut resident, &warning, false);
+        dispatch_parental_limit(&hooks, &mut resident, &warning);
         assert_eq!(resident, Some(41));
 
         source.estimated_times_changed(parental_snapshot(true, true, None), T0 + 40);
         let cleared = source.poll(T0 + 40);
-        dispatch_parental_limit(&hooks, &mut resident, &cleared, false);
+        dispatch_parental_limit(&hooks, &mut resident, &cleared);
 
         assert_eq!(resident, None);
         assert_eq!(seen.removals.borrow().as_slice(), &[41]);
@@ -3333,6 +3332,87 @@ mod tests {
         source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 200)), T0 + 100);
         assert_eq!(source.state(), ParentalLimitState::Active);
         assert!(source.unlock_allowed());
+    }
+
+    #[test]
+    fn parental_limit_disabling_limits_releases_hard_lock() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        source.poll(T0 + 100);
+        assert!(!source.unlock_allowed());
+
+        source.estimated_times_changed(parental_snapshot(true, false, None), T0 + 101);
+
+        assert_eq!(source.state(), ParentalLimitState::Disabled);
+        assert!(source.unlock_allowed());
+        assert_eq!(
+            source.poll(T0 + 101),
+            vec![ParentalLimitEvent::NoticeCleared]
+        );
+        assert!(source.poll(T0 + 102).is_empty());
+    }
+
+    #[test]
+    fn parental_limit_removed_estimate_releases_hard_lock() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        source.poll(T0 + 100);
+        assert!(!source.unlock_allowed());
+
+        source.estimated_times_changed(parental_snapshot(true, true, None), T0 + 101);
+
+        assert_eq!(source.state(), ParentalLimitState::Active);
+        assert!(source.unlock_allowed());
+        assert_eq!(
+            source.poll(T0 + 101),
+            vec![ParentalLimitEvent::NoticeCleared]
+        );
+        assert!(source.poll(T0 + 102).is_empty());
+    }
+
+    #[test]
+    fn parental_limit_stays_locked_when_timerd_disappears() {
+        for limit_while_absent in [None, Some(T0 + 500)] {
+            let mut source =
+                ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+            source.poll(T0 + 100);
+
+            source.estimated_times_changed(
+                parental_snapshot(false, true, limit_while_absent),
+                T0 + 101,
+            );
+            assert_eq!(source.state(), ParentalLimitState::ParentalLimitReached);
+            assert!(!source.unlock_allowed());
+
+            source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 100)), T0 + 102);
+            assert_eq!(source.state(), ParentalLimitState::ParentalLimitReached);
+            assert!(!source.unlock_allowed());
+            assert!(source.poll(T0 + 102).is_empty());
+        }
+
+        // An estimate seen while timerd was unavailable is not the baseline
+        // for the extension: the returning service may confirm the same one.
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        source.poll(T0 + 100);
+        source.estimated_times_changed(parental_snapshot(false, true, Some(T0 + 500)), T0 + 101);
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 500)), T0 + 102);
+        assert_eq!(source.state(), ParentalLimitState::Active);
+        assert!(source.unlock_allowed());
+    }
+
+    #[test]
+    fn parental_limit_release_removes_reached_notice() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+        let reached = source.poll(T0 + 100);
+        dispatch_parental_limit(&hooks, &mut resident, &reached);
+        let id = resident.expect("the reached notice is resident");
+
+        source.estimated_times_changed(parental_snapshot(true, false, None), T0 + 101);
+        let cleared = source.poll(T0 + 101);
+        dispatch_parental_limit(&hooks, &mut resident, &cleared);
+
+        assert_eq!(resident, None);
+        assert_eq!(seen.removals.borrow().as_slice(), &[id]);
     }
 
     #[test]
