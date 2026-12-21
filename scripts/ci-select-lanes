@@ -144,6 +144,11 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
+    # Scroll-mode client DnD's Wayland integration tests emit ledger
+    # assertions in the desktop-proofs lane.
+    ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
+    ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
     ("crates/compositor/src/drm.rs", ["hotplug"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).

@@ -100,6 +100,8 @@ struct Session {
     start: u32,
     /// The thumbnail the last motion was over.
     thumbnail: Option<u32>,
+    /// The window the last motion was over.
+    hovered_window: Option<u64>,
     /// The window preview the drag rests on, and when it activates.
     window: Option<(u64, Instant)>,
     /// When the Activities button opens the overview.
@@ -130,6 +132,7 @@ impl DndOverview {
                 self.session = Some(Session {
                     start: workspace,
                     thumbnail: None,
+                    hovered_window: None,
                     window: None,
                     activities: None,
                 });
@@ -156,18 +159,41 @@ impl DndOverview {
     /// preview or the Activities button arms their timers, which a move
     /// onto another window or off the button disarms.
     pub fn motion(&mut self, hover: Hover, workspace: u32, now: Instant) -> Vec<DndAction> {
+        self.motion_with_overview(hover, workspace, now, true)
+    }
+
+    /// A window under a client drag in scroll mode follows focus on motion;
+    /// overview previews retain their 750 ms activation delay.
+    pub fn motion_with_overview(
+        &mut self,
+        hover: Hover,
+        workspace: u32,
+        now: Instant,
+        overview_open: bool,
+    ) -> Vec<DndAction> {
         let Some(session) = self.session.as_mut() else {
             return Vec::new();
         };
         let mut actions = Vec::new();
         // Every motion over the button restarts its wait.
         session.activities = hover.activities.then_some(now + DND_ACTIVITIES_TIMEOUT);
-        // The same window keeps the timer it has; another starts afresh.
-        session.window = match (hover.window, session.window) {
-            (Some(id), Some((armed, due))) if id == armed => Some((id, due)),
-            (Some(id), _) => Some((id, now + DND_WINDOW_SWITCH_TIMEOUT)),
-            (None, _) => None,
-        };
+        let changed_window = session.hovered_window != hover.window;
+        session.hovered_window = hover.window;
+        if overview_open {
+            // The same preview keeps the timer it has; another starts afresh.
+            session.window = match (hover.window, session.window) {
+                (Some(id), Some((armed, due))) if id == armed => Some((id, due)),
+                (Some(id), _) => Some((id, now + DND_WINDOW_SWITCH_TIMEOUT)),
+                (None, _) => None,
+            };
+        } else {
+            session.window = None;
+            if changed_window {
+                if let Some(id) = hover.window {
+                    actions.push(DndAction::ActivateWindow(id));
+                }
+            }
+        }
         if hover.thumbnail != session.thumbnail {
             session.thumbnail = hover.thumbnail;
             if let Some(target) = hover.thumbnail.filter(|target| *target != workspace) {
@@ -309,6 +335,27 @@ mod tests {
             [DndAction::ActivateWindow(7)]
         );
         assert_eq!(dnd.deadline(), None);
+    }
+
+    #[test]
+    fn a_client_drag_hovering_a_window_activates_it_outside_the_overview() {
+        let mut dnd = DndOverview::default();
+        dnd.sync(true, 0, false);
+        let t0 = Instant::now();
+        assert_eq!(
+            dnd.motion_with_overview(over(7), 0, t0, false),
+            [DndAction::ActivateWindow(7)]
+        );
+        assert!(dnd
+            .motion_with_overview(over(7), 0, t0 + Duration::from_millis(1), false)
+            .is_empty());
+        assert!(dnd
+            .motion_with_overview(Hover::default(), 0, t0 + Duration::from_millis(2), false)
+            .is_empty());
+        assert_eq!(
+            dnd.motion_with_overview(over(7), 0, t0 + Duration::from_millis(3), false),
+            [DndAction::ActivateWindow(7)]
+        );
     }
 
     #[test]
