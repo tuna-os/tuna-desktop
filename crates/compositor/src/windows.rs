@@ -8722,6 +8722,15 @@ impl WindowManager {
     /// scroll the least that shows the focused column whole, a gap from
     /// the edge it was beyond.
     fn follow_focus(&mut self, state: &mut State) {
+        let Some(focused) = self.model.focused() else {
+            return;
+        };
+        self.follow_strip_column(state, focused);
+    }
+
+    /// Keep a particular strip column wholly visible after a width
+    /// change, even when a client request targets a window outside focus.
+    fn follow_strip_column(&mut self, state: &mut State, id: u64) {
         // Direct manipulation owns the view even if a new modal focus
         // target appears during this same family drag.
         if self.grab.and_then(Self::strip_grab_owner).is_some() {
@@ -8730,10 +8739,7 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
-        let Some(focused) = self.model.focused() else {
-            return;
-        };
-        let focused = self.strip_anchor(focused);
+        let focused = self.strip_anchor(id);
         let work = Self::work_area(state);
         let mut start = 0;
         let mut width = None;
@@ -9400,7 +9406,7 @@ impl WindowManager {
         }
         width.full = full;
         self.strip_widths.insert(column, width);
-        self.follow_focus(state);
+        self.follow_strip_column(state, id);
         self.relayout_strip(state);
         true
     }

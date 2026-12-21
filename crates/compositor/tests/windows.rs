@@ -3616,7 +3616,9 @@ fn scroll_up_down_stay_columns_in_scroll() {
     // Super+Down clears maximize but does not restore floating geometry.
     press(&mut f.manager, &mut f.comp, ARROW_DOWN_KEYCODE);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), original);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
     assert!(!f.manager.is_maximized(f.id_b));
     release(&mut f.manager, &mut f.comp, ARROW_DOWN_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
@@ -4289,6 +4291,7 @@ fn scroll_maximize_joins_strip_as_column() {
     f.client_b.configure_states.clear();
 
     let original = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     let col = f.manager.geometry(f.id_b).unwrap();
@@ -4301,7 +4304,9 @@ fn scroll_maximize_joins_strip_as_column() {
 
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), original);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
         c.configure_sizes.last() == Some(&(original.size.w, original.size.h))
     });
@@ -4510,7 +4515,9 @@ fn scroll_client_maximize_keeps_column_and_fullscreen_restores_it() {
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), original);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
         c.configure_sizes.last() == Some(&(original.size.w, original.size.h))
     });
@@ -4538,7 +4545,9 @@ fn scroll_client_maximize_keeps_column_and_fullscreen_restores_it() {
     assert_eq!(f.manager.geometry(f.id_b).unwrap(), maximized);
     assert!(f.manager.is_maximized(f.id_b));
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), original);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
 
     f.client_b
         .toplevel
@@ -4568,7 +4577,9 @@ fn scroll_client_maximize_keeps_column_and_fullscreen_restores_it() {
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), original);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
         c.configure_sizes.last() == Some(&(original.size.w, original.size.h))
     });
