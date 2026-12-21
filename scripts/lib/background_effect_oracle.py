@@ -64,6 +64,13 @@ def verify_lifetime(crops):
             "blur_gone_after_destroy": True}
 
 
+def verify_result(result):
+    """Require a successful real-capture result and every lifetime assertion."""
+    return isinstance(result, dict) and result.get("result") == "passed" and all(
+        result.get(name) is True for name in (
+            "blur_absent_before_commit", "blur_present_while_object_lives", "blur_gone_after_destroy"))
+
+
 def verify(images, rect):
     """Reusable actual output pixel assertions; raises on any missing effect."""
     crops = {name: image.crop(rect).convert("RGB") for name, image in images.items()}

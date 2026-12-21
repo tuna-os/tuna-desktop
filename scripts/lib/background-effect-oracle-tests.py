@@ -39,6 +39,20 @@ ON = {"on", "remapped", "null-pending", "null-child-cached", "destroy-on",
 
 
 class LifetimeTests(unittest.TestCase):
+    def test_passed_result_requires_every_lifetime_assertion(self):
+        result = {
+            "result": "passed",
+            "blur_absent_before_commit": True,
+            "blur_present_while_object_lives": True,
+            "blur_gone_after_destroy": True,
+        }
+        self.assertTrue(oracle.verify_result(result))
+        for key in ("blur_absent_before_commit", "blur_present_while_object_lives",
+                    "blur_gone_after_destroy"):
+            with self.subTest(key=key):
+                self.assertFalse(oracle.verify_result({**result, key: False}))
+        self.assertFalse(oracle.verify_result({**result, "result": "unsupported"}))
+
     def test_correct_lifetime_passes(self):
         crops = timeline(ON)
         self.assertTrue(oracle.verify_lifetime(crops)["blur_gone_after_destroy"])
