@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tempfile::tempdir;
+use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{FromShell, ToShell};
 use tuna_extension::protocol::{write_frame, FrameReader};
 
@@ -18,6 +19,10 @@ const HELLO: &str = env!("CARGO_BIN_EXE_tuna-extension-hello");
 const ID: &str = "org.tuna.extensions.Hello";
 
 fn manifest(dir: &std::path::Path) -> PathBuf {
+    manifest_for(dir, ID, HELLO)
+}
+
+fn manifest_for(dir: &std::path::Path, id: &str, executable: &str) -> PathBuf {
     let pid_file = dir.join("extension.pid");
     let wrapper = dir.join("hello-wrapper");
     std::fs::write(
@@ -25,22 +30,25 @@ fn manifest(dir: &std::path::Path) -> PathBuf {
         format!(
             "#!/bin/sh\necho $$ > '{}'\nexec '{}'\n",
             pid_file.display(),
-            HELLO
+            executable
         ),
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    manifest_with_exec(dir, id, wrapper.to_str().unwrap())
+}
+
+fn manifest_with_exec(dir: &std::path::Path, id: &str, executable: &str) -> PathBuf {
     let capabilities = tuna_extension::Capability::ALL
         .iter()
         .map(|capability| format!("\"{capability}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    let path = dir.join(format!("{ID}.toml"));
+    let path = dir.join(format!("{id}.toml"));
     std::fs::write(
         &path,
         format!(
-            "id = \"{ID}\"\nname = \"Hello\"\nexec = \"{}\"\napi = 1\ncapabilities = [{capabilities}]\n",
-            wrapper.display()
+            "id = \"{id}\"\nname = \"Hello\"\nexec = \"{executable}\"\napi = 1\ncapabilities = [{capabilities}]\n"
         ),
     )
     .unwrap();
@@ -72,12 +80,44 @@ fn wait_for_pid(path: &std::path::Path) -> u32 {
     }
 }
 
+fn wait_for_pid_count(path: &std::path::Path, count: usize, timeout: Duration) -> Vec<u32> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(pids) = std::fs::read_to_string(path) {
+            let pids = pids
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect::<Vec<_>>();
+            if pids.len() >= count {
+                return pids;
+            }
+        }
+        assert!(Instant::now() < deadline, "extension was not restarted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 struct Broker(Child);
 
 impl Drop for Broker {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+struct ExtensionProcesses(Vec<u32>);
+
+impl Drop for ExtensionProcesses {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(pid.to_string())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 
@@ -166,4 +206,88 @@ fn broker_keeps_extension_pid_across_shell_reconnect() {
     assert_eq!(wait_for_pid(&pid_file), extension_pid);
     assert!(PathBuf::from(format!("/proc/{extension_pid}")).exists());
     assert!(broker.0.try_wait().unwrap().is_none(), "broker exited");
+}
+
+#[test]
+fn broker_restarts_an_extension_that_never_sends_hello() {
+    let dir = tempdir().unwrap();
+    let pid_file = dir.path().join("extension.pid");
+    let wrapper = dir.path().join("never-hello");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho $$ >> '{}'\nexec sleep 3600\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
+    let (broker_end, _shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+
+    let mut extension_processes = ExtensionProcesses(vec![wait_for_pid(&pid_file)]);
+    let pids = wait_for_pid_count(&pid_file, 2, Duration::from_secs(HELLO_TIMEOUT_SECONDS + 4));
+    extension_processes.0.extend(pids.iter().copied());
+    assert_ne!(
+        pids[0], pids[1],
+        "the hung extension process was not replaced"
+    );
+}
+
+#[test]
+fn broker_delivers_notifications_and_routes_their_actions() {
+    let dir = tempdir().unwrap();
+    let id = "org.tuna.extensions.BrokerNotify";
+    let manifest = manifest_for(dir.path(), id, HELLO);
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+    let mut reader = FrameReader::new();
+
+    let snapshot: ToShell = read(&mut shell_end, &mut reader);
+    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
+    let notification: serde_json::Value = read(&mut shell_end, &mut reader);
+    assert_eq!(notification["type"], "notification");
+    assert_eq!(notification["extension"], id);
+    assert_eq!(notification["title"], "Broker notification");
+    assert_eq!(
+        notification["body"],
+        "Notification delivered through the broker."
+    );
+    assert_eq!(notification["icon"], "face-smile-symbolic");
+    assert_eq!(notification["id"], "broker-test");
+    assert_eq!(notification["actions"][0]["id"], "open");
+    assert_eq!(notification["actions"][0]["label"], "Open");
+
+    write(
+        &mut shell_end,
+        &serde_json::json!({
+            "type": "notification_action",
+            "extension": id,
+            "id": "broker-test",
+            "action": "open"
+        }),
+    );
+    let update: serde_json::Value = read(&mut shell_end, &mut reader);
+    assert_eq!(update["type"], "upsert");
+    assert_eq!(update["extension"], id);
+    assert_eq!(update["key"], "notification-action");
+    assert_eq!(
+        update["contribution"]["Indicator"]["label"],
+        "broker-test:open"
+    );
 }

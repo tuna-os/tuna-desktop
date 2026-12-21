@@ -14,13 +14,39 @@
 use std::io;
 use std::time::Duration;
 
-use tuna_extension::protocol::{Event, MenuItem, Request};
+use tuna_extension::protocol::{Event, MenuItem, NotifyAction, Request};
 use tuna_extension::sdk::Extension;
 
 fn main() -> io::Result<()> {
     let id =
         std::env::var("TUNA_EXTENSION_ID").unwrap_or_else(|_| "org.tuna.extensions.Hello".into());
     match id.rsplit('.').next().unwrap_or("") {
+        "BrokerNotify" => {
+            let mut ext = Extension::connect(&id)?;
+            ext.send(&Request::Notify {
+                title: "Broker notification".into(),
+                body: "Notification delivered through the broker.".into(),
+                icon: "face-smile-symbolic".into(),
+                id: "broker-test".into(),
+                actions: vec![NotifyAction {
+                    id: "open".into(),
+                    label: "Open".into(),
+                }],
+            })?;
+            while let Some(event) = ext.next_event()? {
+                if let Event::NotificationAction { id, action } = event {
+                    ext.send(&Request::SetIndicator {
+                        key: "notification-action".into(),
+                        icon: "face-smile-symbolic".into(),
+                        label: format!("{id}:{action}"),
+                        tooltip: String::new(),
+                        area: Default::default(),
+                    })?;
+                    return drain(ext);
+                }
+            }
+            Ok(())
+        }
         "Crash" => {
             let _ext = Extension::connect(&id)?;
             std::process::abort();

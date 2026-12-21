@@ -247,7 +247,14 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
+    # The standalone extension broker's process and link, checked by the
+    # GTK shell proof lane and parity ledger.
+    ("crates/extension/src/bin/broker.rs", ["gtk-shell", "parity-ledger"]),
+    ("crates/extension/src/bin/hello.rs", ["gtk-shell", "parity-ledger"]),
+    ("crates/extension/src/link.rs", ["gtk-shell", "parity-ledger"]),
+    ("crates/extension/tests/broker.rs", ["gtk-shell", "parity-ledger"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "parity-ledger"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
     ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),

@@ -14,6 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tuna_extension::broker::{Fault, Outcome, Session};
+use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
 use tuna_extension::protocol::{write_frame, FrameError, FrameReader};
@@ -24,6 +25,7 @@ const LOOP_DELAY: Duration = Duration::from_millis(10);
 const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);
 const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(HELLO_TIMEOUT_SECONDS);
 
 struct Arguments {
     manifests: Vec<PathBuf>,
@@ -67,6 +69,7 @@ struct RunningExtension {
     reader: FrameReader,
     writer: FrameQueue,
     next_ping: Instant,
+    hello_deadline: Instant,
     welcomed: bool,
 }
 
@@ -113,6 +116,16 @@ impl FrameQueue {
         }
         Ok(())
     }
+
+    fn append(&mut self, other: &mut Self) -> io::Result<()> {
+        if self.queued_bytes.saturating_add(other.queued_bytes) > MAX_QUEUED_BYTES {
+            return Err(io::Error::other("outgoing frame queue is full"));
+        }
+        self.queued_bytes += other.queued_bytes;
+        self.frames.append(&mut other.frames);
+        other.queued_bytes = 0;
+        Ok(())
+    }
 }
 
 struct Extension {
@@ -139,6 +152,7 @@ struct Broker {
     link: UnixStream,
     link_reader: FrameReader,
     link_writer: FrameQueue,
+    pending_notifications: FrameQueue,
     link_closed: bool,
     extensions: Vec<Extension>,
     hub: Hub,
@@ -154,6 +168,7 @@ impl Broker {
             link,
             link_reader: FrameReader::new(),
             link_writer: FrameQueue::default(),
+            pending_notifications: FrameQueue::default(),
             link_closed: false,
             extensions: Vec::new(),
             hub: Hub::new(),
@@ -215,7 +230,16 @@ impl Broker {
     }
 
     fn publish(&mut self, message: &ToShell) {
-        if !self.snapshot_sent || self.link_closed {
+        if self.link_closed {
+            return;
+        }
+        if !self.snapshot_sent {
+            if matches!(message, ToShell::Notification { .. }) {
+                if let Err(error) = self.pending_notifications.queue(message) {
+                    eprintln!("tuna-extension-broker: pending notification queue failed: {error}");
+                    self.link_closed = true;
+                }
+            }
             return;
         }
         if let Err(error) = self.link_writer.queue(message) {
@@ -230,6 +254,9 @@ impl Broker {
         }
         if let Err(error) = self.link_writer.queue(&self.hub.snapshot()) {
             eprintln!("tuna-extension-broker: shell link snapshot failed: {error}");
+            self.link_closed = true;
+        } else if let Err(error) = self.link_writer.append(&mut self.pending_notifications) {
+            eprintln!("tuna-extension-broker: pending notification delivery failed: {error}");
             self.link_closed = true;
         } else {
             self.snapshot_sent = true;
@@ -288,7 +315,10 @@ impl Broker {
             let id = self.extensions[index].manifest.id.clone();
 
             if let Some(running) = self.extensions[index].running.as_mut() {
-                if now >= running.next_ping && running.welcomed {
+                if !running.welcomed && now >= running.hello_deadline {
+                    failure = Some(Fault::HelloTimeout.to_string());
+                }
+                if failure.is_none() && now >= running.next_ping && running.welcomed {
                     match self
                         .hub
                         .session_mut(&id)
@@ -341,10 +371,22 @@ impl Broker {
                                             key,
                                         }))
                                     }
-                                    Ok(Outcome::Notify { title, .. }) => eprintln!(
-                                        "tuna-extension-broker: {} sent notification {title:?}",
-                                        id
-                                    ),
+                                    Ok(Outcome::Notify {
+                                        title,
+                                        body,
+                                        icon,
+                                        id: notification_id,
+                                        actions,
+                                    }) => outputs.push(ExtensionOutput::Shell(
+                                        ToShell::Notification {
+                                            extension: id.clone(),
+                                            title,
+                                            body,
+                                            icon,
+                                            id: notification_id,
+                                            actions,
+                                        },
+                                    )),
                                     Ok(Outcome::Nothing) => {}
                                     Err(error) => {
                                         failure = Some(error.to_string());
@@ -492,6 +534,7 @@ fn running(mut launched: Launched) -> io::Result<RunningExtension> {
         reader: FrameReader::new(),
         writer: FrameQueue::default(),
         next_ping: Instant::now() + HEARTBEAT,
+        hello_deadline: Instant::now() + HELLO_TIMEOUT,
         welcomed: false,
     })
 }

@@ -40,12 +40,13 @@ listener to claim). Frames are the existing length-prefixed JSON
 
 - Broker to shell: `Snapshot` (every extension, its availability and
   contributions) as the first frame on every connection, then `Upsert`,
-  `Removed` and `Unavailable` deltas. The snapshot replaces the shell's
-  state, as the control socket's does ([ADR 0002](0002-shell-control-ipc-envelope.md)),
-  so a missed delta cannot leave the bar wrong.
-- Shell to broker: `Press` and `MenuItem`. The broker routes them through
-  the same `Session::press`/`menu_item` checks, so the shell can only
-  report rows the extension drew.
+  `Removed` and `Unavailable` deltas, and notifications with their
+  action buttons. The snapshot replaces the shell's state, as the control
+  socket's does ([ADR 0002](0002-shell-control-ipc-envelope.md)), so a
+  missed delta cannot leave the bar wrong.
+- Shell to broker: `Press`, `MenuItem` and notification-action responses.
+  The broker routes them through the same session checks, so the shell can
+  only report rows or notification actions the extension sent.
 - Extension processes and their sockets stay owned by the broker; they
   see no change.
 

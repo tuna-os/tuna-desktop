@@ -6,9 +6,9 @@
 //! `tuna-extension-broker` process owns the extension processes and
 //! their [`Session`]s; the shell connects to it over an inherited
 //! socket, receives a full [`ToShell::Snapshot`] of current
-//! contributions, then [`ToShell`] deltas. Presses and menu choices flow
-//! back as [`FromShell`] and are routed by [`Hub::route`] through the
-//! same session checks as before.
+//! contributions, then [`ToShell`] deltas and notifications. Presses,
+//! menu choices and notification actions flow back as [`FromShell`] and
+//! are routed by [`Hub::route`] through the same session checks as before.
 //!
 //! Both halves here are pure state with no I/O beyond the framing in
 //! [`crate::protocol`]: [`Hub`] is the broker's side, [`ShellView`] the
@@ -22,7 +22,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::broker::{Contribution, Session};
-use crate::protocol::Event;
+use crate::protocol::{Event, NotifyAction};
 use crate::supervisor::{Decision, RestartBudget};
 
 /// Broker to shell.
@@ -42,6 +42,14 @@ pub enum ToShell {
     Removed {
         extension: String,
         key: String,
+    },
+    Notification {
+        extension: String,
+        title: String,
+        body: String,
+        icon: String,
+        id: String,
+        actions: Vec<NotifyAction>,
     },
     /// The extension is down (restarting or off for the session).
     Unavailable {
@@ -74,6 +82,11 @@ pub enum FromShell {
         key: String,
         item: String,
         value: Option<u8>,
+    },
+    NotificationAction {
+        extension: String,
+        id: String,
+        action: String,
     },
 }
 
@@ -162,6 +175,16 @@ impl Hub {
                 extension,
                 self.sessions.get(extension)?.menu_item(key, item, *value)?,
             ),
+            FromShell::NotificationAction {
+                extension,
+                id,
+                action,
+            } => (
+                extension,
+                self.sessions
+                    .get(extension)?
+                    .notification_action(id, action)?,
+            ),
         };
         (!self.down.contains(id)).then(|| (id.clone(), event))
     }
@@ -232,6 +255,8 @@ impl ShellView {
             ToShell::Removed { extension, key } => {
                 self.entry(extension).contributions.remove(&key);
             }
+            // Notifications are transient link events, not contribution state.
+            ToShell::Notification { .. } => {}
             ToShell::Unavailable { extension } => self.entry(extension).available = false,
         }
     }
