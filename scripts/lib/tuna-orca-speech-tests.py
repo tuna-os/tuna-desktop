@@ -2,8 +2,11 @@
 """tuna-orca-speech.py reads speech-dispatcher's log as the proof needs."""
 import importlib.machinery
 import importlib.util
+import io
+import re
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,11 +60,55 @@ class Sections(unittest.TestCase):
         Path(fh.name).unlink()
 
 
+class Report(unittest.TestCase):
+    """`report` shows a whole recording and fails when it is incomplete."""
+
+    def report(self, log, *steps):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text(log, encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                status = m.main(["tuna-orca-speech.py", "report", str(path), *steps])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_a_complete_log_prints_every_step_in_order_verbatim(self):
+        status, out, err = self.report(
+            "Screen reader on.\n=== one\n  Alpha \n::beta\n=== two\nGamma\n", "one", "two")
+        self.assertEqual(status, 0)
+        self.assertEqual(out, "(before the first step)\nScreen reader on.\n"
+                              "=== one\n  Alpha \n::beta\n=== two\nGamma\n")
+        self.assertEqual(err, "")
+
+    def test_one_silent_step_is_allowed_and_shown(self):
+        status, out, err = self.report("=== one\nAlpha\n=== two\n", "one", "two")
+        self.assertEqual(status, 0)
+        self.assertEqual(out, "=== one\nAlpha\n=== two\n(silent)\n")
+        self.assertEqual(err, "")
+
+    def test_a_missing_marker_fails_and_the_rest_is_still_printed(self):
+        status, out, err = self.report("=== one\nAlpha\n=== three\nGamma\n", "one", "two", "three")
+        self.assertEqual(status, 1)
+        self.assertEqual(out, "=== one\nAlpha\n=== two\n(missing)\n=== three\nGamma\n")
+        self.assertIn("two", err)
+        self.assertNotIn("three", err)
+
+    def test_an_all_silent_log_fails_whatever_was_said_before_the_first_step(self):
+        status, out, err = self.report("Screen reader on.\n=== one\n=== two\n \n", "one", "two")
+        self.assertEqual(status, 1)
+        self.assertIn("=== one\n(silent)\n", out)
+        self.assertIn("nothing", err)
+
+    def test_an_absent_log_fails(self):
+        status, _, err = self.report("", "one")
+        self.assertEqual(status, 1)
+        self.assertIn("one", err)
+
+
 class GnomeReferenceRecorder(unittest.TestCase):
     """tests/gnome-reference/orca.js writes marks section() reads."""
 
     def steps(self):
-        import re
         source = (ROOT / "tests/gnome-reference/orca.js").read_text()
         return re.findall(r"await step\('([^']+)'", source)
 
@@ -74,6 +121,12 @@ class GnomeReferenceRecorder(unittest.TestCase):
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
             self.assertEqual(m.section(log, name), [f"spoken {name}"])
+
+    def test_the_runner_reports_exactly_the_steps_orca_js_emits(self):
+        source = (ROOT / "scripts/tuna-gnome-reference").read_text()
+        listed = re.search(r"^ORCA_STEPS=\(([^)]*)\)", source, re.M)
+        self.assertIsNotNone(listed)
+        self.assertEqual(listed.group(1).split(), self.steps())
 
     def test_a_step_with_no_speech_is_an_empty_section_not_missing(self):
         steps = self.steps()

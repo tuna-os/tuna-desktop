@@ -26,6 +26,15 @@ case "$1" in
                     printf 'GREF workspace motion done\n'
                     exit 0
                 fi
+                if [[ "$TUNA_GREF_TEST_MODE" = orca-* ]]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) cp "$TUNA_GREF_TEST_DIR/spoken.fixture" "${arg%:/out:Z}/spoken.log" ;;
+                        esac
+                    done
+                    printf 'GREF orca done\n'
+                    exit 0
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = fail-twice ]; then
                     exit 1
                 fi
@@ -113,5 +122,69 @@ if grep -q '^::error ' "$TMP/success.stderr"; then
     echo 'a successful capture must not be annotated as an error' >&2
     exit 1
 fi
+
+# An Orca recording publishes what was said, and fails when it is incomplete.
+# Usage: run_orca MODE GITHUB_ACTIONS (the log is $TMP/MODE/spoken.fixture)
+run_orca() {
+    TUNA_GREF_TEST_MODE="$1" TUNA_GREF_TEST_DIR="$TMP/$1" \
+        GITHUB_ACTIONS="$2" GITHUB_STEP_SUMMARY="$TMP/$1.summary" \
+        PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+            --orca --out "$TMP/out-$1" >"$TMP/$1.stdout" 2>"$TMP/$1.stderr"
+}
+steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-close
+    calendar calendar-tab calendar-arrow calendar-close group-switcher"
+mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
+{
+    echo 'fake startup speech'
+    for step in $steps; do
+        printf '=== %s\n' "$step"
+        case "$step" in
+            dash-close) ;;
+            calendar) printf '100%% fake\n::error::fake speech\n' ;;
+            *) printf 'fake %s\n' "$step" ;;
+        esac
+    done
+} >"$TMP/orca-complete/spoken.fixture"
+cp "$TMP/orca-complete/spoken.fixture" "$TMP/orca-local/spoken.fixture"
+sed '/^=== calendar-tab$/d' "$TMP/orca-complete/spoken.fixture" >"$TMP/orca-missing/spoken.fixture"
+
+run_orca orca-complete true
+for step in $steps; do
+    grep -Fxq "=== $step" "$TMP/orca-complete.stdout"
+    grep -Fxq "=== $step" "$TMP/orca-complete.summary"
+    grep -Fxq "=== $step" "$TMP/out-orca-complete/spoken-report.txt"
+done
+for text in 'fake startup speech' 'fake overview' '(silent)' '::error::fake speech'; do
+    grep -Fxq "  | $text" "$TMP/orca-complete.stdout"
+done
+grep -Fxq 'fake packages' "$TMP/orca-complete.stdout"
+grep -Fxq 'fake packages' "$TMP/orca-complete.summary"
+# Speech never reads as a workflow command (the runner skips leading spaces).
+if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice title='; then
+    echo 'a spoken line reads as a workflow command' >&2
+    exit 1
+fi
+[ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 5 ]
+grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
+    "$TMP/orca-complete.stdout"
+# Every step reaches exactly one notice.
+for step in $steps; do
+    [ "$(grep '^::notice ' "$TMP/orca-complete.stdout" | sed 's/::=== /%0A=== /; s/%0A/\n/g' | grep -Fxc "=== $step")" = 1 ]
+done
+
+run_orca orca-local ''
+if grep -q '^::' "$TMP/orca-local.stdout"; then
+    echo 'workflow commands printed outside GitHub Actions' >&2
+    exit 1
+fi
+
+if run_orca orca-missing true; then
+    echo 'expected a recording with a missing step to fail' >&2
+    exit 1
+fi
+grep -Fq 'calendar-tab' "$TMP/orca-missing.stderr"
+grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
+grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
+grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
 
 echo 'tuna-gnome-reference tests: passed'

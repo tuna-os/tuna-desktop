@@ -177,6 +177,12 @@ that entry point as `100755` and tests direct execution with Bats.
 The previous pin, `c0998b94bd7b4fbc67360c239e439de6debf539b`, tracked it as
 `100644`, so native builds stopped with exit 126 before any speech proof.
 
+The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
+`scripts/tuna-gnome-reference --orca`. What it said at each step, with the
+package versions, is in its `record` job log and check summary; gate strings
+for the dash and the calendar are to be taken from there. The recording is a
+reference and qualifies nothing by itself.
+
 ## Dependency caches
 
 Rust caches remain job-specific; no cache hit skips Cargo, executable
@@ -2405,9 +2411,12 @@ a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
 turned on through `screen-reader-enabled` and driven by
 `tests/gnome-reference/orca.js` through the dash, the app grid, the calendar
 and a held Ctrl+Alt+Tab. `target/gnome-reference-orca/spoken.log` holds what it
-said, one `=== <step>` mark per step, and `image.txt` the package versions. It
-asserts nothing and CI does not run it yet; its `spoken.log` is the reference
-for future `G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
+said, one `=== <step>` mark per step, and `image.txt` the package versions. The
+script prints both, keeps the speech as `spoken-report.txt`, and fails when a
+step is missing or Orca said nothing; it asserts no utterance. The
+`gnome-orca-reference` workflow runs it on demand and on pull requests that
+touch the recorder. The recording is the reference for future
+`G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
 `scripts/tuna-orca-speech-proof`.
 
 ## Rounded background blur parity
