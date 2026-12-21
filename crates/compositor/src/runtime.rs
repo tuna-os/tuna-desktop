@@ -10410,6 +10410,12 @@ impl Scene {
             if surface.size.w <= 0 || surface.size.h <= 0 {
                 continue;
             }
+            // A window's blur goes beneath its lowest subsurface.
+            let under = crate::background_blur::back_most(
+                self.elements.iter().map(|e| e.id()),
+                &surface.tree,
+            )
+            .unwrap_or(index);
             // Logical surface pixels to frame pixels, rescaling included.
             let geometry = element.geometry(scale.into());
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
@@ -10425,7 +10431,7 @@ impl Scene {
                 )
             };
             let behind = crate::background_blur::Behind {
-                index,
+                index: under,
                 rects,
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
