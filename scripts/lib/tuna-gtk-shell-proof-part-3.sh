@@ -2178,7 +2178,7 @@ swipe_at() {
         "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     swipe_consumed "$swipe_sequence"
-    sleep 0.2
+    sleep "${4:-0.2}"
 }
 held_at() {
     cstate "(.workspace_slide.in_flight | .following and ((.position - (.strip | index($gesture_home)) - $1) | . < 0.001 and . > -0.001)) and .active_workspace == $gesture_home" "$2"
@@ -2197,6 +2197,37 @@ slide_settled "$gesture_home" "cancelled swipe" || fail G-SWIPE-FOLLOW "a slow r
 jq -e '.workspace_slide.history[-1] | .gesture and .motion == "slide"' "$CSTATE" >/dev/null ||
     fail G-SWIPE-FOLLOW "the cancelled swipe was not animated back"
 pass G-SWIPE-FOLLOW "a held three-finger swipe drags the workspace strip and a slow short release slides back"
+
+# At the first workspace, edge feedback stretches a held swipe past the
+# strip's boundary and springs back on release. With the key off, the same
+# gesture holds at the edge.
+edge_swipe_home="$(jq -r '.active_workspace' "$CSTATE")"
+tuna_gsettings_set org.tuna.shell.workspaces edge-feedback true
+cstate '.workspace_slide.edge_feedback and .motion_policy == "full"' "swipe edge feedback on" ||
+    fail G-WS-EDGE-STRETCH "edge-feedback did not enable swipe stretch"
+swipe_at begin 0 90000
+swipe_at update 100 90010
+cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | .following and .from_slot == 0 and (.strip | index($edge_swipe_home)) == 0 and .position < .from_slot and .position > .from_slot - 0.12)" "swipe stretched past first workspace" ||
+    fail G-WS-EDGE-STRETCH "the first-workspace swipe did not stretch past the edge by less than 0.12: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-stretch.json"
+edge_stretch_position="$(jq -r '.workspace_slide.in_flight.position' "$CSTATE")"
+swipe_at end 0 90420 0
+cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .position > $edge_stretch_position and .position < 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch springs toward home" ||
+    fail G-WS-EDGE-STRETCH "releasing the stretched swipe did not start a fresh spring-back toward the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+slide_settled "$edge_swipe_home" "edge stretch settled" ||
+    fail G-WS-EDGE-STRETCH "the edge stretch did not spring back to the first workspace"
+
+tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
+cstate '(.workspace_slide.edge_feedback | not)' "swipe edge feedback off" ||
+    fail G-WS-EDGE-STRETCH "edge-feedback did not reset to false"
+swipe_at begin 0 91000
+swipe_at update 100 91010
+cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | .following and .from_slot == 0 and .position == .from_slot)" "swipe held at first workspace edge" ||
+    fail G-WS-EDGE-STRETCH "the first-workspace swipe moved past the edge with edge-feedback off: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+swipe_at end 0 91420
+slide_settled "$edge_swipe_home" "edge feedback off settled" ||
+    fail G-WS-EDGE-STRETCH "the edge-feedback-off swipe did not settle at the first workspace"
+pass G-WS-EDGE-STRETCH "edge-feedback stretches a held swipe by less than 0.12 past the first workspace and springs back; with the key off it holds at the edge"
 
 # Release velocity decides the landing and the duration (swipeTracker.js):
 # a fast short flick still switches, sooner than a slow drag finishes.

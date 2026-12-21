@@ -4432,23 +4432,23 @@ impl Runtime {
         self.apply_dnd_actions(actions);
     }
 
-    /// What a client's drag is over: the Activities control, and while
-    /// the overview shows its workspace thumbnails and window previews
-    /// (shell surfaces over them, and the search results, take the
-    /// hover as they take a press).
+    /// What a client's drag is over: the Activities control, overview
+    /// previews, or a scroll-mode window under the drag.
     fn client_dnd_hover(&self) -> crate::dnd_overview::Hover {
         let pos = self.manager.client_dnd_pos(&self.state);
         let activities = self.state.overview_activities_at(&self.triggers, pos);
+        let overview_open = self.control.overview_open();
         let covered = self.overview_search
             || crate::layer::topmost_layer_at(&self.state, pos.x as i32, pos.y as i32).is_some()
             || self.manager.popup_at(&self.state, pos).is_some();
-        if !self.control.overview_open() || covered {
-            return crate::dnd_overview::Hover {
-                activities,
-                ..Default::default()
-            };
-        }
-        crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities)
+        crate::dnd_overview::client_dnd_hover(
+            activities,
+            overview_open,
+            covered,
+            self.manager.session_mode() == crate::windows::SessionMode::Scroll,
+            || crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities),
+            || self.manager.window_at(pos),
+        )
     }
 
     fn is_active_dnd_motion(&self, input: &ManagerInput) -> bool {
@@ -4469,10 +4469,11 @@ impl Runtime {
             return;
         }
         let hover = self.client_dnd_hover();
-        let actions = self.dnd_overview.motion(
+        let actions = self.dnd_overview.motion_with_overview(
             hover,
             self.manager.model().active_workspace(),
             Instant::now(),
+            self.control.overview_open(),
         );
         self.apply_dnd_actions(actions);
     }
@@ -9410,7 +9411,9 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let output_tint = if out.tint_fallback {
+                    let output_tint = if hdr {
+                        plain_tint.as_ref()
+                    } else if out.tint_fallback {
                         night_tint.as_ref()
                     } else {
                         plain_tint.as_ref()
@@ -9770,7 +9773,7 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present(&mut frame)
+                            .present_with_night_light(&mut frame, night_gains)
                             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                         frame
                             .finish()

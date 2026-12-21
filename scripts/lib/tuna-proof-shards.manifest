@@ -369,6 +369,7 @@ gtk-shell	assertions.txt	G-WS-DOTS-SWIPE-POLICY
 gtk-shell	assertions.txt	G-WS-EDGE-BUMP
 gtk-shell	assertions.txt	G-WS-EDGE-MOTION
 gtk-shell	assertions.txt	G-WS-EDGE-OFF
+gtk-shell	assertions.txt	G-WS-EDGE-STRETCH
 gtk-shell	assertions.txt	G-WS-FIXED
 gtk-shell	assertions.txt	G-WS-INSERT
 gtk-shell	assertions.txt	G-WS-POPUP
@@ -1148,6 +1149,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-SWIPE-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-BUMP
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-MOTION
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-STRETCH
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-FIXED
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-INSERT
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-POPUP

@@ -642,6 +642,9 @@
 #   G-WS-DOTS-SWIPE-POLICY a held swipe slides the strip and moves the
 #                  dots under Reduced Motion and animations off too; the
 #                  release snaps the dots
+#   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
+#                  workspace and springs back; with the key off it holds
+#                  at the edge
 #   G-WS-THUMBS    three workspaces put GNOME's thumbnails strip in the
 #                  overview, and a thumbnail click switches workspace
 #   G-OV-DND       dragging a window's preview onto the next workspace's

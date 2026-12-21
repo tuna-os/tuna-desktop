@@ -21,13 +21,13 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, FocusIndicator, ManagerInput, OpenWindowPosition, Scroll, ScrollSource, SessionMode,
-    TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE,
-    ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE,
-    C_KEYCODE, DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE,
-    GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE,
-    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
+    AxisStop, CenterFocusedColumn, FocusIndicator, ManagerInput, OpenWindowPosition, Scroll,
+    ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE,
+    ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE,
+    CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE,
+    F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE,
+    MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE,
+    SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -4257,6 +4257,59 @@ fn another_workspaces_strip_is_laid_out_at_its_own_view() {
         .collect();
     overview.sort_by_key(|(_, x)| *x);
     assert_eq!(overview, vec![(1, -616), (1, 16), (1, 648)]);
+}
+
+#[test]
+fn scroll_view_offset_is_restored_per_workspace() {
+    let mut f = three_windows();
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_d, &mut queue_d, &mut client_d);
+    let id_d = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == "delta")
+        .unwrap()
+        .id;
+    let (conn_e, mut queue_e, mut client_e) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_e, &mut queue_e, &mut client_e, "epsilon");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_e, &mut queue_e, &mut client_e);
+
+    f.manager
+        .set_strip_preferences(&mut f.comp.state, 24, vec![1.0], CenterFocusedColumn::Never);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, id_d, 1));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 128.0));
+    assert_eq!(f.manager.strip_offset(), 128.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert!(f
+        .manager
+        .scroll_strip_view(&mut f.comp.state, 200.0 - f.manager.strip_offset()));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert_eq!(f.manager.strip_offset(), 128.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+
+    // Inserting before the active workspace shifts it to 2, where it must
+    // keep the saved view it had at 1.
+    assert!(f
+        .manager
+        .insert_workspace_and_move(&mut f.comp.state, f.id_a, 1));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 2));
+    assert_eq!(f.manager.strip_offset(), 200.0);
 }
 
 #[test]
