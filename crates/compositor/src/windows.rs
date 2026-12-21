@@ -8797,16 +8797,13 @@ impl WindowManager {
     /// runs, or when the overview or a shell drag owns it), so the view
     /// scrolls at the output edge as niri's `dnd-edge-view-scroll` does.
     pub fn set_client_dnd_edge(&mut self, state: &State, active: bool) {
-        self.client_dnd_edge =
-            active.then(|| (self.client_dnd_pos(state), Self::work_area(state)));
+        self.client_dnd_edge = active.then(|| (self.client_dnd_pos(state), Self::work_area(state)));
     }
 
     /// Edge scrolling at the pointer. A strip move keeps its own band and
     /// speed; a client drag follows niri's defaults.
     fn strip_edge_source(&self) -> Option<StripEdgeSource> {
-        if self.mode != SessionMode::Scroll
-            || self.overview_open
-            || self.workspace_slide.running()
+        if self.mode != SessionMode::Scroll || self.overview_open || self.workspace_slide.running()
         {
             return None;
         }
@@ -8849,7 +8846,9 @@ impl WindowManager {
         let Some(source) = self.strip_edge_source() else {
             return 0.0;
         };
-        let StripEdgeSource { pos, work, trigger, .. } = source;
+        let StripEdgeSource {
+            pos, work, trigger, ..
+        } = source;
         if !pos.x.is_finite() || !pos.y.is_finite() || work.size.w <= 0 || work.size.h <= 0 {
             return 0.0;
         }
@@ -8918,7 +8917,12 @@ impl WindowManager {
         let Some(source) = self.strip_edge_source() else {
             return false;
         };
-        let StripEdgeSource { work, workspace, speed, .. } = source;
+        let StripEdgeSource {
+            work,
+            workspace,
+            speed,
+            ..
+        } = source;
         let old = self.strip_offset;
         let next = (old + pressure * speed * moving_dt).clamp(0.0, self.strip_edge_max(work));
         let shift = (next.round() as i32).saturating_sub(old.round() as i32);
