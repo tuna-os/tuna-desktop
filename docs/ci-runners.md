@@ -300,12 +300,19 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   (`gh-readonly-queue/main/*`), and reports it as the check
   `Pipelines as Code CI / tuna-check`. A newer push cancels the older run.
 - It clones the pull request merged into its base (what `refs/pull/N/merge`
-  holds), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
-  own `check` steps on stock `ubuntu:24.04` (pulled through the cluster's
-  registry cache, so a run can land on any node), which
-  [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) first equips like
-  the runner image above: its apt packages (read from the Containerfile),
-  user `runner` with passwordless sudo, rustup and a pinned `sccache`.
+  holds), borrowing objects from a bare mirror on the cache volume
+  (`git-mirror.git`, fetched incrementally under a lock and never pruned;
+  if the mirror cannot fetch, the run fetches from GitHub as before), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
+  own `check` steps in `ghcr.io/tuna-os/tuna-desktop-ci` (pinned by digest,
+  pulled through the cluster's registry cache, so a run can land on any
+  node): `ubuntu:24.04` with the runner image's apt packages and user
+  `runner` baked in by [.tekton/ci-image](../.tekton/ci-image/Containerfile),
+  which [ci-image.yml](../.github/workflows/ci-image.yml) rebuilds when the
+  package list or the bootstrap change and weekly; Renovate moves the pin.
+  [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) then installs only
+  packages missing from the image (none, normally: no apt, no apt lock),
+  hands the checkout to `runner`, and installs rustup and a pinned
+  `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
   (on bihar) keeps apt archives, rustup, cargo and `ci-tool` installs, and
