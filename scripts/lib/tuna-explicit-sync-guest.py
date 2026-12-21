@@ -214,6 +214,33 @@ def record_inventory_failure(directory, error):
         json.dump(inventory, stream, indent=2)
 
 
+def drm_driver(device):
+    """DRM driver name for a sysfs DRM device.
+
+    `device/driver` names the bus driver. For a virtio-gpu PCI function
+    that is `virtio-pci`, while the DRM driver (`virtio_gpu`) binds to
+    the virtio child device of the PCI function. Report the child
+    driver's name when the bus driver is virtio-pci and the function
+    has exactly one virtio child with a driver; otherwise report the
+    bus driver, so an unrecognised topology still fails closed.
+    """
+    driver_link = device / 'driver'
+    driver = driver_link.resolve().name if driver_link.exists() else None
+    if driver != 'virtio-pci':
+        return driver
+    try:
+        children = [child for child in sorted(device.resolve().iterdir())
+                    if re.fullmatch(r'virtio[0-9]+', child.name) and child.is_dir()]
+    except OSError:
+        return driver
+    if len(children) != 1:
+        return driver
+    child_driver = children[0] / 'driver'
+    if child_driver.exists():
+        return child_driver.resolve().name
+    return driver
+
+
 def drm_inventory(sysfs_root=Path('/sys/class/drm')):
     """Enumerate DRM cards, connectors, and render nodes from sysfs."""
     cards = []
@@ -221,8 +248,7 @@ def drm_inventory(sysfs_root=Path('/sys/class/drm')):
     for entry in sorted(sysfs_root.iterdir()):
         if re.fullmatch(r'card[0-9]+', entry.name):
             device = entry / 'device'
-            driver_link = device / 'driver'
-            driver = driver_link.resolve().name if driver_link.exists() else None
+            driver = drm_driver(device)
             connectors = []
             for conn in sorted(sysfs_root.glob(entry.name + '-*')):
                 connectors.append({
@@ -242,8 +268,7 @@ def drm_inventory(sysfs_root=Path('/sys/class/drm')):
             })
         elif re.fullmatch(r'renderD[0-9]+', entry.name):
             device = entry / 'device'
-            driver_link = device / 'driver'
-            driver = driver_link.resolve().name if driver_link.exists() else None
+            driver = drm_driver(device)
             renders.append({
                 'name': entry.name,
                 'dev_path': '/dev/dri/' + entry.name,

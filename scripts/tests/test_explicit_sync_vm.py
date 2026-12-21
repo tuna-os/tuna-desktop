@@ -411,6 +411,73 @@ class DrmInventoryAndSchemas(unittest.TestCase):
             self.assertEqual(inventory['virtio_render']['dev_path'], '/dev/dri/renderD128')
             self.assertEqual([c['driver'] for c in inventory['cards']], ['bochs-drm', 'virtio_gpu'])
 
+    def test_drm_inventory_reads_virtio_gpu_through_virtio_pci_bus_driver(self):
+        # Regression: on the real lane guest the virtio-gpu card reports
+        # its PCI bus driver (virtio-pci), not its DRM driver. The kernel
+        # log proves virtio_gpu bound to the function, and the DRM driver
+        # binds to the function's virtio child device. Model the layout
+        # from the failing run 50846702701 inventory (card0 bochs-drm,
+        # card1 virtio-pci with a virtio0 child bound to virtio_gpu).
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bochs_dev = root / 'devices/pci0/drm_bochs'
+            pci_dev = root / 'devices/pci0000:00/0000:00:03.0/0000:01:00.0'
+            virtio_dev = pci_dev / 'virtio0'
+            (root / 'drivers/bochs-drm').mkdir(parents=True)
+            (root / 'drivers/virtio-pci').mkdir(parents=True)
+            (root / 'drivers/virtio_gpu').mkdir(parents=True)
+            bochs_dev.mkdir(parents=True)
+            virtio_dev.mkdir(parents=True)
+            (bochs_dev / 'boot_vga').write_text('1\n')
+            (bochs_dev / 'driver').symlink_to(root / 'drivers/bochs-drm')
+            (pci_dev / 'driver').symlink_to(root / 'drivers/virtio-pci')
+            (virtio_dev / 'driver').symlink_to(root / 'drivers/virtio_gpu')
+
+            sysfs = root / 'class_drm'
+            sysfs.mkdir()
+            (sysfs / 'card0/device').parent.mkdir()
+            (sysfs / 'card0/device').symlink_to(bochs_dev)
+            (sysfs / 'card0-Virtual-1').mkdir()
+            (sysfs / 'card0-Virtual-1/status').write_text('connected\n')
+            (sysfs / 'card0-Virtual-1/enabled').write_text('enabled\n')
+
+            (sysfs / 'card1/device').parent.mkdir()
+            (sysfs / 'card1/device').symlink_to(pci_dev)
+            (sysfs / 'card1-Virtual-2').mkdir()
+            (sysfs / 'card1-Virtual-2/status').write_text('connected\n')
+            (sysfs / 'card1-Virtual-2/enabled').write_text('enabled\n')
+
+            (sysfs / 'renderD128/device').parent.mkdir()
+            (sysfs / 'renderD128/device').symlink_to(pci_dev)
+
+            inventory = guest.drm_inventory(sysfs)
+            self.assertEqual(inventory['virtio_card']['dev_path'], '/dev/dri/card1')
+            self.assertEqual(inventory['virtio_render']['dev_path'], '/dev/dri/renderD128')
+            self.assertEqual([c['driver'] for c in inventory['cards']], ['bochs-drm', 'virtio_gpu'])
+            self.assertEqual(inventory['renders'][0]['driver'], 'virtio_gpu')
+
+    def test_drm_inventory_virtio_pci_without_virtio_child_fails_closed(self):
+        # A virtio-pci function with no virtio child is not a virtio_gpu
+        # card: the inventory must keep reporting the bus driver and
+        # refuse, not guess.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pci_dev = root / 'devices/pci0000:00/0000:00:03.0/0000:01:00.0'
+            (root / 'drivers/virtio-pci').mkdir(parents=True)
+            pci_dev.mkdir(parents=True)
+            (pci_dev / 'driver').symlink_to(root / 'drivers/virtio-pci')
+
+            sysfs = root / 'class_drm'
+            sysfs.mkdir()
+            (sysfs / 'card0/device').parent.mkdir()
+            (sysfs / 'card0/device').symlink_to(pci_dev)
+
+            with self.assertRaises(RuntimeError) as caught:
+                guest.drm_inventory(sysfs)
+            self.assertIn('expected one virtio_gpu DRM card, found 0', str(caught.exception))
+            self.assertEqual(caught.exception.inventory['cards'][0]['driver'], 'virtio-pci')
+            self.assertEqual(caught.exception.inventory['counts'], 'cards=1 renders=0 virtio_cards=0')
+
     def test_guest_request_validates_strict_schemas(self):
         nonce = 'a' * 32
         self.assertEqual(guest.request('state', json.dumps({'nonce': nonce})), {'nonce': nonce})
