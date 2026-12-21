@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by tuna-gtk-shell-proof (via part 2): rendered-pixel gate for
 # Night Light (P-DS-01, #1204). Checks actual framebuffer pixels of a window,
 # a client cursor surface, and a named theme cursor against GNOME 51 / colord's
@@ -162,6 +163,8 @@ EOF_NL_NAMED_REG
     kill "$CURSOR_PID" 2>/dev/null || true
     wait "$CURSOR_PID" 2>/dev/null || true
     CURSOR_PID=""
+    # Inherited from the caller's cursor proof setup.
+    # shellcheck disable=SC2154
     cstate ".windows | length == $cursor_windows" "night light probe closed" ||
         nl_fail "the night light cursor probe did not close"
 
