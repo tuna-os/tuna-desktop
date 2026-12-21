@@ -426,6 +426,9 @@
 #   G-WELLBEING-LIMIT a spent daily limit posts its high-urgency notice
 #                  (no 10 minute warning for a 10 s limit, as GNOME) and
 #                  requests grayscale, live; limit off removes it (#354)
+#   G-WELLBEING-PARENTAL a Malcontent timer stand-in is consumed by the
+#                  live shell: crossing 60 s warns, deadline reaches the
+#                  non-authenticating hard-lock state, and an extension clears it
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -2262,6 +2265,11 @@ mkdir -p "$ARTIFACTS/wellbeing"
 TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing/clock"
 rm -f "$TUNA_WELLBEING_CLOCK"
 export TUNA_WELLBEING_CLOCK
+# The parental-limit proof feeds estimated-time changes through this
+# instrumented file stand-in; ordinary sessions never honor this variable.
+TUNA_MALCONTENT_TIMER_STUB="$ARTIFACTS/wellbeing/malcontent-limit"
+rm -f "$TUNA_MALCONTENT_TIMER_STUB"
+export TUNA_MALCONTENT_TIMER_STUB
 # Only the ordinary complete clean source build can supply current-run media
 # provenance. Comparison binaries, installed/partial proofs and inherited shell
 # overrides remain useful diagnostics but cannot qualify canonical media.

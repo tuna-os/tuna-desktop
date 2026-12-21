@@ -41,10 +41,11 @@
 //! - `format_time_span` uses integer floors for both the number and the plural
 //!   form. GNOME's float counts can render "1 minutes" for 90 s; that quirk is
 //!   not reproduced.
-//! - The parental session-limit source is modelled here, including its 60 s
-//!   warning and hard-lock state. Lock-screen authentication refusal, the
+//! - The parental session-limit source is polled by the GTK wellbeing runtime
+//!   and posts its separate 60 s warning and reached notice. The Malcontent
+//!   D-Bus feed, parent-extension flow, lock-screen authentication refusal,
 //!   compositor logind `Unlock` guard and run-dialog command restrictions are
-//!   pending; this source is not wired to those paths.
+//!   pending.
 //! - Grayscale and break fade-screen expose *desired* state
 //!   ([`ScreenTimeEvent::GrayscaleChanged`], [`BreakUiEvent::FadeScreen`]);
 //!   tuna-compositor has no desaturate/brightness effect hook yet, so applying
@@ -686,8 +687,9 @@ impl ParentalLimitSource {
         self.state != ParentalLimitState::ParentalLimitReached
     }
 
-    /// Evaluate the latest estimate. The warning is emitted only at exactly
-    /// 60 seconds remaining, and the reached event only on entering the limit.
+    /// Evaluate the latest estimate. The warning is emitted once when polling
+    /// reaches or crosses 60 seconds remaining, provided the deadline has not
+    /// passed; the reached event fires only on entering the limit.
     pub fn poll(&mut self, now_secs: i64) -> Vec<ParentalLimitEvent> {
         if self.state != ParentalLimitState::Active {
             return Vec::new();
@@ -699,13 +701,10 @@ impl ParentalLimitSource {
             self.state = ParentalLimitState::ParentalLimitReached;
             return vec![ParentalLimitEvent::ParentalLimitReached];
         }
-        if !self.warning_emitted
-            && limit_at_secs.saturating_sub(now_secs) == PARENTAL_LIMIT_WARNING_SECONDS
-        {
+        let remaining_secs = limit_at_secs.saturating_sub(now_secs);
+        if !self.warning_emitted && remaining_secs <= PARENTAL_LIMIT_WARNING_SECONDS {
             self.warning_emitted = true;
-            return vec![ParentalLimitEvent::Warning {
-                remaining_secs: PARENTAL_LIMIT_WARNING_SECONDS,
-            }];
+            return vec![ParentalLimitEvent::Warning { remaining_secs }];
         }
         Vec::new()
     }
@@ -2200,6 +2199,8 @@ pub fn wall_now() -> i64 {
 const WELLBEING_CLOCK_ENV: &str = "TUNA_WELLBEING_CLOCK";
 #[cfg(not(test))]
 const COMPOSITOR_STATE_ENV: &str = "TUNA_COMPOSITOR_STATE";
+#[cfg(not(test))]
+const MALCONTENT_TIMER_STUB_ENV: &str = "TUNA_MALCONTENT_TIMER_STUB";
 const WELLBEING_CLOCK_MAX_BYTES: u64 = 64;
 
 /// Controlled wall clock for instrumented nested proofs (`TUNA_WELLBEING_CLOCK`).
@@ -2306,6 +2307,76 @@ impl WellbeingClock {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
+    }
+}
+
+/// Proof-only stand-in for Malcontent's initial estimate and
+/// `EstimatedTimesChanged` updates. The production D-Bus feed is a deliberate
+/// follow-up; without it the source stays disabled and wellbeing limits keep
+/// working as before.
+#[cfg(not(test))]
+#[derive(Debug)]
+struct MalcontentTimerFeed {
+    path: Option<PathBuf>,
+    last_payload: Option<String>,
+}
+
+#[cfg(not(test))]
+impl MalcontentTimerFeed {
+    fn from_env() -> Self {
+        let instrumented =
+            std::env::var_os(COMPOSITOR_STATE_ENV).is_some_and(|s| Path::new(&s).is_absolute());
+        let path = std::env::var_os(MALCONTENT_TIMER_STUB_ENV)
+            .map(PathBuf::from)
+            .filter(|p| instrumented && p.is_absolute());
+        Self {
+            path,
+            last_payload: None,
+        }
+    }
+
+    fn refresh(&mut self, source: &mut ParentalLimitSource, now_secs: i64) {
+        use std::io::Read;
+        let Some(path) = self.path.as_ref() else {
+            return;
+        };
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return,
+            Err(e) => {
+                eprintln!("tuna-shell-gtk: wellbeing: Malcontent timer stub read failed: {e}");
+                return;
+            }
+        };
+        let mut raw = String::new();
+        if file
+            .take(WELLBEING_CLOCK_MAX_BYTES)
+            .read_to_string(&mut raw)
+            .is_err()
+        {
+            eprintln!("tuna-shell-gtk: wellbeing: Malcontent timer stub could not be decoded");
+            return;
+        }
+        if self.last_payload.as_deref() == Some(raw.as_str()) {
+            return;
+        }
+        self.last_payload = Some(raw.clone());
+        let snapshot = match raw.trim().parse::<i64>() {
+            Ok(limit_at_secs) => MalcontentTimerSnapshot {
+                timerd_available: true,
+                session_limits_enabled: true,
+                limit_at_secs: Some(limit_at_secs),
+            },
+            Err(e) => {
+                eprintln!("tuna-shell-gtk: wellbeing: invalid Malcontent timer stub: {e}");
+                MalcontentTimerSnapshot {
+                    timerd_available: false,
+                    session_limits_enabled: false,
+                    limit_at_secs: None,
+                }
+            }
+        };
+        source.estimated_times_changed(snapshot, now_secs);
     }
 }
 
@@ -2482,6 +2553,49 @@ pub fn dispatch_screen_time(
     }
 }
 
+#[cfg(not(test))]
+fn dispatch_parental_limit(
+    hooks: &ShellHooks,
+    resident: &mut Option<u64>,
+    events: &[ParentalLimitEvent],
+    cleared: bool,
+) {
+    if cleared {
+        if let Some(id) = resident.take() {
+            eprintln!("tuna-shell-gtk: wellbeing: parental notice {id} removed");
+            (hooks.remove_notice)(id);
+        }
+    }
+    for event in events {
+        let notice = match event {
+            ParentalLimitEvent::Warning { .. } => Notice {
+                title: "Time is almost up".into(),
+                body: "Your parent-set screen time limit is approaching".into(),
+                urgent: true,
+                allow_delay: false,
+                allow_skip: false,
+                allow_take: false,
+            },
+            ParentalLimitEvent::ParentalLimitReached => Notice {
+                title: "Session time limit reached".into(),
+                body: "Ask a parent to extend your screen time".into(),
+                urgent: true,
+                allow_delay: false,
+                allow_skip: false,
+                allow_take: false,
+            },
+        };
+        let replaces = *resident;
+        *resident = (hooks.post_notice)(
+            notice.title.clone(),
+            notice.body.clone(),
+            notice.urgent,
+            replaces,
+        );
+        log_notice("parental-limit", &notice, replaces, *resident);
+    }
+}
+
 /// Proof-gate diagnostics: which resident a notice landed on, and whether
 /// it updated the live one in place.
 fn log_notice(kind: &str, notice: &Notice, replaces: Option<u64>, posted: Option<u64>) {
@@ -2621,6 +2735,8 @@ pub fn play_complete_sound() {
 struct Runtime {
     hooks: ShellHooks,
     tracker: ScreenTimeTracker,
+    parental: ParentalLimitSource,
+    parental_feed: MalcontentTimerFeed,
     breaks: BreakService,
     clock: WellbeingClock,
     last_controlled: bool,
@@ -2634,6 +2750,7 @@ struct Runtime {
     resident: Option<u64>,
     /// The screen-time notice's center id (see [`dispatch_screen_time`]).
     limit_notice: Option<u64>,
+    parental_notice: Option<u64>,
     actions: Rc<RefCell<Vec<BreakActionKind>>>,
     sent_effect: Option<EffectState>,
     screen_timer: Option<glib::SourceId>,
@@ -2650,7 +2767,15 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
     if rt.borrow().stopped {
         return;
     }
-    let (hooks, mut effect, mut limit_notice, events) = {
+    let (
+        hooks,
+        mut effect,
+        mut limit_notice,
+        mut parental_notice,
+        events,
+        parental_events,
+        parental_cleared,
+    ) = {
         let mut r = rt.borrow_mut();
         let _ = r.clock.refresh();
         let controlled = r.clock.is_controlled();
@@ -2667,13 +2792,47 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
         if let Some(Err(e)) = &poll.loaded {
             eprintln!("tuna-shell-gtk: wellbeing: {e}");
         }
-        (r.hooks.clone(), r.effect, r.limit_notice, poll.events)
+        let previous_parental_state = r.parental.state();
+        {
+            let Runtime {
+                parental_feed,
+                parental,
+                ..
+            } = &mut *r;
+            parental_feed.refresh(parental, now.wall_secs());
+        }
+        let parental_events = r.parental.poll(now.wall_secs());
+        let parental_state = r.parental.state();
+        if parental_state != previous_parental_state {
+            eprintln!(
+                "tuna-shell-gtk: wellbeing: parental state {parental_state:?} unlock_allowed={}",
+                r.parental.unlock_allowed()
+            );
+        }
+        let parental_cleared = previous_parental_state == ParentalLimitState::ParentalLimitReached
+            && parental_state == ParentalLimitState::Active;
+        (
+            r.hooks.clone(),
+            r.effect,
+            r.limit_notice,
+            r.parental_notice,
+            poll.events,
+            parental_events,
+            parental_cleared,
+        )
     };
     dispatch_screen_time(&hooks, &mut effect, &mut limit_notice, &events);
+    dispatch_parental_limit(
+        &hooks,
+        &mut parental_notice,
+        &parental_events,
+        parental_cleared,
+    );
     let mut r = rt.borrow_mut();
     maybe_send_effect(&hooks, &mut r.sent_effect, &effect);
     r.effect = effect;
     r.limit_notice = limit_notice;
+    r.parental_notice = parental_notice;
     drop(r);
     schedule_screen_tick(rt);
 }
@@ -2811,12 +2970,20 @@ pub fn start(
         HistoryStore::new(history_path()),
     );
     let breaks = BreakService::new();
+    let parental = ParentalLimitSource::new(MalcontentTimerSnapshot {
+        timerd_available: false,
+        session_limits_enabled: true,
+        limit_at_secs: None,
+    });
+    let parental_feed = MalcontentTimerFeed::from_env();
     let mut clock = WellbeingClock::from_env();
     let _ = clock.refresh();
     let last_controlled = clock.is_controlled();
     let rt = Rc::new(RefCell::new(Runtime {
         hooks,
         tracker,
+        parental,
+        parental_feed,
         breaks,
         clock,
         last_controlled,
@@ -2834,6 +3001,7 @@ pub fn start(
         countdown: None,
         resident: None,
         limit_notice: None,
+        parental_notice: None,
         actions,
         sent_effect: None,
         screen_timer: None,
@@ -2978,6 +3146,17 @@ mod tests {
             vec![ParentalLimitEvent::Warning { remaining_secs: 60 }]
         );
         assert!(source.poll(T0 + 41).is_empty());
+    }
+
+    #[test]
+    fn parental_limit_warns_when_poll_crosses_sixty_second_threshold() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+
+        assert!(source.poll(T0 + 39).is_empty());
+        assert_eq!(
+            source.poll(T0 + 41),
+            vec![ParentalLimitEvent::Warning { remaining_secs: 59 }]
+        );
     }
 
     #[test]
