@@ -2227,15 +2227,6 @@ mod tests {
         assert_eq!(plain["sandbox_status"], "not sandboxed");
     }
 
-    #[test]
-    #[ignore = "initializes GTK; also run by headless_host under xvfb"]
-    fn extension_list_json_includes_sandbox_needs_and_status() {
-        if no_display() {
-            return;
-        }
-        assert_list_json_sandbox_fields();
-    }
-
     fn frame(request: &Request) -> Vec<u8> {
         let mut frame = Vec::new();
         tuna_extension::protocol::write_frame(&mut frame, request).unwrap();
