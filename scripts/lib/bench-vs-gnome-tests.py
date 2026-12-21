@@ -242,6 +242,29 @@ class Parity(unittest.TestCase):
         self.assertIn("idle wakeups/s", r.stdout.split("FAIL")[1])
         self.assertIn("10.00x", r.stdout)
 
+    def test_summary_line_without_images(self):
+        r = self.run_parity({"dakota": (1, 2, 10, 2), "ohio": (1.4, 20, 14, 2.9)})
+        line = next(l for l in r.stdout.splitlines() if l.startswith("SUMMARY"))
+        self.assertIn("idle_cpu=1.40/1.00=1.40x", line)
+        self.assertIn("idle_wake=20.00/2.00=10.00x", line)
+        self.assertIn("overview_cpu=14.00/10.00=1.40x", line)
+        self.assertIn("appgrid_cpu=2.90/2.00=1.45x", line)
+        self.assertIn("flips_gnome=15 flips_tuna=15", line)
+        self.assertNotIn("image_", line)
+        self.assertLess(r.stdout.index("SUMMARY"), r.stdout.index("FAIL"))
+
+    def test_summary_line_with_images(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+            (Path(d) / "dakota-1" / "image.txt").write_text("ghcr.io/x/dakota@sha256:" + "ab" * 32 + "\n")
+            (Path(d) / "ohio-1" / "image.txt").write_text("ghcr.io/x/ohio:testing\n")
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        line = next(l for l in r.stdout.splitlines() if l.startswith("SUMMARY"))
+        self.assertIn("image_gnome=abababababab", line)
+        self.assertIn("image_tuna=", line)
+        self.assertLess(r.stdout.index("SUMMARY"), r.stdout.index("PASS"))
+
     def test_missing(self):
         self.assertEqual(self.run_parity({"dakota": (1, 2, 10, 2)}).returncode, 2)
         with tempfile.TemporaryDirectory() as d:

@@ -30,6 +30,9 @@ pub struct Sample {
     pub from: PathBuf,
     pub to: Option<PathBuf>,
     pub progress: f64,
+    /// Seconds after which this sample is stale: the step between two
+    /// transition samples, or for a still slide the time left until the
+    /// next slide (infinite when the slideshow never changes).
     pub interval: f64,
 }
 
@@ -180,7 +183,13 @@ impl Timeline {
                         Some(best(&slide.to, dimensions)?.path.clone())
                     },
                     progress: (delta - elapsed) / slide.duration,
-                    interval: (slide.duration * 4.0 / 255.0).max(1.0),
+                    interval: if !slide.to.is_empty() {
+                        (slide.duration * 4.0 / 255.0).max(1.0)
+                    } else if self.slides.len() == 1 {
+                        f64::INFINITY
+                    } else {
+                        (elapsed + slide.duration - delta).max(0.001)
+                    },
                 });
             }
             elapsed += slide.duration;
@@ -250,6 +259,49 @@ mod tests {
         assert_eq!(t.sample(120.0, [1280, 800]).unwrap().progress, 0.5);
         assert_eq!(t.sample(130.0, [1280, 800]).unwrap().slide, 0);
         assert_eq!(t.sample(90.0, [1280, 800]).unwrap().progress, 0.5);
+    }
+    #[test]
+    fn still_slides_go_stale_when_they_end_and_a_lone_one_never_does() {
+        let variant = |path: &str| {
+            vec![Variant {
+                dimensions: [-1, -1],
+                path: path.into(),
+            }]
+        };
+        let t = Timeline {
+            start: 100.0,
+            total: 7200.0,
+            slides: vec![
+                Slide {
+                    duration: 3600.0,
+                    from: variant("a"),
+                    to: vec![],
+                },
+                Slide {
+                    duration: 3600.0,
+                    from: variant("a"),
+                    to: variant("b"),
+                },
+            ],
+        };
+        let still = t.sample(1100.0, [1280, 800]).unwrap();
+        assert!((still.interval - 2600.0).abs() < 1e-6, "{}", still.interval);
+        let moving = t.sample(3700.0 + 100.0, [1280, 800]).unwrap();
+        assert!((moving.interval - 3600.0 * 4.0 / 255.0).abs() < 1e-6);
+        let lone = Timeline {
+            start: 0.0,
+            total: 600.0,
+            slides: vec![Slide {
+                duration: 600.0,
+                from: variant("a"),
+                to: vec![],
+            }],
+        };
+        assert!(lone
+            .sample(5.0, [1280, 800])
+            .unwrap()
+            .interval
+            .is_infinite());
     }
     #[test]
     fn variants_prefer_large_aspect_then_width_and_reverse_ties() {
