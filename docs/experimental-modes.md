@@ -152,12 +152,21 @@ The layout reruns when any of these changes:
 - the active workspace;
 - the work area.
 
-The newest overflowing window is the transient in front, centred over
-the work area. Earlier overflowing windows are scaled into about-256 px
+A window is centred over the work area when it starts to overflow. The
+focused overflowing window (else the last one in front, else the newest)
+is the transient in front. The others are drawn scaled into about-256 px
 slots along the bottom edge in open order; clicking or focusing one brings
-it to the front and stashes the previous transient. Maximized and
-fullscreen windows hold the current layout until restored, so windows
-behind them do not churn.
+it to the front and stashes the previous transient.
+
+A slot is presentation only. It decides where the window is drawn and
+takes pointer, touch and tablet input, which is mapped back to the
+full-size surface. The window's geometry, which `rect` in the state file
+reports, stays full size at its normal place, so it shows there as soon as
+nothing scales it: when it comes to the front, when it is focused over a
+maximized window, or when Mosaic is turned off.
+
+Maximized and fullscreen windows hold the current layout until restored,
+so windows behind them do not churn. The stash is not drawn meanwhile.
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again: a tiled window dragged by hand drops
@@ -165,7 +174,8 @@ back into its place, and a resized one is laid out at its new size. The
 compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
-`enabled`, `active`, `work_area`, `tiled` and `overflow`.
+`enabled`, `active`, `work_area`, `tiled`, `overflow`, `front` and `stash`
+(each stashed window's id, slot and scale).
 
 ### Proofs
 
@@ -175,7 +185,10 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
-    their parent, and a window on a second output stays there.
+    their parent, and a window on a second output stays there. Stashed
+    windows keep their normal geometry and take input only in their slot.
+  - `cargo test -p tuna-compositor --test touch_events mosaic`: a touch on
+    a stashed window's miniature lands at the matching client point.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes and checks arrangement,

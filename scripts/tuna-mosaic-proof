@@ -20,8 +20,9 @@ Gates (assertions.txt):
   G-MOSAIC-OVERFLOW  a fifth, fixed-size window too big to fit even with
                      everyone shrunk floats (overflow) and the four tiled
                      windows do not move
-  G-MOSAIC-STASH     a second overflowing window is scaled into its bottom
-                     slot, and clicking it swaps it with the front transient
+  G-MOSAIC-STASH     a second overflowing window is drawn scaled in its
+                     bottom slot while its real rectangle stays elsewhere,
+                     and clicking it swaps it with the front transient
   G-MOSAIC-DRAG      a tiled window dragged by its header bar drops back into
                      its place on release; the overflowing window dragged
                      aside stays where it is dropped
@@ -272,7 +273,11 @@ try:
     frozen_id = four["focused"]
     assert frozen_id in rects(four), f"no focused Mosaic window: {four}"
     before_freeze = rects(four)
-    subprocess.run(["xdotool", "key", "--clearmodifiers", "alt+F10"], env=env, check=True)
+    # Keys reach the nested compositor's X window only with the pointer in it.
+    fx, fy, fw, fh = before_freeze[frozen_id]
+    subprocess.run(["xdotool", "mousemove", str(fx + fw // 2), str(fy + fh // 2)], env=env, check=True)
+    time.sleep(.2)
+    subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
     frozen = wait(
         lambda d: any(w["id"] == frozen_id and w["layout"] == "Maximized" for w in d["windows"]),
         "maximize-freeze",
@@ -281,12 +286,13 @@ try:
     assert {i: r for i, r in rects(frozen).items() if i != frozen_id} == {
         i: r for i, r in before_freeze.items() if i != frozen_id
     }, "windows moved while the maximized window covered the work area"
-    subprocess.run(["xdotool", "key", "--clearmodifiers", "alt+F10"], env=env, check=True)
-    restored = wait(
-        lambda d: any(w["id"] == frozen_id and w["layout"] == "Floating" for w in d["windows"]),
+    subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
+    # The client commits its restored size a moment after the layout changes.
+    wait(
+        lambda d: any(w["id"] == frozen_id and w["layout"] == "Floating" for w in d["windows"])
+        and rects(d) == before_freeze,
         "restore-freeze",
     )
-    assert rects(restored) == before_freeze, "restoring the window changed the Mosaic arrangement"
     results.append("G-MOSAIC-FREEZE pass maximized coverage held the layout; restore moved no windows")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
@@ -344,13 +350,17 @@ try:
     stashed_id = stashed["mosaic"]["stash"][0]["id"]
     work = stashed["mosaic"]["work_area"]
     assert inside(slot, work), f"stash slot {slot} leaves work area {work}"
-    assert rects(stashed)[stashed_id][:2] == slot[:2], stashed
+    # The slot is presentation only: the window's real rectangle is not it.
+    real = rects(stashed)[stashed_id]
+    assert real != slot and real[:2] != slot[:2], f"stashed window's real rect {real} is its slot {slot}"
     assert stashed["mosaic"]["stash"][0]["scale"] < 1000, stashed["mosaic"]
     stashed_app = next(w["app_id"] for w in stashed["windows"] if w["id"] == stashed_id)
     expected = {"tuna-test-echo": (0xC0, 0x1C, 0x28),
                 "tuna-test-foxtrot": (0x35, 0x84, 0xE4)}[stashed_app]
     center = (slot[0] + slot[2] // 2, slot[1] + slot[3] // 2)
-    patch_points = [(center[0] + dx, center[1] + dy)
+    # Solid color only: left of the centred title, below the header bar.
+    sample = (slot[0] + slot[2] // 4, slot[1] + slot[3] * 2 // 3)
+    patch_points = [(sample[0] + dx, sample[1] + dy)
                     for dx in range(-5, 6, 2) for dy in range(-5, 6, 2)]
     deadline = time.monotonic() + 5
     while True:
@@ -366,7 +376,7 @@ try:
             f"stashed window is not visibly drawn in its slot ({visible}/{len(patch)} matching pixels)"
         )
         time.sleep(.05)
-    outside = [image.getpixel((slot[0] + slot[2] + 20 + dx, center[1] + dy))
+    outside = [image.getpixel((slot[0] + slot[2] + 20 + dx, sample[1] + dy))
                for dx in range(5) for dy in range(-3, 4)]
     assert not any(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
                    for pixel in outside), "stashed window is still drawn at full size"

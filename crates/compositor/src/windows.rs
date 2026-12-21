@@ -5693,6 +5693,10 @@ impl WindowManager {
     pub fn placed_popups(&self, state: &State) -> Vec<crate::popup::PlacedPopup> {
         let mut out = Vec::new();
         for (id, window, geometry) in self.visible_entries() {
+            // A miniature is drawn without its popups.
+            if self.mosaic_stash(id).is_some() {
+                continue;
+            }
             let geometry = self.shifted(id, geometry);
             if let Some(surface) = window.wl_surface() {
                 let origin = crate::popup::surface_origin(&surface, geometry.loc);
@@ -5757,14 +5761,39 @@ impl WindowManager {
             .copied()
             .or_else(|| {
                 order.into_iter().rev().find(|id| {
-                    !self.toplevel_dragged(*id)
-                        && eligible(id)
+                    eligible(id)
+                        // A stashed window is not drawn at its geometry.
+                        && self.mosaic_stash(*id).is_none()
                         && self.windows.get(id).is_some_and(|w| {
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
                 })
             })
+    }
+
+    /// The origin to report for window `id`'s `surface` with an input
+    /// event at `pos`, so that `pos` minus it is the point of the surface
+    /// under the pointer, touch point or tablet tool. That is where the
+    /// surface is: its window rect is the xdg geometry, and the surface
+    /// starts up-left of it by the client-side shadow. A window drawn
+    /// scaled in a Mosaic stash slot undoes the scale instead.
+    pub fn input_origin(
+        &self,
+        id: u64,
+        surface: &WlSurface,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        if let Some((slot, scale)) = self.mosaic_stash(id) {
+            let slot = self.shifted(id, slot).loc.to_f64();
+            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
+            return pos - ((pos - slot).upscale(1.0 / scale) + geometry);
+        }
+        self.windows
+            .get(&id)
+            .map(|window| crate::popup::surface_origin(surface, window.geometry.loc))
+            .unwrap_or_default()
+            .to_f64()
     }
 
     /// Whether `pos`, outside the rectangle `frame` of `window`, is on
@@ -5925,24 +5954,7 @@ impl WindowManager {
             .and_then(|id| self.windows.get(&id).map(|window| (id, window)))
             .and_then(|(id, window)| {
                 let surface = window.surface.wl_surface()?.into_owned();
-                // The window rect is its xdg geometry; the surface origin
-                // sits up-left of it by the client-side shadow.
-                let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
-                let (pick_pos, pointer_origin) = if let Some((stash, scale)) = self.mosaic_stash(id)
-                {
-                    let stash = self.shifted(id, stash);
-                    let geometry = crate::popup::window_geometry_loc(&surface);
-                    let visual_origin: Point<f64, Logical> = (
-                        f64::from(stash.loc.x) - f64::from(geometry.x) * scale,
-                        f64::from(stash.loc.y) - f64::from(geometry.y) * scale,
-                    )
-                        .into();
-                    let source_origin = origin.to_f64();
-                    let pick_pos = source_origin + (pos - visual_origin).upscale(1.0 / scale);
-                    (pick_pos, Some((source_origin, pick_pos)))
-                } else {
-                    (pos, None)
-                };
+                let origin = self.input_origin(id, &surface, pos);
                 // A mapped subsurface whose input region holds the point
                 // takes it, as Mutter picks the topmost surface of the
                 // tree: GTK 4 draws Connections' address popover in a
@@ -5952,21 +5964,15 @@ impl WindowManager {
                 // offload) leave the point to the window as before.
                 if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
                     &surface,
-                    pick_pos,
-                    origin,
+                    pos - origin,
+                    (0, 0),
                     smithay::desktop::WindowSurfaceType::SUBSURFACE,
                 )
                 .filter(|(under, _)| *under != surface)
                 {
-                    if let Some((_, pick_pos)) = pointer_origin {
-                        return Some((sub, pos - (pick_pos - at.to_f64())));
-                    }
-                    return Some((sub, at.to_f64()));
+                    return Some((sub, origin + at.to_f64()));
                 }
-                if let Some((source_origin, pick_pos)) = pointer_origin {
-                    return Some((surface, pos - (pick_pos - source_origin)));
-                }
-                Some((surface, (origin.x as f64, origin.y as f64).into()))
+                Some((surface, origin))
             });
         (target, Some(under))
     }
@@ -6548,8 +6554,8 @@ impl WindowManager {
             .filter(|id| self.modal_target(*id) == *id)?;
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
-        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
-        Some((surface, origin.to_f64()))
+        let origin = self.input_origin(id, &surface, pos);
+        Some((surface, origin))
     }
 
     /// A touch begin is a primary press for focus

@@ -20,9 +20,10 @@
 //!   work area: the focused one, else the one that was in front, else the
 //!   newest. The others are drawn scaled down and stashed along the bottom
 //!   edge in open order, in slots [`STASH_WIDTH`] wide. Focusing a stashed
-//!   window brings it forward and stashes the previous one. The front one
-//!   stays where it is (or where the user drags it) until it is stashed or
-//!   fits again.
+//!   window brings it forward and stashes the previous one. A slot is
+//!   presentation only ([`WindowManager::mosaic_stash`]): it decides where
+//!   the window is drawn and takes input, never its geometry, which stays
+//!   full size where the window opened (or where the user dragged it).
 //! - While a maximized or fullscreen window covers the work area Mosaic
 //!   holds the layout, and applies it once when that window is restored:
 //!   an unchanged arrangement moves nothing.
@@ -38,7 +39,10 @@ use std::collections::HashMap;
 use smithay::utils::{IsAlive, Logical, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
 
-use super::{committed_size, SessionMode, WindowLayout, WindowManager};
+use super::{
+    committed_size, xdg_toplevel, SessionMode, WindowLayout, WindowManager, WindowSurface,
+    TILED_STATES,
+};
 
 /// The smallest size Mosaic shrinks a window to, whatever smaller
 /// minimum its client allows: GNOME's HIG treats 360 px as the narrowest
@@ -88,6 +92,22 @@ fn near(a: (i32, i32), b: (i32, i32)) -> bool {
     (a.0 - b.0).abs() <= SIZE_SLACK && (a.1 - b.1).abs() <= SIZE_SLACK
 }
 
+/// Whether the client's last commit answers a configure that maximized,
+/// fullscreened or tiled it.
+fn shows_managed_layout(window: &smithay::desktop::Window) -> bool {
+    let WindowSurface::Wayland(toplevel) = window.underlying_surface() else {
+        return false;
+    };
+    let states = toplevel.current_state().states;
+    [
+        xdg_toplevel::State::Maximized,
+        xdg_toplevel::State::Fullscreen,
+    ]
+    .into_iter()
+    .chain(TILED_STATES)
+    .any(|state| states.contains(state))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Inputs {
     workspace: u32,
@@ -120,6 +140,8 @@ impl WindowManager {
         self.mosaic.applied = None;
         self.mosaic.last = None;
         self.mosaic.covered = false;
+        // The stash slots are gone (or about to come): pick again.
+        self.pointer_scene_dirty.set(true);
         if !enabled {
             self.mosaic_restore_sizes();
         }
@@ -134,8 +156,10 @@ impl WindowManager {
         self.mosaic.enabled
     }
 
-    /// The scaled slot occupied by an overflowing window behind the front
-    /// transient, if Mosaic is currently arranging the active workspace.
+    /// The slot an overflowing window behind the front transient is drawn
+    /// in and takes input in, and its scale, while Mosaic is arranging the
+    /// active workspace and nothing covers it. The window's geometry is
+    /// not the slot.
     pub fn mosaic_stash(&self, id: u64) -> Option<(Rectangle<i32, Logical>, f64)> {
         if !self.mosaic_active() || self.mosaic.covered {
             return None;
@@ -222,8 +246,14 @@ impl WindowManager {
     }
 
     /// The size a member wants: what it last committed, else its geometry.
+    /// A window just restored still shows its maximized, fullscreen or
+    /// tiled buffer until its client answers: that size is not its choice,
+    /// the geometry it was restored to is.
     fn mosaic_size(&self, id: u64) -> Option<Size<i32, Logical>> {
         let window = self.windows.get(&id)?;
+        if window.layout == WindowLayout::Floating && shows_managed_layout(&window.surface) {
+            return Some(window.geometry.size).filter(|size| size.w > 0 && size.h > 0);
+        }
         let size = window
             .surface
             .wl_surface()
@@ -343,6 +373,14 @@ impl WindowManager {
         })
     }
 
+    /// Record whether the arrangement is covered. The stash slots come
+    /// and go with it, so the pointer picks again on a change.
+    fn mosaic_set_covered(&mut self, covered: bool) {
+        if std::mem::replace(&mut self.mosaic.covered, covered) != covered {
+            self.pointer_scene_dirty.set(true);
+        }
+    }
+
     /// The primary output's work area, in global coordinates.
     fn mosaic_work_area(state: &State) -> Rect {
         let primary = state
@@ -359,9 +397,11 @@ impl WindowManager {
     /// workspace or the work area changed). Runs once per refresh.
     pub(super) fn refresh_mosaic(&mut self, state: &mut State) {
         if !self.mosaic_active() {
-            self.mosaic.applied = None;
             self.mosaic.held = false;
-            self.mosaic.covered = false;
+            self.mosaic_set_covered(false);
+            if self.mosaic.applied.take().is_some() {
+                self.pointer_scene_dirty.set(true);
+            }
             return;
         }
         // Never move windows under the user's pointer grab: a resize
@@ -383,10 +423,10 @@ impl WindowManager {
         // A maximized or fullscreen window covers everything: hold the
         // layout, and apply it once when that window is restored.
         if self.mosaic_covered(workspace, primary.as_deref(), &outputs) {
-            self.mosaic.covered = true;
+            self.mosaic_set_covered(true);
             return;
         }
-        self.mosaic.covered = false;
+        self.mosaic_set_covered(false);
         let member = |manager: &Self, id: u64| {
             manager.mosaic_member(id, workspace, primary.as_deref(), &outputs)
         };
@@ -441,8 +481,9 @@ impl WindowManager {
             .iter()
             .map(|(id, rect)| (*id, (rect.x, rect.y)))
             .collect();
-        // Overflowing windows are transient: one is in front, centred, as
-        // the newest window would open in GNOME; the rest are stashed.
+        // Overflowing windows are transient: one is in front, the rest are
+        // drawn in stash slots. Each keeps its own place on screen, centred
+        // as it starts to overflow, as a new window would open in GNOME.
         let mut overflow: Vec<u64> = arranged.overflow.clone();
         overflow.sort_by_key(|id| self.mosaic.order.iter().position(|o| o == id));
         let previous_front = self.mosaic.last.as_ref().and_then(|l| l.front);
@@ -467,19 +508,16 @@ impl WindowManager {
             .map_or(&[], |last| last.overflow.as_slice());
         let mut stash = Vec::new();
         let mut slot_index = 0;
-        let previous_stash: Vec<u64> = self.mosaic.last.as_ref().map_or_else(Vec::new, |last| {
-            last.stash.iter().map(|(id, _, _)| *id).collect()
-        });
         for id in &overflow {
             let Some(tile) = inputs.tiles.iter().find(|t| t.id == *id) else {
                 continue;
             };
+            if !overflowing.contains(id) {
+                let x = work.x + (work.w - tile.w).max(0) / 2;
+                let y = work.y + (work.h - tile.h).max(0) / 2;
+                targets.push((*id, (x, y)));
+            }
             if Some(*id) == front {
-                if !overflowing.contains(id) || previous_stash.contains(id) {
-                    let x = work.x + (work.w - tile.w).max(0) / 2;
-                    let y = work.y + (work.h - tile.h).max(0) / 2;
-                    targets.push((*id, (x, y)));
-                }
                 continue;
             }
             let width_scale =
@@ -492,7 +530,6 @@ impl WindowManager {
             let x = work.x + STASH_GAP + slot_index * (slot_width + STASH_GAP);
             let y = work.y + work.h - h - STASH_GAP;
             slot_index += 1;
-            targets.push((*id, (x, y)));
             stash.push((*id, Rect::new(x, y, w, h), scale as u32));
         }
         let mut moved: HashMap<u64, (i32, i32)> = HashMap::new();
@@ -518,6 +555,7 @@ impl WindowManager {
                 }
             }
         }
+        // A swap changes slots, not geometry: always pick again.
         self.pointer_scene_dirty.set(true);
         eprintln!(
             "tuna-compositor: mosaic layout workspace={} tiled={} overflow={} shelves={:?} shrink={}",

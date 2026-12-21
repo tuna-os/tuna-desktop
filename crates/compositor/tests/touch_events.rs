@@ -62,6 +62,8 @@ struct Client {
     /// Which surface each live touch id went down on, as a toolkit keeps.
     sequences: std::collections::HashMap<i32, u32>,
     events: Vec<Seen>,
+    /// Where each down landed, surface-local.
+    down_points: Vec<(f64, f64)>,
     pointer_buttons: u32,
     drag_enters: Vec<u32>,
 }
@@ -174,8 +176,11 @@ impl Dispatch<WlTouch, ()> for Client {
                 surface,
                 id,
                 serial,
+                x,
+                y,
                 ..
             } => {
+                state.down_points.push((x, y));
                 let surface = surface.id().protocol_id();
                 state.sequences.insert(id, surface);
                 Seen::Down {
@@ -317,6 +322,7 @@ struct Fixture {
     /// Client-side surfaces of alpha and beta, and their protocol ids.
     surfaces: [WlSurface; 2],
     _xdg: Vec<XdgSurface>,
+    toplevels: Vec<XdgToplevel>,
     ids: [u64; 2],
     time: u32,
 }
@@ -372,6 +378,7 @@ fn fixture() -> Fixture {
     assert!(client.touch.is_some(), "touch capability binds wl_touch");
     let mut surfaces = Vec::new();
     let mut xdgs = Vec::new();
+    let mut toplevels = Vec::new();
     for title in ["alpha", "beta"] {
         let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
         let xdg = client
@@ -384,6 +391,7 @@ fn fixture() -> Fixture {
         surface.commit();
         surfaces.push(surface);
         xdgs.push(xdg);
+        toplevels.push(toplevel);
     }
     let mut f = Fixture {
         comp,
@@ -393,6 +401,7 @@ fn fixture() -> Fixture {
         client,
         surfaces: [surfaces[0].clone(), surfaces[1].clone()],
         _xdg: xdgs,
+        toplevels,
         ids: [0, 0],
         time: 1,
     };
@@ -704,4 +713,42 @@ fn the_keyboard_slides_a_covered_fields_window_up_and_back() {
     assert_eq!(f.manager.geometry(alpha).unwrap().loc.y, -160);
     f.manager.osk_slide(None, None, ms(2100), Duration::ZERO);
     assert_eq!(f.manager.geometry(alpha).unwrap().loc.y, 100);
+}
+
+/// Mosaic (#1722): a touch on a stashed window's miniature reaches the
+/// client at the matching point of its full-size surface.
+#[test]
+fn a_touch_on_a_mosaic_miniature_lands_at_the_matching_client_point() {
+    let mut f = fixture();
+    f.comp.state.set_output_size(1280, 800);
+    for index in 0..2 {
+        f.toplevels[index].set_min_size(1300, 700);
+        f.toplevels[index].set_max_size(1300, 700);
+        f.surfaces[index].commit();
+        assert!(f.manager.resize_window(f.ids[index], 1300, 700));
+    }
+    sync(&mut f);
+    f.manager.set_mosaic(true);
+    sync(&mut f);
+    let summary = f.manager.mosaic_summary();
+    let stashed = summary["stash"][0]["id"]
+        .as_u64()
+        .expect("a stashed window");
+    let index = f.ids.iter().position(|id| *id == stashed).unwrap();
+    let (slot, _) = f.manager.mosaic_stash(stashed).unwrap();
+    let center = (
+        f64::from(slot.loc.x) + f64::from(slot.size.w) / 2.0,
+        f64::from(slot.loc.y) + f64::from(slot.size.h) / 2.0,
+    );
+    f.down(0, center.into());
+    f.frame();
+    sync(&mut f);
+    let downs = f.client.downs();
+    assert_eq!(downs.len(), 1, "{downs:?}");
+    assert_eq!(downs[0].0, f.surface_id(index));
+    let (x, y) = f.client.down_points[0];
+    assert!(
+        (x - 650.0).abs() < 6.0 && (y - 350.0).abs() < 6.0,
+        "the touch landed at {x},{y}"
+    );
 }
