@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Name the failing stage of the native explicit-sync VM leg in the job log.
+
+`run STAGE -- COMMAND...` runs COMMAND, passes its output through and appends
+one `stage=... status=... reason=...` line to explicit-sync-stage.txt in the
+artifact directory (failure reason: the command's last non-empty output line).
+`report` prints at most ten lines for the job log's tail: the first failed
+stage, the failed lane assertions and the V-SYNCOBJ detail. It reads the
+GitHub `steps` context (JSON, from STEPS_JSON) for stages that are not
+wrapped. Neither mode loosens a gate: the exit status is the command's own.
+"""
+import argparse
+import collections
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+STAGE_FILE = 'explicit-sync-stage.txt'
+MAX_LINES = 10
+MAX_WIDTH = 240
+
+
+def clip(text):
+    text = ' '.join(str(text).split())
+    return text if len(text) <= MAX_WIDTH else text[:MAX_WIDTH - 3] + '...'
+
+
+def escape(text):
+    """Escape a workflow-command message (%, CR, LF)."""
+    return str(text).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
+
+def record(directory, stage, status, reason=''):
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, STAGE_FILE), 'a') as stream:
+        stream.write(clip(f'stage={stage} status={status} reason={reason}') + '\n')
+
+
+def run(directory, stage, command):
+    tail = collections.deque(maxlen=1)
+    try:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, errors='replace')
+    except OSError as error:
+        record(directory, stage, 'fail', f'cannot start {command[0]}: {error}')
+        return 127
+    with process.stdout:
+        for line in process.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if line.strip():
+                tail.append(line.strip())
+    code = process.wait()
+    if code:
+        reason = f'exit {code}: {tail[0] if tail else "no output"}'
+        record(directory, stage, 'fail', reason)
+        print(f'::error title={escape("explicit-sync " + stage).replace(":", "%3A").replace(",", "%2C")}::'
+              f'{escape(clip(reason))}', flush=True)
+    else:
+        record(directory, stage, 'ok')
+    return code
+
+
+def read_lines(path):
+    try:
+        with open(path, errors='replace') as stream:
+            return [line.rstrip('\n') for line in stream if line.strip()]
+    except OSError:
+        return []
+
+
+def slugify(stage, assertion='', reason=''):
+    slug = re.sub(r'[^A-Za-z0-9-]+', '-',
+                  '-'.join(part for part in (stage, assertion, reason) if part)).strip('-')
+    return slug[:100].rstrip('-') or 'unknown'
+
+
+def first_failed_id(failed):
+    return failed[0].split()[0] if failed else ''
+
+
+def assertion_reason(assertion, detail):
+    if 'initialize did not complete' in detail:
+        return 'initialize-incomplete'
+    if assertion == 'V-SYNCOBJ':
+        match = re.fullmatch(
+            r'expected one virtio_gpu (render node|DRM card), found (\d+) '
+            r'\(cards=(\d+) renders=(\d+) virtio_cards=(\d+)\)',
+            detail)
+        if match:
+            kind, found, cards, renders, virtio_cards = match.groups()
+            device = 'render' if kind == 'render node' else 'card'
+            return f'{device}-found-{found}-cards-{cards}-renders-{renders}-virtio-{virtio_cards}'
+    return re.sub(r'[^A-Za-z0-9-]+', '-', detail).strip('-')[:40].rstrip('-')
+
+
+def report(directory, steps_json, out_dir=None):
+    out = []
+    stage_name = ''
+    stage_reason = ''
+    stages = read_lines(os.path.join(directory, STAGE_FILE))
+    failed = [line for line in stages if ' status=fail ' in line]
+    if failed:
+        out.append('explicit-sync failed ' + failed[0])
+        stage_match = re.match(r'stage=(\S+)', failed[0])
+        reason_match = re.match(r'stage=\S+\s+status=fail\s+reason=(.*)', failed[0])
+        stage_name = stage_match.group(1) if stage_match else ''
+        stage_reason = reason_match.group(1) if reason_match else ''
+    else:
+        try:
+            steps = json.loads(steps_json or '{}')
+        except ValueError:
+            steps = {}
+        bad = [name for name, step in steps.items()
+               if isinstance(step, dict) and step.get('outcome') == 'failure']
+        if bad:
+            stage_name = bad[0]
+            out.append(f'explicit-sync failed stage={bad[0]} (step outcome failure; no reason recorded)')
+        else:
+            out.append('explicit-sync failed: no stage recorded a failure '
+                       '(failed before the first explicit-sync step or in an unnamed one)')
+    assertions = read_lines(os.path.join(directory, 'assertions.txt'))
+    bad = [line for line in assertions if line.split()[1:2] == ['fail']]
+    sync = [line for line in assertions if line.startswith('V-SYNCOBJ ')]
+    others = [line for line in bad if not line.startswith('V-SYNCOBJ ')]
+    out += ['failed assertion: ' + line for line in others[:MAX_LINES - 4]]
+    if len(others) > MAX_LINES - 4:
+        out.append(f'... and {len(others) - (MAX_LINES - 4)} more failed assertions in assertions.txt')
+    out += sync[:1]
+    if not os.path.exists(os.path.join(directory, 'assertions.txt')):
+        out.append('no assertions.txt: the lane wrote no verdicts')
+    out = [clip(line) for line in out[:MAX_LINES]]
+    assertion_id = first_failed_id(bad)
+    assertion = next((line for line in bad if line.split()[0] == assertion_id), '')
+    if assertion:
+        detail = ' '.join(assertion.split()[2:])
+        reason = assertion_reason(assertion_id, detail)
+    else:
+        exit_match = re.match(r'exit\s+(-?\d+)(?:\D|$)', stage_reason)
+        if exit_match:
+            reason = f'exit-{exit_match.group(1)}'
+        else:
+            reason = assertion_reason('', stage_reason)
+    slug = slugify(stage_name, assertion_id, reason)
+    for line in out:
+        print(line)
+        print(f'::error title=explicit-sync stage::{escape(line)}')
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        try:
+            with open(summary, 'a') as stream:
+                stream.write('### explicit-sync failure\n\n' + ''.join(f'- `{line}`\n' for line in out))
+        except OSError:
+            pass
+    github_output = os.environ.get('GITHUB_OUTPUT')
+    if github_output:
+        try:
+            with open(github_output, 'a') as stream:
+                stream.write(f'slug={slug}\n')
+        except OSError:
+            pass
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, 'report.txt'), 'w') as stream:
+            stream.write(''.join(line + '\n' for line in out))
+        for name in (STAGE_FILE, 'assertions.txt'):
+            source = os.path.join(directory, name)
+            if os.path.exists(source):
+                shutil.copy(source, os.path.join(out_dir, name))
+    print(f'explicit-sync slug={slug}')
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dir', default='vm-lane-artifacts')
+    sub = parser.add_subparsers(dest='mode', required=True)
+    run_parser = sub.add_parser('run')
+    run_parser.add_argument('stage')
+    run_parser.add_argument('command', nargs=argparse.REMAINDER)
+    report_parser = sub.add_parser('report')
+    report_parser.add_argument('--out', default='explicit-sync-failure')
+    args = parser.parse_args(argv)
+    if args.mode == 'run':
+        command = args.command[1:] if args.command[:1] == ['--'] else args.command
+        if not command:
+            parser.error('run needs a command after --')
+        return run(args.dir, args.stage, command)
+    return report(args.dir, os.environ.get('STEPS_JSON', ''), args.out)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
