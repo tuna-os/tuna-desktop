@@ -26,6 +26,7 @@ pub mod dev_dir;
 pub mod discovery;
 pub mod journal;
 pub mod limits;
+pub mod link;
 pub mod manifest;
 pub mod protocol;
 pub mod sandbox;

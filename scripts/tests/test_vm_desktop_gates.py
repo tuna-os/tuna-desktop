@@ -5,11 +5,18 @@ Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
 """
 import ast
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
+import os
+import pwd
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -526,6 +533,80 @@ class GuestWatch(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             scope["watch"]("k", "minimize", 7, 3, "main")
         self.assertEqual(len(sent), 1)
+
+
+def load_guest():
+    path = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+    loader = importlib.machinery.SourceFileLoader("tuna_vm_desktop_gates_guest", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    owner = pwd.getpwuid(os.getuid())
+    with mock.patch.object(pwd, "getpwnam", return_value=owner):  # the guest's session user is VM-only
+        loader.exec_module(module)
+    return module
+
+
+class GuestPortalDispatch(unittest.TestCase):
+    def test_portal_session_is_a_standalone_command(self):
+        guest = load_guest()
+        calls = []
+        guest.portal_session = lambda op, arg=None: calls.append((op, arg)) or {"activatable": True}
+        out = io.StringIO()
+        old = sys.argv
+        sys.argv = ["gates", "--portal-session", "activatable"]
+        try:
+            with contextlib.redirect_stdout(out):
+                guest.main()  # falling through would hit the root check and raise
+        finally:
+            sys.argv = old
+        self.assertEqual(calls, [("activatable", None)])
+        self.assertEqual(json.loads(out.getvalue()), {"activatable": True})
+
+    def test_stop_leaves_portal_alone_when_the_gate_never_ran(self):
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as tmp:
+            guest.portal_dir = lambda key: Path(tmp) / f"absent-{key}"
+            seen = []
+            guest.fixtures = lambda key: {}
+            guest.tray = lambda a, k: {"stopped": []}
+            guest.notify = lambda a, k: {"stopped": []}
+            guest.apps = lambda a, k: {"removed": []}
+            guest.portal = lambda a, k: seen.append(a) or {"stopped": []}
+            guest.scene = lambda: {"windows": [{"id": 1, "app_id": guest.PORTAL_HELPER_NAME}]}
+            guest.wait_for = lambda cond, timeout, msg: self.assertTrue(cond())
+            self.assertTrue(guest.stop("abc")["confirmed"])
+            self.assertEqual(seen, [])
+
+
+class GuestPortalServer(unittest.TestCase):
+    def probe(self, address, mode):
+        import http.client
+        import threading
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "mode").write_text(mode)
+            srv = guest.portal_http_server(Path(tmp), address)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                port = srv.server_address[1]
+                conn = http.client.HTTPConnection(address, port, timeout=5)
+                conn.request("GET", "/nm-check")
+                resp = conn.getresponse()
+                resp.read()
+                return guest, port, resp.status, resp.getheader("Location")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_portal_mode_redirects_to_the_bound_address(self):
+        for address in ("127.0.0.1", "127.0.0.2"):
+            guest, port, status, location = self.probe(address, "portal")
+            self.assertEqual(status, 302)
+            self.assertEqual(location, f"http://{address}:{port}/portal")
+            self.assertEqual(guest.portal_urls(address, port)[0], f"http://{address}:{port}/nm-check")
+
+    def test_online_mode_answers_200(self):
+        self.assertEqual(self.probe("127.0.0.1", "online")[2], 200)
 
 
 if __name__ == "__main__":
