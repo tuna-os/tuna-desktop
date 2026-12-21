@@ -1,0 +1,55 @@
+name: ci-image
+
+# Builds .tekton/ci-image (the image tuna-check runs in: Ubuntu 24.04 with the
+# runner image's apt packages baked in) and pushes it to
+# ghcr.io/tuna-os/tuna-desktop-ci. .tekton/check.yaml pins it by digest, so
+# a new image changes nothing until a pull request moves that pin. Runs when
+# the package list or the bootstrap change on main, weekly for Ubuntu's
+# security updates, and by hand. Publishing stays on GitHub's ephemeral VMs
+# (as marlin-image does): no cluster node holds a GHCR write token.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .tekton/ci-image/**
+      - .github/runners/image/Containerfile
+      - scripts/ci-pac-bootstrap
+      - .github/workflows/ci-image.yml
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/tuna-os/tuna-desktop-ci
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          podman build --pull=always -f .tekton/ci-image/Containerfile \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            -t "$IMAGE:latest" -t "$IMAGE:sha-$GITHUB_SHA" .
+      - name: Push
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$REGISTRY_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman push --digestfile digest "$IMAGE:sha-$GITHUB_SHA"
+          podman push "$IMAGE:latest"
+          echo "Pushed \`$IMAGE:latest@$(cat digest)\`; pin it in .tekton/check.yaml." >> "$GITHUB_STEP_SUMMARY"
