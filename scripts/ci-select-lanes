@@ -144,7 +144,7 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
-    ("crates/compositor/src/drm.rs", ["hotplug"]),
+    ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime.rs", ["drm-smoke"]),
     # The dock on several outputs and its pressure barrier on DRM
@@ -650,6 +650,7 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
+    "captive-portal-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
