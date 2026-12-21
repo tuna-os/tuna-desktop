@@ -2185,6 +2185,7 @@ impl WindowManager {
             .model
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
+            self.remap_strip_offsets(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
@@ -8734,6 +8735,19 @@ impl WindowManager {
             .unwrap_or_default()
     }
 
+    fn remap_strip_offsets(&mut self, indices: &[(u32, u32)]) {
+        let remap: HashMap<u32, u32> = indices.iter().copied().collect();
+        self.strip_offsets = std::mem::take(&mut self.strip_offsets)
+            .into_iter()
+            .filter_map(|(workspace, offset)| {
+                remap
+                    .get(&workspace)
+                    .copied()
+                    .map(|workspace| (workspace, offset))
+            })
+            .collect();
+    }
+
     fn set_strip_offset(&mut self, offset: f64) {
         self.strip_offsets
             .insert(self.model.active_workspace(), offset);
@@ -10448,9 +10462,29 @@ impl WindowManager {
 
     /// Create the workspace represented by an overview drop placeholder.
     pub fn insert_workspace_and_move(&mut self, state: &mut State, id: u64, at: u32) -> bool {
-        if !self.windows.contains_key(&id) || !self.model.insert_workspace_and_move(id, at) {
+        if !self.windows.contains_key(&id) {
             return false;
         }
+        let Some(indices): Option<Vec<_>> = self
+            .model
+            .workspaces()
+            .iter()
+            .map(|&workspace| match workspace >= at {
+                true => workspace.checked_add(1).map(|next| (workspace, next)),
+                false => Some((workspace, workspace)),
+            })
+            .collect()
+        else {
+            return false;
+        };
+        if !self.model.insert_workspace_and_move(id, at) {
+            return false;
+        }
+        let indices: Vec<_> = indices
+            .into_iter()
+            .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
+            .collect();
+        self.remap_strip_offsets(&indices);
         self.detach_strip_column(id);
         self.focus_topmost(state, self.model.active_workspace());
         true

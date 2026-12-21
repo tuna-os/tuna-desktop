@@ -4273,6 +4273,10 @@ fn scroll_view_offset_is_restored_per_workspace() {
         .find(|window| window.title == "delta")
         .unwrap()
         .id;
+    let (conn_e, mut queue_e, mut client_e) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_e, &mut queue_e, &mut client_e, "epsilon");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_e, &mut queue_e, &mut client_e);
 
     f.manager
         .set_strip_preferences(&mut f.comp.state, 24, vec![1.0], CenterFocusedColumn::Never);
@@ -4294,6 +4298,17 @@ fn scroll_view_offset_is_restored_per_workspace() {
     assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
     assert_eq!(f.manager.strip_offset(), 128.0);
     assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+
+    // Inserting before the active workspace shifts it to 2, where it must
+    // keep the saved view it had at 1.
+    assert!(f
+        .manager
+        .insert_workspace_and_move(&mut f.comp.state, f.id_a, 1));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 2));
     assert_eq!(f.manager.strip_offset(), 200.0);
 }
 
