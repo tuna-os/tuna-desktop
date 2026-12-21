@@ -3691,6 +3691,10 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // Tabbed columns (`Super+W`): whether the focused column shows
+            // tabs, and the windows hidden behind its active tab.
+            "focused_column_tabbed": self.manager.focused_column_tabbed(),
+            "tab_hidden": self.manager.tab_hidden_ids(),
             "strip_swipe": self.manager.strip_swiping(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
@@ -9423,7 +9427,9 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let (output_tint, cursor_tint) = if out.tint_fallback {
+                    let (output_tint, cursor_tint) = if hdr {
+                        (plain_tint.as_ref(), None)
+                    } else if out.tint_fallback {
                         (night_tint.as_ref(), cursor_night_tint.as_ref())
                     } else {
                         (plain_tint.as_ref(), None)
@@ -9791,7 +9797,7 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present(&mut frame)
+                            .present_with_night_light(&mut frame, night_gains)
                             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                         frame
                             .finish()
@@ -9939,11 +9945,8 @@ impl Runtime {
     ) {
         let now = Instant::now();
         let suspended = self.manager.told_suspended_surfaces();
-        let throttled: Vec<_> = throttled
-            .iter()
-            .filter(|surface| !suspended.contains(surface))
-            .cloned()
-            .collect();
+        let tab_hidden = tab_hidden_surfaces(&self.manager);
+        let throttled = hidden_callback_candidates(throttled, &suspended, &tab_hidden);
         self.hidden_waiting = crate::frame_timing::pending_callbacks(&throttled);
         if !self.hidden_waiting
             || self.hidden_beat.is_some_and(|last| {
@@ -10021,7 +10024,9 @@ fn power_save_pending(
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) -> bool {
     let mut roots = crate::frame_timing::frame_roots(state, manager);
+    let tab_hidden = tab_hidden_surfaces(manager);
     roots.retain(|root| !throttled.contains(root));
+    roots.retain(|root| !tab_hidden.contains(root));
     crate::frame_timing::pending_callbacks(&roots)
 }
 
@@ -11973,6 +11978,30 @@ fn hidden_surfaces(
         .collect()
 }
 
+/// Root surfaces of inactive tabs. Unlike obscured windows, these must
+/// never receive frame callbacks, including during pending configures.
+fn tab_hidden_surfaces(
+    manager: &WindowManager,
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    manager
+        .tab_hidden_ids()
+        .into_iter()
+        .filter_map(|id| manager.surface_of(id))
+        .collect()
+}
+
+fn hidden_callback_candidates(
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    suspended: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    tab_hidden: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    throttled
+        .iter()
+        .filter(|surface| !suspended.contains(surface) && !tab_hidden.contains(surface))
+        .cloned()
+        .collect()
+}
+
 /// Whether a toplevel has configures it has not yet acknowledged. Clients
 /// may wait on a frame callback before drawing (and acking) the new
 /// state; like Mutter's flush after a configure, they keep full rate.
@@ -12012,6 +12041,16 @@ fn send_frame_callbacks(
     manager: &WindowManager,
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) {
+    let tab_hidden = tab_hidden_surfaces(manager);
+    send_frame_callbacks_with_tab_hidden(state, manager, throttled, &tab_hidden);
+}
+
+fn send_frame_callbacks_with_tab_hidden(
+    state: &State,
+    manager: &WindowManager,
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    tab_hidden: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+) {
     // Frame callback time measures elapsed time, independently of refresh
     // rate, idle periods, or how many frames the backend has queued.
     let time = Duration::from(state.presentation_now());
@@ -12019,7 +12058,7 @@ fn send_frame_callbacks(
         return;
     };
     for surface in state.toplevels() {
-        if throttled.contains(surface.wl_surface()) {
+        if throttled.contains(surface.wl_surface()) || tab_hidden.contains(surface.wl_surface()) {
             continue;
         }
         send_frames_surface_tree(
@@ -12050,6 +12089,7 @@ fn send_frame_callbacks(
         .toplevels()
         .iter()
         .map(|t| t.wl_surface().clone())
+        .filter(|surface| !tab_hidden.contains(surface))
         .chain(
             crate::layer::layer_layout(state)
                 .into_iter()
@@ -12072,9 +12112,11 @@ fn send_frame_callbacks(
     // committing content.
     #[cfg(feature = "xwayland")]
     for surface in manager.x11_surfaces() {
-        send_frames_surface_tree(&surface, &output, time, Some(Duration::ZERO), |_, _| {
-            Some(output.clone())
-        });
+        if !tab_hidden.contains(&surface) {
+            send_frames_surface_tree(&surface, &output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
     }
     #[cfg(not(feature = "xwayland"))]
     let _ = manager;
@@ -12616,8 +12658,8 @@ mod tests {
 #[cfg(test)]
 mod power_save_frame_tests {
     use super::{
-        hidden_surfaces, power_save_flip, power_save_pending, send_frame_callbacks, shown_ids,
-        throttled_surfaces,
+        hidden_callback_candidates, hidden_surfaces, power_save_flip, power_save_pending,
+        send_frame_callbacks, send_frame_callbacks_with_tab_hidden, shown_ids, throttled_surfaces,
     };
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
@@ -12747,7 +12789,7 @@ mod power_save_frame_tests {
     }
 
     #[test]
-    fn locked_power_save_withholds_a_hidden_windows_frames_until_unlock() {
+    fn locked_hidden_and_tabbed_frame_callbacks_obey_visibility() {
         use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
         let mut comp = crate::TestCompositor::new();
         let output = Output::new(
@@ -12864,6 +12906,37 @@ mod power_save_frame_tests {
         assert!(power_save_flip(&mut comp.state, &manager, &unlocked));
         sync(&mut comp, &conn, &mut queue, &mut app);
         assert_eq!(app.frames_done, 2);
+
+        // An empty throttled set models a pending configure, which normally
+        // keeps a hidden window at full rate. Tabs still get no callbacks.
+        frame(&queue);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        let before_tab = app.frames_done;
+        let tab_hidden = [manager
+            .surface_of(manager.window_ids().next().unwrap())
+            .unwrap()];
+        send_frame_callbacks_with_tab_hidden(&comp.state, &manager, &[], &tab_hidden);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        assert_eq!(
+            app.frames_done, before_tab,
+            "inactive tab got a frame callback"
+        );
+        assert_eq!(
+            hidden_callback_candidates(&tab_hidden, &[], &[]),
+            tab_hidden,
+            "ordinary hidden windows should remain eligible for the hidden beat"
+        );
+        assert!(
+            hidden_callback_candidates(&tab_hidden, &[], &tab_hidden).is_empty(),
+            "inactive tab remained eligible for the hidden-window beat"
+        );
+        send_frame_callbacks_with_tab_hidden(&comp.state, &manager, &[], &[]);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        assert_eq!(
+            app.frames_done,
+            before_tab + 1,
+            "active tab did not resume callbacks"
+        );
     }
 }
 

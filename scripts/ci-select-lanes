@@ -144,7 +144,7 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
-    ("crates/compositor/src/drm.rs", ["hotplug"]),
+    ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
@@ -247,6 +247,11 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
+    # GNOME 51 reference capture diagnostics and its workspace-motion script
+    # are tested without the container in desktop-proofs.
+    ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
+    ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
@@ -640,9 +645,6 @@ WORKFLOW_JOB_LANE = {
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
-    # A pull request's cargo test list for the ledger when check ran on
-    # Pipelines-as-Code (.tekton/check.yaml).
-    "pr-test-list": "parity-ledger",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",

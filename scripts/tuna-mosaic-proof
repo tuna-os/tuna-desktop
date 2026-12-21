@@ -93,6 +93,7 @@ env.pop("WAYLAND_DISPLAY", None)
 
 processes = []
 logs = []
+last_state = None
 
 
 def spawn(args, name, extra=None, **kw):
@@ -118,12 +119,14 @@ def stop(proc):
 
 
 def wait(check, label, timeout=30):
+    global last_state
     end = time.monotonic() + timeout
     last = None
     while time.monotonic() < end:
         try:
             data = json.loads(state.read_text())
             last = data
+            last_state = data
             if check(data):
                 (art / f"{label}.json").write_text(json.dumps(data, indent=2))
                 return data
@@ -376,6 +379,17 @@ try:
     assert "panicked" not in log, "compositor panicked"
     assert "tuna-compositor: mosaic layout" in log, "no mosaic layout line in the compositor log"
     success = True
+except Exception as error:
+    print(f"mosaic proof failed: {error}", flush=True)
+    print(f"gates passed: {results}", flush=True)
+    if last_state is None:
+        print("last state: unavailable", flush=True)
+    else:
+        print(f"last mosaic: {last_state.get('mosaic')}", flush=True)
+        windows = last_state.get("windows", [])
+        print(f"last window rects: {[(window.get('id'), window.get('rect')) for window in windows]}",
+              flush=True)
+    raise
 finally:
     for proc in reversed(processes):
         stop(proc)

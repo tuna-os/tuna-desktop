@@ -220,16 +220,14 @@ jobs:
     # label takes effect from the next push. select-lanes and the gates take
     # &runner-light instead.
     runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
-    # Pull requests and merge groups run check on Pipelines-as-Code instead
-    # (.tekton/check.yaml, the required "Pipelines as Code CI / tuna-check"
-    # check, which triggers on pull requests and on the queue's
-    # gh-readonly-queue/main/* pushes): scripts/ci-pac-job runs these same
-    # steps on the tuna-os cluster, so the hosted queue no longer holds every
-    # pull request's 20-minute check twice. Push, schedule and dispatch,
-    # which PaC does not cover, still run it here. CI_CHECK_ON_GITHUB=true (a
-    # repository variable) brings pull requests and merge groups back, e.g.
-    # while the cluster is down.
-    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || vars.CI_CHECK_ON_GITHUB == 'true'
+    # check runs here on every event, pull requests and merge groups
+    # included, and pr-gate's required ci-gate waits for it. It ran on
+    # Pipelines-as-Code as tuna-check for a while (Dec 2026); on the
+    # contended cluster it took ~32 min against ~16 here and its
+    # timing-sensitive compositor tests timed out where hosted runs passed
+    # on the same commit, so it came back (hybrid CI: fast gates on GitHub,
+    # heavy builds on the cluster). scripts/ci-pac-job can still run it on
+    # the cluster from a restored .tekton/check.yaml.
     permissions:
       contents: read
       actions: read
@@ -609,34 +607,6 @@ jobs:
           name: test-list
           path: test-list.txt
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-
-  pr-test-list:
-    timeout-minutes: 45
-    # The parity ledger's cargo test list on a pull request, whose check
-    # ran on Pipelines-as-Code (tuna-check, required beside ci-gate) and so
-    # left no test-list artifact here. Only when the selection runs
-    # parity-ledger; check's own steps, so the list matches check's.
-    runs-on: *runner-24
-    needs: [select-lanes]
-    if: >-
-      (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-      && vars.CI_CHECK_ON_GITHUB != 'true'
-      && contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - *check-toolchain
-      - *check-cache-platform
-      - *check-rust-cache
-      - *check-apt
-      - *check-apt-meson
-      - *check-tool-checkout
-      - *check-layer-shell
-      - *check-test-list
-      - *check-test-list-upload
 
   journey-package:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
@@ -1311,6 +1281,10 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
+      - name: Test GNOME 51 reference capture tooling
+        run: |
+          bash scripts/lib/tuna-gnome-reference-tests.sh
+          node --input-type=module --check < tests/gnome-reference/workspace-motion.js
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
@@ -3985,7 +3959,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, pr-test-list, journey, desktop-proofs, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, portal-security, blur-parity, session-restore-gtk, native-core-apps]
+    needs: [select-lanes, check, journey, desktop-proofs, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, portal-security, blur-parity, session-restore-gtk, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -3993,7 +3967,7 @@ jobs:
     if: >-
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
-      && (needs.check.result == 'success' || needs.pr-test-list.result == 'success')
+      && needs.check.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
       && needs.gtk-shell.result == 'success'
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
@@ -4301,25 +4275,20 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, pr-test-list, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
-      # A pull request's or merge group's check runs on Pipelines-as-Code
-      # (tuna-check, its own required check), so here it is skipped unless
-      # CI_CHECK_ON_GITHUB.
       - env:
           RESULTS: ${{ toJSON(needs) }}
-          CHECK_HERE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || vars.CI_CHECK_ON_GITHUB == 'true' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and (.check.result == "success" or ($ENV.CHECK_HERE == "false" and .check.result == "skipped")) and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
-    # 28229332, beside Pipelines as Code CI / tuna-check): the lane selection
-    # and, only when CI_CHECK_ON_GITHUB brings it back here, check. Nothing
-    # that waits in the hosted queue, so with tuna-check green a pull request
-    # merges in the minute this takes on the karnataka pool. The proof lanes
+    # 28229332): the lane selection and check. Nothing else, so a pull
+    # request merges as soon as check is green, without waiting on the proof
+    # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
     # its own name, on push, schedule and dispatch, where ci-gate's job is
     # the gate.
@@ -4331,7 +4300,6 @@ jobs:
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
-          CHECK_HERE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || vars.CI_CHECK_ON_GITHUB == 'true' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and (.check.result == "success" or ($ENV.CHECK_HERE == "false" and .check.result == "skipped"))' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success"' <<<"$RESULTS" >/dev/null
