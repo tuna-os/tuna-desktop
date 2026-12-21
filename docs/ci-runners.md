@@ -288,12 +288,12 @@ it can affect:
 
 **Retired 2026-12-21** (hybrid CI: fast gates on GitHub, heavy builds on the
 cluster). `check` runs in `ci` on GitHub-hosted runners for every event
-again, and `.tekton/check.yaml` was removed. On the contended cluster
+again, and its PipelineRun `check.yaml` was removed from `.tekton/`. On the contended cluster
 `tuna-check` took ~32 min against ~16 hosted, and its timing-sensitive
 compositor tests (`session_manager`, `login_screen_saver`) timed out where
 the hosted `check` passed on the same commit (#2171, #2173), so it blocked
 merges. The tooling below (`scripts/ci-pac-job`, `ci-pac-bootstrap`,
-`.tekton/ci-image`) is kept: restoring `.tekton/check.yaml` from git
+`.tekton/ci-image`) is kept: restoring that `check.yaml` from git
 history runs `check` on the cluster again. The rest of this section
 describes it as it ran.
 
@@ -302,7 +302,7 @@ A pull request's `check` ran on the tuna-os k3s cluster through
 GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
 (Dec 2026), while `check` itself takes 20.
 
-- [.tekton/check.yaml](../.tekton/check.yaml) is a PipelineRun named
+- `check.yaml` was a PipelineRun named
   `tuna-check`; PaC (its GitHub App is installed on the org; Repository CR
   `tuna-desktop` in namespace `pac-tuna-os`) starts it for every pull
   request into `main` and every merge-queue branch push
