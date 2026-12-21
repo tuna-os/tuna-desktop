@@ -1022,6 +1022,78 @@ mod tests {
     use tuna_extension::Manifest;
 
     #[test]
+    fn sandbox_needs_are_rendered_in_the_expanded_row() {
+        let initialized_elsewhere = gtk::is_initialized() && !gtk::is_initialized_main_thread();
+        if initialized_elsewhere || gtk::init().is_err() {
+            assert!(
+                std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none(),
+                "a display is required: run under xvfb-run with GDK_BACKEND=x11"
+            );
+            eprintln!("extension widget tests: no display, skipped");
+            return;
+        }
+
+        let ui = Rc::new(Ui {
+            page: adw::PreferencesPage::new(),
+            group: RefCell::new(None),
+            rows: RefCell::new(HashMap::new()),
+            shown: RefCell::new(None),
+            settings: None,
+            bus: None,
+            subscription: RefCell::new(None),
+            nav: adw::NavigationView::new(),
+            store: Rc::new(Store::system()),
+            specs: HashMap::new(),
+            notify: Rc::new(|_| {}),
+            open_pages: RefCell::new(HashMap::new()),
+        });
+        let item = serde_json::json!({
+            "id": "org.tuna.extensions.SandboxRows",
+            "name": "Sandbox rows",
+            "state": "running",
+            "capabilities": [],
+            "sandbox": {
+                "fs_read": ["~/Documents"],
+                "fs_write": [],
+                "net_connect": ["127.0.0.1:8384"],
+            },
+            "sandbox_status": "filesystem confined, network denied",
+        });
+        let row = ui
+            .row(&item, &[])
+            .downcast::<adw::ExpanderRow>()
+            .expect("extension row is an ExpanderRow");
+        row.set_expanded(true);
+
+        fn labels(widget: &gtk::Widget, found: &mut Vec<String>) {
+            if let Ok(label) = widget.clone().downcast::<gtk::Label>() {
+                found.push(label.text().to_string());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                labels(&current, found);
+                child = current.next_sibling();
+            }
+        }
+
+        let mut rendered = Vec::new();
+        labels(row.upcast_ref(), &mut rendered);
+        for expected in [
+            "OS sandbox",
+            "filesystem confined, network denied",
+            "Filesystem read",
+            "~/Documents",
+            "TCP connect",
+            "127.0.0.1:8384",
+        ] {
+            assert!(
+                rendered.iter().any(|label| label == expected),
+                "expanded sandbox row is missing {expected:?}; rendered labels: {rendered:?}"
+            );
+        }
+    }
+
+    #[test]
     fn fallback_list_includes_sandbox_needs_and_null_when_absent() {
         let with_sandbox = Manifest::parse(
             "id = \"org.tuna.extensions.FallbackSandbox\"\n\
