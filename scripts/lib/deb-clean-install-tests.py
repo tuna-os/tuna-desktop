@@ -109,8 +109,15 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
         body = json.loads(self.log.read_text())[-1]
         self.assertIn('command -v canberra-gtk-play', body)
         self.assertIn('dpkg-query -L libcanberra-pulse', body)
+        self.assertIn('dpkg-query -L libcanberra-gtk3-module', body)
+        self.assertIn('GTK_MODULES=canberra-gtk-module', body)
         self.assertIn('for event in bell audio-volume-change', body)
         self.assertIn('/usr/share/sounds/freedesktop/stereo/$event.oga', body)
+
+    def test_release_depends_declare_gtk3_canberra_module(self):
+        release = (Path(__file__).resolve().parents[1] / 'tuna-release').read_text()
+        depends = next(l for l in release.splitlines() if l.startswith('Depends:'))
+        self.assertIn('libcanberra-gtk3-module', depends)
 
     def test_geoclue_helper_interpreter_is_checked_without_recommends(self):
         result = self.run_check()

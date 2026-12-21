@@ -168,6 +168,10 @@ class Selection(unittest.TestCase):
 
     def test_owned_paths_run_their_lane_without_rotation(self):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
+        for path in ("crates/compositor/src/dnd_overview.rs",
+                     "crates/compositor/src/runtime.rs",
+                     "crates/compositor/tests/data_device.rs"):
+            self.assertIn("desktop-proofs", pr(path), path)
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).
