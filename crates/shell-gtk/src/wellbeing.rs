@@ -41,8 +41,10 @@
 //! - `format_time_span` uses integer floors for both the number and the plural
 //!   form. GNOME's float counts can render "1 minutes" for 90 s; that quirk is
 //!   not reproduced.
-//! - Parental-controls (malcontent) session limits are out of scope: Tuna has no
-//!   malcontent integration, so only the wellbeing daily limit is implemented.
+//! - The parental session-limit source is modelled here, including its 60 s
+//!   warning and hard-lock state. Lock-screen authentication refusal, the
+//!   compositor logind `Unlock` guard and run-dialog command restrictions are
+//!   pending; this source is not wired to those paths.
 //! - Grayscale and break fade-screen expose *desired* state
 //!   ([`ScreenTimeEvent::GrayscaleChanged`], [`BreakUiEvent::FadeScreen`]);
 //!   tuna-compositor has no desaturate/brightness effect hook yet, so applying
@@ -86,6 +88,8 @@ pub const HISTORY_FILE_NAME: &str = "session-active-history.json";
 pub const HISTORY_THRESHOLD_SECONDS: i64 = 14 * 7 * 24 * 60 * 60;
 /// `LIMIT_UPCOMING_NOTIFICATION_TIME_SECONDS`: warn 10 min before the limit.
 pub const LIMIT_UPCOMING_NOTIFICATION_SECONDS: i64 = 10 * 60;
+#[allow(dead_code)]
+pub const PARENTAL_LIMIT_WARNING_SECONDS: i64 = 60;
 /// `GRAYSCALE_FADE_TIME_SECONDS` / `GRAYSCALE_SATURATION` for limit grayscale.
 pub const GRAYSCALE_FADE_SECONDS: f64 = 3.0;
 /// Full desaturation factor once the daily limit is reached.
@@ -621,10 +625,136 @@ impl ClockSample {
     }
 }
 
+/// One Malcontent `GetEstimatedTimes("login-session")` result, or the latest
+/// `EstimatedTimesChanged` update. `limit_at_secs` is the estimated wall-clock
+/// deadline; `timerd_available` distinguishes a missing service from no limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct MalcontentTimerSnapshot {
+    pub timerd_available: bool,
+    pub session_limits_enabled: bool,
+    pub limit_at_secs: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum ParentalLimitState {
+    Disabled,
+    Active,
+    ParentalLimitReached,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum ParentalLimitEvent {
+    Warning { remaining_secs: i64 },
+    ParentalLimitReached,
+}
+
+/// Pure state for Malcontent's `login-session` estimate. The GTK shell can
+/// feed the initial method result and subsequent `EstimatedTimesChanged`
+/// signals without coupling this model to D-Bus or authentication paths.
+#[derive(Debug)]
+#[allow(dead_code)]
+pub struct ParentalLimitSource {
+    snapshot: MalcontentTimerSnapshot,
+    state: ParentalLimitState,
+    warning_emitted: bool,
+    fallback_logged: bool,
+}
+
+#[allow(dead_code)]
+impl ParentalLimitSource {
+    pub fn new(snapshot: MalcontentTimerSnapshot) -> Self {
+        let mut source = Self {
+            snapshot,
+            state: ParentalLimitState::Disabled,
+            warning_emitted: false,
+            fallback_logged: false,
+        };
+        source.apply_snapshot(snapshot);
+        source
+    }
+
+    pub fn state(&self) -> ParentalLimitState {
+        self.state
+    }
+
+    /// False while the parental limit is hard-locked. The lock-screen and
+    /// logind paths are deliberately not connected in this slice.
+    pub fn unlock_allowed(&self) -> bool {
+        self.state != ParentalLimitState::ParentalLimitReached
+    }
+
+    /// Evaluate the latest estimate. The warning is emitted only at exactly
+    /// 60 seconds remaining, and the reached event only on entering the limit.
+    pub fn poll(&mut self, now_secs: i64) -> Vec<ParentalLimitEvent> {
+        if self.state != ParentalLimitState::Active {
+            return Vec::new();
+        }
+        let Some(limit_at_secs) = self.snapshot.limit_at_secs else {
+            return Vec::new();
+        };
+        if now_secs >= limit_at_secs {
+            self.state = ParentalLimitState::ParentalLimitReached;
+            return vec![ParentalLimitEvent::ParentalLimitReached];
+        }
+        if !self.warning_emitted
+            && limit_at_secs.saturating_sub(now_secs) == PARENTAL_LIMIT_WARNING_SECONDS
+        {
+            self.warning_emitted = true;
+            return vec![ParentalLimitEvent::Warning {
+                remaining_secs: PARENTAL_LIMIT_WARNING_SECONDS,
+            }];
+        }
+        Vec::new()
+    }
+
+    /// Apply a fresh `EstimatedTimesChanged` payload.
+    pub fn estimated_times_changed(&mut self, snapshot: MalcontentTimerSnapshot, now_secs: i64) {
+        let previous_limit = self.snapshot.limit_at_secs;
+        let was_locked = self.state == ParentalLimitState::ParentalLimitReached;
+        self.apply_snapshot(snapshot);
+        if was_locked
+            && self.state != ParentalLimitState::Disabled
+            && snapshot
+                .limit_at_secs
+                .is_some_and(|new_limit| new_limit > now_secs && Some(new_limit) > previous_limit)
+        {
+            self.state = ParentalLimitState::Active;
+        }
+    }
+
+    fn apply_snapshot(&mut self, snapshot: MalcontentTimerSnapshot) {
+        let estimate_changed = self.snapshot.limit_at_secs != snapshot.limit_at_secs;
+        self.snapshot = snapshot;
+        if estimate_changed {
+            self.warning_emitted = false;
+        }
+        if !snapshot.timerd_available || !snapshot.session_limits_enabled {
+            if !self.fallback_logged {
+                eprintln!(
+                    "tuna-shell-gtk: wellbeing: Malcontent session limits unavailable or disabled; using wellbeing limits only"
+                );
+                self.fallback_logged = true;
+            }
+            if self.state != ParentalLimitState::ParentalLimitReached {
+                self.state = ParentalLimitState::Disabled;
+            }
+        } else if self.state != ParentalLimitState::ParentalLimitReached {
+            self.state = ParentalLimitState::Active;
+        }
+    }
+
+    #[cfg(test)]
+    fn fallback_logged(&self) -> bool {
+        self.fallback_logged
+    }
+}
+
 /// Screen-time recording, daily limits and bedtime schedules. Poll with a
 /// [`ClockSample`] and whether the user is currently active.
-/// Parental-controls session limits are out of scope (no malcontent
-/// integration); only the wellbeing daily and bedtime limits are evaluated.
+/// The separate [`ParentalLimitSource`] evaluates Malcontent session limits.
 #[derive(Debug)]
 pub struct ScreenTimeTracker {
     settings: ScreenTimeSettings,
@@ -2824,6 +2954,67 @@ mod tests {
             wall_ms: wall * 1000,
             mono_ms: mono * 1000,
         }
+    }
+
+    fn parental_snapshot(
+        timerd_available: bool,
+        session_limits_enabled: bool,
+        limit_at_secs: Option<i64>,
+    ) -> MalcontentTimerSnapshot {
+        MalcontentTimerSnapshot {
+            timerd_available,
+            session_limits_enabled,
+            limit_at_secs,
+        }
+    }
+
+    #[test]
+    fn parental_limit_warns_at_exactly_sixty_seconds() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+
+        assert!(source.poll(T0 + 39).is_empty());
+        assert_eq!(
+            source.poll(T0 + 40),
+            vec![ParentalLimitEvent::Warning { remaining_secs: 60 }]
+        );
+        assert!(source.poll(T0 + 41).is_empty());
+    }
+
+    #[test]
+    fn parental_limit_reaches_deadline_and_refuses_unlock() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+
+        assert_eq!(
+            source.poll(T0 + 100),
+            vec![ParentalLimitEvent::ParentalLimitReached]
+        );
+        assert_eq!(source.state(), ParentalLimitState::ParentalLimitReached);
+        assert!(!source.unlock_allowed());
+    }
+
+    #[test]
+    fn parental_limit_extension_clears_hard_lock() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        source.poll(T0 + 100);
+
+        source.estimated_times_changed(parental_snapshot(false, true, Some(T0 + 100)), T0 + 100);
+        assert!(!source.unlock_allowed());
+
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 200)), T0 + 100);
+        assert_eq!(source.state(), ParentalLimitState::Active);
+        assert!(source.unlock_allowed());
+    }
+
+    #[test]
+    fn parental_limit_falls_back_when_timerd_is_absent_or_disabled() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(false, true, Some(T0 + 100)));
+        assert_eq!(source.state(), ParentalLimitState::Disabled);
+        assert!(source.poll(T0 + 40).is_empty());
+
+        source.estimated_times_changed(parental_snapshot(true, false, Some(T0 + 100)), T0 + 40);
+        assert_eq!(source.state(), ParentalLimitState::Disabled);
+        assert!(source.poll(T0 + 100).is_empty());
+        assert!(source.fallback_logged());
     }
 
     #[test]
