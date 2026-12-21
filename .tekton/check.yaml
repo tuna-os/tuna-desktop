@@ -30,16 +30,14 @@ spec:
     # the clone step alone can take ~1h when the cluster is slow, so the
     # budget must cover a slow clone plus a ~25m check.
     pipeline: 120m
-    # Without this the check TaskRun keeps Tekton's 1h default and dies
-    # with TaskRunTimeout at 59m (tuna-check-4b2q8 on #2133, -sj2ff on
-    # #2129) even though the pipeline budget is 120m.
+    # Caps all tasks together. It does not lift a TaskRun's own 1h
+    # default: the check task's `timeout` below does that.
     tasks: 120m
   workspaces:
+    # One task, one pod: an emptyDir holds the checkout without provisioning
+    # a PersistentVolumeClaim for every run.
     - name: source
-      volumeClaimTemplate:
-        spec:
-          accessModes: [ReadWriteOnce]
-          resources: {requests: {storage: 4Gi}}
+      emptyDir: {}
     - name: cache
       persistentVolumeClaim: {claimName: tuna-desktop-cache}
   pipelineSpec:
@@ -53,6 +51,11 @@ spec:
       - {name: cache}
     tasks:
       - name: check
+        # Without this the TaskRun keeps Tekton's 1h default and dies with
+        # TaskRunTimeout at 59m even under the 120m budget (tuna-check-4b2q8
+        # on #2133, -sj2ff on #2129, -h429b on #2153: its 1h included a
+        # first image pull on bihar and a 7 min clone).
+        timeout: 120m
         workspaces:
           - {name: source, workspace: source}
           - {name: cache, workspace: cache}
@@ -92,6 +95,13 @@ spec:
               - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
               - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
               - {name: CARGO_INCREMENTAL, value: "0"}
+              # Line tables only (file:line backtraces, no variable or type
+              # info): full debuginfo made a target slot 43 GB, past
+              # CI_PAC_TARGET_MAX_GB, so every run wiped it and rebuilt cold,
+              # and the links of ~100 test binaries were the IO that
+              # saturated karnataka's NVMe.
+              - {name: CARGO_PROFILE_DEV_DEBUG, value: line-tables-only}
+              - {name: CARGO_PROFILE_TEST_DEBUG, value: line-tables-only}
               # The cluster's shared Rust compile cache (sccache's WebDAV
               # backend in namespace build-cache), keyed under this repo.
               - {name: RUSTC_WRAPPER, value: sccache}
@@ -107,8 +117,10 @@ spec:
           steps:
             - name: clone
               image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              # A pod reserves the SUM of its steps' requests although the
+              # steps run one at a time: the clone asks for little.
               computeResources:
-                requests: {cpu: 100m, memory: 256Mi}
+                requests: {cpu: 50m, memory: 128Mi}
                 limits: {cpu: "1", memory: 1Gi}
               script: |
                 #!/bin/bash
@@ -133,8 +145,10 @@ spec:
                 git log -2 --oneline
             - name: check
               computeResources:
-                requests: {cpu: "2", memory: 4Gi}
-                limits: {cpu: "6", memory: 16Gi}
+                # Request near typical use; the limit lets the Rust build
+                # burst on an idle node.
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "8", memory: 16Gi}
               script: |
                 #!/bin/bash
                 set -euo pipefail
