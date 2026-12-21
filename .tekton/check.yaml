@@ -127,20 +127,43 @@ spec:
                 set -euo pipefail
                 # The tree GitHub tests for a pull request: its head merged
                 # into the base branch's tip (refs/pull/N/merge).
+                # Objects come from a bare mirror on the cache volume, so a
+                # run fetches only what is new since the last one (a full
+                # fetch from GitHub took 3-7 min on bihar). The checkout
+                # borrows its objects (alternates), so the mirror is never
+                # pruned. If the mirror cannot fetch, the run fetches from
+                # GitHub directly, as before.
+                mirror=$(workspaces.cache.path)/git-mirror.git
+                if [ "$EVENT" = pull_request ]; then want=$TARGET; else want=main; fi
                 git init -q .
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                src=origin filter=--filter=blob:none
+                exec 9>"$mirror.lock"
+                flock 9
+                if { [ -d "$mirror" ] || { git init -q --bare "$mirror" &&
+                       git --git-dir="$mirror" config gc.auto 0 &&
+                       git --git-dir="$mirror" config fetch.unpackLimit 1; }; } &&
+                   git --git-dir="$mirror" fetch -q "$REPO" "+refs/heads/$want:refs/heads/$want" "+$REV:refs/ci/$HOSTNAME" &&
+                   # Fold small packs together; this never drops objects.
+                   git --git-dir="$mirror" repack -q -d --geometric=2; then
+                  echo "$mirror/objects" > .git/objects/info/alternates
+                  src=$mirror filter=
+                else
+                  echo "git mirror fetch failed; fetching from GitHub"
+                fi
+                flock -u 9
+                git fetch -q $filter "$src" "+refs/heads/$want:refs/remotes/origin/$want" "$REV"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
+                git --git-dir="$mirror" update-ref -d "refs/ci/$HOSTNAME" 2>/dev/null || true
                 printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
                 git log -2 --oneline
             - name: check

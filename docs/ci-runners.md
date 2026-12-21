@@ -300,7 +300,9 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   (`gh-readonly-queue/main/*`), and reports it as the check
   `Pipelines as Code CI / tuna-check`. A newer push cancels the older run.
 - It clones the pull request merged into its base (what `refs/pull/N/merge`
-  holds), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
+  holds), borrowing objects from a bare mirror on the cache volume
+  (`git-mirror.git`, fetched incrementally under a lock and never pruned;
+  if the mirror cannot fetch, the run fetches from GitHub as before), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
   own `check` steps in `ghcr.io/tuna-os/tuna-desktop-ci` (pinned by digest,
   pulled through the cluster's registry cache, so a run can land on any
   node): `ubuntu:24.04` with the runner image's apt packages and user
