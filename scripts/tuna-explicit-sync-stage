@@ -72,25 +72,43 @@ def read_lines(path):
         return []
 
 
-def slugify(stage, assertion=''):
-    slug = re.sub(r'[^A-Za-z0-9-]+', '-', '-'.join(part for part in (stage, assertion) if part)).strip('-')
-    return slug[:60].rstrip('-') or 'unknown'
+def slugify(stage, assertion='', reason=''):
+    slug = re.sub(r'[^A-Za-z0-9-]+', '-',
+                  '-'.join(part for part in (stage, assertion, reason) if part)).strip('-')
+    return slug[:100].rstrip('-') or 'unknown'
 
 
 def first_failed_id(failed):
-    ids = [line.split()[0] for line in failed]
-    return 'V-SYNCOBJ' if 'V-SYNCOBJ' in ids else (ids[0] if ids else '')
+    return failed[0].split()[0] if failed else ''
+
+
+def assertion_reason(assertion, detail):
+    if 'initialize did not complete' in detail:
+        return 'initialize-incomplete'
+    if assertion == 'V-SYNCOBJ':
+        match = re.fullmatch(
+            r'expected one virtio_gpu (render node|DRM card), found (\d+) '
+            r'\(cards=(\d+) renders=(\d+) virtio_cards=(\d+)\)',
+            detail)
+        if match:
+            kind, found, cards, renders, virtio_cards = match.groups()
+            device = 'render' if kind == 'render node' else 'card'
+            return f'{device}-found-{found}-cards-{cards}-renders-{renders}-virtio-{virtio_cards}'
+    return re.sub(r'[^A-Za-z0-9-]+', '-', detail).strip('-')[:40].rstrip('-')
 
 
 def report(directory, steps_json, out_dir=None):
     out = []
     stage_name = ''
+    stage_reason = ''
     stages = read_lines(os.path.join(directory, STAGE_FILE))
     failed = [line for line in stages if ' status=fail ' in line]
     if failed:
         out.append('explicit-sync failed ' + failed[0])
-        match = re.match(r'stage=(\S+)', failed[0])
-        stage_name = match.group(1) if match else ''
+        stage_match = re.match(r'stage=(\S+)', failed[0])
+        reason_match = re.match(r'stage=\S+\s+status=fail\s+reason=(.*)', failed[0])
+        stage_name = stage_match.group(1) if stage_match else ''
+        stage_reason = reason_match.group(1) if reason_match else ''
     else:
         try:
             steps = json.loads(steps_json or '{}')
@@ -115,7 +133,18 @@ def report(directory, steps_json, out_dir=None):
     if not os.path.exists(os.path.join(directory, 'assertions.txt')):
         out.append('no assertions.txt: the lane wrote no verdicts')
     out = [clip(line) for line in out[:MAX_LINES]]
-    slug = slugify(stage_name, first_failed_id(bad)) if stage_name else 'unknown'
+    assertion_id = first_failed_id(bad)
+    assertion = next((line for line in bad if line.split()[0] == assertion_id), '')
+    if assertion:
+        detail = ' '.join(assertion.split()[2:])
+        reason = assertion_reason(assertion_id, detail)
+    else:
+        exit_match = re.match(r'exit\s+(-?\d+)(?:\D|$)', stage_reason)
+        if exit_match:
+            reason = f'exit-{exit_match.group(1)}'
+        else:
+            reason = assertion_reason('', stage_reason)
+    slug = slugify(stage_name, assertion_id, reason)
     for line in out:
         print(line)
         print(f'::error title=explicit-sync stage::{escape(line)}')
@@ -141,6 +170,7 @@ def report(directory, steps_json, out_dir=None):
             source = os.path.join(directory, name)
             if os.path.exists(source):
                 shutil.copy(source, os.path.join(out_dir, name))
+    print(f'explicit-sync slug={slug}')
     return 0
 
 

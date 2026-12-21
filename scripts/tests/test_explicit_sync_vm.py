@@ -442,6 +442,46 @@ class StageReportTests(unittest.TestCase):
         from importlib.machinery import SourceFileLoader
         return SourceFileLoader('stage', str(ROOT / 'scripts/tuna-explicit-sync-stage')).load_module()
 
+    def drm_failure_line(self, virtio_card_count):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            driver = root / 'drivers/virtio_gpu'
+            driver.mkdir(parents=True)
+            sysfs = root / 'class_drm'
+            for index in range(virtio_card_count):
+                device = root / f'devices/virtio{index}'
+                device.mkdir(parents=True)
+                (device / 'driver').symlink_to(driver)
+                card = sysfs / f'card{index}'
+                card.mkdir(parents=True)
+                (card / 'device').symlink_to(device)
+            with self.assertRaises(RuntimeError) as caught:
+                guest.drm_inventory(sysfs)
+            record = guest.failure_record(caught.exception)
+            return f"V-SYNCOBJ fail {record['message']}\n"
+
+    def report_slug(self, stage, stage_text, assertions=None):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as directory:
+            if stage_text:
+                Path(directory, 'explicit-sync-stage.txt').write_text(stage_text)
+            if assertions is not None:
+                Path(directory, 'assertions.txt').write_text(assertions)
+            output = Path(directory, 'github-output')
+            old = os.environ.get('GITHUB_OUTPUT')
+            os.environ['GITHUB_OUTPUT'] = str(output)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as buffer:
+                    stage.report(directory, '')
+            finally:
+                if old is None:
+                    os.environ.pop('GITHUB_OUTPUT', None)
+                else:
+                    os.environ['GITHUB_OUTPUT'] = old
+            slug = output.read_text().strip().removeprefix('slug=')
+            return slug, buffer.getvalue()
+
     def test_run_records_failing_stage_and_reason_and_keeps_exit_status(self):
         stage = self.load()
         with tempfile.TemporaryDirectory() as directory:
@@ -466,7 +506,8 @@ class StageReportTests(unittest.TestCase):
             buffer = io.StringIO()
             with contextlib.redirect_stdout(buffer):
                 stage.report(directory, '')
-            lines = [l for l in buffer.getvalue().splitlines() if not l.startswith('::')]
+            lines = [l for l in buffer.getvalue().splitlines()
+                     if not l.startswith('::') and not l.startswith('explicit-sync slug=')]
             self.assertLessEqual(len(lines), 10)
             self.assertIn('stage=lane', lines[0])
             self.assertTrue(lines[-1].startswith('V-SYNCOBJ fail'))
@@ -510,7 +551,8 @@ class StageReportTests(unittest.TestCase):
             text = self.report_output(stage, directory, summary=summary)
             annotations = [l for l in text.splitlines() if l.startswith('::error title=explicit-sync stage::')]
             self.assertEqual(len(annotations), 8)
-            self.assertEqual(len([l for l in text.splitlines() if not l.startswith('::')]), 8)
+            self.assertEqual(len([l for l in text.splitlines()
+                                  if not l.startswith('::') and not l.startswith('explicit-sync slug=')]), 8)
             self.assertIn('100%25 bad', annotations[0])
             with open(summary) as stream:
                 self.assertEqual(stream.read().count('\n- `'), 8)
@@ -525,12 +567,12 @@ class StageReportTests(unittest.TestCase):
         stage = self.load()
         long_stage = 'x' * 80
         cases = [
-            ('stage=lane status=fail reason=r\n', 'V-A pass ok\nV-B fail no\nV-SYNCOBJ fail no\n', '', 'lane-V-SYNCOBJ'),
-            ('stage=lane status=fail reason=r\n', 'V-LIFECYCLE-X fail no\n', '', 'lane-V-LIFECYCLE-X'),
-            ('stage=image-build status=fail reason=r\n', None, '', 'image-build'),
+            ('stage=lane status=fail reason=r\n', 'V-A pass ok\nV-B fail no\nV-SYNCOBJ fail no\n', '', 'lane-V-B-no'),
+            ('stage=lane status=fail reason=r\n', 'V-LIFECYCLE-X fail no\n', '', 'lane-V-LIFECYCLE-X-no'),
+            ('stage=image-build status=fail reason=exit 2: no output\n', None, '', 'image-build-exit-2'),
             (None, None, json.dumps({'a': {'outcome': 'success'}, 'bind-image': {'outcome': 'failure'}}), 'bind-image'),
             (None, None, '', 'unknown'),
-            (f'stage={long_stage} status=fail reason=r\n', None, '', 'x' * 60),
+            (f'stage={long_stage} status=fail reason=exit 1: x\n', None, '', long_stage + '-exit-1'),
             ('stage=we!rd/st age status=fail reason=r\n', None, '', 'we-rd-st'),
         ]
         for stage_text, assertions, steps, expected in cases:
@@ -554,10 +596,42 @@ class StageReportTests(unittest.TestCase):
                     else:
                         os.environ['GITHUB_OUTPUT'] = old
                 self.assertTrue(Path(output).read_text().startswith(f'slug={expected}'), (expected, Path(output).read_text()))
-                printed = [l for l in buffer.getvalue().splitlines() if not l.startswith('::')]
+                printed = [l for l in buffer.getvalue().splitlines()
+                           if not l.startswith('::') and not l.startswith('explicit-sync slug=')]
                 self.assertEqual(Path(failure, 'report.txt').read_text().splitlines(), printed)
+                self.assertEqual(buffer.getvalue().splitlines()[-1], f'explicit-sync slug={expected}')
                 self.assertEqual(Path(failure, 'explicit-sync-stage.txt').exists(), bool(stage_text))
                 self.assertEqual(Path(failure, 'assertions.txt').exists(), bool(assertions))
+
+    def test_report_slug_includes_real_render_inventory_counts(self):
+        stage = self.load()
+        slug, output = self.report_slug(
+            stage, 'stage=lane status=fail reason=exit 1: tuna-vm-lane failed\n',
+            self.drm_failure_line(1))
+        self.assertEqual(slug, 'lane-V-SYNCOBJ-render-found-0-cards-1-renders-0-virtio-1')
+        self.assertEqual(output.splitlines()[-1], f'explicit-sync slug={slug}')
+
+    def test_report_slug_includes_real_card_inventory_counts(self):
+        stage = self.load()
+        slug, _ = self.report_slug(
+            stage, 'stage=lane status=fail reason=exit 1: tuna-vm-lane failed\n',
+            self.drm_failure_line(2))
+        self.assertEqual(slug, 'lane-V-SYNCOBJ-card-found-2-cards-2-renders-0-virtio-2')
+
+    def test_report_slug_marks_initialize_incomplete(self):
+        stage = self.load()
+        slug, _ = self.report_slug(
+            stage, 'stage=lane status=fail reason=exit 1: lane failed\n',
+            'V-SYNCOBJ fail initialize did not complete\n')
+        self.assertEqual(slug, 'lane-V-SYNCOBJ-initialize-incomplete')
+
+    def test_report_slug_for_stage_exit_without_assertions_is_safe_and_capped(self):
+        stage = self.load()
+        stage_text = 'stage=' + ('a' * 120) + ' status=fail reason=exit 7: ' + ('b' * 120) + '\n'
+        slug, _ = self.report_slug(stage, stage_text)
+        self.assertEqual(len(slug), 100)
+        self.assertRegex(slug, r'^[A-Za-z0-9-]+$')
+        self.assertFalse(any(char in slug for char in ' :<>|*?/\\\r\n'))
 
     def test_run_failure_emits_annotation_immediately(self):
         import contextlib
