@@ -483,6 +483,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_XWAYLAND_GRAB_ACCESS_RULES
             || key == KEY_STRIP_ENABLED
             || key == KEY_FOCUS_INDICATOR
+            || key == KEY_OPEN_WINDOW_POSITION
             || key == KEY_TOUCHPAD_SWIPE
             || key == KEY_HIGH_CONTRAST
             || key == KEY_LAUNCHER_APP_IDS
@@ -648,16 +649,22 @@ impl GioReader {
 impl NativeReader for GioReader {
     #[cfg(test)]
     fn change(&self) {
-        self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
-        if let Some(wayland) = &self.wayland {
-            wayland
-                .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
-                .expect("set the Xwayland grab rules fixture");
-        }
-        if let Some(launcher) = &self.launcher {
-            launcher
-                .set_strv(KEY_LAUNCHER_APP_IDS, ["org.tunaos.compass"])
-                .expect("set the launcher app-ids fixture");
+        if let Some(strip) = &self.strip {
+            strip
+                .set_string(KEY_OPEN_WINDOW_POSITION, "left")
+                .expect("set the open-window-position fixture");
+        } else {
+            self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
+            if let Some(wayland) = &self.wayland {
+                wayland
+                    .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
+                    .expect("set the Xwayland grab rules fixture");
+            }
+            if let Some(launcher) = &self.launcher {
+                launcher
+                    .set_strv(KEY_LAUNCHER_APP_IDS, ["org.tunaos.compass"])
+                    .expect("set the launcher app-ids fixture");
+            }
         }
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
@@ -873,6 +880,13 @@ mod tests {
     const LAUNCHER_XML: &str = "<schema id='org.tuna.shell.launcher' path='/tuna/launcher-proof/'>\
         <key name='app-ids' type='as'><default>[]</default></key>\
         </schema>";
+    const STRIP_XML: &str = "<enum id='org.tuna.shell.OpenWindowPosition'>\
+        <value nick='right' value='0'/><value nick='left' value='1'/>\
+        </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
+        <key name='enabled' type='b'><default>false</default></key>\
+        <key name='focus-indicator' type='s'><default>'follow'</default></key>\
+        <key name='open-window-position' enum='org.tuna.shell.OpenWindowPosition'><default>'right'</default></key>\
+        </schema>";
 
     fn gio_reader(
         wake: &Wake,
@@ -899,6 +913,8 @@ mod tests {
                     Some(&backend),
                     shared.clone(),
                 )?;
+                let strip = schemas.lookup(STRIP_SCHEMA, false);
+                reader.add_strip_schemas(strip.as_ref(), None, Some(&backend), shared.clone());
                 let launcher = schemas.lookup(LAUNCHER_SCHEMA, false);
                 reader.add_launcher_schema(launcher.as_ref(), Some(&backend), shared);
                 Ok(Box::new(reader))
@@ -956,6 +972,54 @@ mod tests {
         assert!(!policy.focus_change_on_pointer_rest);
         retire(&reader);
         assert_eq!(reader.next_deadline(Instant::now()), None);
+    }
+
+    #[test]
+    fn actual_gio_watch_delivers_live_open_window_position_changes_on_owned_context() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{STRIP_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.open_window_position.as_deref()),
+            Some("right")
+        );
+
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-open-position-watch-proof"),
+            glib::Priority::DEFAULT,
+            || {
+                LOCAL.with(|local| {
+                    local
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .native
+                        .as_ref()
+                        .unwrap()
+                        .change();
+                });
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&reader.shared.context));
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.open_window_position.as_deref()),
+            Some("left")
+        );
+        retire(&reader);
     }
 
     #[test]
