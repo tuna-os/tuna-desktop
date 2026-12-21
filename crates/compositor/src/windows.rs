@@ -4670,13 +4670,22 @@ impl WindowManager {
             return;
         };
         let layout = window.layout;
+        let maximized = layout == WindowLayout::Maximized
+            || (layout == WindowLayout::Strip && self.strip_column_width(id).full);
         match window.surface.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 // An unplaced floating window gets no size: the client
                 // picks its own.
                 let size = (!(window.unplaced && layout == WindowLayout::Floating))
                     .then_some(window.geometry.size);
-                Self::configure_wayland(toplevel, &layout, size, activated, only_changes);
+                Self::configure_wayland(
+                    toplevel,
+                    &layout,
+                    size,
+                    activated,
+                    maximized,
+                    only_changes,
+                );
             }
             #[cfg(feature = "xwayland")]
             WindowSurface::X11(surface) => {
@@ -4694,7 +4703,7 @@ impl WindowManager {
                 let edges = x11_edge_constraints(&layout);
                 if only_changes
                     && surface.is_activated() == activated
-                    && surface.is_maximized() == (layout == WindowLayout::Maximized)
+                    && surface.is_maximized() == maximized
                     && surface.is_fullscreen()
                         == matches!(
                             layout,
@@ -4706,9 +4715,7 @@ impl WindowManager {
                     return;
                 }
                 if surface.set_activated(activated).is_err()
-                    || surface
-                        .set_maximized(layout == WindowLayout::Maximized)
-                        .is_err()
+                    || surface.set_maximized(maximized).is_err()
                     || surface
                         .set_fullscreen(matches!(
                             layout,
@@ -4732,6 +4739,7 @@ impl WindowManager {
         layout: &WindowLayout,
         size: Option<Size<i32, Logical>>,
         activated: bool,
+        maximized: bool,
         only_changes: bool,
     ) {
         surface.with_pending_state(|pending| {
@@ -4755,13 +4763,16 @@ impl WindowManager {
                 pending.states.unset(state);
             }
             match layout {
-                WindowLayout::Maximized => {
-                    pending.states.set(xdg_toplevel::State::Maximized);
-                }
                 WindowLayout::Fullscreen | WindowLayout::StripFullscreen => {
                     pending.states.set(xdg_toplevel::State::Fullscreen);
                 }
-                WindowLayout::Floating | WindowLayout::Strip | WindowLayout::Tiled(_) => {}
+                WindowLayout::Floating
+                | WindowLayout::Maximized
+                | WindowLayout::Strip
+                | WindowLayout::Tiled(_) => {}
+            }
+            if maximized {
+                pending.states.set(xdg_toplevel::State::Maximized);
             }
             for state in edge_states(layout) {
                 pending.states.set(state);
@@ -7596,9 +7607,10 @@ impl WindowManager {
 
     /// Whether `id` is maximized.
     pub fn is_maximized(&self, id: u64) -> bool {
-        self.windows
-            .get(&id)
-            .is_some_and(|w| w.layout == WindowLayout::Maximized)
+        self.windows.get(&id).is_some_and(|window| {
+            window.layout == WindowLayout::Maximized
+                || (window.layout == WindowLayout::Strip && self.strip_column_width(id).full)
+        })
     }
 
     /// Carry out one of GNOME's window-menu actions on `id`.
@@ -9358,11 +9370,19 @@ impl WindowManager {
         let Some((focused, ..)) = self.strip_focus_columns() else {
             return false;
         };
-        let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
+        let full = !self.strip_column_width(focused).full;
+        self.set_strip_column_full_width(state, focused, full)
+    }
+
+    fn set_strip_column_full_width(&mut self, state: &mut State, id: u64, full: bool) -> bool {
+        let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
             return false;
         };
-        let mut width = self.strip_column_width(focused);
-        width.full = !width.full;
+        let mut width = self.strip_column_width(id);
+        if width.full == full {
+            return false;
+        }
+        width.full = full;
         self.strip_widths.insert(column, width);
         self.follow_focus(state);
         self.relayout_strip(state);
@@ -9994,15 +10014,20 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
-        // Forced strip membership: in scroll mode both directions
-        // resolve to a column (un-maximizing mid-scroll stays a
-        // column); the stashed floating geometry survives underneath
-        // for the toggle back.
-        if self.mode == SessionMode::Scroll
+        // A scroll column uses full width as its maximized state, over
+        // its existing width choice so unmaximize restores that width.
+        let scroll_column = self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
-            && !self.scroll_attached(id)
-        {
-            return self.apply_layout(state, id, WindowLayout::Strip);
+            && !self.scroll_attached(id);
+        if scroll_column {
+            let already_strip = self.window_layout(id) == Some(WindowLayout::Strip);
+            if !already_strip {
+                self.apply_layout(state, id, WindowLayout::Strip);
+            }
+            if !self.set_strip_column_full_width(state, id, maximized) && already_strip {
+                self.configure(id, self.model.focused() == Some(id));
+            }
+            return true;
         }
         if maximized {
             self.apply_layout(state, id, WindowLayout::Maximized)
@@ -12447,9 +12472,10 @@ impl WindowManager {
                     }
                     ARROW_DOWN_KEYCODE => {
                         // Forced strip membership: Down never restores
-                        // floating mid-scroll; re-resolve the column.
+                        // floating mid-scroll; it clears maximize on
+                        // the column instead.
                         if self.mode == SessionMode::Scroll && !self.scroll_attached(id) {
-                            self.apply_layout(state, id, WindowLayout::Strip);
+                            self.set_maximized(state, id, false);
                         } else {
                             self.restore_window(id);
                         }
