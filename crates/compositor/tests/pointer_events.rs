@@ -6,10 +6,12 @@
 //! wheel must scroll the client under the pointer, as in GNOME. A real
 //! client asserts both. Conventions follow `windows.rs`.
 
+use std::io::Write;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
+use smithay::input::pointer::CursorIcon;
 use smithay::utils::{Logical, Point};
 use tuna_compositor::cursor::Pointer;
 use tuna_compositor::motion_coalesce::MotionCoalescer;
@@ -19,6 +21,7 @@ use tuna_compositor::windows::{
 use tuna_compositor::TestCompositor;
 use wayland_client::{
     protocol::{
+        wl_buffer::WlBuffer,
         wl_callback::WlCallback,
         wl_compositor::WlCompositor,
         wl_display::WlDisplay,
@@ -27,6 +30,7 @@ use wayland_client::{
         wl_registry::WlRegistry,
         wl_seat::WlSeat,
         wl_shm::WlShm,
+        wl_shm_pool::WlShmPool,
         wl_subcompositor::WlSubcompositor,
         wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
@@ -77,6 +81,8 @@ struct Client {
     /// Pointer button presses delivered (any surface).
     presses: u32,
     releases: u32,
+    restore_cursor_on_input: Option<CursorRestore>,
+    restored_cursor_serial: Option<u32>,
     /// Surface ids keyboard focus entered, in order.
     keyboard_entered: Vec<u32>,
     /// wl_pointer.frame events received.
@@ -96,6 +102,11 @@ struct Client {
     wire: Vec<Wire>,
 }
 
+enum CursorRestore {
+    Surface(WlSurface),
+    Shape(WpCursorShapeDeviceV1, Shape),
+}
+
 impl Client {
     fn ready(&self) -> bool {
         self.compositor.is_some()
@@ -105,6 +116,18 @@ impl Client {
             && self.cursor_shape_manager.is_some()
             && self.keyboard.is_some()
             && self.pointer.is_some()
+    }
+
+    fn restore_cursor(&mut self, pointer: &WlPointer) {
+        if let Some(restore) = self.restore_cursor_on_input.take() {
+            // Model a player restoring its idle-hidden cursor on input.
+            let serial = self.enter_serial;
+            match restore {
+                CursorRestore::Surface(surface) => pointer.set_cursor(serial, Some(&surface), 0, 0),
+                CursorRestore::Shape(device, shape) => device.set_shape(serial, shape),
+            }
+            self.restored_cursor_serial = Some(serial);
+        }
     }
 }
 
@@ -224,7 +247,7 @@ impl Dispatch<XdgPopup, ()> for Client {
 impl Dispatch<WlPointer, ()> for Client {
     fn event(
         state: &mut Self,
-        _: &WlPointer,
+        pointer: &WlPointer,
         event: <WlPointer as Proxy>::Event,
         _: &(),
         _: &Connection,
@@ -241,6 +264,7 @@ impl Dispatch<WlPointer, ()> for Client {
                 state.enter_serial = serial;
                 state.pointer_entered.push(surface.id().protocol_id());
                 state.wire.push(Wire::Enter(surface_x, surface_y));
+                state.restore_cursor(pointer);
             }
             PointerEvent::Frame => {
                 state.frames += 1;
@@ -250,7 +274,10 @@ impl Dispatch<WlPointer, ()> for Client {
                 surface_x,
                 surface_y,
                 ..
-            } => state.wire.push(Wire::Motion(surface_x, surface_y)),
+            } => {
+                state.wire.push(Wire::Motion(surface_x, surface_y));
+                state.restore_cursor(pointer);
+            }
             PointerEvent::Axis { axis, value, .. } => {
                 let axis = match axis {
                     wayland_client::WEnum::Value(a) => a as u32,
@@ -424,6 +451,44 @@ fn fixture() -> Fixture {
 
 fn inside(f: &Fixture) -> Point<f64, Logical> {
     (f.window_origin + Point::from((20, 20))).to_f64()
+}
+
+fn cursor_surface(f: &Fixture) -> (WlSurface, WlShmPool, WlBuffer) {
+    let qh = f.queue.handle();
+    let surface = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&[0xff; 16 * 16 * 4]).unwrap();
+    let pool = f
+        .client
+        .shm
+        .as_ref()
+        .unwrap()
+        .create_pool(file.as_fd(), 16 * 16 * 4, &qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        16,
+        16,
+        16 * 4,
+        wayland_client::protocol::wl_shm::Format::Argb8888,
+        &qh,
+        (),
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    (surface, pool, buffer)
+}
+
+fn cursor_shape_device(f: &Fixture) -> WpCursorShapeDeviceV1 {
+    f.client.cursor_shape_manager.as_ref().unwrap().get_pointer(
+        f.client.pointer.as_ref().unwrap(),
+        &f.queue.handle(),
+        (),
+    )
 }
 
 #[test]
@@ -783,13 +848,8 @@ fn a_client_cursor_change_from_hidden_replaces_the_hidden_request() {
     assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
     // The runtime's tick redraws on any client request (`arrived`), so
     // what the next frame reads must already differ from Hidden.
-    let qh = f.queue.handle();
-    let image = f
-        .client
-        .compositor
-        .as_ref()
-        .unwrap()
-        .create_surface(&qh, ());
+    let (image, _pool, _buffer) = cursor_surface(&f);
+    sync(&mut f);
     f.client
         .pointer
         .as_ref()
@@ -800,66 +860,49 @@ fn a_client_cursor_change_from_hidden_replaces_the_hidden_request() {
 }
 
 #[test]
-fn a_hidden_cursor_is_restored_after_motion_on_the_same_surface() {
+fn a_hidden_cursor_is_restored_by_same_surface_motion_client_request() {
     let mut f = fixture();
+    let (image, _pool, _buffer) = cursor_surface(&f);
+    sync(&mut f);
     let at = inside(&f);
     f.manager.pointer_motion(&mut f.comp.state, at, 1);
     sync(&mut f);
     hide_cursor(&mut f);
+    f.client.restore_cursor_on_input = Some(CursorRestore::Surface(image));
     f.manager
         .pointer_motion(&mut f.comp.state, at + Point::from((1.0, 1.0)), 2);
     sync(&mut f);
-    assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
-
-    let qh = f.queue.handle();
-    let image = f
-        .client
-        .compositor
-        .as_ref()
-        .unwrap()
-        .create_surface(&qh, ());
-    f.client
-        .pointer
-        .as_ref()
-        .unwrap()
-        .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
     sync(&mut f);
 
-    assert!(matches!(
-        f.comp.resolved_cursor(),
-        Pointer::Named(..) | Pointer::Surface(_)
-    ));
+    assert_eq!(f.client.restored_cursor_serial, Some(f.client.enter_serial));
+    assert!(matches!(f.comp.resolved_cursor(), Pointer::Surface(_)));
 }
 
 #[test]
-fn a_hidden_cursor_is_restored_with_cursor_shape_after_motion_on_the_same_surface() {
+fn a_hidden_cursor_is_restored_by_motion_with_cursor_shape() {
     let mut f = fixture();
     let at = inside(&f);
     f.manager.pointer_motion(&mut f.comp.state, at, 1);
     sync(&mut f);
     hide_cursor(&mut f);
+    f.client.restore_cursor_on_input = Some(CursorRestore::Shape(
+        cursor_shape_device(&f),
+        Shape::Crosshair,
+    ));
     f.manager
         .pointer_motion(&mut f.comp.state, at + Point::from((1.0, 1.0)), 2);
     sync(&mut f);
-    assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
+    sync(&mut f);
 
-    let qh = f.queue.handle();
-    let shape_device = f.client.cursor_shape_manager.as_ref().unwrap().get_pointer(
-        f.client.pointer.as_ref().unwrap(),
-        &qh,
-        (),
+    assert_eq!(f.client.restored_cursor_serial, Some(f.client.enter_serial));
+    assert_eq!(
+        f.comp.resolved_cursor(),
+        Pointer::Named(CursorIcon::Crosshair, "client")
     );
-    shape_device.set_shape(f.client.enter_serial, Shape::Default);
-    sync(&mut f);
-
-    assert!(matches!(
-        f.comp.resolved_cursor(),
-        Pointer::Named(..) | Pointer::Surface(_)
-    ));
 }
 
 #[test]
-fn a_video_subsurface_and_parent_can_restore_the_cursor_after_pointer_crossing() {
+fn a_video_subsurface_parent_restores_cursor_from_motion_enter() {
     let mut f = fixture();
     let qh = f.queue.handle();
     let child = f
@@ -927,6 +970,10 @@ fn a_video_subsurface_and_parent_can_restore_the_cursor_after_pointer_crossing()
     hide_cursor(&mut f);
     assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
     let child_enter_serial = f.client.enter_serial;
+    f.client.restore_cursor_on_input = Some(CursorRestore::Shape(
+        cursor_shape_device(&f),
+        Shape::Crosshair,
+    ));
 
     let parent_at = f.window_origin + Point::from((30, 90));
     f.manager
@@ -940,21 +987,16 @@ fn a_video_subsurface_and_parent_can_restore_the_cursor_after_pointer_crossing()
         f.client.enter_serial, child_enter_serial,
         "crossing to the parent sends a new enter serial"
     );
-
-    let image = f
-        .client
-        .compositor
-        .as_ref()
-        .unwrap()
-        .create_surface(&qh, ());
-    f.client
-        .pointer
-        .as_ref()
-        .unwrap()
-        .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
+    let parent_enter_serial = f.client.enter_serial;
     sync(&mut f);
-    assert!(matches!(
+    sync(&mut f);
+    assert_eq!(
+        f.client.restored_cursor_serial,
+        Some(parent_enter_serial),
+        "the client restores with the latest enter serial"
+    );
+    assert_eq!(
         f.comp.resolved_cursor(),
-        Pointer::Named(..) | Pointer::Surface(_)
-    ));
+        Pointer::Named(CursorIcon::Crosshair, "client")
+    );
 }
