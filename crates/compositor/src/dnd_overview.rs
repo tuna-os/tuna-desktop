@@ -78,6 +78,35 @@ impl Hover {
     }
 }
 
+/// Select what a client drag hovers, after the runtime has found its
+/// covered-surface and mode state. The runtime and protocol proof share
+/// this selection so scroll-mode window activation cannot drift apart.
+pub fn client_dnd_hover(
+    activities: bool,
+    overview_open: bool,
+    covered: bool,
+    scroll_mode: bool,
+    overview_hover: impl FnOnce() -> Hover,
+    window_at: impl FnOnce() -> Option<u64>,
+) -> Hover {
+    if covered {
+        return Hover {
+            activities,
+            ..Hover::default()
+        };
+    }
+    if overview_open {
+        let mut hover = overview_hover();
+        hover.activities = activities;
+        return hover;
+    }
+    Hover {
+        activities,
+        window: if scroll_mode { window_at() } else { None },
+        ..Hover::default()
+    }
+}
+
 /// What the runtime does about a drag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DndAction {

@@ -2542,17 +2542,14 @@ impl DragRig {
     fn hover(&self) -> Hover {
         let pos = self.manager.client_dnd_pos(&self.comp.state);
         let activities = self.comp.state.overview_activities_at(&self.triggers, pos);
-        if self.overview_open {
-            return Hover::in_overview(&self.layout(), pos, activities);
-        }
-        let window = (self.manager.session_mode() == tuna_compositor::windows::SessionMode::Scroll)
-            .then(|| self.manager.window_at(pos))
-            .flatten();
-        Hover {
+        tuna_compositor::dnd_overview::client_dnd_hover(
             activities,
-            window,
-            ..Hover::default()
-        }
+            self.overview_open,
+            false,
+            self.manager.session_mode() == tuna_compositor::windows::SessionMode::Scroll,
+            || Hover::in_overview(&self.layout(), pos, activities),
+            || self.manager.window_at(pos),
+        )
     }
 
     fn at(&self, ms: u64) -> Instant {

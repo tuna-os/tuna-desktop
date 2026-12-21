@@ -4433,31 +4433,18 @@ impl Runtime {
     fn client_dnd_hover(&self) -> crate::dnd_overview::Hover {
         let pos = self.manager.client_dnd_pos(&self.state);
         let activities = self.state.overview_activities_at(&self.triggers, pos);
+        let overview_open = self.control.overview_open();
         let covered = self.overview_search
             || crate::layer::topmost_layer_at(&self.state, pos.x as i32, pos.y as i32).is_some()
             || self.manager.popup_at(&self.state, pos).is_some();
-        if self.control.overview_open() {
-            if covered {
-                return crate::dnd_overview::Hover {
-                    activities,
-                    ..Default::default()
-                };
-            }
-            return crate::dnd_overview::Hover::in_overview(
-                &self.overview_layout(),
-                pos,
-                activities,
-            );
-        }
-        let window = (!covered
-            && self.manager.session_mode() == crate::windows::SessionMode::Scroll)
-            .then(|| self.manager.window_at(pos))
-            .flatten();
-        crate::dnd_overview::Hover {
+        crate::dnd_overview::client_dnd_hover(
             activities,
-            thumbnail: None,
-            window,
-        }
+            overview_open,
+            covered,
+            self.manager.session_mode() == crate::windows::SessionMode::Scroll,
+            || crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities),
+            || self.manager.window_at(pos),
+        )
     }
 
     fn is_active_dnd_motion(&self, input: &ManagerInput) -> bool {
