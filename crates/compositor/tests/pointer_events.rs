@@ -10,6 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
 use smithay::utils::{Logical, Point};
+use tuna_compositor::cursor::Pointer;
 use tuna_compositor::motion_coalesce::MotionCoalescer;
 use tuna_compositor::windows::{
     AxisStop, ManagerInput, ScrollSource, WindowManager, WHEEL_STEP_PX,
@@ -60,6 +61,8 @@ struct Client {
     popup_done: bool,
     /// Surface ids the pointer entered, in order.
     pointer_entered: Vec<u32>,
+    /// Serial of the latest wl_pointer.enter.
+    enter_serial: u32,
     /// Pointer button presses delivered (any surface).
     presses: u32,
     releases: u32,
@@ -208,11 +211,13 @@ impl Dispatch<WlPointer, ()> for Client {
     ) {
         match event {
             PointerEvent::Enter {
+                serial,
                 surface,
                 surface_x,
                 surface_y,
                 ..
             } => {
+                state.enter_serial = serial;
                 state.pointer_entered.push(surface.id().protocol_id());
                 state.wire.push(Wire::Enter(surface_x, surface_y));
             }
@@ -697,4 +702,68 @@ fn a_button_is_delivered_after_the_motion_before_it_and_at_its_position() {
         [Wire::Motion(x + 9.0, y + 10.0), Wire::Frame],
         "the later motion arrives at the frame"
     );
+}
+
+/// A player hides the cursor over its window (#1895).
+fn hide_cursor(f: &mut Fixture) {
+    f.client
+        .pointer
+        .as_ref()
+        .unwrap()
+        .set_cursor(f.client.enter_serial, None, 0, 0);
+    sync(f);
+}
+
+#[test]
+fn a_hidden_cursor_request_is_honoured_while_the_client_has_focus() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    sync(&mut f);
+    hide_cursor(&mut f);
+    assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
+}
+
+#[test]
+fn a_hidden_cursor_does_not_outlive_leaving_and_reentering_the_window() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    sync(&mut f);
+    hide_cursor(&mut f);
+    // Out of every window: the focus ends.
+    let away: Point<f64, Logical> = (f.window_origin + Point::from((-5, -5))).to_f64();
+    f.manager.pointer_motion(&mut f.comp.state, away, 2);
+    sync(&mut f);
+    assert!(!f.comp.state.pointer_focused(), "pointer left the window");
+    // Back in, before the client has answered the new enter.
+    f.manager.pointer_motion(&mut f.comp.state, at, 3);
+    assert!(f.comp.state.pointer_focused());
+    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
+}
+
+#[test]
+fn a_client_cursor_change_from_hidden_replaces_the_hidden_request() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    sync(&mut f);
+    hide_cursor(&mut f);
+    assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
+    // The runtime's tick redraws on any client request (`arrived`), so
+    // what the next frame reads must already differ from Hidden.
+    let qh = f.queue.handle();
+    let image = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    f.client
+        .pointer
+        .as_ref()
+        .unwrap()
+        .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
+    sync(&mut f);
+    assert!(matches!(f.comp.resolved_cursor(), Pointer::Surface(_)));
 }

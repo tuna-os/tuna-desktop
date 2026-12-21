@@ -19,5 +19,18 @@
       ],
       "dependencyDashboardApproval": true
     }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "tuna-check's image (.tekton/ci-image, pushed by ci-image.yml), pinned by digest in .tekton/check.yaml",
+      "managerFilePatterns": [
+        "/^\\.tekton/check\\.yaml$/"
+      ],
+      "matchStrings": [
+        "image: (?<depName>ghcr\\.io/tuna-os/tuna-desktop-ci):(?<currentValue>[\\w.-]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    }
   ]
 }

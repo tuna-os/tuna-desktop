@@ -259,6 +259,13 @@ if ! grep -q "open-window-position now Left" "$LOG"; then
     tail -30 "$LOG" >&2 || true
     exit 1
 fi
+# The cycle is written back to org.tuna.shell.strip open-window-position
+# (the key the top-panel indicator and the compositor share, #2008).
+if ! grep -q "open-window-position written left" "$LOG"; then
+    echo "tuna-scroll-proof: Super+Shift+W did not write open-window-position left" >&2
+    tail -30 "$LOG" >&2 || true
+    exit 1
+fi
 # Three more presses reach below; two more come back to right.
 for _ in 1 2 3; do
     xdotool key Super_L+Shift+w

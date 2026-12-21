@@ -36,6 +36,8 @@
 # datagram socket of this proof. Gates (assertions.txt carries the ID):
 #   G-GREETER-READY      the greeter's layer maps, the compositor sends
 #                        READY=1 once, the greeter registers with GDM
+#   G-GREETER-USER-SESSION tuna-greeter.service is conditioned on RUNNING_UNDER_GDM, so an
+#                        autologin user session never starts the login screen (#1842)
 #   G-GREETER-USER-LIST  the listed fixture users show (no system or locked
 #                        account), each a row with an avatar; ada's is her
 #                        AccountsService IconFile, on the list and her prompt
@@ -159,6 +161,16 @@
 #                        a private LOCPATH) shows gnome-shell's msgids in the
 #                        German of a fixture catalog that msgfmt compiled into
 #                        the greeter's data dir (G-1-i18n.png)
+#   G-GREETER-FALLBACK-SESSION
+#                        when GDM announces an unoffered default session
+#                        (e.g. gnome-greeter when a saved desktop is gone and
+#                        FallbackSession was not set), the greeter selects
+#                        tuna so the login still reaches Tuna Desktop
+#   G-GREETER-ACCESS-DENIED
+#                        when GDM refuses OpenSession with AccessDenied, the
+#                        greeter exits without a retry loop or Register calls
+#                        and the greeter compositor exits non-zero after its
+#                        bounded restart budget
 # Then a second login screen on the same GDM, with org.gnome.login-screen
 # set before it starts:
 #   G-GREETER-POLICY     disable-user-list asks "Username" (no list, no Back);
@@ -884,12 +896,17 @@ a11y_menu() { dump "$1" --press "Accessibility"; sleep 0.8; }
 a11y_toggle() { dump "$1" --press "$2"; sleep 0.8; }
 
 # --- A: the login screen comes up ---------------------------------------
+# #1842: an autologin user session must not start the login screen.
+CURRENT_GATE=G-GREETER-USER-SESSION
+grep -qFx 'ConditionEnvironment=RUNNING_UNDER_GDM=true' "$ROOT/share/systemd/user/tuna-greeter.service" ||
+    fail G-GREETER-USER-SESSION "tuna-greeter.service is not conditioned on GDM's greeter session"
+pass G-GREETER-USER-SESSION "tuna-greeter.service starts only where GDM sets RUNNING_UNDER_GDM"
 CURRENT_GATE=G-GREETER-READY
 cstate '.layers | any(.namespace == "tuna-greeter")' 120 || fail G-GREETER-READY "the greeter's layer never mapped"
 await_greeter "" 10 || fail G-GREETER-READY "no tuna-greeter child of the compositor"
 for _ in $(seq 1 50); do grep -q ' READY=1$' "$NOTIFY_LOG" && break; sleep 0.1; done
 grep -q ' READY=1$' "$NOTIFY_LOG" || fail G-GREETER-READY "no READY=1 on NOTIFY_SOCKET after the greeter mapped"
-grep -qFx "tuna-compositor: greeter mapped; READY=1" "$LOG" ||
+grep -qF "tuna-compositor: greeter mapped; READY=1" "$LOG" ||
     fail G-GREETER-READY "READY=1 was not sent for the mapped greeter"
 gwait 0 "$(call OpenSession)" 20 || fail G-GREETER-READY "the greeter never asked GDM for its channel"
 gwait 0 '.kind == "connect"' 20 || fail G-GREETER-READY "the greeter never connected to GDM's session server"
@@ -2431,6 +2448,79 @@ done
 stop_pid "$COMPOSITOR_PID"
 COMPOSITOR_PID=""
 pass G-GREETER-I18N "in de_DE.UTF-8 the greeter showed 'Nicht aufgeführt?' and 'Barrierefreiheit' from the msgfmt-compiled fixture gnome-shell catalog instead of 'Not listed?' and 'Accessibility' (G-1-i18n.png)"
+
+# --- H: unoffered default session fallback and OpenSession AccessDenied ---
+CURRENT_GATE=G-GREETER-FALLBACK-SESSION
+control SetFallbackSession "'gnome-greeter'"
+# Grace logged in during G-GREETER-RECONNECT; end that session first, else
+# the login below re-authenticates into her running session and GDM switches
+# to it instead of starting the fallback session.
+control EndSessions "'grace'"
+rm -f "$CSTATE"
+m="$(mark)"; g="$(gmark)"
+start_login_screen "tuna-greeter-fallback-$$"
+cstate '.layers | any(.namespace == "tuna-greeter")' 120 ||
+    fail G-GREETER-FALLBACK-SESSION "the fallback login screen's layer never mapped"
+await_greeter "" 20 || fail G-GREETER-FALLBACK-SESSION "no tuna-greeter child"
+gwait "$g" "$(call RegisterDisplay)" 20 ||
+    fail G-GREETER-FALLBACK-SESSION "the fallback greeter did not register with GDM"
+twait "$m" "greeter users names=$USERS_LISTED" 20 >/dev/null ||
+    fail G-GREETER-FALLBACK-SESSION "the fallback greeter did not list its users"
+gf="$(gmark)"; mf="$(mark)"
+pick_user 1
+twait "$mf" "greeter page prompt user=grace" 10 >/dev/null ||
+    fail G-GREETER-FALLBACK-SESSION "the prompt did not open for grace"
+gwait "$gf" "$(sig DefaultSessionNameChanged '.args == ["gnome-greeter"]')" 10 ||
+    fail G-GREETER-FALLBACK-SESSION "GDM did not announce gnome-greeter"
+gwait "$gf" "$(call SelectSession '.args == ["tuna"] and .outcome == "ok"')" 10 ||
+    fail G-GREETER-FALLBACK-SESSION "the greeter did not select tuna for an unoffered default session"
+await_password_prompt "$gf" H-1-fallback-prompt
+gp="$(gmark)"
+type_password H-1-fallback-prompt "$GRACE_PASSWORD"
+gwait "$gp" "$(call StartSessionWhenReady '.args == ["gdm-password", true]')" 15 ||
+    fail G-GREETER-FALLBACK-SESSION "grace's login did not start"
+selected="$(gsel "$gp" "$(call StartSessionWhenReady)" | jq -r '.detail.selected_session')"
+[ "$selected" = tuna ] || fail G-GREETER-FALLBACK-SESSION "GDM would start $selected instead of tuna"
+control EndSessions "'grace'"
+stop_pid "$COMPOSITOR_PID"
+COMPOSITOR_PID=""
+control SetFallbackSession "'tuna'"
+pass G-GREETER-FALLBACK-SESSION "when GDM announced unoffered gnome-greeter, the greeter selected tuna and started tuna"
+
+CURRENT_GATE=G-GREETER-ACCESS-DENIED
+control SetDenyOpenSession true
+rm -f "$CSTATE"
+m="$(mark)"; g="$(gmark)"
+env DBUS_SYSTEM_BUS_ADDRESS="$SYS_ADDR" TUNA_GREETER_BIN="$BIN_DIR/tuna-greeter" \
+    TUNA_GREETER_TRACE=1 RUST_BACKTRACE=1 \
+    "$BIN_DIR/tuna-compositor" --backend winit --socket "tuna-greeter-denied-$$" --greeter --screen-reader \
+    >>"$LOG" 2>&1 &
+COMPOSITOR_PID=$!
+denied_end=$(($(date +%s) + 45))
+while alive && [ "$(date +%s)" -lt "$denied_end" ]; do
+    sleep 0.2
+done
+if alive; then
+    fail G-GREETER-ACCESS-DENIED "the greeter compositor stayed alive instead of stopping on AccessDenied"
+fi
+set +e
+wait "$COMPOSITOR_PID"
+denied_status=$?
+set -e
+COMPOSITOR_PID=""
+[ "$denied_status" -ne 0 ] || fail G-GREETER-ACCESS-DENIED "the greeter compositor exited 0 after OpenSession AccessDenied"
+open_calls="$(gcount "$g" "$(call OpenSession)")"
+if [ "$open_calls" -ge 1 ] && [ "$open_calls" -le 6 ]; then
+    :
+else
+    fail G-GREETER-ACCESS-DENIED "expected 1..6 bounded OpenSession calls without retry loop, got $open_calls"
+fi
+reg_calls="$(gcount "$g" '.kind == "call" and (.member == "RegisterSession" or .member == "RegisterDisplay")')"
+[ "$reg_calls" = 0 ] || fail G-GREETER-ACCESS-DENIED "greeter called Register* ($reg_calls) after OpenSession AccessDenied"
+tail -n "+$((m + 1))" "$LOG" | grep -qF "Can only be called before user is logged in" ||
+    fail G-GREETER-ACCESS-DENIED "the AccessDenied message was not logged"
+control SetDenyOpenSession false
+pass G-GREETER-ACCESS-DENIED "OpenSession AccessDenied exited non-zero ($denied_status) with $open_calls bounded OpenSession calls and 0 Register calls"
 
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_GATE=G-GREETER-HYGIENE

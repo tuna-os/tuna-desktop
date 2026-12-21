@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 workspace-switch capture into tests/gnome-reference/workspace-motion-reference.json.
+
+Usage: tuna-workspace-motion-reference [--capture DIR] [--out FILE]
+
+DIR is the output of `scripts/tuna-gnome-reference --workspace-motion`
+(workspace-motion.json, its frames and image.txt; default
+target/gnome-reference-workspace-motion). The reference keeps GNOME's
+transition durations and easing modes, the slide's dx as a fraction of the
+monitor width at each sampled animation time, the workspace spacing and the
+switcher popup's opacity. Input with a missing sample, frame or field is
+rejected, so a partial capture cannot become the measured reference.
+"""
+import argparse
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+DELAYS = [0, 31, 62, 125, 188, 250]
+TRANSITION_FIELDS = ("property", "duration_ms", "mode")
+
+
+def fail(message):
+    raise SystemExit(f"tuna-workspace-motion-reference: {message}")
+
+
+def monitor_width(capture):
+    try:
+        return float(str(capture["monitor"]).split("x")[0])
+    except (ValueError, KeyError):
+        fail("capture has no usable monitor size")
+
+
+def slide_dx(where, sample):
+    """The x of the first workspace group, the slide's offset at this time."""
+    groups = sample.get("monitor_groups")
+    if not groups:
+        fail(f"{where}: no monitor group recorded")
+    workspaces = groups[0].get("workspaces")
+    if not workspaces:
+        fail(f"{where}: monitor group has no workspaces")
+    first = workspaces[0]
+    container = groups[0].get("container") or {}
+    for value in (first.get("x"), first.get("translation_x"), container.get("x"),
+                  container.get("translation_x")):
+        if not isinstance(value, (int, float)):
+            fail(f"{where}: missing slide position")
+    return {
+        "x": first["x"], "translation_x": first["translation_x"],
+        "container_x": container["x"], "container_translation_x": container["translation_x"],
+        "progress": groups[0].get("progress"),
+    }
+
+
+def distil(capture, directory):
+    for field in ("gnome_shell", "monitor", "transitions", "samples", "settled"):
+        if not capture.get(field):
+            fail(f"capture is missing {field}")
+    width = monitor_width(capture)
+    for t in capture["transitions"]:
+        for field in TRANSITION_FIELDS:
+            if field not in t:
+                fail(f"transition is missing {field}")
+    got = [s.get("t_ms") for s in capture["samples"]]
+    if got != DELAYS:
+        fail(f"samples at {got}, expected {DELAYS}")
+    rows = []
+    for s in capture["samples"]:
+        where = f"{s['t_ms']} ms"
+        if not s.get("png") or not (directory / s["png"]).is_file():
+            fail(f"{where}: frame {s.get('png')} is missing")
+        if not isinstance(s.get("spacing"), (int, float)):
+            fail(f"{where}: workspace spacing was not recorded")
+        popup = s.get("popup")
+        if not isinstance(popup, dict) or not isinstance(popup.get("opacity"), (int, float)):
+            fail(f"{where}: switcher popup opacity was not recorded")
+        pos = slide_dx(where, s)
+        rows.append({
+            "t_ms": s["t_ms"], **pos,
+            "dx_fraction": pos["container_translation_x"] / width,
+            "spacing": s["spacing"], "popup_opacity": popup["opacity"],
+        })
+    if not (directory / capture["settled"].get("png", "")).is_file():
+        fail("settled frame is missing")
+    return {
+        "monitor_width": width,
+        "transitions": [{f: t[f] for f in TRANSITION_FIELDS} | {"target": t.get("target")}
+                        for t in capture["transitions"]],
+        "samples": rows,
+    }
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-workspace-motion")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/workspace-motion-reference.json")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "workspace-motion.json").read_text())
+        image = (a.capture / "image.txt").read_text().split()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    reference = {
+        "gnome": {
+            "gnome_shell": capture.get("gnome_shell"),
+            "monitor": capture.get("monitor"),
+            "dynamic_workspaces": capture.get("dynamic_workspaces"),
+            "workspaces_only_on_primary": capture.get("workspaces_only_on_primary"),
+            "image": image,
+            "workspace_motion_js_sha256": hashlib.sha256(
+                (root / "tests/gnome-reference/workspace-motion.js").read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/workspaceAnimation.js",
+        },
+        "switch": distil(capture, a.capture),
+    }
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(rounded(reference), indent=1) + "\n")
+    print(f"tuna-workspace-motion-reference: GNOME {capture['gnome_shell']} workspace switch -> {a.out}")
+
+
+main(sys.argv[1:])

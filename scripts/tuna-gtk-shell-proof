@@ -116,7 +116,7 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE;
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
 #   gates (G-COLOR-FILTER-OFF, G-COLOR-FILTER-MENU, G-COLOR-FILTER-PIXELS,
@@ -271,6 +271,8 @@
 #                    secured network asks for its password in GNOME's dialog
 #   G-QS-SOUND-MENU  the volume slider's menu lists the outputs and makes
 #                    the picked one the default
+#   G-QS-INPUT-MENU the microphone slider's menu lists the inputs (hidden
+#                    with one) and makes the picked one the default source
 #   G-QS-SOUND-HIDE-RENAME hidden outputs leave the sound menu, renamed
 #                    ones show their custom name, the one in use stays
 #   G-QS-WIFI        the Wi-Fi tile turns NetworkManager's radio off
@@ -2044,6 +2046,11 @@ echo 0 >"$VOLUME_MUTED_FILE"
 echo 0 >"$MIC_MUTED_FILE"
 SINK_FILE="$ARTIFACTS/default-sink"
 echo 48 >"$SINK_FILE"
+# The default source follows this file (49 Microphone, 53 USB Microphone);
+# every wpctl set-default of a source is also recorded in SOURCE_CALLS.
+SOURCE_FILE="$ARTIFACTS/default-source"
+echo 49 >"$SOURCE_FILE"
+SOURCE_CALLS="$ARTIFACTS/source-default-calls"
 # The default source, and an app recording from it while RECORDING_FILE
 # exists.
 MIC_FILE="$ARTIFACTS/mic-volume"
@@ -2070,7 +2077,11 @@ case "\$1" in
     set-mute)
         case "\$2" in *SOURCE*) mute_file="$MIC_MUTED_FILE" ;; *) mute_file="$VOLUME_MUTED_FILE" ;; esac
         case "\$3" in toggle) echo "\$((1 - \$(cat "\$mute_file")))" >"\$mute_file" ;; *) echo "\$3" >"\$mute_file" ;; esac ;;
-    set-default) echo "\$2" >"$SINK_FILE" ;;
+    set-default)
+        case "\$2" in
+            49|53) echo "\$2" >"$SOURCE_FILE"; echo "set-default \$2" >>"$SOURCE_CALLS" ;;
+            *) echo "\$2" >"$SINK_FILE" ;;
+        esac ;;
     status)
         printf 'Audio\n ├─ Sinks:\n'
         printf ' │  %s   48. Built-in Audio Analog Stereo    [vol: 0.80]\n' "\$(mark 48)"

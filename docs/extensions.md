@@ -344,10 +344,18 @@ sandboxed"`):
   daemon's local socket. An extension can still reach any service whose
   socket it can open.
 
-Not shipped yet: there is no cgroup scope (the 2 GiB address-space limit
-above is the only memory bound, and a memory hog is not handled
-specially), no `dbus-talk` key (it is refused as an unknown key), and the
-Extensions window does not list the declared needs.
+- **cgroup scope:** after spawning, the shell moves the extension into a
+  transient user scope `app-tuna-ext-<escaped id>-<pid>.scope` in
+  `app.slice` (`StartTransientUnit`, as for apps), limited to 512 MiB
+  (`MemoryMax`), 256 tasks (`TasksMax`) and one CPU (`CPUQuotaPerSecUSec`).
+  It applies only when the shell runs in `session.slice`; otherwise, or
+  when the user manager or bus is unavailable, it is logged and the
+  extension keeps running in the direct spawn. The 2 GiB address-space
+  limit stays. The memory-hog acceptance test is not automated yet: CI has
+  no systemd user manager.
+
+Not shipped yet: no `dbus-talk` key (it is refused as an unknown key), and
+the Extensions window does not list the declared needs.
 
 Needs beyond the default are declared in the manifest. The keys are
 append-only and unknown keys are still refused:

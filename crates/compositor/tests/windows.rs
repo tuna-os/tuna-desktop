@@ -1946,6 +1946,41 @@ fn super_page_keys_switch_and_shift_moves_focused() {
     assert_eq!(f.manager.model().focused(), Some(f.id_b));
 }
 
+#[test]
+fn a_workspace_key_with_nowhere_to_go_notes_the_edge() {
+    let mut f = two_windows();
+    let chord = |f: &mut Fixture, key| {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, key);
+        release(&mut f.manager, &mut f.comp, key);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    // Super+PageUp on the first workspace goes nowhere: an edge before it.
+    chord(&mut f, PAGE_UP_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.take_edge_bump(), Some(-1));
+    assert_eq!(f.manager.take_edge_bump(), None);
+    // A key that switches notes nothing.
+    chord(&mut f, PAGE_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), 1);
+    assert_eq!(f.manager.take_edge_bump(), None);
+}
+
+/// The shell owns the workspace keys in its own session and reports an
+/// edge over the control socket: the manager hands it to the strip once,
+/// by sign, and a zero direction notes nothing (#1726).
+#[test]
+fn a_shell_reported_edge_is_the_next_bump() {
+    let mut f = two_windows();
+    f.manager.set_edge_bump(5);
+    assert_eq!(f.manager.take_edge_bump(), Some(1));
+    assert_eq!(f.manager.take_edge_bump(), None);
+    f.manager.set_edge_bump(-1);
+    assert_eq!(f.manager.take_edge_bump(), Some(-1));
+    f.manager.set_edge_bump(0);
+    assert_eq!(f.manager.take_edge_bump(), None);
+}
+
 /// One schedule tick's dynamic-workspace compaction, as the runtime
 /// runs it every frame after input and the control poll.
 fn tick_compaction(manager: &mut WindowManager) {
@@ -3193,6 +3228,72 @@ fn strip_geometry_gaps_overflow_and_advertise() {
         assert_eq!(f.manager.window_layout(*id), Some(WindowLayout::Floating));
         assert_eq!(f.manager.geometry(*id).unwrap(), *geo);
     }
+}
+
+#[test]
+fn strip_layout_settings_apply_live_to_gap_presets_and_centering() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let to_start = -f.manager.strip_offset();
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, to_start));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    let mut columns =
+        [f.id_a, f.id_b, f.id_c].map(|id| (f.manager.geometry(id).unwrap().loc.x, id));
+    columns.sort_by_key(|(x, _)| *x);
+    let focused = columns[1].1;
+    assert!(f.manager.focus(&mut f.comp.state, Some(focused)));
+
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        24,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    let initial = f.manager.geometry(focused).unwrap();
+    assert_eq!(
+        (initial.loc.x, initial.loc.y, initial.size.w),
+        (652, 56, 604)
+    );
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    let preset = f.manager.geometry(focused).unwrap();
+    assert_eq!(preset.size.w, 918, "the live preset list drives Super+R");
+
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        24,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::Always,
+    );
+    let centered = f.manager.geometry(focused).unwrap();
+    assert_eq!(f.manager.strip_offset(), 471.0);
+    assert_eq!(centered.loc.x, 181);
+
+    let to_start = -f.manager.strip_offset();
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, to_start));
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        700,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    let never_offset = f.manager.strip_offset();
+    assert_eq!(f.manager.geometry(focused).unwrap().size.w, 1);
+
+    let to_start = -f.manager.strip_offset();
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, to_start));
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        700,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::OnOverflow,
+    );
+    let overflow_centered = f.manager.geometry(focused).unwrap();
+    assert!(f.manager.strip_offset() < never_offset);
+    assert_eq!(overflow_centered.size.w, 1);
+    assert_eq!(overflow_centered.loc.x + overflow_centered.size.w / 2, 640);
 }
 
 #[test]
@@ -10044,6 +10145,26 @@ fn super_shift_w_cycles_open_window_position() {
             OpenWindowPosition::Right
         ]
     );
+}
+
+#[test]
+fn super_shift_w_asks_for_the_position_to_be_saved() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.take_position_writes().is_empty());
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    for _ in 0..2 {
+        press(&mut f.manager, &mut f.comp, W_KEYCODE);
+        release(&mut f.manager, &mut f.comp, W_KEYCODE);
+    }
+    assert_eq!(
+        f.manager.take_position_writes(),
+        vec![OpenWindowPosition::Left, OpenWindowPosition::Start]
+    );
+    // Applying the key (read back) writes nothing.
+    f.manager.set_open_window_position(OpenWindowPosition::End);
+    assert!(f.manager.take_position_writes().is_empty());
 }
 
 fn strip_titles(f: &Fixture) -> Vec<String> {

@@ -1423,6 +1423,25 @@ jobs:
         run: |
           shellcheck scripts/tuna-scroll-proof scripts/tuna-nested
           scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"
+      - name: Verify live scroll layout settings
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/scroll-layout-settings"
+          if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_apply_live_to_gap_presets_and_centering -- --exact > "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+            printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps and preset widths update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: scroll-layout-settings
+          path: ${{ runner.temp }}/scroll-layout-settings/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -2681,6 +2700,7 @@ jobs:
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
       - run: shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh
       - run: python3 scripts/lib/tuna-portal-artifact-tests.py
+      - run: python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
       - run: python3 scripts/lib/tuna-svg-resource-tests.py
       - run: python3 scripts/lib/tuna-nautilus-readiness-tests.py
       - name: Test packaged compositor with actual GNOME 51 portal consent
@@ -2782,6 +2802,11 @@ jobs:
           name: tuna-arch
           path: blur-package
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      # V-BACKGROUND-EFFECT: the ext_background_effect_v1 pixel-lifetime
+      # oracle (blur absent before the commit, present while the object
+      # lives, gone after destroy) against captured-pixel fixtures.
+      - run: sudo apt-get install -y --no-install-recommends python3-pil
+      - run: python3 scripts/lib/background-effect-oracle-tests.py
       - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/no-shell.sh
       - run: |
           mkdir -p blur-candidate
@@ -3872,7 +3897,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, pr-test-list, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, blur-parity, session-restore-gtk, native-core-apps]
+    needs: [select-lanes, check, pr-test-list, journey, desktop-proofs, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, portal-security, blur-parity, session-restore-gtk, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -3881,10 +3906,12 @@ jobs:
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
       && (needs.check.result == 'success' || needs.pr-test-list.result == 'success')
-      && needs.journey.result == 'success' && needs.gtk-shell.result == 'success'
+      && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
+      && needs.gtk-shell.result == 'success'
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
       && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
       && needs.marlin-vm.result == 'success' && needs.remote-security.result == 'success'
+      && needs.portal-security.result == 'success'
       && needs.blur-parity.result == 'success' && needs.session-restore-gtk.result == 'success'
       && needs.native-core-apps.result == (needs.select-lanes.outputs.core_apps == 'true' && 'success' || 'skipped')
       && contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger') }}
@@ -3900,6 +3927,10 @@ jobs:
         with:
           name: journey-shots
           path: ledger-in/journey
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: scroll-layout-settings
+          path: ledger-in/scroll-layout-settings
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -3940,6 +3971,10 @@ jobs:
         with:
           name: remote-security
           path: ledger-in/remote-security
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: portal-security
+          path: ledger-in/portal-security
       # V-CORE-APPS and its per-leg ids exist only in the join's assertions
       # file, written as pass only when the whole native Core matrix passed.
       - uses: actions/download-artifact@v8.0.2
@@ -3965,6 +4000,7 @@ jobs:
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --assertions ledger-in/journey/assertions.txt \
+            --assertions ledger-in/scroll-layout-settings/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
@@ -4023,6 +4059,7 @@ jobs:
             --assertions ledger-in/marlin-vm/app-integration/assertions.txt \
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
+            --assertions ledger-in/portal-security/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"
