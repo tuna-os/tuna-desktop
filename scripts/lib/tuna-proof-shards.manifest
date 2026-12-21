@@ -363,6 +363,9 @@ gtk-shell	assertions.txt	G-WS-DOTS-CLOCK
 gtk-shell	assertions.txt	G-WS-DOTS-POLICY
 gtk-shell	assertions.txt	G-WS-DOTS-SWIPE
 gtk-shell	assertions.txt	G-WS-DOTS-SWIPE-POLICY
+gtk-shell	assertions.txt	G-WS-EDGE-BUMP
+gtk-shell	assertions.txt	G-WS-EDGE-MOTION
+gtk-shell	assertions.txt	G-WS-EDGE-OFF
 gtk-shell	assertions.txt	G-WS-FIXED
 gtk-shell	assertions.txt	G-WS-INSERT
 gtk-shell	assertions.txt	G-WS-POPUP
@@ -475,6 +478,7 @@ gtk-shell	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 gtk-shell	greeter/assertions.txt	G-GREETER-POWER
+gtk-shell	greeter/assertions.txt	G-GREETER-USER-SESSION
 gtk-shell	greeter/assertions.txt	G-GREETER-READY
 gtk-shell	greeter/assertions.txt	G-GREETER-RECONNECT
 gtk-shell	greeter/assertions.txt	G-GREETER-SERVICES
@@ -773,6 +777,7 @@ journey-shots	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 journey-shots	greeter/assertions.txt	G-GREETER-POWER
+journey-shots	greeter/assertions.txt	G-GREETER-USER-SESSION
 journey-shots	greeter/assertions.txt	G-GREETER-READY
 journey-shots	greeter/assertions.txt	G-GREETER-RECONNECT
 journey-shots	greeter/assertions.txt	G-GREETER-SERVICES
@@ -1133,6 +1138,9 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-SWIPE-POLICY
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-BUMP
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-MOTION
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-FIXED
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-INSERT
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-POPUP

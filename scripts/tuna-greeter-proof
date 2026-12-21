@@ -36,6 +36,8 @@
 # datagram socket of this proof. Gates (assertions.txt carries the ID):
 #   G-GREETER-READY      the greeter's layer maps, the compositor sends
 #                        READY=1 once, the greeter registers with GDM
+#   G-GREETER-USER-SESSION tuna-greeter.service is conditioned on RUNNING_UNDER_GDM, so an
+#                        autologin user session never starts the login screen (#1842)
 #   G-GREETER-USER-LIST  the listed fixture users show (no system or locked
 #                        account), each a row with an avatar; ada's is her
 #                        AccountsService IconFile, on the list and her prompt
@@ -894,6 +896,11 @@ a11y_menu() { dump "$1" --press "Accessibility"; sleep 0.8; }
 a11y_toggle() { dump "$1" --press "$2"; sleep 0.8; }
 
 # --- A: the login screen comes up ---------------------------------------
+# #1842: an autologin user session must not start the login screen.
+CURRENT_GATE=G-GREETER-USER-SESSION
+grep -qFx 'ConditionEnvironment=RUNNING_UNDER_GDM=true' "$ROOT/share/systemd/user/tuna-greeter.service" ||
+    fail G-GREETER-USER-SESSION "tuna-greeter.service is not conditioned on GDM's greeter session"
+pass G-GREETER-USER-SESSION "tuna-greeter.service starts only where GDM sets RUNNING_UNDER_GDM"
 CURRENT_GATE=G-GREETER-READY
 cstate '.layers | any(.namespace == "tuna-greeter")' 120 || fail G-GREETER-READY "the greeter's layer never mapped"
 await_greeter "" 10 || fail G-GREETER-READY "no tuna-greeter child of the compositor"

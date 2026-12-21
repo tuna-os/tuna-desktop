@@ -12,6 +12,10 @@ OnFailureJobMode=replace-irreversibly
 CollectMode=inactive-or-failed
 RefuseManualStart=on
 RefuseManualStop=on
+# GDM sets RUNNING_UNDER_GDM in its greeter session only. An automatic login
+# (or a migrated account) that lands on gnome-login.target in a user session
+# must not start a login screen there: GDM refuses it with AccessDenied.
+ConditionEnvironment=RUNNING_UNDER_GDM=true
 
 After=gnome-session-manager.target
 

@@ -2058,6 +2058,63 @@ cstate '(.animation_clock_manual | not)' "slide clock resumed" || fail G-WORKSPA
 pass G-WORKSPACE-SLIDE "Super+Page_Down slides 250 ms (87.5% at 125 ms), a second press retargets from the drawn offset, fade-only crossfades and animations off switches instantly"
 sleep 1
 
+# Bump at the first workspace (#1726, gnome-shell!2537; ahead of GNOME, off
+# by default): Super+Page_Up where there is nothing before moves the strip
+# a short way past the edge and springs it back. The animation clock
+# freezes time so the offset is sampled exactly.
+edge_home="$(jq -r '.active_workspace' "$CSTATE")"
+cstate '.workspace_slide.edge_feedback == false and .workspace_slide.in_flight == null' "edge feedback off by default" ||
+    fail G-WS-EDGE-OFF "org.tuna.shell.workspaces edge-feedback is not off by default"
+edge_before="$(jq '.workspace_slide.history | length' "$CSTATE")"
+anim_clock 20000
+xdotool key super+Page_Up
+sleep 1
+anim_clock 20150
+sleep 1
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight == null and (.workspace_slide.history | length) == $edge_before" "no bump with the key off" ||
+    fail G-WS-EDGE-OFF "the strip moved at the first workspace with edge-feedback off: $(jq -c '.workspace_slide' "$CSTATE")"
+pass G-WS-EDGE-OFF "with edge-feedback off (the default) Super+Page_Up on the first workspace moves nothing, as in GNOME 51"
+
+tuna_gsettings_set org.tuna.shell.workspaces edge-feedback true
+cstate '.workspace_slide.edge_feedback' "edge feedback on" ||
+    fail G-WS-EDGE-BUMP "edge-feedback true did not reach the compositor"
+edge_dir=-1
+anim_clock 21000
+xdotool key super+Page_Up
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight.record.edge == $edge_dir and (.workspace_slide.in_flight | .position == .from_slot and .to_slot == .from_slot)" "bump started" ||
+    fail G-WS-EDGE-BUMP "Super+Page_Up on the first workspace did not start a bump: $(jq -c '.workspace_slide' "$CSTATE")"
+anim_clock 21150
+# Half way the view is at the peak, 0.04 of a workspace before the first.
+cstate '.workspace_slide.in_flight | ((.position - .from_slot) + 0.04 | . < 0.001 and . > -0.001)' "bump peak" ||
+    fail G-WS-EDGE-BUMP "the bump was not 0.04 workspaces past the edge at 150 ms: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-bump-peak.json"
+anim_clock 21300
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight == null and .workspace_slide.history[-1].edge == $edge_dir and .workspace_slide.history[-1].to == $edge_home" "bump settled" ||
+    fail G-WS-EDGE-BUMP "the bump did not spring back to the first workspace at 300 ms: $(jq -c '.workspace_slide' "$CSTATE")"
+slide_last >"$ARTIFACTS/workspace-edge-bump.json"
+pass G-WS-EDGE-BUMP "Super+Page_Up on the first workspace bumps the strip 0.04 workspaces past the edge and returns it exactly in 300 ms"
+
+# Reduced Motion: nothing moves, only the switcher popup shows.
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+cstate '.motion_policy == "fade-only"' "edge fade-only" ||
+    fail G-WS-EDGE-MOTION "reduced motion did not reach the compositor"
+edge_before="$(jq '.workspace_slide.history | length' "$CSTATE")"
+anim_clock 22000
+xdotool key super+Page_Up
+sleep 1
+anim_clock 22150
+sleep 1
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight == null and (.workspace_slide.history | length) == $edge_before" "no bump under reduced motion" ||
+    fail G-WS-EDGE-MOTION "the strip moved at the first workspace under Reduced Motion: $(jq -c '.workspace_slide' "$CSTATE")"
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
+cstate '.workspace_slide.edge_feedback == false and .motion_policy == "full"' "edge feedback restored" ||
+    fail G-WS-EDGE-MOTION "could not restore edge-feedback and motion"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '(.animation_clock_manual | not)' "edge clock resumed" || fail G-WS-EDGE-MOTION "the animation clock did not resume"
+pass G-WS-EDGE-MOTION "Reduced Motion keeps the strip still at the first workspace even with edge-feedback on"
+sleep 1
+
 # Exercise the normal three-finger handler with nested synthetic phases.
 # Physical touchpad/libinput qualification remains a separate hardware gate.
 swipe_sequence=100
@@ -2459,6 +2516,19 @@ swipe_timed update -90 40010
 cstate '.touchpad_swipe.active and .overview_open and .overview_progress == 1 and .overview_state > 1.299 and .overview_state < 1.301 and (.layers | any(.namespace == "tuna-shell-appgrid"))' "app grid held part way" ||
     fail G-SWIPE-APPGRID "a held swipe up from the window picker did not draw the app grid part way"
 snapshot_state "$CSTATE" "$ARTIFACTS/swipe-appgrid-held.json"
+# The shell's grid slides up with the fingers while it fades in (GNOME's
+# app display rises from below the monitor, overviewControls.js:113-134):
+# held 0.3 of the way it is partly opaque and partly shifted down. The
+# compositor logs the live opacity with three decimals and it lands a few
+# thousandths off 0.300 (0.302 on CI 50644455366), so the gate allows
+# 0.29-0.31 around 0.3 instead of matching the literal.
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-held opacity=" ||
+    fail G-SWIPE-APPGRID "the shell's grid was not drawn part way while the swipe held it"
+grid_swipe_held="$(tail -c +"$((grid_swipe_mark + 1))" "$LOG" | grep "grid-anim grid-swipe-held " | tail -1)"
+[ -n "$grid_swipe_held" ] ||
+    fail G-SWIPE-APPGRID "the shell's grid was not drawn part way while the swipe held it"
+echo "$grid_swipe_held" | awk '{ for (i = 1; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] } exit !(v["opacity"] >= 0.29 && v["opacity"] <= 0.31 && v["dy"] > 0 && v["dy"] < v["height"]) }' ||
+    fail G-SWIPE-APPGRID "a held swipe did not draw the grid part way up from below the monitor"
 swipe_timed update -60 40020
 cstate '.touchpad_swipe.active and .overview_state > 1.499 and .overview_state < 1.501' "app grid follows" ||
     fail G-SWIPE-APPGRID "the app grid stopped following the fingers"
@@ -2470,6 +2540,8 @@ cstate '.overview_open and .overview_state == 2 and .overview_app_grid and (.lay
     fail G-SWIPE-APPGRID "the swipe did not settle on the app grid"
 log_wait "$grid_swipe_mark" "grid-anim grid-swipe-in settle" ||
     fail G-SWIPE-APPGRID "the shell's grid did not ease in on the swipe's release"
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-rest shown=true opacity=1.000 dy=0.0" ||
+    fail G-SWIPE-APPGRID "the settled grid was not fully opaque and in place"
 snapshot_state "$CSTATE" "$ARTIFACTS/swipe-appgrid-settled.json"
 grid_swipe_mark="$(log_mark)"
 swipe_timed begin 0 41000
@@ -2484,6 +2556,8 @@ cstate '.overview_open and .overview_state == 1 and (.overview_app_grid | not)' 
     fail G-SWIPE-APPGRID "the swipe down did not come back to the window picker"
 log_wait "$grid_swipe_mark" "grid-anim grid-swipe-out" ||
     fail G-SWIPE-APPGRID "the shell's grid did not leave on the swipe's release"
+log_wait "$grid_swipe_mark" "grid-anim grid-swipe-rest shown=false" ||
+    fail G-SWIPE-APPGRID "the grid did not settle hidden after the swipe down"
 cstate '(.layers | any(.namespace == "tuna-shell-appgrid")) | not' "grid hidden" ||
     fail G-SWIPE-APPGRID "the app grid surface stayed mapped on the window picker"
 xdotool key Escape

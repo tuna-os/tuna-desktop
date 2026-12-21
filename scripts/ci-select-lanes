@@ -112,7 +112,7 @@ NEEDS = {
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
     "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
-                      "remote-security", "blur-parity", "session-restore-gtk"],
+                      "remote-security", "portal-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }
 
@@ -490,6 +490,11 @@ OWNED = [
     ("scripts/lib/tuna-drm-lease-probe.c", ["drm-smoke"]),
     ("scripts/tuna-portal-security", ["portal-security"]),
     ("scripts/lib/tuna-portal-artifact*", ["portal-security"]),
+    # V-GTK3-PORTAL: a GTK3 app's FileChooser journey through the portal.
+    ("scripts/lib/tuna-gtk3-portal-*", ["portal-security"]),
+    ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),
+    ("scripts/lib/tuna_picker_gtk3.py", ["portal-security"]),
+    ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
@@ -511,6 +516,12 @@ OWNED = [
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),
     ("scripts/lib/tuna-shell-blur.py", ["blur-parity"]),
     ("tests/blur-reference/*", ["blur-parity"]),
+    # The ext_background_effect_v1 pixel-lifetime oracle and the proof
+    # script and client that drive it (V-BACKGROUND-EFFECT, #1743).
+    ("scripts/tuna-background-effect-*", ["blur-parity"]),
+    ("scripts/lib/background_effect_oracle.py", ["blur-parity"]),
+    ("scripts/lib/background-effect-oracle-tests.py", ["blur-parity"]),
+    ("scripts/lib/tuna-background-effect-client.c", ["blur-parity"]),
     # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
@@ -601,6 +612,8 @@ NO_LANE = [
     # runs: by hand on a host with podman and KVM (P-AN-07, #1748).
     "tests/gnome-reference/run.sh",
     "tests/gnome-reference/overview-motion.js",
+    "tests/gnome-reference/workspace-motion.js",
+    ".github/workflows/gnome-motion-reference.yml",
 ]
 
 

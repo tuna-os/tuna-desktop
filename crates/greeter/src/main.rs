@@ -39,6 +39,7 @@ mod timed_login;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gio::prelude::*;
 use gtk4 as gtk;
@@ -186,9 +187,6 @@ struct Greeter {
     /// Automatic fallback selection when GDM's announced default session is
     /// missing or hidden (cleared on user change and explicit choice).
     fallback_session: RefCell<Option<String>>,
-    /// Set when GDM refuses `OpenSession` with `AccessDenied` (not a
-    /// greeter session); exits without a retry loop.
-    refused: Rc<Cell<bool>>,
     applying: Cell<bool>,
     registered: Cell<bool>,
     /// The panel, banner, logo, accessibility menu and keyboard.
@@ -196,7 +194,7 @@ struct Greeter {
 }
 
 impl Greeter {
-    fn new(app: &adw::Application, refused: Rc<Cell<bool>>) -> Rc<Self> {
+    fn new(app: &adw::Application) -> Rc<Self> {
         let policy = Policy::read();
         let multiplier = tuna_auth_prompt::parse_message_multiplier(
             std::env::var("GDM_MESSAGE_TIME_MULTIPLIER").ok().as_deref(),
@@ -453,7 +451,6 @@ impl Greeter {
             asking_username: Cell::new(false),
             chosen_session: RefCell::default(),
             fallback_session: RefCell::default(),
-            refused,
             applying: Cell::new(false),
             registered: Cell::new(false),
             _chrome: chrome,
@@ -1107,13 +1104,6 @@ impl Greeter {
         }
     }
 
-    fn refuse(&self) {
-        self.refused.set(true);
-        if let Some(app) = self.window.application() {
-            app.quit();
-        }
-    }
-
     /// Ask GDM for its channel and connect; retried until it works, and
     /// again whenever the channel closes (loginDialog.js
     /// `_ensureGreeterProxy`). GDM's `AccessDenied` on `OpenSession`
@@ -1128,11 +1118,20 @@ impl Greeter {
                     return;
                 };
                 match greeter.try_connect().await {
-                    Ok(()) => return,
+                    Ok(()) => {
+                        CONNECTED_ONCE.store(true, Ordering::Relaxed);
+                        return;
+                    }
                     Err(error) => {
                         eprintln!("tuna-greeter: GDM: {}", error.message());
-                        if !should_retry_open_session(&error) {
-                            greeter.refuse();
+                        let once = CONNECTED_ONCE.load(Ordering::Relaxed);
+                        if connect_failure(&error, once) == ConnectFailure::GiveUp {
+                            eprintln!(
+                                "tuna-greeter: GDM refuses a greeter in a logged-in session; exiting"
+                            );
+                            if let Some(app) = greeter.window.application() {
+                                app.quit();
+                            }
                             return;
                         }
                         drop(greeter);
@@ -1548,13 +1547,6 @@ fn session_to_start(signal: &Signal) -> Option<&str> {
     }
 }
 
-/// Whether a failed `Manager.OpenSession` should be retried: GDM's
-/// `AccessDenied` ("Can only be called before user is logged in") is a
-/// permanent authorization refusal, never a startup race or closed channel.
-fn should_retry_open_session(error: &glib::Error) -> bool {
-    !gdm::access_denied(error)
-}
-
 /// When GDM announces a default session (from AccountsService or
 /// `FallbackSession`) that is not among the offered user sessions (for
 /// instance an uninstalled desktop or `gnome-greeter`), pick `tuna` if
@@ -1601,12 +1593,10 @@ fn main() -> glib::ExitCode {
     i18n::init();
     let mode =
         initial_setup::Mode::from_env(std::env::var(initial_setup::MODE_ENV).ok().as_deref());
-    let refused = Rc::new(Cell::new(false));
     let app = adw::Application::builder()
         .application_id("org.tuna.Greeter")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    let app_refused = refused.clone();
     app.connect_activate(move |app| {
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
         if let Some(display) = gtk::gdk::Display::default() {
@@ -1633,16 +1623,33 @@ fn main() -> glib::ExitCode {
             SETUP_PANEL.with(|p| *p.borrow_mut() = Some(panel));
             return;
         }
-        let greeter = Greeter::new(app, app_refused.clone());
+        let greeter = Greeter::new(app);
         greeter.window.present();
         greeter.connect();
         GREETER.with(|g| *g.borrow_mut() = Some(greeter));
     });
-    let code = app.run_with_args::<&str>(&[]);
-    if refused.get() {
-        glib::ExitCode::FAILURE
+    app.run_with_args::<&str>(&[])
+}
+
+/// Whether this process has ever held a GDM channel.
+static CONNECTED_ONCE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ConnectFailure {
+    Retry,
+    GiveUp,
+}
+
+/// GDM answers `AccessDenied` ("Can only be called before user is logged
+/// in") to a greeter running inside a user session. That never changes, so
+/// the greeter exits instead of flooding GDM. Only the first connect is
+/// treated so: once a channel has worked, a later `AccessDenied` during a
+/// reconnect may be transient, and the login screen keeps retrying.
+fn connect_failure(error: &glib::Error, connected_once: bool) -> ConnectFailure {
+    if !connected_once && gdm::access_denied(error) {
+        ConnectFailure::GiveUp
     } else {
-        code
+        ConnectFailure::Retry
     }
 }
 
@@ -1662,6 +1669,23 @@ mod tests {
         let start = rest.find("<default>").unwrap() + "<default>".len();
         let end = rest.find("</default>").unwrap();
         rest[start..end].trim()
+    }
+
+    #[test]
+    fn a_first_connect_denied_by_gdm_gives_up_but_a_reconnect_retries() {
+        let denied = glib::Error::new(gio::DBusError::AccessDenied, "Can only be called");
+        assert_eq!(connect_failure(&denied, false), ConnectFailure::GiveUp);
+        assert_eq!(connect_failure(&denied, true), ConnectFailure::Retry);
+        let slow = glib::Error::new(gio::IOErrorEnum::TimedOut, "slow");
+        assert_eq!(connect_failure(&slow, false), ConnectFailure::Retry);
+    }
+
+    #[test]
+    fn the_greeter_unit_runs_only_in_gdms_greeter_session() {
+        let unit = include_str!("../../../share/systemd/user/tuna-greeter.service");
+        assert!(unit
+            .lines()
+            .any(|l| l.trim() == "ConditionEnvironment=RUNNING_UNDER_GDM=true"));
     }
 
     #[test]
@@ -2013,30 +2037,6 @@ mod tests {
         assert_eq!(normalize_version(Some("51.2.0"), "0.1.0"), "51.2.0");
         assert_eq!(normalize_version(Some(""), "0.1.0"), "0.1.0");
         assert_eq!(normalize_version(None, "0.1.0"), "0.1.0");
-    }
-
-    #[test]
-    fn access_denied_stops_open_session_retries() {
-        assert!(!should_retry_open_session(
-            &gio::DBusError::new_for_dbus_error(
-                "org.freedesktop.DBus.Error.AccessDenied",
-                "Can only be called before user is logged in",
-            )
-        ));
-        assert!(!should_retry_open_session(&glib::Error::new(
-            gio::DBusError::AccessDenied,
-            "denied",
-        )));
-        assert!(should_retry_open_session(
-            &gio::DBusError::new_for_dbus_error(
-                "org.freedesktop.DBus.Error.ServiceUnknown",
-                "GDM is not running",
-            )
-        ));
-        assert!(should_retry_open_session(&glib::Error::new(
-            gio::IOErrorEnum::TimedOut,
-            "timed out",
-        )));
     }
 
     #[test]
