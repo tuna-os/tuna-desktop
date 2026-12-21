@@ -162,9 +162,10 @@ Notes:
   at most 0.12; neither moves with animations off or Reduced Motion.
   Keys the shell owns (Ctrl+Alt+arrows, Super+Page_Up/Down) report their
   edge to the compositor with `WorkspaceEdge` (control 0.84). The nested
-  proof `G-WS-EDGE-STRETCH` records the swipe offset and return in
-  `workspace-edge-stretch.json`, and proves edge-feedback off holds at the
-  edge.
+  proof `G-WS-EDGE-STRETCH` saves the resisted swipe offset in
+  `workspace-edge-stretch.json`, then separately asserts that the released
+  swipe returns to the first workspace; it also proves edge-feedback off
+  holds at the edge.
 - **12**: the mockup's low-battery pop-ups stay with gsd-power. Only the
   indicator is in scope.
 
