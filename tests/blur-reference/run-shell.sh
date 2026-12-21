@@ -159,7 +159,10 @@ notified="$(gdbus call --session --dest org.freedesktop.Notifications \
     echo "shell blur: Notify failed (step: banner)" >&2
     exit 1
 }
-notification="$(printf '%s' "$notified" | tr -dc '0-9')"
+# gdbus prints the id as `(uint32 N,)`; stripping non-digits would keep
+# the 32 from the type as well ("321"), and CloseNotification would then
+# silently ignore the unknown id while the banner stays up.
+notification="$(printf '%s' "$notified" | sed -n 's/^.*uint32 \([0-9][0-9]*\).*$/\1/p')"
 [ -n "$notification" ] || {
     echo "shell blur: Notify returned no id: $notified (step: banner)" >&2
     exit 1
