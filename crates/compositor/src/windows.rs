@@ -5747,6 +5747,7 @@ impl WindowManager {
         self.sticky_motion(state, travelled);
         let (target, crossing) = self.pointer_pick(state, pos);
         if let Some(pointer) = self.pointer.clone() {
+            let before = pointer.current_focus();
             pointer.motion(
                 state,
                 target,
@@ -5755,6 +5756,15 @@ impl WindowManager {
                     serial: SERIAL_COUNTER.next_serial(),
                     time,
                 },
+            );
+            // A hidden cursor belongs to the surface that hid it (#1895).
+            let changed = pointer.current_focus() != before;
+            state.cursor_image = crate::cursor::Pointer::status_after_focus(
+                std::mem::replace(
+                    &mut state.cursor_image,
+                    smithay::input::pointer::CursorImageStatus::Hidden,
+                ),
+                changed,
             );
             // wl_seat v5+: clients act on pointer events only at a frame
             // boundary (GTK4 drops unframed clicks).

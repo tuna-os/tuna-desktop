@@ -122,10 +122,20 @@ png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 
 png += chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 open(sys.argv[1], "wb").write(png)
 PY
+# The session's wallpaper is a GNOME XML slideshow sitting in a long still
+# slide, as Bluefin's and Dakota's are: it must cost no wake of its own
+# until the slide ends.
+SLIDESHOW="${WALLPAPER%/*}/tuna-idle.xml"
+cat >"$SLIDESHOW" <<EOF
+<background>
+  <static><duration>3600.0</duration><file>$WALLPAPER</file></static>
+  <static><duration>3600.0</duration><file>$WALLPAPER</file></static>
+</background>
+EOF
 cat >"$ARTIFACTS/config/glib-2.0/settings/keyfile" <<EOF
 [org/gnome/desktop/background]
-picture-uri='file://$WALLPAPER'
-picture-uri-dark='file://$WALLPAPER'
+picture-uri='file://$SLIDESHOW'
+picture-uri-dark='file://$SLIDESHOW'
 EOF
 dbus-daemon --session --fork --print-address=1 --print-pid=1 >"$ARTIFACTS/dbus.txt"
 DBUS_SESSION_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/dbus.txt")"
