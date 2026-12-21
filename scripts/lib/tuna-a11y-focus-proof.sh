@@ -162,7 +162,8 @@ a11y_indicator_wait() {
 }
 
 a11y_shell_pid() {
-    _pid="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk || true)"
+    # A Nix package's shell runs as .tuna-shell-gtk-wrapped, cut to 15 bytes.
+    _pid="$(pgrep -P "$COMPOSITOR_PID" -x '\.?tuna-shell-gtk' || true)"
     case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
     echo "$_pid"
 }
