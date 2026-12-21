@@ -69,6 +69,39 @@ pub fn start_arguments(unit: &str, pid: u32) -> gio::glib::Variant {
     (unit, "fail", properties, auxiliary).to_variant()
 }
 
+/// Memory ceiling for an extension's scope (`MemoryMax`): 512 MiB.
+pub const EXTENSION_MEMORY_MAX: u64 = 512 * 1024 * 1024;
+/// Task ceiling for an extension's scope (`TasksMax`).
+pub const EXTENSION_TASKS_MAX: u64 = 256;
+/// CPU ceiling (`CPUQuotaPerSecUSec`): 100% of one CPU, in microseconds
+/// of CPU time per second.
+pub const EXTENSION_CPU_QUOTA_USEC: u64 = 1_000_000;
+
+/// Unit name for an extension process: `app-tuna-ext-<escaped id>-<pid>.scope`.
+pub fn extension_scope_name(id: &str, pid: u32) -> String {
+    format!("app-tuna-ext-{}-{pid}.scope", escape(id))
+}
+
+/// `StartTransientUnit`'s arguments for an extension's scope: the pid in
+/// `app.slice` with memory, task and CPU limits.
+pub fn extension_start_arguments(unit: &str, pid: u32) -> gio::glib::Variant {
+    use gio::glib::Variant;
+    let properties: Vec<(String, Variant)> = vec![
+        ("PIDs".into(), vec![pid].to_variant()),
+        ("Slice".into(), "app.slice".to_variant()),
+        ("CollectMode".into(), "inactive-or-failed".to_variant()),
+        ("Description".into(), "Tuna Desktop extension".to_variant()),
+        ("MemoryMax".into(), EXTENSION_MEMORY_MAX.to_variant()),
+        ("TasksMax".into(), EXTENSION_TASKS_MAX.to_variant()),
+        (
+            "CPUQuotaPerSecUSec".into(),
+            EXTENSION_CPU_QUOTA_USEC.to_variant(),
+        ),
+    ];
+    let auxiliary: Vec<(String, Vec<(String, Variant)>)> = Vec::new();
+    (unit, "fail", properties, auxiliary).to_variant()
+}
+
 fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -102,6 +135,39 @@ pub fn place(app_id: &str, pid: u32) {
         move |result| {
             if let Err(err) = result {
                 eprintln!("tuna-shell-host: app scope {unit}: {err}");
+            }
+        },
+    );
+}
+
+/// Move the just-spawned extension `pid` into its own resource-limited
+/// scope. Best effort and asynchronous: without the session slice or a
+/// user manager the extension keeps running where it was spawned.
+pub fn place_extension(id: &str, pid: u32) {
+    if pid == 0 || !enabled() {
+        return;
+    }
+    let bus = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        Ok(bus) => bus,
+        Err(err) => {
+            eprintln!("tuna-shell-host: extension scope: no session bus: {err}");
+            return;
+        }
+    };
+    let unit = extension_scope_name(id, pid);
+    bus.call(
+        Some("org.freedesktop.systemd1"),
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "StartTransientUnit",
+        Some(&extension_start_arguments(&unit, pid)),
+        Some(gio::glib::VariantTy::new("(o)").expect("static type")),
+        gio::DBusCallFlags::NONE,
+        5000,
+        gio::Cancellable::NONE,
+        move |result| {
+            if let Err(err) = result {
+                eprintln!("tuna-shell-host: extension scope {unit}: {err}");
             }
         },
     );
@@ -175,6 +241,46 @@ mod tests {
             Some("app-gnome-org.gnome.Nautilus-4242.scope")
         );
         assert_eq!(arguments.child_value(1).str(), Some("fail"));
+    }
+
+    #[test]
+    fn extension_scopes_are_named_and_escaped_like_app_scopes() {
+        assert_eq!(
+            extension_scope_name("org.tuna.extensions.Hello", 77),
+            "app-tuna-ext-org.tuna.extensions.Hello-77.scope"
+        );
+        assert_eq!(
+            extension_scope_name("a-b", 1),
+            format!("app-tuna-ext-{}-1.scope", escape("a-b"))
+        );
+        assert_eq!(
+            extension_scope_name("a-b", 1),
+            "app-tuna-ext-a\\x2db-1.scope"
+        );
+    }
+
+    #[test]
+    fn the_extension_scope_carries_the_four_limit_properties() {
+        let arguments = extension_start_arguments("app-tuna-ext-x-5.scope", 5);
+        assert_eq!(arguments.type_().as_str(), "(ssa(sv)a(sa(sv)))");
+        let properties = arguments.child_value(2);
+        let lookup = |name: &str| {
+            (0..properties.n_children())
+                .map(|i| properties.child_value(i))
+                .find(|p| p.child_value(0).str() == Some(name))
+                .map(|p| p.child_value(1).as_variant().expect("boxed value"))
+        };
+        assert_eq!(lookup("PIDs"), Some(vec![5u32].to_variant()));
+        assert_eq!(lookup("Slice"), Some("app.slice".to_variant()));
+        for (name, value) in [
+            ("MemoryMax", 512u64 * 1024 * 1024),
+            ("TasksMax", 256),
+            ("CPUQuotaPerSecUSec", 1_000_000),
+        ] {
+            let got = lookup(name).unwrap_or_else(|| panic!("{name} missing"));
+            assert_eq!(got.type_().as_str(), "t", "{name}");
+            assert_eq!(got.get::<u64>(), Some(value), "{name}");
+        }
     }
 
     #[test]

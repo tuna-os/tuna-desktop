@@ -39,6 +39,7 @@ mod timed_login;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gio::prelude::*;
 use gtk4 as gtk;
@@ -1090,9 +1091,22 @@ impl Greeter {
                     return;
                 };
                 match greeter.try_connect().await {
-                    Ok(()) => return,
+                    Ok(()) => {
+                        CONNECTED_ONCE.store(true, Ordering::Relaxed);
+                        return;
+                    }
                     Err(error) => {
                         eprintln!("tuna-greeter: GDM: {}", error.message());
+                        let once = CONNECTED_ONCE.load(Ordering::Relaxed);
+                        if connect_failure(&error, once) == ConnectFailure::GiveUp {
+                            eprintln!(
+                                "tuna-greeter: GDM refuses a greeter in a logged-in session; exiting"
+                            );
+                            if let Some(app) = greeter.window.application() {
+                                app.quit();
+                            }
+                            return;
+                        }
                         drop(greeter);
                         glib::timeout_future(RECONNECT).await;
                     }
@@ -1576,6 +1590,28 @@ fn main() -> glib::ExitCode {
     app.run_with_args::<&str>(&[])
 }
 
+/// Whether this process has ever held a GDM channel.
+static CONNECTED_ONCE: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ConnectFailure {
+    Retry,
+    GiveUp,
+}
+
+/// GDM answers `AccessDenied` ("Can only be called before user is logged
+/// in") to a greeter running inside a user session. That never changes, so
+/// the greeter exits instead of flooding GDM. Only the first connect is
+/// treated so: once a channel has worked, a later `AccessDenied` during a
+/// reconnect may be transient, and the login screen keeps retrying.
+fn connect_failure(error: &glib::Error, connected_once: bool) -> ConnectFailure {
+    if !connected_once && gdm::access_denied(error) {
+        ConnectFailure::GiveUp
+    } else {
+        ConnectFailure::Retry
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1592,6 +1628,23 @@ mod tests {
         let start = rest.find("<default>").unwrap() + "<default>".len();
         let end = rest.find("</default>").unwrap();
         rest[start..end].trim()
+    }
+
+    #[test]
+    fn a_first_connect_denied_by_gdm_gives_up_but_a_reconnect_retries() {
+        let denied = glib::Error::new(gio::DBusError::AccessDenied, "Can only be called");
+        assert_eq!(connect_failure(&denied, false), ConnectFailure::GiveUp);
+        assert_eq!(connect_failure(&denied, true), ConnectFailure::Retry);
+        let slow = glib::Error::new(gio::IOErrorEnum::TimedOut, "slow");
+        assert_eq!(connect_failure(&slow, false), ConnectFailure::Retry);
+    }
+
+    #[test]
+    fn the_greeter_unit_runs_only_in_gdms_greeter_session() {
+        let unit = include_str!("../../../share/systemd/user/tuna-greeter.service");
+        assert!(unit
+            .lines()
+            .any(|l| l.trim() == "ConditionEnvironment=RUNNING_UNDER_GDM=true"));
     }
 
     #[test]
