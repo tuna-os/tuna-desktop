@@ -164,8 +164,7 @@ EOF_NL_NAMED_REG
     wait "$CURSOR_PID" 2>/dev/null || true
     CURSOR_PID=""
     # Inherited from the caller's cursor proof setup.
-    # shellcheck disable=SC2154
-    cstate ".windows | length == $cursor_windows" "night light probe closed" ||
+    cstate ".windows | length == ${cursor_windows:?}" "night light probe closed" ||
         nl_fail "the night light cursor probe did not close"
 
     nl_restore
