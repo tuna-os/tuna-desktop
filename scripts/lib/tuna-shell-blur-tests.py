@@ -49,9 +49,11 @@ PLAIN = frame()
 
 
 class OnScreenKeyboard(unittest.TestCase):
-    def verdict(self, on=BLURRED, off=OPAQUE, on_meta=None, off_meta=None):
+    def verdict(self, on=BLURRED, off=OPAQUE, disabled=OPAQUE,
+                on_meta=None, off_meta=None, disabled_meta=None):
         return judge.judge_osk(on_meta or meta(), off_meta or meta(region=False),
-                               on, off, PLAIN)[0]
+                               disabled_meta or meta(region=False),
+                               on, off, disabled, PLAIN)[0]
 
     def test_a_blurred_keyboard_that_turns_opaque_passes(self):
         self.assertTrue(self.verdict())
@@ -70,6 +72,16 @@ class OnScreenKeyboard(unittest.TestCase):
 
     def test_a_keyboard_gone_with_the_switch_off_fails(self):
         self.assertFalse(self.verdict(off=PLAIN, off_meta=meta(shown=False)))
+
+    def test_a_region_that_stays_with_the_blur_disabled_fails(self):
+        self.assertFalse(self.verdict(disabled_meta=meta()))
+
+    def test_a_keyboard_left_translucent_with_the_blur_disabled_fails(self):
+        self.assertFalse(self.verdict(disabled=TINT_ONLY))
+        self.assertFalse(self.verdict(disabled=BLURRED))
+
+    def test_a_keyboard_gone_with_the_blur_disabled_fails(self):
+        self.assertFalse(self.verdict(disabled=PLAIN, disabled_meta=meta(shown=False)))
 
     def test_a_keyboard_that_never_showed_fails(self):
         self.assertFalse(self.verdict(on=PLAIN, on_meta=meta(shown=False)))

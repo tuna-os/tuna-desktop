@@ -395,6 +395,15 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
     css
 }
 
+/// The stylesheet to load now, or `None` before any part was blurred.
+/// Once one is `loaded` it is replaced even when nothing is blurred any
+/// more: the pop-ups' rules have no [`BLURRED`] class to lose, so they
+/// would stay translucent. What is left then only applies to
+/// [`BLURRED`] parts, and lets the bar fade to opaque.
+fn stylesheet(blurred: &Blurred, look: Look, loaded: bool) -> Option<String> {
+    (loaded || *blurred != Blurred::default()).then(|| css_for(blurred, look))
+}
+
 /// The bar's, the dash's and quick settings' rules at Mutter's look.
 #[cfg(test)]
 fn css() -> String {
@@ -958,8 +967,7 @@ impl ShellBlur {
             brightness: f64::from(self.part_style(self.bms.panel.as_ref()).1) / 1000.0,
             dash_transparent: crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
         };
-        if blurred != Blurred::default() {
-            let rules = css_for(&blurred, look);
+        if let Some(rules) = stylesheet(&blurred, look, self.style.get().is_some()) {
             let provider = self.style.get_or_init(|| {
                 let provider = gtk::CssProvider::new();
                 if let Some(display) = gtk::gdk::Display::default() {
@@ -1468,6 +1476,41 @@ mod tests {
         );
         assert!(!dim.contains("rgba(0, 0, 0, 0.72)"));
         assert!(dim.contains("rgba(0, 0, 0, 0.534)"), "{dim}");
+    }
+
+    #[test]
+    fn turning_blur_off_live_replaces_the_popups_rules() {
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..SUPPORTED
+        };
+        let disabled = Prefs {
+            enabled: false,
+            ..ON
+        };
+        for off in [blurred(ON, high_contrast), blurred(disabled, SUPPORTED)] {
+            assert_eq!(
+                stylesheet(&off, Look::default(), false),
+                None,
+                "nothing is loaded before a part is blurred"
+            );
+            let css = stylesheet(&off, Look::default(), true)
+                .expect("the stylesheet of the blurred shell is replaced");
+            // Every rule left that blurs or tints needs the class the
+            // bar, the dash and quick settings lose.
+            for rule in css.split_inclusive('}') {
+                assert!(
+                    rule.contains(".tuna-blur") || !rule.contains("background-color:"),
+                    "{rule}"
+                );
+                assert!(
+                    rule.contains(".tuna-blur") || !rule.contains("backdrop-filter:"),
+                    "{rule}"
+                );
+            }
+            // The bar still fades to opaque.
+            assert!(css.contains("window.tuna-panel > box {\n  transition:"));
+        }
     }
 
     #[test]

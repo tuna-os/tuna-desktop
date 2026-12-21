@@ -2491,8 +2491,9 @@ overview, near, on-again and off-again):
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a click into a GTK
   entry opens `tuna-osk`, whose layer commits a blur region; the stripes
   behind its keyless side margins are blurred (mean step under 16; the tint
-  alone leaves 51) with 4.5:1 for white text. `popup blur-keyboard false`
-  removes the region and leaves the keyboard showing, opaque. Its judge is
+  alone leaves 51) with 4.5:1 for white text. `popup blur-keyboard false`,
+  and then disabling the whole blur live, each remove the region and leave
+  the keyboard showing, opaque. Its judge is
   unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
 
 Run it all locally on a build with `mkdir -p

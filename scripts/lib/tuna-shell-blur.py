@@ -5,10 +5,9 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again and off-again (run-shell.sh),
-plus datemenu, banner, banner-off, osk and osk-off,
-shell-compositor.log (with the shell's
-WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the
-key was set). The wallpaper is one-pixel black and white columns at scale
+plus datemenu, banner, banner-off, osk, osk-off and osk-disabled,
+shell-compositor.log (with the shell's WAYLAND_DEBUG=client requests)
+and shell-off.offset (its size when the key was set). The wallpaper is one-pixel black and white columns at scale
 1, so a bar pixel shows whether the blur covers it: unblurred, neighbours
 differ by the stripes' full step through the bar's tint; blurred, they
 average out.
@@ -36,8 +35,9 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       region
   G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
                       behind its keyless margins are blurred, with white
-                      text at 4.5:1; blur-keyboard false removes the region
-                      and leaves the keyboard showing, opaque
+                      text at 4.5:1; blur-keyboard false, and disabling the
+                      whole blur live, each remove the region and leave the
+                      keyboard showing, opaque
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
 Exits nonzero when a gate fails.
 """
@@ -81,7 +81,7 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off", "osk", "osk-off")
+EXTRA = ("on-again", "datemenu", "banner", "banner-off", "osk", "osk-off", "osk-disabled")
 
 
 def luminance(value):
@@ -135,35 +135,42 @@ def keyboard_margins(rect):
     return [[x, y, width // 8, height], [x + width - width // 8, y, width // 8, height]]
 
 
-def judge_osk(on_meta, off_meta, on, off, plain):
-    """G-SHELL-BLUR-OSK: (passed, report, text) from the osk and osk-off
-    layers and frames and an unblurred frame of the same wallpaper. The
-    keys are opaque and the 80% tint alone cuts the stripes' step to 51,
+def judge_osk(on_meta, off_meta, disabled_meta, on, off, disabled, plain):
+    """G-SHELL-BLUR-OSK: (passed, report, text) from the osk, osk-off and
+    osk-disabled layers and frames and an unblurred frame of the same
+    wallpaper. The keys are opaque and the 80% tint alone cuts the stripes' step to 51,
     so it reads the keyless margins against the absolute SMOOTH."""
     layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-osk"]
-              for meta in (on_meta, off_meta)]
+              for meta in (on_meta, off_meta, disabled_meta)]
     shown = [len(found) == 1 for found in layers]
     region = regions_of(on_meta, "tuna-osk")
     region_off = regions_of(off_meta, "tuna-osk")
+    region_disabled = regions_of(disabled_meta, "tuna-osk")
     margins = keyboard_margins(layers[0][0]["rect"]) if shown[0] else []
     step, grey = region_stats(on, margins)
     off_step, off_grey = region_stats(off, margins)
+    disabled_step, disabled_grey = region_stats(disabled, margins)
     plain_step, _ = region_stats(plain, margins)
     report = {"regions": region, "regions_when_off": region_off,
               "shown": shown[0], "shown_when_off": shown[1], "margins": margins,
               "mean_step": step, "median_grey": grey, "off_mean_step": off_step,
-              "off_median_grey": off_grey, "unblurred_mean_step": plain_step}
-    # With the switch off the margins are the flat opaque background: no
-    # key reaches them, and the blurred stripes show through as lighter.
-    ok = all(shown) and bool(region) and not region_off and step is not None \
+              "off_median_grey": off_grey, "regions_when_disabled": region_disabled,
+              "shown_when_disabled": shown[2], "disabled_mean_step": disabled_step,
+              "disabled_median_grey": disabled_grey, "unblurred_mean_step": plain_step}
+    # With the switch or the whole blur off the margins are the flat
+    # opaque background: no key reaches them, and the blurred stripes show through as lighter.
+    ok = all(shown) and bool(region) and not region_off and not region_disabled \
+        and step is not None \
         and plain_step > SHARP and step < SMOOTH \
         and off_step < 1 and grey > off_grey \
+        and disabled_step < 1 and grey > disabled_grey \
         and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
     text = (f"the tuna-osk layer commits a blur region ({len(region)} rectangles), the stripes "
             f"behind its keyless margins are blurred (mean step {round(step or 0, 2)} against "
             f"{round(plain_step or 0, 2)} unblurred), white text keeps {TEXT_CONTRAST}:1 (median "
             f"grey {grey}), and blur-keyboard false removes the region from the keyboard still "
-            f"showing (shown {shown[1]}, opaque grey {off_grey})")
+            f"showing (shown {shown[1]}, opaque grey {off_grey}), as does disabling the blur live "
+            f"(shown {shown[2]}, opaque grey {disabled_grey})")
     return ok, report, text
 
 
@@ -299,8 +306,9 @@ def main():
             f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
             f"{banner_grey}) and the switch removes the region")
     osk_ok, report["osk"], osk_text = judge_osk(
-        extra_meta["osk"], extra_meta["osk-off"],
-        extra_img["osk"], extra_img["osk-off"], extra_img["on-again"])
+        extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
+        extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],
+        extra_img["on-again"])
     verdict("G-SHELL-BLUR-OSK", osk_ok, osk_text)
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:

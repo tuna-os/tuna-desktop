@@ -17,6 +17,7 @@
 #   banner-off    the banner still showing, blur-notifications false
 #   osk           the on-screen keyboard showing
 #   osk-off       the keyboard still showing, blur-keyboard false
+#   osk-disabled  the keyboard still showing, the whole blur disabled live
 #   off-again     disabled while the shell runs
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -208,11 +209,15 @@ gsettings set org.tuna.shell.blur-my-shell.popup blur-keyboard false
 wait_for "[$OSK | .blur_region] == [null]" "osk-off: the switch removes the region, the keyboard stays"
 capture osk-off
 gsettings reset org.tuna.shell.blur-my-shell.popup blur-keyboard
+wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: the region is back with the switch"
+# The whole blur off while the keyboard shows: its region goes too.
+gsettings set org.tuna.shell.blur enabled false
+wait_for "[$OSK | .blur_region] == [null]" "osk-disabled: disabling the blur removes the region, the keyboard stays"
+capture osk-disabled
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
 wait_for "[$OSK] | length == 0" "osk: the keyboard closes with the setting"
 kill "$client"
 wait_for ".windows | length == 0" "osk: the entry window is gone"
-gsettings set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again
 grep -h 'tuna-shell-gtk: shell blur' "$OUT/shell-compositor.log" >"$OUT/shell-blur-states.txt" || true

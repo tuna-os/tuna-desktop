@@ -258,7 +258,8 @@ region and smooths the stripes), G-SHELL-BLUR-BANNER (a notification
 makes `tuna-shell-banners` commit a region, white text keeps 4.5:1, and
 `blur-my-shell/popup blur-notifications false` removes the region), and
 G-SHELL-BLUR-OSK (the `tuna-osk` layer commits a region, white text keeps
-4.5:1, and `blur-my-shell/popup blur-keyboard false` removes it).
+4.5:1, and `blur-my-shell/popup blur-keyboard false` or disabling the blur live
+removes it).
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.
