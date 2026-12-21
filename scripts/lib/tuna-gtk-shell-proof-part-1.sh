@@ -216,8 +216,10 @@ qs_editor_proof() {
         "$ARTIFACTS/a11y-qs-after-restart.json")"
     night_index="$(jq -r '[.[] | select(.showing and .role == "toggle button") | .name] | index("Night Light")' \
         "$ARTIFACTS/a11y-qs-after-restart.json")"
-    [ "$dark_index" != null ] && [ "$night_index" != null ] && [ "$dark_index" -lt "$night_index" ] ||
+    if [ "$dark_index" = null ] || [ "$night_index" = null ] ||
+        [ "$dark_index" -ge "$night_index" ]; then
         fail G-QS-EDIT "the reordered layout did not return after the shell restart"
+    fi
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-editor-after-restart.json" 20 \
         --press "Edit Quick Settings" ||
         fail G-QS-EDIT "could not reopen the editor after the shell restart"
