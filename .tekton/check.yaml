@@ -40,8 +40,6 @@ spec:
         spec:
           accessModes: [ReadWriteOnce]
           resources: {requests: {storage: 4Gi}}
-    - name: cache
-      persistentVolumeClaim: {claimName: tuna-desktop-cache}
   pipelineSpec:
     params:
       - {name: repo_url}
@@ -50,12 +48,10 @@ spec:
       - {name: target_branch}
     workspaces:
       - {name: source}
-      - {name: cache}
     tasks:
       - name: check
         workspaces:
           - {name: source, workspace: source}
-          - {name: cache, workspace: cache}
         params:
           - {name: repo_url, value: $(params.repo_url)}
           - {name: revision, value: $(params.revision)}
@@ -69,10 +65,16 @@ spec:
             - {name: target_branch}
           workspaces:
             - {name: source}
-            - {name: cache}
           volumes:
             - name: dshm
               emptyDir: {medium: Memory, sizeLimit: 2Gi}
+            # The cache (rustup, cargo registry, apt archives, tools, target
+            # slots) is a directory at the same path on every node, so Kueue
+            # can admit a run to whichever node has room (one ResourceFlavor
+            # per node, karnataka first; tuna-os/cluster) and the run uses
+            # that node's copy. An RWO PVC pinned every run to one node.
+            - name: cache
+              hostPath: {path: /var/lib/tuna-ci-cache/tuna-desktop, type: DirectoryOrCreate}
           stepTemplate:
             # Ubuntu 24.04 (GitHub's ubuntu-24.04) with the runner image's
             # apt packages baked in (.tekton/ci-image, built by
@@ -83,14 +85,15 @@ spec:
             workingDir: $(workspaces.source.path)
             volumeMounts:
               - {name: dshm, mountPath: /dev/shm}
+              - {name: cache, mountPath: /workspace/cache}
             env:
               - {name: REPO, value: $(params.repo_url)}
               - {name: REV, value: $(params.revision)}
               - {name: EVENT, value: $(params.event)}
               - {name: TARGET, value: $(params.target_branch)}
-              - {name: CI_PAC_CACHE, value: $(workspaces.cache.path)}
-              - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
-              - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
+              - {name: CI_PAC_CACHE, value: /workspace/cache}
+              - {name: RUSTUP_HOME, value: /workspace/cache/rustup}
+              - {name: CARGO_HOME, value: /workspace/cache/cargo-home}
               - {name: CARGO_INCREMENTAL, value: "0"}
               # The cluster's shared Rust compile cache (sccache's WebDAV
               # backend in namespace build-cache), keyed under this repo.
