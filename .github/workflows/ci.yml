@@ -2810,7 +2810,7 @@ jobs:
       # V-BACKGROUND-EFFECT: fixture tests and a real compositor capture
       # prove blur absent before commit, present while the object lives,
       # and gone after destroy.
-      - run: sudo apt-get install -y --no-install-recommends python3-pil
+      - run: sudo apt-get install -y --no-install-recommends python3-pil jq
       - run: python3 scripts/lib/background-effect-oracle-tests.py
       - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
       - run: |

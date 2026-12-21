@@ -210,5 +210,79 @@ class LaneTests(unittest.TestCase):
                 self.assertTrue(status.startswith(f"exit_code={expected}\nreason={reason}"), status)
 
 
+# Stand in for the programs tests/blur-reference/run-background-effect.sh
+# starts. The compositor stub opens the overview, for good, when the pointer
+# enters its 8px hot corner, as the nested tuna-compositor does (windows.rs
+# `HOT_CORNER_PX`), and starts with the pointer sprite at the centre.
+HARNESS_STUBS = {
+    "bin/Xvfb": "#!/bin/sh\nexec sleep 60\n",
+    "bin/xdotool": """#!/bin/sh
+case "$1" in
+    search) echo 7 ;;
+    mousemove) shift; echo "$*" >>"$OUT/moves" ;;
+esac
+""",
+    "scripts/tuna-background-effect-client-build": "#!/bin/sh\n",
+    "compositor": """#!/usr/bin/env python3
+import json, os, socket, time
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(os.path.join(os.environ["XDG_RUNTIME_DIR"], "tuna-blur"))
+moves, state = os.path.join(os.environ["OUT"], "moves"), os.environ["TUNA_COMPOSITOR_STATE"]
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    path = []
+    if os.path.exists(moves) and not os.environ.get("STUB_DEAF"):
+        with open(moves) as lines:
+            path = [[float(v) for v in line.split()[-2:]] for line in lines if line.endswith("\\n")]
+    with open(state + ".new", "w") as out:
+        json.dump({"windows": [], "pointer_position": path[-1] if path else [960, 600],
+                   "overview_open": any(x < 8 and y < 8 for x, y in path)}, out)
+    os.replace(state + ".new", state)
+    time.sleep(.02)
+""",
+    "scripts/tuna-background-effect-proof": """#!/bin/sh
+cp "$TUNA_COMPOSITOR_STATE" "$OUT/state-at-proof.json"
+""",
+}
+
+
+class HarnessTests(unittest.TestCase):
+    """run-background-effect.sh hands the proof an undisturbed desktop."""
+
+    def harness(self, **env):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in HARNESS_STUBS.items():
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(text)
+                path.chmod(0o755)
+            out = root / "out"
+            reference = Path(__file__).resolve().parents[2] / "tests/blur-reference"
+            run = subprocess.run(
+                [str(reference / "run-background-effect.sh")],
+                env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "OUT": str(out),
+                     "BREF": str(reference), "SCRIPTS": str(root / "scripts"),
+                     "COMPOSITOR": str(root / "compositor"),
+                     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent", **env},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
+            state = out / "state-at-proof.json"
+            return run, json.loads(state.read_text()) if state.exists() else None
+
+    def test_pointer_neither_opens_the_overview_nor_covers_the_window(self):
+        run, state = self.harness()
+        self.assertEqual(run.returncode, 0, run.stdout)
+        self.assertFalse(state["overview_open"], "the hot corner opened the overview")
+        x, y = state["pointer_position"]
+        self.assertFalse(abs(x - 960) < W and abs(y - 600) < H, f"pointer over the window at {x}, {y}")
+
+    def test_unparked_pointer_fails_with_the_cause_last(self):
+        run, state = self.harness(STUB_DEAF="1")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIsNone(state, "the proof ran with the pointer over the window")
+        self.assertRegex(run.stdout.splitlines()[-1],
+                         r"^background-effect: the pointer was not parked.*960")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2458,15 +2458,17 @@ candidate compositor output pixels at scale 1, checking the effect before
 commit, while its object lives and after destruction. The baseline capture
 repeats, for up to about 15 seconds, until the window-open animation has
 settled: the window is found unscaled and two consecutive captures hold the
-same pixels inside it. The capture is blocking: one that fails, is
-unsupported or lacks a lifetime assertion fails blur-parity. Run the
-complete gate locally with
-`scripts/tuna-blur-parity --candidate cand --out blur-artifacts` (requires
-podman); the captures and `result.json` are in
-`blur-artifacts/background-effect/`, and `background-effect-status.txt` in
-the blur-parity artifact holds the outcome (`exit_code`) and its `reason`,
-which a failed run also prints as its last line. `assertions.txt` records
-`G-BACKGROUND-EFFECT-LIFETIME` as pass or fail.
+same pixels inside it. The harness first parks the pointer in the
+bottom-right corner: its sprite starts over the window, and the top-left hot
+corner would open the overview, which scales the window. The capture is
+blocking: one that fails, is unsupported or lacks a lifetime assertion fails
+blur-parity. Run the complete gate locally with `scripts/tuna-blur-parity
+--candidate cand --out blur-artifacts` (requires podman); the captures and
+`result.json` are in `blur-artifacts/background-effect/`, and
+`background-effect-status.txt` in the blur-parity artifact holds the outcome
+(`exit_code`) and its `reason`, which a failed run also prints as its last
+line. `assertions.txt` records `G-BACKGROUND-EFFECT-LIFETIME` as pass or
+fail.
 
 The same lane then proves Tuna's opt-in shell blur
 (`org.tuna.shell.blur`, [settings map](settings-map.md#tuna-desktop-shell-settings)):
