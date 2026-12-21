@@ -489,6 +489,13 @@ const EDGE_LEFT: u32 = 4;
 const EDGE_RIGHT: u32 = 8;
 /// Smallest size an interactive resize may reach.
 pub const MIN_WINDOW_SIZE: (i32, i32) = (120, 80);
+/// niri's `dnd-edge-view-scroll` trigger width: how close to the output's
+/// side edge a client drag scrolls the view.
+const DND_EDGE_TRIGGER: f64 = 30.0;
+
+/// niri's `dnd-edge-view-scroll` maximum speed, in px/s, at the very edge.
+const DND_EDGE_SPEED: f64 = 1500.0;
+
 /// Distance from the top/side edge that snaps a dropped window.
 pub const SNAP_EDGE_PX: f64 = 2.0;
 /// Mutter's `MAX_UNMAXIMIZED_WINDOW_AREA` (window-private.h:212, mutter
@@ -759,6 +766,10 @@ pub struct WindowManager {
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
     strip_edge_first_frame: bool,
+    /// Where a client drag-and-drop is, and the work area it scrolls
+    /// within, while one runs over the active scroll-mode workspace
+    /// (niri's `dnd-edge-view-scroll`); set each tick by the runtime.
+    client_dnd_edge: Option<(Point<f64, Logical>, Rectangle<i32, Logical>)>,
     /// Width choice per strip column ([`ManagedWindow::strip_column`]):
     /// Super+R preset slot or a pointer-resized fixed width. Columns
     /// with no member left drop their entry.
@@ -873,6 +884,18 @@ pub struct WindowManager {
     mosaic: mosaic::Mosaic,
     /// Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
     launcher_app_ids: HashSet<String>,
+}
+
+/// Where strip edge scrolling reads its input from: the pointer position,
+/// the work area it scrolls within, the workspace it belongs to, the
+/// trigger width, and the speed in px/s. A strip move keeps its own band
+/// and speed; a client drag follows niri's defaults.
+struct StripEdgeSource {
+    pos: Point<f64, Logical>,
+    work: Rectangle<i32, Logical>,
+    workspace: u32,
+    trigger: f64,
+    speed: f64,
 }
 
 impl WindowManager {
@@ -1163,6 +1186,7 @@ impl WindowManager {
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
+            client_dnd_edge: None,
             strip_widths: HashMap::new(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
@@ -8808,35 +8832,72 @@ impl WindowManager {
         .max(0) as f64
     }
 
+    /// Tell the strip where a client drag-and-drop is (`None` when none
+    /// runs, or when the overview or a shell drag owns it), so the view
+    /// scrolls at the output edge as niri's `dnd-edge-view-scroll` does.
+    pub fn set_client_dnd_edge(&mut self, state: &State, active: bool) {
+        self.client_dnd_edge = active.then(|| (self.client_dnd_pos(state), Self::work_area(state)));
+    }
+
+    /// Edge scrolling at the pointer. A strip move keeps its own band and
+    /// speed; a client drag follows niri's defaults.
+    fn strip_edge_source(&self) -> Option<StripEdgeSource> {
+        if self.mode != SessionMode::Scroll || self.overview_open || self.workspace_slide.running()
+        {
+            return None;
+        }
+        if let Some(PointerGrab::StripMove { owner, .. }) = self.grab {
+            if self.model.active_workspace() != owner.workspace
+                || !self.windows.get(&owner.id).is_some_and(|window| {
+                    window.layout == WindowLayout::Strip
+                        && !window.minimized
+                        && window.surface.alive()
+                })
+                || !self
+                    .model
+                    .window(owner.id)
+                    .is_some_and(|entry| entry.workspace == owner.workspace)
+            {
+                return None;
+            }
+            return Some(StripEdgeSource {
+                pos: self.pointer_pos,
+                work: owner.work,
+                workspace: owner.workspace,
+                trigger: 10.0,
+                speed: 50.0,
+            });
+        }
+        if self.grab.is_some() {
+            return None;
+        }
+        let (pos, work) = self.client_dnd_edge?;
+        Some(StripEdgeSource {
+            pos,
+            work,
+            workspace: self.model.active_workspace(),
+            trigger: DND_EDGE_TRIGGER,
+            speed: DND_EDGE_SPEED,
+        })
+    }
+
     fn strip_pointer_edge_pressure(&self) -> f64 {
-        let Some(PointerGrab::StripMove { owner, .. }) = self.grab else {
+        let Some(source) = self.strip_edge_source() else {
             return 0.0;
         };
-        if self.mode != SessionMode::Scroll
-            || self.overview_open
-            || self.workspace_slide.running()
-            || self.model.active_workspace() != owner.workspace
-            || !self.windows.get(&owner.id).is_some_and(|window| {
-                window.layout == WindowLayout::Strip && !window.minimized && window.surface.alive()
-            })
-            || !self
-                .model
-                .window(owner.id)
-                .is_some_and(|entry| entry.workspace == owner.workspace)
-            || !self.pointer_pos.x.is_finite()
-            || !self.pointer_pos.y.is_finite()
-            || owner.work.size.w <= 0
-            || owner.work.size.h <= 0
-        {
+        let StripEdgeSource {
+            pos, work, trigger, ..
+        } = source;
+        if !pos.x.is_finite() || !pos.y.is_finite() || work.size.w <= 0 || work.size.h <= 0 {
             return 0.0;
         }
-        let x = self.pointer_pos.x - f64::from(owner.work.loc.x);
-        let y = self.pointer_pos.y - f64::from(owner.work.loc.y);
-        if y < 0.0 || y >= f64::from(owner.work.size.h) {
+        let x = pos.x - f64::from(work.loc.x);
+        let y = pos.y - f64::from(work.loc.y);
+        if y < 0.0 || y >= f64::from(work.size.h) {
             return 0.0;
         }
-        let width = f64::from(owner.work.size.w);
-        let band = 10.0_f64.min(width / 2.0);
+        let width = f64::from(work.size.w);
+        let band = trigger.min(width / 2.0);
         let x = x.clamp(0.0, width);
         let pressure = if x < band {
             -(band - x) / band
@@ -8846,7 +8907,7 @@ impl WindowManager {
             0.0
         };
         if (pressure < 0.0 && self.strip_offset <= 0.0)
-            || (pressure > 0.0 && self.strip_offset >= self.strip_edge_max(owner.work))
+            || (pressure > 0.0 && self.strip_offset >= self.strip_edge_max(work))
         {
             0.0
         } else {
@@ -8892,11 +8953,17 @@ impl WindowManager {
         if moving_dt == 0.0 {
             return true;
         }
-        let Some(PointerGrab::StripMove { owner, .. }) = self.grab else {
+        let Some(source) = self.strip_edge_source() else {
             return false;
         };
+        let StripEdgeSource {
+            work,
+            workspace,
+            speed,
+            ..
+        } = source;
         let old = self.strip_offset;
-        let next = (old + pressure * 50.0 * moving_dt).clamp(0.0, self.strip_edge_max(owner.work));
+        let next = (old + pressure * speed * moving_dt).clamp(0.0, self.strip_edge_max(work));
         let shift = (next.round() as i32).saturating_sub(old.round() as i32);
         self.strip_offset = next;
         // View translation does not configure a new client size. Restrict it
@@ -8906,7 +8973,7 @@ impl WindowManager {
                 && self
                     .model
                     .window(*id)
-                    .is_some_and(|entry| entry.workspace == owner.workspace)
+                    .is_some_and(|entry| entry.workspace == workspace)
             {
                 window.geometry.loc.x = window.geometry.loc.x.saturating_sub(shift);
             }
