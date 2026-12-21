@@ -92,6 +92,13 @@ spec:
               - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
               - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
               - {name: CARGO_INCREMENTAL, value: "0"}
+              # Line tables only (file:line backtraces, no variable or type
+              # info): full debuginfo made a target slot 43 GB, past
+              # CI_PAC_TARGET_MAX_GB, so every run wiped it and rebuilt cold,
+              # and the links of ~100 test binaries were the IO that
+              # saturated karnataka's NVMe.
+              - {name: CARGO_PROFILE_DEV_DEBUG, value: line-tables-only}
+              - {name: CARGO_PROFILE_TEST_DEBUG, value: line-tables-only}
               # The cluster's shared Rust compile cache (sccache's WebDAV
               # backend in namespace build-cache), keyed under this repo.
               - {name: RUSTC_WRAPPER, value: sccache}
