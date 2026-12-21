@@ -174,10 +174,11 @@ class WorkflowSync(unittest.TestCase):
 
     def test_tekton_pulls_through_the_registry_cache(self):
         """Runs may land on any node: no node-local or Docker Hub image, and
-        the job runs on GitHub's Ubuntu release."""
+        the job runs in .tekton/ci-image (GitHub's Ubuntu release), pinned."""
         for path in (ROOT / '.tekton').glob('*.yaml'):
             images = re.findall(r'image: (\S+)', path.read_text())
-            self.assertIn('mirror.gcr.io/library/ubuntu:24.04', images, path.name)
+            self.assertTrue(any(image.startswith('ghcr.io/tuna-os/tuna-desktop-ci:latest@sha256:')
+                                for image in images), path.name)
             for image in images:
                 self.assertTrue(image.startswith(('mirror.gcr.io/', 'ghcr.io/', 'quay.io/')), image)
 
