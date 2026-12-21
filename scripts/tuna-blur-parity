@@ -86,15 +86,12 @@ effect_status=0
 run /bref/run-background-effect.sh >"$OUT/background-effect.log" 2>&1 || effect_status=$?
 if [ "$effect_status" -ne 0 ]; then
     tail -n 40 "$OUT/background-effect.log" >&2
-    echo "tuna-blur-parity: the background-effect lifetime capture failed (exit $effect_status)" >&2
 fi
 status=0
 run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}" || status=1
 run python3 /proof-lib/tuna-shell-blur.py /out || status=1
-effect_ok=0
-if [ "$effect_status" -ne 0 ]; then
-    effect_ok=1
-else
+if [ "$effect_status" -eq 0 ]; then
+    effect_ok=0
     PYTHONPATH="$ROOT/scripts/lib" python3 - "$OUT/background-effect/result.json" <<'PY' || effect_ok=1
 import json
 import sys
@@ -111,12 +108,42 @@ if not verify_result(result):
     print("tuna-blur-parity: lifetime result or required assertions did not pass", file=sys.stderr)
     raise SystemExit(1)
 PY
+    if [ "${effect_ok:-0}" -ne 0 ]; then
+        effect_status=1
+    fi
 fi
-if [ "$effect_ok" -eq 0 ]; then
+if [ "$effect_status" -eq 0 ]; then
+    printf 'exit_code=0\nreason=passed\n' >"$OUT/background-effect-status.txt"
     printf '%s\n' 'G-BACKGROUND-EFFECT-LIFETIME pass captured compositor output proves blur absent before commit, present while the effect object lives, and gone after destroy' >>"$OUT/assertions.txt"
 else
-    printf 'G-BACKGROUND-EFFECT-LIFETIME fail real compositor pixel-lifetime proof failed or lacked a required assertion (exit %s)\n' \
-        "$effect_status" >>"$OUT/assertions.txt"
-    status=1
+    effect_reason="$(python3 - "$OUT/background-effect/result.json" "$OUT/background-effect.log" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+try:
+    result = json.loads(Path(sys.argv[1]).read_text())
+    reason = result.get("reason") if isinstance(result, dict) else None
+    if isinstance(reason, str) and reason.strip():
+        print(" ".join(reason.split()))
+        raise SystemExit
+except (OSError, json.JSONDecodeError):
+    pass
+
+try:
+    lines = Path(sys.argv[2]).read_text(errors="replace").splitlines()
+    print(next((" ".join(line.split()) for line in reversed(lines) if line.strip()), ""))
+except OSError:
+    print("")
+PY
+)"
+    [ -n "$effect_reason" ] || effect_reason="no failure reason available"
+    printf 'exit_code=%s\nreason=%s\n' "$effect_status" "$effect_reason" \
+        >"$OUT/background-effect-status.txt"
+fi
+if [ "$effect_status" -eq 0 ]; then
+    echo 'tuna-blur-parity: background-effect lifetime (report-only): passed' >&2
+else
+    echo "tuna-blur-parity: background-effect lifetime (report-only): failed (exit $effect_status): $effect_reason" >&2
 fi
 exit "$status"

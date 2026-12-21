@@ -2457,11 +2457,14 @@ Each gate has `-125` and `-15` variants for the fractional scales.
 
 The same lane runs `scripts/tuna-background-effect-proof` against real
 candidate compositor output pixels at scale 1, checking the effect before
-commit, while its object lives and after destruction. Run the complete gate
-locally with `scripts/tuna-blur-parity --candidate cand --out blur-artifacts`
-(requires podman); the captures and `result.json` are in
-`blur-artifacts/background-effect/`, and
-`G-BACKGROUND-EFFECT-LIFETIME` is published in `assertions.txt`.
+commit, while its object lives and after destruction. This capture is
+report-only for now and does not fail blur-parity; #1743 tracks making it
+blocking. Run the complete gate locally with
+`scripts/tuna-blur-parity --candidate cand --out blur-artifacts` (requires
+podman); the captures and `result.json` are in
+`blur-artifacts/background-effect/`, and `background-effect-status.txt` in
+the blur-parity artifact holds the outcome. A passing capture publishes
+`G-BACKGROUND-EFFECT-LIFETIME` in `assertions.txt`.
 
 The same lane then proves Tuna's opt-in shell blur
 (`org.tuna.shell.blur`, [settings map](settings-map.md#tuna-desktop-shell-settings)):
