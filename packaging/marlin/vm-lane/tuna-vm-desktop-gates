@@ -798,12 +798,13 @@ def night_light_settings(action, enabled=None, temperature=None):
         call_user(
             "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
             "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",
-            "org.gnome.SettingsDaemon.Color.NightLightPreview", "30")
+            "org.gnome.SettingsDaemon.Color.NightLightPreview", "20")
     elif action != "get":
         raise ValueError("unknown Night Light action")
 
     configured_enabled = call_user("gsettings", "get", schema, "night-light-enabled")
-    configured_temperature = call_user("gsettings", "get", schema, "night-light-temperature")
+    # gsettings prints this `u` key with its type: "uint32 2700".
+    configured_temperature = call_user("gsettings", "get", schema, "night-light-temperature").split()[-1]
     temperature_reply = call_user(
         "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
         "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",

@@ -267,6 +267,11 @@ class Selection(unittest.TestCase):
         # with V-PANEL-LAYOUT in marlin-vm (#1198, #1199).
         self.assertEqual(pr("scripts/lib/tuna-panel-dash-proof.sh"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-panel-dash-check.py"), ["gtk-shell", "arch-package", "marlin-vm"])
+        # vm_desktop_gates.py loads the Night Light pixel checker for V-NIGHT-LIGHT;
+        # only the nested proof sources the shell slice (#1204).
+        self.assertEqual(pr("scripts/lib/tuna-night-light-proof.sh"), ["journey", "gtk-shell"])
+        self.assertEqual(pr("scripts/lib/tuna-night-light-pixels.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The guest's /usr/libexec/tuna-datetime-proof (G-DATETIME-*).
         self.assertEqual(pr("scripts/lib/tuna-datetime-proof.py"),
                          ["arch-package", "marlin-image", "marlin-vm"])

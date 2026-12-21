@@ -13,6 +13,7 @@ import io
 import json
 import os
 import pwd
+import re
 import sys
 import tempfile
 import time
@@ -362,6 +363,39 @@ class NightLightCleanup(unittest.TestCase):
         regions = pixel_check.call_args.args[2]
         self.assertEqual({region["kind"] for region in regions}, {"window", "cursor"})
         self.assertEqual(gate.move.call_args_list, [mock.call(82, 50), mock.call(1200, 780)])
+
+
+class GuestNightLightSettings(unittest.TestCase):
+    """The guest helper against the text gsettings and gdbus really print."""
+    def run_helper(self, *args):
+        calls = []
+
+        def call_user(*command, timeout=15):
+            calls.append(command)
+            if command[:2] == ("gsettings", "get"):
+                return {"night-light-enabled": "true", "night-light-temperature": "uint32 2700"}[command[-1]]
+            if command[-1] == "Temperature":
+                return "(<uint32 6500>,)"
+            if command[-1] == "NightLightActive":
+                return "(<false>,)"
+            return "()" if command[0] == "gdbus" else ""
+        scope = guest_scope("night_light_settings")
+        scope.update(call_user=call_user, re=re)
+        return scope["night_light_settings"](*args), calls
+
+    def test_typed_gsettings_temperature_is_parsed_by_every_action(self):
+        for args in (("get",), ("set", "true", "2700"), ("preview",)):
+            with self.subTest(args=args):
+                value, _ = self.run_helper(*args)
+                self.assertEqual(value, {"enabled": True, "temperature": 2700, "active": False,
+                                         "current_temperature": 6500})
+
+    def test_preview_ends_well_inside_the_30_second_cleanup_wait(self):
+        _, calls = self.run_helper("preview")
+        duration = next(int(c[-1]) for c in calls if c[-2].endswith(".NightLightPreview"))
+        # Up to 5 s easing in, then a frame; 5 s easing out after expiry.
+        self.assertGreaterEqual(duration, 15)
+        self.assertLessEqual(duration + 5, 25)
 
 
 class Tray(unittest.TestCase):
