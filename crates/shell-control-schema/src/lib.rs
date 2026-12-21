@@ -3747,7 +3747,7 @@ mod tests {
     fn current_version_is_0_85() {
         assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 85));
         // A 0.84 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 83).is_compatible_with(&CURRENT_VERSION));
+        assert!(ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
         assert!(!ProtocolVersion::new(0, 86).is_compatible_with(&CURRENT_VERSION));
     }
 
