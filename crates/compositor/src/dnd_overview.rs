@@ -211,6 +211,18 @@ impl DndOverview {
             return Vec::new();
         };
         let mut actions = Vec::new();
+        if !overview_open {
+            // Scroll-mode edge scrolling can change the window under a
+            // stationary drag without producing another motion event.
+            let changed_window = session.hovered_window != hover.window;
+            session.hovered_window = hover.window;
+            session.window = None;
+            if changed_window {
+                if let Some(id) = hover.window {
+                    actions.push(DndAction::ActivateWindow(id));
+                }
+            }
+        }
         if session.activities.is_some_and(|due| now >= due) {
             session.activities = None;
             if hover.activities {
@@ -356,6 +368,26 @@ mod tests {
             dnd.motion_with_overview(over(7), 0, t0 + Duration::from_millis(3), false),
             [DndAction::ActivateWindow(7)]
         );
+    }
+
+    #[test]
+    fn a_scroll_tick_activates_a_window_revealed_under_a_stationary_drag() {
+        let mut dnd = DndOverview::default();
+        dnd.sync(true, 0, false);
+        let t0 = Instant::now();
+        assert_eq!(
+            dnd.motion_with_overview(over(7), 0, t0, false),
+            [DndAction::ActivateWindow(7)]
+        );
+
+        // Edge-scrolling moves a different window under the stationary drag.
+        assert_eq!(
+            dnd.poll(over(8), false, t0 + Duration::from_millis(100)),
+            [DndAction::ActivateWindow(8)]
+        );
+        assert!(dnd
+            .poll(over(8), false, t0 + Duration::from_millis(200))
+            .is_empty());
     }
 
     #[test]
