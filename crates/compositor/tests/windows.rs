@@ -7405,6 +7405,61 @@ fn gnome_mode_forwards_column_chords_untouched() {
     assert!(f.client_a.keys.contains(&(LEFT_BRACE_KEYCODE, true)));
 }
 
+/// niri's `toggle-column-tabbed-display` (Super+W): a column shows one
+/// tab at full column height, Up/Down switch tabs, the other tabs are
+/// hidden, and the display survives a Super+Shift+T round trip.
+#[test]
+fn super_w_tabs_a_column_showing_one_window_at_a_time() {
+    fn shown(f: &ThreeFixture, expected: &[u64]) {
+        let mut drawn: Vec<u64> = f
+            .manager
+            .render_entries()
+            .into_iter()
+            .map(|entry| entry.0)
+            .filter(|id| [f.id_a, f.id_b].contains(id))
+            .collect();
+        let mut expected = expected.to_vec();
+        drawn.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(drawn, expected);
+    }
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    // Super+I takes B into A's column, stacked below A.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    shown(&f, &[f.id_a, f.id_b]);
+
+    // Super+W tabs the column: both members get the full column height,
+    // and only the focused tab (A) is drawn.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.y, a.size.h), (48, 736));
+    assert_eq!((b.loc.x, b.loc.y, b.size.h), (a.loc.x, 48, 736));
+    shown(&f, &[f.id_a]);
+
+    // Super+Down focuses the next tab, which replaces A on screen.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    shown(&f, &[f.id_b]);
+
+    // Super+Shift+T out of scroll mode shows both windows again, and back
+    // in keeps the tabbed display.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    shown(&f, &[f.id_a, f.id_b]);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    shown(&f, &[f.id_b]);
+
+    // Super+W again splits the column back into its two heights.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.y, a.size.h), (48, 360));
+    assert_eq!((b.loc.y, b.size.h), (48 + 360 + 16, 360));
+    shown(&f, &[f.id_a, f.id_b]);
+}
+
 /// niri's Mod+F `maximize-column` and Mod+C `center-column` (GNOME 51
 /// binds neither): Super+F gives the focused column the full work-area
 /// width and gives its width back on repeat; Super+C centers it as far
