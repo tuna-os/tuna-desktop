@@ -106,6 +106,17 @@ fn idle_fallback(streak: u32) -> Duration {
     }
 }
 
+/// The idle loop's fallback wake. Quiet (it backs off) only when no calloop
+/// timer is armed and the runtime dir is watched; the wallpaper slideshow is
+/// deliberately not an input, as its next step is a deadline (#1542).
+fn quiet_fallback(loop_timers: usize, blank_watched: bool, streak: u32) -> Duration {
+    if loop_timers == 0 && blank_watched {
+        idle_fallback(streak)
+    } else {
+        IDLE_WAKE
+    }
+}
+
 /// How long the loop may sleep, and what kind of sleep that is.
 #[derive(Debug, Clone, Copy)]
 struct NextWake {
@@ -7069,13 +7080,9 @@ impl Runtime {
         // while locked, say) costs what the fixed loop did, never a spin.
         // The fallback lengthens while the loop stays idle, and ends
         // only where nothing else can wake it (no descriptor watch on the
-        // runtime dir, a calloop timer, a clock-driven wallpaper).
-        let quiet = self.loop_timers == 0 && self.blank_watched && !self.wallpaper.follows_clock();
-        let fallback = if quiet {
-            idle_fallback(self.idle_streak)
-        } else {
-            IDLE_WAKE
-        };
+        // runtime dir, a calloop timer). A slideshow's next step is a deadline below.
+        let quiet = self.loop_timers == 0 && self.blank_watched;
+        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, self.idle_streak);
         let mut wake = fallback;
         // Whether any of them is due by the time the fallback wake fires.
         let mut timed = false;
@@ -12282,6 +12289,14 @@ mod tests {
             assert!(!pointer_drawn(locked, true, 1.0, false));
             assert!(!pointer_drawn(locked, true, 0.0, true));
         }
+    }
+
+    #[test]
+    fn only_timers_and_an_unwatched_dir_keep_the_fallback_at_idle_wake() {
+        let late = IDLE_BACKOFF_STEPS + 1;
+        assert_eq!(quiet_fallback(0, true, late), FOREVER);
+        assert_eq!(quiet_fallback(1, true, late), IDLE_WAKE);
+        assert_eq!(quiet_fallback(0, false, late), IDLE_WAKE);
     }
 
     #[test]
