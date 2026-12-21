@@ -1,0 +1,13 @@
+# The image tuna-check's steps run in (.tekton/check.yaml): stock Ubuntu
+# 24.04 with the runner image's apt packages and user `runner` already in
+# place, so scripts/ci-pac-bootstrap skips apt at run time. The package list
+# is read from .github/runners/image/Containerfile by the bootstrap itself,
+# so the two cannot drift. Built and pushed to ghcr.io/tuna-os/tuna-desktop-ci
+# by .github/workflows/ci-image.yml; check.yaml pins it by digest.
+#
+#   podman build -f .tekton/ci-image/Containerfile .
+FROM mirror.gcr.io/library/ubuntu:24.04
+
+COPY .github/runners/image/Containerfile /tmp/ci-image/.github/runners/image/Containerfile
+COPY scripts/ci-pac-bootstrap /tmp/ci-image/scripts/ci-pac-bootstrap
+RUN cd /tmp/ci-image && scripts/ci-pac-bootstrap --image && rm -rf /tmp/ci-image

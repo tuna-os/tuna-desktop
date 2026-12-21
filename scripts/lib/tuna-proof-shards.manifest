@@ -476,6 +476,7 @@ gtk-shell	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 gtk-shell	greeter/assertions.txt	G-GREETER-POWER
+gtk-shell	greeter/assertions.txt	G-GREETER-USER-SESSION
 gtk-shell	greeter/assertions.txt	G-GREETER-READY
 gtk-shell	greeter/assertions.txt	G-GREETER-RECONNECT
 gtk-shell	greeter/assertions.txt	G-GREETER-SERVICES
@@ -772,6 +773,7 @@ journey-shots	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 journey-shots	greeter/assertions.txt	G-GREETER-POWER
+journey-shots	greeter/assertions.txt	G-GREETER-USER-SESSION
 journey-shots	greeter/assertions.txt	G-GREETER-READY
 journey-shots	greeter/assertions.txt	G-GREETER-RECONNECT
 journey-shots	greeter/assertions.txt	G-GREETER-SERVICES
