@@ -84,8 +84,8 @@ CONF
 fi
 status=0
 # shellcheck disable=SC2016 # expands in the inner shell
- exec dbus-run-session -- sh -c '
-   case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
+dbus-run-session -- sh -c '
+  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
   gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
