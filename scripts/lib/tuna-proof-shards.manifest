@@ -1061,6 +1061,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11

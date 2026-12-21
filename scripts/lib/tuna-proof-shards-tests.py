@@ -140,6 +140,7 @@ class CheckedInManifest(unittest.TestCase):
                          {"gtk-shell", "journey-shots", "tuna-deb-installed-proof"})
         self.assertIn(["gtk-shell", "assertions.txt", "G-SHELL-STABLE"], entries)
         self.assertIn(["gtk-shell", "assertions.txt", "G-SCROLL-TABS"], entries)
+        self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-SCROLL-TABS"], entries)
         self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-INSTALLED-START"], entries)
 
     def test_the_aggregators_check_every_artifact_of_the_manifest(self):
