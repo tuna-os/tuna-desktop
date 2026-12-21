@@ -143,6 +143,19 @@ class CheckedInManifest(unittest.TestCase):
         self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-SCROLL-TABS"], entries)
         self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-INSTALLED-START"], entries)
 
+    def test_the_installed_run_lists_every_shared_gate(self):
+        """gtk-shell-shard and journey-shard source the same proof parts, so a
+        gate passes in both runs unless it needs a source build."""
+        source_build_only = {"G-A11Y-MENU-CLOSE-STABLE", "G-A11Y-MENU-RESTART", "G-DECORATE-SHELL",
+                             "G-EXTENSIONS", "G-EXTENSIONS-CRASH-GUARD", "G-SHELL-CAIRO"}
+        entries = [line.split("\t") for line in MANIFEST.read_text().splitlines()
+                   if line and not line.startswith("#")]
+        source = {gate for artifact, path, gate in entries
+                  if (artifact, path) == ("gtk-shell", "assertions.txt")}
+        installed = {gate for artifact, path, gate in entries
+                     if (artifact, path) == ("tuna-deb-installed-proof", "controls/assertions.txt")}
+        self.assertEqual(source - installed, source_build_only)
+
     def test_the_aggregators_check_every_artifact_of_the_manifest(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         for argument in ("gtk-shell=gtk-shell-artifacts", "journey-shots=journey-artifacts",

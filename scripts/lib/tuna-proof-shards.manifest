@@ -1129,6 +1129,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-BREAK
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-HISTORY
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-LIMIT
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-NEGATIVE
+tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PARENTAL
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PIXEL-BOTH
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PIXEL-FADE
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PIXEL-GRAY
