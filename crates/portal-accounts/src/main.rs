@@ -7,7 +7,7 @@ use tuna_portal_accounts::{BUS_NAME, OBJECT_PATH};
 async fn serve() -> zbus::Result<()> {
     let _conn = zbus::connection::Builder::session()
         .name(BUS_NAME)
-        .serve_at(OBJECT_PATH, Accounts::new(HostBackend))
+        .serve_at(OBJECT_PATH, Accounts::new(HostBackend::default()))
         .build()
         .await?;
     std::future::pending::<()>().await;

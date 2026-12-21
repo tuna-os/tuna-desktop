@@ -24,9 +24,11 @@ spec = importlib.util.spec_from_loader('ci_pac_job', loader)
 m = importlib.util.module_from_spec(spec)
 loader.exec_module(m)
 
-# Jobs .tekton/ runs through scripts/ci-pac-job.
-PAC_JOBS = sorted({match for path in (ROOT / '.tekton').glob('*.yaml')
-                   for match in re.findall(r'scripts/ci-pac-job ([a-z0-9-]+) --', path.read_text())})
+# Jobs .tekton/ runs through scripts/ci-pac-job, plus check: it runs on
+# GitHub now, but a restored .tekton/check.yaml must still be able to run it
+# on the cluster (the rollback path).
+PAC_JOBS = sorted({'check'} | {match for path in (ROOT / '.tekton').glob('*.yaml')
+                               for match in re.findall(r'scripts/ci-pac-job ([a-z0-9-]+) --', path.read_text())})
 
 
 def evaluate(text, status='success', **contexts):
@@ -174,10 +176,11 @@ class WorkflowSync(unittest.TestCase):
 
     def test_tekton_pulls_through_the_registry_cache(self):
         """Runs may land on any node: no node-local or Docker Hub image, and
-        the job runs on GitHub's Ubuntu release."""
+        the job runs in .tekton/ci-image (GitHub's Ubuntu release), pinned."""
         for path in (ROOT / '.tekton').glob('*.yaml'):
             images = re.findall(r'image: (\S+)', path.read_text())
-            self.assertIn('mirror.gcr.io/library/ubuntu:24.04', images, path.name)
+            self.assertTrue(any(image.startswith('ghcr.io/tuna-os/tuna-desktop-ci:latest@sha256:')
+                                for image in images), path.name)
             for image in images:
                 self.assertTrue(image.startswith(('mirror.gcr.io/', 'ghcr.io/', 'quay.io/')), image)
 

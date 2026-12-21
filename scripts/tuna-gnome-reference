@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -18,6 +18,11 @@
 # (default DIR target/gnome-reference-overview-motion);
 # scripts/tuna-overview-motion-reference turns them into
 # tests/gnome-reference/overview-motion-reference.json.
+# --workspace-motion runs workspace-motion.js: a Super+Page_Down workspace
+# switch sampled at fixed animation times into DIR/workspace-motion.json and
+# frames (default DIR target/gnome-reference-workspace-motion);
+# scripts/tuna-workspace-motion-reference turns them into
+# tests/gnome-reference/workspace-motion-reference.json.
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # with everything it says recorded in DIR/spoken.log (default DIR
@@ -33,8 +38,9 @@ while [ $# -gt 0 ]; do
         --out) OUT="$2"; shift 2 ;;
         --motion) SCRIPT=motion.js; DONE='GREF motion done'; shift ;;
         --overview-motion) SCRIPT=overview-motion.js; DONE='GREF overview motion done'; shift ;;
+        --workspace-motion) SCRIPT=workspace-motion.js; DONE='GREF workspace motion done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,25p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,30p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -42,6 +48,7 @@ if [ -z "$OUT" ]; then
     case "$SCRIPT" in
         motion.js) OUT="$ROOT/target/gnome-reference-motion" ;;
         overview-motion.js) OUT="$ROOT/target/gnome-reference-overview-motion" ;;
+        workspace-motion.js) OUT="$ROOT/target/gnome-reference-workspace-motion" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac
@@ -71,20 +78,34 @@ USER_NAME="$(getent passwd "$(id -un)" | cut -d: -f5 | cut -d, -f1)"
 GREF_PODMAN_FLAGS="${GREF_PODMAN_FLAGS:---security-opt seccomp=unconfined --security-opt apparmor=unconfined --cap-add SYS_ADMIN}"
 read -ra gref_podman_flags <<<"$GREF_PODMAN_FLAGS"
 capture() {
+    log="$1"
     "${podman[@]}" run --rm "${gref_podman_flags[@]}" \
         -e GREF_USER_NAME="$USER_NAME" \
         -e GREF_SCRIPT="$SCRIPT" \
         -v "$ROOT/tests/gnome-reference:/gref:ro,Z" \
         -v "$ROOT/scripts/lib:/proof-lib:ro,Z" \
         -v "$OUT:/out:Z" \
-        "$IMAGE" /gref/run.sh >"$OUT/gnome-shell.log" 2>&1
+        "$IMAGE" /gref/run.sh >"$OUT/$log" 2>&1
+}
+show_log_tail() {
+    printf '::group::gnome-shell.log tail\n' >&2
+    if [ -f "$OUT/gnome-shell.log" ]; then
+        tail -n 150 "$OUT/gnome-shell.log" >&2
+    else
+        echo "gnome-shell.log is missing" >&2
+    fi
+    printf '::endgroup::\n' >&2
 }
 # A headless gnome-shell occasionally stalls at startup; one retry.
-capture || capture || {
+if capture gnome-shell.1.log; then
+    cp "$OUT/gnome-shell.1.log" "$OUT/gnome-shell.log"
+elif ! capture gnome-shell.log; then
+    show_log_tail
     echo "tuna-gnome-reference: gnome-shell failed; see $OUT/gnome-shell.log" >&2
     exit 1
-}
+fi
 grep -q "$DONE" "$OUT/gnome-shell.log" || {
+    show_log_tail
     echo "tuna-gnome-reference: capture incomplete; see $OUT/gnome-shell.log" >&2
     exit 1
 }

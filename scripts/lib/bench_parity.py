@@ -35,6 +35,37 @@ def median(br, runs, variant, path):
     return None if st is None else st["median"]
 
 
+def digests(bench_dir):
+    """Short image digests from dakota-1/ and ohio-1/image.txt, when present."""
+    found = {}
+    for label, run in (("gnome", "dakota-1"), ("tuna", "ohio-1")):
+        try:
+            text = (Path(bench_dir) / run / "image.txt").read_text().strip()
+        except OSError:
+            continue
+        if text:
+            found[label] = text.rsplit("sha256:", 1)[-1][:12] if "sha256:" in text else text[-12:]
+    return found
+
+
+def summary(figures, flips, images):
+    """One compact line with every figure, so a log tail still carries them."""
+    keys = {"idle CPU-s": "idle_cpu", "idle wakeups/s": "idle_wake",
+            "overview CPU-s": "overview_cpu", "app grid CPU-s": "appgrid_cpu"}
+    parts = []
+    for name, key in keys.items():
+        if name in figures:
+            g, t, ratio = figures[name]
+            parts.append(f"{key}={t:.2f}/{g:.2f}={ratio:.2f}x")
+    for label in ("gnome", "tuna"):
+        if flips.get(label) is not None:
+            parts.append(f"flips_{label}={flips[label]:.0f}")
+    for label in ("gnome", "tuna"):
+        if label in images:
+            parts.append(f"image_{label}={images[label]}")
+    return "SUMMARY (tuna/gnome=ratio) " + " ".join(parts)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 1:
@@ -46,6 +77,7 @@ def main(argv=None):
     if missing:
         print(f"parity: no complete runs for variant(s): {', '.join(missing)}", file=sys.stderr)
         return 2
+    figures = {}
     lines = [f"{'metric':<16}{'GNOME':>10}{'GNOME-noext':>13}{'Tuna':>10}{'Tuna/GNOME':>12}"]
     over, absent = [], []
     for name, path in METRICS:
@@ -54,6 +86,7 @@ def main(argv=None):
             absent.append(name)
             continue
         ratio = t / g if g > 0 else (1.0 if t == 0 else float("inf"))
+        figures[name] = (g, t, ratio)
         if ratio > BUDGET:
             over.append(name)
         lines.append(f"{name:<16}{g:>10.2f}{'n/a' if n is None else format(n, '.2f'):>13}{t:>10.2f}{ratio:>11.2f}x"
@@ -64,6 +97,8 @@ def main(argv=None):
         f = median(br, runs, v, FLIPS)
         if f is not None:
             print(f"overview flips per transition (median), {label}: {f:.0f}")
+    flips = {label: median(br, runs, v, FLIPS) for v, label in ((GNOME, "gnome"), (TUNA, "tuna"))}
+    print(summary(figures, flips, digests(argv[0])))
     if absent:
         print(f"parity: metric missing: {', '.join(absent)}", file=sys.stderr)
         return 2

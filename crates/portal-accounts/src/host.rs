@@ -2,12 +2,14 @@
 //!
 //! Grants live in the `xdg-permission-store` (table `accounts`, id
 //! `identity`, one entry per app with `yes` or `no`), so they survive
-//! restarts and can be revoked from outside. No shell consent dialog or
-//! identity service is wired in yet, so a first request is refused (and
-//! not remembered) and `GetIdentity` has no account to report. Failing
-//! closed keeps the service safe to activate while those pieces land.
+//! restarts and can be revoked from outside. Identity and collaborator
+//! lookups query `org.tunaos.Identity1` (`WhoAmI`, `ResolveUser`,
+//! `ResolveKey`) and copy only public fields, never a token or private
+//! key. Consent is asked through the desktop Access dialog; if it is
+//! unavailable, the request fails closed. `SignIn` still fails closed.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::{Backend, Collaborator, Fut, Identity, PortalError, SignInHint};
 
@@ -16,6 +18,19 @@ const STORE_PATH: &str = "/org/freedesktop/impl/portal/PermissionStore";
 const STORE_IFACE: &str = "org.freedesktop.impl.portal.PermissionStore";
 pub const TABLE: &str = "accounts";
 pub const RESOURCE: &str = "identity";
+
+const ID_NAME: &str = "org.tunaos.Identity1";
+const ID_PATH: &str = "/org/tunaos/Identity1";
+const ID_IFACE: &str = "org.tunaos.Identity1";
+const ID_NO_ACCOUNT: &str = "org.tunaos.Identity1.Error.NoAccount";
+
+const ACCESS_NAME: &str = "org.freedesktop.impl.portal.desktop.gtk";
+const ACCESS_PATH: &str = "/org/freedesktop/portal/desktop";
+const ACCESS_IFACE: &str = "org.freedesktop.impl.portal.Access";
+const ACCESS_REQUEST_PATH: &str = "/org/freedesktop/portal/desktop/request";
+const ACCESS_TITLE: &str = "Allow account access?";
+const ACCESS_BODY: &str = "This app wants your account name, picture and public key. It will never get your password or sign-in tokens.";
+static NEXT_ACCESS_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 /// The permission-store entry for a verdict.
 pub fn encode_grant(allow: bool) -> Vec<String> {
@@ -45,13 +60,74 @@ fn failed(e: impl std::fmt::Display) -> PortalError {
     PortalError::Failed(e.to_string())
 }
 
+/// Map an `org.tunaos.Identity1` error: no account is its own verdict.
+fn id_error(e: zbus::Error) -> PortalError {
+    match &e {
+        zbus::Error::MethodError(name, _, _) if name.as_str() == ID_NO_ACCOUNT => {
+            PortalError::NoAccount
+        }
+        _ => failed(e),
+    }
+}
+
+/// A string field of a `WhoAmI` reply, if present with that type.
+fn text(map: &mut HashMap<String, zbus::OwnedVariant>, key: &str) -> Option<String> {
+    map.remove(key).and_then(|v| String::try_from(v).ok())
+}
+
+/// Build the identity from a `WhoAmI` reply, copying only public fields.
+fn identity_from(mut map: HashMap<String, zbus::OwnedVariant>) -> Result<Identity, PortalError> {
+    let user_id = text(&mut map, "user-id")
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| failed("WhoAmI has no user-id"))?;
+    let homeserver_url =
+        text(&mut map, "homeserver-url").ok_or_else(|| failed("WhoAmI has no homeserver-url"))?;
+    let p2panda_key =
+        text(&mut map, "p2panda-key").ok_or_else(|| failed("WhoAmI has no p2panda-key"))?;
+    Ok(Identity {
+        user_id,
+        display_name: text(&mut map, "display-name").unwrap_or_default(),
+        avatar: text(&mut map, "avatar").unwrap_or_default(),
+        homeserver_url,
+        p2panda_key,
+    })
+}
+
+/// Whether a query names a Matrix user (`@user:server`) rather than a key.
+fn is_user_id(query: &str) -> bool {
+    query.starts_with('@') && query.contains(':')
+}
+
 #[derive(Debug, Default)]
-pub struct HostBackend;
+pub struct HostBackend {
+    /// `None` connects to the session bus on first use.
+    conn: Option<zbus::Connection>,
+}
 
 impl HostBackend {
-    async fn store() -> Result<zbus::Proxy<'static>, PortalError> {
-        let conn = zbus::Connection::session().await.map_err(failed)?;
+    /// A backend on a given (test) connection.
+    #[cfg(test)]
+    pub fn on(conn: zbus::Connection) -> Self {
+        Self { conn: Some(conn) }
+    }
+
+    async fn connection(&self) -> Result<zbus::Connection, PortalError> {
+        match &self.conn {
+            Some(c) => Ok(c.clone()),
+            None => zbus::Connection::session().await.map_err(failed),
+        }
+    }
+
+    async fn store(&self) -> Result<zbus::Proxy<'static>, PortalError> {
+        let conn = self.connection().await?;
         zbus::Proxy::new(&conn, STORE_NAME, STORE_PATH, STORE_IFACE)
+            .await
+            .map_err(failed)
+    }
+
+    async fn identity_proxy(&self) -> Result<zbus::Proxy<'static>, PortalError> {
+        let conn = self.connection().await?;
+        zbus::Proxy::new(&conn, ID_NAME, ID_PATH, ID_IFACE)
             .await
             .map_err(failed)
     }
@@ -59,15 +135,44 @@ impl HostBackend {
 
 impl Backend for HostBackend {
     fn identity(&self) -> Fut<'_, Identity> {
-        Box::pin(async { Err(PortalError::NoAccount) })
+        Box::pin(async {
+            let proxy = self.identity_proxy().await?;
+            let map: HashMap<String, zbus::OwnedVariant> =
+                proxy.call("WhoAmI", &()).await.map_err(id_error)?;
+            identity_from(map)
+        })
     }
-    fn resolve(&self, _query: &str) -> Fut<'_, Option<Collaborator>> {
-        Box::pin(async { Ok(None) })
+    fn resolve(&self, query: &str) -> Fut<'_, Option<Collaborator>> {
+        let query = query.to_owned();
+        Box::pin(async move {
+            let proxy = self.identity_proxy().await?;
+            if is_user_id(&query) {
+                let (keys, verified): (Vec<String>, bool) = proxy
+                    .call("ResolveUser", &(query.as_str(),))
+                    .await
+                    .map_err(id_error)?;
+                Ok((!keys.is_empty()).then(|| Collaborator {
+                    user_id: query,
+                    display_name: String::new(),
+                    verified,
+                }))
+            } else {
+                let (user_id, verified): (String, bool) = proxy
+                    .call("ResolveKey", &(query.as_str(),))
+                    .await
+                    .map_err(id_error)?;
+                Ok((!user_id.is_empty()).then(|| Collaborator {
+                    user_id,
+                    display_name: String::new(),
+                    verified,
+                }))
+            }
+        })
     }
     fn grant(&self, app: &str) -> Fut<'_, Option<bool>> {
         let app = app.to_owned();
         Box::pin(async move {
-            let store = Self::store().await?;
+            let store = self.store().await?;
             let reply: Result<(HashMap<String, Vec<String>>, zbus::OwnedVariant), _> =
                 store.call("Lookup", &(TABLE, RESOURCE)).await;
             match reply {
@@ -83,7 +188,7 @@ impl Backend for HostBackend {
     fn set_grant(&self, app: &str, allow: bool) -> Fut<'_, ()> {
         let app = app.to_owned();
         Box::pin(async move {
-            let store = Self::store().await?;
+            let store = self.store().await?;
             store
                 .call::<_, _, ()>(
                     "SetPermission",
@@ -93,9 +198,46 @@ impl Backend for HostBackend {
                 .map_err(failed)
         })
     }
-    fn consent(&self, _app: &str) -> Fut<'_, Option<bool>> {
-        // No dialog yet: no verdict, so nothing is stored.
-        Box::pin(async { Ok(None) })
+    fn consent(&self, app: &str) -> Fut<'_, Option<bool>> {
+        let app = app.to_owned();
+        Box::pin(async move {
+            let Ok(conn) = self.connection().await else {
+                return Ok(None);
+            };
+            let request_id = NEXT_ACCESS_REQUEST.fetch_add(1, Ordering::Relaxed);
+            let handle = format!(
+                "{ACCESS_REQUEST_PATH}/_tuna_{}/{request_id}",
+                std::process::id()
+            );
+            let Ok(handle) = zbus::OwnedObjectPath::try_from(handle) else {
+                return Ok(None);
+            };
+            let Ok(proxy) = zbus::Proxy::new(&conn, ACCESS_NAME, ACCESS_PATH, ACCESS_IFACE).await
+            else {
+                return Ok(None);
+            };
+            let Ok(grant_label) = zbus::OwnedVariant::try_from(zbus::Variant::from("Allow")) else {
+                return Ok(None);
+            };
+            let Ok(deny_label) = zbus::OwnedVariant::try_from(zbus::Variant::from("Deny")) else {
+                return Ok(None);
+            };
+            let options = HashMap::from([
+                ("grant_label".to_owned(), grant_label),
+                ("deny_label".to_owned(), deny_label),
+            ]);
+            let reply: Result<(u32, HashMap<String, zbus::OwnedVariant>), _> = proxy
+                .call(
+                    "AccessDialog",
+                    &(handle, app, "", ACCESS_TITLE, "", ACCESS_BODY, options),
+                )
+                .await;
+            match reply {
+                Ok((0, _)) => Ok(Some(true)),
+                Ok((1, _)) => Ok(Some(false)),
+                _ => Ok(None),
+            }
+        })
     }
     fn open_sign_in(&self, _hint: SignInHint) -> Fut<'_, ()> {
         Box::pin(async { Err(PortalError::NoAccount) })
@@ -105,6 +247,309 @@ impl Backend for HostBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+    use zbus::{OwnedVariant as OwnedValue, Variant as Value};
+
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.tunaos.Identity1.Error")]
+    enum IdErr {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        NoAccount(String),
+        RestoreNeeded(String),
+        Failed(String),
+    }
+
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.freedesktop.portal.Error")]
+    enum StoreErr {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        NotFound(String),
+    }
+
+    #[derive(Debug, zbus::DBusError)]
+    #[zbus(prefix = "org.freedesktop.portal.Error")]
+    enum AccessErr {
+        #[zbus(error)]
+        ZBus(zbus::Error),
+        Failed(String),
+    }
+
+    #[derive(Clone)]
+    struct FakeAccess {
+        response: u32,
+        error: bool,
+        calls: Arc<Mutex<Vec<AccessCall>>>,
+    }
+
+    #[derive(Debug)]
+    struct AccessCall {
+        handle: String,
+        app_id: String,
+        parent_window: String,
+        title: String,
+        body: String,
+        options: HashMap<String, OwnedValue>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.impl.portal.Access")]
+    impl FakeAccess {
+        #[allow(clippy::too_many_arguments)]
+        async fn access_dialog(
+            &self,
+            handle: zbus::OwnedObjectPath,
+            app_id: String,
+            parent_window: String,
+            title: String,
+            _subtitle: String,
+            body: String,
+            options: HashMap<String, OwnedValue>,
+        ) -> Result<(u32, HashMap<String, OwnedValue>), AccessErr> {
+            self.calls.lock().unwrap().push(AccessCall {
+                handle: handle.to_string(),
+                app_id,
+                parent_window,
+                title,
+                body,
+                options,
+            });
+            if self.error {
+                return Err(AccessErr::Failed("dialog failed".into()));
+            }
+            Ok((self.response, HashMap::new()))
+        }
+    }
+
+    /// A fake `org.tunaos.Identity1`; `mode` picks the `WhoAmI` outcome.
+    struct FakeId {
+        mode: &'static str,
+    }
+
+    #[zbus::interface(name = "org.tunaos.Identity1")]
+    impl FakeId {
+        #[zbus(name = "WhoAmI")]
+        async fn who_am_i(&self) -> Result<HashMap<String, Value<'static>>, IdErr> {
+            let mut m: HashMap<String, Value<'static>> = HashMap::new();
+            match self.mode {
+                "no-account" => return Err(IdErr::NoAccount("none".into())),
+                "restore" => return Err(IdErr::RestoreNeeded("restore".into())),
+                "failed" => return Err(IdErr::Failed("boom".into())),
+                _ => {}
+            }
+            let user = if self.mode == "empty-user" {
+                ""
+            } else {
+                "@a:example.org"
+            };
+            m.insert("user-id".into(), Value::from(user));
+            if self.mode != "no-key" {
+                m.insert("p2panda-key".into(), Value::from("abcd"));
+            }
+            m.insert("homeserver-url".into(), Value::from("https://example.org"));
+            m.insert("access-token".into(), Value::from("SECRET-TOKEN"));
+            m.insert("private-key".into(), Value::from("SECRET-KEY"));
+            m.insert("device-id".into(), Value::from("DEV"));
+            if self.mode == "named" {
+                m.insert("display-name".into(), Value::from("Ann"));
+                m.insert("avatar".into(), Value::from("mxc://x/y"));
+            }
+            Ok(m)
+        }
+
+        #[zbus(name = "ResolveUser")]
+        async fn resolve_user(&self, user_id: String) -> Result<(Vec<String>, bool), IdErr> {
+            match user_id.as_str() {
+                "@v:example.org" => Ok((vec!["k1".into()], true)),
+                "@u:example.org" => Ok((vec!["k2".into()], false)),
+                "@err:example.org" => Err(IdErr::NoAccount("none".into())),
+                _ => Ok((vec![], false)),
+            }
+        }
+
+        #[zbus(name = "ResolveKey")]
+        async fn resolve_key(&self, key: String) -> Result<(String, bool), IdErr> {
+            match key.as_str() {
+                "verified" => Ok(("@v:example.org".into(), true)),
+                "unverified" => Ok(("@u:example.org".into(), false)),
+                "err" => Err(IdErr::Failed("boom".into())),
+                _ => Ok((String::new(), false)),
+            }
+        }
+    }
+
+    /// A fake permission store keeping one table in memory.
+    #[derive(Default, Clone)]
+    struct FakeStore {
+        rows: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.impl.portal.PermissionStore")]
+    impl FakeStore {
+        async fn lookup(
+            &self,
+            _table: String,
+            _id: String,
+        ) -> Result<(HashMap<String, Vec<String>>, OwnedValue), StoreErr> {
+            let rows = self.rows.lock().unwrap().clone();
+            if rows.is_empty() {
+                return Err(StoreErr::NotFound("no row".into()));
+            }
+            Ok((rows, OwnedValue::try_from(Value::from(0u8)).unwrap()))
+        }
+
+        async fn set_permission(
+            &self,
+            _table: String,
+            _create: bool,
+            _id: String,
+            app: String,
+            perms: Vec<String>,
+        ) {
+            self.rows.lock().unwrap().insert(app, perms);
+        }
+    }
+
+    /// A backend wired to fake services over an in-process peer socket.
+    fn backend(mode: &'static str, store: FakeStore) -> (HostBackend, zbus::Connection) {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            zbus::block_on(
+                zbus::connection::Builder::unix_stream(server_end)
+                    .server(zbus::Guid::generate())
+                    .p2p()
+                    .serve_at(ID_PATH, FakeId { mode })
+                    .serve_at(STORE_PATH, store)
+                    .build(),
+            )
+            .unwrap()
+        });
+        let client = zbus::block_on(
+            zbus::connection::Builder::unix_stream(client_end)
+                .p2p()
+                .build(),
+        )
+        .unwrap();
+        let server = server.join().unwrap();
+        (HostBackend::on(client), server)
+    }
+
+    fn backend_with_access(
+        mode: &'static str,
+        store: FakeStore,
+        access: FakeAccess,
+    ) -> (HostBackend, zbus::Connection) {
+        let (server_end, client_end) = UnixStream::pair().unwrap();
+        let server = std::thread::spawn(move || {
+            zbus::block_on(
+                zbus::connection::Builder::unix_stream(server_end)
+                    .server(zbus::Guid::generate())
+                    .p2p()
+                    .serve_at(ID_PATH, FakeId { mode })
+                    .serve_at(STORE_PATH, store)
+                    .serve_at("/org/freedesktop/portal/desktop", access)
+                    .build(),
+            )
+            .unwrap()
+        });
+        let client = zbus::block_on(
+            zbus::connection::Builder::unix_stream(client_end)
+                .p2p()
+                .build(),
+        )
+        .unwrap();
+        let server = server.join().unwrap();
+        (HostBackend::on(client), server)
+    }
+
+    fn fake_access(response: u32, error: bool) -> FakeAccess {
+        FakeAccess {
+            response,
+            error,
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn run<T>(f: Fut<'_, T>) -> Result<T, PortalError> {
+        zbus::block_on(f)
+    }
+
+    #[test]
+    fn bound_identity_carries_no_token_or_private_key() {
+        let (b, _s) = backend("bound", FakeStore::default());
+        let id = run(b.identity()).unwrap();
+        assert_eq!(id.user_id, "@a:example.org");
+        assert_eq!(id.homeserver_url, "https://example.org");
+        assert_eq!(id.p2panda_key, "abcd");
+        assert_eq!(id.display_name, "");
+        assert_eq!(id.avatar, "");
+        let dump = format!("{id:?}");
+        assert!(!dump.contains("SECRET"), "{dump}");
+    }
+
+    #[test]
+    fn optional_display_name_and_avatar_are_copied() {
+        let (b, _s) = backend("named", FakeStore::default());
+        let id = run(b.identity()).unwrap();
+        assert_eq!(id.display_name, "Ann");
+        assert_eq!(id.avatar, "mxc://x/y");
+    }
+
+    #[test]
+    fn missing_or_empty_fields_fail() {
+        for mode in ["empty-user", "no-key"] {
+            let (b, _s) = backend(mode, FakeStore::default());
+            assert!(
+                matches!(run(b.identity()), Err(PortalError::Failed(_))),
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn identity_errors_map() {
+        let (b, _s) = backend("no-account", FakeStore::default());
+        assert_eq!(run(b.identity()), Err(PortalError::NoAccount));
+        for mode in ["restore", "failed"] {
+            let (b, _s) = backend(mode, FakeStore::default());
+            assert!(
+                matches!(run(b.identity()), Err(PortalError::Failed(_))),
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_user_and_key() {
+        let (b, _s) = backend("bound", FakeStore::default());
+        let c = run(b.resolve("@v:example.org")).unwrap().unwrap();
+        assert_eq!((c.user_id.as_str(), c.verified), ("@v:example.org", true));
+        let c = run(b.resolve("@u:example.org")).unwrap().unwrap();
+        assert!(!c.verified);
+        assert_eq!(run(b.resolve("@nobody:example.org")), Ok(None));
+        let c = run(b.resolve("verified")).unwrap().unwrap();
+        assert_eq!((c.user_id.as_str(), c.verified), ("@v:example.org", true));
+        let c = run(b.resolve("unverified")).unwrap().unwrap();
+        assert!(!c.verified);
+        assert_eq!(run(b.resolve("unknown")), Ok(None));
+        assert_eq!(
+            run(b.resolve("@err:example.org")),
+            Err(PortalError::NoAccount)
+        );
+        assert!(matches!(run(b.resolve("err")), Err(PortalError::Failed(_))));
+    }
+
+    #[test]
+    fn grants_round_trip_over_the_bus() {
+        let (b, _s) = backend("bound", FakeStore::default());
+        assert_eq!(run(b.grant("a.App")), Ok(None));
+        run(b.set_grant("a.App", true)).unwrap();
+        run(b.set_grant("b.App", false)).unwrap();
+        assert_eq!(run(b.grant("a.App")), Ok(Some(true)));
+        assert_eq!(run(b.grant("b.App")), Ok(Some(false)));
+        assert_eq!(run(b.grant("c.App")), Ok(None));
+    }
 
     #[test]
     fn grants_round_trip_through_the_store_entry() {
@@ -125,5 +570,85 @@ mod tests {
         assert_eq!(verdict(&perms, "new.App"), None);
         assert!(is_not_found("org.freedesktop.portal.Error.NotFound"));
         assert!(!is_not_found("org.freedesktop.portal.Error.Failed"));
+    }
+
+    #[test]
+    fn consent_maps_access_dialog_responses_and_sends_request_details() {
+        let access = fake_access(0, false);
+        let calls = access.calls.clone();
+        let (b, _s) = backend_with_access("bound", FakeStore::default(), access);
+        assert_eq!(run(b.consent("org.example.App")), Ok(Some(true)));
+        assert_eq!(run(b.consent("org.example.App")), Ok(Some(true)));
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_ne!(calls[0].handle, calls[1].handle);
+        for call in calls.iter() {
+            assert!(call
+                .handle
+                .starts_with("/org/freedesktop/portal/desktop/request/"));
+            assert_eq!(call.app_id, "org.example.App");
+            assert_eq!(call.parent_window, "");
+            assert!(!call.title.is_empty());
+            for requested in ["account name", "picture", "public key"] {
+                assert!(call.body.contains(requested), "{}", call.body);
+            }
+            for protected in ["password", "sign-in tokens"] {
+                assert!(call.body.contains(protected), "{}", call.body);
+            }
+            assert_eq!(
+                String::try_from(call.options["grant_label"].clone()).unwrap(),
+                "Allow"
+            );
+            assert_eq!(
+                String::try_from(call.options["deny_label"].clone()).unwrap(),
+                "Deny"
+            );
+        }
+    }
+
+    #[test]
+    fn consent_maps_deny_other_responses_and_bus_errors_to_no_verdict() {
+        for (response, expected) in [(1, Some(false)), (2, None)] {
+            let (b, _s) =
+                backend_with_access("bound", FakeStore::default(), fake_access(response, false));
+            assert_eq!(run(b.consent("org.example.App")), Ok(expected));
+        }
+
+        let (b, _s) = backend_with_access("bound", FakeStore::default(), fake_access(0, true));
+        assert_eq!(run(b.consent("org.example.App")), Ok(None));
+
+        let (b, _s) = backend("bound", FakeStore::default());
+        assert_eq!(run(b.consent("org.example.App")), Ok(None));
+    }
+
+    #[test]
+    fn consent_controls_identity_access_and_remembers_deny() {
+        let (b, _s) = backend_with_access("bound", FakeStore::default(), fake_access(0, false));
+        let portal = crate::core::Portal::new(b);
+        let caller = crate::caller::Caller::Flatpak("org.example.App".into());
+        let identity = zbus::block_on(portal.get_identity(&caller)).unwrap();
+        assert_eq!(identity["user-id"], "@a:example.org");
+
+        let store = FakeStore::default();
+        let rows = store.rows.clone();
+        let (b, _s) = backend_with_access("bound", store.clone(), fake_access(1, false));
+        let portal = crate::core::Portal::new(b);
+        assert_eq!(
+            zbus::block_on(portal.get_identity(&caller)),
+            Err(PortalError::Denied)
+        );
+        assert_eq!(
+            decode_grant(&rows.lock().unwrap()["org.example.App"]),
+            Some(false)
+        );
+        assert_eq!(
+            zbus::block_on(portal.get_identity(&caller)),
+            Err(PortalError::Denied)
+        );
+        assert_eq!(
+            decode_grant(&rows.lock().unwrap()["org.example.App"]),
+            Some(false)
+        );
     }
 }

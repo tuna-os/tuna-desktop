@@ -299,7 +299,11 @@ impl Greeter {
         ) {
             self.channels.queue.borrow_mut().hold();
         }
-        let chosen = self.chosen_session.borrow().clone();
+        let chosen = self
+            .chosen_session
+            .borrow()
+            .clone()
+            .or_else(|| self.fallback_session.borrow().clone());
         match after_reply(result.is_ok(), begin, on_main, chosen) {
             After::Nothing => {}
             After::SelectSession(session) => self.send(Call::SelectSession { session }),
