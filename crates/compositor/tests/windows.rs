@@ -3231,6 +3231,72 @@ fn strip_geometry_gaps_overflow_and_advertise() {
 }
 
 #[test]
+fn strip_layout_settings_apply_live_to_gap_presets_and_centering() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let to_start = -f.manager.strip_offset();
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, to_start));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    let mut columns =
+        [f.id_a, f.id_b, f.id_c].map(|id| (f.manager.geometry(id).unwrap().loc.x, id));
+    columns.sort_by_key(|(x, _)| *x);
+    let focused = columns[1].1;
+    assert!(f.manager.focus(&mut f.comp.state, Some(focused)));
+
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        24,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    let initial = f.manager.geometry(focused).unwrap();
+    assert_eq!(
+        (initial.loc.x, initial.loc.y, initial.size.w),
+        (652, 56, 604)
+    );
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    let preset = f.manager.geometry(focused).unwrap();
+    assert_eq!(preset.size.w, 918, "the live preset list drives Super+R");
+
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        24,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::Always,
+    );
+    let centered = f.manager.geometry(focused).unwrap();
+    assert_eq!(f.manager.strip_offset(), 471.0);
+    assert_eq!(centered.loc.x, 181);
+
+    let to_start = -f.manager.strip_offset();
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, to_start));
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        700,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    let never_offset = f.manager.strip_offset();
+    assert_eq!(f.manager.geometry(focused).unwrap().size.w, 1);
+
+    let to_start = -f.manager.strip_offset();
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, to_start));
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        700,
+        vec![0.25, 0.5, 0.75],
+        tuna_compositor::windows::CenterFocusedColumn::OnOverflow,
+    );
+    let overflow_centered = f.manager.geometry(focused).unwrap();
+    assert!(f.manager.strip_offset() < never_offset);
+    assert_eq!(overflow_centered.size.w, 1);
+    assert_eq!(overflow_centered.loc.x + overflow_centered.size.w / 2, 640);
+}
+
+#[test]
 fn super_t_without_shift_does_not_toggle() {
     let mut f = layout_windows();
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));

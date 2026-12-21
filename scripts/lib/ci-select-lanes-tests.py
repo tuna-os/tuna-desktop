@@ -211,7 +211,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna_picker_gtk3.py", "scripts/lib/tuna-portal-filechooser-client.py"):
             self.assertIn("portal-security", pr(path), path)
         self.assertEqual(pr("docs/parity-ledger.md"),
-                         ["journey", "drm-smoke", "hotplug", "gtk-shell", "orca-speech", "portal-security",
+                         ["journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell", "orca-speech", "portal-security",
                           "remote-security", "blur-parity", "session-restore-gtk", "arch-package",
                           "marlin-vm", "parity-ledger"])
         # The rounded-blur parity harness and the blur code it alone covers.
@@ -864,7 +864,7 @@ jobs:
         # The journey no longer waits for check, yet its shots still feed the ledger and docs.
         self.assertEqual(lanes("journey"), {"journey", "parity-ledger", "docs-shots"})
         # The consolidated proofs' shots feed docs-shots; the smoke feeds nothing.
-        self.assertEqual(lanes("desktop-proofs"), {"desktop-proofs", "docs-shots"})
+        self.assertEqual(lanes("desktop-proofs"), {"desktop-proofs", "parity-ledger", "docs-shots"})
         self.assertEqual(lanes("gtk-shell-smoke"), {"gtk-shell-smoke"})
         # The shard jobs belong to their lanes and feed their aggregators'
         # consumers.

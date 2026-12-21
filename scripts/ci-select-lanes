@@ -111,7 +111,7 @@ NEEDS = {
     "session-restore-gtk": ["arch-package"],
     "marlin-image": ["arch-package"],
     "marlin-vm": ["arch-package"],
-    "parity-ledger": ["journey", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
+    "parity-ledger": ["journey", "desktop-proofs", "gtk-shell", "orca-speech", "drm-smoke", "hotplug", "marlin-vm",
                       "remote-security", "portal-security", "blur-parity", "session-restore-gtk"],
     "docs-shots": ["journey", "desktop-proofs"],
 }

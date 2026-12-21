@@ -138,16 +138,29 @@ pub fn snap(
     max: f64,
     current: f64,
     projected: f64,
+    centering: crate::windows::CenterFocusedColumn,
 ) -> Option<(f64, usize)> {
     let last = columns.len().checked_sub(1)?;
     let max = max.max(0.0);
-    // The column's left edge a gap from the view's, or its right edge a
-    // gap from the view's right; never past the strip's own ends.
+    // Column edges are snap points in the default mode. Centering modes
+    // instead snap to the focused column's centered position.
     let mut snaps = vec![(0.0, 0), (max, last)];
     for (index, (start, width)) in columns.iter().enumerate() {
-        for view in [*start, start + width + 2.0 * gap - view_w] {
+        let center = match centering {
+            crate::windows::CenterFocusedColumn::Never => false,
+            crate::windows::CenterFocusedColumn::Always => true,
+            crate::windows::CenterFocusedColumn::OnOverflow => width + 2.0 * gap > view_w,
+        };
+        if center {
+            let view = (start + gap + width / 2.0 - view_w / 2.0).clamp(0.0, max);
             if 0.0 < view && view < max {
                 snaps.push((view, index));
+            }
+        } else {
+            for view in [*start, start + width + 2.0 * gap - view_w] {
+                if 0.0 < view && view < max {
+                    snaps.push((view, index));
+                }
             }
         }
     }
@@ -237,18 +250,62 @@ mod tests {
     fn a_held_release_settles_on_the_nearest_column_edge() {
         // Released still at 200: the left snap of column 1 (632) is 432
         // away, the start 200; the strip start wins.
-        assert_eq!(snap(&COLUMNS, GAP, VIEW, MAX, 200.0, 200.0), Some((0.0, 1)));
+        assert_eq!(
+            snap(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                MAX,
+                200.0,
+                200.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            Some((0.0, 1))
+        );
         // At 400 the end (632) is nearer: column 2 is focused.
-        assert_eq!(snap(&COLUMNS, GAP, VIEW, MAX, 400.0, 400.0), Some((MAX, 2)));
+        assert_eq!(
+            snap(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                MAX,
+                400.0,
+                400.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            Some((MAX, 2))
+        );
     }
 
     #[test]
     fn a_swipe_focuses_the_furthest_whole_column_toward_it() {
         // Moving right to the end: columns 1 and 2 are whole there.
-        assert_eq!(snap(&COLUMNS, GAP, VIEW, MAX, 300.0, 500.0), Some((MAX, 2)));
+        assert_eq!(
+            snap(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                MAX,
+                300.0,
+                500.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            Some((MAX, 2))
+        );
         // Moving left to the start: columns 0 and 1 are whole; 0 is the
         // furthest left.
-        assert_eq!(snap(&COLUMNS, GAP, VIEW, MAX, 300.0, 100.0), Some((0.0, 0)));
+        assert_eq!(
+            snap(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                MAX,
+                300.0,
+                100.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            Some((0.0, 0))
+        );
     }
 
     #[test]
@@ -260,25 +317,117 @@ mod tests {
         // The strip ends at 816, so column 2's left snap (832) is out and
         // the end stands for column 4.
         assert_eq!(max, 816.0);
-        assert_eq!(snap(&columns, GAP, VIEW, max, 700.0, 820.0), Some((max, 4)));
+        assert_eq!(
+            snap(
+                &columns,
+                GAP,
+                VIEW,
+                max,
+                700.0,
+                820.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            Some((max, 4))
+        );
         // Moving left onto 416: column 1, nothing further left is whole.
         assert_eq!(
-            snap(&columns, GAP, VIEW, max, 700.0, 420.0),
+            snap(
+                &columns,
+                GAP,
+                VIEW,
+                max,
+                700.0,
+                420.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
             Some((416.0, 1))
         );
         // Right snap of column 3: 1248+400+32-1280 = 400.
         assert_eq!(
-            snap(&columns, GAP, VIEW, max, 300.0, 398.0),
+            snap(
+                &columns,
+                GAP,
+                VIEW,
+                max,
+                300.0,
+                398.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
             Some((400.0, 3))
+        );
+    }
+
+    #[test]
+    fn centering_modes_choose_their_niri_snap_points() {
+        use crate::windows::CenterFocusedColumn::{Always, Never, OnOverflow};
+
+        let columns = [(0.0, 400.0), (416.0, 400.0), (832.0, 400.0)];
+        let max = 464.0;
+        assert_eq!(
+            snap(&columns, GAP, 800.0, max, 200.0, 300.0, Never),
+            Some((416.0, 1))
+        );
+        assert_eq!(
+            snap(&columns, GAP, 800.0, max, 200.0, 300.0, Always),
+            Some((232.0, 1))
+        );
+        assert_eq!(
+            snap(&columns, GAP, 800.0, max, 200.0, 300.0, OnOverflow),
+            Some((416.0, 1)),
+            "a column that fits keeps the edge snap points"
+        );
+
+        let overflowing = [(0.0, 900.0)];
+        assert_eq!(
+            snap(&overflowing, GAP, 800.0, 132.0, 60.0, 50.0, OnOverflow),
+            Some((66.0, 0)),
+            "an overflowing column centers only in on-overflow mode"
+        );
+        assert_eq!(
+            snap(&overflowing, GAP, 800.0, 132.0, 60.0, 50.0, Never),
+            Some((0.0, 0))
         );
     }
 
     #[test]
     fn a_strip_that_fits_only_snaps_home() {
         let columns = [(0.0, 400.0), (416.0, 400.0)];
-        assert_eq!(snap(&columns, GAP, VIEW, 0.0, 0.0, 300.0), Some((0.0, 1)));
-        assert_eq!(snap(&columns, GAP, VIEW, 0.0, 0.0, -300.0), Some((0.0, 0)));
-        assert_eq!(snap(&[], GAP, VIEW, 0.0, 0.0, 0.0), None);
+        assert_eq!(
+            snap(
+                &columns,
+                GAP,
+                VIEW,
+                0.0,
+                0.0,
+                300.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            Some((0.0, 1))
+        );
+        assert_eq!(
+            snap(
+                &columns,
+                GAP,
+                VIEW,
+                0.0,
+                0.0,
+                -300.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            Some((0.0, 0))
+        );
+        assert_eq!(
+            snap(
+                &[],
+                GAP,
+                VIEW,
+                0.0,
+                0.0,
+                0.0,
+                crate::windows::CenterFocusedColumn::Never
+            ),
+            None
+        );
     }
 
     #[test]
@@ -294,7 +443,15 @@ mod tests {
         assert!(projected > MAX, "{projected}");
         assert!((velocity - 3000.0 * 1280.0 / 1200.0).abs() < 1e-6);
         assert_eq!(
-            snap(&COLUMNS, GAP, VIEW, MAX, current, projected),
+            snap(
+                &COLUMNS,
+                GAP,
+                VIEW,
+                MAX,
+                current,
+                projected,
+                crate::windows::CenterFocusedColumn::Never
+            ),
             Some((MAX, 2))
         );
     }
