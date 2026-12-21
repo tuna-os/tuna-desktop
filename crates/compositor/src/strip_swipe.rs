@@ -144,7 +144,7 @@ pub fn snap(
     let max = max.max(0.0);
     // Column edges are snap points in the default mode. Centering modes
     // instead snap to the focused column's centered position.
-    let mut snaps = vec![(0.0, 0), (max, last)];
+    let mut snaps = vec![(0.0, 0, false), (max, last, false)];
     for (index, (start, width)) in columns.iter().enumerate() {
         let center = match centering {
             crate::windows::CenterFocusedColumn::Never => false,
@@ -154,35 +154,37 @@ pub fn snap(
         if center {
             let view = (start + gap + width / 2.0 - view_w / 2.0).clamp(0.0, max);
             if 0.0 < view && view < max {
-                snaps.push((view, index));
+                snaps.push((view, index, true));
             }
         } else {
             for view in [*start, start + width + 2.0 * gap - view_w] {
                 if 0.0 < view && view < max {
-                    snaps.push((view, index));
+                    snaps.push((view, index, false));
                 }
             }
         }
     }
     snaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (target, mut column) = snaps
+    let (target, mut column, centered_snap) = snaps
         .iter()
         .copied()
         .min_by(|a, b| (a.0 - projected).abs().total_cmp(&(b.0 - projected).abs()))?;
-    // Focus the furthest column wholly shown, toward the swipe.
-    if projected >= current {
-        for (index, (start, width)) in columns.iter().enumerate().skip(column + 1) {
-            if target + view_w < start + width + 2.0 * gap {
-                break;
+    if !centered_snap {
+        // Focus the furthest column wholly shown, toward the swipe.
+        if projected >= current {
+            for (index, (start, width)) in columns.iter().enumerate().skip(column + 1) {
+                if target + view_w < start + width + 2.0 * gap {
+                    break;
+                }
+                column = index;
             }
-            column = index;
-        }
-    } else {
-        for index in (0..column).rev() {
-            if columns[index].0 < target {
-                break;
+        } else {
+            for index in (0..column).rev() {
+                if columns[index].0 < target {
+                    break;
+                }
+                column = index;
             }
-            column = index;
         }
     }
     Some((target, column))
@@ -386,6 +388,27 @@ mod tests {
         assert_eq!(
             snap(&overflowing, GAP, 800.0, 132.0, 60.0, 50.0, Never),
             Some((0.0, 0))
+        );
+    }
+
+    #[test]
+    fn centered_snap_keeps_its_column_when_multiple_columns_fit() {
+        use crate::windows::CenterFocusedColumn::Always;
+
+        let columns: Vec<(f64, f64)> = (0..10).map(|i| (f64::from(i) * 116.0, 100.0)).collect();
+        let centered_offset = 4.0 * 116.0 + GAP + 50.0 - 800.0 / 2.0;
+
+        assert_eq!(
+            snap(
+                &columns,
+                GAP,
+                800.0,
+                376.0,
+                centered_offset,
+                centered_offset,
+                Always
+            ),
+            Some((centered_offset, 4))
         );
     }
 
