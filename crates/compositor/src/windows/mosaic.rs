@@ -67,6 +67,8 @@ pub(super) struct Mosaic {
     /// An interactive move or resize held a refresh back: arrange again
     /// once it ends.
     held: bool,
+    /// A maximized or fullscreen window covers the frozen arrangement.
+    covered: bool,
     /// Each window's own size: what it committed without Mosaic asking.
     own: HashMap<u64, (i32, i32)>,
     /// The sizes Mosaic asked each window for that it may still commit,
@@ -117,6 +119,7 @@ impl WindowManager {
         self.mosaic.enabled = enabled;
         self.mosaic.applied = None;
         self.mosaic.last = None;
+        self.mosaic.covered = false;
         if !enabled {
             self.mosaic_restore_sizes();
         }
@@ -134,7 +137,7 @@ impl WindowManager {
     /// The scaled slot occupied by an overflowing window behind the front
     /// transient, if Mosaic is currently arranging the active workspace.
     pub fn mosaic_stash(&self, id: u64) -> Option<(Rectangle<i32, Logical>, f64)> {
-        if !self.mosaic_active() {
+        if !self.mosaic_active() || self.mosaic.covered {
             return None;
         }
         let (slot, scale) = self
@@ -358,6 +361,7 @@ impl WindowManager {
         if !self.mosaic_active() {
             self.mosaic.applied = None;
             self.mosaic.held = false;
+            self.mosaic.covered = false;
             return;
         }
         // Never move windows under the user's pointer grab: a resize
@@ -379,8 +383,10 @@ impl WindowManager {
         // A maximized or fullscreen window covers everything: hold the
         // layout, and apply it once when that window is restored.
         if self.mosaic_covered(workspace, primary.as_deref(), &outputs) {
+            self.mosaic.covered = true;
             return;
         }
+        self.mosaic.covered = false;
         let member = |manager: &Self, id: u64| {
             manager.mosaic_member(id, workspace, primary.as_deref(), &outputs)
         };

@@ -9946,6 +9946,59 @@ fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
     );
 }
 
+/// Mosaic (experiment, #1722): stashed transients are neither drawn nor
+/// hit-testable above a maximized window that covers the work area.
+#[test]
+fn mosaic_hides_stash_while_covered() {
+    let mut f = layout_windows();
+    for (client, conn, queue) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    assert!(f.manager.resize_window(f.id_a, 1300, 200));
+    assert!(f.manager.resize_window(f.id_b, 1300, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    let front = summary["front"].as_u64().unwrap();
+    let stash = &summary["stash"][0];
+    let stashed = stash["id"].as_u64().unwrap();
+    let stash_before = summary["stash"].clone();
+    let rect = stash["rect"].as_array().unwrap();
+    let slot_center = (
+        f64::from(rect[0].as_i64().unwrap() as i32 + rect[2].as_i64().unwrap() as i32 / 2),
+        f64::from(rect[1].as_i64().unwrap() as i32 + rect[3].as_i64().unwrap() as i32 / 2),
+    )
+        .into();
+    assert!(f.manager.mosaic_stash(stashed).is_some());
+    let stashed_geometry = f.manager.geometry(stashed).unwrap();
+    let front_geometry = f.manager.geometry(front).unwrap();
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+
+    assert!(
+        f.manager.mosaic_stash(stashed).is_none(),
+        "the stash must be suppressed while covered"
+    );
+    assert_eq!(f.manager.window_at(slot_center), Some(front));
+    assert_eq!(f.manager.geometry(stashed).unwrap(), stashed_geometry);
+    assert_eq!(f.manager.mosaic_summary()["stash"], stash_before);
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(stashed).is_some());
+    assert_eq!(f.manager.geometry(stashed).unwrap(), stashed_geometry);
+    assert_eq!(f.manager.geometry(front).unwrap(), front_geometry);
+    assert_eq!(f.manager.mosaic_summary()["stash"], stash_before);
+}
+
 /// Mosaic (experiment, #1722): while a maximized window covers the work
 /// area the layout is held; restoring it with the same arrangement moves
 /// nothing.
