@@ -152,8 +152,8 @@ pub fn snap(
             crate::windows::CenterFocusedColumn::OnOverflow => width + 2.0 * gap > view_w,
         };
         if center {
-            let view = (start + gap + width / 2.0 - view_w / 2.0).clamp(0.0, max);
-            if 0.0 < view && view < max {
+            let view = start + gap + width / 2.0 - view_w / 2.0;
+            if (0.0..=max).contains(&view) {
                 snaps.push((view, index, true));
             }
         } else {
@@ -165,10 +165,12 @@ pub fn snap(
         }
     }
     snaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (target, mut column, centered_snap) = snaps
-        .iter()
-        .copied()
-        .min_by(|a, b| (a.0 - projected).abs().total_cmp(&(b.0 - projected).abs()))?;
+    let (target, mut column, centered_snap) = snaps.iter().copied().min_by(|a, b| {
+        (a.0 - projected)
+            .abs()
+            .total_cmp(&(b.0 - projected).abs())
+            .then_with(|| b.2.cmp(&a.2))
+    })?;
     if !centered_snap {
         // Focus the furthest column wholly shown, toward the swipe.
         if projected >= current {
@@ -409,6 +411,18 @@ mod tests {
                 Always
             ),
             Some((centered_offset, 4))
+        );
+    }
+
+    #[test]
+    fn centered_snap_at_strip_start_keeps_its_column() {
+        use crate::windows::CenterFocusedColumn::Always;
+
+        let columns = [(0.0, 168.0), (184.0, 400.0), (600.0, 100.0), (716.0, 300.0)];
+
+        assert_eq!(
+            snap(&columns, GAP, 800.0, 248.0, 0.0, 0.0, Always),
+            Some((0.0, 1))
         );
     }
 
