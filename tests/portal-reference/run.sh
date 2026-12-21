@@ -88,6 +88,9 @@ for parent_mode in none x11 wayland; do
         done
     done
 done
+# GTK3 uses its installed public GDK exporter against the same real provider,
+# with live-parent input controls and an actually revoked handle negative.
+python3 /repo/scripts/lib/tuna-gtk3-portal-proof.py /out
 python3 /repo/scripts/lib/tuna-nautilus-file-operations.py > /out/nautilus-operations.log 2>&1
 if grep -qE 'Failed to open service channel Wayland connection|Compositor service channel missing' /out/nautilus.log; then
     cat /out/nautilus.log
@@ -159,3 +162,5 @@ wait "$client"
 pw-dump > /out/locked-pipewire.json
 jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] // "" | contains("tuna-screen-cast") | not))' /out/locked-pipewire.json >/dev/null
 printf '%s\n' 'GNOME51 genuine portal: Screenshot Access Deny/Allow/readable1280x800PNG and authenticated locked false-result completion with empty URI/unchanged images; untrusted/spoof denial, ScreenCast picker Cancel, Share/FD/frame, foreign owner rejection, Close and client/backend-disconnect/node removal, active external stream revoked on lock, locked denial' > /out/assertions.txt
+# The GTK3 journey above runs under set -e: reaching here means all of it passed.
+printf '%s\n' 'V-GTK3-PORTAL pass GTK3 app FileChooser opens, is parented to the app window and returns a file through the real GNOME/Nautilus portal (six live journeys, revoked-handle negative)' >> /out/assertions.txt

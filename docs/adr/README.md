@@ -16,6 +16,7 @@ The register distinguishes decided choices from remaining release gates. Record 
 | Production lock/auth and portal/capture grant lifecycle | 004 implementation | Proposed (#1162); owner decision pending ([0011](0011-lock-auth-and-capture-grant-lifecycle.md)). 1.0 release blocker until decided |
 | Out-of-process panel applet contract (first slice of spek 005) | 005 extensions | Proposed (#1364); owner decision pending ([0012](0012-out-of-process-panel-applet-contract.md)). Post-1.0 |
 | Coding-agent access to desktop settings (skill and allowlisted MCP server) | #1914 | Proposed; owner decision pending ([0013](0013-coding-agent-tools.md)) |
+| Extension broker outside the shell, so extensions survive shell restarts | 005 extensions | Proposed (#1902); owner decision pending ([0014](0014-extension-broker-process.md)); link prototype in `tuna-extension`, not wired into the shell |
 | Settings compatibility map and notification/service ownership | 002/004 | Open; blocks truthful integration behavior |
 | Tiling requirement for 1.0 | Release scope review | Proposed later; promote only by evidence-backed scope change |
 | Package/session upgrade rollback per distro | 006 release | Open; blocks daily-driver release |

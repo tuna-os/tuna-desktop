@@ -30,12 +30,14 @@ spec:
     # the clone step alone can take ~1h when the cluster is slow, so the
     # budget must cover a slow clone plus a ~25m check.
     pipeline: 120m
+    # Caps all tasks together. It does not lift a TaskRun's own 1h
+    # default: the check task's `timeout` below does that.
+    tasks: 120m
   workspaces:
+    # One task, one pod: an emptyDir holds the checkout without provisioning
+    # a PersistentVolumeClaim for every run.
     - name: source
-      volumeClaimTemplate:
-        spec:
-          accessModes: [ReadWriteOnce]
-          resources: {requests: {storage: 4Gi}}
+      emptyDir: {}
     - name: cache
       persistentVolumeClaim: {claimName: tuna-desktop-cache}
   pipelineSpec:
@@ -49,6 +51,11 @@ spec:
       - {name: cache}
     tasks:
       - name: check
+        # Without this the TaskRun keeps Tekton's 1h default and dies with
+        # TaskRunTimeout at 59m even under the 120m budget (tuna-check-4b2q8
+        # on #2133, -sj2ff on #2129, -h429b on #2153: its 1h included a
+        # first image pull on bihar and a 7 min clone).
+        timeout: 120m
         workspaces:
           - {name: source, workspace: source}
           - {name: cache, workspace: cache}
@@ -70,10 +77,12 @@ spec:
             - name: dshm
               emptyDir: {medium: Memory, sizeLimit: 2Gi}
           stepTemplate:
-            # Stock Ubuntu 24.04 (GitHub's ubuntu-24.04) through the
-            # cluster's registry cache, so a run can land on any node;
-            # scripts/ci-pac-bootstrap adds what the runner image has.
-            image: mirror.gcr.io/library/ubuntu:24.04
+            # Ubuntu 24.04 (GitHub's ubuntu-24.04) with the runner image's
+            # apt packages baked in (.tekton/ci-image, built by
+            # .github/workflows/ci-image.yml), through the cluster's registry
+            # cache, so a run can land on any node and skips apt; Renovate
+            # moves the digest.
+            image: ghcr.io/tuna-os/tuna-desktop-ci:latest@sha256:69000c0a5ccd610ada2b6903ca5b366f8d5ca2ae13414ec3e3a804edcd60bd68
             workingDir: $(workspaces.source.path)
             volumeMounts:
               - {name: dshm, mountPath: /dev/shm}
@@ -86,6 +95,13 @@ spec:
               - {name: RUSTUP_HOME, value: $(workspaces.cache.path)/rustup}
               - {name: CARGO_HOME, value: $(workspaces.cache.path)/cargo-home}
               - {name: CARGO_INCREMENTAL, value: "0"}
+              # Line tables only (file:line backtraces, no variable or type
+              # info): full debuginfo made a target slot 43 GB, past
+              # CI_PAC_TARGET_MAX_GB, so every run wiped it and rebuilt cold,
+              # and the links of ~100 test binaries were the IO that
+              # saturated karnataka's NVMe.
+              - {name: CARGO_PROFILE_DEV_DEBUG, value: line-tables-only}
+              - {name: CARGO_PROFILE_TEST_DEBUG, value: line-tables-only}
               # The cluster's shared Rust compile cache (sccache's WebDAV
               # backend in namespace build-cache), keyed under this repo.
               - {name: RUSTC_WRAPPER, value: sccache}
@@ -101,34 +117,61 @@ spec:
           steps:
             - name: clone
               image: mirror.gcr.io/library/buildpack-deps:noble-scm
+              # A pod reserves the SUM of its steps' requests although the
+              # steps run one at a time: the clone asks for little.
               computeResources:
-                requests: {cpu: 100m, memory: 256Mi}
+                requests: {cpu: 50m, memory: 128Mi}
                 limits: {cpu: "1", memory: 1Gi}
               script: |
                 #!/bin/bash
                 set -euo pipefail
                 # The tree GitHub tests for a pull request: its head merged
                 # into the base branch's tip (refs/pull/N/merge).
+                # Objects come from a bare mirror on the cache volume, so a
+                # run fetches only what is new since the last one (a full
+                # fetch from GitHub took 3-7 min on bihar). The checkout
+                # borrows its objects (alternates), so the mirror is never
+                # pruned. If the mirror cannot fetch, the run fetches from
+                # GitHub directly, as before.
+                mirror=$(workspaces.cache.path)/git-mirror.git
+                if [ "$EVENT" = pull_request ]; then want=$TARGET; else want=main; fi
                 git init -q .
                 git config user.name ci && git config user.email ci@localhost
                 git remote add origin "$REPO"
+                src=origin filter=--filter=blob:none
+                exec 9>"$mirror.lock"
+                flock 9
+                if { [ -d "$mirror" ] || { git init -q --bare "$mirror" &&
+                       git --git-dir="$mirror" config gc.auto 0 &&
+                       git --git-dir="$mirror" config fetch.unpackLimit 1; }; } &&
+                   git --git-dir="$mirror" fetch -q "$REPO" "+refs/heads/$want:refs/heads/$want" "+$REV:refs/ci/$HOSTNAME" &&
+                   # Fold small packs together; this never drops objects.
+                   git --git-dir="$mirror" repack -q -d --geometric=2; then
+                  echo "$mirror/objects" > .git/objects/info/alternates
+                  src=$mirror filter=
+                else
+                  echo "git mirror fetch failed; fetching from GitHub"
+                fi
+                flock -u 9
+                git fetch -q $filter "$src" "+refs/heads/$want:refs/remotes/origin/$want" "$REV"
                 case "$EVENT" in
                   pull_request)
-                    git fetch -q --filter=blob:none origin "+refs/heads/$TARGET:refs/remotes/origin/$TARGET" "$REV"
                     git checkout -q --detach "origin/$TARGET"
                     git merge -q --no-ff --no-edit -m "Merge $REV into $TARGET" "$REV"
                     echo "base=$(git rev-parse HEAD^1)" > .ci-pac-base ;;
                   *)
-                    git fetch -q --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$REV"
                     git checkout -q --detach "$REV"
                     echo "base=$(git merge-base origin/main HEAD)" > .ci-pac-base ;;
                 esac
+                git --git-dir="$mirror" update-ref -d "refs/ci/$HOSTNAME" 2>/dev/null || true
                 printf '/.ci-pac-base\n/ci-pac-artifacts/\n' >> .git/info/exclude
                 git log -2 --oneline
             - name: check
               computeResources:
-                requests: {cpu: "2", memory: 4Gi}
-                limits: {cpu: "6", memory: 16Gi}
+                # Request near typical use; the limit lets the Rust build
+                # burst on an idle node.
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "8", memory: 16Gi}
               script: |
                 #!/bin/bash
                 set -euo pipefail
