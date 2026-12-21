@@ -321,10 +321,11 @@ jobs:
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
       # Relative links and repo paths in the Markdown this change edits
-      # resolve (#1219); a schedule run has no base and checks against main.
+      # resolve (#1219); a run whose event has no base, or whose base commit
+      # is gone (an ejected merge group, #2143), checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
       - env:
-          DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: scripts/tuna-doc-refs --base "$DOC_REFS_BASE"
       - run: python3 scripts/lib/tuna-soak-tests.py
       - run: python3 scripts/lib/tuna-resource-sample-tests.py
