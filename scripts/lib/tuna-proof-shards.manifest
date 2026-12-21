@@ -233,6 +233,7 @@ gtk-shell	assertions.txt	G-QS-DARK
 gtk-shell	assertions.txt	G-QS-DIM-ALL
 gtk-shell	assertions.txt	G-QS-DIM-OPAQUE
 gtk-shell	assertions.txt	G-QS-EXTERNAL-SYNC
+gtk-shell	assertions.txt	G-QS-INPUT-MENU
 gtk-shell	assertions.txt	G-QS-LOCATION
 gtk-shell	assertions.txt	G-QS-LOCATION-ABSENT
 gtk-shell	assertions.txt	G-QS-MENU-KEY
@@ -363,6 +364,9 @@ gtk-shell	assertions.txt	G-WS-DOTS-CLOCK
 gtk-shell	assertions.txt	G-WS-DOTS-POLICY
 gtk-shell	assertions.txt	G-WS-DOTS-SWIPE
 gtk-shell	assertions.txt	G-WS-DOTS-SWIPE-POLICY
+gtk-shell	assertions.txt	G-WS-EDGE-BUMP
+gtk-shell	assertions.txt	G-WS-EDGE-MOTION
+gtk-shell	assertions.txt	G-WS-EDGE-OFF
 gtk-shell	assertions.txt	G-WS-FIXED
 gtk-shell	assertions.txt	G-WS-INSERT
 gtk-shell	assertions.txt	G-WS-POPUP
@@ -394,6 +398,7 @@ gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-STATES
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-LIST
 gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFF
+gtk-shell	blur-apps/assertions.txt	G-BLUR-APPS-OFFLOAD
 gtk-shell	blur-apps/assertions.txt	G-BLUR-OVERVIEW
 gtk-shell	blur-apps/assertions.txt	G-BLUR-PIPELINE
 gtk-shell	blur-apps/assertions.txt	G-BLUR-STYLE
@@ -451,10 +456,12 @@ gtk-shell	dock/assertions.txt	G-DOCK-VISIBLE
 gtk-shell	dock/assertions.txt	G-SHELL-CAIRO
 gtk-shell	dock/assertions.txt	G-SHELL-STABLE
 gtk-shell	greeter/assertions.txt	G-GREETER-A11Y-MENU
+gtk-shell	greeter/assertions.txt	G-GREETER-ACCESS-DENIED
 gtk-shell	greeter/assertions.txt	G-GREETER-CAPS-LOCK
 gtk-shell	greeter/assertions.txt	G-GREETER-CHOICE-LIST
 gtk-shell	greeter/assertions.txt	G-GREETER-CONFLICT
 gtk-shell	greeter/assertions.txt	G-GREETER-CONFLICT-TIMEOUT
+gtk-shell	greeter/assertions.txt	G-GREETER-FALLBACK-SESSION
 gtk-shell	greeter/assertions.txt	G-GREETER-GIVE-UP
 gtk-shell	greeter/assertions.txt	G-GREETER-HYGIENE
 gtk-shell	greeter/assertions.txt	G-GREETER-I18N
@@ -565,6 +572,7 @@ gtk-shell	modal-dim/assertions.txt	MD-UNDIM
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
@@ -748,10 +756,12 @@ journey-shots	assertions.txt	J-WS-PREPEND
 journey-shots	assertions.txt	J-WS-PREPEND-FOCUS
 journey-shots	assertions.txt	J-WS-PREV
 journey-shots	greeter/assertions.txt	G-GREETER-A11Y-MENU
+journey-shots	greeter/assertions.txt	G-GREETER-ACCESS-DENIED
 journey-shots	greeter/assertions.txt	G-GREETER-CAPS-LOCK
 journey-shots	greeter/assertions.txt	G-GREETER-CHOICE-LIST
 journey-shots	greeter/assertions.txt	G-GREETER-CONFLICT
 journey-shots	greeter/assertions.txt	G-GREETER-CONFLICT-TIMEOUT
+journey-shots	greeter/assertions.txt	G-GREETER-FALLBACK-SESSION
 journey-shots	greeter/assertions.txt	G-GREETER-GIVE-UP
 journey-shots	greeter/assertions.txt	G-GREETER-HYGIENE
 journey-shots	greeter/assertions.txt	G-GREETER-I18N
@@ -1002,6 +1012,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-DARK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-ALL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-OPAQUE
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-EXTERNAL-SYNC
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-INPUT-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION-ABSENT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-MENU-KEY
@@ -1131,6 +1142,9 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-SWIPE-POLICY
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-BUMP
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-MOTION
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-FIXED
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-INSERT
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-POPUP
