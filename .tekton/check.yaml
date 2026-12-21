@@ -102,6 +102,12 @@ spec:
               # saturated karnataka's NVMe.
               - {name: CARGO_PROFILE_DEV_DEBUG, value: line-tables-only}
               - {name: CARGO_PROFILE_TEST_DEBUG, value: line-tables-only}
+              # One cargo target slot per run Kueue admits on a node at once
+              # (the largest per-node pac-repo-tuna-desktop nominalQuota in
+              # tuna-os/cluster's tekton-kueue/queues.yaml: bihar 3); each
+              # node's tuna-desktop-cache is its own hostPath. With fewer, an
+              # admitted run holds its quota while it waits for a slot (#2142).
+              - {name: CI_PAC_TARGET_SLOTS, value: "3"}
               # The cluster's shared Rust compile cache (sccache's WebDAV
               # backend in namespace build-cache), keyed under this repo.
               - {name: RUSTC_WRAPPER, value: sccache}
@@ -185,7 +191,15 @@ spec:
                   sccache --start-server
                   status=0
                   scripts/ci-pac-job check --event "$0" --base "$1" \
-                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts || status=$?
-                  sccache --show-stats || true
-                  grep -E "storage check|ERROR|WARN" /tmp/sccache.log | grep -v "NotFound" | tail -n 30 2>/dev/null || true
+                    --base-ref "$TARGET" --head "$REV" --artifacts ci-pac-artifacts 2>&1 \
+                    | tee /tmp/ci-pac-job.log
+                  status=${PIPESTATUS[0]}
+                  sccache --show-stats > /tmp/sccache-stats.txt 2>&1 || true
+                  grep -E "Compilations|Compilation failures|Cache hits rate" /tmp/sccache-stats.txt || true
+                  grep -E "storage check|ERROR|WARN" /tmp/sccache.log | grep -v "NotFound" | tail -n 10 2>/dev/null || true
+                  if [ "$status" -ne 0 ]; then
+                    echo "=== tuna-check failed (status $status): failing step below ==="
+                    grep -n -E "::error::|::ci-pac-job::" /tmp/ci-pac-job.log || true
+                    tail -n 80 /tmp/ci-pac-job.log || true
+                  fi
                   exit "$status"' "$event" "$base"

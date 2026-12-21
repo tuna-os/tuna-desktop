@@ -49,6 +49,43 @@ const SNAP_EPSILON: f64 = 0.005;
 /// Finished motions kept for the state snapshot.
 const HISTORY_LEN: usize = 8;
 
+/// How far the view moves past the first or last workspace, in slots
+/// (workspaces), at the peak of the keyboard bump. Under 4% of a slot:
+/// about 80px on a 1920px output.
+pub const EDGE_BUMP_SLOTS: f64 = 0.04;
+/// The keyboard bump's length before `adjustAnimationTime`.
+pub const BUMP_MS: f64 = 300.0;
+/// The most a swipe stretches the strip past an edge, in slots, however
+/// far the fingers go.
+pub const EDGE_STRETCH_SLOTS: f64 = 0.12;
+/// How far past a bound the fingers' own position may run (slots), so
+/// coming back needs travel proportional to going out.
+const EDGE_REACH_SLOTS: f64 = 2.0;
+
+/// The keyboard bump at the first or last workspace (gnome-shell!2537,
+/// unmerged): the view's distance past the edge in slots, `t` through
+/// the bump (0..1). A half sine, so it leaves and returns smoothly; it
+/// is exactly 0 outside `0 < t < 1` and never exceeds
+/// [`EDGE_BUMP_SLOTS`].
+pub fn edge_bump(t: f64) -> f64 {
+    if t.is_nan() || t <= 0.0 || t >= 1.0 {
+        return 0.0;
+    }
+    (EDGE_BUMP_SLOTS * (std::f64::consts::PI * t).sin()).clamp(0.0, EDGE_BUMP_SLOTS)
+}
+
+/// The resistance clamp for a swipe past the first or last workspace
+/// (gnome-shell!2539, unmerged): how far the view is drawn past the edge
+/// for fingers `excess` slots past it. It starts at the fingers' own
+/// speed and stiffens towards [`EDGE_STRETCH_SLOTS`], which it never
+/// reaches.
+pub fn edge_stretch(excess: f64) -> f64 {
+    if excess.is_nan() || excess <= 0.0 {
+        return 0.0;
+    }
+    EDGE_STRETCH_SLOTS * excess / (excess + EDGE_STRETCH_SLOTS)
+}
+
 /// Clutter's `EASE_OUT_CUBIC`.
 pub fn ease_out_cubic(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0) - 1.0;
@@ -246,6 +283,9 @@ pub struct SlideRecord {
     pub reversed: bool,
     /// The release velocity of a swipe (px/ms).
     pub velocity: f64,
+    /// A bump at an edge: 1 past the last workspace, -1 before the first,
+    /// 0 for an ordinary switch.
+    pub edge: i32,
     started: Duration,
 }
 
@@ -262,6 +302,7 @@ impl SlideRecord {
             "retargets": self.retargets,
             "reversed": self.reversed,
             "velocity": self.velocity,
+            "edge": self.edge,
         })
     }
 }
@@ -275,8 +316,18 @@ enum Phase {
         start: Duration,
         duration: Duration,
     },
+    /// The keyboard bump: the view runs past an edge and returns.
+    Bump {
+        base: f64,
+        direction: f64,
+        start: Duration,
+        duration: Duration,
+    },
     Following {
         progress: f64,
+        /// Where the fingers are, which past an edge runs beyond the
+        /// drawn `progress` (see [`edge_stretch`]).
+        raw: f64,
         /// The closest workspace slot when the fingers went down.
         initial: f64,
         /// `_getBounds(initialProgress)`: how far the fingers may drag.
@@ -308,6 +359,8 @@ pub struct WorkspaceSlide {
     /// The strip position (fractional workspace id) and settle time (ms)
     /// to tell the shell, from the latest swipe phase.
     progress_out: Option<(f64, f64)>,
+    /// `org.tuna.shell.workspaces edge-feedback`.
+    edge_feedback: bool,
 }
 
 impl Default for WorkspaceSlide {
@@ -324,6 +377,7 @@ impl Default for WorkspaceSlide {
             finished: VecDeque::new(),
             gesture: false,
             progress_out: None,
+            edge_feedback: false,
         }
     }
 }
@@ -343,6 +397,17 @@ impl WorkspaceSlide {
         } else {
             Motion::of(self.policy)
         }
+    }
+
+    /// Follow `org.tuna.shell.workspaces edge-feedback`.
+    pub fn set_edge_feedback(&mut self, enabled: bool) {
+        self.edge_feedback = enabled;
+    }
+
+    /// Whether the edge bump and stretch apply: the key is on and the
+    /// motion policy allows motion (reduced motion shows neither).
+    fn edge_feedback_active(&self) -> bool {
+        self.edge_feedback && self.policy.allows_motion()
     }
 
     /// Whether a motion is drawn (motion off draws nothing).
@@ -384,6 +449,19 @@ impl WorkspaceSlide {
         match &self.phase {
             Phase::Idle => None,
             Phase::Following { progress, .. } => Some(*progress),
+            Phase::Bump {
+                base,
+                direction,
+                start,
+                duration,
+            } => {
+                let t = if duration.is_zero() {
+                    1.0
+                } else {
+                    now.saturating_sub(*start).as_secs_f64() / duration.as_secs_f64()
+                };
+                Some(base + direction * edge_bump(t))
+            }
             Phase::Easing {
                 from,
                 to,
@@ -477,13 +555,16 @@ impl WorkspaceSlide {
                 remap(from);
                 remap(to);
             }
+            Phase::Bump { base, .. } => remap(base),
             Phase::Following {
                 progress,
+                raw,
                 initial,
                 bounds,
                 ..
             } => {
                 remap(progress);
+                remap(raw);
                 remap(initial);
                 remap(&mut bounds.0);
                 remap(&mut bounds.1);
@@ -557,6 +638,7 @@ impl WorkspaceSlide {
                 retargets: 0,
                 reversed: false,
                 velocity: 0.0,
+                edge: 0,
                 started: now,
             });
             self.archive(now);
@@ -571,7 +653,9 @@ impl WorkspaceSlide {
         };
         let from = match (&self.phase, self.last_value) {
             (Phase::Easing { to: heading, .. }, _) if *heading == to => return,
-            (Phase::Easing { .. } | Phase::Following { .. }, Some(shown)) => shown,
+            (Phase::Easing { .. } | Phase::Bump { .. } | Phase::Following { .. }, Some(shown)) => {
+                shown
+            }
             _ => self.slot(previous).unwrap_or(to),
         };
         let duration = scaled(policy, SWITCH_MS);
@@ -595,6 +679,7 @@ impl WorkspaceSlide {
                     retargets: 0,
                     reversed: false,
                     velocity: 0.0,
+                    edge: 0,
                     started: now,
                 });
             }
@@ -606,6 +691,60 @@ impl WorkspaceSlide {
             start: now,
             duration,
         };
+    }
+
+    /// A switch past the first (`direction` -1) or last (1) workspace had
+    /// nowhere to go: show the strip move a short way and spring back.
+    /// Returns whether a bump started; it does not while the key is off,
+    /// under reduced motion or animations off, or while another motion
+    /// holds the strip.
+    pub fn bump(
+        &mut self,
+        active: u32,
+        workspaces: &[u32],
+        output_width: i32,
+        policy: MotionPolicy,
+        direction: i32,
+        now: Duration,
+    ) -> bool {
+        self.policy = policy;
+        self.distance = f64::from(output_width + WORKSPACE_SPACING);
+        let duration = scaled(policy, BUMP_MS);
+        if direction == 0
+            || !self.edge_feedback_active()
+            || duration.is_zero()
+            || !matches!(self.phase, Phase::Idle)
+        {
+            return false;
+        }
+        self.merge_strip(workspaces, &[active]);
+        let Some(base) = self.slot(active) else {
+            self.strip.clear();
+            return false;
+        };
+        let direction = f64::from(direction.signum());
+        self.record = Some(SlideRecord {
+            from: active,
+            to: active,
+            motion: Motion::Slide,
+            gesture: false,
+            duration_ms: duration.as_secs_f64() * 1000.0,
+            elapsed_ms: 0.0,
+            frames: 0,
+            retargets: 0,
+            reversed: false,
+            velocity: 0.0,
+            edge: direction as i32,
+            started: now,
+        });
+        self.last_value = Some(base);
+        self.phase = Phase::Bump {
+            base,
+            direction,
+            start: now,
+            duration,
+        };
+        true
     }
 
     /// Advance to `now`; returns whether a motion is still drawn.
@@ -631,6 +770,19 @@ impl WorkspaceSlide {
             }
             self.last_value = Some(value);
             if done || self.drawn() == Motion::Off {
+                self.archive(now);
+                return false;
+            }
+        } else if let Phase::Bump {
+            start, duration, ..
+        } = &self.phase
+        {
+            let done = now.saturating_sub(*start) >= *duration;
+            if let Some(record) = self.record.as_mut() {
+                record.frames += 1;
+            }
+            self.last_value = Some(value);
+            if done {
                 self.archive(now);
                 return false;
             }
@@ -682,6 +834,7 @@ impl WorkspaceSlide {
                 retargets: 0,
                 reversed: false,
                 velocity: 0.0,
+                edge: 0,
                 started: now,
             });
         } else if let Some(record) = self.record.as_mut() {
@@ -694,6 +847,7 @@ impl WorkspaceSlide {
         history.append(time, 0.0);
         self.phase = Phase::Following {
             progress,
+            raw: progress,
             initial,
             bounds,
             history,
@@ -703,8 +857,11 @@ impl WorkspaceSlide {
 
     /// Fingers moved `dx` px (left is towards the next workspace).
     pub fn update_swipe(&mut self, dx: f64, time: u32) {
+        let edge = self.edge_feedback_active();
+        let last = self.strip.len().saturating_sub(1) as f64;
         if let Phase::Following {
             progress,
+            raw,
             bounds: (low, high),
             history,
             ..
@@ -712,7 +869,28 @@ impl WorkspaceSlide {
         {
             let delta = -dx;
             history.append(time, delta);
-            *progress = (*progress + delta / TOUCHPAD_BASE_WIDTH).clamp(*low, *high);
+            let moved = *raw + delta / TOUCHPAD_BASE_WIDTH;
+            if edge {
+                // Only the strip's own ends give: a bound short of them
+                // (one workspace from where the swipe began) stays hard.
+                let floor = if *low <= 0.0 {
+                    *low - EDGE_REACH_SLOTS
+                } else {
+                    *low
+                };
+                let ceiling = if *high >= last {
+                    *high + EDGE_REACH_SLOTS
+                } else {
+                    *high
+                };
+                *raw = moved.clamp(floor, ceiling);
+                let held = raw.clamp(*low, *high);
+                let excess = *raw - held;
+                *progress = held + excess.signum() * edge_stretch(excess.abs());
+            } else {
+                *raw = moved.clamp(*low, *high);
+                *progress = *raw;
+            }
             let progress = *progress;
             self.last_value = Some(progress);
             self.publish(progress, 0.0);
@@ -727,6 +905,7 @@ impl WorkspaceSlide {
             initial,
             bounds,
             history,
+            ..
         } = &mut self.phase
         else {
             return None;
@@ -772,6 +951,7 @@ impl WorkspaceSlide {
             let (to, from) = match &self.phase {
                 Phase::Easing { to, from, .. } => (*to, *from),
                 Phase::Following { initial, .. } => (*initial, *initial),
+                Phase::Bump { base, .. } => (*base, *base),
                 Phase::Idle => (position, position),
             };
             serde_json::json!({
@@ -786,6 +966,7 @@ impl WorkspaceSlide {
             })
         });
         serde_json::json!({
+            "edge_feedback": self.edge_feedback,
             "in_flight": flight,
             "history": self.finished.iter().map(SlideRecord::json).collect::<Vec<_>>(),
         })
@@ -1195,5 +1376,142 @@ mod tests {
         assert_eq!(history[0]["retargets"], 3);
         assert_eq!(history[0]["gesture"], true);
         assert_eq!(history[0]["reversed"], false);
+    }
+
+    #[test]
+    fn the_bump_curve_returns_exactly_to_zero_and_stays_bounded() {
+        assert_eq!(edge_bump(0.0), 0.0);
+        assert_eq!(edge_bump(1.0), 0.0);
+        assert_eq!(edge_bump(-0.5), 0.0);
+        assert_eq!(edge_bump(2.0), 0.0);
+        let mut peak = 0.0f64;
+        for step in 0..=1000 {
+            let v = edge_bump(f64::from(step) / 1000.0);
+            assert!((0.0..=EDGE_BUMP_SLOTS).contains(&v), "{v}");
+            peak = peak.max(v);
+        }
+        assert!(peak > EDGE_BUMP_SLOTS * 0.99, "the bump reaches {peak}");
+    }
+
+    #[test]
+    fn the_stretch_resists_and_never_passes_its_limit() {
+        assert_eq!(edge_stretch(0.0), 0.0);
+        assert_eq!(edge_stretch(-1.0), 0.0);
+        let mut last = 0.0;
+        for step in 1..=400 {
+            let excess = f64::from(step) * 0.05;
+            let v = edge_stretch(excess);
+            assert!(v > last, "monotonic");
+            assert!(v < excess, "resists");
+            assert!(v < EDGE_STRETCH_SLOTS);
+            last = v;
+        }
+    }
+
+    #[test]
+    fn a_bump_at_an_edge_springs_back_to_the_workspace() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_edge_feedback(true);
+        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        assert!(slide.bump(1, &[0, 1], 1000, on, 1, t0));
+        assert!(slide.running());
+        let mid = t0 + ms(150);
+        let peak = slide.value(mid).unwrap();
+        assert!(peak > 1.0 && peak <= 1.0 + EDGE_BUMP_SLOTS);
+        // The workspace draws left of the screen edge, the view past it.
+        assert!(slide.placement(1, mid).unwrap().dx < 0);
+        assert!(slide.step(mid));
+        assert!(!slide.step(t0 + ms(BUMP_MS as u64)));
+        assert!(!slide.running());
+        let record = &slide.snapshot(t0)["history"][0];
+        assert_eq!(record["from"], 1);
+        assert_eq!(record["to"], 1);
+        assert_eq!(record["edge"], 1);
+    }
+
+    #[test]
+    fn the_first_workspace_bumps_the_other_way() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_edge_feedback(true);
+        slide.observe(0, &[0, 1], 1000, on, false, t0);
+        assert!(slide.bump(0, &[0, 1], 1000, on, -1, t0));
+        let mid = t0 + ms(150);
+        assert!(slide.value(mid).unwrap() < 0.0);
+        assert!(slide.placement(0, mid).unwrap().dx > 0);
+    }
+
+    #[test]
+    fn nothing_bumps_with_the_key_off_or_without_motion() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut off = WorkspaceSlide::default();
+        off.observe(1, &[0, 1], 1000, on, false, t0);
+        assert!(!off.bump(1, &[0, 1], 1000, on, 1, t0));
+        assert!(!off.running());
+        for level in [MotionLevel::FadeOnly, MotionLevel::Off] {
+            let mut slide = WorkspaceSlide::default();
+            slide.set_edge_feedback(true);
+            let calm = policy(level, 1.0);
+            slide.observe(1, &[0, 1], 1000, calm, false, t0);
+            assert!(!slide.bump(1, &[0, 1], 1000, calm, 1, t0));
+            assert!(!slide.running());
+        }
+    }
+
+    #[test]
+    fn a_swipe_stretches_past_the_edge_and_springs_back() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_edge_feedback(true);
+        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.begin_swipe(1, &[0, 1], 1000, on, 1000, t0);
+        slide.update_swipe(-200.0, 1010);
+        let first = slide.value(t0).unwrap();
+        assert!(first > 1.0 && first < 1.5, "resisted: {first}");
+        slide.update_swipe(-4000.0, 1020);
+        let far = slide.value(t0).unwrap();
+        assert!(far > first && far < 1.0 + EDGE_STRETCH_SLOTS);
+        assert_eq!(slide.end_swipe(false, 1500, t0), Some(1));
+        assert!(slide.value(t0 + ms(1000)).unwrap() - 1.0 < 1e-9);
+        // The fingers coming back in work from where they were drawn.
+        let mut slide = WorkspaceSlide::default();
+        slide.set_edge_feedback(true);
+        slide.observe(1, &[0, 1], 1000, on, false, t0);
+        slide.begin_swipe(1, &[0, 1], 1000, on, 1000, t0);
+        slide.update_swipe(-200.0, 1010);
+        slide.update_swipe(200.0, 1020);
+        assert_eq!(slide.value(t0), Some(1.0));
+    }
+
+    #[test]
+    fn a_swipe_in_the_middle_still_stops_at_its_bounds_with_the_key_on() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let mut slide = WorkspaceSlide::default();
+        slide.set_edge_feedback(true);
+        slide.observe(1, &[0, 1, 2, 3], 1000, on, false, t0);
+        slide.begin_swipe(1, &[0, 1, 2, 3], 1000, on, 1000, t0);
+        slide.update_swipe(-4000.0, 1010);
+        assert_eq!(slide.value(t0), Some(2.0));
+    }
+
+    #[test]
+    fn a_swipe_does_not_stretch_with_the_key_off_or_reduced_motion() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        let calm = policy(MotionLevel::FadeOnly, 1.0);
+        for (enabled, policy) in [(false, on), (true, calm)] {
+            let mut slide = WorkspaceSlide::default();
+            slide.set_edge_feedback(enabled);
+            slide.observe(1, &[0, 1], 1000, policy, false, t0);
+            slide.begin_swipe(1, &[0, 1], 1000, policy, 1000, t0);
+            slide.update_swipe(-300.0, 1010);
+            assert_eq!(slide.value(t0), Some(1.0));
+        }
     }
 }

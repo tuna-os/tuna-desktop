@@ -368,8 +368,10 @@ impl ProtocolVersion {
     /// `0.83` appends `CommandKind::SetBlurEffects`: the colour, noise and
     /// saturation effects of Blur my Shell's pipeline (#1945).
     /// Positional postcard peers must ship together.
-    /// `0.84` appends `CommandKind::SetBlurPartStyle`: one blur style per
-    /// shell part (#1945). Positional postcard peers must ship together.
+    /// `0.84` appends `CommandKind::WorkspaceEdge`: a workspace key the
+    /// shell resolved to the first or last workspace (#1726), and
+    /// `CommandKind::SetBlurPartStyle`: one blur style per shell part
+    /// (#1945). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
         minor: 84,
@@ -782,6 +784,12 @@ pub enum CommandKind {
     /// (1000 leaves colours as they are, at most 4000). Out-of-range
     /// values are rejected, see [`BlurEffects::is_valid`].
     SetBlurEffects { effects: BlurEffects },
+    /// Since 0.84: a workspace key ran into the first (`-1`) or last (`1`)
+    /// workspace. The shell owns those keys in its own session and only
+    /// sends `FocusWorkspace` for a real switch; this lets the compositor
+    /// bump the strip when `org.tuna.shell.workspaces edge-feedback` is
+    /// on. Denied for `0`; only the sign is read.
+    WorkspaceEdge { direction: i32 },
     /// Since 0.84: the blur style of one shell part (Blur my Shell's
     /// per-component pipeline, #1945). The compositor draws surfaces of
     /// that part, and for [`BlurPart::Applications`] the windows blurred
@@ -4570,6 +4578,8 @@ mod tests {
                 token: sample_token(),
             },
             CommandKind::FocusWorkspace { workspace: 2 },
+            CommandKind::WorkspaceEdge { direction: -1 },
+            CommandKind::WorkspaceEdge { direction: 1 },
             CommandKind::ToggleOverview,
             CommandKind::CloseWindow { window: 7 },
             CommandKind::MoveScreenshotPointer { x: 475, y: 399 },
@@ -6291,7 +6301,7 @@ mod blur_effects_wire_tests {
         let mut buffer = [0_u8; 64];
         assert_eq!(
             postcard::to_slice(&kind, &mut buffer).unwrap()[0],
-            first + 1
+            first + 2
         );
         let message = Message::Command { id: 4, kind };
         assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
@@ -6336,5 +6346,25 @@ mod blur_effects_wire_tests {
         );
         assert_eq!(BlurPart::of_namespace(OSD_NAMESPACE), BlurPart::Popup);
         assert_eq!(BlurPart::of_namespace("anything-else"), BlurPart::Popup);
+    }
+}
+
+#[cfg(test)]
+mod workspace_edge_wire_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_edge_follows_set_blur_effects() {
+        let mut buffer = [0_u8; 64];
+        let effects = postcard::to_slice(
+            &CommandKind::SetBlurEffects {
+                effects: BlurEffects::NEUTRAL,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let edge =
+            postcard::to_slice(&CommandKind::WorkspaceEdge { direction: -1 }, &mut buffer).unwrap();
+        assert_eq!(edge[0], effects + 1);
     }
 }

@@ -4354,6 +4354,15 @@ fn build(app: &adw::Application) {
                             }
                             let _ = control.focus_workspace(workspace);
                         }
+                        // A key into the first or last workspace: the compositor
+                        // bumps the strip when `edge-feedback` is on (#1726).
+                        if let (Action::Workspace(target), false) = (action, prepend) {
+                            if let Some(direction) =
+                                keybindings::edge_direction(target, active, workspace)
+                            {
+                                let _ = control.workspace_edge(direction);
+                            }
+                        }
                         // GNOME's switcher popup, outside the overview.
                         if !control.model().is_overview_open() {
                             let moved = matches!(action, Action::MoveToWorkspace(_));
