@@ -242,6 +242,14 @@ impl Broker {
         broker
     }
 
+    fn close_link(&mut self, reason: impl std::fmt::Display) {
+        eprintln!("tuna-extension-broker: {reason}");
+        let _ = self.link.shutdown(std::net::Shutdown::Both);
+        self.link_writer = FrameQueue::default();
+        self.pending_notifications = FrameQueue::default();
+        self.link_closed = true;
+    }
+
     fn launch_extension(&mut self, index: usize) -> io::Result<()> {
         let launched = launch(&self.extensions[index].manifest)?;
         let id = self.extensions[index].manifest.id.clone();
@@ -287,15 +295,13 @@ impl Broker {
         if !self.snapshot_sent {
             if matches!(message, ToShell::Notification { .. }) {
                 if let Err(error) = self.pending_notifications.queue(message) {
-                    eprintln!("tuna-extension-broker: pending notification queue failed: {error}");
-                    self.link_closed = true;
+                    self.close_link(format!("pending notification queue failed: {error}"));
                 }
             }
             return;
         }
         if let Err(error) = self.link_writer.queue(message) {
-            eprintln!("tuna-extension-broker: shell link write failed: {error}");
-            self.link_closed = true;
+            self.close_link(format!("shell link write failed: {error}"));
         }
     }
 
@@ -304,11 +310,9 @@ impl Broker {
             return;
         }
         if let Err(error) = self.link_writer.queue(&self.hub.snapshot()) {
-            eprintln!("tuna-extension-broker: shell link snapshot failed: {error}");
-            self.link_closed = true;
+            self.close_link(format!("shell link snapshot failed: {error}"));
         } else if let Err(error) = self.link_writer.append(&mut self.pending_notifications) {
-            eprintln!("tuna-extension-broker: pending notification delivery failed: {error}");
-            self.link_closed = true;
+            self.close_link(format!("pending notification delivery failed: {error}"));
         } else {
             self.snapshot_sent = true;
         }
@@ -336,8 +340,7 @@ impl Broker {
             self.poll_link();
             if !self.link_closed {
                 if let Err(error) = self.link_writer.flush(&mut self.link) {
-                    eprintln!("tuna-extension-broker: shell link write failed: {error}");
-                    self.link_closed = true;
+                    self.close_link(format!("shell link write failed: {error}"));
                 }
             }
             if !self.snapshot_sent && self.initial_snapshot_ready(Instant::now()) {
@@ -575,17 +578,15 @@ impl Broker {
                 }
                 Ok(None) => break,
                 Err(FrameError::Closed) => {
-                    self.link_closed = true;
+                    self.close_link("shell link closed");
                     break;
                 }
                 Err(FrameError::TooLarge(size)) => {
-                    eprintln!("tuna-extension-broker: shell frame too large ({size} bytes)");
-                    self.link_closed = true;
+                    self.close_link(format!("shell frame too large ({size} bytes)"));
                     break;
                 }
                 Err(FrameError::Io(error)) => {
-                    eprintln!("tuna-extension-broker: shell link read failed: {error}");
-                    self.link_closed = true;
+                    self.close_link(format!("shell link read failed: {error}"));
                     break;
                 }
             }
@@ -685,5 +686,37 @@ mod tests {
             Some("unknown option `--link-fd`")
         );
         assert!(parse(&["hello.toml"]).is_ok());
+    }
+
+    #[test]
+    fn publish_backpressure_closes_shell_link() {
+        let (link, mut peer) = UnixStream::pair().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "tuna-extension-broker-test-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let metadata = std::fs::symlink_metadata(&path).unwrap();
+        let listener = ReconnectListener {
+            listener,
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        };
+        let mut broker = Broker::new(link, listener, Vec::new());
+        broker.snapshot_sent = true;
+        broker.link_writer.queued_bytes = MAX_QUEUED_BYTES;
+
+        let snapshot = broker.hub.snapshot();
+        broker.publish(&snapshot);
+
+        assert!(broker.link_closed);
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert!(matches!(peer.read(&mut [0u8; 16]), Ok(0)));
     }
 }
