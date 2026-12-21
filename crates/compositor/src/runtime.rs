@@ -977,6 +977,14 @@ impl std::fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
+fn runtime_error_is_context_lost(error: &RuntimeError) -> bool {
+    matches!(error, RuntimeError::Dispatch(message) if error_message_is_context_lost(message))
+}
+
+fn error_message_is_context_lost(message: &str) -> bool {
+    message.contains("ContextLost") || message.contains("power management event has occurred")
+}
+
 /// AT-SPI focus and caret for the magnifier (#349): the arrival number
 /// last taken and where it landed, global logical. Extents convert
 /// once, on arrival, as GNOME's handlers do.
@@ -1119,6 +1127,9 @@ pub struct Runtime {
     /// The last render left an output without the frame it needed,
     /// because that output's previous flip was still pending.
     frame_owed: bool,
+    /// Keep the first recovered frame lock-only if the reset happened
+    /// while locked, even if an unlock arrives before that frame.
+    recovery_frame_gate: crate::gpu_reset::RecoveryFrameGate,
     /// A hardware button release that would end a direct strip move or
     /// resize, held until the current dispatch finishes (see the input
     /// source in `launch`).
@@ -1854,15 +1865,15 @@ impl Runtime {
                 }
                 #[cfg(feature = "drm")]
                 Backend::Drm(drm) => (
-                    drm.renderer.dmabuf_formats().into_iter().collect(),
-                    crate::protocols::renderer_main_device(&drm.renderer),
+                    drm.renderer().dmabuf_formats().into_iter().collect(),
+                    crate::protocols::renderer_main_device(drm.renderer()),
                 ),
             };
             state.enable_dmabuf(formats, main_device);
             #[cfg(feature = "drm")]
             state.enable_explicit_sync(match &mut backend {
                 Backend::Winit(winit) => crate::explicit_sync::probe(winit.renderer()),
-                Backend::Drm(drm) => crate::explicit_sync::probe(&drm.renderer),
+                Backend::Drm(drm) => crate::explicit_sync::probe(drm.renderer()),
             });
         }
         // On software GL the shell draws with cairo. Telling it here saves
@@ -1874,7 +1885,7 @@ impl Runtime {
             let gl_renderer = match &mut backend {
                 Backend::Winit(winit) => gl_renderer_name(winit.renderer()),
                 #[cfg(feature = "drm")]
-                Backend::Drm(drm) => gl_renderer_name(&mut drm.renderer),
+                Backend::Drm(drm) => gl_renderer_name(drm.renderer_mut()),
             };
             let chosen = std::env::var_os(gl::GSK_RENDERER_ENV).is_some();
             if let Some(gsk) = gl::shell_gsk_renderer(chosen, gl_renderer.as_deref()) {
@@ -2144,6 +2155,7 @@ impl Runtime {
             flips,
             flip_changed: false,
             frame_owed: false,
+            recovery_frame_gate: Default::default(),
             #[cfg(feature = "drm")]
             strip_release_held: None,
             #[cfg(feature = "drm")]
@@ -4339,7 +4351,7 @@ impl Runtime {
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+            Backend::Drm(drm) => drm.renderer_mut(),
         };
         crate::size_change::step_frame(
             &mut self.manager,
@@ -5234,7 +5246,7 @@ impl Runtime {
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+            Backend::Drm(drm) => drm.renderer_mut(),
         };
         let color_effect = crate::wellbeing_effects::FrameColor::new(renderer, wellbeing, None);
         let colors = crate::color_render::ColorFrame::for_capture(renderer, &mut self.state);
@@ -5456,7 +5468,14 @@ impl Runtime {
                     offset: out.loc,
                     scale: out.scale,
                 };
-                (renderer, out.size, view, out.name.clone())
+                (
+                    renderer
+                        .as_mut()
+                        .expect("DRM renderer is unavailable during GPU recovery"),
+                    out.size,
+                    view,
+                    out.name.clone(),
+                )
             }
         };
         let color_effect = crate::wellbeing_effects::FrameColor::new(renderer, wellbeing, None);
@@ -5810,7 +5829,7 @@ impl Runtime {
                     return buffer.is_some();
                 }
             }
-            let buffer = match crate::screencast::HdrCapture::new(&mut drm.renderer, size) {
+            let buffer = match crate::screencast::HdrCapture::new(drm.renderer_mut(), size) {
                 Ok(buffer) => Some(buffer),
                 Err(error) => {
                     eprintln!("tuna-compositor: HDR capture unavailable on {name}: {error}");
@@ -8678,7 +8697,28 @@ impl Runtime {
     }
 
     fn render(&mut self) -> Result<(), RuntimeError> {
-        let result = self.render_frame();
+        let mut result = self.render_frame();
+        #[cfg(feature = "drm")]
+        {
+            let context_lost = result
+                .as_ref()
+                .err()
+                .is_some_and(runtime_error_is_context_lost);
+            let reset = match &mut self.backend {
+                Backend::Drm(drm) => drm.take_gpu_reset(context_lost),
+                Backend::Winit(_) => None,
+            };
+            if let Some(status) = reset {
+                self.invalidate_gpu_resources();
+                if let Backend::Drm(drm) = &mut self.backend {
+                    drm.recover_gpu(status).map_err(RuntimeError::Dispatch)?;
+                }
+                self.recovery_frame_gate.recovered(self.is_locked());
+                self.frame_owed = true;
+                send_frame_callbacks_with_tab_hidden(&self.state, &self.manager, &[], &[]);
+                result = Ok(());
+            }
+        }
         if result.is_err() {
             // A failed render cannot keep promising a working effect. In
             // particular shader/FBO/copy failures are never a silent no-op.
@@ -8691,11 +8731,46 @@ impl Runtime {
         result
     }
 
+    #[cfg(feature = "drm")]
+    fn invalidate_gpu_resources(&mut self) {
+        self.mipmaps = Default::default();
+        self.menu_close = Default::default();
+        self.zoom_targets.clear();
+        self.manager.size_changes_mut().clear();
+        self.capture_hdr.clear();
+        for toplevel in self.state.toplevels() {
+            invalidate_surface_renderer_state(toplevel.wl_surface());
+        }
+        for (surface, _, _) in crate::layer::layer_layout(&self.state) {
+            invalidate_surface_renderer_state(&surface);
+        }
+        if let Some(surface) = self.state.dnd_icon() {
+            invalidate_surface_renderer_state(&surface);
+        }
+        for surface in self.state.lock_surfaces() {
+            invalidate_surface_renderer_state(&surface);
+        }
+        if let smithay::input::pointer::CursorImageStatus::Surface(surface) =
+            &self.state.cursor_image
+        {
+            invalidate_surface_renderer_state(surface);
+        }
+        for image in self.state.tablet_cursor_images.values() {
+            if let smithay::input::pointer::CursorImageStatus::Surface(surface) = image {
+                invalidate_surface_renderer_state(surface);
+            }
+        }
+        #[cfg(feature = "xwayland")]
+        for surface in self.manager.x11_surfaces() {
+            invalidate_surface_renderer_state(&surface);
+        }
+    }
+
     fn render_frame(&mut self) -> Result<(), RuntimeError> {
         crate::grid_trace::event(&self.state, "render_begin", format_args!(""));
         // Free the mipmaps of windows no longer drawn shrunk.
         self.mipmaps.trim();
-        let locked = self.is_locked();
+        let locked = self.recovery_frame_gate.is_locked(self.is_locked());
         #[cfg(feature = "drm")]
         if locked {
             self.performance_trace.cancel();
@@ -8779,7 +8854,7 @@ impl Runtime {
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+            Backend::Drm(drm) => drm.renderer_mut(),
         };
         // Before anything is drawn or skipped: this tick's commits reach
         // their textures, and their shm buffers go back to the clients.
@@ -9336,8 +9411,17 @@ impl Runtime {
                 }
                 let pointer = drm.pointer();
                 let crate::drm::DrmBackend {
-                    renderer, outputs, ..
+                    renderer,
+                    outputs,
+                    reset_monitor,
+                    reset_injection,
+                    pending_gpu_reset,
+                    pending_context_lost,
+                    ..
                 } = &mut **drm;
+                let renderer = renderer
+                    .as_mut()
+                    .expect("DRM renderer is unavailable during GPU recovery");
                 // What each output's frame draws, for presentation
                 // feedback at its page flip (#89): a surface belongs to
                 // the output under its center, else the primary.
@@ -9617,10 +9701,14 @@ impl Runtime {
                     }
                     // Account for changes since this particular swapchain buffer
                     // was submitted, including intervening frames.
-                    let (mut dmabuf, age) = match out.surface.next_buffer() {
+                    let (mut dmabuf, age) = match out.surface_mut().next_buffer() {
                         Ok(buffer) => buffer,
                         Err(e) => {
                             eprintln!("tuna-compositor: drm: next_buffer {}: {e}", out.name);
+                            if error_message_is_context_lost(&e.to_string()) {
+                                *pending_context_lost = true;
+                                break;
+                            }
                             continue;
                         }
                     };
@@ -9799,7 +9887,7 @@ impl Runtime {
                         feedback,
                         callbacks,
                     };
-                    if let Err(e) = out.surface.queue_buffer(
+                    if let Err(e) = out.surface_mut().queue_buffer(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
                             &damage,
@@ -9809,6 +9897,12 @@ impl Runtime {
                         queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
+                        if error_message_is_context_lost(&e.to_string()) {
+                            *pending_context_lost = true;
+                            out.last_frame = None;
+                            out.damage_tracker = None;
+                            break;
+                        }
                         // Never reuse history after an unsubmitted partial update.
                         out.last_frame = None;
                         out.damage_tracker = None;
@@ -9841,10 +9935,17 @@ impl Runtime {
                     let cost = cost.with_roots(locked, lock_surface.is_some(), content_roots);
                     self.frame_costs.insert(out.name.clone(), cost);
                     queued = true;
+                    let mut probe =
+                        crate::gpu_reset::RendererResetProbe::new(renderer, reset_injection);
+                    if let Some(status) = reset_monitor.after_frame(&mut probe) {
+                        *pending_gpu_reset = Some(status);
+                        break;
+                    }
                 }
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
                     self.stats.frames += 1;
+                    self.recovery_frame_gate.submitted();
                     // A queued frame is no activity of its own (#503): its
                     // page flip, the clients' next commits and the running
                     // animations wake the loop, as Mutter's frame clock
@@ -11984,6 +12085,35 @@ fn awaiting_configure(toplevel: &smithay::wayland::shell::xdg::ToplevelSurface) 
             .and_then(|data| data.lock().ok().map(|d| !d.pending_configures().is_empty()))
             .unwrap_or(false)
     })
+}
+
+#[cfg(feature = "drm")]
+fn invalidate_surface_renderer_state(
+    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+) {
+    use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+    use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
+
+    fn invalidate_tree(
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+        with_surface_tree_downward(
+            surface,
+            (),
+            |_, _, _| TraversalAction::DoChildren(()),
+            |_, states, _| {
+                if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
+                    data.lock().unwrap().clear_renderer_data();
+                }
+            },
+            |_, _, _| true,
+        );
+        for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(surface) {
+            invalidate_tree(popup.wl_surface());
+        }
+    }
+
+    invalidate_tree(surface);
 }
 
 /// Hidden windows' root surfaces whose frame callbacks wait for the

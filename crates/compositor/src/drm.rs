@@ -45,6 +45,7 @@ use smithay::reexports::input::event::TabletToolEvent;
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
+use std::time::Duration;
 
 use crate::windows::ManagerInput;
 
@@ -88,7 +89,10 @@ pub struct DrmOutput {
     pub connector: connector::Handle,
     native_owner: Option<tuna_output::NativeOutputInfo>,
     /// GBM swapchain bound to the CRTC.
-    pub surface: ScanoutSurface,
+    surface: Option<ScanoutSurface>,
+    recovery_mode: Option<control::Mode>,
+    recovery_format: Option<Fourcc>,
+    recovery_hdr: bool,
     /// Protocol output advertised to clients.
     pub output: Output,
     /// The connector's modes in Mutter's order (#340), each with the
@@ -175,10 +179,22 @@ pub fn mode_spec(mode: &control::Mode) -> crate::display_config::ModeSpec {
 }
 
 impl DrmOutput {
+    pub fn surface(&self) -> &ScanoutSurface {
+        self.surface
+            .as_ref()
+            .expect("DRM output surface is unavailable during GPU recovery")
+    }
+
+    pub(crate) fn surface_mut(&mut self) -> &mut ScanoutSurface {
+        self.surface
+            .as_mut()
+            .expect("DRM output surface is unavailable during GPU recovery")
+    }
+
     pub fn supported_color_modes(&self) -> &'static [crate::display_config::ColorMode] {
         use crate::display_config::ColorMode;
         if self.connector_color.caps.supports_bt2100()
-            && is_ten_bit(self.surface.format())
+            && is_ten_bit(self.surface().format())
             && self.hdr_buffer.is_some()
         {
             &[ColorMode::Default, ColorMode::Bt2100]
@@ -187,7 +203,7 @@ impl DrmOutput {
         }
     }
     fn stage_color_mode(&mut self, mode: crate::display_config::ColorMode) -> Result<(), String> {
-        if self.surface.surface().is_legacy() {
+        if self.surface().surface().is_legacy() {
             return if mode == crate::display_config::ColorMode::Default {
                 Ok(())
             } else {
@@ -195,7 +211,7 @@ impl DrmOutput {
             };
         }
         let color = self.connector_color.state(mode)?;
-        self.surface
+        self.surface_mut()
             .surface()
             .set_connector_color(vec![color])
             .map_err(|error| error.to_string())
@@ -205,11 +221,11 @@ impl DrmOutput {
         if !std::mem::take(&mut self.wake_trace) {
             return;
         }
-        let state = self.surface.surface().get_crtc(self.crtc);
+        let state = self.surface().surface().get_crtc(self.crtc);
         eprintln!(
             "tuna-compositor: drm: wake frame queued {} commit_pending={} crtc={state:?}",
             self.name,
-            self.surface.surface().commit_pending(),
+            self.surface().surface().commit_pending(),
         );
     }
 
@@ -233,7 +249,7 @@ impl DrmOutput {
     /// Position of the mode the CRTC is set to (or about to be) in
     /// [`modes`](Self::modes).
     fn current_mode_index(&self) -> Option<usize> {
-        let mode = self.surface.pending_mode();
+        let mode = self.surface().pending_mode();
         self.modes.iter().position(|(_, m)| *m == mode).or_else(|| {
             let spec = mode_spec(&mode);
             self.modes.iter().position(|(s, _)| s.equals(&spec))
@@ -273,13 +289,13 @@ impl DrmOutput {
         if !self.enabled {
             return;
         }
-        for flip in self.surface.discard_pending_frames() {
+        for flip in self.surface_mut().discard_pending_frames() {
             flip.discarded();
         }
-        if let Err(error) = self.surface.surface().clear() {
+        if let Err(error) = self.surface().surface().clear() {
             eprintln!("tuna-compositor: drm: {} off: {error}", self.name);
         }
-        self.surface.reset_buffers();
+        self.surface_mut().reset_buffers();
         self.enabled = false;
         self.mirror_of = None;
         self.rollback_mode = None;
@@ -309,7 +325,7 @@ impl DrmOutput {
             return false;
         }
         self.mode_reverted = true;
-        let old = old_mode.unwrap_or_else(|| self.surface.pending_mode());
+        let old = old_mode.unwrap_or_else(|| self.surface().pending_mode());
         if let Some(mode) = old_color {
             if let Err(error) = self.stage_color_mode(mode) {
                 eprintln!(
@@ -321,8 +337,8 @@ impl DrmOutput {
             self.color_mode = mode;
         }
         self.awaiting_configuration_commit = false;
-        let failed = mode_spec(&self.surface.pending_mode()).id();
-        if let Err(error) = self.surface.use_mode(old) {
+        let failed = mode_spec(&self.surface().pending_mode()).id();
+        if let Err(error) = self.surface_mut().use_mode(old) {
             eprintln!(
                 "tuna-compositor: drm: {}: restoring the previous mode failed: {error}",
                 self.name
@@ -368,6 +384,78 @@ fn negotiate_renderable_scanout<T>(
         }
     }
     create_and_probe(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_scanout_surface(
+    drm: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    renderer: &mut GlesRenderer,
+    crtc: crtc::Handle,
+    connector: connector::Handle,
+    mode: control::Mode,
+    connector_color: &mut color::ConnectorColor,
+    color_mode: crate::display_config::ColorMode,
+    keep_mapped: bool,
+    prefer_ten_bit: bool,
+) -> Result<ScanoutSurface, String> {
+    negotiate_renderable_scanout(prefer_ten_bit, |ten_bit| {
+        use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
+        let surface = drm
+            .create_surface(crtc, mode, &[connector])
+            .map_err(|error| error.to_string())?;
+        if drm.is_atomic() {
+            surface
+                .set_connector_color(vec![connector_color.state(color_mode)?])
+                .map_err(|error| error.to_string())?;
+        }
+        let formats: &[Fourcc] = if ten_bit {
+            &[
+                Fourcc::Argb2101010,
+                Fourcc::Abgr2101010,
+                Fourcc::Xrgb2101010,
+                Fourcc::Xbgr2101010,
+            ]
+        } else {
+            &[Fourcc::Argb8888, Fourcc::Xrgb8888]
+        };
+        let mut surface = GbmBufferedSurface::new(
+            surface,
+            GbmAllocator::new(
+                gbm.clone(),
+                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+            )
+            .keep_mapped(keep_mapped),
+            formats,
+            renderer
+                .egl_context()
+                .dmabuf_render_formats()
+                .iter()
+                .copied(),
+        )
+        .map_err(|error| error.to_string())?;
+        let (mut dmabuf, _) = surface.next_buffer().map_err(|error| error.to_string())?;
+        let mut target = renderer
+            .bind(&mut dmabuf)
+            .map_err(|error| error.to_string())?;
+        let (width, height) = mode.size();
+        let size = (i32::from(width), i32::from(height)).into();
+        let mut frame = renderer
+            .render(&mut target, size, smithay::utils::Transform::Normal)
+            .map_err(|error| error.to_string())?;
+        frame
+            .clear(
+                Color32F::new(0.0, 0.0, 0.0, 1.0),
+                &[Rectangle::from_size(size)],
+            )
+            .map_err(|error| error.to_string())?;
+        frame
+            .finish()
+            .map_err(|error| error.to_string())?
+            .wait()
+            .map_err(|_| "scanout renderability probe was interrupted".to_owned())?;
+        Ok(surface)
+    })
 }
 
 /// Shared startup/hotplug discovery. High precision is negotiated once:
@@ -417,71 +505,19 @@ fn discover_output(
     };
     let edid = color::connector_edid(drm, handle);
     let mut connector_color = color::ConnectorColor::discover(drm, handle, edid.as_deref());
-    let mut surface =
-        negotiate_renderable_scanout(connector_color.caps.supports_bt2100(), |ten_bit| {
-            use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
-            let surface = drm
-                .create_surface(crtc, mode, &[handle])
-                .map_err(|e| e.to_string())?;
-            // Clear inherited signaling with this session's first framebuffer.
-            // Calibration remains in the separate CRTC path below.
-            if drm.is_atomic() {
-                surface
-                    .set_connector_color(vec![
-                        connector_color.state(crate::display_config::ColorMode::Default)?
-                    ])
-                    .map_err(|e| e.to_string())?;
-            }
-            let formats: &[Fourcc] = if ten_bit {
-                &[
-                    Fourcc::Argb2101010,
-                    Fourcc::Abgr2101010,
-                    Fourcc::Xrgb2101010,
-                    Fourcc::Xbgr2101010,
-                ]
-            } else {
-                &[Fourcc::Argb8888, Fourcc::Xrgb8888]
-            };
-            let mut surface = GbmBufferedSurface::new(
-                surface,
-                GbmAllocator::new(
-                    gbm.clone(),
-                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-                )
-                .keep_mapped(keep_mapped),
-                formats,
-                renderer
-                    .egl_context()
-                    .dmabuf_render_formats()
-                    .iter()
-                    .copied(),
-            )
-            .map_err(|e| e.to_string())?;
-            // GbmBufferedSurface tests KMS support, not EGL renderability. Probe
-            // every negotiated target independently of FP16/HDR shader support,
-            // including the SDR replacement, before retaining the surface.
-            let (mut dmabuf, _) = surface.next_buffer().map_err(|error| error.to_string())?;
-            let mut target = renderer
-                .bind(&mut dmabuf)
-                .map_err(|error| error.to_string())?;
-            let (w, h) = mode.size();
-            let size = (i32::from(w), i32::from(h)).into();
-            let mut frame = renderer
-                .render(&mut target, size, smithay::utils::Transform::Normal)
-                .map_err(|error| error.to_string())?;
-            frame
-                .clear(
-                    Color32F::new(0.0, 0.0, 0.0, 1.0),
-                    &[Rectangle::from_size(size)],
-                )
-                .map_err(|error| error.to_string())?;
-            frame
-                .finish()
-                .map_err(|error| error.to_string())?
-                .wait()
-                .map_err(|_| "scanout renderability probe was interrupted".to_owned())?;
-            Ok(surface)
-        })?;
+    let prefer_ten_bit = connector_color.caps.supports_bt2100();
+    let mut surface = create_scanout_surface(
+        drm,
+        gbm,
+        renderer,
+        crtc,
+        handle,
+        mode,
+        &mut connector_color,
+        crate::display_config::ColorMode::Default,
+        keep_mapped,
+        prefer_ten_bit,
+    )?;
     let (w, h) = mode.size();
     let size = (i32::from(w), i32::from(h)).into();
     let hdr_buffer = if connector_color.caps.supports_bt2100() && is_ten_bit(surface.format()) {
@@ -533,7 +569,10 @@ fn discover_output(
         crtc,
         connector: handle,
         native_owner,
-        surface,
+        surface: Some(surface),
+        recovery_mode: None,
+        recovery_format: None,
+        recovery_hdr: false,
         output,
         modes,
         preferred_mode: listed.preferred,
@@ -577,8 +616,14 @@ pub struct DrmBackend {
     /// Opened KMS device.
     pub drm: DrmDevice,
     /// GLES renderer on the device's EGL display.
-    pub renderer: GlesRenderer,
+    pub(crate) renderer: Option<GlesRenderer>,
+    egl_display: EGLDisplay,
     gbm: GbmDevice<DrmDeviceFd>,
+    pub(crate) reset_monitor: crate::gpu_reset::ResetMonitor,
+    pub(crate) reset_injection: crate::gpu_reset::ProofResetInjection,
+    pub(crate) pending_gpu_reset: Option<crate::gpu_reset::ResetStatus>,
+    pub(crate) pending_context_lost: bool,
+    keep_scanout_mapped: bool,
     /// Lit outputs, primary first.
     pub outputs: Vec<DrmOutput>,
     /// libinput context, suspended while the session is paused.
@@ -636,8 +681,6 @@ pub struct DrmBackend {
     privacy_read_pending: Option<bool>,
     /// A setting write the runtime owes GSettings (the hotkey).
     privacy_write: Option<bool>,
-    /// Scanout buffers stay mapped for their life: OpenGL is software.
-    keep_scanout_mapped: bool,
     /// Connectors `TUNA_DEBUG_LEASE_CONNECTORS` keeps off the desktop for lease.
     lease_names: Vec<String>,
 }
@@ -842,6 +885,144 @@ fn scanout_keep_mapped(gl_renderer: Option<&str>) -> bool {
 }
 
 impl DrmBackend {
+    pub fn renderer(&self) -> &GlesRenderer {
+        self.renderer
+            .as_ref()
+            .expect("DRM renderer is unavailable during GPU recovery")
+    }
+
+    pub fn renderer_mut(&mut self) -> &mut GlesRenderer {
+        self.renderer
+            .as_mut()
+            .expect("DRM renderer is unavailable during GPU recovery")
+    }
+
+    pub fn take_gpu_reset(&mut self, context_lost: bool) -> Option<crate::gpu_reset::ResetStatus> {
+        let context_lost = context_lost || std::mem::take(&mut self.pending_context_lost);
+        if let Some(status) = self.pending_gpu_reset.take() {
+            return Some(status);
+        }
+        if !context_lost {
+            return None;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return Some(crate::gpu_reset::ResetStatus::Unknown);
+        };
+        let mut probe =
+            crate::gpu_reset::RendererResetProbe::new(renderer, &mut self.reset_injection);
+        self.reset_monitor.context_lost(&mut probe)
+    }
+
+    pub fn recover_gpu(&mut self, status: crate::gpu_reset::ResetStatus) -> Result<(), String> {
+        let mut last_error = String::new();
+        for attempt in 0..3 {
+            self.drop_gpu_resources();
+            let result = (|| {
+                self.drm
+                    .reset_state()
+                    .map_err(|error| format!("KMS reset failed: {error}"))?;
+                let context = EGLContext::new_robust(&self.egl_display)
+                    .map_err(|error| format!("EGL context recreation failed: {error}"))?;
+                let robust = context.is_robust();
+                // SAFETY: the renderer and context remain on the compositor
+                // thread, as they do during startup.
+                let renderer = unsafe { GlesRenderer::new(context) }
+                    .map_err(|error| format!("GLES renderer recreation failed: {error}"))?;
+                self.renderer = Some(renderer);
+                let (drm, gbm, renderer, outputs) = (
+                    &mut self.drm,
+                    &self.gbm,
+                    self.renderer.as_mut().expect("renderer was just created"),
+                    &mut self.outputs,
+                );
+                for output in outputs {
+                    let mode = output
+                        .recovery_mode
+                        .expect("output mode is retained during recovery");
+                    let format = output
+                        .recovery_format
+                        .expect("output format is retained during recovery");
+                    let scanout = create_scanout_surface(
+                        drm,
+                        gbm,
+                        renderer,
+                        output.crtc,
+                        output.connector,
+                        mode,
+                        &mut output.connector_color,
+                        output.color_mode,
+                        self.keep_scanout_mapped,
+                        is_ten_bit(format),
+                    )?;
+                    output.surface = Some(scanout);
+                    if output.recovery_hdr {
+                        let size = (output.size.w, output.size.h).into();
+                        let hdr = crate::color_output::HdrBuffer::new(renderer, size)
+                            .map_err(|error| format!("HDR buffer recreation failed: {error}"))?;
+                        let (mut dmabuf, _) = output
+                            .surface_mut()
+                            .next_buffer()
+                            .map_err(|error| error.to_string())?;
+                        hdr.probe_scanout(renderer, &mut dmabuf)?;
+                        output.hdr_buffer = Some(hdr);
+                    }
+                    output.surface_mut().reset_buffers();
+                    output.recovery_mode = None;
+                    output.recovery_format = None;
+                    output.recovery_hdr = false;
+                    output.pending = false;
+                    output.reset_pacing();
+                    output.scanout_lock.reset();
+                    output.last_frame = None;
+                    output.damage_tracker = None;
+                }
+                self.reset_monitor.rearm(robust);
+                self.pending_gpu_reset = None;
+                Ok(robust)
+            })();
+            match result {
+                Ok(robust) => {
+                    eprintln!(
+                        "tuna-compositor: drm: gpu reset: recovered (status={}, robust={robust})",
+                        status.as_str()
+                    );
+                    return Ok(());
+                }
+                Err(error) => {
+                    last_error = error;
+                    if attempt < 2 {
+                        std::thread::sleep(Duration::from_millis(50 << attempt));
+                    }
+                }
+            }
+        }
+        Err(format!("GPU renderer recovery failed: {last_error}"))
+    }
+
+    fn drop_gpu_resources(&mut self) {
+        for output in &mut self.outputs {
+            if let Some(mut surface) = output.surface.take() {
+                if output.recovery_mode.is_none() {
+                    output.recovery_mode = Some(surface.pending_mode());
+                }
+                if output.recovery_format.is_none() {
+                    output.recovery_format = Some(surface.format());
+                }
+                for flip in surface.discard_pending_frames() {
+                    flip.discarded();
+                }
+                drop(surface);
+            }
+            output.recovery_hdr |= output.hdr_buffer.take().is_some();
+            output.pending = false;
+            output.reset_pacing();
+            output.scanout_lock.reset();
+            output.last_frame = None;
+            output.damage_tracker = None;
+        }
+        self.renderer.take();
+    }
+
     pub fn native_outputs(&self) -> Vec<tuna_output::NativeOutputInfo> {
         use std::os::fd::AsFd;
         if !self.active || !self.drm.is_active() {
@@ -868,7 +1049,7 @@ impl DrmBackend {
     pub fn desktop_resources(&self) -> (Vec<crtc::Handle>, Vec<control::plane::Handle>) {
         (
             self.outputs.iter().map(|o| o.crtc).collect(),
-            self.outputs.iter().map(|o| o.surface.plane()).collect(),
+            self.outputs.iter().map(|o| o.surface().plane()).collect(),
         )
     }
 
@@ -920,12 +1101,16 @@ impl DrmBackend {
         let gbm = GbmDevice::new(fd.clone()).map_err(|e| err("gbm device")(e.to_string()))?;
         // SAFETY: the GBM device outlives the display; both are held for
         // the backend's lifetime through the renderer's context.
-        let egl = unsafe { EGLDisplay::new(gbm.clone()) }
+        let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
             .map_err(|e| err("egl display")(e.to_string()))?;
-        let context = EGLContext::new(&egl).map_err(|e| err("egl context")(e.to_string()))?;
+        let context =
+            EGLContext::new_robust(&egl_display).map_err(|e| err("egl context")(e.to_string()))?;
+        let robust = context.is_robust();
         // SAFETY: the context is current on this thread only.
         let mut renderer =
             unsafe { GlesRenderer::new(context) }.map_err(|e| err("gles")(e.to_string()))?;
+        let reset_injection = crate::gpu_reset::ProofResetInjection::from_env()
+            .map_err(|error| err("gpu reset proof injection")(error))?;
         let keep_scanout_mapped =
             scanout_keep_mapped(crate::runtime::gl_renderer_name(&mut renderer).as_deref());
         if keep_scanout_mapped {
@@ -1008,8 +1193,14 @@ impl DrmBackend {
         let mut backend = Self {
             session,
             drm,
-            renderer,
+            renderer: Some(renderer),
+            egl_display,
             gbm,
+            reset_monitor: crate::gpu_reset::ResetMonitor::new(robust),
+            reset_injection,
+            pending_gpu_reset: None,
+            pending_context_lost: false,
+            keep_scanout_mapped,
             outputs,
             libinput,
             input_drain,
@@ -1040,7 +1231,6 @@ impl DrmBackend {
             privacy: Default::default(),
             privacy_read_pending: None,
             privacy_write: None,
-            keep_scanout_mapped,
             lease_names,
         };
         // With every connector for lease there is no layout to apply.
@@ -1169,7 +1359,7 @@ impl DrmBackend {
                 if connected {
                     protocol_outputs.push((out.connector, out.output.clone()));
                 }
-                for flip in out.surface.discard_pending_frames() {
+                for flip in out.surface_mut().discard_pending_frames() {
                     flip.discarded();
                 }
                 out.switch_off();
@@ -1207,14 +1397,22 @@ impl DrmBackend {
             ) {
                 continue;
             }
-            match discover_output(
+            let (drm, gbm, renderer, keep_scanout_mapped) = (
                 &mut self.drm,
                 &self.gbm,
-                &mut self.renderer,
+                self.renderer
+                    .as_mut()
+                    .expect("DRM renderer is unavailable during GPU recovery"),
+                self.keep_scanout_mapped,
+            );
+            match discover_output(
+                drm,
+                gbm,
+                renderer,
                 &resources,
                 &info,
                 &used,
-                self.keep_scanout_mapped,
+                keep_scanout_mapped,
             ) {
                 Ok(Some(mut output)) => {
                     if let Some((_, protocol)) = protocol_outputs
@@ -1272,7 +1470,7 @@ impl DrmBackend {
                         ));
                     }
                     let mode = match enabled.mode {
-                        None => out.surface.pending_mode(),
+                        None => out.surface().pending_mode(),
                         Some(spec) => out
                             .modes
                             .iter()
@@ -1292,7 +1490,7 @@ impl DrmBackend {
                     {
                         prepared_hdr.push((
                             index,
-                            crate::color_output::HdrBuffer::new(&mut self.renderer, size)?,
+                            crate::color_output::HdrBuffer::new(self.renderer_mut(), size)?,
                         ));
                     }
                     Some((enabled, mode))
@@ -1313,18 +1511,18 @@ impl DrmBackend {
                 continue;
             };
             let out = &mut self.outputs[*index];
-            let old = out.surface.pending_mode();
+            let old = out.surface().pending_mode();
             let old_color = out.color_mode;
             tested.push((*index, old, old_color));
             let result = out
                 .stage_color_mode(enabled.color_mode)
                 .and_then(|()| {
-                    out.surface
+                    out.surface_mut()
                         .use_mode(*mode)
                         .map_err(|error| error.to_string())
                 })
                 .and_then(|()| {
-                    out.surface
+                    out.surface_mut()
                         .test_next_buffer()
                         .map_err(|error| error.to_string())
                 });
@@ -1333,7 +1531,7 @@ impl DrmBackend {
                     let output = &mut self.outputs[index];
                     if let Err(rollback_error) = output.stage_color_mode(old_color).and_then(|()| {
                         output
-                            .surface
+                            .surface_mut()
                             .use_mode(old)
                             .map_err(|error| error.to_string())
                     }) {
@@ -1364,7 +1562,7 @@ impl DrmBackend {
             out.rollback_color_mode = replaced.map(|(_, _, color)| *color);
             out.awaiting_configuration_commit = true;
             if !out.enabled {
-                out.surface.reset_buffers();
+                out.surface_mut().reset_buffers();
                 out.pending = false;
                 out.scanout_lock.reset();
             }
@@ -1754,7 +1952,7 @@ impl DrmBackend {
                     "tint_fallback": out.tint_fallback,
                     "color_mode": out.color_mode as u32,
                     "supported_color_modes": out.supported_color_modes().iter().map(|mode| *mode as u32).collect::<Vec<_>>(),
-                    "scanout_format": format!("{:?}", out.surface.format()),
+                    "scanout_format": format!("{:?}", out.surface().format()),
                     "fp16_composition": out.color_mode == crate::display_config::ColorMode::Bt2100 && out.hdr_buffer.is_some(),
                     "connector_encoding": out.connector_color.readback(&self.drm),
                     "sink_bt2020_rgb": out.connector_color.caps.edid.bt2020_rgb,
@@ -1849,14 +2047,14 @@ impl DrmBackend {
                     // without changing EDID/capabilities. Re-read current KMS
                     // state so the retained pending HDR properties are dirty
                     // and are committed again with the next framebuffer.
-                    if let Err(error) = out.surface.surface().reset_state() {
+                    if let Err(error) = out.surface().surface().reset_state() {
                         eprintln!(
                             "tuna-compositor: drm: {}: restoring scanout state failed: {error}",
                             out.name
                         );
                         self.wake_scanout_blocked = true;
                     }
-                    out.surface.reset_buffers();
+                    out.surface_mut().reset_buffers();
                     out.pending = false;
                     out.reset_pacing();
                     out.scanout_lock.reset();
@@ -1902,7 +2100,7 @@ impl DrmBackend {
                     "tuna-compositor: drm: wake reset {} atomic={} commit_pending={} crtc={:?}",
                     out.name,
                     self.drm.is_atomic(),
-                    out.surface.surface().commit_pending(),
+                    out.surface().surface().commit_pending(),
                     self.drm.get_crtc(out.crtc),
                 );
             }
@@ -1917,10 +2115,10 @@ impl DrmBackend {
         // submitting an old queued scene or claiming presentation. Ordinary
         // frame_submitted() would submit queued_fb as a side effect.
         for out in &mut self.outputs {
-            for flip in out.surface.discard_pending_frames() {
+            for flip in out.surface_mut().discard_pending_frames() {
                 flip.discarded();
             }
-            out.surface.reset_buffers();
+            out.surface_mut().reset_buffers();
             out.pending = false;
             out.reset_pacing();
             out.scanout_lock.reset();
@@ -2016,10 +2214,13 @@ impl DrmBackend {
                 }
                 let index = self.outputs.iter().position(|o| o.crtc == crtc)?;
                 let out = &mut self.outputs[index];
-                let flip = match out.surface.frame_submitted() {
+                let flip = match out.surface_mut().frame_submitted() {
                     Ok(flip) => flip,
                     Err(e) => {
-                        eprintln!("tuna-compositor: drm: frame_submitted: {e}");
+                        let message = e.to_string();
+                        eprintln!("tuna-compositor: drm: frame_submitted: {message}");
+                        self.pending_context_lost |= message.contains("ContextLost")
+                            || message.contains("power management event has occurred");
                         None
                     }
                 };

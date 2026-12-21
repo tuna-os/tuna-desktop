@@ -1,0 +1,115 @@
+diff --git a/src/backend/egl/context.rs b/src/backend/egl/context.rs
+index 8d5ec6c6f..30fe869d1 100644
+--- a/src/backend/egl/context.rs
++++ b/src/backend/egl/context.rs
+@@ -29,6 +29,7 @@ pub struct EGLContext {
+     pixel_format: Option<PixelFormat>,
+     user_data: Arc<UserDataMap>,
+     externally_managed: bool,
++    robust: bool,
+     pub(crate) span: tracing::Span,
+ }
+ 
+@@ -111,6 +112,7 @@ impl EGLContext {
+             pixel_format: Some(pixel_format),
+             user_data: Arc::new(UserDataMap::default()),
+             externally_managed: true,
++            robust: false,
+             span,
+         })
+     }
+@@ -120,6 +122,12 @@ impl EGLContext {
+         Self::new_internal(display, None, None, None)
+     }
+ 
++    /// Creates a configless context requesting reset notification when
++    /// `EGL_EXT_create_context_robustness` is available.
++    pub fn new_robust(display: &EGLDisplay) -> Result<EGLContext, Error> {
++        Self::new_internal_with_robustness(display, None, None, None, true)
++    }
++
+     /// Creates a new configless `EGLContext` with the specified priority from a given `EGLDisplay`
+     ///
+     /// Note: The priority is a hint that might be ignored by the underlying platform.
+@@ -200,6 +208,16 @@ impl EGLContext {
+         shared: Option<&EGLContext>,
+         config: Option<(GlAttributes, PixelFormatRequirements)>,
+         priority: Option<ContextPriority>,
++    ) -> Result<EGLContext, Error> {
++        Self::new_internal_with_robustness(display, shared, config, priority, false)
++    }
++
++    fn new_internal_with_robustness(
++        display: &EGLDisplay,
++        shared: Option<&EGLContext>,
++        config: Option<(GlAttributes, PixelFormatRequirements)>,
++        priority: Option<ContextPriority>,
++        request_robustness: bool,
+     ) -> Result<EGLContext, Error> {
+         let span = info_span!(parent: &display.span, "egl_context", ptr = tracing::field::Empty, shared = tracing::field::Empty);
+         let _guard = span.enter();
+@@ -238,6 +256,11 @@ impl EGLContext {
+         };
+ 
+         let mut context_attributes = Vec::with_capacity(12);
++        let robust = request_robustness
++            && display
++                .extensions()
++                .iter()
++                .any(|extension| extension == "EGL_EXT_create_context_robustness");
+ 
+         if let Some((attributes, _)) = config {
+             let version = attributes.version;
+@@ -271,6 +294,15 @@ impl EGLContext {
+             context_attributes.push(2);
+         }
+ 
++        if robust {
++            context_attributes.push(ffi::egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT as i32);
++            context_attributes.push(ffi::egl::TRUE as i32);
++            context_attributes.push(
++                ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32,
++            );
++            context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
++        }
++
+         let has_context_priority = display
+             .extensions()
+             .iter()
+@@ -348,10 +380,16 @@ impl EGLContext {
+                 Arc::new(UserDataMap::default())
+             },
+             externally_managed: false,
++            robust,
+             span,
+         })
+     }
+ 
++    /// Whether this context was created with reset notification enabled.
++    pub fn is_robust(&self) -> bool {
++        self.robust
++    }
++
+     /// Makes the OpenGL context the current context in the current thread with no surface bound.
+     ///
+     /// # Safety
+diff --git a/src/backend/renderer/utils/wayland.rs b/src/backend/renderer/utils/wayland.rs
+index 25724f0dd..b63555202 100644
+--- a/src/backend/renderer/utils/wayland.rs
++++ b/src/backend/renderer/utils/wayland.rs
+@@ -53,6 +53,15 @@ pub struct RendererSurfaceState {
+     pub(crate) opaque_regions: Vec<Rectangle<i32, Logical>>,
+ }
+ 
++impl RendererSurfaceState {
++    /// Drop renderer-owned textures and context bookkeeping while retaining
++    /// the committed Wayland buffer for import by a replacement renderer.
++    pub fn clear_renderer_data(&mut self) {
++        self.renderer_seen.clear();
++        self.textures.clear();
++    }
++}
++
+ /// SAFETY: Only thing unsafe here is the `Box<dyn Any>`, which are the textures.
+ /// Those are guarded by our Renderers handling thread-safety and the `ContextId`.
+ /// Theoretically a renderer could be thread-safe, but its texture type isn't, but that is **very** theoretical.

@@ -17,6 +17,8 @@
 #              event sent (libinput's startup queue is drained at once)
 #   D-IDLE     an unchanged scene stops redundant scanout submissions
 #   D-FRAMES   a real active Wayland client receives 240 page-flip presentations
+#   D-GPU-RESET a proof-injected GPU reset rebuilds the renderer while the
+#              compositor and its native client continue presenting frames
 #   D-SCANOUT-MAPPED on software GL (llvmpipe, as on vkms) the scanout
 #              buffers stay mapped between frames, so Mesa's kms_swrast does
 #              not map and fault them in again for every frame (#503)
@@ -417,6 +419,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd \
     TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_PROOF_INJECT_GPU_RESET=3 \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-smoke \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$LOG" 2>&1 7>&- &
 COMP_PID=$!
@@ -436,6 +439,29 @@ until [ -s "$CSTATE" ] && jq -e '(.layers | any(.namespace == "tuna-panel")) and
     sleep 0.2
 done
 pass D-SHELL "shell connected (pid $(jq .shell.pid "$CSTATE"))"
+
+# A reset must leave the session and its mapped clients alive. The injected
+# reset is gated by TUNA_COMPOSITOR_STATE in the compositor.
+end=$(($(date +%s) + 30))
+until grep -q 'tuna-compositor: drm: gpu reset: recovered (status=innocent, robust=' "$LOG"; do
+    kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited before GPU reset recovery"
+    [ "$(date +%s)" -le "$end" ] || fail D-GPU-RESET "the injected GPU reset was not recovered"
+    sleep 0.1
+done
+reset_frames_before=$(jq -er '.rendered_frames' "$CSTATE")
+timeout 20s env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-smoke \
+    "$ARTIFACTS/frame-pacer/tuna-frame-pacer" --frames 240 \
+    >"$ARTIFACTS/gpu-reset-presentation.json" \
+    2>"$ARTIFACTS/gpu-reset-presentation.stderr" ||
+    fail D-GPU-RESET "native client did not keep presenting across the injected reset"
+validate_presentation "$ARTIFACTS/gpu-reset-presentation.json" ||
+    fail D-GPU-RESET "invalid native presentation trace after the injected reset"
+kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited after recovery"
+reset_frames_after=$(jq -er '.rendered_frames' "$CSTATE")
+[ "$reset_frames_after" -gt "$reset_frames_before" ] ||
+    fail D-GPU-RESET "frame counter did not advance after recovery"
+pass D-GPU-RESET "injected Innocent reset recovered; compositor stayed alive and the native client received 240 post-recovery page flips"
+
 # Explicit sync (P-SY-09): the renderer on vkms has no timeline syncobjs,
 # so, as Mutter, the compositor creates no wp_linux_drm_syncobj_manager_v1
 # and logs why. The global itself is the cargo gating test's concern.

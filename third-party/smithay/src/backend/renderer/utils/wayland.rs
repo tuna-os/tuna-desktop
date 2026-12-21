@@ -53,6 +53,15 @@ pub struct RendererSurfaceState {
     pub(crate) opaque_regions: Vec<Rectangle<i32, Logical>>,
 }
 
+impl RendererSurfaceState {
+    /// Drop renderer-owned textures and context bookkeeping while retaining
+    /// the committed Wayland buffer for import by a replacement renderer.
+    pub fn clear_renderer_data(&mut self) {
+        self.renderer_seen.clear();
+        self.textures.clear();
+    }
+}
+
 /// SAFETY: Only thing unsafe here is the `Box<dyn Any>`, which are the textures.
 /// Those are guarded by our Renderers handling thread-safety and the `ContextId`.
 /// Theoretically a renderer could be thread-safe, but its texture type isn't, but that is **very** theoretical.

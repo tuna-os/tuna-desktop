@@ -8,7 +8,7 @@ Original MIT license retained as LICENSE.txt. Version remains 0.7.1.
 Re-vendored 2026-12-18 from 0.7.0 (#2041). The 0.7.0 to 0.7.1 delta is one
 source change, the bounds-checked cursor-plane copy in
 src/backend/drm/compositor/mod.rs, plus the version bump. No local patch
-touches that file, so all 47 *-PATCH.diff files re-apply unchanged and none
+touches that file, so all 48 *-PATCH.diff files re-apply unchanged and none
 was dropped. The per-patch notes below still say "0.7.0" where they were
 written; they describe the base the patch was first made against.
 
@@ -34,6 +34,18 @@ avoids frame_submitted's implicit queued-frame submission during S3 recovery;
 Roost resets the buffer pool and KMS state, then drains obsolete queued DRM
 vblank completions before queuing the locked scene. Existing APIs and the
 pinned 0.7.0 version remain unchanged.
+
+GPU reset recovery additionally changes src/backend/egl/context.rs and
+src/backend/renderer/utils/wayland.rs. The additive EGLContext::new_robust
+constructor opts into EGL_EXT_create_context_robustness when the display
+advertises it, requesting robust access and EGL_LOSE_CONTEXT_ON_RESET_EXT.
+EGLContext::is_robust reports whether robustness was requested; displays
+without the extension retain the existing context attributes and report false.
+RendererSurfaceState's additive clear_renderer_data API drops renderer-owned
+textures and context bookkeeping while retaining the committed Wayland buffer
+for re-import. Existing constructors are unchanged. The isolated source diff
+is retained in
+EGL-ROBUSTNESS-API-PATCH.diff.
 
 Issue #346 additionally changes src/input/keyboard/mod.rs. The additive
 KeyboardHandle::input_discard API advances physical/XKB state without
@@ -962,14 +974,13 @@ retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.
 
 ## Patch count
 
-There are 47 `*-PATCH.diff` files in this directory, not 48. None was merged
-into another or dropped at the 0.7.1 re-vendor. The "48" in earlier notes
-does not match the files on disk.
+There are 48 `*-PATCH.diff` files in this directory, not 49. None was merged
+into another or dropped at the 0.7.1 re-vendor.
 
-In addition to those 47 diffs, several in-tree changes in
+In addition to those 48 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 47 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 48 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):

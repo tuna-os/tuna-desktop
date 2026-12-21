@@ -29,6 +29,7 @@ pub struct EGLContext {
     pixel_format: Option<PixelFormat>,
     user_data: Arc<UserDataMap>,
     externally_managed: bool,
+    robust: bool,
     pub(crate) span: tracing::Span,
 }
 
@@ -111,6 +112,7 @@ impl EGLContext {
             pixel_format: Some(pixel_format),
             user_data: Arc::new(UserDataMap::default()),
             externally_managed: true,
+            robust: false,
             span,
         })
     }
@@ -118,6 +120,12 @@ impl EGLContext {
     /// Creates a new configless `EGLContext` from a given `EGLDisplay`
     pub fn new(display: &EGLDisplay) -> Result<EGLContext, Error> {
         Self::new_internal(display, None, None, None)
+    }
+
+    /// Creates a configless context requesting reset notification when
+    /// `EGL_EXT_create_context_robustness` is available.
+    pub fn new_robust(display: &EGLDisplay) -> Result<EGLContext, Error> {
+        Self::new_internal_with_robustness(display, None, None, None, true)
     }
 
     /// Creates a new configless `EGLContext` with the specified priority from a given `EGLDisplay`
@@ -201,6 +209,16 @@ impl EGLContext {
         config: Option<(GlAttributes, PixelFormatRequirements)>,
         priority: Option<ContextPriority>,
     ) -> Result<EGLContext, Error> {
+        Self::new_internal_with_robustness(display, shared, config, priority, false)
+    }
+
+    fn new_internal_with_robustness(
+        display: &EGLDisplay,
+        shared: Option<&EGLContext>,
+        config: Option<(GlAttributes, PixelFormatRequirements)>,
+        priority: Option<ContextPriority>,
+        request_robustness: bool,
+    ) -> Result<EGLContext, Error> {
         let span = info_span!(parent: &display.span, "egl_context", ptr = tracing::field::Empty, shared = tracing::field::Empty);
         let _guard = span.enter();
 
@@ -238,6 +256,11 @@ impl EGLContext {
         };
 
         let mut context_attributes = Vec::with_capacity(12);
+        let robust = request_robustness
+            && display
+                .extensions()
+                .iter()
+                .any(|extension| extension == "EGL_EXT_create_context_robustness");
 
         if let Some((attributes, _)) = config {
             let version = attributes.version;
@@ -269,6 +292,15 @@ impl EGLContext {
             trace!("Setting CONTEXT_CLIENT_VERSION to 2");
             context_attributes.push(ffi::egl::CONTEXT_CLIENT_VERSION as i32);
             context_attributes.push(2);
+        }
+
+        if robust {
+            context_attributes.push(ffi::egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT as i32);
+            context_attributes.push(ffi::egl::TRUE as i32);
+            context_attributes.push(
+                ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32,
+            );
+            context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
         }
 
         let has_context_priority = display
@@ -348,8 +380,14 @@ impl EGLContext {
                 Arc::new(UserDataMap::default())
             },
             externally_managed: false,
+            robust,
             span,
         })
+    }
+
+    /// Whether this context was created with reset notification enabled.
+    pub fn is_robust(&self) -> bool {
+        self.robust
     }
 
     /// Makes the OpenGL context the current context in the current thread with no surface bound.
