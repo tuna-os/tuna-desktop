@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -26,25 +26,10 @@ const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
 
 struct Arguments {
-    link_fd: i32,
     manifests: Vec<PathBuf>,
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
-    let mut args = args.into_iter();
-    if args.next().as_deref() != Some(OsString::from("--link-fd").as_os_str()) {
-        return Err("usage: tuna-extension-broker --link-fd FD <manifest.toml...>".into());
-    }
-    let fd = args
-        .next()
-        .ok_or_else(|| "missing descriptor after --link-fd".to_string())?
-        .to_str()
-        .ok_or_else(|| "descriptor number is not valid UTF-8".to_string())?
-        .parse::<i32>()
-        .map_err(|_| "invalid descriptor number".to_string())?;
-    if fd < 3 {
-        return Err("descriptor must be at least 3".into());
-    }
     let mut manifests = Vec::new();
     for arg in args {
         if arg.to_string_lossy().starts_with('-') {
@@ -53,12 +38,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, Str
         manifests.push(PathBuf::from(arg));
     }
     if manifests.is_empty() {
-        return Err("at least one manifest path is required".into());
+        return Err("usage: tuna-extension-broker <manifest.toml...>".into());
     }
-    Ok(Arguments {
-        link_fd: fd,
-        manifests,
-    })
+    Ok(Arguments { manifests })
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, String> {
@@ -514,57 +496,27 @@ fn running(mut launched: Launched) -> io::Result<RunningExtension> {
     })
 }
 
-fn validate_link_fd(fd: i32) -> io::Result<()> {
-    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
-        return Err(io::Error::last_os_error());
+fn shell_link_from_stdin() -> Result<UnixStream, String> {
+    let owned = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|e| format!("cannot clone shell-link stdin: {e}"))?;
+    let link = UnixStream::from(owned);
+    let socket_type = rustix::net::sockopt::socket_type(&link)
+        .map_err(|e| format!("usage: shell-link stdin must be a Unix stream socket: {e}"))?;
+    if socket_type != rustix::net::SocketType::STREAM {
+        return Err("usage: shell-link stdin must be a Unix stream socket".into());
     }
-    let mut kind: libc::c_int = 0;
-    let mut length = std::mem::size_of_val(&kind) as libc::socklen_t;
-    if unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_TYPE,
-            (&mut kind as *mut libc::c_int).cast(),
-            &mut length,
-        )
-    } == -1
-    {
-        return Err(io::Error::last_os_error());
+    let socket_domain = rustix::net::sockopt::socket_domain(&link)
+        .map_err(|e| format!("usage: shell-link stdin must be a Unix stream socket: {e}"))?;
+    if socket_domain != rustix::net::AddressFamily::UNIX {
+        return Err("usage: shell-link stdin must be a Unix stream socket".into());
     }
-    if kind != libc::SOCK_STREAM {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "link descriptor must be a stream socket",
-        ));
-    }
-    let mut domain: libc::c_int = 0;
-    let mut length = std::mem::size_of_val(&domain) as libc::socklen_t;
-    if unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_DOMAIN,
-            (&mut domain as *mut libc::c_int).cast(),
-            &mut length,
-        )
-    } == -1
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if domain != libc::AF_UNIX {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "link descriptor must be a Unix-domain socket",
-        ));
-    }
-    Ok(())
+    Ok(link)
 }
 
 fn run() -> Result<(), String> {
     let args = parse_args(std::env::args_os().skip(1))?;
-    validate_link_fd(args.link_fd)
-        .map_err(|e| format!("invalid shell-link descriptor {}: {e}", args.link_fd))?;
 
     let manifests: Vec<Manifest> = args
         .manifests
@@ -578,20 +530,9 @@ fn run() -> Result<(), String> {
         }
     }
 
-    // The fd belongs to this process from this point on.
-    let owned = unsafe { OwnedFd::from_raw_fd(args.link_fd) };
-    let link = UnixStream::from(owned);
+    let link = shell_link_from_stdin()?;
     link.set_nonblocking(true)
-        .map_err(|e| format!("cannot configure shell-link descriptor: {e}"))?;
-    let flags = unsafe { libc::fcntl(link.as_raw_fd(), libc::F_GETFD) };
-    if flags == -1
-        || unsafe { libc::fcntl(link.as_raw_fd(), libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1
-    {
-        return Err(format!(
-            "cannot prevent shell-link descriptor inheritance: {}",
-            io::Error::last_os_error()
-        ));
-    }
+        .map_err(|e| format!("cannot configure shell-link stdin: {e}"))?;
 
     let mut broker = Broker::new(link, manifests);
     broker.run();
@@ -614,21 +555,15 @@ mod tests {
     }
 
     #[test]
-    fn arguments_require_a_valid_inherited_descriptor_and_manifests() {
-        assert!(parse(&[]).is_err());
-        assert!(parse(&["--link-fd"]).is_err());
-        assert!(parse(&["--link-fd", "x", "hello.toml"]).is_err());
-        assert!(parse(&["--link-fd", "-1", "hello.toml"]).is_err());
-        assert!(parse(&["--link-fd", "2", "hello.toml"]).is_err());
-        assert!(parse(&["--link-fd", "2147483648", "hello.toml"]).is_err());
-        assert!(parse(&["--link-fd", "3"]).is_err());
-        assert!(parse(&["--link-fd", "3", "--bad"]).is_err());
-        assert!(parse(&["--link-fd", "3", "hello.toml"]).is_ok());
-    }
-
-    #[test]
-    fn invalid_inherited_descriptors_are_rejected() {
-        assert!(validate_link_fd(-1).is_err());
-        assert!(validate_link_fd(i32::MAX).is_err());
+    fn arguments_require_manifests_and_reject_unknown_flags() {
+        assert_eq!(
+            parse(&[]).err().as_deref(),
+            Some("usage: tuna-extension-broker <manifest.toml...>")
+        );
+        assert_eq!(
+            parse(&["--link-fd", "3", "hello.toml"]).err().as_deref(),
+            Some("unknown option `--link-fd`")
+        );
+        assert!(parse(&["hello.toml"]).is_ok());
     }
 }

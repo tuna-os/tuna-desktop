@@ -1,9 +1,8 @@
 //! The standalone broker keeps extensions alive across shell reconnects.
 
-use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -88,34 +87,23 @@ fn broker_keeps_extension_pid_across_shell_reconnect() {
     let manifest = manifest(dir.path());
     let pid_file = dir.path().join("extension.pid");
     let (broker_end, mut shell_end_1) = UnixStream::pair().unwrap();
-    let inherited_fd = broker_end.as_raw_fd();
     let mut command = Command::new(BROKER);
     command
-        .arg("--link-fd")
-        .arg("3")
         .arg(manifest)
-        .stdin(Stdio::null())
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    unsafe {
-        command.pre_exec(move || {
-            if libc::dup2(inherited_fd, 3) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::fcntl(3, libc::F_SETFD, 0) == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
     let child = command.spawn().unwrap();
-    drop(broker_end);
     let mut broker = Broker(child);
     let broker_pid = broker.0.id();
     let extension_pid = wait_for_pid(&pid_file);
-    assert_ne!(
-        std::fs::read_link(format!("/proc/{broker_pid}/fd/3")).unwrap(),
-        std::fs::read_link(format!("/proc/{extension_pid}/fd/3")).unwrap(),
+    let shell_link = std::fs::read_link(format!("/proc/{broker_pid}/fd/0")).unwrap();
+    let extension_fds = std::fs::read_dir(format!("/proc/{extension_pid}/fd")).unwrap();
+    assert!(
+        extension_fds
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+            .all(|target| target != shell_link),
         "extension inherited the broker's shell-link descriptor"
     );
     let mut reader = FrameReader::new();

@@ -88,7 +88,7 @@ restart the shell is in grace, then shows a fresh snapshot.
 The toolkit-free `tuna-extension-broker` binary now lives in
 `crates/extension/src/bin/broker.rs`. It launches and supervises
 extensions, owns their sessions, sends a snapshot and deltas over its
-inherited shell-link descriptor, and answers a reconnect with a fresh
+shell link, inherited on stdin, and answers a reconnect with a fresh
 snapshot. It is not wired into `tuna-shell-gtk`: the shell still uses its
 in-process broker, so default behavior is unchanged. Shell wiring and
 session supervision remain follow-up work. Evidence:
