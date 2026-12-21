@@ -161,6 +161,14 @@ pub fn lerp(from: f64, to: f64, t: f64) -> f64 {
     from + (to - from) * t
 }
 
+/// How far below its resting place the app grid is drawn while a swipe
+/// holds it `shown` of the way in (0 hidden, 1 shown): the grid rises
+/// from below the monitor as the fingers draw it (overviewControls.js
+/// `_getAppDisplayBoxForState`, :113-134), `height` px at 0.
+pub fn swipe_slide(shown: f64, height: f64) -> f64 {
+    (1.0 - shown.clamp(0.0, 1.0)) * height
+}
+
 /// The launch clone's box at `t`: (center x, center y, scale) of a clone
 /// centred at `center`, `size` (width, height), grown `LAUNCH_SCALE`
 /// times while staying inside `bounds` (x, y, width, height), as
@@ -1247,6 +1255,14 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_held_swipe_draws_the_grid_rising_with_the_fingers() {
+        assert!(close(swipe_slide(0.0, 800.0), 800.0));
+        assert!(close(swipe_slide(0.25, 800.0), 600.0));
+        assert!(close(swipe_slide(1.0, 800.0), 0.0));
+        assert!(close(swipe_slide(2.0, 800.0), 0.0));
     }
 
     #[test]
