@@ -144,6 +144,11 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
+    # Scroll-mode client DnD's Wayland integration tests emit ledger
+    # assertions in the desktop-proofs lane.
+    ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
+    ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
@@ -176,6 +181,8 @@ CODE_OWNED = [
     # GTK 4.14 sends no ext-background-effect region).
     ("crates/compositor/src/background_blur.rs", ["blur-parity"]),
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
+    # Scene::with_blur integrates the effect into compositor rendering.
+    ("crates/compositor/src/runtime.rs", ["blur-parity"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),

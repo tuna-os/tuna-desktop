@@ -61,7 +61,8 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 IMAGE=localhost/tuna-gnome51-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/gnome-reference" >/dev/null
-rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/speechd"
+rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/speechd" \
+    "$OUT"/*.log
 # The image identity and GNOME package versions behind these frames.
 {
     printf 'image %s\n' "$("${podman[@]}" image inspect --format '{{.Id}}' "$IMAGE")"
@@ -96,19 +97,58 @@ show_log_tail() {
     fi
     printf '::endgroup::\n' >&2
 }
+# Print the tail of each log that exists, so a failure shows its cause in the
+# job log and not only in an artifact. The last output is a short failure
+# summary (also written to $OUT/failure-summary.txt), so the cause is never
+# cut off by the job log tail. The gnome-shell logs are already shown by
+# show_log_tail on these paths, so only the other logs get a tail here.
+show_logs() {
+    local f files=()
+    for f in "$OUT/orca.log" "$OUT/atspi.log" "$OUT/stubs.log" "$OUT"/speechd/*; do
+        [ -f "$f" ] || continue
+        echo "----- tail of $f -----" >&2
+        tail -n 60 "$f" >&2 || true
+    done
+    for f in "$OUT"/gnome-shell.1.log "$OUT/gnome-shell.log" "$OUT/orca.log" "$OUT"/speechd/*; do
+        [ -f "$f" ] && files+=("$f")
+    done
+    {
+        echo "===== tuna-gnome-reference failure summary ====="
+        echo "-- gnome-shell session exit status per attempt --"
+        for f in "$OUT"/gnome-shell.1.log "$OUT/gnome-shell.log"; do
+            [ -f "$f" ] || continue
+            printf '%s: ' "$(basename "$f")"
+            grep 'gnome-shell session exit status' "$f" | tail -n 1 || echo "(no exit status line)"
+        done
+        echo "-- last 60 matching lines --"
+        if [ "${#files[@]}" -gt 0 ]; then
+            grep -hE 'GREF |JS ERROR|Error|error|Traceback|exit status|orca|Orca|speech' "${files[@]}" \
+                2>/dev/null | tail -n 60 || true
+        fi
+        echo "-- orca.log --"
+        if [ -f "$OUT/orca.log" ]; then
+            tail -n 30 "$OUT/orca.log"
+        else
+            echo "orca.log: absent (Orca was never launched directly)"
+        fi
+    } >"$OUT/failure-summary.txt" 2>&1
+    cat "$OUT/failure-summary.txt" >&2
+}
 # A headless gnome-shell occasionally stalls at startup; one retry.
 if capture gnome-shell.1.log; then
     cp "$OUT/gnome-shell.1.log" "$OUT/gnome-shell.log"
 elif ! capture gnome-shell.log; then
     show_log_tail
+    show_logs
     echo "tuna-gnome-reference: gnome-shell failed; see $OUT/gnome-shell.log" >&2
     exit 1
 fi
-grep -q "$DONE" "$OUT/gnome-shell.log" || {
+if ! grep -q "$DONE" "$OUT/gnome-shell.log"; then
     show_log_tail
-    echo "tuna-gnome-reference: capture incomplete; see $OUT/gnome-shell.log" >&2
+    show_logs
+    echo "tuna-gnome-reference: capture incomplete (no '$DONE'); see $OUT/gnome-shell.log" >&2
     exit 1
-}
+fi
 if [ "$SCRIPT" = orca.js ]; then
     echo "tuna-gnome-reference: GNOME 51 Orca session in $OUT/spoken.log ($(grep -c '^=== ' "$OUT/spoken.log" || true) steps)"
     exit 0
