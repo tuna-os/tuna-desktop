@@ -101,3 +101,11 @@ hello extension PIDs stable across a fresh shell connection, restores
 the toggle contribution, and routes a press back to that process),
 `crates/extension/tests/link.rs`, and the unit tests in `link.rs`
 (grace, finite budget).
+
+The reconnect socket on a filesystem path is a provisional choice of this
+unwired prototype. It replaces the earlier inherited-only proposal because
+a new shell process needs a way to reach a broker that outlived the old
+one. Before the shell or the session is wired to it, the socket must live
+in a per-user directory with mode 0700 under `XDG_RUNTIME_DIR`, and the
+owner must decide this ADR. Until then no session starts the broker and
+default behaviour is unchanged.
