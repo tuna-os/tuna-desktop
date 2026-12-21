@@ -300,6 +300,8 @@ format. Architecture decisions are recorded there, not in other documents.
   capture grant lifecycle. Proposed.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
+- [0015](adr/0015-scroll-mode-vertical-workspaces.md) — scroll mode stacks
+  workspaces vertically, as niri does. Decided.
 
 Design proposals, not yet decisions:
 
