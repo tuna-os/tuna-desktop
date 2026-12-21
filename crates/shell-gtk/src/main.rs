@@ -1435,6 +1435,23 @@ const QS_DIMMABLE: &str = "qs-dimmable";
 /// The panel's class while a toggle menu is open in it.
 const QS_DIMMED: &str = "qs-dimmed";
 
+fn quick_settings_order(
+    registered: &[String],
+    configured: &[String],
+    hidden: &[String],
+) -> Vec<String> {
+    let mut ordered = Vec::with_capacity(registered.len());
+    for id in configured.iter().chain(registered) {
+        if registered.contains(id) && !ordered.contains(id) {
+            ordered.push(id.clone());
+        }
+    }
+    ordered
+        .into_iter()
+        .filter(|id| !hidden.contains(id))
+        .collect()
+}
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
 /// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
@@ -1445,16 +1462,24 @@ const QS_DIMMED: &str = "qs-dimmed";
 /// alike, and every menu added here dims the panel and closes with it.
 struct QsGrid {
     grid: gtk::Grid,
-    /// Each toggle (whose visibility decides placement), the wrapper
-    /// the grid holds, and its menu.
-    items: RefCell<Vec<(gtk::Widget, gtk::Box, Option<gtk::Box>)>>,
+    items: RefCell<Vec<QsGridItem>>,
+    settings: Option<gio::Settings>,
     /// The quick-settings panel the grid sits in, dimmed while a menu
     /// is open.
     panel: glib::WeakRef<gtk::Popover>,
 }
 
+struct QsGridItem {
+    id: String,
+    category: &'static str,
+    title: String,
+    outer: gtk::Widget,
+    wrapper: gtk::Box,
+    menu: Option<gtk::Box>,
+}
+
 impl QsGrid {
-    fn new(panel: &gtk::Popover) -> Rc<Self> {
+    fn new(panel: &gtk::Popover, settings: Option<gio::Settings>) -> Rc<Self> {
         let grid = gtk::Grid::builder()
             .row_spacing(12)
             .column_spacing(12)
@@ -1464,8 +1489,17 @@ impl QsGrid {
         let this = Rc::new(Self {
             grid,
             items: RefCell::new(Vec::new()),
+            settings,
             panel: panel.downgrade(),
         });
+        if let Some(settings) = this.settings.as_ref() {
+            let weak = Rc::downgrade(&this);
+            settings.connect_changed(None, move |_, _| {
+                if let Some(grid) = weak.upgrade() {
+                    grid.relayout();
+                }
+            });
+        }
         // Closing the panel closes whichever menu was open in it.
         let weak = Rc::downgrade(&this);
         panel.connect_closed(move |_| {
@@ -1476,7 +1510,14 @@ impl QsGrid {
         this
     }
 
-    fn add(self: &Rc<Self>, tile: &services::Tile, menu: Option<&QsMenu>) {
+    fn add(
+        self: &Rc<Self>,
+        id: &str,
+        category: &'static str,
+        title: &str,
+        tile: &services::Tile,
+        menu: Option<&QsMenu>,
+    ) {
         let menu = menu.map(|m| m.revealer.clone());
         tile.outer.add_css_class(QS_DIMMABLE);
         // GtkGrid lines toggles up by baseline, and a toggle with a
@@ -1484,9 +1525,14 @@ impl QsGrid {
         // 48. A vertical box reports no baseline.
         let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 0);
         wrapper.append(&tile.outer);
-        self.items
-            .borrow_mut()
-            .push((tile.outer.clone(), wrapper, menu.clone()));
+        self.items.borrow_mut().push(QsGridItem {
+            id: id.to_owned(),
+            category,
+            title: title.to_owned(),
+            outer: tile.outer.clone(),
+            wrapper,
+            menu: menu.clone(),
+        });
         // A strong reference: the grid lives as long as its tiles do
         // (the quick-settings popover, for the whole session).
         let this = self.clone();
@@ -1504,7 +1550,7 @@ impl QsGrid {
     /// Take a toggle (by its `outer` widget) and its menu out again
     /// (an extension's toggle that went away).
     fn remove(&self, outer: &gtk::Widget) {
-        self.items.borrow_mut().retain(|(w, _, _)| w != outer);
+        self.items.borrow_mut().retain(|item| item.outer != *outer);
         self.relayout();
         self.sync_dimmed();
     }
@@ -1514,7 +1560,7 @@ impl QsGrid {
         self.items
             .borrow()
             .iter()
-            .any(|(_, _, menu)| menu.as_ref().is_some_and(|menu| menu.is_visible()))
+            .any(|item| item.menu.as_ref().is_some_and(|menu| menu.is_visible()))
     }
 
     /// Dim the panel while one of the grid's menus is open.
@@ -1535,7 +1581,7 @@ impl QsGrid {
             .items
             .borrow()
             .iter()
-            .filter_map(|(_, _, menu)| menu.clone())
+            .filter_map(|item| item.menu.clone())
             .collect();
         for menu in menus {
             menu.set_visible(false);
@@ -1547,20 +1593,194 @@ impl QsGrid {
             self.grid.remove(&child);
         }
         let items = self.items.borrow();
-        let visible: Vec<_> = items.iter().filter(|(w, _, _)| w.is_visible()).collect();
+        let registered: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
+        let configured: Vec<String> = self
+            .settings
+            .as_ref()
+            .map(|settings| {
+                settings
+                    .strv("layout")
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let hidden: Vec<String> = self
+            .settings
+            .as_ref()
+            .map(|settings| {
+                settings
+                    .strv("hidden")
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ids = quick_settings_order(&registered, &configured, &hidden);
+        let visible: Vec<_> = ids
+            .iter()
+            .filter_map(|id| {
+                items
+                    .iter()
+                    .find(|item| item.id == *id && item.outer.is_visible())
+            })
+            .collect();
         let mut row = 0;
         for pair in visible.chunks(2) {
-            for (col, (_, wrapper, _)) in pair.iter().enumerate() {
-                self.grid.attach(wrapper, col as i32, row, 1, 1);
+            for (col, item) in pair.iter().enumerate() {
+                self.grid.attach(&item.wrapper, col as i32, row, 1, 1);
             }
             row += 1;
-            for (_, _, menu) in pair {
-                if let Some(menu) = menu {
+            for item in pair {
+                if let Some(menu) = &item.menu {
                     self.grid.attach(menu, 0, row, 2, 1);
                     row += 1;
                 }
             }
         }
+    }
+
+    fn ordered_ids(&self) -> Vec<String> {
+        let registered: Vec<_> = self
+            .items
+            .borrow()
+            .iter()
+            .map(|item| item.id.clone())
+            .collect();
+        let configured: Vec<String> = self
+            .settings
+            .as_ref()
+            .map(|settings| {
+                settings
+                    .strv("layout")
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        quick_settings_order(&registered, &configured, &[])
+    }
+
+    fn editor(self: &Rc<Self>) -> gtk::Box {
+        let editor = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        editor.add_css_class("qs-editor");
+        self.populate_editor(&editor);
+        editor
+    }
+
+    fn populate_editor(self: &Rc<Self>, editor: &gtk::Box) {
+        while let Some(child) = editor.first_child() {
+            editor.remove(&child);
+        }
+        let Some(settings) = self.settings.as_ref() else {
+            return;
+        };
+        let hidden: Vec<String> = settings
+            .strv("hidden")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let ordered = self.ordered_ids();
+        let items = self.items.borrow();
+        for category in [
+            "Connectivity",
+            "Device",
+            "Personalization",
+            "Privacy",
+            "Accessibility",
+        ] {
+            let category_items: Vec<_> = ordered
+                .iter()
+                .filter_map(|id| items.iter().find(|item| item.id == *id))
+                .filter(|item| item.category == category)
+                .collect();
+            let heading = gtk::Label::new(Some(category));
+            heading.set_xalign(0.0);
+            heading.add_css_class("qs-title");
+            editor.append(&heading);
+            for item in category_items {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let visible = gtk::CheckButton::with_label(&item.title);
+                visible.set_active(!hidden.contains(&item.id));
+                visible.set_hexpand(true);
+                let (visibility_settings, id, grid) =
+                    (settings.clone(), item.id.clone(), self.clone());
+                visible.connect_toggled(move |check| {
+                    let mut hidden: Vec<String> = visibility_settings
+                        .strv("hidden")
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    if check.is_active() {
+                        hidden.retain(|hidden_id| hidden_id != &id);
+                    } else if !hidden.contains(&id) {
+                        hidden.push(id.clone());
+                    }
+                    let refs: Vec<_> = hidden.iter().map(String::as_str).collect();
+                    if let Err(error) = visibility_settings.set_strv("hidden", refs.as_slice()) {
+                        eprintln!(
+                            "tuna-shell-gtk: saving Quick Settings visibility failed: {error}"
+                        );
+                    }
+                    grid.relayout();
+                });
+                row.append(&visible);
+                let up = gtk::Button::with_label("Move up");
+                up.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Move {} up",
+                    item.title
+                ))]);
+                let (up_settings, id, grid, up_editor) = (
+                    settings.clone(),
+                    item.id.clone(),
+                    self.clone(),
+                    editor.clone(),
+                );
+                up.connect_clicked(move |_| {
+                    let mut order = grid.ordered_ids();
+                    if let Some(index) = order.iter().position(|candidate| candidate == &id) {
+                        if index > 0 {
+                            order.swap(index, index - 1);
+                            save_qs_layout(&up_settings, &order);
+                            grid.relayout();
+                            grid.populate_editor(&up_editor);
+                        }
+                    }
+                });
+                row.append(&up);
+                let down = gtk::Button::with_label("Move down");
+                down.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Move {} down",
+                    item.title
+                ))]);
+                let (down_settings, id, grid, down_editor) = (
+                    settings.clone(),
+                    item.id.clone(),
+                    self.clone(),
+                    editor.clone(),
+                );
+                down.connect_clicked(move |_| {
+                    let mut order = grid.ordered_ids();
+                    if let Some(index) = order.iter().position(|candidate| candidate == &id) {
+                        if index + 1 < order.len() {
+                            order.swap(index, index + 1);
+                            save_qs_layout(&down_settings, &order);
+                            grid.relayout();
+                            grid.populate_editor(&down_editor);
+                        }
+                    }
+                });
+                row.append(&down);
+                editor.append(&row);
+            }
+        }
+    }
+}
+
+fn save_qs_layout(settings: &gio::Settings, order: &[String]) {
+    let refs: Vec<_> = order.iter().map(String::as_str).collect();
+    if let Err(error) = settings.set_strv("layout", refs.as_slice()) {
+        eprintln!("tuna-shell-gtk: saving Quick Settings layout failed: {error}");
     }
 }
 
@@ -1612,6 +1832,7 @@ fn quick_settings_popover(
     // the rest sit at the end; without one, screenshot and settings left,
     // lock and power right.
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let quick_settings = settings("org.tuna.shell.quick-settings");
     let power_item_icon = gtk::Image::from_icon_name("battery-level-100-symbolic");
     // The pill is named by its title; its label is not read again (and is
     // not mistaken for the panel's percentage).
@@ -1646,6 +1867,13 @@ fn quick_settings_popover(
     settings_btn.set_child(Some(&gtk::Image::from_gicon(&gio::ThemedIcon::from_names(
         &["org.gnome.Settings-symbolic", "emblem-system-symbolic"],
     ))));
+    let edit_button = gtk::Button::with_label("Edit");
+    edit_button.update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+    edit_button.set_visible(
+        quick_settings
+            .as_ref()
+            .is_some_and(|settings| settings.boolean("editable")),
+    );
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     power_item
@@ -1675,6 +1903,7 @@ fn quick_settings_popover(
     top.append(&laptop_spacer);
     top.append(&screenshot);
     top.append(&settings_btn);
+    top.append(&edit_button);
     top.append(&spacer);
     top.append(&lock);
     top.append(&power);
@@ -1986,7 +2215,7 @@ fn quick_settings_popover(
     // Toggle grid, two columns, GNOME 51 order (panel.js
     // `_setupIndicators`). Tiles whose service is absent hide, and the
     // grid closes the gap.
-    let grid = QsGrid::new(&popover);
+    let grid = QsGrid::new(&popover, quick_settings.clone());
     // GNOME's Wi-Fi menu: the networks, then All Networks (Settings).
     let wifi_menu_ui = QsMenu::new("network-wireless-symbolic", "Wi\u{2013}Fi");
     let wifi_menu = wifi::WifiMenu::new(wifi_menu_ui.list());
@@ -2166,29 +2395,89 @@ fn quick_settings_popover(
             prompt.show(app_id, req, respond);
         });
     }
-    grid.add(&wifi, Some(&wifi_menu_ui));
-    grid.add(&wired, Some(&wired_menu_ui));
-    grid.add(&bluetooth, Some(&bt_menu_ui));
-    grid.add(&printers_tile, Some(&printers_menu_ui));
-    grid.add(&wwan, Some(&wwan_menu_ui));
-    grid.add(&power_mode, Some(&power_menu_ui));
-    for tile in [&night, &dark, &dnd_tile] {
-        grid.add(tile, None);
-    }
+    grid.add("wifi", "Connectivity", "Wi-Fi", &wifi, Some(&wifi_menu_ui));
+    grid.add(
+        "wired",
+        "Connectivity",
+        "Wired",
+        &wired,
+        Some(&wired_menu_ui),
+    );
+    grid.add(
+        "bluetooth",
+        "Connectivity",
+        "Bluetooth",
+        &bluetooth,
+        Some(&bt_menu_ui),
+    );
+    grid.add(
+        "printers",
+        "Device",
+        "Printers",
+        &printers_tile,
+        Some(&printers_menu_ui),
+    );
+    grid.add(
+        "mobile-network",
+        "Connectivity",
+        "Mobile Network",
+        &wwan,
+        Some(&wwan_menu_ui),
+    );
+    grid.add(
+        "power-mode",
+        "Device",
+        "Power Mode",
+        &power_mode,
+        Some(&power_menu_ui),
+    );
+    grid.add(
+        "night-light",
+        "Personalization",
+        "Night Light",
+        &night,
+        None,
+    );
+    grid.add("dark-style", "Personalization", "Dark Style", &dark, None);
+    grid.add(
+        "do-not-disturb",
+        "Privacy",
+        "Do Not Disturb",
+        &dnd_tile,
+        None,
+    );
     // Keyboard, then Airplane Mode, as panel.js adds `_backlight` and
     // `_rfkill` after Do Not Disturb.
-    grid.add(&kbd_tile, Some(&kbd_menu_ui));
-    grid.add(&airplane_tile, None);
+    grid.add(
+        "keyboard-backlight",
+        "Device",
+        kbd_backlight::TITLE,
+        &kbd_tile,
+        Some(&kbd_menu_ui),
+    );
+    grid.add(
+        "airplane-mode",
+        "Connectivity",
+        "Airplane Mode",
+        &airplane_tile,
+        None,
+    );
     // GNOME 51 panel.js adds `_autoRotate` after `_rfkill`.
-    grid.add(&auto_rotate, None);
+    grid.add("auto-rotate", "Device", "Auto Rotate", &auto_rotate, None);
     // Tuna's own toggle after GNOME's.
-    grid.add(&scrolling, None);
-    grid.add(&caffeine_tile, Some(&caffeine_menu_ui));
+    grid.add("scrolling", "Device", "Scrolling", &scrolling, None);
+    grid.add(
+        "caffeine",
+        "Device",
+        caffeine::TITLE,
+        &caffeine_tile,
+        Some(&caffeine_menu_ui),
+    );
     // The update indicator's tile: present only while updates wait, and
     // pressing it opens the store (updates.rs).
     let updates_tile = qs_tile(updates::ICON, updates::TITLE, None);
     updates_tile.present(false);
-    grid.add(&updates_tile, None);
+    grid.add("updates", "Device", updates::TITLE, &updates_tile, None);
     let updates = {
         let popover = popover.clone();
         updates::Updates::start(
@@ -2202,7 +2491,9 @@ fn quick_settings_popover(
     {
         let (add, remove) = (grid.clone(), grid.clone());
         extension_host.attach_quick_settings(extensions::QsHooks {
-            add: Rc::new(move |tile, menu| add.add(tile, menu)),
+            add: Rc::new(move |id, title, tile, menu| {
+                add.add(id, "Personalization", title, tile, menu)
+            }),
             remove: Rc::new(move |outer| remove.remove(outer)),
         });
     }
@@ -2484,6 +2775,42 @@ fn quick_settings_popover(
     col.append(&brightness_row);
     col.append(&brightness_menu_ui.revealer);
     col.append(&grid.grid);
+    let editor = grid.editor();
+    editor.set_visible(false);
+    {
+        let (grid, editor) = (grid.clone(), editor.clone());
+        edit_button.connect_clicked(move |button| {
+            if editor.is_visible() {
+                editor.set_visible(false);
+                grid.grid.set_visible(true);
+                button.set_label("Edit");
+                button.update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+            } else {
+                grid.populate_editor(&editor);
+                grid.grid.set_visible(false);
+                editor.set_visible(true);
+                button.set_label("Done");
+                button.update_property(&[gtk::accessible::Property::Label(
+                    "Finish editing Quick Settings",
+                )]);
+            }
+        });
+    }
+    if let Some(settings) = quick_settings.as_ref() {
+        let button = edit_button.clone();
+        let grid = grid.clone();
+        let editor = editor.clone();
+        settings.connect_changed(Some("editable"), move |settings, _| {
+            button.set_visible(settings.boolean("editable"));
+            if !settings.boolean("editable") {
+                editor.set_visible(false);
+                grid.grid.set_visible(true);
+                button.set_label("Edit");
+                button.update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+            }
+        });
+    }
+    col.append(&editor);
     // Everything but an open toggle menu dims with the panel.
     // The toggles dim with the grid that holds them (`QsGrid::add`).
     for widget in [
@@ -5813,6 +6140,19 @@ fn main() -> glib::ExitCode {
 mod qs_grid_tests {
     use super::*;
 
+    #[test]
+    fn configured_layout_reorders_known_items_and_appends_unknown_items() {
+        let registered =
+            ["wifi", "night-light", "dark-style", "extension:example"].map(str::to_owned);
+        let configured = ["dark-style", "wifi", "removed-item"].map(str::to_owned);
+        let hidden = ["night-light"].map(str::to_owned);
+
+        assert_eq!(
+            quick_settings_order(&registered, &configured, &hidden),
+            ["dark-style", "wifi", "extension:example"]
+        );
+    }
+
     /// The gtk-shell job runs this under private Xvfb/D-Bus with
     /// `TUNA_REQUIRE_QS_DIM=1` and requires its pass marker; anywhere
     /// else it skips.
@@ -5826,7 +6166,7 @@ mod qs_grid_tests {
         gtk::init().expect("actual GTK display required");
         crate::motion::set(tuna_shell_control::MotionPolicy::default());
         let panel = gtk::Popover::new();
-        let grid = QsGrid::new(&panel);
+        let grid = QsGrid::new(&panel, None);
         let wifi_menu = QsMenu::new("network-wireless-symbolic", "Wi-Fi");
         let printers_menu = QsMenu::new("printer-symbolic", "Printers");
         let wifi = qs_menu_tile("network-wireless-symbolic", "Wi-Fi", None, &wifi_menu);
@@ -5835,14 +6175,32 @@ mod qs_grid_tests {
         // Hidden until Mutter manages the orientation; it dims all the same.
         let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
         auto_rotate.present(false);
-        grid.add(&wifi, Some(&wifi_menu));
-        grid.add(&printers, Some(&printers_menu));
-        grid.add(&night, None);
-        grid.add(&auto_rotate, None);
+        grid.add("wifi", "Connectivity", "Wi-Fi", &wifi, Some(&wifi_menu));
+        grid.add(
+            "printers",
+            "Device",
+            "Printers",
+            &printers,
+            Some(&printers_menu),
+        );
+        grid.add(
+            "night-light",
+            "Personalization",
+            "Night Light",
+            &night,
+            None,
+        );
+        grid.add("auto-rotate", "Device", "Auto Rotate", &auto_rotate, None);
         // An extension's toggle and menu, added once the panel exists.
         let ext_menu = QsMenu::new("application-x-addon-symbolic", "Extension");
         let ext = qs_menu_tile("application-x-addon-symbolic", "Extension", None, &ext_menu);
-        grid.add(&ext, Some(&ext_menu));
+        grid.add(
+            "extension:example",
+            "Personalization",
+            "Extension",
+            &ext,
+            Some(&ext_menu),
+        );
         let tiles = [&wifi, &printers, &night, &auto_rotate, &ext];
         for tile in tiles {
             assert!(
