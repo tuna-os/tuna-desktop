@@ -9654,6 +9654,100 @@ mod client_resize {
         assert_eq!(size(&f, f.id_b), (800, 600), "other windows keep theirs");
     }
 
+    /// Map `title` in scroll mode and return its client, id and the size
+    /// its first configures asked for.
+    fn open_column(f: &mut Fixture, title: &str) -> (Connection, EventQueue<Client>, Client, u64) {
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        let id = f
+            .manager
+            .model()
+            .windows()
+            .find(|window| window.title == title)
+            .unwrap()
+            .id;
+        (conn, queue, client, id)
+    }
+
+    #[test]
+    fn strip_default_width_fraction_applies_to_columns_opened_afterwards() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert_eq!((size(&f, f.id_a).0, size(&f, f.id_b).0), (616, 616));
+
+        f.manager.set_strip_default_width(0.75);
+        let (_conn_c, _queue_c, client_c, c) = open_column(&mut f, "gamma");
+        assert_eq!(size(&f, c), (932, 736));
+        assert_eq!(client_c.configure_sizes.last(), Some(&(932, 736)));
+        assert_eq!(
+            (size(&f, f.id_a).0, size(&f, f.id_b).0),
+            (616, 616),
+            "columns already open keep their widths"
+        );
+
+        // The next live value leaves gamma alone, across a trip to
+        // floating and back too.
+        f.manager.set_strip_default_width(0.25);
+        let (_conn_d, _queue_d, _client_d, d) = open_column(&mut f, "delta");
+        assert!(f.manager.set_scroll(&mut f.comp.state, false));
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert_eq!(size(&f, d).0, 300);
+        assert_eq!(size(&f, c).0, 932);
+        assert_eq!(size(&f, f.id_a).0, 616);
+    }
+
+    #[test]
+    fn strip_default_width_zero_lets_the_window_choose() {
+        let mut f = layout_windows();
+        f.manager.set_strip_default_width(0.0);
+        // Placed windows entering the strip have a width of their own.
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert_eq!(size(&f, f.id_a), (800, 736));
+
+        // A new one is asked for its width at the column's height.
+        let (conn_c, mut queue_c, mut client_c, c) = open_column(&mut f, "gamma");
+        assert!(!client_c.configure_sizes.is_empty());
+        assert!(
+            client_c.configure_sizes.iter().all(|s| *s == (0, 736)),
+            "the client was told a width: {:?}",
+            client_c.configure_sizes
+        );
+        draw(
+            &mut f.comp,
+            &conn_c,
+            &mut queue_c,
+            &mut client_c,
+            (437, 736),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, c), (437, 736));
+        sync_client(&mut f.comp, &conn_c, &mut queue_c, &mut client_c);
+        assert_eq!(client_c.configure_sizes.last(), Some(&(437, 736)));
+        let x = f.manager.geometry(c).unwrap().loc.x;
+        assert_eq!(x + 437 + 16, 1280, "the focused column is shown whole");
+
+        // The choice was the initial width only: it is a column like any
+        // other now, and a new default leaves it alone.
+        f.manager.set_strip_default_width(0.5);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, c), (437, 736));
+
+        // Wider than the work area is clamped to it, gaps kept.
+        f.manager.set_strip_default_width(0.0);
+        let (conn_d, mut queue_d, mut client_d, d) = open_column(&mut f, "delta");
+        draw(
+            &mut f.comp,
+            &conn_d,
+            &mut queue_d,
+            &mut client_d,
+            (2000, 736),
+        );
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(size(&f, d), (1248, 736));
+    }
+
     #[test]
     fn a_configured_size_stands_until_the_client_draws_something_else() {
         let mut f = two_windows();

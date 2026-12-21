@@ -145,6 +145,16 @@
         listed. The default is one third, one half, and two thirds.
       </description>
     </key>
+    <key name="default-column-width" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.5</default>
+      <summary>Width of new columns as a fraction of the work area</summary>
+      <description>
+        The width a column opens with in the scrolling layout. 0 lets the
+        window choose its own initial width, at most the work area's.
+        Columns already open keep their widths when this changes.
+      </description>
+    </key>
     <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
       <default>'right'</default>
       <summary>Where the scrolling layout opens new windows</summary>
