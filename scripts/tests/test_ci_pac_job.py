@@ -24,9 +24,11 @@ spec = importlib.util.spec_from_loader('ci_pac_job', loader)
 m = importlib.util.module_from_spec(spec)
 loader.exec_module(m)
 
-# Jobs .tekton/ runs through scripts/ci-pac-job.
-PAC_JOBS = sorted({match for path in (ROOT / '.tekton').glob('*.yaml')
-                   for match in re.findall(r'scripts/ci-pac-job ([a-z0-9-]+) --', path.read_text())})
+# Jobs .tekton/ runs through scripts/ci-pac-job, plus check: it runs on
+# GitHub now, but a restored .tekton/check.yaml must still be able to run it
+# on the cluster (the rollback path).
+PAC_JOBS = sorted({'check'} | {match for path in (ROOT / '.tekton').glob('*.yaml')
+                               for match in re.findall(r'scripts/ci-pac-job ([a-z0-9-]+) --', path.read_text())})
 
 
 def evaluate(text, status='success', **contexts):

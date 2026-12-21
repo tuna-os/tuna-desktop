@@ -1115,9 +1115,8 @@ class WorkflowSync(unittest.TestCase):
         triggers = workflow.get("on", workflow.get(True))
         self.assertIn("merge_group", triggers)
         # The job reporting "ci-gate" for a merge group (pr-gate) must run
-        # for the event. check, when CI_CHECK_ON_GITHUB brings it back to a
-        # merge group, takes GitHub-hosted ubuntu-24.04 (never a self-hosted
-        # slot).
+        # for the event. check, which a merge group runs, takes GitHub-hosted
+        # ubuntu-24.04 (never a self-hosted slot).
         self.assertEqual(self.jobs["ci-gate"]["if"], "${{ !cancelled() }}")
         self.assertTrue(evaluate(self.jobs["pr-gate"]["if"], "merge_group"))
         self.assertEqual(evaluate(self.jobs["pr-gate"]["name"], "merge_group"), "ci-gate")
@@ -1173,8 +1172,8 @@ class WorkflowSync(unittest.TestCase):
 
     def test_a_merge_group_runs_only_jobs_whose_needs_it_runs(self):
         # Every lane job is gated on its lane; on a merge group only
-        # select-lanes, the smoke and the two gates run (check runs on
-        # Pipelines-as-Code as tuna-check), and none of them waits on a job
+        # select-lanes, check, the smoke and the two gates run, and none of
+        # them waits on a job
         # the group skips (a skipped need skips the job).
         # The reusable workflows ci.yml calls run on pull requests only.
         lanes = m.select("merge_group", 0, 2, [])[0]
@@ -1189,11 +1188,11 @@ class WorkflowSync(unittest.TestCase):
             gated = re.findall(pattern, str(job.get("if", "")))
             if name not in ("select-lanes", "check", "ci-gate", "pr-gate"):
                 self.assertTrue(gated, f"{name} runs whatever the selection")
-            if name in ("check", "pr-gate") and not evaluate(job["if"], "merge_group"):
+            if name == "pr-gate" and not evaluate(job["if"], "merge_group"):
                 continue
             if not gated or any(lane in lanes for lane in gated):
                 running.add(name)
-        self.assertEqual(running, {"select-lanes", "gtk-shell-smoke", "ci-gate", "pr-gate"})
+        self.assertEqual(running, {"select-lanes", "check", "gtk-shell-smoke", "ci-gate", "pr-gate"})
         for name in running - {"ci-gate", "pr-gate"}:
             self.assertLessEqual(set(self.needs(self.jobs[name])), running, name)
 
@@ -1243,9 +1242,8 @@ class WorkflowSync(unittest.TestCase):
 
 
 class FastRequiredGate(unittest.TestCase):
-    """A pull request merges on tuna-check (Pipelines-as-Code) and a ci-gate
-    that waits for nothing in GitHub's hosted queue: the proof lanes report
-    as "proof-lanes", and check does not run twice."""
+    """A pull request merges on a ci-gate that waits only for select-lanes
+    and check: the proof lanes report as "proof-lanes"."""
 
     EVENTS = ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch")
 
@@ -1285,42 +1283,29 @@ class FastRequiredGate(unittest.TestCase):
                                      ([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", []))})
         self.assertLessEqual(gate["timeout-minutes"], 5)
 
-    def test_check_runs_on_github_only_where_pipelines_as_code_does_not(self):
-        check = self.jobs["check"]["if"]
-        tekton = (ROOT / ".tekton/check.yaml").read_text()
-        # tuna-check covers pull requests and the merge queue's branches.
-        self.assertIn('event == "pull_request"', tekton)
-        self.assertIn("gh-readonly-queue/main/", tekton)
-        for event in self.EVENTS:
-            with self.subTest(event=event):
-                self.assertEqual(bool(evaluate(check, event)), event not in ("pull_request", "merge_group"))
-                # The rollback switch brings it back everywhere.
-                self.assertTrue(evaluate(check, event, "true"))
-        # Both gates accept a skipped check exactly when check's `if` skips it.
+    def test_check_runs_on_every_event(self):
+        # No `if`: pull requests and merge groups run check here, and no
+        # Pipelines-as-Code run duplicates it.
+        self.assertNotIn("if", self.jobs["check"])
+        self.assertFalse((ROOT / ".tekton/check.yaml").exists())
         for name in ("ci-gate", "pr-gate"):
-            env = self.jobs[name]["steps"][0]["env"]
-            self.assertEqual(env["CHECK_HERE"], "${{ " + check + " }}")
+            self.assertNotIn("CHECK_HERE", self.jobs[name]["steps"][0].get("env", {}))
 
     @unittest.skipUnless(__import__("shutil").which("jq"), "the gate expression runs under jq")
     def test_the_required_gate_verdict(self):
         step = self.jobs["pr-gate"]["steps"][0]
         expression = re.search(r"jq -e '([^']+)'", step["run"]).group(1)
 
-        def passes(check_here, select="success", check="skipped"):
+        def passes(select="success", check="success"):
             results = {"select-lanes": {"result": select}, "check": {"result": check}}
             return subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
-                                  capture_output=True, env={"CHECK_HERE": check_here}).returncode == 0
-        self.assertTrue(passes("false"))
-        self.assertTrue(passes("false", check="success"))
-        self.assertTrue(passes("true", check="success"))
-        # CI_CHECK_ON_GITHUB=true: check must run here and pass.
-        self.assertFalse(passes("true"))
-        self.assertFalse(passes("true", check="failure"))
-        self.assertFalse(passes("false", check="failure"))
-        self.assertFalse(passes("false", check="cancelled"))
-        self.assertFalse(passes("false", select="failure"))
-        self.assertFalse(passes("false", select="skipped"))
-
+                                  capture_output=True).returncode == 0
+        self.assertTrue(passes())
+        self.assertFalse(passes(check="skipped"))
+        self.assertFalse(passes(check="failure"))
+        self.assertFalse(passes(check="cancelled"))
+        self.assertFalse(passes(select="failure"))
+        self.assertFalse(passes(select="skipped"))
 
 if __name__ == "__main__":
     unittest.main()
