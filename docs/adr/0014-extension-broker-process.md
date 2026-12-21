@@ -1,8 +1,8 @@
 # ADR 0014: Run the extension broker outside the shell
 
-- Status: Proposed (#1902); owner decision pending
+- Status: Accepted (#1902)
 - Date: 2026-12-20
-- Owner: project (decision pending)
+- Owner: project
 - Dependent speks: 005 (extension broker and public API)
 - Related: [extensions](../extensions.md),
   [ADR 0002](0002-shell-control-ipc-envelope.md),
@@ -85,12 +85,15 @@ restart the shell is in grace, then shows a fresh snapshot.
 
 ## Status of the work
 
-A prototype of the link types and both halves of the state exists in
-`crates/extension/src/link.rs`, not wired into `tuna-shell-gtk`. The
-shell keeps its in-process broker, which is the default; moving the
-launch into a `tuna-extension-broker` binary and the shell to
-`ShellView` is the follow-up, behind an off-by-default setting until the
-integration proofs pass. Evidence:
-`crates/extension/tests/link.rs` (a dropped shell leaves the extension's
-PID unchanged and the contributions reappear on reconnect) and the unit
-tests in `link.rs` (grace, finite budget).
+The toolkit-free `tuna-extension-broker` binary now lives in
+`crates/extension/src/bin/broker.rs`. It launches and supervises
+extensions, owns their sessions, sends a snapshot and deltas over its
+inherited shell-link descriptor, and answers a reconnect with a fresh
+snapshot. It is not wired into `tuna-shell-gtk`: the shell still uses its
+in-process broker, so default behavior is unchanged. Shell wiring and
+session supervision remain follow-up work. Evidence:
+`crates/extension/tests/broker.rs` (the real binary keeps the broker and
+hello extension PIDs stable across a shell reconnect, restores the
+toggle contribution, and routes a press back to that process),
+`crates/extension/tests/link.rs`, and the unit tests in `link.rs`
+(grace, finite budget).

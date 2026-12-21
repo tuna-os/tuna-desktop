@@ -61,6 +61,9 @@ pub struct ExtensionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromShell {
+    /// Ask for the full state after a shell reconnects to its inherited
+    /// link. This replaces any state the shell retained locally.
+    Reconnect,
     Press {
         extension: String,
         key: String,
@@ -105,6 +108,11 @@ impl Hub {
         }
     }
 
+    /// The extension completed its hello and can receive shell events.
+    pub fn mark_up(&mut self, id: &str) {
+        self.down.remove(id);
+    }
+
     /// The first frame for a newly connected shell.
     pub fn snapshot(&self) -> ToShell {
         ToShell::Snapshot {
@@ -136,6 +144,7 @@ impl Hub {
     /// extension did not draw yield `None`.
     pub fn route(&self, request: &FromShell) -> Option<(String, Event)> {
         let (id, event) = match request {
+            FromShell::Reconnect => return None,
             FromShell::Press {
                 extension,
                 key,

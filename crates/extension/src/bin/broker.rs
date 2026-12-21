@@ -1,0 +1,634 @@
+//! `tuna-extension-broker`: keep extension processes outside shell lifetime
+//! (ADR 0014). It owns extension sockets and sessions and uses only an
+//! inherited descriptor for its shell link.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tuna_extension::broker::{Fault, Outcome, Session};
+use tuna_extension::link::{FromShell, Hub, ToShell};
+use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
+use tuna_extension::protocol::{write_frame, FrameError, FrameReader};
+use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
+
+const HEARTBEAT: Duration = Duration::from_secs(5);
+const LOOP_DELAY: Duration = Duration::from_millis(10);
+const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);
+const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_QUEUED_BYTES: usize = 1024 * 1024;
+
+struct Arguments {
+    link_fd: i32,
+    manifests: Vec<PathBuf>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
+    let mut args = args.into_iter();
+    if args.next().as_deref() != Some(OsString::from("--link-fd").as_os_str()) {
+        return Err("usage: tuna-extension-broker --link-fd FD <manifest.toml...>".into());
+    }
+    let fd = args
+        .next()
+        .ok_or_else(|| "missing descriptor after --link-fd".to_string())?
+        .to_str()
+        .ok_or_else(|| "descriptor number is not valid UTF-8".to_string())?
+        .parse::<i32>()
+        .map_err(|_| "invalid descriptor number".to_string())?;
+    if fd < 3 {
+        return Err("descriptor must be at least 3".into());
+    }
+    let mut manifests = Vec::new();
+    for arg in args {
+        if arg.to_string_lossy().starts_with('-') {
+            return Err(format!("unknown option `{}`", arg.to_string_lossy()));
+        }
+        manifests.push(PathBuf::from(arg));
+    }
+    if manifests.is_empty() {
+        return Err("at least one manifest path is required".into());
+    }
+    Ok(Arguments {
+        link_fd: fd,
+        manifests,
+    })
+}
+
+fn read_manifest(path: &Path) -> Result<Manifest, String> {
+    let path = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut text = String::new();
+    Read::take(&mut file, MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "{}: manifest exceeds {MAX_MANIFEST_BYTES} bytes",
+            path.display()
+        ));
+    }
+    Manifest::parse(&text, &path, false).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+struct RunningExtension {
+    child: Child,
+    socket: UnixStream,
+    reader: FrameReader,
+    writer: FrameQueue,
+    next_ping: Instant,
+    welcomed: bool,
+}
+
+#[derive(Default)]
+struct FrameQueue {
+    frames: VecDeque<Vec<u8>>,
+    front_offset: usize,
+    queued_bytes: usize,
+}
+
+impl FrameQueue {
+    fn queue<T: serde::Serialize>(&mut self, message: &T) -> io::Result<()> {
+        let mut frame = Vec::new();
+        write_frame(&mut frame, message)?;
+        if self.queued_bytes.saturating_add(frame.len()) > MAX_QUEUED_BYTES {
+            return Err(io::Error::other("outgoing frame queue is full"));
+        }
+        self.queued_bytes += frame.len();
+        self.frames.push_back(frame);
+        Ok(())
+    }
+
+    fn flush(&mut self, stream: &mut impl Write) -> io::Result<()> {
+        while let Some(frame) = self.frames.front() {
+            match stream.write(&frame[self.front_offset..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "socket closed while writing frame",
+                    ))
+                }
+                Ok(written) => {
+                    self.front_offset += written;
+                    self.queued_bytes -= written;
+                    if self.front_offset == frame.len() {
+                        self.frames.pop_front();
+                        self.front_offset = 0;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Extension {
+    manifest: Manifest,
+    running: Option<RunningExtension>,
+    budget: RestartBudget,
+    restart_at: Option<Instant>,
+    disabled: bool,
+}
+
+impl Extension {
+    fn new(manifest: Manifest) -> Self {
+        Self {
+            manifest,
+            running: None,
+            budget: RestartBudget::new(),
+            restart_at: None,
+            disabled: false,
+        }
+    }
+}
+
+struct Broker {
+    link: UnixStream,
+    link_reader: FrameReader,
+    link_writer: FrameQueue,
+    link_closed: bool,
+    extensions: Vec<Extension>,
+    hub: Hub,
+    snapshot_sent: bool,
+    startup_deadline: Instant,
+    last_extension_frame: Instant,
+}
+
+impl Broker {
+    fn new(link: UnixStream, manifests: Vec<Manifest>) -> Self {
+        let now = Instant::now();
+        let mut broker = Self {
+            link,
+            link_reader: FrameReader::new(),
+            link_writer: FrameQueue::default(),
+            link_closed: false,
+            extensions: Vec::new(),
+            hub: Hub::new(),
+            snapshot_sent: false,
+            startup_deadline: now + INITIAL_SNAPSHOT_TIMEOUT,
+            last_extension_frame: now,
+        };
+        for manifest in manifests {
+            let id = manifest.id.clone();
+            broker
+                .hub
+                .insert(Session::new(&manifest, &BTreeSet::new(), Instant::now()));
+            broker.extensions.push(Extension::new(manifest));
+            let index = broker.extensions.len() - 1;
+            if let Err(error) = broker.launch_extension(index) {
+                eprintln!("tuna-extension-broker: {id}: {error}");
+                broker.fail_extension(index, error, Instant::now());
+            }
+        }
+        broker
+    }
+
+    fn launch_extension(&mut self, index: usize) -> io::Result<()> {
+        let launched = launch(&self.extensions[index].manifest)?;
+        let id = self.extensions[index].manifest.id.clone();
+        self.hub.insert(Session::new(
+            &self.extensions[index].manifest,
+            &BTreeSet::new(),
+            Instant::now(),
+        ));
+        self.hub.mark_down(&id);
+        self.extensions[index].running = Some(running(launched)?);
+        self.extensions[index].restart_at = None;
+        Ok(())
+    }
+
+    fn fail_extension(&mut self, index: usize, reason: impl std::fmt::Display, now: Instant) {
+        let id = self.extensions[index].manifest.id.clone();
+        if let Some(mut running) = self.extensions[index].running.take() {
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+        }
+        let unavailable = self.hub.mark_down(&id);
+        self.publish(&unavailable);
+        match self.extensions[index].budget.failed(now) {
+            Decision::RestartAfter(delay) => {
+                self.extensions[index].restart_at = Some(now + delay);
+                eprintln!(
+                    "tuna-extension-broker: {id}: {reason}; restarting in {}s",
+                    delay.as_secs()
+                );
+            }
+            Decision::Disable => {
+                self.extensions[index].disabled = true;
+                self.extensions[index].restart_at = None;
+                eprintln!("tuna-extension-broker: {id}: unavailable for this session: {reason}");
+            }
+        }
+    }
+
+    fn publish(&mut self, message: &ToShell) {
+        if !self.snapshot_sent || self.link_closed {
+            return;
+        }
+        if let Err(error) = self.link_writer.queue(message) {
+            eprintln!("tuna-extension-broker: shell link write failed: {error}");
+            self.link_closed = true;
+        }
+    }
+
+    fn send_snapshot(&mut self) {
+        if self.link_closed {
+            return;
+        }
+        if let Err(error) = self.link_writer.queue(&self.hub.snapshot()) {
+            eprintln!("tuna-extension-broker: shell link snapshot failed: {error}");
+            self.link_closed = true;
+        } else {
+            self.snapshot_sent = true;
+        }
+    }
+
+    fn initial_snapshot_ready(&self, now: Instant) -> bool {
+        let all_ready = self.extensions.iter().all(|extension| {
+            extension.disabled
+                || extension
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.welcomed)
+        });
+        (all_ready
+            && now.saturating_duration_since(self.last_extension_frame) >= INITIAL_SNAPSHOT_QUIET)
+            || now >= self.startup_deadline
+    }
+
+    fn run(&mut self) {
+        loop {
+            let now = Instant::now();
+            self.restart_due(now);
+            self.poll_extensions(now);
+            self.poll_link();
+            if !self.link_closed {
+                if let Err(error) = self.link_writer.flush(&mut self.link) {
+                    eprintln!("tuna-extension-broker: shell link write failed: {error}");
+                    self.link_closed = true;
+                }
+            }
+            if !self.snapshot_sent && self.initial_snapshot_ready(Instant::now()) {
+                self.send_snapshot();
+            }
+            thread::sleep(LOOP_DELAY);
+        }
+    }
+
+    fn restart_due(&mut self, now: Instant) {
+        for index in 0..self.extensions.len() {
+            if self.extensions[index]
+                .restart_at
+                .is_some_and(|at| now >= at)
+            {
+                if let Err(error) = self.launch_extension(index) {
+                    self.fail_extension(index, error, now);
+                }
+            }
+        }
+    }
+
+    fn poll_extensions(&mut self, now: Instant) {
+        for index in 0..self.extensions.len() {
+            let mut failure = None;
+            let mut outputs = Vec::new();
+            let id = self.extensions[index].manifest.id.clone();
+
+            if let Some(running) = self.extensions[index].running.as_mut() {
+                if now >= running.next_ping && running.welcomed {
+                    match self
+                        .hub
+                        .session_mut(&id)
+                        .and_then(|session| session.ping().ok())
+                    {
+                        Some(ping) => {
+                            if let Err(error) = running.writer.queue(&ping) {
+                                failure = Some(format!("heartbeat write failed: {error}"));
+                            } else {
+                                running.next_ping = now + HEARTBEAT;
+                            }
+                        }
+                        None => failure = Some(Fault::MissedHeartbeat.to_string()),
+                    }
+                }
+
+                if failure.is_none() {
+                    loop {
+                        match running.reader.read_frame(&mut running.socket) {
+                            Ok(Some(frame)) => {
+                                let outcome = self
+                                    .hub
+                                    .session_mut(&id)
+                                    .ok_or_else(|| Fault::Exited("session missing".into()))
+                                    .and_then(|session| {
+                                        session.handle_frame(&frame, Instant::now())
+                                    });
+                                match outcome {
+                                    Ok(Outcome::Welcome(event)) => {
+                                        running.welcomed = true;
+                                        running.next_ping = Instant::now() + HEARTBEAT;
+                                        self.hub.mark_up(&id);
+                                        outputs.push(ExtensionOutput::Send(event));
+                                        if self.snapshot_sent {
+                                            outputs
+                                                .push(ExtensionOutput::Shell(self.hub.snapshot()));
+                                        }
+                                    }
+                                    Ok(Outcome::Reply(event)) => {
+                                        outputs.push(ExtensionOutput::Send(event))
+                                    }
+                                    Ok(Outcome::Upsert(key)) => {
+                                        if let Some(update) = self.hub.upsert(&id, &key) {
+                                            outputs.push(ExtensionOutput::Shell(update));
+                                        }
+                                    }
+                                    Ok(Outcome::Removed(key)) => {
+                                        outputs.push(ExtensionOutput::Shell(ToShell::Removed {
+                                            extension: id.clone(),
+                                            key,
+                                        }))
+                                    }
+                                    Ok(Outcome::Notify { title, .. }) => eprintln!(
+                                        "tuna-extension-broker: {} sent notification {title:?}",
+                                        id
+                                    ),
+                                    Ok(Outcome::Nothing) => {}
+                                    Err(error) => {
+                                        failure = Some(error.to_string());
+                                        break;
+                                    }
+                                }
+                                self.last_extension_frame = Instant::now();
+                            }
+                            Ok(None) => break,
+                            Err(FrameError::Closed) => {
+                                failure =
+                                    Some(Fault::Exited("connection closed".into()).to_string());
+                                break;
+                            }
+                            Err(FrameError::TooLarge(size)) => {
+                                failure = Some(Fault::FrameTooLarge.to_string());
+                                eprintln!(
+                                    "tuna-extension-broker: {} sent oversized frame ({size} bytes)",
+                                    self.extensions[index].manifest.id
+                                );
+                                break;
+                            }
+                            Err(FrameError::Io(error)) => {
+                                failure = Some(error.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            for output in outputs {
+                match output {
+                    ExtensionOutput::Send(event) => {
+                        if let Some(running) = self.extensions[index].running.as_mut() {
+                            if let Err(error) = running.writer.queue(&event) {
+                                failure = Some(format!("extension write failed: {error}"));
+                            }
+                        }
+                    }
+                    ExtensionOutput::Shell(message) => self.publish(&message),
+                }
+            }
+
+            if failure.is_none() {
+                if let Some(running) = self.extensions[index].running.as_mut() {
+                    if let Err(error) = running.writer.flush(&mut running.socket) {
+                        failure = Some(format!("extension write failed: {error}"));
+                    }
+                }
+            }
+
+            if let Some(reason) = failure {
+                self.fail_extension(index, reason, Instant::now());
+            } else if self.extensions[index].running.is_some() {
+                let wait_result = self.extensions[index]
+                    .running
+                    .as_mut()
+                    .map(|running| running.child.try_wait());
+                match wait_result {
+                    Some(Ok(Some(status))) => self.fail_extension(
+                        index,
+                        format!("process exited with {status}"),
+                        Instant::now(),
+                    ),
+                    Some(Err(error)) => {
+                        self.fail_extension(index, format!("wait failed: {error}"), Instant::now())
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn poll_link(&mut self) {
+        if self.link_closed {
+            return;
+        }
+        loop {
+            match self.link_reader.read_frame(&mut self.link) {
+                Ok(Some(frame)) => {
+                    let request = match serde_json::from_slice::<FromShell>(&frame) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            eprintln!("tuna-extension-broker: invalid shell frame: {error}");
+                            continue;
+                        }
+                    };
+                    if request == FromShell::Reconnect {
+                        self.send_snapshot();
+                    } else if let Some((id, event)) = self.hub.route(&request) {
+                        if let Some(index) = self
+                            .extensions
+                            .iter()
+                            .position(|extension| extension.manifest.id == id)
+                        {
+                            let result = self.extensions[index]
+                                .running
+                                .as_mut()
+                                .map(|running| running.writer.queue(&event));
+                            if let Some(Err(error)) = result {
+                                self.fail_extension(
+                                    index,
+                                    format!("shell event write failed: {error}"),
+                                    Instant::now(),
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(FrameError::Closed) => {
+                    self.link_closed = true;
+                    break;
+                }
+                Err(FrameError::TooLarge(size)) => {
+                    eprintln!("tuna-extension-broker: shell frame too large ({size} bytes)");
+                    self.link_closed = true;
+                    break;
+                }
+                Err(FrameError::Io(error)) => {
+                    eprintln!("tuna-extension-broker: shell link read failed: {error}");
+                    self.link_closed = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+enum ExtensionOutput {
+    Send(tuna_extension::protocol::Event),
+    Shell(ToShell),
+}
+
+fn running(mut launched: Launched) -> io::Result<RunningExtension> {
+    if let Err(error) = launched.socket.set_nonblocking(true) {
+        let _ = launched.child.kill();
+        let _ = launched.child.wait();
+        return Err(error);
+    }
+    Ok(RunningExtension {
+        child: launched.child,
+        socket: launched.socket,
+        reader: FrameReader::new(),
+        writer: FrameQueue::default(),
+        next_ping: Instant::now() + HEARTBEAT,
+        welcomed: false,
+    })
+}
+
+fn validate_link_fd(fd: i32) -> io::Result<()> {
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut kind: libc::c_int = 0;
+    let mut length = std::mem::size_of_val(&kind) as libc::socklen_t;
+    if unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_TYPE,
+            (&mut kind as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if kind != libc::SOCK_STREAM {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "link descriptor must be a stream socket",
+        ));
+    }
+    let mut domain: libc::c_int = 0;
+    let mut length = std::mem::size_of_val(&domain) as libc::socklen_t;
+    if unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_DOMAIN,
+            (&mut domain as *mut libc::c_int).cast(),
+            &mut length,
+        )
+    } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if domain != libc::AF_UNIX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "link descriptor must be a Unix-domain socket",
+        ));
+    }
+    Ok(())
+}
+
+fn run() -> Result<(), String> {
+    let args = parse_args(std::env::args_os().skip(1))?;
+    validate_link_fd(args.link_fd)
+        .map_err(|e| format!("invalid shell-link descriptor {}: {e}", args.link_fd))?;
+
+    let manifests: Vec<Manifest> = args
+        .manifests
+        .iter()
+        .map(|path| read_manifest(path))
+        .collect::<Result<_, _>>()?;
+    let mut ids = BTreeSet::new();
+    for manifest in &manifests {
+        if !ids.insert(manifest.id.as_str()) {
+            return Err(format!("duplicate extension id `{}`", manifest.id));
+        }
+    }
+
+    // The fd belongs to this process from this point on.
+    let owned = unsafe { OwnedFd::from_raw_fd(args.link_fd) };
+    let link = UnixStream::from(owned);
+    link.set_nonblocking(true)
+        .map_err(|e| format!("cannot configure shell-link descriptor: {e}"))?;
+    let flags = unsafe { libc::fcntl(link.as_raw_fd(), libc::F_GETFD) };
+    if flags == -1
+        || unsafe { libc::fcntl(link.as_raw_fd(), libc::F_SETFD, flags | libc::FD_CLOEXEC) } == -1
+    {
+        return Err(format!(
+            "cannot prevent shell-link descriptor inheritance: {}",
+            io::Error::last_os_error()
+        ));
+    }
+
+    let mut broker = Broker::new(link, manifests);
+    broker.run();
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("tuna-extension-broker: {error}");
+        std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Arguments, String> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn arguments_require_a_valid_inherited_descriptor_and_manifests() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--link-fd"]).is_err());
+        assert!(parse(&["--link-fd", "x", "hello.toml"]).is_err());
+        assert!(parse(&["--link-fd", "-1", "hello.toml"]).is_err());
+        assert!(parse(&["--link-fd", "2", "hello.toml"]).is_err());
+        assert!(parse(&["--link-fd", "2147483648", "hello.toml"]).is_err());
+        assert!(parse(&["--link-fd", "3"]).is_err());
+        assert!(parse(&["--link-fd", "3", "--bad"]).is_err());
+        assert!(parse(&["--link-fd", "3", "hello.toml"]).is_ok());
+    }
+
+    #[test]
+    fn invalid_inherited_descriptors_are_rejected() {
+        assert!(validate_link_fd(-1).is_err());
+        assert!(validate_link_fd(i32::MAX).is_err());
+    }
+}
