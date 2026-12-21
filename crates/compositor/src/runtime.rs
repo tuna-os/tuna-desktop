@@ -4339,6 +4339,23 @@ impl Runtime {
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
         slide.observe(active, &workspaces, width, policy, suspended, now);
+        // A key that ran into the first or last workspace: with
+        // `edge-feedback` on, the strip bumps. Not under the overview or
+        // the lock (they settle the strip), and a switch drawn this
+        // frame takes precedence.
+        if let Some(direction) = self.manager.take_edge_bump() {
+            if !suspended {
+                self.manager.workspace_slide_mut().bump(
+                    active,
+                    &workspaces,
+                    width,
+                    policy,
+                    direction,
+                    now,
+                );
+            }
+        }
+        let slide = self.manager.workspace_slide_mut();
         slide.step(now);
         self.publish_workspace_progress();
     }
@@ -7550,6 +7567,11 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        // A workspace key the shell owns ran into the first or last
+        // workspace: the next frame's slide step bumps the strip.
+        if let Some(direction) = outcome.workspace_edge {
+            self.manager.set_edge_bump(direction);
+        }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
             eprintln!("tuna-compositor: blur effects: {params:?}");
@@ -8510,6 +8532,10 @@ impl Runtime {
                 self.active_at = now;
                 self.publish_state();
             }
+            // Bump at the first and last workspace (#1726).
+            self.manager
+                .workspace_slide_mut()
+                .set_edge_feedback(raw.edge_feedback.unwrap_or(false));
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,

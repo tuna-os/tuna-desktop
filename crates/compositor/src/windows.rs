@@ -705,6 +705,10 @@ pub struct WindowManager {
     ctrl_held: bool,
     /// Workspace-switcher popups `(index, count)` for the shell.
     workspace_popups: Vec<(u32, u32)>,
+    /// A workspace key or wheel step that had nowhere to go: -1 before the
+    /// first workspace, 1 past the last. The runtime shows it as the edge
+    /// bump ([`crate::workspace_slide::WorkspaceSlide::bump`]) when asked.
+    edge_bump: Option<i32>,
     /// Super held (either side) for workspace keybindings.
     super_held: bool,
     /// Key repeat as last set: rate (keys/s, 0 off) and delay (ms).
@@ -1133,6 +1137,7 @@ impl WindowManager {
             switcher_keys: None,
             ctrl_held: false,
             workspace_popups: Vec::new(),
+            edge_bump: None,
             swallowed_button: None,
             focus_awaits_surface: None,
             x11_input_focus: None,
@@ -7931,6 +7936,21 @@ impl WindowManager {
         std::mem::take(&mut self.workspace_popups)
     }
 
+    /// A workspace key the shell owns ran into an edge: `direction`'s sign
+    /// (-1 before the first workspace, 1 past the last) is what
+    /// [`Self::take_edge_bump`] returns next. A zero direction is ignored.
+    pub fn set_edge_bump(&mut self, direction: i32) {
+        if direction != 0 {
+            self.edge_bump = Some(direction.signum());
+        }
+    }
+
+    /// The edge a workspace key or wheel step ran into since the last
+    /// call: -1 before the first workspace, 1 past the last.
+    pub fn take_edge_bump(&mut self) -> Option<i32> {
+        self.edge_bump.take()
+    }
+
     /// Window-menu requests since the last call: `(window, x, y)`.
     pub fn take_menu_requests(&mut self) -> Vec<(u64, i32, i32)> {
         std::mem::take(&mut self.menu_requests)
@@ -9128,7 +9148,7 @@ impl WindowManager {
                 .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
             if !cooling {
                 self.strip_wheel_workspace_at = Some(time);
-                self.switch_relative(state, down.signum());
+                self.switch_relative_key(state, down.signum());
             }
         }
         if columns != 0 {
@@ -10302,6 +10322,17 @@ impl WindowManager {
         }
         self.focus_topmost(state, target);
         true
+    }
+
+    /// [`switch_relative`](Self::switch_relative) for a key or wheel step:
+    /// one that cannot leave the first or last workspace is noted for the
+    /// edge bump.
+    fn switch_relative_key(&mut self, state: &mut State, delta: i32) -> bool {
+        let switched = self.switch_relative(state, delta);
+        if !switched && delta != 0 {
+            self.edge_bump = Some(delta.signum());
+        }
+        switched
     }
 
     /// GNOME 51 windowManager.js:1824-1829: moving a window up from the
@@ -12123,7 +12154,7 @@ impl WindowManager {
             let switched = if self.shift_held {
                 self.move_focused_relative(state, delta)
             } else {
-                self.switch_relative(state, delta)
+                self.switch_relative_key(state, delta)
             };
             // Greppable end-to-end signal for the CI journey: the
             // switch happened (empty workspaces look identical on
