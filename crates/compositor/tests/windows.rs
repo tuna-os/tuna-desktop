@@ -7460,6 +7460,47 @@ fn super_w_tabs_a_column_showing_one_window_at_a_time() {
     shown(&f, &[f.id_a, f.id_b]);
 }
 
+/// A workspace slide renders through `sliding_entries`; inactive tabs of a
+/// tabbed column must stay hidden there too.
+#[test]
+fn tabbed_column_draws_only_its_active_tab_during_a_workspace_slide() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(true);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+
+    let t0 = std::time::Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t0);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t0);
+    assert!(f
+        .manager
+        .workspace_slide_mut()
+        .step(t0 + std::time::Duration::from_millis(125)));
+
+    let mut drawn: Vec<u64> = f
+        .manager
+        .render_entries()
+        .into_iter()
+        .map(|entry| entry.0)
+        .filter(|id| [f.id_a, f.id_b].contains(id))
+        .collect();
+    drawn.sort_unstable();
+    assert_eq!(drawn, vec![f.id_a]);
+}
+
 /// niri's Mod+F `maximize-column` and Mod+C `center-column` (GNOME 51
 /// binds neither): Super+F gives the focused column the full work-area
 /// width and gives its width back on repeat; Super+C centers it as far

@@ -2078,7 +2078,8 @@ impl WindowManager {
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
-        let hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_by_minimize();
+        hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -12474,15 +12475,31 @@ impl WindowManager {
         )
     }
 
-    /// Whether the focused strip window shares its column.
+    /// Whether the focused strip column shows tabs (`Super+W`).
+    pub fn focused_column_tabbed(&self) -> bool {
+        self.strip_focus_columns()
+            .is_some_and(|(_, _, columns, column, _)| {
+                self.strip_tabbed.contains(&columns[column].0)
+            })
+    }
+
+    /// Sorted ids of the windows hidden as inactive tabs, for the state dump.
+    pub fn tab_hidden_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.hidden_by_tabs().into_iter().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// The members of tabbed strip columns other than their active tab,
     /// which stay off screen in scroll mode.
     fn hidden_by_tabs(&self) -> HashSet<u64> {
         if self.mode != SessionMode::Scroll {
             return HashSet::new();
         }
-        self.strip_active_columns()
-            .into_iter()
+        self.model
+            .workspaces()
+            .iter()
+            .flat_map(|workspace| self.strip_columns_on(*workspace))
             .filter(|(column, members)| members.len() > 1 && self.strip_tabbed.contains(column))
             .flat_map(|(_, members)| {
                 let active = self.tab_active(&members);
