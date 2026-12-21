@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -180,6 +180,58 @@ impl ReconnectListener {
             })?;
         if !path.is_absolute() {
             return Err(format!("{RECONNECT_SOCKET_ENV} must be an absolute path"));
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_socket() {
+                    return Err(format!(
+                        "shell reconnect socket path {} is not a socket",
+                        path.display()
+                    ));
+                }
+                match UnixStream::connect(&path) {
+                    Ok(_) => {
+                        return Err(format!(
+                            "shell reconnect socket {} is already in use",
+                            path.display()
+                        ))
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                        let current = std::fs::symlink_metadata(&path).map_err(|error| {
+                            format!(
+                                "cannot recheck stale shell reconnect socket {}: {error}",
+                                path.display()
+                            )
+                        })?;
+                        if current.dev() != metadata.dev() || current.ino() != metadata.ino() {
+                            return Err(format!(
+                                "shell reconnect socket {} changed while checking it",
+                                path.display()
+                            ));
+                        }
+                        std::fs::remove_file(&path).map_err(|error| {
+                            format!(
+                                "cannot remove stale shell reconnect socket {}: {error}",
+                                path.display()
+                            )
+                        })?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "cannot check existing shell reconnect socket {}: {error}",
+                            path.display()
+                        ))
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot inspect shell reconnect socket {}: {error}",
+                    path.display()
+                ))
+            }
         }
         let listener = UnixListener::bind(&path)
             .map_err(|e| format!("cannot bind shell reconnect socket {}: {e}", path.display()))?;
@@ -670,6 +722,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn parse(args: &[&str]) -> Result<Arguments, String> {
         parse_args(args.iter().map(OsString::from))
@@ -686,6 +739,90 @@ mod tests {
             Some("unknown option `--link-fd`")
         );
         assert!(parse(&["hello.toml"]).is_ok());
+    }
+
+    #[test]
+    fn reconnect_socket_recovers_after_broker_is_killed() {
+        const MODE_ENV: &str = "TUNA_EXTENSION_BROKER_RECONNECT_TEST_MODE";
+        const READY_ENV: &str = "TUNA_EXTENSION_BROKER_RECONNECT_TEST_READY";
+
+        if let Ok(mode) = std::env::var(MODE_ENV) {
+            let path = std::env::var_os(RECONNECT_SOCKET_ENV).unwrap();
+            let path = PathBuf::from(path);
+            let ready = PathBuf::from(std::env::var_os(READY_ENV).unwrap());
+            match mode.as_str() {
+                "hold" => {
+                    let _listener = UnixListener::bind(&path).unwrap();
+                    std::fs::write(&ready, b"ready").unwrap();
+                    loop {
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+                "restart" => {
+                    drop(ReconnectListener::from_env().unwrap());
+                    return;
+                }
+                _ => panic!("unknown reconnect test mode"),
+            }
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "tb-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ready = path.with_extension("ready");
+        let executable = std::env::current_exe().unwrap();
+
+        let mut broker = Command::new(&executable)
+            .args([
+                "--exact",
+                "tests::reconnect_socket_recovers_after_broker_is_killed",
+            ])
+            .env(MODE_ENV, "hold")
+            .env(READY_ENV, &ready)
+            .env(RECONNECT_SOCKET_ENV, &path)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut early_exit = None;
+        while !ready.exists() && Instant::now() < deadline {
+            if let Some(status) = broker.try_wait().unwrap() {
+                early_exit = Some(status);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !ready.exists() {
+            if early_exit.is_none() {
+                let _ = broker.kill();
+                let _ = broker.wait();
+            }
+            panic!("broker helper did not bind in time: {early_exit:?}");
+        }
+        broker.kill().unwrap();
+        let status = broker.wait().unwrap();
+        assert!(!status.success(), "broker helper was not killed");
+        std::fs::remove_file(&ready).unwrap();
+
+        let restart = Command::new(executable)
+            .args([
+                "--exact",
+                "tests::reconnect_socket_recovers_after_broker_is_killed",
+            ])
+            .env(MODE_ENV, "restart")
+            .env(READY_ENV, &ready)
+            .env(RECONNECT_SOCKET_ENV, &path)
+            .status()
+            .unwrap();
+        assert!(
+            restart.success(),
+            "broker could not rebind its stale socket"
+        );
+        assert!(!path.exists(), "restarted broker left its socket behind");
     }
 
     #[test]
