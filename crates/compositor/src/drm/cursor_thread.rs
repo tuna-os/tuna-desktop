@@ -1,10 +1,9 @@
-//! Pointer position state shared between the main loop and a cursor
-//! thread (#1931).
+//! Pointer position state intended for a future cursor thread (#1931).
 //!
-//! The pointer must keep moving while the main loop stalls (swap page-in,
-//! blocking read, slow D-Bus call). A dedicated input thread applies each
-//! relative motion here and commits the result to the cursor plane; the
-//! main loop stays authoritative and resyncs the position every frame.
+//! The KMS cursor plane and input worker are not wired yet, so pointer
+//! movement remains on the main loop. Once wired, the worker can apply
+//! relative motion here while the main loop stalls, and the main loop can
+//! resync the authoritative position every frame.
 //!
 //! Only the position is shared. Focus, enter/leave, buttons and the cursor
 //! image stay on the main loop. While a pointer lock/confine or the lock
@@ -88,77 +87,6 @@ impl SharedPointer {
 
     pub fn position(&self) -> Point<f64, Logical> {
         self.lock().pos
-    }
-}
-
-/// Where the cursor thread commits positions: the KMS cursor plane once
-/// #1045 lands it. Called on the cursor thread, never the main loop.
-pub trait CursorSink: Send + 'static {
-    fn move_cursor(&mut self, pos: Point<f64, Logical>);
-}
-
-impl<F: FnMut(Point<f64, Logical>) + Send + 'static> CursorSink for F {
-    fn move_cursor(&mut self, pos: Point<f64, Logical>) {
-        self(pos)
-    }
-}
-
-/// Handle to the cursor thread. Relative motion sent here is applied to the
-/// [`SharedPointer`] and committed to the sink without touching the main
-/// loop. Motion declined by the shared state (constraint active) is counted
-/// in [`CursorThread::declined`] so the caller knows the main loop owns it.
-pub struct CursorThread {
-    tx: Option<std::sync::mpsc::Sender<Point<f64, Logical>>>,
-    join: Option<std::thread::JoinHandle<()>>,
-    declined: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl CursorThread {
-    pub fn spawn(shared: SharedPointer, mut sink: impl CursorSink) -> std::io::Result<Self> {
-        let (tx, rx) = std::sync::mpsc::channel::<Point<f64, Logical>>();
-        let declined = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let d = declined.clone();
-        let join = std::thread::Builder::new()
-            .name("tuna-cursor".into())
-            .spawn(move || {
-                while let Ok(delta) = rx.recv() {
-                    match shared.apply_motion(delta) {
-                        Some(pos) => sink.move_cursor(pos),
-                        None => {
-                            d.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    }
-                }
-            })?;
-        Ok(Self {
-            tx: Some(tx),
-            join: Some(join),
-            declined,
-        })
-    }
-
-    /// Queue a relative motion. Returns false if the thread has exited.
-    pub fn motion(&self, delta: Point<f64, Logical>) -> bool {
-        self.tx.as_ref().is_some_and(|tx| tx.send(delta).is_ok())
-    }
-
-    /// How many relative motions the thread declined because the
-    /// `SharedPointer` was constrained (pointer lock or confine, session
-    /// lock, input capture). The main loop must handle that motion itself.
-    ///
-    /// The count is read with `Relaxed` ordering, so it is only exact after
-    /// a later commit has been observed.
-    pub fn declined(&self) -> usize {
-        self.declined.load(std::sync::atomic::Ordering::Relaxed)
-    }
-}
-
-impl Drop for CursorThread {
-    fn drop(&mut self) {
-        self.tx.take();
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
-        }
     }
 }
 
@@ -269,40 +197,5 @@ mod tests {
         // If only degenerate outputs remain, motion falls back to the main loop.
         p.set_outputs(vec![Rectangle::new((0, 0).into(), (0, 100).into())]);
         assert_eq!(p.apply_motion((1.0, 1.0).into()), None);
-    }
-
-    #[test]
-    fn cursor_thread_commits_during_stall_and_counts_declined() {
-        let p = shared();
-        let (plane_tx, plane_rx) = mpsc::channel::<Point<f64, Logical>>();
-        let th = CursorThread::spawn(p.clone(), move |pos| {
-            plane_tx.send(pos).unwrap();
-        })
-        .unwrap();
-        for _ in 0..3 {
-            assert!(th.motion((10.0, 0.0).into()));
-        }
-        // The "main loop" stalls; the plane still follows.
-        let got: Vec<_> = (0..3)
-            .map(|_| plane_rx.recv_timeout(Duration::from_millis(500)).unwrap())
-            .collect();
-        let last = got[2];
-        assert_eq!(last, (130.0, 100.0).into());
-        p.set_constrained(true);
-        assert!(th.motion((10.0, 0.0).into()));
-        // The thread checks the constraint when it processes a motion, so
-        // wait for the decline before releasing it.
-        let deadline = std::time::Instant::now() + Duration::from_millis(500);
-        while th.declined() == 0 && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(th.declined(), 1);
-        p.set_constrained(false);
-        assert!(th.motion((10.0, 0.0).into()));
-        let next = plane_rx.recv_timeout(Duration::from_millis(500)).unwrap();
-        assert_eq!(next, (140.0, 100.0).into());
-        assert_eq!(th.declined(), 1);
-        drop(th);
-        assert!(plane_rx.try_recv().is_err());
     }
 }
