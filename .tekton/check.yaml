@@ -144,7 +144,7 @@ spec:
                 # borrows its objects (alternates), so the mirror is never
                 # pruned. If the mirror cannot fetch, the run fetches from
                 # GitHub directly, as before.
-                mirror=$(workspaces.cache.path)/git-mirror.git
+                mirror=/workspace/cache/git-mirror.git
                 if [ "$EVENT" = pull_request ]; then want=$TARGET; else want=main; fi
                 git init -q .
                 git config user.name ci && git config user.email ci@localhost
