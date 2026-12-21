@@ -10389,14 +10389,13 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = if let Some(style) = surface.style {
-                (style.radius, style.brightness, style.effects)
-            } else {
-                (
+            let (radius, brightness, effects) = match (surface.styled, surface.style) {
+                (true, Some(style)) => (style.radius, style.brightness, style.effects),
+                _ => (
                     crate::background_blur::BLUR_RADIUS,
                     1.0,
                     crate::background_blur::EffectParams::default(),
-                )
+                ),
             };
             let behind = crate::background_blur::Behind {
                 index,

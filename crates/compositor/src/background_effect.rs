@@ -188,13 +188,21 @@ pub(crate) struct Blurred {
     pub marker: Id,
     /// Changes whenever the committed region does.
     pub commit: CommitCounter,
+    /// The shell part or application style, when this surface takes one.
+    pub style: Option<BlurStyle>,
     /// Surface-local, clipped to the surface's size.
     pub rects: Vec<Rectangle<i32, Logical>>,
     /// The surface's size (its viewport destination).
     pub size: Size<i32, Logical>,
-    /// The shell's own surface, or a window blurred behind as a whole:
-    /// drawn with the [`BlurStyle`].
-    pub style: Option<BlurStyle>,
+    /// Whether this surface takes a shell-specified style, for consumers
+    /// that don't need the per-part style.
+    pub styled: bool,
+    /// The render element ids of the surface and its subsurfaces, for a
+    /// window blurred behind as a whole (empty: the blur sits under the
+    /// surface's own element). GTK offloads a maximized window's content
+    /// to a subsurface below the toplevel, so the blur goes beneath the
+    /// tree's back-most element (`background_blur::back_most`).
+    pub tree: Vec<Id>,
 }
 
 impl BackgroundEffects {
@@ -325,6 +333,13 @@ impl BackgroundEffects {
                 ))
             })
             .filter(|(surface, _, _)| blur_region(surface).is_none());
+        let whole = |surface: &WlSurface| {
+            blur_region(surface).is_none()
+                && self
+                    .windows
+                    .iter()
+                    .any(|(weak, _)| weak.upgrade().ok().as_ref() == Some(surface))
+        };
         requested
             .chain(windows)
             .filter_map(|(surface, rects, style)| {
@@ -347,12 +362,13 @@ impl BackgroundEffects {
                 if rects.is_empty() {
                     return None;
                 }
+                let styled = style.is_some();
                 let mut hasher = DefaultHasher::new();
                 for rect in &rects {
                     (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h).hash(&mut hasher);
                 }
                 // A new sigma or brightness repaints the styled blur.
-                if let Some(style) = style {
+                if let (true, Some(style)) = (styled, style) {
                     (style.radius.to_bits(), style.brightness.to_bits()).hash(&mut hasher);
                     let e = style.effects;
                     (e.saturation.to_bits(), e.noise.to_bits(), e.blend_mode).hash(&mut hasher);
@@ -360,11 +376,25 @@ impl BackgroundEffects {
                 }
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
+                    style,
                     marker,
                     commit: CommitCounter::from(hasher.finish() as usize),
                     rects,
                     size,
-                    style,
+                    styled,
+                    tree: if whole(&surface) {
+                        let mut tree = Vec::new();
+                        smithay::wayland::compositor::with_surface_tree_downward(
+                            &surface,
+                            (),
+                            |_, _, ()| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+                            |child, _, ()| tree.push(Id::from_wayland_resource(child)),
+                            |_, _, ()| true,
+                        );
+                        tree
+                    } else {
+                        Vec::new()
+                    },
                 })
             })
             .collect()
