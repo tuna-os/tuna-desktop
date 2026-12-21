@@ -1505,25 +1505,46 @@ sleep 1
 probe_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$probe_x" -eq $((scroll_parent_x + scroll_parent_w + 16)) ] || fail G-SCROLL-COLUMNS "new column not right of focus"
 strip_whole "new column whole" || fail G-SCROLL-COLUMNS "new column outside view"
-# Tuna Desktop's current policy keeps these client requests in the strip. This
-# differs from niri fullscreen and is recorded explicitly in docs/niri-parity.md.
+# A fullscreen request covers the output, then restores its prior column.
 scroll_request() {
     printf '{"generation":%s,"request":"%s"}\n' "$1" "$2" >"$SCROLL_REQUESTS"
     end=$(($(date +%s) + 5))
     until [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
     [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || fail G-SCROLL-LAYOUTS "client request not acknowledged"
     sleep 0.3
-    strip_whole "$2 kept a column" || fail G-SCROLL-LAYOUTS "$2 escaped the strip"
-    cstate '.focused_rect[2] == 616' "request kept width" || fail G-SCROLL-LAYOUTS "$2 changed the preset"
 }
 scroll_request 1 fullscreen
+cstate ".focused_rect == [0, 0, $WIDTH, $HEIGHT]" "client fullscreen covers output" ||
+    fail G-SCROLL-LAYOUTS "client fullscreen did not cover the output"
+cstate '.layers | any(.namespace == "tuna-panel") | not' "client fullscreen hides panel" ||
+    fail G-SCROLL-LAYOUTS "client fullscreen did not hide the panel"
 scroll_request 2 unfullscreen
+strip_whole "client unfullscreen restored column" || fail G-SCROLL-LAYOUTS "client unfullscreen did not restore the column"
+cstate '.focused_rect[2] == 616' "client unfullscreen restored preset" ||
+    fail G-SCROLL-LAYOUTS "client unfullscreen changed the preset width"
+cstate '.layers | any(.namespace == "tuna-panel")' "client unfullscreen restores panel" ||
+    fail G-SCROLL-LAYOUTS "client unfullscreen did not restore the panel"
+xdotool key super+shift+f
+cstate ".focused_rect == [0, 0, $WIDTH, $HEIGHT]" "Super+Shift+F fullscreen" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not fullscreen the focused column"
+cstate '.layers | any(.namespace == "tuna-panel") | not' "Super+Shift+F hides panel" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not hide the panel"
+xdotool key super+shift+f
+strip_whole "Super+Shift+F restored column" || fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the column"
+cstate '.focused_rect[2] == 616' "Super+Shift+F restored preset" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F changed the preset width"
+cstate '.layers | any(.namespace == "tuna-panel")' "Super+Shift+F restores panel" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the panel"
 scroll_request 3 maximize
+strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
+cstate '.focused_rect[2] == 616' "maximize kept width" || fail G-SCROLL-LAYOUTS "maximize changed the preset"
 scroll_request 4 unmaximize
+strip_whole "unmaximize kept a column" || fail G-SCROLL-LAYOUTS "unmaximize escaped the strip"
+cstate '.focused_rect[2] == 616' "unmaximize kept width" || fail G-SCROLL-LAYOUTS "unmaximize changed the preset"
 fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 drag $((fx + 200)) 70 2 100
 strip_whole "edge tiling kept a column" || fail G-SCROLL-LAYOUTS "edge snap escaped strip"
-pass G-SCROLL-LAYOUTS "fullscreen, maximize and edge tiling requests retain Tuna Desktop's strip membership"
+pass G-SCROLL-LAYOUTS "fullscreen covers the output and restores its scroll column; maximize and edge tiling retain strip membership"
 xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
