@@ -214,6 +214,24 @@ def record_inventory_failure(directory, error):
         json.dump(inventory, stream, indent=2)
 
 
+def drm_driver(device):
+    """Resolve the DRM driver, including virtio_gpu behind virtio-pci."""
+    driver_link = device / 'driver'
+    driver = driver_link.resolve().name if driver_link.exists() else None
+    if driver != 'virtio-pci':
+        return driver
+    try:
+        children = [child for child in sorted(device.resolve().iterdir())
+                    if re.fullmatch(r'virtio[0-9]+', child.name) and child.is_dir()]
+        if len(children) == 1:
+            child_driver = children[0] / 'driver'
+            if child_driver.exists():
+                return child_driver.resolve().name
+    except OSError:
+        pass
+    return driver
+
+
 def drm_inventory(sysfs_root=Path('/sys/class/drm')):
     """Enumerate DRM cards, connectors, and render nodes from sysfs."""
     cards = []
@@ -221,8 +239,7 @@ def drm_inventory(sysfs_root=Path('/sys/class/drm')):
     for entry in sorted(sysfs_root.iterdir()):
         if re.fullmatch(r'card[0-9]+', entry.name):
             device = entry / 'device'
-            driver_link = device / 'driver'
-            driver = driver_link.resolve().name if driver_link.exists() else None
+            driver = drm_driver(device)
             connectors = []
             for conn in sorted(sysfs_root.glob(entry.name + '-*')):
                 connectors.append({
@@ -242,8 +259,7 @@ def drm_inventory(sysfs_root=Path('/sys/class/drm')):
             })
         elif re.fullmatch(r'renderD[0-9]+', entry.name):
             device = entry / 'device'
-            driver_link = device / 'driver'
-            driver = driver_link.resolve().name if driver_link.exists() else None
+            driver = drm_driver(device)
             renders.append({
                 'name': entry.name,
                 'dev_path': '/dev/dri/' + entry.name,
