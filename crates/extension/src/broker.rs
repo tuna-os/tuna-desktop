@@ -23,7 +23,7 @@ use crate::protocol::{
 use crate::API_VERSION;
 
 /// What the shell draws for one contribution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Contribution {
     Indicator {
         icon: String,
@@ -231,6 +231,10 @@ impl Session {
             ping_serial: 0,
             awaiting_pong: None,
         }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     pub fn welcomed(&self) -> bool {

@@ -1090,6 +1090,21 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.workspaces" path="/org/tuna/shell/workspaces/">
+    <key name="edge-feedback" type="b">
+      <default>false</default>
+      <summary>Bump at the first and last workspace</summary>
+      <description>
+        Ahead of GNOME (gnome-shell!2537 and !2539, unmerged). When true,
+        switching past the first or last workspace with the keyboard
+        moves the workspace view a short way past the edge and springs
+        it back, and a touchpad swipe past an edge stretches the view
+        with resistance and springs back on release. Honours
+        enable-animations and Reduced Motion: with either, nothing
+        moves. False is GNOME 51: nothing happens at the edge.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.panel" path="/org/tuna/shell/panel/">
     <key name="battery-gauge" type="b">
       <default>false</default>

@@ -362,13 +362,16 @@ class NativePointerMotion(unittest.TestCase):
         self.assertNotIn("drm.set_pointer(", callback)
         tick = runtime.split("fn run_tick(", 1)[1].split("\n    fn ", 1)[0]
         self.assertIn("self.sync_drm_pointer()", tick)
-        sync = runtime.split("fn sync_drm_pointer(&mut self) {", 1)[1].split(
+        self.assertEqual(runtime.count("drm.set_pointer("), 1)
+        body = runtime.split("fn sync_drm_pointer(&mut self) {", 1)[1].split(
             "\n    }\n", 1)[0]
-        self.assertIn("self.motion_queue.pending()", sync)
+        self.assertEqual(body.count("drm.set_pointer("), 1)
         self.assertRegex(
-            sync,
-            r"if !motion_pending \{\s*drm\.set_pointer\(pos\);\s*\}")
-        self.assertEqual(sync.count("drm.set_pointer("), 1)
+            body,
+            r"let motion_pending = self\.motion_queue\.pending\(\);\s*"
+            r"let pos = self\.manager\.pointer_pos\(\);")
+        self.assertRegex(
+            body, r"if !motion_pending \{\s*drm\.set_pointer\(pos\);\s*\}")
 
     def test_hotcorner_parking_keeps_exact_motion_and_state_assertion(self):
         corner = SMOKE.read_text().split("\ncorner_run() {\n", 1)[1].split(

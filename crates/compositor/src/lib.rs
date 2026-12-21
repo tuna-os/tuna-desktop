@@ -2206,6 +2206,12 @@ impl TestCompositor {
         self.state.protocols.idle_notifier.tick(now, inhibited);
     }
 
+    /// The cursor the compositor would draw now, from the client's request
+    /// and pointer focus, with no grab (#1895).
+    pub fn resolved_cursor(&self) -> cursor::Pointer {
+        cursor::Pointer::resolve(&self.state.cursor_image, None, self.state.pointer_focused())
+    }
+
     /// Seat capability handles for native protocol fixtures.
     pub fn test_seat(&self) -> Seat<State> {
         self.state.seat.clone()

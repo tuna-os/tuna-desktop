@@ -48,6 +48,9 @@ pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Tuna Desktop's launcher placement rules (`share/glib-2.0/schemas`, #1686).
 pub(crate) const LAUNCHER_SCHEMA: &str = "org.tuna.shell.launcher";
 const KEY_LAUNCHER_APP_IDS: &str = "app-ids";
+/// Tuna Desktop's bump at the first and last workspace (#1726).
+pub(crate) const WORKSPACES_SCHEMA: &str = "org.tuna.shell.workspaces";
+const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
@@ -79,6 +82,8 @@ pub(crate) struct RawWmPreferences {
     pub(crate) mosaic: Option<bool>,
     /// `org.tuna.shell.launcher app-ids`; `None` when not installed.
     pub(crate) launcher_app_ids: Option<Vec<String>>,
+    /// `org.tuna.shell.workspaces edge-feedback`; `None` when not installed.
+    pub(crate) edge_feedback: Option<bool>,
 }
 
 /// `org.tuna.shell.strip` as read.
@@ -451,6 +456,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_TOUCHPAD_SWIPE
             || key == KEY_HIGH_CONTRAST
             || key == KEY_LAUNCHER_APP_IDS
+            || key == KEY_EDGE_FEEDBACK
             || WM_KEYS.iter().any(|(known, _)| *known == key)
         {
             if let Some(shared) = shared.upgrade() {
@@ -480,6 +486,8 @@ struct GioReader {
     mosaic: Option<gio::Settings>,
     /// `org.tuna.shell.launcher`, when installed with `app-ids`.
     launcher: Option<gio::Settings>,
+    /// `org.tuna.shell.workspaces`, when installed with `edge-feedback`.
+    workspaces: Option<gio::Settings>,
     handlers: Vec<(gio::Settings, glib::SignalHandlerId)>,
 }
 impl GioReader {
@@ -504,8 +512,32 @@ impl GioReader {
             None,
             shared.clone(),
         );
-        reader.add_launcher_schema(source.lookup(LAUNCHER_SCHEMA, true).as_ref(), None, shared);
+        reader.add_launcher_schema(
+            source.lookup(LAUNCHER_SCHEMA, true).as_ref(),
+            None,
+            shared.clone(),
+        );
+        reader.add_workspaces_schema(
+            source.lookup(WORKSPACES_SCHEMA, true).as_ref(),
+            None,
+            shared,
+        );
         Ok(reader)
+    }
+    /// Watch the optional workspace edge feedback key too.
+    fn add_workspaces_schema(
+        &mut self,
+        workspaces: Option<&gio::SettingsSchema>,
+        backend: Option<&gio::SettingsBackend>,
+        shared: Weak<Shared>,
+    ) {
+        self.workspaces = workspaces
+            .filter(|schema| schema_matches(schema, &[(KEY_EDGE_FEEDBACK, "b")]))
+            .map(|schema| gio::Settings::new_full(schema, backend, None));
+        if let Some(settings) = &self.workspaces {
+            self.handlers
+                .push((settings.clone(), watch(settings, shared)));
+        }
     }
     /// Watch the optional launcher placement key too.
     fn add_launcher_schema(
@@ -600,6 +632,7 @@ impl GioReader {
             a11y: None,
             mosaic: None,
             launcher: None,
+            workspaces: None,
             handlers,
         })
     }
@@ -617,6 +650,11 @@ impl NativeReader for GioReader {
             launcher
                 .set_strv(KEY_LAUNCHER_APP_IDS, ["org.tunaos.compass"])
                 .expect("set the launcher app-ids fixture");
+        }
+        if let Some(workspaces) = &self.workspaces {
+            workspaces
+                .set_boolean(KEY_EDGE_FEEDBACK, true)
+                .expect("set the edge-feedback fixture");
         }
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
@@ -706,6 +744,15 @@ impl NativeReader for GioReader {
             ),
             None => None,
         };
+        let edge_feedback = match &self.workspaces {
+            Some(workspaces) => Some(
+                workspaces
+                    .value(KEY_EDGE_FEEDBACK)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            None => None,
+        };
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
@@ -713,6 +760,7 @@ impl NativeReader for GioReader {
             high_contrast,
             mosaic,
             launcher_app_ids,
+            edge_feedback,
         })
     }
     fn write_strip_enabled(&mut self, enabled: bool) {
@@ -811,6 +859,11 @@ mod tests {
         <key name='app-ids' type='as'><default>[]</default></key>\
         </schema>";
 
+    const WORKSPACES_XML: &str =
+        "<schema id='org.tuna.shell.workspaces' path='/tuna/workspaces-proof/'>\
+        <key name='edge-feedback' type='b'><default>false</default></key>\
+        </schema>";
+
     fn gio_reader(
         wake: &Wake,
         dir: std::path::PathBuf,
@@ -837,7 +890,9 @@ mod tests {
                     shared.clone(),
                 )?;
                 let launcher = schemas.lookup(LAUNCHER_SCHEMA, false);
-                reader.add_launcher_schema(launcher.as_ref(), Some(&backend), shared);
+                reader.add_launcher_schema(launcher.as_ref(), Some(&backend), shared.clone());
+                let workspaces = schemas.lookup(WORKSPACES_SCHEMA, false);
+                reader.add_workspaces_schema(workspaces.as_ref(), Some(&backend), shared);
                 Ok(Box::new(reader))
             }),
             HARNESS_LIMIT,
@@ -1070,6 +1125,54 @@ mod tests {
             Some(vec!["org.tunaos.compass".to_owned()])
         );
         retire(&reader);
+    }
+
+    #[test]
+    fn edge_feedback_defaults_off_and_updates_live() {
+        let dir = tempfile::tempdir().unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}{WORKSPACES_XML}</schemalist>"),
+        );
+        let (wake, mut loop_) = wake_loop();
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let first = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(first.edge_feedback, Some(false));
+        let source = glib::idle_source_new(
+            Some("tuna-wm-preferences-workspaces-watch"),
+            glib::Priority::DEFAULT,
+            || {
+                LOCAL.with(|local| {
+                    local
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .native
+                        .as_ref()
+                        .unwrap()
+                        .change();
+                });
+                glib::ControlFlow::Break
+            },
+        );
+        source.attach(Some(&reader.shared.context));
+        let changed = completed(&reader, &mut loop_, poll_at);
+        assert_eq!(changed.edge_feedback, Some(true));
+        retire(&reader);
+    }
+
+    #[test]
+    fn ship_schema_has_edge_feedback_off_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(WORKSPACES_SCHEMA, false).unwrap();
+        assert!(schema_matches(&schema, &[(KEY_EDGE_FEEDBACK, "b")]));
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert!(!settings.boolean(KEY_EDGE_FEEDBACK));
     }
 
     #[test]

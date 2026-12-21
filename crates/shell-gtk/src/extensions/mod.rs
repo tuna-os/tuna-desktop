@@ -740,6 +740,7 @@ impl Host {
                 return;
             }
         };
+        tuna_shell_host::app_scope::place_extension(id, launched.child.id());
         let (out_tx, out_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_EVENTS);
         match launched.socket.try_clone() {
             Ok(writer) => spawn_writer(writer, out_rx),
