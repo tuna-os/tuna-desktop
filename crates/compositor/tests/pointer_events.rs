@@ -6,6 +6,7 @@
 //! wheel must scroll the client under the pointer, as in GNOME. A real
 //! client asserts both. Conventions follow `windows.rs`.
 
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
@@ -25,9 +26,16 @@ use wayland_client::{
         wl_pointer::{Event as PointerEvent, WlPointer},
         wl_registry::WlRegistry,
         wl_seat::WlSeat,
+        wl_shm::WlShm,
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{Event as PopupEvent, XdgPopup},
@@ -54,6 +62,9 @@ struct Client {
     compositor: Option<WlCompositor>,
     seat: Option<WlSeat>,
     xdg_base: Option<XdgWmBase>,
+    shm: Option<WlShm>,
+    subcompositor: Option<WlSubcompositor>,
+    cursor_shape_manager: Option<WpCursorShapeManagerV1>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     synced: bool,
@@ -89,6 +100,9 @@ impl Client {
     fn ready(&self) -> bool {
         self.compositor.is_some()
             && self.xdg_base.is_some()
+            && self.shm.is_some()
+            && self.subcompositor.is_some()
+            && self.cursor_shape_manager.is_some()
             && self.keyboard.is_some()
             && self.pointer.is_some()
     }
@@ -113,6 +127,10 @@ impl Dispatch<WlRegistry, ()> for Client {
                 "wl_compositor" => {
                     state.compositor = Some(registry.bind(name, version.min(6), qh, ()));
                 }
+                "wl_shm" => state.shm = Some(registry.bind(name, version.min(1), qh, ())),
+                "wl_subcompositor" => {
+                    state.subcompositor = Some(registry.bind(name, 1, qh, ()));
+                }
                 "wl_seat" => {
                     let seat: WlSeat = registry.bind(name, version, qh, ());
                     state.keyboard = Some(seat.get_keyboard(qh, ()));
@@ -121,6 +139,9 @@ impl Dispatch<WlRegistry, ()> for Client {
                 }
                 "xdg_wm_base" => {
                     state.xdg_base = Some(registry.bind(name, version.min(7), qh, ()));
+                }
+                "wp_cursor_shape_manager_v1" => {
+                    state.cursor_shape_manager = Some(registry.bind(name, version.min(2), qh, ()));
                 }
                 _ => {}
             }
@@ -307,6 +328,13 @@ macro_rules! empty_dispatch {
 empty_dispatch!(WlDisplay);
 empty_dispatch!(WlCompositor);
 empty_dispatch!(WlSurface);
+empty_dispatch!(WlShm);
+empty_dispatch!(wayland_client::protocol::wl_shm_pool::WlShmPool);
+empty_dispatch!(wayland_client::protocol::wl_buffer::WlBuffer);
+empty_dispatch!(WlSubcompositor);
+empty_dispatch!(WlSubsurface);
+empty_dispatch!(WpCursorShapeDeviceV1);
+empty_dispatch!(WpCursorShapeManagerV1);
 empty_dispatch!(WlSeat);
 empty_dispatch!(XdgToplevel);
 empty_dispatch!(XdgPositioner);
@@ -766,4 +794,155 @@ fn a_client_cursor_change_from_hidden_replaces_the_hidden_request() {
         .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
     sync(&mut f);
     assert!(matches!(f.comp.resolved_cursor(), Pointer::Surface(_)));
+}
+
+#[test]
+fn a_hidden_cursor_is_restored_after_motion_on_the_same_surface() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    sync(&mut f);
+    hide_cursor(&mut f);
+    f.manager
+        .pointer_motion(&mut f.comp.state, at + Point::from((1.0, 1.0)), 2);
+    sync(&mut f);
+    assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
+
+    let qh = f.queue.handle();
+    let image = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    f.client
+        .pointer
+        .as_ref()
+        .unwrap()
+        .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
+    sync(&mut f);
+
+    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
+}
+
+#[test]
+fn a_hidden_cursor_is_restored_with_cursor_shape_after_motion_on_the_same_surface() {
+    let mut f = fixture();
+    let at = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    sync(&mut f);
+    hide_cursor(&mut f);
+    f.manager
+        .pointer_motion(&mut f.comp.state, at + Point::from((1.0, 1.0)), 2);
+    sync(&mut f);
+    assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
+
+    let qh = f.queue.handle();
+    let shape_device = f.client.cursor_shape_manager.as_ref().unwrap().get_pointer(
+        f.client.pointer.as_ref().unwrap(),
+        &qh,
+        (),
+    );
+    shape_device.set_shape(f.client.enter_serial, Shape::Default);
+    sync(&mut f);
+
+    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
+}
+
+#[test]
+fn a_video_subsurface_and_parent_can_restore_the_cursor_after_pointer_crossing() {
+    let mut f = fixture();
+    let qh = f.queue.handle();
+    let child = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let subsurface = f.client.subcompositor.as_ref().unwrap().get_subsurface(
+        &child,
+        &f._toplevel_surface,
+        &qh,
+        (),
+    );
+    subsurface.set_position(20, 20);
+    let parent_file = tempfile::tempfile().unwrap();
+    parent_file.set_len(320 * 200 * 4).unwrap();
+    let parent_pool =
+        f.client
+            .shm
+            .as_ref()
+            .unwrap()
+            .create_pool(parent_file.as_fd(), 320 * 200 * 4, &qh, ());
+    let parent_buffer = parent_pool.create_buffer(
+        0,
+        320,
+        200,
+        320 * 4,
+        wayland_client::protocol::wl_shm::Format::Argb8888,
+        &qh,
+        (),
+    );
+    let file = tempfile::tempfile().unwrap();
+    file.set_len(100 * 50 * 4).unwrap();
+    let pool = f
+        .client
+        .shm
+        .as_ref()
+        .unwrap()
+        .create_pool(file.as_fd(), 100 * 50 * 4, &qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        100,
+        50,
+        100 * 4,
+        wayland_client::protocol::wl_shm::Format::Argb8888,
+        &qh,
+        (),
+    );
+    child.attach(Some(&buffer), 0, 0);
+    child.commit();
+    f._toplevel_surface.attach(Some(&parent_buffer), 0, 0);
+    f._toplevel_surface.commit();
+    sync(&mut f);
+    sync(&mut f);
+
+    let child_at = f.window_origin + Point::from((30, 30));
+    f.manager
+        .pointer_motion(&mut f.comp.state, child_at.to_f64(), 1);
+    sync(&mut f);
+    assert_eq!(
+        f.client.pointer_entered.last().copied(),
+        Some(child.id().protocol_id())
+    );
+    hide_cursor(&mut f);
+    assert_eq!(f.comp.resolved_cursor(), Pointer::Hidden);
+    let child_enter_serial = f.client.enter_serial;
+
+    let parent_at = f.window_origin + Point::from((30, 90));
+    f.manager
+        .pointer_motion(&mut f.comp.state, parent_at.to_f64(), 2);
+    sync(&mut f);
+    assert_eq!(
+        f.client.pointer_entered.last().copied(),
+        Some(f._toplevel_surface.id().protocol_id())
+    );
+    assert_ne!(
+        f.client.enter_serial, child_enter_serial,
+        "crossing to the parent sends a new enter serial"
+    );
+
+    let image = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    f.client
+        .pointer
+        .as_ref()
+        .unwrap()
+        .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
+    sync(&mut f);
+    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
 }
