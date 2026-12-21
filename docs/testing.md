@@ -177,6 +177,9 @@ that entry point as `100755` and tests direct execution with Bats.
 The previous pin, `c0998b94bd7b4fbc67360c239e439de6debf539b`, tracked it as
 `100644`, so native builds stopped with exit 126 before any speech proof.
 
+In GitHub Actions a failed speech gate is also an error annotation on the
+`orca-speech` check, naming the gate and what Orca said instead.
+
 The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
 `scripts/tuna-gnome-reference --orca`. What it said at each step, with the
 package versions, is in its `record` job log and check summary; gate strings

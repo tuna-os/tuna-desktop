@@ -130,6 +130,11 @@ pass() { echo "$1 pass $2" >>"$ASSERTIONS"; echo "tuna-orca-speech-proof: $1 pas
 fail() {
     echo "$1 fail $2" >>"$ASSERTIONS"
     echo "tuna-orca-speech-proof: $1 FAIL: $2" >&2
+    # On the check run too, so the failed gate can be read without the log.
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        printf '::error title=orca-speech %s::%s\n' "$1" \
+            "$(printf '%s' "$2" | sed 's/%/%25/g' | tr '\r\n' '  ')" >&2
+    fi
     snapshot_state "$CSTATE" "$ARTIFACTS/fail-state.json" 2>/dev/null || true
     tail -20 "$LOG" >&2 || true
     exit 1

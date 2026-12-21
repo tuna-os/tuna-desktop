@@ -4,6 +4,8 @@ import importlib.machinery
 import importlib.util
 import io
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -58,6 +60,48 @@ class Sections(unittest.TestCase):
         self.assertEqual(m.expect(fh.name, "lock-type", 0, ["\u25cf", "\u25cf"]), 0)
         self.assertEqual(m.expect(fh.name, "lock-type", 0, ["\u25cf", "\u25cf", "\u25cf"]), 1)
         Path(fh.name).unlink()
+
+
+class ProofCommands(unittest.TestCase):
+    """The commands scripts/tuna-orca-speech-proof runs, run as it runs them."""
+
+    def run_helper(self, command, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "spoken.log"
+            path.write_text(LOG, encoding="utf-8")
+            done = subprocess.run(
+                [sys.executable, ROOT / "scripts/lib/tuna-orca-speech.py", command, path, *args],
+                capture_output=True, encoding="utf-8")
+        return done.returncode, done.stdout
+
+    def test_expect_never_and_count_keep_their_status_and_output(self):
+        self.assertEqual(self.run_helper("expect", "panel-next", "0", "Date and Time", "menu."),
+                         (0, "Date and Time\nmenu.\n"))
+        self.assertEqual(self.run_helper("expect", "panel-next", "0", "Beta"), (1, ""))
+        self.assertEqual(self.run_helper("never", "lock-type", "tunaspeak")[0], 0)
+        self.assertEqual(self.run_helper("never", "panel-next", "Date")[0], 1)
+        self.assertEqual(self.run_helper("count", "lock-type", "●"), (0, "2\n"))
+
+
+class ProofFailure(unittest.TestCase):
+    """A failed gate names itself and its cause on the check run."""
+
+    def annotations(self, actions):
+        source = (ROOT / "scripts/tuna-orca-speech-proof").read_text()
+        function = re.search(r"^fail\(\) \{\n.*?^\}\n", source, re.M | re.S).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            script = ("snapshot_state() { :; }\n"
+                      f"ASSERTIONS={tmp}/assertions.txt LOG={tmp}/nested.log\n"
+                      f"CSTATE={tmp}/state.json ARTIFACTS={tmp}\n"
+                      ': >"$LOG"\n' + function + 'fail G-FAKE "50% said\nfake"\n')
+            done = subprocess.run(["sh", "-eu", "-c", script], capture_output=True,
+                                  encoding="utf-8", env={"PATH": "/usr/bin:/bin", "GITHUB_ACTIONS": actions})
+        self.assertEqual(done.returncode, 1)
+        return [line for line in done.stderr.splitlines() if line.startswith("::")]
+
+    def test_a_failed_gate_is_an_error_annotation_in_actions_only(self):
+        self.assertEqual(self.annotations("true"), ["::error title=orca-speech G-FAKE::50%25 said fake"])
+        self.assertEqual(self.annotations(""), [])
 
 
 class Report(unittest.TestCase):
