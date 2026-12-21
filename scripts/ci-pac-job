@@ -711,7 +711,9 @@ class Job:
                     continue
                 self.slot_locks.append(handle)
                 slot = base / f'slot{number}'
-                limit = float(os.environ.get('CI_PAC_TARGET_MAX_GB', '30'))
+                # Above what one run writes (39-43 GB with full debuginfo), or
+                # every run would wipe the slot and build cold.
+                limit = float(os.environ.get('CI_PAC_TARGET_MAX_GB', '60'))
                 size = directory_bytes(slot) / 2**30
                 if size > limit:
                     # sccache keeps rustc output; the slot only saves
