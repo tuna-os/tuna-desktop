@@ -334,7 +334,10 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   job's artifacts cannot run there (the test rejects one).
 - Logs: the check's details link, or
   `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
-  `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
+  `=== [n/N]` and `--- [n/N] <outcome>`, and a failed job's output ends with
+  the failing step's name and last lines, because PaC copies only the log's
+  last 40 lines into the check. A restored `check.yaml` must print nothing
+  after them (`sccache --show-stats` goes before). Reproduce on a commit with the
   file rendered by hand (`{{ revision }}` etc.) and `kubectl create -f`.
 
 The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s
