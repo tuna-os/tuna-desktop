@@ -680,9 +680,9 @@ fn compositor_offers_blur() -> bool {
 /// The shell's blurred parts, kept to the settings, the overview and the
 /// compositor's window proximity.
 pub struct ShellBlur {
-    panel: gtk::Widget,
-    dash: gtk::Widget,
-    quick_settings: gtk::Widget,
+    /// The parts that carry [`BLURRED`]: bar, dash, quick settings
+    /// (`None` in tests, which have no display).
+    widgets: Option<[gtk::Widget; 3]>,
     settings: Option<gio::Settings>,
     a11y: Option<gio::Settings>,
     shell: Option<gio::Settings>,
@@ -711,6 +711,8 @@ pub struct ShellBlur {
     me: OnceCell<Weak<Self>>,
     /// The [`css`] rules, once a part was blurred.
     style: OnceCell<gtk::CssProvider>,
+    /// What follows a settings change ([`ShellBlur::watch`]).
+    on_settings: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl ShellBlur {
@@ -723,9 +725,11 @@ impl ShellBlur {
         quick_settings: &impl IsA<gtk::Widget>,
     ) -> Rc<Self> {
         let blur = Rc::new(Self {
-            panel: panel.clone().upcast(),
-            dash: dash.clone().upcast(),
-            quick_settings: quick_settings.clone().upcast(),
+            widgets: Some([
+                panel.clone().upcast(),
+                dash.clone().upcast(),
+                quick_settings.clone().upcast(),
+            ]),
             settings: crate::settings(SCHEMA),
             a11y: crate::settings(A11Y_SCHEMA),
             shell: crate::settings(SHELL_SCHEMA),
@@ -742,72 +746,64 @@ impl ShellBlur {
             probes: Cell::new(0),
             me: OnceCell::new(),
             style: OnceCell::new(),
+            on_settings: Default::default(),
         });
-        let weak: Weak<Self> = Rc::downgrade(&blur);
-        let _ = blur.me.set(weak.clone());
-        if let Some(settings) = &blur.settings {
+        blur.follow();
+        blur.apply();
+        blur
+    }
+
+    /// Apply every change to the settings the blur reads.
+    fn follow(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let _ = self.me.set(weak.clone());
+        let watch = |settings: &gio::Settings, key: Option<&str>| {
             let weak = weak.clone();
-            settings.connect_changed(None, move |_, _| {
+            settings.connect_changed(key, move |_, _| {
                 if let Some(blur) = weak.upgrade() {
-                    blur.apply();
+                    blur.settings_changed();
                 }
             });
+        };
+        for settings in [&self.settings, &self.style_settings, &self.apps]
+            .into_iter()
+            .flatten()
+        {
+            watch(settings, None);
         }
-        if let Some(style) = &blur.style_settings {
-            let weak = weak.clone();
-            style.connect_changed(None, move |_, _| {
-                if let Some(blur) = weak.upgrade() {
-                    blur.apply();
-                }
-            });
+        for part in self.bms.all() {
+            watch(part, None);
         }
-        if let Some(apps) = &blur.apps {
-            let weak = weak.clone();
-            apps.connect_changed(None, move |_, _| {
-                if let Some(blur) = weak.upgrade() {
-                    blur.apply();
-                }
-            });
+        if let Some(interface) = &self.interface {
+            watch(interface, Some("color-scheme"));
         }
-        for part in blur.bms.all() {
-            let weak = weak.clone();
-            part.connect_changed(None, move |_, _| {
-                if let Some(blur) = weak.upgrade() {
-                    blur.apply();
-                }
-            });
-        }
-        if let Some(interface) = &blur.interface {
-            let weak = weak.clone();
-            interface.connect_changed(Some("color-scheme"), move |_, _| {
-                if let Some(blur) = weak.upgrade() {
-                    blur.apply();
-                }
-            });
-        }
-        if let Some(shell) = &blur.shell {
+        if let Some(shell) = &self.shell {
             for key in [
                 "enabled-extensions",
                 "disabled-extensions",
                 "disable-user-extensions",
             ] {
-                let weak = weak.clone();
-                shell.connect_changed(Some(key), move |_, _| {
-                    if let Some(blur) = weak.upgrade() {
-                        blur.apply();
-                    }
-                });
+                watch(shell, Some(key));
             }
         }
-        if let Some(a11y) = &blur.a11y {
-            a11y.connect_changed(Some("high-contrast"), move |_, _| {
-                if let Some(blur) = weak.upgrade() {
-                    blur.apply();
-                }
-            });
+        if let Some(a11y) = &self.a11y {
+            watch(a11y, Some("high-contrast"));
         }
-        blur.apply();
-        blur
+    }
+
+    /// Call `f` after each settings change: what the compositor draws
+    /// with (styles, pipelines, blurred windows) reaches it from the
+    /// shell's sync, and a settings change brings no compositor frame.
+    pub fn watch(&self, f: Rc<dyn Fn()>) {
+        *self.on_settings.borrow_mut() = Some(f);
+    }
+
+    fn settings_changed(&self) {
+        self.apply();
+        let after = self.on_settings.borrow().clone();
+        if let Some(after) = after {
+            after();
+        }
     }
 
     /// Blur my Shell's sigma and brightness now, for `SetBlurStyle`: the
@@ -986,11 +982,8 @@ impl ShellBlur {
         if blurred == self.shown.replace(blurred) {
             return;
         }
-        for (widget, on) in [
-            (&self.panel, blurred.panel),
-            (&self.dash, blurred.dash),
-            (&self.quick_settings, blurred.quick_settings),
-        ] {
+        let on = [blurred.panel, blurred.dash, blurred.quick_settings];
+        for (widget, on) in self.widgets.iter().flatten().zip(on) {
             if on {
                 widget.add_css_class(BLURRED);
             } else {
@@ -1454,6 +1447,66 @@ mod tests {
         let settings = fixture.settings(SCHEMA);
         settings.set_boolean("popups", false).unwrap();
         assert_eq!(Prefs::read(Some(&settings)).popups, Popups::NONE);
+    }
+
+    /// A part's pipeline alone changes no rule and no region, so nothing
+    /// but this asks the shell to send `SetBlurPartStyle`.
+    #[test]
+    fn a_pipeline_change_asks_for_a_sync_with_the_new_part_styles() {
+        use tuna_shell_control::BlurPart;
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let root = fixture.settings(STYLE_SCHEMA);
+        let panel = fixture.settings(PANEL_SCHEMA);
+        let blur = Rc::new(ShellBlur {
+            widgets: None,
+            settings: None,
+            a11y: None,
+            shell: None,
+            apps: None,
+            style_settings: Some(root.clone()),
+            bms: BlurMyShell {
+                panel: Some(panel.clone()),
+                ..BlurMyShell::default()
+            },
+            interface: None,
+            overview: Cell::default(),
+            css: Default::default(),
+            windows: Default::default(),
+            now: Cell::default(),
+            shown: Cell::default(),
+            supported: Cell::default(),
+            probes: Cell::default(),
+            me: OnceCell::new(),
+            style: OnceCell::new(),
+            on_settings: Default::default(),
+        });
+        blur.follow();
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        let color = |blur: &ShellBlur, part| {
+            let styles = blur.part_styles();
+            let style = styles.iter().find(|s| s.part == part).unwrap();
+            style.effects.color_rgba_milli
+        };
+        let pipelines = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'red': {'effects': <[<{'type': <'color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 1.0)>, 'blend_mode': <0>}>}>]>}}",
+        )
+        .unwrap();
+        let context = glib::MainContext::default();
+        root.set_value("pipelines", &pipelines).unwrap();
+        dispatch_until(&context, || asked.get() == 1);
+        panel.set_boolean("pipeline-auto-mode", false).unwrap();
+        dispatch_until(&context, || asked.get() == 2);
+        assert_eq!(color(&blur, BlurPart::Panel), [0; 4]);
+        panel.set_string("pipeline", "red").unwrap();
+        dispatch_until(&context, || asked.get() == 3);
+        assert_eq!(color(&blur, BlurPart::Panel), [1000, 0, 0, 1000]);
+        assert_eq!(color(&blur, BlurPart::Popup), [0; 4]);
     }
 
     #[test]

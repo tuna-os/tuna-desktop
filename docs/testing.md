@@ -2477,7 +2477,7 @@ overview, near, on-again, parts, parts-menu and off-again):
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
-- G-SHELL-BLUR-PART-STYLES: the panel's red pipeline and its date-menu popup's distinct green pipeline render as different colours, exercising per-part style selection from the shell through the compositor.
+- G-SHELL-BLUR-PART-STYLES: the panel's red pipeline and its date-menu popup's distinct green pipeline render as different colours through the shell's own tints (72% black, 80% `#36363a`), set live on an idle session; `scripts/lib/tuna-shell-blur-tests.py` holds the gate's colours to `blur.rs`.
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp

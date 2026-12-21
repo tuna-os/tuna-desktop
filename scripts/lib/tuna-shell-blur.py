@@ -142,6 +142,19 @@ def median_rgb(image, rects, inset=4):
     return tuple(sorted(channel)[len(channel) // 2] for channel in channels)
 
 
+def part_styles_ok(panel_rgb, popup_rgb):
+    """Whether the bar shows a red backdrop and the popup a green one,
+    through the shell's own tints (blur.rs): the bar's 72% black leaves
+    pure red at (71, 0, 0), the menu's 80% #36363a pure green at
+    (43, 94, 46). Untinted stripes give greys: about 36 and 69."""
+    if panel_rgb is None or popup_rgb is None:
+        return False
+    red, green, blue = panel_rgb
+    bar = red >= 50 and max(green, blue) <= 20
+    red, green, blue = popup_rgb
+    return bar and green >= 80 and max(red, blue) <= 60
+
+
 def main():
     out = Path(sys.argv[1])
     meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in STEPS}
@@ -293,11 +306,9 @@ def main():
         "panel_median_rgb": panel_rgb,
         "popup_median_rgb": popup_rgb,
     }
-    part_styles_ok = len(columns) >= 200 and panel_rgb is not None \
-        and panel_rgb[0] >= 160 and panel_rgb[1] <= 80 and panel_rgb[2] <= 80 \
-        and len(part_popups) == 1 and popup_rgb is not None \
-        and popup_rgb[1] >= 160 and popup_rgb[0] <= 80 and popup_rgb[2] <= 80
-    verdict("G-SHELL-BLUR-PART-STYLES", part_styles_ok,
+    parts_ok = len(columns) >= 200 and len(part_popups) == 1 \
+        and part_styles_ok(panel_rgb, popup_rgb)
+    verdict("G-SHELL-BLUR-PART-STYLES", parts_ok,
             f"the panel's own pipeline renders red (median RGB {panel_rgb}) while its date-menu "
             f"popup's distinct pipeline renders green (median RGB {popup_rgb})")
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")

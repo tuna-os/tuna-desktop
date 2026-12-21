@@ -53,6 +53,8 @@ run() {
         -v "$ROOT/tests/blur-reference:/bref:ro" -v "$ROOT/scripts/lib:/proof-lib:ro" \
         -v "$CANDIDATE:/candidate:ro" -v "$OUT:/out" "$IMAGE" "$@"
 }
+# The shell blur judge against the colours its gate must tell apart.
+run python3 /proof-lib/tuna-shell-blur-tests.py
 # A headless gnome-shell occasionally stalls at startup; one retry (as
 # tuna-gnome-reference).
 run /bref/run-gnome.sh >"$OUT/gnome-shell.log" 2>&1 && grep -q 'GREF blur done' "$OUT/gnome-shell.log" ||

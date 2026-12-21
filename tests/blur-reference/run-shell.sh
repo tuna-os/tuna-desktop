@@ -200,7 +200,9 @@ capture parts-menu
 xdotool windowfocus --sync "$wid"
 xdotool key --clearmodifiers Escape
 wait_for "$POPUPS | length == 0" "part styles: date menu closed"
-gsettings reset-recursively org.tuna.shell.blur-my-shell
+for schema in blur-my-shell.panel blur-my-shell.popup blur-my-shell; do
+    gsettings reset-recursively "org.tuna.shell.$schema"
+done
 gsettings set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again
