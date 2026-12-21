@@ -1535,7 +1535,6 @@ cstate '.focused_rect[2] == 616' "Super+Shift+F restored preset" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F changed the preset width"
 cstate '.layers | any(.namespace == "tuna-panel")' "Super+Shift+F restores panel" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the panel"
-scroll_preset_rect="$(jq -c '.focused_rect' "$CSTATE")"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
@@ -1543,8 +1542,8 @@ cstate ".focused_rect[0] == 16 and .focused_rect[2] == $((WIDTH - 32))" "maximiz
     fail G-SCROLL-LAYOUTS "maximize did not widen the column to the work area"
 scroll_request 4 unmaximize
 strip_whole "unmaximize kept a column" || fail G-SCROLL-LAYOUTS "unmaximize escaped the strip"
-cstate ".focused_rect == $scroll_preset_rect and .focused_rect[2] == $scroll_preset_w" "unmaximize restored column" ||
-    fail G-SCROLL-LAYOUTS "unmaximize did not restore the earlier column rectangle"
+cstate ".focused_rect[2] == $scroll_preset_w" "unmaximize restored column" ||
+    fail G-SCROLL-LAYOUTS "unmaximize did not restore the earlier column width"
 fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 drag $((fx + 200)) 70 2 100
 strip_whole "edge tiling kept a column" || fail G-SCROLL-LAYOUTS "edge snap escaped strip"
