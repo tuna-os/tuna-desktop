@@ -386,19 +386,44 @@ fn negotiate_renderable_scanout<T>(
     create_and_probe(false)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Where and how a scanout surface is created.
+struct ScanoutTarget {
+    crtc: crtc::Handle,
+    connector: connector::Handle,
+    mode: control::Mode,
+    color_mode: crate::display_config::ColorMode,
+    keep_mapped: bool,
+    prefer_ten_bit: bool,
+}
+
+/// Creates the EGL context (robust when available) and the GLES renderer.
+/// Returns the renderer and whether the context is robust.
+fn create_renderer(display: &EGLDisplay) -> Result<(GlesRenderer, bool), String> {
+    let context = EGLContext::new_robust(display)
+        .map_err(|error| format!("EGL context creation failed: {error}"))?;
+    let robust = context.is_robust();
+    // SAFETY: the context is current on the compositor thread only, which
+    // creates and uses the renderer.
+    let renderer = unsafe { GlesRenderer::new(context) }
+        .map_err(|error| format!("GLES renderer creation failed: {error}"))?;
+    Ok((renderer, robust))
+}
+
 fn create_scanout_surface(
     drm: &mut DrmDevice,
     gbm: &GbmDevice<DrmDeviceFd>,
     renderer: &mut GlesRenderer,
-    crtc: crtc::Handle,
-    connector: connector::Handle,
-    mode: control::Mode,
     connector_color: &mut color::ConnectorColor,
-    color_mode: crate::display_config::ColorMode,
-    keep_mapped: bool,
-    prefer_ten_bit: bool,
+    target: ScanoutTarget,
 ) -> Result<ScanoutSurface, String> {
+    let ScanoutTarget {
+        crtc,
+        connector,
+        mode,
+        color_mode,
+        keep_mapped,
+        prefer_ten_bit,
+    } = target;
     negotiate_renderable_scanout(prefer_ten_bit, |ten_bit| {
         use smithay::backend::renderer::{Bind, Color32F, Frame, Renderer};
         let surface = drm
@@ -510,13 +535,15 @@ fn discover_output(
         drm,
         gbm,
         renderer,
-        crtc,
-        handle,
-        mode,
         &mut connector_color,
-        crate::display_config::ColorMode::Default,
-        keep_mapped,
-        prefer_ten_bit,
+        ScanoutTarget {
+            crtc,
+            connector: handle,
+            mode,
+            color_mode: crate::display_config::ColorMode::Default,
+            keep_mapped,
+            prefer_ten_bit,
+        },
     )?;
     let (w, h) = mode.size();
     let size = (i32::from(w), i32::from(h)).into();
@@ -921,13 +948,7 @@ impl DrmBackend {
                 self.drm
                     .reset_state()
                     .map_err(|error| format!("KMS reset failed: {error}"))?;
-                let context = EGLContext::new_robust(&self.egl_display)
-                    .map_err(|error| format!("EGL context recreation failed: {error}"))?;
-                let robust = context.is_robust();
-                // SAFETY: the renderer and context remain on the compositor
-                // thread, as they do during startup.
-                let renderer = unsafe { GlesRenderer::new(context) }
-                    .map_err(|error| format!("GLES renderer recreation failed: {error}"))?;
+                let (renderer, robust) = create_renderer(&self.egl_display)?;
                 self.renderer = Some(renderer);
                 let (drm, gbm, renderer, outputs) = (
                     &mut self.drm,
@@ -946,13 +967,15 @@ impl DrmBackend {
                         drm,
                         gbm,
                         renderer,
-                        output.crtc,
-                        output.connector,
-                        mode,
                         &mut output.connector_color,
-                        output.color_mode,
-                        self.keep_scanout_mapped,
-                        is_ten_bit(format),
+                        ScanoutTarget {
+                            crtc: output.crtc,
+                            connector: output.connector,
+                            mode,
+                            color_mode: output.color_mode,
+                            keep_mapped: self.keep_scanout_mapped,
+                            prefer_ten_bit: is_ten_bit(format),
+                        },
                     )?;
                     output.surface = Some(scanout);
                     if output.recovery_hdr {
@@ -1103,12 +1126,8 @@ impl DrmBackend {
         // the backend's lifetime through the renderer's context.
         let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
             .map_err(|e| err("egl display")(e.to_string()))?;
-        let context =
-            EGLContext::new_robust(&egl_display).map_err(|e| err("egl context")(e.to_string()))?;
-        let robust = context.is_robust();
-        // SAFETY: the context is current on this thread only.
-        let mut renderer =
-            unsafe { GlesRenderer::new(context) }.map_err(|e| err("gles")(e.to_string()))?;
+        let (mut renderer, robust) =
+            create_renderer(&egl_display).map_err(|e| err("egl/gles renderer")(e))?;
         let reset_injection = crate::gpu_reset::ProofResetInjection::from_env()
             .map_err(|error| err("gpu reset proof injection")(error))?;
         let keep_scanout_mapped =

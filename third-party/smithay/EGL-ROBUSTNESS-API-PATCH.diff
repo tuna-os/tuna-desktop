@@ -117,7 +117,7 @@ diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
 index 94e62a881..5f4405adb 100644
 --- a/src/backend/renderer/gles/mod.rs
 +++ b/src/backend/renderer/gles/mod.rs
-@@ -1965,2 +1965,31 @@ impl GlesRenderer {
+@@ -1965,5 +1965,34 @@ impl GlesRenderer {
          Ok(func(&self.gl))
      }
 +
@@ -149,3 +149,6 @@ index 94e62a881..5f4405adb 100644
 +            })
 +        })
 +    }
+ 
+     /// Build the mipmap chain of `texture` from its level 0 (`glGenerateMipmap`).
+     ///

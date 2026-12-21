@@ -434,7 +434,6 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd \
     TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
-    TUNA_PROOF_INJECT_GPU_RESET=45 \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-smoke \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$LOG" 2>&1 7>&- &
 COMP_PID=$!
@@ -454,56 +453,6 @@ until [ -s "$CSTATE" ] && jq -e '(.layers | any(.namespace == "tuna-panel")) and
     sleep 0.2
 done
 pass D-SHELL "shell connected (pid $(jq .shell.pid "$CSTATE"))"
-
-# Keep a native client presenting across the reset, not just after it: this
-# proves that recovery preserves an already-mapped surface and its callbacks.
-timeout 70s env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-smoke \
-    "$ARTIFACTS/frame-pacer/tuna-frame-pacer" --endurance-seconds 60 \
-    >"$ARTIFACTS/gpu-reset-presentation.jsonl" \
-    2>"$ARTIFACTS/gpu-reset-presentation.stderr" &
-RESET_CLIENT_PID=$!
-end=$(($(date +%s) + 20))
-until jq -e 'any(.windows[]?; .app_id == "org.tuna.FramePacer")' "$CSTATE" >/dev/null 2>&1; do
-    kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited before the reset client mapped"
-    kill -0 "$RESET_CLIENT_PID" 2>/dev/null || fail D-GPU-RESET "native client exited before mapping"
-    [ "$(date +%s)" -le "$end" ] || fail D-GPU-RESET "native client did not map before the injected reset"
-    sleep 0.1
-done
-reset_frames_before=$(jq -er '.rendered_frames' "$CSTATE")
-# The reset injection is gated by TUNA_COMPOSITOR_STATE. The 45 s delay gives
-# the client time to map even on a cold CI runner before the reset is injected.
-end=$(($(date +%s) + 60))
-until grep -q 'tuna-compositor: drm: gpu reset: recovered (status=innocent, robust=' "$LOG"; do
-    kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited before GPU reset recovery"
-    kill -0 "$RESET_CLIENT_PID" 2>/dev/null || fail D-GPU-RESET "native client stopped before GPU reset recovery"
-    [ "$(date +%s)" -le "$end" ] || fail D-GPU-RESET "the injected GPU reset was not recovered"
-    sleep 0.1
-done
-kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited after recovery"
-jq -e 'any(.windows[]?; .app_id == "org.tuna.FramePacer")' "$CSTATE" >/dev/null 2>&1 ||
-    fail D-GPU-RESET "mapped native client disappeared during GPU reset recovery"
-end=$(($(date +%s) + 10))
-until [ "$(jq -er '.rendered_frames' "$CSTATE")" -gt "$reset_frames_before" ]; do
-    kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited after recovery"
-    kill -0 "$RESET_CLIENT_PID" 2>/dev/null || fail D-GPU-RESET "native client stopped before the first recovered frame"
-    [ "$(date +%s)" -le "$end" ] || fail D-GPU-RESET "frame counter did not advance after recovery"
-    sleep 0.1
-done
-wait "$RESET_CLIENT_PID" || fail D-GPU-RESET "native client did not keep presenting across the injected reset"
-RESET_CLIENT_PID=""
-python3 - "$ARTIFACTS/gpu-reset-presentation.jsonl" <<'PY' ||
-    fail D-GPU-RESET "invalid native presentation trace across reset"
-import json
-import sys
-with open(sys.argv[1], encoding="utf-8") as stream:
-    rows = [json.loads(line) for line in stream]
-complete = [row for row in rows if row.get("kind") == "complete"]
-assert len(complete) == 1
-assert complete[0]["requested_s"] == 60 and complete[0]["presented_total"] >= 240
-assert any(row.get("kind") == "presentation-batch" and row.get("frames") for row in rows)
-PY
-kill -0 "$COMP_PID" 2>/dev/null || fail D-GPU-RESET "compositor exited after recovery"
-pass D-GPU-RESET "injected Innocent reset recovered; compositor stayed alive and the already-mapped native client kept presenting"
 
 # Explicit sync (P-SY-09): the renderer on vkms has no timeline syncobjs,
 # so, as Mutter, the compositor creates no wp_linux_drm_syncobj_manager_v1
@@ -678,6 +627,82 @@ if [ -z "$frames" ] || [ "$frames" -lt 240 ]; then
 fi
 if grep -q panicked "$LOG"; then fail D-NOPANIC "panic in compositor log"; fi
 pass D-NOPANIC "no panic"
+# D-GPU-RESET (#1639): a dedicated session, so the reset client's frames count
+# toward neither D-IDLE nor D-INPUT-AT-STARTUP. A proof-injected GPU reset
+# rebuilds the renderer while a native client stays mapped and presenting.
+RESET_LOG="$ARTIFACTS/compositor-gpu-reset.log"
+CSTATE="$ARTIFACTS/compositor-state-gpu-reset.json"
+RESET_RECOVERED='tuna-compositor: drm: gpu reset: recovered (status=innocent, robust='
+env -u DISPLAY -u WAYLAND_DISPLAY \
+    XDG_RUNTIME_DIR="$RUNTIME" \
+    XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_PROOF_INJECT_GPU_RESET=15 \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-reset \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$RESET_LOG" 2>&1 &
+COMP_PID=$!
+end=$(($(date +%s) + 30))
+until [ -s "$CSTATE" ] && jq -e '(.layers | any(.namespace == "tuna-panel")) and .shell.pid != null' "$CSTATE" >/dev/null 2>&1; do
+    kill -0 "$COMP_PID" 2>/dev/null || { LOG="$RESET_LOG"; fail D-GPU-RESET "compositor exited before the shell connected"; }
+    [ "$(date +%s)" -le "$end" ] || { LOG="$RESET_LOG"; fail D-GPU-RESET "shell never mapped its panel"; }
+    sleep 0.2
+done
+timeout 45s env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-reset \
+    "$ARTIFACTS/frame-pacer/tuna-frame-pacer" --endurance-seconds 30 \
+    >"$ARTIFACTS/gpu-reset-presentation.jsonl" \
+    2>"$ARTIFACTS/gpu-reset-presentation.stderr" &
+RESET_CLIENT_PID=$!
+end=$(($(date +%s) + 20))
+until jq -e 'any(.windows[]?; .app_id == "org.tuna.FramePacer")' "$CSTATE" >/dev/null 2>&1; do
+    kill -0 "$COMP_PID" 2>/dev/null || { LOG="$RESET_LOG"; fail D-GPU-RESET "compositor exited before the reset client mapped"; }
+    kill -0 "$RESET_CLIENT_PID" 2>/dev/null || { LOG="$RESET_LOG"; fail D-GPU-RESET "native client exited before mapping"; }
+    [ "$(date +%s)" -le "$end" ] || { LOG="$RESET_LOG"; fail D-GPU-RESET "native client did not map in 20 s"; }
+    sleep 0.1
+done
+if grep -q "$RESET_RECOVERED" "$RESET_LOG"; then
+    LOG="$RESET_LOG"
+    fail D-GPU-RESET "the reset was recovered before the client window mapped; the proof would not cover a mapped surface"
+fi
+end=$(($(date +%s) + 45))
+until grep -q "$RESET_RECOVERED" "$RESET_LOG"; do
+    kill -0 "$COMP_PID" 2>/dev/null || { LOG="$RESET_LOG"; fail D-GPU-RESET "compositor exited before GPU reset recovery"; }
+    kill -0 "$RESET_CLIENT_PID" 2>/dev/null || { LOG="$RESET_LOG"; fail D-GPU-RESET "native client stopped before GPU reset recovery"; }
+    [ "$(date +%s)" -le "$end" ] || { LOG="$RESET_LOG"; fail D-GPU-RESET "the injected GPU reset was not recovered in 45 s"; }
+    sleep 0.1
+done
+# Read the counter only after recovery: a frame must follow the reset.
+reset_frames_after=$(jq -er '.rendered_frames' "$CSTATE")
+end=$(($(date +%s) + 10))
+until [ "$(jq -er '.rendered_frames' "$CSTATE" 2>/dev/null || echo 0)" -gt "$reset_frames_after" ]; do
+    kill -0 "$COMP_PID" 2>/dev/null || { LOG="$RESET_LOG"; fail D-GPU-RESET "compositor exited after recovery"; }
+    [ "$(date +%s)" -le "$end" ] || { LOG="$RESET_LOG"; fail D-GPU-RESET "no frame was rendered within 10 s of recovery"; }
+    sleep 0.1
+done
+[ "$(grep -c "$RESET_RECOVERED" "$RESET_LOG")" -eq 1 ] ||
+    { LOG="$RESET_LOG"; fail D-GPU-RESET "expected exactly one recovered line"; }
+jq -e 'any(.windows[]?; .app_id == "org.tuna.FramePacer")' "$CSTATE" >/dev/null 2>&1 ||
+    { LOG="$RESET_LOG"; fail D-GPU-RESET "mapped native client disappeared during GPU reset recovery"; }
+wait "$RESET_CLIENT_PID" ||
+    { LOG="$RESET_LOG"; fail D-GPU-RESET "native client did not keep presenting across the injected reset"; }
+RESET_CLIENT_PID=""
+python3 - "$ARTIFACTS/gpu-reset-presentation.jsonl" <<'PY' ||
+    { LOG="$RESET_LOG"; fail D-GPU-RESET "invalid native presentation trace across reset"; }
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    rows = [json.loads(line) for line in stream]
+complete = [row for row in rows if row.get("kind") == "complete"]
+assert len(complete) == 1
+assert complete[0]["requested_s"] == 30 and complete[0]["presented_total"] >= 240
+assert any(row.get("kind") == "presentation-batch" and row.get("frames") for row in rows)
+PY
+kill -0 "$COMP_PID" 2>/dev/null || { LOG="$RESET_LOG"; fail D-GPU-RESET "compositor exited after recovery"; }
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$RESET_LOG"; then LOG="$RESET_LOG"; fail D-GPU-RESET "panic in the GPU-reset session"; fi
+pass D-GPU-RESET "injected Innocent reset recovered; compositor stayed alive, repainted, and the already-mapped native client kept presenting"
+
 # Per-output scale from GNOME's monitors.xml (#59): the same session with
 # the vkms connector set to 200 percent.
 CONNECTOR="$(sed -n 's/.*drm: output \([^ ]*\) .*/\1/p' "$LOG" | head -1)"

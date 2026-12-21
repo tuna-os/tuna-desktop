@@ -8770,7 +8770,10 @@ impl Runtime {
                 self.recovery_frame_gate.recovered(self.is_locked());
                 self.frame_owed = true;
                 send_frame_callbacks_with_tab_hidden(&self.state, &self.manager, &[], &[]);
-                result = Ok(());
+                // The pending flips were discarded, so repaint at once
+                // (lock-only while locked); a second reset is handled by
+                // the next render.
+                result = self.render_frame();
             }
         }
         if result.is_err() {
@@ -12150,7 +12153,9 @@ fn invalidate_surface_renderer_state(
             |_, _, _| TraversalAction::DoChildren(()),
             |_, states, _| {
                 if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
-                    data.lock().unwrap().clear_renderer_data();
+                    data.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear_renderer_data();
                 }
             },
             |_, _, _| true,
