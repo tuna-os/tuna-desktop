@@ -89,7 +89,6 @@ pub const HISTORY_FILE_NAME: &str = "session-active-history.json";
 pub const HISTORY_THRESHOLD_SECONDS: i64 = 14 * 7 * 24 * 60 * 60;
 /// `LIMIT_UPCOMING_NOTIFICATION_TIME_SECONDS`: warn 10 min before the limit.
 pub const LIMIT_UPCOMING_NOTIFICATION_SECONDS: i64 = 10 * 60;
-#[allow(dead_code)]
 pub const PARENTAL_LIMIT_WARNING_SECONDS: i64 = 60;
 /// `GRAYSCALE_FADE_TIME_SECONDS` / `GRAYSCALE_SATURATION` for limit grayscale.
 pub const GRAYSCALE_FADE_SECONDS: f64 = 3.0;
@@ -630,7 +629,6 @@ impl ClockSample {
 /// `EstimatedTimesChanged` update. `limit_at_secs` is the estimated wall-clock
 /// deadline; `timerd_available` distinguishes a missing service from no limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct MalcontentTimerSnapshot {
     pub timerd_available: bool,
     pub session_limits_enabled: bool,
@@ -638,7 +636,6 @@ pub struct MalcontentTimerSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum ParentalLimitState {
     Disabled,
     Active,
@@ -646,31 +643,31 @@ pub enum ParentalLimitState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum ParentalLimitEvent {
     Warning { remaining_secs: i64 },
     ParentalLimitReached,
+    NoticeCleared,
 }
 
 /// Pure state for Malcontent's `login-session` estimate. The GTK shell can
 /// feed the initial method result and subsequent `EstimatedTimesChanged`
 /// signals without coupling this model to D-Bus or authentication paths.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct ParentalLimitSource {
     snapshot: MalcontentTimerSnapshot,
     state: ParentalLimitState,
     warning_emitted: bool,
+    notice_clear_pending: bool,
     fallback_logged: bool,
 }
 
-#[allow(dead_code)]
 impl ParentalLimitSource {
     pub fn new(snapshot: MalcontentTimerSnapshot) -> Self {
         let mut source = Self {
             snapshot,
             state: ParentalLimitState::Disabled,
             warning_emitted: false,
+            notice_clear_pending: false,
             fallback_logged: false,
         };
         source.apply_snapshot(snapshot);
@@ -706,16 +703,32 @@ impl ParentalLimitSource {
     /// reaches or crosses 60 seconds remaining, provided the deadline has not
     /// passed; the reached event fires only on entering the limit.
     pub fn poll(&mut self, now_secs: i64) -> Vec<ParentalLimitEvent> {
+        if self.state == ParentalLimitState::Active {
+            if let Some(limit_at_secs) = self.snapshot.limit_at_secs {
+                if now_secs >= limit_at_secs {
+                    self.state = ParentalLimitState::ParentalLimitReached;
+                    self.warning_emitted = false;
+                    self.notice_clear_pending = false;
+                    return vec![ParentalLimitEvent::ParentalLimitReached];
+                }
+                if self.warning_emitted
+                    && limit_at_secs.saturating_sub(now_secs) > PARENTAL_LIMIT_WARNING_SECONDS
+                {
+                    self.warning_emitted = false;
+                    return vec![ParentalLimitEvent::NoticeCleared];
+                }
+            }
+        }
+        if self.notice_clear_pending {
+            self.notice_clear_pending = false;
+            return vec![ParentalLimitEvent::NoticeCleared];
+        }
         if self.state != ParentalLimitState::Active {
             return Vec::new();
         }
         let Some(limit_at_secs) = self.snapshot.limit_at_secs else {
             return Vec::new();
         };
-        if now_secs >= limit_at_secs {
-            self.state = ParentalLimitState::ParentalLimitReached;
-            return vec![ParentalLimitEvent::ParentalLimitReached];
-        }
         let remaining_secs = limit_at_secs.saturating_sub(now_secs);
         if !self.warning_emitted && remaining_secs <= PARENTAL_LIMIT_WARNING_SECONDS {
             self.warning_emitted = true;
@@ -728,7 +741,16 @@ impl ParentalLimitSource {
     pub fn estimated_times_changed(&mut self, snapshot: MalcontentTimerSnapshot, now_secs: i64) {
         let previous_limit = self.snapshot.limit_at_secs;
         let was_locked = self.state == ParentalLimitState::ParentalLimitReached;
+        let warning_was_emitted = self.warning_emitted;
         self.apply_snapshot(snapshot);
+        if warning_was_emitted
+            && (self.state != ParentalLimitState::Active
+                || snapshot.limit_at_secs.is_none_or(|limit_at_secs| {
+                    limit_at_secs.saturating_sub(now_secs) > PARENTAL_LIMIT_WARNING_SECONDS
+                }))
+        {
+            self.notice_clear_pending = true;
+        }
         if was_locked
             && self.state != ParentalLimitState::Disabled
             && snapshot
@@ -2581,7 +2603,6 @@ pub fn dispatch_screen_time(
     }
 }
 
-#[cfg(not(test))]
 fn dispatch_parental_limit(
     hooks: &ShellHooks,
     resident: &mut Option<u64>,
@@ -2612,6 +2633,13 @@ fn dispatch_parental_limit(
                 allow_skip: false,
                 allow_take: false,
             },
+            ParentalLimitEvent::NoticeCleared => {
+                if let Some(id) = resident.take() {
+                    eprintln!("tuna-shell-gtk: wellbeing: parental notice {id} removed");
+                    (hooks.remove_notice)(id);
+                }
+                continue;
+            }
         };
         let replaces = *resident;
         *resident = (hooks.post_notice)(
@@ -3182,6 +3210,73 @@ mod tests {
             source.poll(T0 + 41),
             vec![ParentalLimitEvent::Warning { remaining_secs: 59 }]
         );
+    }
+
+    #[test]
+    fn parental_limit_clears_warning_when_estimate_is_removed() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        assert_eq!(
+            source.poll(T0 + 40),
+            vec![ParentalLimitEvent::Warning { remaining_secs: 60 }]
+        );
+
+        source.estimated_times_changed(parental_snapshot(true, true, None), T0 + 40);
+
+        assert_eq!(
+            source.poll(T0 + 40),
+            vec![ParentalLimitEvent::NoticeCleared],
+            "removing an active estimate must clear its resident warning"
+        );
+    }
+
+    #[test]
+    fn parental_limit_clears_warning_when_deadline_moves_outside_warning_window() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        assert_eq!(
+            source.poll(T0 + 40),
+            vec![ParentalLimitEvent::Warning { remaining_secs: 60 }]
+        );
+
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 200)), T0 + 40);
+
+        assert_eq!(
+            source.poll(T0 + 40),
+            vec![ParentalLimitEvent::NoticeCleared]
+        );
+        assert!(source.poll(T0 + 41).is_empty());
+    }
+
+    #[test]
+    fn parental_limit_clears_warning_when_session_limits_are_disabled() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        assert_eq!(
+            source.poll(T0 + 40),
+            vec![ParentalLimitEvent::Warning { remaining_secs: 60 }]
+        );
+
+        source.estimated_times_changed(parental_snapshot(true, false, Some(T0 + 100)), T0 + 40);
+
+        assert_eq!(
+            source.poll(T0 + 40),
+            vec![ParentalLimitEvent::NoticeCleared]
+        );
+    }
+
+    #[test]
+    fn parental_limit_dispatch_removes_cleared_warning_notice() {
+        let (hooks, seen) = recorded();
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut resident = None;
+        let warning = source.poll(T0 + 40);
+        dispatch_parental_limit(&hooks, &mut resident, &warning, false);
+        assert_eq!(resident, Some(41));
+
+        source.estimated_times_changed(parental_snapshot(true, true, None), T0 + 40);
+        let cleared = source.poll(T0 + 40);
+        dispatch_parental_limit(&hooks, &mut resident, &cleared, false);
+
+        assert_eq!(resident, None);
+        assert_eq!(seen.removals.borrow().as_slice(), &[41]);
     }
 
     #[test]
