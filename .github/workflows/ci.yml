@@ -1280,6 +1280,10 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
+      - name: Test GNOME 51 reference capture tooling
+        run: |
+          bash scripts/lib/tuna-gnome-reference-tests.sh
+          node --input-type=module --check < tests/gnome-reference/workspace-motion.js
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
