@@ -113,3 +113,39 @@ index 25724f0dd..b63555202 100644
  /// SAFETY: Only thing unsafe here is the `Box<dyn Any>`, which are the textures.
  /// Those are guarded by our Renderers handling thread-safety and the `ContextId`.
  /// Theoretically a renderer could be thread-safe, but its texture type isn't, but that is **very** theoretical.
+diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
+index 94e62a881..5f4405adb 100644
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -1965,2 +1965,31 @@ impl GlesRenderer {
+         Ok(func(&self.gl))
+     }
++
++    /// Query the active context's graphics reset status when robustness is
++    /// supported. The raw status is returned so callers can interpret the
++    /// GL version or extension-specific values they support.
++    pub fn graphics_reset_status(&mut self) -> Result<Option<u32>, GlesError> {
++        self.with_context(|_| {
++            [
++                b"glGetGraphicsResetStatus\0".as_slice(),
++                b"glGetGraphicsResetStatusKHR\0",
++                b"glGetGraphicsResetStatusEXT\0",
++            ]
++            .into_iter()
++            .find_map(|symbol| {
++                let symbol = std::ffi::CStr::from_bytes_with_nul(symbol).ok()?;
++                // SAFETY: with_context made this renderer's EGL context current,
++                // and symbol is a static, NUL-terminated GL entry-point name.
++                let address = unsafe { ffi_egl::GetProcAddress(symbol.as_ptr()) };
++                if address.is_null() {
++                    return None;
++                }
++                // SAFETY: all supported reset-status entry points have this
++                // no-argument GLenum signature.
++                let get_status: unsafe extern "system" fn() -> u32 =
++                    unsafe { mem::transmute(address) };
++                // SAFETY: the function pointer was resolved for this active GL context.
++                Some(unsafe { get_status() })
++            })
++        })
++    }

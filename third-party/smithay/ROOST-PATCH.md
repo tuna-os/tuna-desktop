@@ -43,8 +43,10 @@ EGLContext::is_robust reports whether robustness was requested; displays
 without the extension retain the existing context attributes and report false.
 RendererSurfaceState's additive clear_renderer_data API drops renderer-owned
 textures and context bookkeeping while retaining the committed Wayland buffer
-for re-import. Existing constructors are unchanged. The isolated source diff
-is retained in
+for re-import. GlesRenderer::graphics_reset_status safely queries the
+core/KHR/EXT reset-status entry points within its active EGL context, keeping
+the raw function-pointer boundary inside Smithay. Existing constructors are
+unchanged. The isolated source diff is retained in
 EGL-ROBUSTNESS-API-PATCH.diff.
 
 Issue #346 additionally changes src/input/keyboard/mod.rs. The additive

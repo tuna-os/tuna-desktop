@@ -962,6 +962,8 @@ pub enum RuntimeError {
     Loop(String),
     /// Client dispatch or frame production failed.
     Dispatch(String),
+    /// A typed GLES context activation error reported EGL_CONTEXT_LOST.
+    ContextLostDispatch(String),
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -971,18 +973,69 @@ impl std::fmt::Display for RuntimeError {
             Self::Socket(e) => write!(f, "nested socket failed: {e}"),
             Self::Loop(e) => write!(f, "event loop failed: {e}"),
             Self::Dispatch(e) => write!(f, "client dispatch failed: {e}"),
+            Self::ContextLostDispatch(e) => write!(f, "client dispatch failed: {e}"),
         }
     }
 }
 
 impl std::error::Error for RuntimeError {}
 
+#[cfg(test)]
+mod context_lost_error_tests {
+    use super::{runtime_error_is_context_lost, runtime_gles_error};
+    use smithay::backend::{
+        egl::{EGLError, MakeCurrentError},
+        renderer::gles::GlesError,
+    };
+
+    #[test]
+    fn context_activation_error_wrapping_egl_context_lost_triggers_recovery() {
+        let error =
+            GlesError::ContextActivationError(MakeCurrentError::from(EGLError::ContextLost));
+        assert_eq!(error.to_string(), "Failed to active egl context");
+
+        assert!(runtime_error_is_context_lost(&runtime_gles_error(error)));
+    }
+}
+
 fn runtime_error_is_context_lost(error: &RuntimeError) -> bool {
-    matches!(error, RuntimeError::Dispatch(message) if error_message_is_context_lost(message))
+    matches!(error, RuntimeError::ContextLostDispatch(_))
+        || matches!(error, RuntimeError::Dispatch(message) if error_message_is_context_lost(message))
 }
 
 fn error_message_is_context_lost(message: &str) -> bool {
     message.contains("ContextLost") || message.contains("power management event has occurred")
+}
+
+fn runtime_gles_error(error: smithay::backend::renderer::gles::GlesError) -> RuntimeError {
+    let message = error.to_string();
+    if gles_error_is_context_lost(&error) {
+        RuntimeError::ContextLostDispatch(message)
+    } else {
+        RuntimeError::Dispatch(message)
+    }
+}
+
+fn runtime_swap_buffers_error(error: smithay::backend::SwapBuffersError) -> RuntimeError {
+    let message = error.to_string();
+    if matches!(error, smithay::backend::SwapBuffersError::ContextLost(_)) {
+        RuntimeError::ContextLostDispatch(message)
+    } else {
+        RuntimeError::Dispatch(message)
+    }
+}
+
+fn gles_error_is_context_lost(error: &smithay::backend::renderer::gles::GlesError) -> bool {
+    if !matches!(
+        error,
+        smithay::backend::renderer::gles::GlesError::ContextActivationError(_)
+    ) {
+        return false;
+    }
+    let source = std::error::Error::source(error)
+        .and_then(std::error::Error::source)
+        .and_then(|error| error.downcast_ref::<smithay::backend::egl::EGLError>());
+    matches!(source, Some(smithay::backend::egl::EGLError::ContextLost))
 }
 
 /// AT-SPI focus and caret for the magnifier (#349): the arrival number
@@ -9036,8 +9089,7 @@ impl Runtime {
                         "nested_bind_end",
                         format_args!("ok={}", bound.is_ok()),
                     );
-                    let (renderer, mut framebuffer) =
-                        bound.map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    let (renderer, mut framebuffer) = bound.map_err(runtime_swap_buffers_error)?;
                     let view = View {
                         offset: (0, 0),
                         scale: self.scale,
@@ -9298,7 +9350,7 @@ impl Runtime {
                         // stay top-down.
                         let mut frame = renderer
                             .render(&mut framebuffer, size, Transform::Flipped180)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(runtime_gles_error)?;
                         if !admit_background_blur(
                             &mut frame,
                             &mut self.state.protocols.background_effects,
@@ -9316,7 +9368,7 @@ impl Runtime {
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
                                 )
-                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                             _ => {
@@ -9338,7 +9390,7 @@ impl Runtime {
                                     &previews,
                                 )?;
                                 crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                    .map_err(runtime_gles_error)?;
                                 drew
                             }
                         };
@@ -9353,7 +9405,7 @@ impl Runtime {
                             "nested_finish_end",
                             format_args!("ok={}", finished.is_ok()),
                         );
-                        let _ = finished.map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let _ = finished.map_err(runtime_gles_error)?;
                         let content_roots = roots.len()
                             - usize::from(lock_surface.is_some())
                             - usize::from(presented_cursor.is_some());
@@ -9785,14 +9837,14 @@ impl Runtime {
                         } else {
                             renderer.bind(&mut dmabuf)
                         }
-                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        .map_err(runtime_gles_error)?;
                         let mut frame = renderer
                             .render(
                                 &mut target,
                                 size,
                                 crate::orientation::render_transform(out.transform),
                             )
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(runtime_gles_error)?;
                         if !admit_background_blur(
                             &mut frame,
                             &mut self.state.protocols.background_effects,
@@ -9810,7 +9862,7 @@ impl Runtime {
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
                                 )
-                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                             _ => {
@@ -9836,33 +9888,27 @@ impl Runtime {
                                 // The pointer on top (no host cursor on bare
                                 // hardware); hidden while locked (#342).
                                 crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                    .map_err(runtime_gles_error)?;
                                 drew
                             }
                         };
                         cost = FrameCost::new(&drew, &elements.owners, &damage, size);
-                        frame
-                            .finish()
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?
+                        frame.finish().map_err(runtime_gles_error)?
                     };
                     let sync = if hdr {
                         // The whole scene, shell and cursor have blended in
                         // extended sRGB FP16. Encode once, after blending, into
                         // the negotiated ten-bit BT.2020/PQ scanout framebuffer.
-                        let mut target = renderer
-                            .bind(&mut dmabuf)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let mut target = renderer.bind(&mut dmabuf).map_err(runtime_gles_error)?;
                         let mut frame = renderer
                             .render(&mut target, size, Transform::Normal)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(runtime_gles_error)?;
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
                             .present(&mut frame)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
-                        frame
-                            .finish()
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?
+                            .map_err(runtime_gles_error)?;
+                        frame.finish().map_err(runtime_gles_error)?
                     } else {
                         sync
                     };
@@ -11588,8 +11634,7 @@ fn draw_scene(
             frame.override_default_tex_program(tint.program.clone(), tint.uniforms(brightness));
         }
     };
-    let error =
-        |e: smithay::backend::renderer::gles::GlesError| RuntimeError::Dispatch(e.to_string());
+    let error = runtime_gles_error;
     // Plan top to bottom (#503): each element repaints only damage that
     // no opaque element above it covers, so stacked windows and the
     // wallpaper under an opaque window are skipped.
@@ -11751,8 +11796,7 @@ fn zoom_passes(
     ),
     RuntimeError,
 > {
-    let error =
-        |e: smithay::backend::renderer::gles::GlesError| RuntimeError::Dispatch(e.to_string());
+    let error = runtime_gles_error;
     let (mut scene, mut zoom) = targets.textures(renderer, output, plan).map_err(error)?;
     let full: Rectangle<i32, smithay::utils::Physical> =
         Rectangle::from_size((plan.output.0, plan.output.1).into());

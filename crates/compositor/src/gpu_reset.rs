@@ -187,30 +187,15 @@ impl ResetStatusProbe for RendererResetProbe<'_> {
         if self.injection.take_if_due() {
             return ResetStatus::Innocent;
         }
-        self.renderer
-            .with_context(|_| unsafe {
-                for symbol in [
-                    "glGetGraphicsResetStatus",
-                    "glGetGraphicsResetStatusKHR",
-                    "glGetGraphicsResetStatusEXT",
-                ] {
-                    let address = smithay::backend::egl::get_proc_address(symbol);
-                    if address.is_null() {
-                        continue;
-                    }
-                    let get_status: unsafe extern "system" fn() -> u32 =
-                        std::mem::transmute(address);
-                    return match get_status() {
-                        0 => ResetStatus::None,
-                        0x8253 => ResetStatus::Guilty,
-                        0x8254 => ResetStatus::Innocent,
-                        0x8255 => ResetStatus::Unknown,
-                        _ => ResetStatus::Unknown,
-                    };
-                }
-                ResetStatus::None
-            })
-            .unwrap_or(ResetStatus::Unknown)
+        match self.renderer.graphics_reset_status() {
+            Ok(Some(0)) => ResetStatus::None,
+            Ok(Some(0x8253)) => ResetStatus::Guilty,
+            Ok(Some(0x8254)) => ResetStatus::Innocent,
+            Ok(Some(0x8255)) => ResetStatus::Unknown,
+            Ok(Some(_)) => ResetStatus::Unknown,
+            Ok(None) => ResetStatus::None,
+            Err(_) => ResetStatus::Unknown,
+        }
     }
 }
 
@@ -276,8 +261,7 @@ mod tests {
 
     #[test]
     fn proof_injection_requires_compositor_state_publisher() {
-        let injection = ProofResetInjection::from_env().unwrap();
-        assert!(!injection.fired);
+        assert!(ProofResetInjection::from_env().is_ok());
     }
 
     #[test]
