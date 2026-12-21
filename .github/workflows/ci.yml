@@ -3710,8 +3710,8 @@ jobs:
 
   captive-portal-report:
     name: captive-portal-report (report-only)
-    needs: [marlin-vm]
-    if: ${{ !cancelled() && needs.marlin-vm.result != 'skipped' }}
+    needs: [select-lanes, marlin-vm]
+    if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
     runs-on: *runner-light
     timeout-minutes: 10
     permissions:
@@ -4321,14 +4321,15 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
+    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
