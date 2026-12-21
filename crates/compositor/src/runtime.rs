@@ -9410,7 +9410,9 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let output_tint = if out.tint_fallback {
+                    let output_tint = if hdr {
+                        plain_tint.as_ref()
+                    } else if out.tint_fallback {
                         night_tint.as_ref()
                     } else {
                         plain_tint.as_ref()
@@ -9770,7 +9772,7 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present(&mut frame)
+                            .present_with_night_light(&mut frame, night_gains)
                             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                         frame
                             .finish()
