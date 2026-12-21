@@ -4,9 +4,10 @@
 //! Today the shell owns every extension's socket pair, so a shell
 //! restart kills every extension. In the split design a small
 //! `tuna-extension-broker` process owns the extension processes and
-//! their [`Session`]s; the shell connects to it over an inherited
-//! socket, receives a full [`ToShell::Snapshot`] of current
-//! contributions, then [`ToShell`] deltas and notifications. Presses,
+//! their [`Session`]s; the shell uses an initial inherited socket, or
+//! reconnects over the session's Unix socket, and receives a full
+//! [`ToShell::Snapshot`] of current contributions, then [`ToShell`]
+//! deltas and notifications. Presses,
 //! menu choices and notification actions flow back as [`FromShell`] and
 //! are routed by [`Hub::route`] through the same session checks as before.
 //!
@@ -69,8 +70,8 @@ pub struct ExtensionState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FromShell {
-    /// Ask for the full state after a shell reconnects to its inherited
-    /// link. This replaces any state the shell retained locally.
+    /// Ask for the full state on a live link when the shell needs to
+    /// resynchronize. A new connection receives a snapshot automatically.
     Reconnect,
     Press {
         extension: String,

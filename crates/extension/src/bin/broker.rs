@@ -7,7 +7,8 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::thread;
@@ -26,6 +27,7 @@ const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);
 const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(HELLO_TIMEOUT_SECONDS);
+const RECONNECT_SOCKET_ENV: &str = "TUNA_EXTENSION_BROKER_SOCKET";
 
 struct Arguments {
     manifests: Vec<PathBuf>,
@@ -150,6 +152,7 @@ impl Extension {
 
 struct Broker {
     link: UnixStream,
+    reconnect_listener: ReconnectListener,
     link_reader: FrameReader,
     link_writer: FrameQueue,
     pending_notifications: FrameQueue,
@@ -161,11 +164,59 @@ struct Broker {
     last_extension_frame: Instant,
 }
 
+struct ReconnectListener {
+    listener: UnixListener,
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl ReconnectListener {
+    fn from_env() -> Result<Self, String> {
+        let path = std::env::var_os(RECONNECT_SOCKET_ENV)
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                format!("{RECONNECT_SOCKET_ENV} must name the shell reconnect socket")
+            })?;
+        if !path.is_absolute() {
+            return Err(format!("{RECONNECT_SOCKET_ENV} must be an absolute path"));
+        }
+        let listener = UnixListener::bind(&path)
+            .map_err(|e| format!("cannot bind shell reconnect socket {}: {e}", path.display()))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("cannot configure shell reconnect socket: {e}"))?;
+        let metadata = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("cannot inspect shell reconnect socket: {e}"))?;
+        Ok(Self {
+            listener,
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+}
+
+impl Drop for ReconnectListener {
+    fn drop(&mut self) {
+        if let Ok(metadata) = std::fs::symlink_metadata(&self.path) {
+            if metadata.dev() == self.device && metadata.ino() == self.inode {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
 impl Broker {
-    fn new(link: UnixStream, manifests: Vec<Manifest>) -> Self {
+    fn new(
+        link: UnixStream,
+        reconnect_listener: ReconnectListener,
+        manifests: Vec<Manifest>,
+    ) -> Self {
         let now = Instant::now();
         let mut broker = Self {
             link,
+            reconnect_listener,
             link_reader: FrameReader::new(),
             link_writer: FrameQueue::default(),
             pending_notifications: FrameQueue::default(),
@@ -281,6 +332,7 @@ impl Broker {
             let now = Instant::now();
             self.restart_due(now);
             self.poll_extensions(now);
+            self.accept_reconnect();
             self.poll_link();
             if !self.link_closed {
                 if let Err(error) = self.link_writer.flush(&mut self.link) {
@@ -292,6 +344,30 @@ impl Broker {
                 self.send_snapshot();
             }
             thread::sleep(LOOP_DELAY);
+        }
+    }
+
+    fn accept_reconnect(&mut self) {
+        if !self.link_closed {
+            return;
+        }
+        match self.reconnect_listener.listener.accept() {
+            Ok((link, _)) => {
+                if let Err(error) = link.set_nonblocking(true) {
+                    eprintln!("tuna-extension-broker: reconnect socket setup failed: {error}");
+                    return;
+                }
+                self.link = link;
+                self.link_reader = FrameReader::new();
+                self.link_writer = FrameQueue::default();
+                self.pending_notifications = FrameQueue::default();
+                self.snapshot_sent = false;
+                self.link_closed = false;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => {
+                eprintln!("tuna-extension-broker: reconnect accept failed: {error}");
+            }
         }
     }
 
@@ -573,11 +649,12 @@ fn run() -> Result<(), String> {
         }
     }
 
+    let reconnect_listener = ReconnectListener::from_env()?;
     let link = shell_link_from_stdin()?;
     link.set_nonblocking(true)
         .map_err(|e| format!("cannot configure shell-link stdin: {e}"))?;
 
-    let mut broker = Broker::new(link, manifests);
+    let mut broker = Broker::new(link, reconnect_listener, manifests);
     broker.run();
     Ok(())
 }

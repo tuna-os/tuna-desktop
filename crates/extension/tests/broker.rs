@@ -126,10 +126,12 @@ fn broker_keeps_extension_pid_across_shell_reconnect() {
     let dir = tempdir().unwrap();
     let manifest = manifest(dir.path());
     let pid_file = dir.path().join("extension.pid");
+    let socket_path = dir.path().join("broker.sock");
     let (broker_end, mut shell_end_1) = UnixStream::pair().unwrap();
     let mut command = Command::new(BROKER);
     command
         .arg(manifest)
+        .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
         .stdin(Stdio::from(OwnedFd::from(broker_end)))
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -159,14 +161,13 @@ fn broker_keeps_extension_pid_across_shell_reconnect() {
         "snapshot did not include Hello's toggle: {extensions:?}"
     );
 
-    let mut shell_end_2 = shell_end_1.try_clone().unwrap();
     drop(shell_end_1);
     assert_eq!(broker.0.id(), broker_pid);
     assert!(broker.0.try_wait().unwrap().is_none(), "broker exited");
     assert_eq!(wait_for_pid(&pid_file), extension_pid);
     assert!(PathBuf::from(format!("/proc/{extension_pid}")).exists());
 
-    write(&mut shell_end_2, &FromShell::Reconnect);
+    let mut shell_end_2 = UnixStream::connect(&socket_path).unwrap();
     let snapshot: ToShell = read(&mut shell_end_2, &mut reader);
     let ToShell::Snapshot { extensions } = snapshot else {
         panic!("reconnect did not receive a fresh snapshot");
@@ -226,6 +227,10 @@ fn broker_restarts_an_extension_that_never_sends_hello() {
     let (broker_end, _shell_end) = UnixStream::pair().unwrap();
     let child = Command::new(BROKER)
         .arg(manifest)
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
         .stdin(Stdio::from(OwnedFd::from(broker_end)))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -250,6 +255,10 @@ fn broker_delivers_notifications_and_routes_their_actions() {
     let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
     let child = Command::new(BROKER)
         .arg(manifest)
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
         .stdin(Stdio::from(OwnedFd::from(broker_end)))
         .stdout(Stdio::null())
         .stderr(Stdio::null())

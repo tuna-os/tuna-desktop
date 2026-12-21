@@ -33,10 +33,12 @@ in 60 s with 1, 2, 4 s backoff, then off for the session
 (`RestartBudget`). The broker is not a trusted identity of its own: it
 runs as the user, as the shell does ([ADR 0010](0010-same-uid-trusted-identity.md)).
 
-**Link.** The shell connects over a socket the supervisor creates and
-inherits into both processes (the extensions' own pattern: no path, no
-listener to claim). Frames are the existing length-prefixed JSON
-(`protocol::write_frame`). Types live in `tuna_extension::link`:
+**Link.** The session gives the broker an initial shell socket inherited
+on stdin, and configures `TUNA_EXTENSION_BROKER_SOCKET` to a
+session-owned Unix socket path. The broker listens there for a fresh
+shell endpoint after a shell restart; each accepted connection receives
+a full snapshot before deltas. Frames are the existing length-prefixed
+JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 
 - Broker to shell: `Snapshot` (every extension, its availability and
   contributions) as the first frame on every connection, then `Upsert`,
@@ -81,20 +83,21 @@ restart the shell is in grace, then shows a fresh snapshot.
 - The shell loses direct access to the extension's `Session`; anything it
   reads from one today (granted capabilities, tray supersession, notices)
   must be added to the link before the in-shell broker is removed.
-- A same-UID process that can reach the inherited socket can press rows;
-  the socket is never on a filesystem path.
+- A same-UID process that can reach the reconnect socket can press rows;
+  its path is owned by the session runtime.
 
 ## Status of the work
 
 The toolkit-free `tuna-extension-broker` binary now lives in
 `crates/extension/src/bin/broker.rs`. It launches and supervises
 extensions, owns their sessions, sends a snapshot and deltas over its
-shell link, inherited on stdin, and answers a reconnect with a fresh
-snapshot. It is not wired into `tuna-shell-gtk`: the shell still uses its
-in-process broker, so default behavior is unchanged. Shell wiring and
-session supervision remain follow-up work. Evidence:
+initial shell link inherited on stdin, and accepts a fresh shell endpoint
+at `TUNA_EXTENSION_BROKER_SOCKET` with a fresh snapshot. It is not wired
+into `tuna-shell-gtk`: the shell still uses its in-process broker, so
+default behavior is unchanged. Shell wiring and session supervision
+remain follow-up work. Evidence:
 `crates/extension/tests/broker.rs` (the real binary keeps the broker and
-hello extension PIDs stable across a shell reconnect, restores the
-toggle contribution, and routes a press back to that process),
+hello extension PIDs stable across a fresh shell connection, restores
+the toggle contribution, and routes a press back to that process),
 `crates/extension/tests/link.rs`, and the unit tests in `link.rs`
 (grace, finite budget).
