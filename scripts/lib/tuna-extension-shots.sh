@@ -52,7 +52,10 @@ port_start() {
         printf 'exec "%s"\n' "$port_bin"
     } >"$port_dir/wrapper"
     chmod +x "$port_dir/wrapper"
-    sed "s|^exec = .*|exec = \"$port_dir/wrapper\"|" \
+    # A sandboxed port is granted its manifest's needs only: add the
+    # wrapper, stand-ins and keyfile settings, and the built binary.
+    sed -e "s|^exec = .*|exec = \"$port_dir/wrapper\"|" \
+        -e "s|^fs-read = \[|&\"$ARTIFACTS\", \"$(dirname "$port_bin")\", |" \
         "$ROOT/share/tuna/extensions/$port_id.toml" >"$port_manifest"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$port_id']"
 }
