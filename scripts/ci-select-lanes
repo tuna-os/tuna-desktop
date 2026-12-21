@@ -636,9 +636,6 @@ WORKFLOW_JOB_LANE = {
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
-    # A pull request's cargo test list for the ledger when check ran on
-    # Pipelines-as-Code (.tekton/check.yaml).
-    "pr-test-list": "parity-ledger",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
