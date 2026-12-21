@@ -26,8 +26,9 @@
 //!   exists (nested outputs, CRTCs without GAMMA_LUT or CTM). The
 //!   override lives for one frame only, so neutral restore is by
 //!   construction: disabled means the program is never installed.
-//!   Hardware outputs take the temperature as a CRTC gamma ramp or
-//!   CTM through [`crate::color_manager`].
+//!   SDR hardware outputs take the temperature as a CRTC gamma ramp or
+//!   CTM through [`crate::color_manager`]; BT.2100 outputs apply it to
+//!   the completed FP16 scene in linear light before PQ encoding.
 //!
 //! Schedule math runs in local time over Unix timestamps: the fixed
 //! from/to hours are local wall-clock hours and the automatic
