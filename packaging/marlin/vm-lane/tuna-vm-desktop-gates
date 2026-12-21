@@ -10,6 +10,8 @@ session-user GTK fixtures it launches from this same file:
                              asks to be minimized itself (gtk_window_minimize,
                              xdg_toplevel.set_minimized), as an app may
   --window bystander NONCE   another client, maximized, counting presses
+  --window night-light NONCE a solid-color window for installed Night Light
+                             framebuffer sampling
   --window placed NONCE CONNECTOR
                              fullscreen on the output with that connector
   --window launched NONCE    the app the shell's own app grid launches (a
@@ -55,7 +57,7 @@ SELF = "/usr/libexec/tuna-vm-desktop-gates"
 TRAY_STUB = "/usr/libexec/tuna-tray-item-stub"
 # The nested proof's StatusNotifierItem stub (scripts/lib/tuna-tray-item-stub.py).
 TRAY_TITLE, TRAY_TIP, TRAY_ROW = "Tuna Desktop Tray Probe", "Tray probe tip", "Open Probe"
-ROLES = ("main", "bystander", "placed", "launched")
+ROLES = ("main", "bystander", "placed", "launched", "night-light")
 NONCE = re.compile(r"[0-9a-f]{16,32}")
 # Mutter's work-area keys, the overview's drawn state and the workspace
 # switch records the shell gates (scripts/lib/vm_shell_gates.py) read.
@@ -205,6 +207,12 @@ def window_fixture(role, key, connector=None):
             body.append(entry)
             window.set_child(body)
             widgets = {"menu": menu, "entry": entry, "header": header}
+        elif role == "night-light":
+            window.set_default_size(480, 360)
+            swatch = Gtk.DrawingArea(content_width=480, content_height=360)
+            swatch.set_draw_func(lambda _area, context, *_: (context.set_source_rgb(204 / 255, 102 / 255, 51 / 255),
+                                                             context.paint()))
+            window.set_child(swatch)
         else:
             window.set_default_size(640, 420)
             window.set_child(Gtk.Label(label=f"Tuna VM gates {role}"))
@@ -775,6 +783,42 @@ def settings(action, size=None, locate=None):
     elif action != "get":
         raise ValueError("unknown settings action")
     return {name: call_user("gsettings", "get", "org.gnome.desktop.interface", name) for name, _ in keys}
+
+
+def night_light_settings(action, enabled=None, temperature=None):
+    schema = "org.gnome.settings-daemon.plugins.color"
+    if action == "set":
+        enabled = str(enabled).lower()
+        temperature = str(temperature)
+        if enabled not in ("true", "false") or not temperature.isdigit() or not 1000 <= int(temperature) <= 10000:
+            raise ValueError("invalid Night Light settings")
+        call_user("gsettings", "set", schema, "night-light-temperature", temperature)
+        call_user("gsettings", "set", schema, "night-light-enabled", enabled)
+    elif action == "preview":
+        call_user(
+            "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
+            "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",
+            "org.gnome.SettingsDaemon.Color.NightLightPreview", "30")
+    elif action != "get":
+        raise ValueError("unknown Night Light action")
+
+    configured_enabled = call_user("gsettings", "get", schema, "night-light-enabled")
+    configured_temperature = call_user("gsettings", "get", schema, "night-light-temperature")
+    temperature_reply = call_user(
+        "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
+        "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",
+        "org.freedesktop.DBus.Properties.Get", "org.gnome.SettingsDaemon.Color", "Temperature")
+    active_reply = call_user(
+        "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
+        "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",
+        "org.freedesktop.DBus.Properties.Get", "org.gnome.SettingsDaemon.Color", "NightLightActive")
+    match_temperature = re.search(r"<uint32 ([0-9]+)>", temperature_reply)
+    match_active = re.search(r"<(true|false)>", active_reply)
+    if match_temperature is None or match_active is None:
+        raise RuntimeError("GNOME Color returned malformed Night Light properties")
+    return {"enabled": configured_enabled == "true", "temperature": int(configured_temperature),
+            "active": match_active.group(1) == "true",
+            "current_temperature": int(match_temperature.group(1))}
 
 
 def a11y_client_gate(key):
@@ -1807,6 +1851,8 @@ def main():
         result = watch(nonce(args[0]), args[1], int(args[2]), float(args[3]), *args[4:5])
     elif action == "gates-settings":
         result = settings(*args)
+    elif action == "gates-night-light":
+        result = night_light_settings(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":

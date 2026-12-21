@@ -1,5 +1,6 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
-V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-TRAY, V-XWAYLAND, V-MULTI-OUTPUT).
+V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-TRAY, V-A11Y-CLIENT, V-NIGHT-LIGHT,
+V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -289,6 +290,19 @@ class Pixels(unittest.TestCase):
         self.assertEqual(gates.clip([-10, 790, 100, 100]), [0, 790, 90, 10])
         with self.assertRaises(gates.GateError):
             gates.changed_pixels(left, (4, 4, bytes(48)), [0, 0, 1, 1])
+
+    def test_installed_night_light_pixels_match_the_gnome_blackbody_reference(self):
+        neutral = (4, 4, bytes((200, 100, 50)) * 16)
+        expected = (200, round(100 * 0.6765), round(50 * 0.3479))
+        warm = (4, 4, bytes(expected) * 16)
+        self.assertEqual(gates.night_light_pixel_problems(neutral, warm, [1, 1, 2, 2]), [])
+        wrong = (4, 4, bytes((200, 100, 50)) * 16)
+        self.assertTrue(gates.night_light_pixel_problems(neutral, wrong, [1, 1, 2, 2]))
+
+    def test_installed_night_light_gate_is_emitted_and_served_by_the_guest(self):
+        self.assertIn("V-NIGHT-LIGHT", gates.GATES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-night-light"', source)
 
 
 class Tray(unittest.TestCase):
