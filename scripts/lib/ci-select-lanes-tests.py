@@ -85,6 +85,13 @@ class Selection(unittest.TestCase):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
         self.assertEqual(m.NEEDS["docs-shots"], ["journey", "desktop-proofs"])
 
+    def test_gnome_reference_capture_tooling_runs_desktop_proofs(self):
+        for path in ("scripts/tuna-gnome-reference",
+                     "scripts/lib/tuna-gnome-reference-tests.sh",
+                     "tests/gnome-reference/workspace-motion.js"):
+            for run in (0, 4):
+                self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",

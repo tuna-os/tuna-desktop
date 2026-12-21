@@ -78,20 +78,34 @@ USER_NAME="$(getent passwd "$(id -un)" | cut -d: -f5 | cut -d, -f1)"
 GREF_PODMAN_FLAGS="${GREF_PODMAN_FLAGS:---security-opt seccomp=unconfined --security-opt apparmor=unconfined --cap-add SYS_ADMIN}"
 read -ra gref_podman_flags <<<"$GREF_PODMAN_FLAGS"
 capture() {
+    log="$1"
     "${podman[@]}" run --rm "${gref_podman_flags[@]}" \
         -e GREF_USER_NAME="$USER_NAME" \
         -e GREF_SCRIPT="$SCRIPT" \
         -v "$ROOT/tests/gnome-reference:/gref:ro,Z" \
         -v "$ROOT/scripts/lib:/proof-lib:ro,Z" \
         -v "$OUT:/out:Z" \
-        "$IMAGE" /gref/run.sh >"$OUT/gnome-shell.log" 2>&1
+        "$IMAGE" /gref/run.sh >"$OUT/$log" 2>&1
+}
+show_log_tail() {
+    printf '::group::gnome-shell.log tail\n' >&2
+    if [ -f "$OUT/gnome-shell.log" ]; then
+        tail -n 150 "$OUT/gnome-shell.log" >&2
+    else
+        echo "gnome-shell.log is missing" >&2
+    fi
+    printf '::endgroup::\n' >&2
 }
 # A headless gnome-shell occasionally stalls at startup; one retry.
-capture || capture || {
+if capture gnome-shell.1.log; then
+    cp "$OUT/gnome-shell.1.log" "$OUT/gnome-shell.log"
+elif ! capture gnome-shell.log; then
+    show_log_tail
     echo "tuna-gnome-reference: gnome-shell failed; see $OUT/gnome-shell.log" >&2
     exit 1
-}
+fi
 grep -q "$DONE" "$OUT/gnome-shell.log" || {
+    show_log_tail
     echo "tuna-gnome-reference: capture incomplete; see $OUT/gnome-shell.log" >&2
     exit 1
 }
