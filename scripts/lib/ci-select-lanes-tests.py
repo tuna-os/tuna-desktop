@@ -228,6 +228,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
+        self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.

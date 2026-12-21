@@ -178,6 +178,8 @@ CODE_OWNED = [
     # GTK 4.14 sends no ext-background-effect region).
     ("crates/compositor/src/background_blur.rs", ["blur-parity"]),
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
+    # Scene::with_blur integrates the effect into compositor rendering.
+    ("crates/compositor/src/runtime.rs", ["blur-parity"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
