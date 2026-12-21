@@ -645,6 +645,65 @@ class StageReportTests(unittest.TestCase):
             self.assertIn('::error title=explicit-sync image-build::exit 2: 50%25 done', buffer.getvalue())
 
 
+class BuildReceiptHandoffTests(unittest.TestCase):
+    def test_build_consumes_receipt_from_staged_artifact_root(self):
+        protocols = (
+            'stable/xdg-shell/xdg-shell.xml',
+            'stable/presentation-time/presentation-time.xml',
+            'stable/linux-dmabuf/linux-dmabuf-v1.xml',
+            'staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            staged = root / 'wayland-protocols'
+            protocol_root = staged / 'protocols'
+            for relative in protocols:
+                path = protocol_root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'<protocol/>\n')
+            receipt = {
+                'file_sha256': {
+                    'protocols/' + relative: hashlib.sha256(
+                        (protocol_root / relative).read_bytes()).hexdigest()
+                    for relative in protocols
+                },
+            }
+            (staged / 'source.json').write_text(json.dumps(receipt))
+            fake_bin = root / 'bin'
+            fake_bin.mkdir()
+            scanner = fake_bin / 'wayland-scanner'
+            scanner.write_text(
+                '#!/usr/bin/env python3\n'
+                'from pathlib import Path\n'
+                'import sys\n'
+                'Path(sys.argv[-1]).write_text("generated")\n')
+            scanner.chmod(0o755)
+            pkg_config = fake_bin / 'pkg-config'
+            pkg_config.write_text('#!/bin/sh\nexit 0\n')
+            pkg_config.chmod(0o755)
+            compiler = fake_bin / 'cc'
+            compiler.write_text(
+                '#!/usr/bin/env python3\n'
+                'from pathlib import Path\n'
+                'import sys\n'
+                'Path(sys.argv[-1]).write_text("client")\n')
+            compiler.chmod(0o755)
+            output = root / 'out'
+            environment = os.environ.copy()
+            environment['PATH'] = str(fake_bin) + os.pathsep + environment['PATH']
+            environment['WAYLAND_PROTOCOLS_DIR'] = str(staged)
+            completed = subprocess.run(
+                ['bash', str(ROOT / 'scripts/tuna-explicit-sync-build'), str(output)],
+                env=environment, capture_output=True, text=True)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(
+                json.loads((output / 'protocol-source.json').read_text()), receipt)
+            self.assertTrue((output / 'native-build.json').is_file())
+            containerfile = (ROOT / 'packaging/marlin/vm-lane/Containerfile.explicit-sync').read_text()
+            self.assertIn('COPY protocol-xml/wayland-protocols /build/protocols', containerfile)
+            self.assertIn('WAYLAND_PROTOCOLS_DIR=/build/protocols', containerfile)
+
+
 class FailureRecordTests(unittest.TestCase):
     def test_guest_failure_record_passes_its_validator(self):
         import vm_guest_agent

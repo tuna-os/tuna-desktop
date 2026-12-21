@@ -5,7 +5,7 @@ COPY protocol-xml/wayland-protocols /build/protocols
 COPY scripts/tuna-explicit-sync-build /build/syncobj/tuna-explicit-sync-build
 COPY scripts/lib/tuna-explicit-sync-client.c /build/syncobj/lib/tuna-explicit-sync-client.c
 RUN pacman -S --needed --noconfirm gcc pkgconf wayland libdrm mesa libglvnd \
-    && WAYLAND_PROTOCOLS_DIR=/build/protocols/protocols \
+    && WAYLAND_PROTOCOLS_DIR=/build/protocols \
        bash /build/syncobj/tuna-explicit-sync-build /build/syncobj/out
 
 FROM ${BASE_IMAGE}

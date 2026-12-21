@@ -6,11 +6,12 @@ if [[ $# != 1 ]]; then
     exit 2
 fi
 script_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-protocol_root=${WAYLAND_PROTOCOLS_DIR:?set WAYLAND_PROTOCOLS_DIR to the staged locked Cargo package protocols directory}
+protocol_stage=${WAYLAND_PROTOCOLS_DIR:?set WAYLAND_PROTOCOLS_DIR to the staged locked Cargo package directory}
+protocol_root=$protocol_stage/protocols
 mkdir -p -- "$1"
 output_root=$(cd -- "$1" && pwd)
 rm -f -- "$output_root/native-build.json"
-cp -- "$protocol_root/../source.json" "$output_root/protocol-source.json"
+cp -- "$protocol_stage/source.json" "$output_root/protocol-source.json"
 printf '' > "$output_root/protocol-xml.sha256"
 protocols=(
     'xdg-shell:stable/xdg-shell/xdg-shell.xml'
