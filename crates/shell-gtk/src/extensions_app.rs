@@ -31,6 +31,7 @@ use std::rc::Rc;
 
 use extension_settings::{Notify, Store};
 use extensions_search::Page;
+use tuna_extension::discovery::Found;
 use tuna_extension::manifest::SettingsSpec;
 
 use gtk4 as gtk;
@@ -325,6 +326,10 @@ fn list(bus: Option<&gio::DBusConnection>) -> Vec<serde_json::Value> {
         return list;
     }
     let found = tuna_extension::discovery::discover(&tuna_extension::discovery::default_dirs());
+    fallback_list(found)
+}
+
+fn fallback_list(found: Found) -> Vec<serde_json::Value> {
     found
         .extensions
         .values()
@@ -342,6 +347,12 @@ fn list(bus: Option<&gio::DBusConnection>) -> Vec<serde_json::Value> {
                     "description": c.describe(),
                     "revoked": false,
                 })).collect::<Vec<_>>(),
+                "sandbox": m.sandbox.as_ref().map(|sandbox| serde_json::json!({
+                    "fs_read": sandbox.fs_read,
+                    "fs_write": sandbox.fs_write,
+                    "net_connect": sandbox.net_connect,
+                })),
+                "sandbox_status": "unknown",
             })
         })
         .collect()
@@ -362,6 +373,30 @@ fn state_label(state: &str) -> &'static str {
         "invalid" => "Not valid",
         _ => "",
     }
+}
+
+fn sandbox_rows(sandbox: Option<&serde_json::Value>, status: &str) -> Vec<(String, String)> {
+    let Some(sandbox) = sandbox.filter(|value| !value.is_null()) else {
+        return vec![("OS sandbox".to_owned(), "Not sandboxed".to_owned())];
+    };
+    let mut rows = vec![("OS sandbox".to_owned(), status.to_owned())];
+    for (key, title) in [
+        ("fs_read", "Filesystem read"),
+        ("fs_write", "Filesystem write"),
+        ("net_connect", "TCP connect"),
+    ] {
+        let values = sandbox
+            .get(key)
+            .and_then(|values| values.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            rows.push((title.to_owned(), values.join(", ")));
+        }
+    }
+    rows
 }
 
 /// Each installed extension's `[settings]` table, by id. Manifests
@@ -680,6 +715,15 @@ impl Ui {
             });
             row.add_row(&cap_row);
         }
+        for (title, subtitle) in sandbox_rows(item.get("sandbox"), text(item, "sandbox_status")) {
+            row.add_row(
+                &adw::ActionRow::builder()
+                    .title(title)
+                    .subtitle(subtitle)
+                    .use_markup(false)
+                    .build(),
+            );
+        }
         // Who owns each anchor the extension may decorate (one
         // decoration per anchor; the most recently enabled wins).
         for anchor in item
@@ -974,6 +1018,94 @@ fn build(app: &adw::Application) -> gtk::Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tuna_extension::discovery::{Found, Installed, Origin};
+    use tuna_extension::Manifest;
+
+    #[test]
+    fn fallback_list_includes_sandbox_needs_and_null_when_absent() {
+        let with_sandbox = Manifest::parse(
+            "id = \"org.tuna.extensions.FallbackSandbox\"\n\
+             name = \"Fallback sandbox\"\n\
+             exec = \"/bin/true\"\n\
+             api = 1\n\
+             [sandbox]\n\
+             fs-read = [\"~/Documents\"]\n\
+             fs-write = [\"$XDG_RUNTIME_DIR/example\"]\n",
+            std::path::Path::new("/x/org.tuna.extensions.FallbackSandbox.toml"),
+            true,
+        )
+        .unwrap();
+        let without_sandbox = Manifest::parse(
+            "id = \"org.tuna.extensions.FallbackPlain\"\n\
+             name = \"Fallback plain\"\n\
+             exec = \"/bin/true\"\n\
+             api = 1\n",
+            std::path::Path::new("/x/org.tuna.extensions.FallbackPlain.toml"),
+            true,
+        )
+        .unwrap();
+        let found = Found {
+            extensions: [with_sandbox, without_sandbox]
+                .into_iter()
+                .map(|manifest| {
+                    let id = manifest.id.clone();
+                    (
+                        id.clone(),
+                        Installed {
+                            manifest,
+                            path: format!("/x/{id}.toml").into(),
+                            origin: Origin::User,
+                        },
+                    )
+                })
+                .collect(),
+            problems: Vec::new(),
+        };
+        let listed = fallback_list(found);
+        let sandboxed = listed
+            .iter()
+            .find(|item| item["id"] == "org.tuna.extensions.FallbackSandbox")
+            .unwrap();
+        assert_eq!(
+            sandboxed["sandbox"],
+            serde_json::json!({
+                "fs_read": ["~/Documents"],
+                "fs_write": ["$XDG_RUNTIME_DIR/example"],
+                "net_connect": [],
+            })
+        );
+        assert_eq!(sandboxed["sandbox_status"], "unknown");
+        let plain = listed
+            .iter()
+            .find(|item| item["id"] == "org.tuna.extensions.FallbackPlain")
+            .unwrap();
+        assert!(plain["sandbox"].is_null());
+        assert_eq!(plain["sandbox_status"], "unknown");
+    }
+
+    #[test]
+    fn sandbox_rows_show_status_and_only_declared_needs() {
+        let sandbox = serde_json::json!({
+            "fs_read": ["~/Documents"],
+            "fs_write": [],
+            "net_connect": ["127.0.0.1:8384"],
+        });
+        assert_eq!(
+            sandbox_rows(Some(&sandbox), "filesystem confined, network denied"),
+            [
+                (
+                    "OS sandbox".to_owned(),
+                    "filesystem confined, network denied".to_owned()
+                ),
+                ("Filesystem read".to_owned(), "~/Documents".to_owned()),
+                ("TCP connect".to_owned(), "127.0.0.1:8384".to_owned()),
+            ]
+        );
+        assert_eq!(
+            sandbox_rows(None, "unknown"),
+            [("OS sandbox".to_owned(), "Not sandboxed".to_owned())]
+        );
+    }
 
     #[test]
     fn failed_and_busy_states_show_on_the_collapsed_row() {

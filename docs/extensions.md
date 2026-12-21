@@ -354,8 +354,7 @@ sandboxed"`):
   limit stays. The memory-hog acceptance test is not automated yet: CI has
   no systemd user manager.
 
-Not shipped yet: no `dbus-talk` key (it is refused as an unknown key), and
-the Extensions window does not list the declared needs.
+Not shipped yet: no `dbus-talk` key (it is refused as an unknown key).
 
 Needs beyond the default are declared in the manifest. The keys are
 append-only and unknown keys are still refused:
