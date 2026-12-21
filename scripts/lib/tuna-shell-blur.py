@@ -4,7 +4,8 @@
 Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
-off-overview, on, overview, near, on-again and off-again (run-shell.sh),
+off-overview, on, overview, near, on-again, parts, parts-menu and off-again
+(run-shell.sh),
 plus datemenu, banner and banner-off,
 shell-compositor.log (with the shell's
 WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the
@@ -34,6 +35,8 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       and white text keeps 4.5:1 on it; Blur my
                       Shell's popup blur-notifications false removes the
                       region
+  G-SHELL-BLUR-PART-STYLES the panel and its date-menu popup render their
+                      distinct red and green Blur my Shell pipelines
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
 Exits nonzero when a gate fails.
 """
@@ -43,7 +46,10 @@ from pathlib import Path
 
 from PIL import Image
 
-STEPS = ("off", "off-overview", "on", "overview", "near", "on-again", "off-again")
+STEPS = (
+    "off", "off-overview", "on", "overview", "near", "on-again", "parts",
+    "parts-menu", "off-again",
+)
 # A bar pixel this dark is GNOME's opaque black bar (no glyph near it).
 BLACK = 8
 # Mean step between neighbouring pixels: blurred stripes stay under it,
@@ -77,7 +83,7 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off")
+EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu")
 
 
 def luminance(value):
@@ -121,6 +127,19 @@ def region_stats(image, rects, median=False):
         steps.sort()
         return steps[len(steps) // 2], greys[len(greys) // 2]
     return sum(steps) / len(steps), greys[len(greys) // 2]
+
+
+def median_rgb(image, rects, inset=4):
+    channels = [[], [], []]
+    for x, y, width, height in rects:
+        for row in range(y + inset, y + height - inset):
+            for col in range(x + inset, x + width - inset):
+                pixel = image.getpixel((col, row))
+                for channel in range(3):
+                    channels[channel].append(pixel[channel])
+    if not channels[0]:
+        return None
+    return tuple(sorted(channel)[len(channel) // 2] for channel in channels)
 
 
 def main():
@@ -254,6 +273,33 @@ def main():
             f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
             f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
             f"{banner_grey}) and the switch removes the region")
+    panel_style = panel_of(extra_meta["parts"])
+    panel_rgb = median_rgb(
+        Image.open(out / "shell-parts.png").convert("RGB"),
+        [[column, 4, 1, panel_style["rect"][3] - 8] for column in columns],
+        inset=0,
+    ) if panel_style and columns else None
+    part_popups = [popup for layer in extra_meta["parts-menu"]["layers"]
+                   for popup in layer.get("popups", []) if popup.get("blur_region")]
+    popup_rects = [
+        [popup["origin"][0] + x, popup["origin"][1] + y, width, height]
+        for popup in part_popups
+        for x, y, width, height in popup["blur_region"]
+    ]
+    popup_rgb = median_rgb(
+        Image.open(out / "shell-parts-menu.png").convert("RGB"), popup_rects
+    )
+    report["part_styles"] = {
+        "panel_median_rgb": panel_rgb,
+        "popup_median_rgb": popup_rgb,
+    }
+    part_styles_ok = len(columns) >= 200 and panel_rgb is not None \
+        and panel_rgb[0] >= 160 and panel_rgb[1] <= 80 and panel_rgb[2] <= 80 \
+        and len(part_popups) == 1 and popup_rgb is not None \
+        and popup_rgb[1] >= 160 and popup_rgb[0] <= 80 and popup_rgb[2] <= 80
+    verdict("G-SHELL-BLUR-PART-STYLES", part_styles_ok,
+            f"the panel's own pipeline renders red (median RGB {panel_rgb}) while its date-menu "
+            f"popup's distinct pipeline renders green (median RGB {popup_rgb})")
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")
