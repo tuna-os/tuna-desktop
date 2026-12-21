@@ -767,7 +767,10 @@ fn a_hidden_cursor_does_not_outlive_leaving_and_reentering_the_window() {
     // Back in, before the client has answered the new enter.
     f.manager.pointer_motion(&mut f.comp.state, at, 3);
     assert!(f.comp.state.pointer_focused());
-    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
+    assert!(matches!(
+        f.comp.resolved_cursor(),
+        Pointer::Named(..) | Pointer::Surface(_)
+    ));
 }
 
 #[test]
@@ -822,7 +825,10 @@ fn a_hidden_cursor_is_restored_after_motion_on_the_same_surface() {
         .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
     sync(&mut f);
 
-    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
+    assert!(matches!(
+        f.comp.resolved_cursor(),
+        Pointer::Named(..) | Pointer::Surface(_)
+    ));
 }
 
 #[test]
@@ -846,7 +852,10 @@ fn a_hidden_cursor_is_restored_with_cursor_shape_after_motion_on_the_same_surfac
     shape_device.set_shape(f.client.enter_serial, Shape::Default);
     sync(&mut f);
 
-    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
+    assert!(matches!(
+        f.comp.resolved_cursor(),
+        Pointer::Named(..) | Pointer::Surface(_)
+    ));
 }
 
 #[test]
@@ -944,5 +953,8 @@ fn a_video_subsurface_and_parent_can_restore_the_cursor_after_pointer_crossing()
         .unwrap()
         .set_cursor(f.client.enter_serial, Some(&image), 0, 0);
     sync(&mut f);
-    assert_ne!(f.comp.resolved_cursor(), Pointer::Hidden);
+    assert!(matches!(
+        f.comp.resolved_cursor(),
+        Pointer::Named(..) | Pointer::Surface(_)
+    ));
 }
