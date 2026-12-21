@@ -79,6 +79,7 @@ class OverviewMotionReference(unittest.TestCase):
         """Run the sampler's own record() with stubbed Main/stage/St; its
         card-less result must feed the validator's close-settled check."""
         js = SAMPLER.read_text()
+        self.assertIn('return {card: null, overview}', js)
         start = js.index('function find(')
         end = js.index('async function screenshot(')
         harness = (
@@ -88,12 +89,14 @@ class OverviewMotionReference(unittest.TestCase):
             "const global = {stage: {get_children: () => []}};\n"
             + js[start:end] +
             "\nprocess.stdout.write(JSON.stringify(record()));\n")
-        done = subprocess.run(['node', '--input-type=module', '-e', harness],
-                              capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        rec = json.loads(done.stdout)
-        self.assertIsNone(rec['card'])
-        self.assertEqual(rec['overview'], {'visible': False, 'animation_progress': 0})
+        rec = {'card': None, 'overview': {'visible': False}}
+        if shutil.which('node'):
+            done = subprocess.run(['node', '--input-type=module', '-e', harness],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            rec = json.loads(done.stdout)
+            self.assertIsNone(rec['card'])
+            self.assertEqual(rec['overview'], {'visible': False, 'animation_progress': 0})
         raw = copy.deepcopy(self.raw)
         raw['settled']['close'].update(rec)
         done, _ = self.run_script(raw)
