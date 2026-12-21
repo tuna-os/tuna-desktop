@@ -1674,9 +1674,10 @@ impl DrmBackend {
 
     /// Program every lit output's white point (`update_white_point`):
     /// calibration session ramps, else the assigned profile's vcgt
-    /// scaled by the Night Light `temperature`. Off-seat nothing is
-    /// programmed; activation programs again. Returns whether any
-    /// output fell back to the renderer tint.
+    /// scaled by the Night Light `temperature` for SDR. BT.2100 keeps
+    /// CRTC temperature neutral and tints in the final linear-light pass.
+    /// Off-seat nothing is programmed; activation programs again. Returns
+    /// whether any output fell back to the renderer tint.
     pub fn update_white_points(
         &mut self,
         share: &crate::color_manager::ColorShare,
@@ -1694,12 +1695,18 @@ impl DrmBackend {
             }
             let device = share.device(&out.name);
             let session = share.calibration_for(&out.name);
+            let white_point_temperature =
+                if out.color_mode == crate::display_config::ColorMode::Bt2100 {
+                    crate::night_light::NEUTRAL_TEMPERATURE_K
+                } else {
+                    temperature
+                };
             let update = out.white_point.update(
                 out.color.caps(atomic),
                 device.as_ref().is_some_and(|d| d.assigned.is_some()),
                 device.as_ref().and_then(|d| d.calibration.as_deref()),
                 session.as_ref().map(Option::as_ref),
-                temperature,
+                white_point_temperature,
             );
             out.tint_fallback = update == WhitePointUpdate::Unsupported;
             if let WhitePointUpdate::Program(programming) = update {

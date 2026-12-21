@@ -813,6 +813,9 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
+#                    focused window stays the shown tab, and it survives
+#                    Super+Shift+T (#1667)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -3714,6 +3717,16 @@ PYEXT
             jq -e --arg id "$1" --arg key "$2" --arg value "$3" \
                 'any(.[]; .id == $id and .[$key] == $value)' "$ARTIFACTS/extensions-list.json" >/dev/null
     }
+    ext_sandbox_needs() {
+        ext_list >"$ARTIFACTS/extensions-list.json" &&
+            jq -e --arg id "$1" \
+                'any(.[]; .id == $id and
+                    .sandbox.fs_read == ["~/Documents"] and
+                    .sandbox.fs_write == [] and
+                    .sandbox.net_connect == ["127.0.0.1:8384"] and
+                    .sandbox_status == "not sandboxed")' \
+                "$ARTIFACTS/extensions-list.json" >/dev/null
+    }
     ext_absent() {
         ext_list >"$ARTIFACTS/extensions-list.json" &&
             jq -e --arg id "$1" 'all(.[]; .id != $id)' "$ARTIFACTS/extensions-list.json" >/dev/null
@@ -3725,14 +3738,16 @@ PYEXT
     EXT_DIR="$XDG_DATA_HOME/tuna/extensions"
     EXT_ID=org.tuna.extensions.Hello
     EXT_OTHER_ID=org.tuna.extensions.ProofWitness
+    EXT_NEEDS_ID=org.tuna.extensions.ProofNeeds
     EXT_MANIFEST="$EXT_DIR/$EXT_ID.toml"
     EXT_OTHER_MANIFEST="$EXT_DIR/$EXT_OTHER_ID.toml"
+    EXT_NEEDS_MANIFEST="$EXT_DIR/$EXT_NEEDS_ID.toml"
     EXT_MARK="$ARTIFACTS/ext-crash-loop"
     EXT_WRAP="$ARTIFACTS/ext-hello-wrapper"
     EXT_STARTS="$ARTIFACTS/ext-hello-starts"
     EXT_OTHER_STARTS="$ARTIFACTS/ext-witness-starts"
     mkdir -p "$EXT_DIR"
-    rm -f "$EXT_MARK" "$EXT_MANIFEST" "$EXT_OTHER_MANIFEST"
+    rm -f "$EXT_MARK" "$EXT_MANIFEST" "$EXT_OTHER_MANIFEST" "$EXT_NEEDS_MANIFEST"
     : >"$EXT_STARTS"
     : >"$EXT_OTHER_STARTS"
     ext_build_hello() {
@@ -3795,6 +3810,20 @@ EXT
         mv -f "$EXT_OTHER_MANIFEST.new" "$EXT_OTHER_MANIFEST"
     }
     ext_witness_manifest "Before edit"
+    cat >"$EXT_NEEDS_MANIFEST.new" <<EXT
+id = "$EXT_NEEDS_ID"
+name = "Sandbox needs proof fixture"
+exec = "/bin/true"
+api = 1
+
+[sandbox]
+fs-read = ["~/Documents"]
+fs-write = []
+net-connect = ["127.0.0.1:8384"]
+EXT
+    mv -f "$EXT_NEEDS_MANIFEST.new" "$EXT_NEEDS_MANIFEST"
+    ext_retry ext_sandbox_needs "$EXT_NEEDS_ID" ||
+        ext_fail "List omitted the fixture's declared sandbox needs"
     ext_retry ext_field "$EXT_OTHER_ID" state off ||
         ext_fail "List never discovered the newly installed manifest"
     ext_witness_manifest "After edit"
@@ -3895,6 +3924,7 @@ EXT
     ext_retry ext_field "$EXT_OTHER_ID" state off &&
         ext_retry ext_shows hidden "Extension witness" || ext_fail "the witness did not stop when disabled"
     rm -f "$EXT_OTHER_MANIFEST"
+    rm -f "$EXT_NEEDS_MANIFEST"
     kill "$EXT_TRAY_PID" 2>/dev/null || true
     EXT_TRAY_PID=
 

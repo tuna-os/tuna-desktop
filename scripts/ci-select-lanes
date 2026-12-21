@@ -118,17 +118,20 @@ NEEDS = {
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
-# required native automatic-timezone leg and the required native DEV virgl
-# colour leg (P-DS-03). The primary lifecycle leg runs the V-ORCA-* gates
+# required native automatic-timezone leg, the required native DEV virgl
+# colour leg (P-DS-03), and the required explicit-sync dual-GPU virgl leg
+# (P-SY-09). The primary lifecycle leg runs the V-ORCA-* gates
 # against the image's own Arch Orca 51, and the ledger reads them from
 # `marlin-vm/assertions.txt`, as it reads V-AUTOTZ from
-# `marlin-vm-autotz/assertions.txt`. The paired GNOME/Tuna references run
+# `marlin-vm-autotz/assertions.txt` and V-SYNCOBJ from
+# `native-explicit-sync/assertions.txt`. The paired GNOME/Tuna references run
 # off pull requests only (each leg rebuilds the image and boots a VM for ~30
 # hosted minutes).
 VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
     {"profile": "colour", "artifact": "native-colour"},
+    {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
 ]
 VM_REFERENCES = [
     {"profile": "gnome-reference", "session": "gnome", "artifact": "native-gnome51-reference"},
@@ -146,7 +149,7 @@ CODE_OWNED = [
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
-    ("crates/compositor/src/drm.rs", ["hotplug"]),
+    ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
@@ -192,6 +195,9 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
+    # proven only by marlin-vm's explicit-sync leg.
+    ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -246,6 +252,11 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
+    # GNOME 51 reference capture diagnostics and its workspace-motion script
+    # are tested without the container in desktop-proofs.
+    ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
+    ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
@@ -547,6 +558,10 @@ OWNED = [
     ("scripts/lib/vm_strip_*", ["marlin-vm"]),
     ("scripts/lib/core_apps*", ["marlin-vm"]),
     ("scripts/tuna-vm-strip-image", ["marlin-vm"]),
+    ("scripts/tuna-explicit-sync-*", ["marlin-vm"]),
+    ("scripts/tuna-protocol-xml-stage", ["marlin-vm"]),
+    ("scripts/lib/tuna-explicit-sync-*", ["marlin-vm"]),
+    ("scripts/lib/explicit_sync_vm.py", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
@@ -631,9 +646,6 @@ WORKFLOW_JOB_LANE = {
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
-    # A pull request's cargo test list for the ledger when check ran on
-    # Pipelines-as-Code (.tekton/check.yaml).
-    "pr-test-list": "parity-ledger",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",

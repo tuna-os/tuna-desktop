@@ -31,9 +31,7 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run;
-on a pull request `check` runs on the cluster as `tuna-check`
-([ci-runners.md](ci-runners.md#pipelines-as-code-tuna-check)).
+[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 
@@ -87,8 +85,8 @@ every lane on a branch, dispatch `ci` on it.
 On push, schedule and dispatch that job reports as the check `ci-gate`. On a
 pull request or merge group it reports as `proof-lanes`, and the check named
 `ci-gate` that the ruleset requires comes from `pr-gate`. `pr-gate` waits
-only for `select-lanes` and, when `CI_CHECK_ON_GITHUB=true`, `check`. A pull
-request therefore merges on `tuna-check` and `pr-gate` without waiting on
+only for `select-lanes` and `check`. A pull request therefore merges on
+`pr-gate` without waiting on
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](ci-runners.md#the-required-ci-gate).
 
@@ -99,14 +97,13 @@ queue entry: a temporary branch holding `main` plus the queued pull
 requests ahead of that entry. A merge group is not a `pull_request`; it
 runs a fixed fast battery: `scripts/ci-select-lanes` selects only
 `gtk-shell-smoke` (its `MERGE_QUEUE`), so the group runs `select-lanes` and
-that one GTK session, and `check` runs on Pipelines-as-Code (`tuna-check`
-triggers on the queue's `gh-readonly-queue/main/*` branches). `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
+that one GTK session, and `check`. `gtk-shell-smoke` runs `scripts/tuna-gtk-shell-proof
 --smoke-only`: session start, the bar (`G-PANEL`, `A11Y-PANEL`), three app
 windows (`G-WINDOWS`), the overview (`G-OV-OPEN`, `G-OV-PICK`), locking
 over the bar's menus and unlocking through PAM (`G-LOCK-WITH-MENU-OPEN`)
 and `G-SHELL-STABLE`. Every other lane runs on the push to `main` the group
-becomes and nightly. The merge queue rule requires `tuna-check` and the
-group's `ci-gate` (from `pr-gate`). The smoke reports through
+becomes and nightly. The merge queue rule requires the group's `ci-gate` (from
+`pr-gate`). The smoke reports through
 `proof-lanes`.
 
 Two things to keep in mind:
@@ -2356,10 +2353,11 @@ covers the merge and the check.
 
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
 from `check` and the `assertions.txt` files from the proofs, including all
-three marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
+four marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
 lifecycle carries the V-ORCA-* gates on the image's own Arch Orca 51),
-`marlin-vm-autotz` (V-AUTOTZ) and `native-colour` (the P-DS-03 native colour
-capture gates). A pull request that runs `parity-ledger` adds no VM leg
+`marlin-vm-autotz` (V-AUTOTZ), `native-colour` (the P-DS-03 native colour
+capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
+virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
 (`vm_matrix` in `scripts/ci-select-lanes`). The `nested stress`
 workflow's `hotplug` H-* results are a separate workflow and not a ledger
 input. Reproduce it after running the proofs above:

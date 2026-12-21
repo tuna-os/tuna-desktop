@@ -179,6 +179,9 @@ pub enum WindowLayout {
     /// stash vehicle so entering the strip preserves floating geometry
     /// through the existing stash-once/restore path.
     Strip,
+    /// A scroll-mode column fullscreened over its output. Its column
+    /// membership and width remain stashed in the strip model.
+    StripFullscreen,
 }
 
 /// What a moved window dropped at a point snaps to.
@@ -295,7 +298,10 @@ const CONSTRAINED_STATES: [xdg_toplevel::State; 4] = [
 pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
     use xdg_toplevel::State;
     let constrained: &[State] = match layout {
-        WindowLayout::Floating | WindowLayout::Fullscreen | WindowLayout::Strip => &[],
+        WindowLayout::Floating
+        | WindowLayout::Fullscreen
+        | WindowLayout::Strip
+        | WindowLayout::StripFullscreen => &[],
         WindowLayout::Maximized => &CONSTRAINED_STATES,
         WindowLayout::Tiled(TileSide::Left) => &[
             State::ConstrainedTop,
@@ -799,6 +805,10 @@ pub struct WindowManager {
     /// Super+R preset slot or a pointer-resized fixed width. Columns
     /// with no member left drop their entry.
     strip_widths: HashMap<u64, ColumnWidth>,
+    /// Strip columns shown as tabs (niri `toggle-column-tabbed-display`,
+    /// Super+W). Every member takes the column's full height; only the
+    /// active tab is drawn ([`Self::tab_active`]).
+    strip_tabbed: HashSet<u64>,
     /// niri's live scrolling-layout options.
     strip_gap: i32,
     strip_presets: Vec<f64>,
@@ -1217,6 +1227,7 @@ impl WindowManager {
             strip_edge_first_frame: false,
             client_dnd_edge: None,
             strip_widths: HashMap::new(),
+            strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             center_focused_column: CenterFocusedColumn::default(),
@@ -2011,9 +2022,12 @@ impl WindowManager {
     }
 
     pub fn is_fullscreen(&self, id: u64) -> bool {
-        self.windows
-            .get(&id)
-            .is_some_and(|w| w.layout == WindowLayout::Fullscreen)
+        self.windows.get(&id).is_some_and(|w| {
+            matches!(
+                w.layout,
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+            )
+        })
     }
     /// Shell-published dash icon bounds for `id`.
     pub fn icon_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
@@ -2129,7 +2143,8 @@ impl WindowManager {
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
-        let hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_by_minimize();
+        hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -2407,7 +2422,8 @@ impl WindowManager {
     /// Visible windows bottom-to-top with their ids and target geometry.
     fn visible_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let active = self.model.active_workspace();
-        let hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_by_minimize();
+        hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .into_iter()
             .filter(|id| {
@@ -2430,10 +2446,12 @@ impl WindowManager {
     /// suppress that output's hot corner.
     pub fn fullscreen_at(&self, pos: Point<f64, Logical>) -> bool {
         self.visible_entries().iter().any(|(id, _, geometry)| {
-            self.windows
-                .get(id)
-                .is_some_and(|window| window.layout == WindowLayout::Fullscreen)
-                && geometry.to_f64().contains(pos)
+            self.windows.get(id).is_some_and(|window| {
+                matches!(
+                    window.layout,
+                    WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                )
+            }) && geometry.to_f64().contains(pos)
         })
     }
 
@@ -2529,9 +2547,10 @@ impl WindowManager {
                     WindowLayout::Floating | WindowLayout::Strip => {
                         crate::background_effect::WINDOW_CORNER_RADIUS
                     }
-                    WindowLayout::Maximized | WindowLayout::Tiled(_) | WindowLayout::Fullscreen => {
-                        0
-                    }
+                    WindowLayout::Maximized
+                    | WindowLayout::Tiled(_)
+                    | WindowLayout::Fullscreen
+                    | WindowLayout::StripFullscreen => 0,
                 };
                 Some((
                     surface,
@@ -2561,7 +2580,7 @@ impl WindowManager {
                 continue;
             }
             let layout = self.windows.get(&id).map(|window| window.layout);
-            let fullscreen = layout == Some(WindowLayout::Fullscreen);
+            let fullscreen = self.is_fullscreen(id);
             if fullscreen && frame.overlaps(output) {
                 overlap.fullscreen = true;
             }
@@ -3333,7 +3352,7 @@ impl WindowManager {
             WindowLayout::Floating => (WindowState::Floating, Some(geometry), None),
             // A scroll-mode column has no GNOME counterpart: it is
             // remembered as the floating window it was.
-            WindowLayout::Strip => (
+            WindowLayout::Strip | WindowLayout::StripFullscreen => (
                 WindowState::Floating,
                 Some(window.restore.unwrap_or(geometry)),
                 None,
@@ -4683,7 +4702,11 @@ impl WindowManager {
                 if only_changes
                     && surface.is_activated() == activated
                     && surface.is_maximized() == (layout == WindowLayout::Maximized)
-                    && surface.is_fullscreen() == (layout == WindowLayout::Fullscreen)
+                    && surface.is_fullscreen()
+                        == matches!(
+                            layout,
+                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                        )
                     && surface.edge_constraints() == Some(edges)
                     && surface.geometry() == buffer
                 {
@@ -4694,7 +4717,10 @@ impl WindowManager {
                         .set_maximized(layout == WindowLayout::Maximized)
                         .is_err()
                     || surface
-                        .set_fullscreen(layout == WindowLayout::Fullscreen)
+                        .set_fullscreen(matches!(
+                            layout,
+                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                        ))
                         .is_err()
                     || surface.set_edge_constraints(edges).is_err()
                     || surface.configure(Some(buffer)).is_err()
@@ -4739,7 +4765,7 @@ impl WindowManager {
                 WindowLayout::Maximized => {
                     pending.states.set(xdg_toplevel::State::Maximized);
                 }
-                WindowLayout::Fullscreen => {
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen => {
                     pending.states.set(xdg_toplevel::State::Fullscreen);
                 }
                 WindowLayout::Floating | WindowLayout::Strip | WindowLayout::Tiled(_) => {}
@@ -4826,8 +4852,9 @@ impl WindowManager {
                 let launcher = self.is_launcher_family(*id, &parents);
                 (
                     launcher,
-                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
+                    !launcher && self.is_fullscreen(*id),
                     !launcher && self.scroll_dialogs.contains(id),
+                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
                 )
             });
         } else {
@@ -7598,7 +7625,7 @@ impl WindowManager {
         match action {
             WindowAction::ToggleShowDesktop => unreachable!("handled above"),
             WindowAction::ToggleFullscreen => {
-                let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                let fullscreen = self.is_fullscreen(id);
                 self.set_fullscreen(state, id, !fullscreen)
             }
             WindowAction::Raise => {
@@ -8563,14 +8590,23 @@ impl WindowManager {
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
-            let heights = self.strip_tile_heights(&members, work.size.h);
+            let tabbed = self.strip_tabbed.contains(&column);
+            let heights = if tabbed {
+                let full = self.strip_tile_heights(&members[..1], work.size.h)[0];
+                vec![full; members.len()]
+            } else {
+                self.strip_tile_heights(&members, work.size.h)
+            };
             let mut y = work.loc.y + self.strip_gap;
             let tiles = members
                 .into_iter()
                 .zip(heights)
                 .map(|(id, h)| {
                     let tile = (id, y, h);
-                    y = y.saturating_add(h).saturating_add(self.strip_gap);
+                    // Tabs share one slot: the hidden ones stay on it.
+                    if !tabbed {
+                        y = y.saturating_add(h).saturating_add(self.strip_gap);
+                    }
                     tile
                 })
                 .collect();
@@ -9530,10 +9566,11 @@ impl WindowManager {
         true
     }
 
-    /// Drop width choices of columns no window belongs to any more.
+    /// Drop width and tab choices of columns no window belongs to any more.
     fn retain_strip_widths(&mut self) {
         let live: HashSet<u64> = self.windows.values().map(|w| w.strip_column).collect();
         self.strip_widths.retain(|column, _| live.contains(column));
+        self.strip_tabbed.retain(|column| live.contains(column));
     }
 
     /// A new column for a window leaving column `source`, keeping that
@@ -9998,16 +10035,28 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
-        // Forced strip membership, like maximize: fullscreen changes
-        // mid-scroll stay columns instead of covering the screen.
-        if self.mode == SessionMode::Scroll
+        // A scroll column keeps its identity and width while fullscreen;
+        // only its presented geometry changes.
+        let scroll_column = self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
-            && !self.scroll_attached(id)
-        {
-            return self.apply_layout(state, id, WindowLayout::Strip);
+            && !self.scroll_attached(id);
+        if scroll_column && self.window_layout(id) != Some(WindowLayout::StripFullscreen) {
+            if self.window_layout(id) != Some(WindowLayout::Strip) {
+                self.apply_layout(state, id, WindowLayout::Strip);
+            }
+            if !fullscreen {
+                return self.apply_layout(state, id, WindowLayout::Strip);
+            }
         }
         if fullscreen {
-            self.apply_layout(state, id, WindowLayout::Fullscreen)
+            let layout = if scroll_column {
+                WindowLayout::StripFullscreen
+            } else {
+                WindowLayout::Fullscreen
+            };
+            self.apply_layout(state, id, layout)
+        } else if scroll_column && self.window_layout(id) == Some(WindowLayout::StripFullscreen) {
+            self.apply_layout(state, id, WindowLayout::Strip)
         } else {
             self.restore_window(id)
         }
@@ -10163,6 +10212,10 @@ impl WindowManager {
             ),
             WindowLayout::Fullscreen => match self.windows.get(&id) {
                 Some(window) => Self::fullscreen_area(state, floating_rect(window)),
+                None => return false,
+            },
+            WindowLayout::StripFullscreen => match self.windows.get(&id) {
+                Some(window) => Self::fullscreen_area(state, window.geometry),
                 None => return false,
             },
             WindowLayout::Strip => self.strip_column_area(state, id),
@@ -12462,6 +12515,9 @@ impl WindowManager {
                     self.open_position
                 );
             }
+            W_KEYCODE if !shift && !ctrl && !alt => {
+                self.toggle_column_tabbed(state);
+            }
             // PaperWM's take mode: Super+T picks the focused window up,
             // Super+Ctrl+T adds another, and Super+T again drops them all
             // as columns right of the focused column.
@@ -12481,7 +12537,7 @@ impl WindowManager {
                 if !shift {
                     self.toggle_full_width(state);
                 } else if let Some(id) = self.model.focused() {
-                    let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                    let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }
@@ -12651,7 +12707,63 @@ impl WindowManager {
         )
     }
 
-    /// Whether the focused strip window shares its column.
+    /// Whether the focused strip column shows tabs (`Super+W`).
+    pub fn focused_column_tabbed(&self) -> bool {
+        self.strip_focus_columns()
+            .is_some_and(|(_, _, columns, column, _)| {
+                self.strip_tabbed.contains(&columns[column].0)
+            })
+    }
+
+    /// Sorted ids of the windows hidden as inactive tabs, for the state dump.
+    pub fn tab_hidden_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.hidden_by_tabs().into_iter().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The members of tabbed strip columns other than their active tab,
+    /// which stay off screen in scroll mode.
+    fn hidden_by_tabs(&self) -> HashSet<u64> {
+        if self.mode != SessionMode::Scroll {
+            return HashSet::new();
+        }
+        self.model
+            .workspaces()
+            .iter()
+            .flat_map(|workspace| self.strip_columns_on(*workspace))
+            .filter(|(column, members)| members.len() > 1 && self.strip_tabbed.contains(column))
+            .flat_map(|(_, members)| {
+                let active = self.tab_active(&members);
+                members.into_iter().filter(move |id| *id != active)
+            })
+            .collect()
+    }
+
+    /// The tab a tabbed column shows: its member focused most recently,
+    /// else its first. `members` must not be empty.
+    fn tab_active(&self, members: &[u64]) -> u64 {
+        self.focus_history
+            .iter()
+            .copied()
+            .find(|id| members.contains(id))
+            .unwrap_or(members[0])
+    }
+
+    /// niri `toggle-column-tabbed-display` for the focused column.
+    fn toggle_column_tabbed(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let id = columns[column].0;
+        if !self.strip_tabbed.remove(&id) {
+            self.strip_tabbed.insert(id);
+        }
+        self.relayout_strip(state);
+        true
+    }
+
     fn strip_column_shared(&self) -> bool {
         self.strip_focus_columns()
             .is_some_and(|(_, _, columns, column, _)| columns[column].1.len() > 1)
