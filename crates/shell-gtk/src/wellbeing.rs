@@ -687,6 +687,21 @@ impl ParentalLimitSource {
         self.state != ParentalLimitState::ParentalLimitReached
     }
 
+    fn next_wakeup_delay(&self, now_secs: i64) -> Option<Duration> {
+        if self.state != ParentalLimitState::Active {
+            return None;
+        }
+        let limit_at_secs = self.snapshot.limit_at_secs?;
+        let target_secs = if self.warning_emitted {
+            limit_at_secs
+        } else {
+            limit_at_secs.saturating_sub(PARENTAL_LIMIT_WARNING_SECONDS)
+        };
+        Some(Duration::from_secs(
+            target_secs.saturating_sub(now_secs).max(0) as u64,
+        ))
+    }
+
     /// Evaluate the latest estimate. The warning is emitted once when polling
     /// reaches or crosses 60 seconds remaining, provided the deadline has not
     /// passed; the reached event fires only on entering the limit.
@@ -749,6 +764,19 @@ impl ParentalLimitSource {
     fn fallback_logged(&self) -> bool {
         self.fallback_logged
     }
+}
+
+fn parental_screen_tick_delay(
+    now: Duration,
+    tracker_delay: Duration,
+    parental: &ParentalLimitSource,
+) -> Duration {
+    let parental_delay = parental.next_wakeup_delay(now.as_secs() as i64);
+    let whole = parental_delay.map_or(tracker_delay, |delay| delay.min(tracker_delay));
+    // Both sources use whole wall seconds. Land 50 ms into the target second
+    // so the poll sees the warning/deadline instead of waking just before it.
+    let into_second = Duration::from_nanos(u64::from(now.subsec_nanos()));
+    (whole + Duration::from_millis(50)).saturating_sub(into_second)
 }
 
 /// Screen-time recording, daily limits and bedtime schedules. Poll with a
@@ -2838,8 +2866,9 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
 }
 
 /// A single replaceable source preserves background sampling while waking at
-/// exact remaining-limit boundaries. Settings changes invoke screen_tick and
-/// replace this source; stale deadlines cannot fire after a policy update.
+/// exact wellbeing and parental-limit boundaries. Settings changes invoke
+/// screen_tick and replace this source; stale deadlines cannot fire after a
+/// policy update.
 #[cfg(not(test))]
 fn schedule_screen_tick(rt: &Rc<RefCell<Runtime>>) {
     let (delay, old) = {
@@ -2853,12 +2882,8 @@ fn schedule_screen_tick(rt: &Rc<RefCell<Runtime>>) {
         } else {
             r.tracker.next_check_delay(now.as_secs() as i64)
         };
-        // Land 50 ms into the target wall second: the tracker counts whole
-        // seconds, and GNOME's warning fires only at exactly 600 s left, so
-        // a wake that slipped past the boundary must not read 599.
-        let into_second = Duration::from_nanos(u64::from(now.subsec_nanos()));
         (
-            (whole + Duration::from_millis(50)).saturating_sub(into_second),
+            parental_screen_tick_delay(now, whole, &r.parental),
             r.screen_timer.take(),
         )
     };
@@ -3157,6 +3182,37 @@ mod tests {
             source.poll(T0 + 41),
             vec![ParentalLimitEvent::Warning { remaining_secs: 59 }]
         );
+    }
+
+    #[test]
+    fn parental_limit_wakeups_land_on_warning_and_deadline_without_forced_ticks() {
+        let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0 + 100)));
+        let mut now = Duration::from_secs(T0 as u64) + Duration::from_millis(1_500);
+        let mut events = Vec::new();
+        let mut event_times = Vec::new();
+
+        for _ in 0..8 {
+            let delay = parental_screen_tick_delay(now, SCREEN_TIME_POLL, &source);
+            assert!(!delay.is_zero());
+            now += delay;
+            let tick_events = source.poll(now.as_secs() as i64);
+            if !tick_events.is_empty() {
+                event_times.push(now.as_secs() as i64);
+                events.extend(tick_events);
+            }
+            if source.state() == ParentalLimitState::ParentalLimitReached {
+                break;
+            }
+        }
+
+        assert_eq!(
+            events,
+            vec![
+                ParentalLimitEvent::Warning { remaining_secs: 60 },
+                ParentalLimitEvent::ParentalLimitReached,
+            ]
+        );
+        assert_eq!(event_times, vec![T0 + 40, T0 + 100]);
     }
 
     #[test]
