@@ -1184,9 +1184,15 @@ every case; `bell-window-system` only with `audible-bell` and
 `event-sounds`), G-X11-BELL (an X11 client's `XkbBell` through Xwayland, the
 same policy, Mutter's 100 ms repeat drop), G-XSETTINGS-SOUNDS (the
 distribution gsd-xsettings owns XSETTINGS and publishes
-`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`) and
+`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`),
 G-QS-VOLUME-FEEDBACK (a real drag of the quick-settings volume slider sounds
-once at its end, a scroll once, a playing sink or `event-sounds` off never).
+once at its end, a scroll once, a playing sink or `event-sounds` off never)
+and G-SOUND-ALERT-THEME (the `__custom` sound theme GNOME Settings writes for
+a chosen alert is what the next bell and the shell's own player ask for,
+nothing plays with `audible-bell` off, and a reset returns to `freedesktop`).
+Only this focused run restarts the shell in G-SOUND-ALERT-THEME, to show the
+choice persists: the full proof's G-SHELL-STABLE and the installed run's
+G-INSTALLED-STABLE do not admit that restart.
 The feedback gate first makes the built-in sink, the one the fixture can
 idle, the default again: the full proof's G-QS-SOUND-MENU leaves the HDMI
 output selected. Its scroll is one wheel notch through the compositor's proof
