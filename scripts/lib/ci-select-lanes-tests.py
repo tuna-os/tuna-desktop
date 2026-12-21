@@ -170,6 +170,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
         for path in ("crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
+                     "crates/compositor/src/windows.rs",
+                     "crates/compositor/src/wm_preferences.rs",
+                     "crates/compositor/tests/windows.rs",
                      "crates/compositor/tests/data_device.rs"):
             self.assertIn("desktop-proofs", pr(path), path)
         # The vkms gates (D-*) live in the DRM smoke; its qualification

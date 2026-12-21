@@ -144,8 +144,8 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
-    # Scroll-mode client DnD's Wayland integration tests emit ledger
-    # assertions in the desktop-proofs lane.
+    # Scroll-mode layout and client DnD's Wayland integration tests emit
+    # ledger assertions in the desktop-proofs lane.
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
@@ -155,7 +155,9 @@ CODE_OWNED = [
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
-    ("crates/compositor/src/windows.rs", ["hotplug"]),
+    ("crates/compositor/src/windows.rs", ["hotplug", "desktop-proofs"]),
+    ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
+    ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
     ("crates/compositor/src/session_lock.rs", ["hotplug"]),

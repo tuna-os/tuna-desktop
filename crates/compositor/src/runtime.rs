@@ -8553,6 +8553,12 @@ impl Runtime {
                 ) {
                     self.active_at = now;
                 }
+                if self
+                    .manager
+                    .set_insert_hint(strip.insert_hint.unwrap_or(true))
+                {
+                    self.active_at = now;
+                }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
                 if let Some(nick) = &strip.open_window_position {
                     let key = crate::windows::OpenWindowPosition::from_nick(nick);

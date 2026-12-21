@@ -46,6 +46,7 @@ const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
 const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
+const KEY_INSERT_HINT: &str = "insert-hint";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
@@ -107,6 +108,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) gaps: Option<i32>,
     /// `preset-column-widths`; `None` when the schema lacks it.
     pub(crate) preset_column_widths: Option<Vec<f64>>,
+    /// `insert-hint`; `None` when the schema lacks it.
+    pub(crate) insert_hint: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -536,6 +539,8 @@ struct GioReader {
     strip_gaps: bool,
     /// Whether `strip` has `preset-column-widths` (an array of doubles).
     strip_presets: bool,
+    /// Whether `strip` has `insert-hint` (a boolean).
+    strip_insert_hint: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
@@ -654,6 +659,8 @@ impl GioReader {
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
+        self.strip_insert_hint = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -700,6 +707,7 @@ impl GioReader {
             strip_centering: false,
             strip_gaps: false,
             strip_presets: false,
+            strip_insert_hint: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -729,6 +737,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_value(KEY_PRESET_COLUMN_WIDTHS, &[0.25, 0.5, 0.75].to_variant())
                     .expect("set the strip width presets fixture");
+            }
+            if self.strip_insert_hint {
+                strip
+                    .set_boolean(KEY_INSERT_HINT, false)
+                    .expect("set the insert-hint fixture");
             }
         } else {
             self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
@@ -819,6 +832,16 @@ impl NativeReader for GioReader {
                 },
                 gaps: if self.strip_gaps {
                     Some(strip.value(KEY_STRIP_GAPS).get::<i32>().ok_or_else(error)?)
+                } else {
+                    None
+                },
+                insert_hint: if self.strip_insert_hint {
+                    Some(
+                        strip
+                            .value(KEY_INSERT_HINT)
+                            .get::<bool>()
+                            .ok_or_else(error)?,
+                    )
                 } else {
                     None
                 },
@@ -1014,6 +1037,7 @@ mod tests {
         <key name='center-focused-column' enum='org.tuna.shell.CenterFocusedColumn'><default>'never'</default></key>\
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
+        <key name='insert-hint' type='b'><default>true</default></key>\
         </schema>";
 
     const WORKSPACES_XML: &str =
@@ -1136,6 +1160,10 @@ mod tests {
         );
         assert_eq!(first.strip.as_ref().and_then(|strip| strip.gaps), Some(16));
         assert_eq!(
+            first.strip.as_ref().and_then(|strip| strip.insert_hint),
+            Some(true)
+        );
+        assert_eq!(
             first
                 .strip
                 .as_ref()
@@ -1179,6 +1207,10 @@ mod tests {
         assert_eq!(
             changed.strip.as_ref().and_then(|strip| strip.gaps),
             Some(24)
+        );
+        assert_eq!(
+            changed.strip.as_ref().and_then(|strip| strip.insert_hint),
+            Some(false)
         );
         assert_eq!(
             changed

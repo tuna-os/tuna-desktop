@@ -145,6 +145,15 @@
         listed. The default is one third, one half, and two thirds.
       </description>
     </key>
+    <key name="insert-hint" type="b">
+      <default>true</default>
+      <summary>Show where a moved window lands in the scrolling layout</summary>
+      <description>
+        While a window is dragged along the strip, highlight the place it
+        would be dropped, as niri's insert-hint does: 300 pixels where a
+        new column would open, or part of the column it would join.
+      </description>
+    </key>
     <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
       <default>'right'</default>
       <summary>Where the scrolling layout opens new windows</summary>

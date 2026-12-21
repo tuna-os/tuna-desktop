@@ -6706,7 +6706,7 @@ fn strip_pointer_move_presents_actor_keeps_slots_and_commits_only_own_button() {
     );
     let (_, marker) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(
-        marker.size.w, 8,
+        marker.size.w, 300,
         "insertion marker is distinct from half tiling"
     );
     assert_eq!(f.manager.render_entries().last().unwrap().0, f.id_a);
@@ -7124,10 +7124,10 @@ fn strip_drag_survives_unrelated_map_and_neighbor_close_without_resurrection() {
     assert!(actor_center < center(strip_drawn_geometry(&f.manager, f.id_c).unwrap()));
     let (preview_owner, insertion) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(preview_owner, f.id_a);
-    assert_eq!(insertion.size.w, 8);
+    assert_eq!(insertion.size.w, 300);
     assert_eq!(
         insertion.loc.x,
-        strip_drawn_geometry(&f.manager, f.id_c).unwrap().loc.x - 4
+        strip_drawn_geometry(&f.manager, f.id_c).unwrap().loc.x - 8 - 150
     );
     // A different release cannot commit the initiating left-button grab.
     f.manager
@@ -7964,8 +7964,8 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     assert_eq!(owner, f.id_a);
     assert_eq!(
         (bar.loc.x, bar.loc.y, bar.size.w, bar.size.h),
-        (b.loc.x, b.loc.y - 8 - 4, b.size.w, 8),
-        "a horizontal bar across B's column, in the gap above B"
+        (b.loc.x, b.loc.y, b.size.w, 150),
+        "niri's hint across the top of B's column"
     );
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
@@ -7993,8 +7993,8 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     let (_, bar) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(
         (bar.loc.x, bar.size.w),
-        (c.loc.x + c.size.w + 16 - 4, 8),
-        "an upright bar in the gap after C"
+        ((c.loc.x + c.size.w + 16).min(1280 - 150), 300),
+        "niri's hint after C, half of it kept on screen"
     );
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 15);
@@ -8004,6 +8004,78 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     assert_eq!(c.loc.x, b.loc.x + 405 + 16);
     assert_eq!((a.loc.x, a.size.w), (c.loc.x + 616 + 16, 405));
     assert_eq!((a.loc.y, a.size.h), (48, 736));
+}
+
+/// The insert hint shown with the pointer at `at` during a strip move.
+fn insert_hint_at(f: &mut ThreeFixture, at: (i32, i32)) -> (i32, i32, i32, i32) {
+    let at = (f64::from(at.0), f64::from(at.1)).into();
+    f.manager.pointer_motion(&mut f.comp.state, at, 12);
+    let (_, hint) = f.manager.tile_preview(&f.comp.state).unwrap();
+    (hint.loc.x, hint.loc.y, hint.size.w, hint.size.h)
+}
+
+#[test]
+fn strip_insert_hint_covers_niris_areas() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    // The view rests at the strip's start: A, B, then C past the edge.
+    let [_, b, c] = rects3(&f);
+    assert_eq!((b.loc.x, b.size.w, c.loc.x), (648, 616, 1280));
+    // niri `insert_hint_area`: beside the first column, over the middle of
+    // the gap between two, and inside a column at its top or bottom.
+    assert_eq!(insert_hint_at(&mut f, (658, 400)), (332, 48, 300, 736));
+    assert_eq!(insert_hint_at(&mut f, (1200, 400)), (1122, 48, 300, 736));
+    assert_eq!(insert_hint_at(&mut f, (956, 60)), (648, 48, 616, 150));
+    assert_eq!(insert_hint_at(&mut f, (956, 780)), (648, 634, 616, 150));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // Between two windows of a column, 150px to each side of their gap.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    start_strip_drag(&mut f, id_a);
+    let [_, b, c] = rects3(&f);
+    assert_eq!((b.loc.x, c.loc.x, c.loc.y), (648, 648, 424));
+    assert_eq!(insert_hint_at(&mut f, (956, 416)), (648, 266, 616, 300));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // A tabbed column shows one window, so the hint is at its top or bottom.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (956, 60)), (648, 48, 616, 150));
+    assert_eq!(insert_hint_at(&mut f, (956, 780)), (648, 634, 616, 150));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // The only window of a workspace: where its column would start.
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
+    }
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (700, 400)), (16, 48, 300, 736));
+}
+
+#[test]
+fn strip_insert_hint_can_be_turned_off_during_a_move() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (1200, 400)), (1122, 48, 300, 736));
+    assert!(f.manager.set_insert_hint(false));
+    assert!(!f.manager.set_insert_hint(false), "unchanged");
+    assert!(f.manager.tile_preview(&f.comp.state).is_none());
+    // The drop itself is the same without the hint.
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
+    let [a, b, c] = rects3(&f);
+    assert!(b.loc.x < a.loc.x && a.loc.x < c.loc.x);
 }
 
 #[test]
@@ -8219,8 +8291,8 @@ fn strip_stationary_edge_reveals_offscreen_column_and_commits_observed_slot() {
     assert!(actor.loc.x + actor.size.w / 2 > c.loc.x + c.size.w / 2);
     let (owner, bar) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(owner, f.id_a);
-    assert_eq!(bar.size.w, 8);
-    assert_eq!(bar.loc.x, c.loc.x + c.size.w + 16 - 4);
+    assert_eq!(bar.size.w, 300);
+    assert_eq!(bar.loc.x, (c.loc.x + c.size.w + 16).min(1280 - 150));
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT + 1, false, 13);
     assert!(f.manager.grab_active());
@@ -8724,7 +8796,7 @@ fn strip_edge_fractional_matching_release_returns_to_ordinary_layout_convention(
     let c = strip_drawn_geometry(&f.manager, f.id_c).unwrap();
     assert!(c.loc.x >= 0 && c.loc.x + c.size.w <= 1280);
     let (_, bar) = f.manager.tile_preview(&f.comp.state).unwrap();
-    assert_eq!(bar.loc.x, c.loc.x + c.size.w + 16 - 4);
+    assert_eq!(bar.loc.x, (c.loc.x + c.size.w + 16).min(1280 - 150));
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
     assert!(!f.manager.grab_active());

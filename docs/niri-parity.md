@@ -229,6 +229,13 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
 - A drop lands at the boundary nearest the pointer, aiming at the middle of a
   gap (`insert_position`): a column's edge makes a new column, a window's top
   or bottom edge inside the column under the pointer joins that column.
+- During the move niri's insert hint shows that place (`insert_hint_area`):
+  300px wide over the gap, or beside the first or last column with at least
+  half of it on screen; inside a column, as wide as the column and 150px to
+  each side of the boundary. `gsettings set org.tuna.shell.strip insert-hint
+  false` turns it off (niri's `insert-hint { off }`). It is drawn as GNOME's
+  tile preview in the accent colour; niri's `color` and `gradient` have no
+  setting here.
 - A client's drag-and-drop scrolls the view at the output's side edges as
   niri's `dnd-edge-view-scroll` does: within 30px of the edge, after a 100ms
   delay, at up to 1500px/s, faster nearer the edge (`DND_EDGE_TRIGGER`,
@@ -249,10 +256,9 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
 Remaining differences: a lone window stays full height (niri lets a vertical
 resize shorten it, and has no reset bind here); the dragged window keeps its
 slot until the drop instead of leaving the layout, so both sides of that slot
-name it; drop bars are 8px rather than niri's 300px hint areas; dialogs cannot
-be moved or resized by pointer in scroll mode and fixed-size windows without
-a parent still take a column (niri floats both kinds and lets them be
-dragged); interactive sizes floor at 120×80px; tabbed columns have no drawn
+name it; dialogs cannot be moved or resized by pointer in scroll mode and
+fixed-size windows without a parent still take a column (niri floats both
+kinds and lets them be dragged); interactive sizes floor at 120×80px; tabbed columns have no drawn
 tab indicator, no click on it and no `default-column-display` option
 ([#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)), window height
 presets or `Mod+Ctrl+R` height reset
@@ -277,7 +283,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests keep its width | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
-| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 8px bars, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag does not scroll and floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
+| Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag does not scroll and floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |
 
 To reproduce without compiling a local GTK shell:
