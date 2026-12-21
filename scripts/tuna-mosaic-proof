@@ -349,13 +349,23 @@ try:
     stashed_app = next(w["app_id"] for w in stashed["windows"] if w["id"] == stashed_id)
     expected = {"tuna-test-echo": (0xC0, 0x1C, 0x28),
                 "tuna-test-foxtrot": (0x35, 0x84, 0xE4)}[stashed_app]
-    screenshot("03-stashed")
-    image = Image.open(art / "03-stashed.png").convert("RGB")
     center = (slot[0] + slot[2] // 2, slot[1] + slot[3] // 2)
-    patch = [image.getpixel((center[0] + dx, center[1] + dy))
-             for dx in range(-5, 6, 2) for dy in range(-5, 6, 2)]
-    assert sum(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
-               for pixel in patch) >= len(patch) // 2, "stashed window is not visibly drawn in its slot"
+    patch_points = [(center[0] + dx, center[1] + dy)
+                    for dx in range(-5, 6, 2) for dy in range(-5, 6, 2)]
+    deadline = time.monotonic() + 5
+    while True:
+        screenshot("03-stashed")
+        with Image.open(art / "03-stashed.png") as capture:
+            image = capture.convert("RGB")
+        patch = [image.getpixel(point) for point in patch_points]
+        visible = sum(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
+                      for pixel in patch)
+        if visible >= len(patch) // 2:
+            break
+        assert time.monotonic() < deadline, (
+            f"stashed window is not visibly drawn in its slot ({visible}/{len(patch)} matching pixels)"
+        )
+        time.sleep(.05)
     outside = [image.getpixel((slot[0] + slot[2] + 20 + dx, center[1] + dy))
                for dx in range(5) for dy in range(-3, 4)]
     assert not any(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
