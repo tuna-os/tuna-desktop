@@ -235,9 +235,10 @@
         While blur is enabled, blur behind the shell's other pop-ups, as
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
-        the Alt+Tab switcher and the shell's dialogs. Each follows Blur my
-        Shell's own switch for it (blur-menus, blur-calendar,
-        blur-notifications, blur-osds, blur-switchers, blur-dialogs).
+        the Alt+Tab switcher, the shell's dialogs, IBus candidates and
+        the on-screen keyboard. Each follows Blur my Shell's own switch
+        for it (blur-menus, blur-calendar, blur-notifications, blur-osds,
+        blur-switchers, blur-dialogs, blur-candidates, blur-keyboard).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -422,6 +423,14 @@
     <key name="blur-dialogs" type="b">
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
+    </key>
+    <key name="blur-candidates" type="b">
+      <default>true</default>
+      <summary>Blur behind IBus candidate pop-ups</summary>
+    </key>
+    <key name="blur-keyboard" type="b">
+      <default>true</default>
+      <summary>Blur behind the on-screen keyboard</summary>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">

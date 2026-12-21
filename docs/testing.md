@@ -2488,6 +2488,10 @@ overview, near, on-again and off-again):
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
+- G-SHELL-BLUR-OSK: enabling `screen-keyboard-enabled` shows `tuna-osk`,
+  whose layer commits a blur region over smoothed stripes with 4.5:1 white
+  text; `popup blur-keyboard false` removes the region while the keyboard
+  stays visible.
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp

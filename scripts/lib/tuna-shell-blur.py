@@ -5,7 +5,7 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again and off-again (run-shell.sh),
-plus datemenu, banner and banner-off,
+plus datemenu, banner, banner-off, osk and osk-off,
 shell-compositor.log (with the shell's
 WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the
 key was set). The wallpaper is one-pixel black and white columns at scale
@@ -34,6 +34,9 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       and white text keeps 4.5:1 on it; Blur my
                       Shell's popup blur-notifications false removes the
                       region
+  G-SHELL-BLUR-OSK    the tuna-osk layer commits a region that smooths the
+                      stripes with white text at 4.5:1; blur-keyboard false
+                      removes it while the keyboard stays showing
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
 Exits nonzero when a gate fails.
 """
@@ -77,7 +80,7 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off")
+EXTRA = ("on-again", "datemenu", "banner", "banner-off", "osk", "osk-off")
 
 
 def luminance(value):
@@ -254,6 +257,21 @@ def main():
             f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
             f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
             f"{banner_grey}) and the switch removes the region")
+    osk = regions_of(extra_meta["osk"], "tuna-osk")
+    osk_step, osk_grey = region_stats(extra_img["osk"], osk, median=True)
+    osk_plain, _ = region_stats(extra_img["on-again"], osk, median=True)
+    osk_off = regions_of(extra_meta["osk-off"], "tuna-osk")
+    report["osk"] = {"regions": osk, "median_step": osk_step, "median_grey": osk_grey,
+                     "unblurred_median_step": osk_plain, "regions_when_off": osk_off}
+    osk_ok = bool(osk) and not osk_off and osk_step is not None \
+        and osk_plain is not None and osk_step < osk_plain / 2 \
+        and osk_grey is not None \
+        and (1.05 / (luminance(osk_grey) + 0.05)) >= TEXT_CONTRAST
+    verdict("G-SHELL-BLUR-OSK", osk_ok,
+            f"the tuna-osk layer commits a blur region ({len(osk)} rectangles), the stripes "
+            f"behind it are smoothed (median step {round(osk_step or 0, 2)} against "
+            f"{round(osk_plain or 0, 2)} unblurred), white text keeps {TEXT_CONTRAST}:1 "
+            f"(median grey {osk_grey}) and blur-keyboard false removes the region")
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")

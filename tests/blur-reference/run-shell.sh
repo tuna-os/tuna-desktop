@@ -15,6 +15,8 @@
 #   datemenu      the date menu open (a popup of the bar's layer surface)
 #   banner        a notification's banner showing
 #   banner-off    the banner still showing, blur-notifications false
+#   osk           the on-screen keyboard showing
+#   osk-off       the keyboard still showing, blur-keyboard false
 #   off-again     disabled while the shell runs
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -178,6 +180,16 @@ gdbus call --session --dest org.freedesktop.Notifications \
     --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.CloseNotification "$notification" >/dev/null
 wait_for "[$BANNERS | select(.blur_region != null)] | length == 0" "banner closed"
+# Show the session keyboard through the same a11y setting as GNOME Shell.
+OSK='.layers[] | select(.namespace == "tuna-osk")'
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: tuna-osk commits a region"
+capture osk
+gsettings set org.tuna.shell.blur-my-shell.popup blur-keyboard false
+wait_for "[$OSK | select(.blur_region != null)] | length == 0" "osk-off: the switch removes the region"
+capture osk-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-keyboard
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
 gsettings set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again
