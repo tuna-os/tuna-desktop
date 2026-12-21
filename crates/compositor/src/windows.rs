@@ -5737,19 +5737,34 @@ impl WindowManager {
     /// non-reactive so the drag finds the target beneath).
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<u64> {
         let active = self.model.active_workspace();
-        self.presentation_order().into_iter().rev().find(|id| {
+        let order = self.presentation_order();
+        let eligible = |id: &u64| {
             !self.toplevel_dragged(*id)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
+                        && self.windows.get(id).is_some_and(|w| !w.minimized)
+                })
+        };
+        order
+            .iter()
+            .rev()
+            .find(|id| {
+                eligible(id)
+                    && self
+                        .mosaic_stash(**id)
+                        .is_some_and(|(rect, _)| contains(self.shifted(**id, rect), pos))
+            })
+            .copied()
+            .or_else(|| {
+                order.into_iter().rev().find(|id| {
+                    !self.toplevel_dragged(*id)
+                        && eligible(id)
                         && self.windows.get(id).is_some_and(|w| {
-                            if w.minimized {
-                                return false;
-                            }
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
                 })
-        })
+            })
     }
 
     /// Whether `pos`, outside the rectangle `frame` of `window`, is on
@@ -5907,12 +5922,27 @@ impl WindowManager {
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
-            .and_then(|id| self.windows.get(&id))
-            .and_then(|window| {
+            .and_then(|id| self.windows.get(&id).map(|window| (id, window)))
+            .and_then(|(id, window)| {
                 let surface = window.surface.wl_surface()?.into_owned();
                 // The window rect is its xdg geometry; the surface origin
                 // sits up-left of it by the client-side shadow.
                 let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+                let (pick_pos, pointer_origin) = if let Some((stash, scale)) = self.mosaic_stash(id)
+                {
+                    let stash = self.shifted(id, stash);
+                    let geometry = crate::popup::window_geometry_loc(&surface);
+                    let visual_origin: Point<f64, Logical> = (
+                        f64::from(stash.loc.x) - f64::from(geometry.x) * scale,
+                        f64::from(stash.loc.y) - f64::from(geometry.y) * scale,
+                    )
+                        .into();
+                    let source_origin = origin.to_f64();
+                    let pick_pos = source_origin + (pos - visual_origin).upscale(1.0 / scale);
+                    (pick_pos, Some((source_origin, pick_pos)))
+                } else {
+                    (pos, None)
+                };
                 // A mapped subsurface whose input region holds the point
                 // takes it, as Mutter picks the topmost surface of the
                 // tree: GTK 4 draws Connections' address popover in a
@@ -5922,13 +5952,19 @@ impl WindowManager {
                 // offload) leave the point to the window as before.
                 if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
                     &surface,
-                    pos,
+                    pick_pos,
                     origin,
                     smithay::desktop::WindowSurfaceType::SUBSURFACE,
                 )
                 .filter(|(under, _)| *under != surface)
                 {
+                    if let Some((_, pick_pos)) = pointer_origin {
+                        return Some((sub, pos - (pick_pos - at.to_f64())));
+                    }
                     return Some((sub, at.to_f64()));
+                }
+                if let Some((source_origin, pick_pos)) = pointer_origin {
+                    return Some((surface, pos - (pick_pos - source_origin)));
                 }
                 Some((surface, (origin.x as f64, origin.y as f64).into()))
             });

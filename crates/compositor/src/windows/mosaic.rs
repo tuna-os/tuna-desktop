@@ -18,15 +18,11 @@
 //! - A window that does not fit (the newest first) is "transient", as in
 //!   the 2026-12 mockup (#1722). Only one is in front, centred over the
 //!   work area: the focused one, else the one that was in front, else the
-//!   newest. The others are stashed along the bottom edge in open order,
-//!   in slots [`STASH_WIDTH`] wide. The slots (and the scale a renderer
-//!   would draw them at) are computed and reported in the state snapshot
-//!   but not yet applied: the renderer slice that draws stashed windows
-//!   scaled down has not landed, so overflowing windows keep the old
-//!   placement (centred when they start to overflow, then left where
-//!   they are). Focusing a stashed window brings it
-//!   forward and stashes the previous one. The front one stays where it is
-//!   (or where the user drags it) until it is stashed or fits again.
+//!   newest. The others are drawn scaled down and stashed along the bottom
+//!   edge in open order, in slots [`STASH_WIDTH`] wide. Focusing a stashed
+//!   window brings it forward and stashes the previous one. The front one
+//!   stays where it is (or where the user drags it) until it is stashed or
+//!   fits again.
 //! - While a maximized or fullscreen window covers the work area Mosaic
 //!   holds the layout, and applies it once when that window is restored:
 //!   an unchanged arrangement moves nothing.
@@ -133,6 +129,25 @@ impl WindowManager {
     /// Whether `org.tuna.shell.mosaic enabled` is on.
     pub fn mosaic_enabled(&self) -> bool {
         self.mosaic.enabled
+    }
+
+    /// The scaled slot occupied by an overflowing window behind the front
+    /// transient, if Mosaic is currently arranging the active workspace.
+    pub fn mosaic_stash(&self, id: u64) -> Option<(Rectangle<i32, Logical>, f64)> {
+        if !self.mosaic_active() {
+            return None;
+        }
+        let (slot, scale) = self
+            .mosaic
+            .last
+            .as_ref()?
+            .stash
+            .iter()
+            .find_map(|(stashed, slot, scale)| (*stashed == id).then_some((*slot, *scale)))?;
+        Some((
+            Rectangle::new((slot.x, slot.y).into(), (slot.w, slot.h).into()),
+            f64::from(scale) / 1000.0,
+        ))
     }
 
     /// Whether Mosaic is arranging windows now (on, and not in scroll mode).
@@ -430,34 +445,48 @@ impl WindowManager {
             .filter(|id| overflow.contains(id))
             .or(previous_front.filter(|id| overflow.contains(id)))
             .or(overflow.last().copied());
+        let stash_count = overflow.len().saturating_sub(usize::from(front.is_some()));
+        let slot_width = if stash_count == 0 {
+            STASH_WIDTH
+        } else {
+            STASH_WIDTH.min(
+                (work.w - STASH_GAP * (stash_count as i32 + 1)).max(stash_count as i32)
+                    / stash_count as i32,
+            )
+        };
         let overflowing: &[u64] = self
             .mosaic
             .last
             .as_ref()
             .map_or(&[], |last| last.overflow.as_slice());
         let mut stash = Vec::new();
-        let mut slot_x = work.x + STASH_GAP;
+        let mut slot_index = 0;
+        let previous_stash: Vec<u64> = self.mosaic.last.as_ref().map_or_else(Vec::new, |last| {
+            last.stash.iter().map(|(id, _, _)| *id).collect()
+        });
         for id in &overflow {
             let Some(tile) = inputs.tiles.iter().find(|t| t.id == *id) else {
                 continue;
             };
-            // Slots are computed and reported below, but not applied yet:
-            // overflowing windows keep the old placement. One already
-            // overflowing stays where it is; one that newly overflows is
-            // centred over the work area.
-            if !overflowing.contains(id) {
-                let x = work.x + (work.w - tile.w).max(0) / 2;
-                let y = work.y + (work.h - tile.h).max(0) / 2;
-                targets.push((*id, (x, y)));
-            }
             if Some(*id) == front {
+                if !overflowing.contains(id) || previous_stash.contains(id) {
+                    let x = work.x + (work.w - tile.w).max(0) / 2;
+                    let y = work.y + (work.h - tile.h).max(0) / 2;
+                    targets.push((*id, (x, y)));
+                }
                 continue;
             }
-            let scale = ((STASH_WIDTH * 1000 + tile.w - 1) / tile.w.max(1)).clamp(1, 1000);
-            let (w, h) = (tile.w * scale / 1000, (tile.h * scale / 1000).max(1));
-            let x = slot_x.min(work.x + work.w - w - STASH_GAP).max(work.x);
-            let y = (work.y + work.h - h - STASH_GAP).max(work.y);
-            slot_x += w + STASH_GAP;
+            let width_scale =
+                ((slot_width * 1000 + tile.w.max(1) - 1) / tile.w.max(1)).clamp(1, 1000);
+            let height = (work.h - 2 * STASH_GAP).max(1);
+            let height_scale = (height * 1000 / tile.h.max(1)).clamp(1, 1000);
+            let scale = width_scale.min(height_scale);
+            let w = (tile.w * scale / 1000).clamp(1, slot_width);
+            let h = (tile.h * scale / 1000).clamp(1, height);
+            let x = work.x + STASH_GAP + slot_index * (slot_width + STASH_GAP);
+            let y = work.y + work.h - h - STASH_GAP;
+            slot_index += 1;
+            targets.push((*id, (x, y)));
             stash.push((*id, Rect::new(x, y, w, h), scale as u32));
         }
         let mut moved: HashMap<u64, (i32, i32)> = HashMap::new();

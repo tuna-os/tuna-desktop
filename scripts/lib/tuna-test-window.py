@@ -160,6 +160,8 @@ def build(loop):
         win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
     )
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    if os.environ.get("TUNA_TEST_SOLID_BACKGROUND") == "1":
+        box.add_css_class("tuna-test")
     header = Adw.HeaderBar()
     menu = Gtk.MenuButton(icon_name="open-menu-symbolic")
     menu.update_property([Gtk.AccessibleProperty.LABEL], ["Main Menu"])

@@ -5482,6 +5482,7 @@ impl Runtime {
         let mut elements = scene_elements(
             renderer,
             &self.manager,
+            &mut self.mipmaps,
             &self.menu_close,
             &self.state,
             view,
@@ -8970,6 +8971,7 @@ impl Runtime {
                     let mut elements = scene_elements(
                         renderer,
                         &self.manager,
+                        &mut self.mipmaps,
                         &self.menu_close,
                         &self.state,
                         view,
@@ -9429,6 +9431,7 @@ impl Runtime {
                     let mut elements = scene_elements(
                         renderer,
                         &self.manager,
+                        &mut self.mipmaps,
                         &self.menu_close,
                         &self.state,
                         view,
@@ -10938,6 +10941,7 @@ fn slide_clip(
 fn scene_elements(
     renderer: &mut GlesRenderer,
     manager: &WindowManager,
+    mipmaps: &mut crate::scaled_surface::Mipmaps,
     menu_close: &crate::menu_close::MenuClose,
     state: &State,
     view: View,
@@ -10997,6 +11001,8 @@ fn scene_elements(
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
+    let mut stashed_elements = Vec::new();
+    let mut stashed_owners = Vec::new();
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -11037,6 +11043,40 @@ fn scene_elements(
         if let Some(surface) = window.wl_surface() {
             if split_from.is_none() && split.is_some_and(|s| *s == *surface) {
                 split_from = Some(elements.len());
+            }
+            if let Some((stash, scale)) = manager.mosaic_stash(id) {
+                let geometry_loc = crate::popup::window_geometry_loc(&surface);
+                let origin = view.physical_f64(
+                    f64::from(stash.loc.x) - f64::from(geometry_loc.x) * scale,
+                    f64::from(stash.loc.y) - f64::from(geometry_loc.y) * scale,
+                );
+                let anchor = origin.to_i32_round();
+                let placement = crate::scaled_surface::Placement {
+                    anchor,
+                    origin,
+                    scale: (scale, scale).into(),
+                    output_scale: view.scale.into(),
+                };
+                let clip = Rectangle::from_extremities(
+                    view.physical(f64::from(stash.loc.x), f64::from(stash.loc.y)),
+                    view.physical(
+                        f64::from(stash.loc.x + stash.size.w),
+                        f64::from(stash.loc.y + stash.size.h),
+                    ),
+                );
+                let alpha = manager.render_alpha(&window);
+                for element in
+                    surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, alpha)
+                {
+                    stashed_elements.push(
+                        crate::scaled_surface::ScaledSurface::minified(
+                            element, placement, renderer, mipmaps,
+                        )
+                        .clipped(Some(clip)),
+                    );
+                }
+                stashed_owners.resize(stashed_elements.len(), Some(id));
+                continue;
             }
             let buffer_size =
                 crate::windows::buffer_size(surface.as_ref()).unwrap_or(geometry.size);
@@ -11188,6 +11228,8 @@ fn scene_elements(
             owners.resize(elements.len(), Some(id));
         }
     }
+    elements.extend(stashed_elements);
+    owners.extend(stashed_owners);
     let rendered_ids: Vec<_> = manager.render_entries().iter().map(|e| e.0).collect();
     for ghost in manager
         .window_lifecycle()

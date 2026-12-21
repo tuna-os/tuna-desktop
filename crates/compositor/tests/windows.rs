@@ -9901,19 +9901,31 @@ fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
         rect[1].as_i64().unwrap() + rect[3].as_i64().unwrap(),
         800 - 8
     );
-    let loc = |m: &WindowManager, id| {
+    let geometry = |m: &WindowManager, id| {
         let g = m.geometry(id).unwrap();
-        (g.loc.x, g.loc.y)
+        (g.loc.x, g.loc.y, g.size.w, g.size.h)
     };
-    // Slots are reported but not applied yet: the stashed window stays
-    // inside the work area, centred as before.
-    let (sx, sy) = loc(&f.manager, stashed);
-    assert!(
-        (0..=1280).contains(&sx) && (0..=800).contains(&sy),
-        "{sx},{sy}"
+    // The stashed window uses its slot's origin; its client geometry
+    // keeps the original size while the renderer scales it to the slot.
+    let (slot_x, slot_y, slot_w, slot_h) = (
+        rect[0].as_i64().unwrap() as i32,
+        rect[1].as_i64().unwrap() as i32,
+        rect[2].as_i64().unwrap() as i32,
+        rect[3].as_i64().unwrap() as i32,
     );
-    assert_eq!((sx, sy), (0, 316), "stashed window keeps centred placement");
-    assert_eq!(loc(&f.manager, front), (0, 316), "the front one is centred");
+    assert!(slot_x >= 0 && slot_y >= 32, "{summary}");
+    assert!(
+        slot_x + slot_w <= 1280 && slot_y + slot_h <= 800,
+        "{summary}"
+    );
+    assert_eq!(geometry(&f.manager, stashed), (slot_x, slot_y, 1300, 200));
+    assert_eq!(geometry(&f.manager, front), (0, 316, 1300, 200));
+    let slot_center = (
+        f64::from(slot_x + slot_w / 2),
+        f64::from(slot_y + slot_h / 2),
+    )
+        .into();
+    assert_eq!(f.manager.window_at(slot_center), Some(stashed));
 
     // Focusing the stashed window brings it forward, stashes the other.
     assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
@@ -9921,8 +9933,17 @@ fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
     let summary = f.manager.mosaic_summary();
     assert_eq!(summary["front"], serde_json::json!(stashed), "{summary}");
     assert_eq!(summary["stash"][0]["id"], serde_json::json!(front));
-    assert_eq!(loc(&f.manager, stashed), (0, 316));
-    assert_eq!(loc(&f.manager, front), (0, 316));
+    assert_eq!(geometry(&f.manager, stashed), (0, 316, 1300, 200));
+    let front_slot = summary["stash"][0]["rect"].as_array().unwrap();
+    assert_eq!(
+        geometry(&f.manager, front),
+        (
+            front_slot[0].as_i64().unwrap() as i32,
+            front_slot[1].as_i64().unwrap() as i32,
+            1300,
+            200,
+        )
+    );
 }
 
 /// Mosaic (experiment, #1722): while a maximized window covers the work
