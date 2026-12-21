@@ -366,6 +366,8 @@ pub struct Session<'a> {
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
     blur_effects: Option<tuna_shell_control::BlurEffects>,
+    /// The last `WorkspaceEdge` direction, drained by the hub (#1726).
+    workspace_edge: Option<i32>,
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
@@ -508,6 +510,7 @@ impl<'a> Session<'a> {
             blur_windows: None,
             blur_style: None,
             blur_effects: None,
+            workspace_edge: None,
             overview_blur: None,
             dock_pressure: None,
             activities_bounds: None,
@@ -632,6 +635,12 @@ impl<'a> Session<'a> {
     /// The latest `SetIdleTimeout` the shell sent, once (#63).
     pub fn take_idle_timeout(&mut self) -> Option<u64> {
         self.idle_timeout.take()
+    }
+
+    /// The edge (`-1` or `1`) a shell-owned workspace key ran into since
+    /// the last call (#1726).
+    pub fn take_workspace_edge(&mut self) -> Option<i32> {
+        self.workspace_edge.take()
     }
 
     /// Whether the shell woke the locked screen since the last call.
@@ -1142,6 +1151,23 @@ impl<'a> Session<'a> {
                     status: CommandStatus::Applied,
                 })?;
                 Ok(Handled::CommandResult { id, applied: true })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::WorkspaceEdge { direction },
+            } => {
+                let status = if direction == 0 {
+                    CommandStatus::Denied {
+                        reason: "workspace edge needs a direction".into(),
+                    }
+                } else {
+                    self.workspace_edge = Some(direction.signum());
+                    CommandStatus::Applied
+                };
+                let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
             }
             Message::Command {
                 id,
@@ -2169,6 +2195,7 @@ fn apply_command(
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetBlurEffects { .. }
+        | CommandKind::WorkspaceEdge { .. }
         | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
@@ -2239,6 +2266,8 @@ pub struct PollOutcome {
     pub blur_style: Option<(u32, u32)>,
     /// Blur my Shell's colour, grain and saturation, when changed.
     pub blur_effects: Option<tuna_shell_control::BlurEffects>,
+    /// The edge a shell-owned workspace key ran into (`-1` or `1`).
+    pub workspace_edge: Option<i32>,
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
@@ -3405,6 +3434,9 @@ impl ControlHub {
                     }
                     if let Some(style) = session.blur_style.take() {
                         outcome.blur_style = Some(style);
+                    }
+                    if let Some(edge) = session.take_workspace_edge() {
+                        outcome.workspace_edge = Some(edge);
                     }
                     if let Some(effects) = session.blur_effects.take() {
                         outcome.blur_effects = Some(effects);

@@ -1217,6 +1217,10 @@ pub struct Runtime {
     /// A keyboard flip being written, and when: reads that still carry the
     /// old value are stale until the write lands (bounded).
     strip_written: Option<(bool, Instant)>,
+    /// `open-window-position` as last read, and the last Super+Shift+W
+    /// write with when it was made (the write's grace window).
+    position_setting: Option<crate::windows::OpenWindowPosition>,
+    position_written: Option<(crate::windows::OpenWindowPosition, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -2116,6 +2120,8 @@ impl Runtime {
             wm_preferences_status: None,
             strip_setting: None,
             strip_written: None,
+            position_setting: None,
+            position_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -4355,6 +4361,23 @@ impl Runtime {
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
         slide.observe(active, &workspaces, width, policy, suspended, now);
+        // A key that ran into the first or last workspace: with
+        // `edge-feedback` on, the strip bumps. Not under the overview or
+        // the lock (they settle the strip), and a switch drawn this
+        // frame takes precedence.
+        if let Some(direction) = self.manager.take_edge_bump() {
+            if !suspended {
+                self.manager.workspace_slide_mut().bump(
+                    active,
+                    &workspaces,
+                    width,
+                    policy,
+                    direction,
+                    now,
+                );
+            }
+        }
+        let slide = self.manager.workspace_slide_mut();
         slide.step(now);
         self.publish_workspace_progress();
     }
@@ -7566,6 +7589,11 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        // A workspace key the shell owns ran into the first or last
+        // workspace: the next frame's slide step bumps the strip.
+        if let Some(direction) = outcome.workspace_edge {
+            self.manager.set_edge_bump(direction);
+        }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
             eprintln!("tuna-compositor: blur effects: {params:?}");
@@ -8500,6 +8528,20 @@ impl Runtime {
                         &strip.focus_indicator,
                     ));
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
+                if let Some(nick) = &strip.open_window_position {
+                    let key = crate::windows::OpenWindowPosition::from_nick(nick);
+                    let (apply, written) = follow_open_position(
+                        key,
+                        self.position_setting,
+                        self.position_written,
+                        now,
+                    );
+                    self.position_written = written;
+                    if apply {
+                        self.position_setting = Some(key);
+                        self.manager.set_open_window_position(key);
+                    }
+                }
                 // Scroll mode follows the key (Quick Settings, gsettings,
                 // the saved choice at login) when the key changes.
                 let stale = self.strip_written.is_some_and(|(value, at)| {
@@ -8526,6 +8568,10 @@ impl Runtime {
                 self.active_at = now;
                 self.publish_state();
             }
+            // Bump at the first and last workspace (#1726).
+            self.manager
+                .workspace_slide_mut()
+                .set_edge_feedback(raw.edge_feedback.unwrap_or(false));
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,
@@ -8541,6 +8587,18 @@ impl Runtime {
             self.strip_setting = Some(enabled);
             self.strip_written = Some((enabled, now));
             self.wm_preferences.write_strip_enabled(enabled);
+        }
+        // Super+Shift+W cycles are written back the same way.
+        for position in self.manager.take_position_writes() {
+            self.position_setting = Some(position);
+            self.position_written = Some((position, now));
+            // Greppable end-to-end signal for the CI proof.
+            eprintln!(
+                "tuna-compositor: open-window-position written {}",
+                position.nick()
+            );
+            self.wm_preferences
+                .write_open_window_position(position.nick());
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
@@ -10368,6 +10426,12 @@ impl Scene {
             if surface.size.w <= 0 || surface.size.h <= 0 {
                 continue;
             }
+            // A window's blur goes beneath its lowest subsurface.
+            let under = crate::background_blur::back_most(
+                self.elements.iter().map(|e| e.id()),
+                &surface.tree,
+            )
+            .unwrap_or(index);
             // Logical surface pixels to frame pixels, rescaling included.
             let geometry = element.geometry(scale.into());
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
@@ -10383,7 +10447,7 @@ impl Scene {
                 )
             };
             let behind = crate::background_blur::Behind {
-                index,
+                index: under,
                 rects,
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
@@ -10585,6 +10649,75 @@ fn tile_elements(
         })
         .collect()
     })
+}
+
+/// Whether a read `open-window-position` key changes the manager's
+/// position, and the pending-write record to keep. A key still showing
+/// the pre-write value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W
+/// write is stale and must not undo the cycle.
+fn follow_open_position(
+    key: crate::windows::OpenWindowPosition,
+    setting: Option<crate::windows::OpenWindowPosition>,
+    written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+    now: Instant,
+) -> (bool, Option<(crate::windows::OpenWindowPosition, Instant)>) {
+    let stale = written.is_some_and(|(value, at)| {
+        value != key && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
+    });
+    if stale {
+        return (false, written);
+    }
+    (setting != Some(key), None)
+}
+
+#[cfg(test)]
+mod open_position_follow_tests {
+    use super::*;
+    use crate::windows::OpenWindowPosition as P;
+
+    #[test]
+    fn a_changed_key_sets_the_position() {
+        let now = Instant::now();
+        assert_eq!(follow_open_position(P::Left, None, None, now), (true, None));
+        assert_eq!(
+            follow_open_position(P::Left, Some(P::Right), None, now),
+            (true, None)
+        );
+        assert_eq!(
+            follow_open_position(P::Left, Some(P::Left), None, now),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn a_stale_key_does_not_undo_a_cycle() {
+        let now = Instant::now();
+        let written = Some((P::Left, now));
+        // The key still reads the old value right after the write.
+        assert_eq!(
+            follow_open_position(P::Right, Some(P::Left), written, now),
+            (false, written)
+        );
+        // The key catching up clears the record.
+        assert_eq!(
+            follow_open_position(P::Left, Some(P::Left), written, now),
+            (false, None)
+        );
+        // Past the grace window the key wins again.
+        let later = now + STRIP_WRITE_GRACE * 2;
+        assert_eq!(
+            follow_open_position(P::Right, Some(P::Left), written, later),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn nicks_round_trip() {
+        for p in [P::Right, P::Left, P::Start, P::End, P::Below, P::Above] {
+            assert_eq!(P::from_nick(p.nick()), p);
+        }
+        assert_eq!(P::from_nick("bogus"), P::Right);
+    }
 }
 
 /// The focused column's mark in scroll mode, by `org.tuna.shell.strip

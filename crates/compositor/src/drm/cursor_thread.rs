@@ -1,10 +1,9 @@
-//! Pointer position state shared between the main loop and a cursor
-//! thread (#1931).
+//! Pointer position state intended for a future cursor thread (#1931).
 //!
-//! The pointer must keep moving while the main loop stalls (swap page-in,
-//! blocking read, slow D-Bus call). A dedicated input thread applies each
-//! relative motion here and commits the result to the cursor plane; the
-//! main loop stays authoritative and resyncs the position every frame.
+//! The KMS cursor plane and input worker are not wired yet, so pointer
+//! movement remains on the main loop. Once wired, the worker can apply
+//! relative motion here while the main loop stalls, and the main loop can
+//! resync the authoritative position every frame.
 //!
 //! Only the position is shared. Focus, enter/leave, buttons and the cursor
 //! image stay on the main loop. While a pointer lock/confine or the lock

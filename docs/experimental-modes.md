@@ -93,12 +93,18 @@ depends on those inputs alone.
    Fixed-size windows (xdg minimum equal to maximum) never shrink. When a
    window closes, the layout starts again from 1000, so the rest grow
    back.
-7. **Overflow.** Windows join in order, oldest first. A window that does
-   not fit with the windows already in, even with everyone at their
-   minimum, overflows, and the next one is tried. So the newest window overflows first, and one large window never
+7. **Reorder before overflowing** (#1721). Windows join in open order,
+   oldest first. When a joining window does not fit in that order, the
+   windows already in are tried in other orders: every permutation up to
+   five windows, else the area-descending and height-descending orders.
+   The largest shrink wins, then the arrangement that moves the fewest
+   current rectangles, then the least total movement; the open order
+   breaks remaining ties.
+8. **Overflow.** A window that still does not fit, even with everyone at
+   their minimum and in any tried order, overflows, and the next one is
+   tried. So the newest window overflows first, and one large window never
    pushes out a newer, smaller one that fits.
-   - The windows that stay land exactly where they would be without the
-     overflowing windows.
+   - The windows that stay do not move when a window overflows.
    - A single window larger than the work area also overflows.
 
 Why this design:
@@ -108,11 +114,13 @@ Why this design:
   differently.
 - **Testability.** The unit tests compare exact rectangles. One test
   checks 400 seeded random inputs against `mosaic_layout::validate`: no
-  overlap, inside the work area, sizes kept. It also checks that no
-  overflowing window fits with the kept windows before it.
+  overlap, inside the work area, sizes kept. It also checks that an
+  overflowing window does not fit beside the kept windows before it in
+  their open order.
 - **Stability without history.** Two things keep windows from jumping
-  around. The order is fixed, and an overflowing window never moves the
-  others.
+  around. The open order breaks ties, and an overflowing window never moves
+  the others. A reordering is taken only when the given order overflows,
+  and then it moves the fewest windows.
 - **Cost.** Ten windows give 1024 candidates. Each candidate is O(n²) to
   score, and the layout reruns only when its inputs change.
 
@@ -171,9 +179,10 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
   fixed-size one that is too large. It drags a tiled window and the
   overflowing one, then closes two. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
-  rest grow back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  rest grow back, then opens the four windows of #1721 forward and in
+  reverse. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-SHRINK` and `G-MOSAIC-GROW` in
+  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW` and `G-MOSAIC-ORDER` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
 
@@ -187,8 +196,9 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 - No transient stash at the screen edge, and no rule that only one
   transient window can be in the foreground. Several overflowing windows
   open centred on top of one another.
-- The order is the open order. No other order is tried, so the same
-  windows can tile or overflow depending on which opened first.
+- Reordering is a search over at most 120 orders (five windows) or two
+  heuristic orders (more), so a tiling that needs an order outside it
+  still overflows.
 - Shrinking is uniform: every window moves the same fraction toward its
   minimum. MosaicWM shrinks the least recently used windows first;
   that, and mutter!5520's preferred widths, are later refinements.

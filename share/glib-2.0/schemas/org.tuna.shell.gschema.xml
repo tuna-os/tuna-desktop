@@ -56,6 +56,14 @@
     <value nick="ring" value="1"/>
     <value nick="none" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.OpenWindowPosition">
+    <value nick="right" value="0"/>
+    <value nick="left" value="1"/>
+    <value nick="start" value="2"/>
+    <value nick="end" value="3"/>
+    <value nick="below" value="4"/>
+    <value nick="above" value="5"/>
+  </enum>
   <enum id="org.tuna.shell.ColorFilter">
     <value nick="protanopia-correction" value="1"/>
     <value nick="deuteranopia-correction" value="2"/>
@@ -103,6 +111,17 @@
         "paperwm" draws PaperWM's selection: a translucent rounded
         rectangle in the accent colour just outside the focused window.
         "ring" draws niri's thin focus ring. "none" draws nothing.
+      </description>
+    </key>
+    <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
+      <default>'right'</default>
+      <summary>Where the scrolling layout opens new windows</summary>
+      <description>
+        PaperWM's open-window-position. "right" and "left" open a new
+        column beside the focused one, "start" and "end" at either end of
+        the strip, "below" and "above" stack the window into the focused
+        column. Super+Shift+W cycles the value, and the top panel shows it
+        while the scrolling layout is on.
       </description>
     </key>
     <key name="touchpad-swipe" enum="org.tuna.shell.TouchpadSwipe">
@@ -1087,6 +1106,21 @@
         not passed to the application under the pointer; the new factor
         is stored in org.gnome.desktop.a11y.magnifier mag-factor. False
         is GNOME 51: the scroll reaches the application.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.workspaces" path="/org/tuna/shell/workspaces/">
+    <key name="edge-feedback" type="b">
+      <default>false</default>
+      <summary>Bump at the first and last workspace</summary>
+      <description>
+        Ahead of GNOME (gnome-shell!2537 and !2539, unmerged). When true,
+        switching past the first or last workspace with the keyboard
+        moves the workspace view a short way past the edge and springs
+        it back, and a touchpad swipe past an edge stretches the view
+        with resistance and springs back on release. Honours
+        enable-animations and Reduced Motion: with either, nothing
+        moves. False is GNOME 51: nothing happens at the edge.
       </description>
     </key>
   </schema>

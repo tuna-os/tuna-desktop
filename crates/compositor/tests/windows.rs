@@ -1946,6 +1946,41 @@ fn super_page_keys_switch_and_shift_moves_focused() {
     assert_eq!(f.manager.model().focused(), Some(f.id_b));
 }
 
+#[test]
+fn a_workspace_key_with_nowhere_to_go_notes_the_edge() {
+    let mut f = two_windows();
+    let chord = |f: &mut Fixture, key| {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, key);
+        release(&mut f.manager, &mut f.comp, key);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    };
+    // Super+PageUp on the first workspace goes nowhere: an edge before it.
+    chord(&mut f, PAGE_UP_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.take_edge_bump(), Some(-1));
+    assert_eq!(f.manager.take_edge_bump(), None);
+    // A key that switches notes nothing.
+    chord(&mut f, PAGE_DOWN_KEYCODE);
+    assert_eq!(f.manager.model().active_workspace(), 1);
+    assert_eq!(f.manager.take_edge_bump(), None);
+}
+
+/// The shell owns the workspace keys in its own session and reports an
+/// edge over the control socket: the manager hands it to the strip once,
+/// by sign, and a zero direction notes nothing (#1726).
+#[test]
+fn a_shell_reported_edge_is_the_next_bump() {
+    let mut f = two_windows();
+    f.manager.set_edge_bump(5);
+    assert_eq!(f.manager.take_edge_bump(), Some(1));
+    assert_eq!(f.manager.take_edge_bump(), None);
+    f.manager.set_edge_bump(-1);
+    assert_eq!(f.manager.take_edge_bump(), Some(-1));
+    f.manager.set_edge_bump(0);
+    assert_eq!(f.manager.take_edge_bump(), None);
+}
+
 /// One schedule tick's dynamic-workspace compaction, as the runtime
 /// runs it every frame after input and the control poll.
 fn tick_compaction(manager: &mut WindowManager) {
@@ -10044,6 +10079,26 @@ fn super_shift_w_cycles_open_window_position() {
             OpenWindowPosition::Right
         ]
     );
+}
+
+#[test]
+fn super_shift_w_asks_for_the_position_to_be_saved() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.take_position_writes().is_empty());
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    for _ in 0..2 {
+        press(&mut f.manager, &mut f.comp, W_KEYCODE);
+        release(&mut f.manager, &mut f.comp, W_KEYCODE);
+    }
+    assert_eq!(
+        f.manager.take_position_writes(),
+        vec![OpenWindowPosition::Left, OpenWindowPosition::Start]
+    );
+    // Applying the key (read back) writes nothing.
+    f.manager.set_open_window_position(OpenWindowPosition::End);
+    assert!(f.manager.take_position_writes().is_empty());
 }
 
 fn strip_titles(f: &Fixture) -> Vec<String> {

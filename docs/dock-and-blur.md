@@ -234,7 +234,9 @@ High contrast turns it off with the rest of the blur.
 
 `scripts/tuna-gtk-shell-proof --blur-apps-only` (CI: gtk-shell, "Blur
 behind application windows"; frames `blur-apps-*.png`): G-BLUR-APPS-OFF,
-G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE (brightness 0.5 darkens the
+G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD (a transparent toplevel
+over a striped subsurface placed below it, as GTK lays out a maximized
+window with offloaded content: blurred behind, stripes sharp), G-BLUR-STYLE (brightness 0.5 darkens the
 backdrop; sigma 30 blurs with radius 60), G-BLUR-PIPELINE (Blur my
 Shell 2's pipelines win over the root sigma: radius 30 at brightness 0.6,
 the bar's own pipeline without auto mode) and G-BLUR-OVERVIEW (the
