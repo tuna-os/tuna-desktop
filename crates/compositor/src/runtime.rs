@@ -3873,6 +3873,22 @@ impl Runtime {
                             .map(|rects| rects.iter()
                                 .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
                                 .collect::<Vec<_>>()),
+                        // Its mapped xdg popups (the date menu, menus,
+                        // popovers), bottom to top, in the global space,
+                        // each with its own committed blur region.
+                        "popups": crate::popup::placed_popups(surface, (*x, *y).into(), false)
+                            .iter()
+                            .map(|p| serde_json::json!({
+                                "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
+                                // Where its surface origin lands: its
+                                // blur region is local to that.
+                                "origin": [p.origin.x, p.origin.y],
+                                "blur_region": crate::background_effect::blur_region(&p.surface)
+                                    .map(|rects| rects.iter()
+                                        .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                                        .collect::<Vec<_>>()),
+                            }))
+                            .collect::<Vec<_>>(),
                     }))
                 })
                 .collect::<Vec<_>>(),
