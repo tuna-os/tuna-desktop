@@ -1452,6 +1452,28 @@ fn quick_settings_order(
         .collect()
 }
 
+/// The toggle ids the grid shows, in order. The stored layout and hidden
+/// set apply only while editing is on; off is GNOME 51's fixed grid, and
+/// leaves the stored values for the next time it is on.
+fn quick_settings_grid_ids(
+    registered: &[String],
+    editable: bool,
+    layout: &[String],
+    hidden: &[String],
+) -> Vec<String> {
+    if !editable {
+        return registered.to_vec();
+    }
+    quick_settings_order(registered, layout, hidden)
+}
+
+/// The editor's two reorder buttons.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QsMove {
+    Up,
+    Down,
+}
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
 /// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
@@ -1616,7 +1638,11 @@ impl QsGrid {
                     .collect()
             })
             .unwrap_or_default();
-        let ids = quick_settings_order(&registered, &configured, &hidden);
+        let editable = self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.boolean("editable"));
+        let ids = quick_settings_grid_ids(&registered, editable, &configured, &hidden);
         let visible: Vec<_> = ids
             .iter()
             .filter_map(|id| {
@@ -1664,11 +1690,14 @@ impl QsGrid {
     fn editor(self: &Rc<Self>) -> gtk::Box {
         let editor = gtk::Box::new(gtk::Orientation::Vertical, 8);
         editor.add_css_class("qs-editor");
-        self.populate_editor(&editor);
+        self.populate_editor(&editor, None);
         editor
     }
 
-    fn populate_editor(self: &Rc<Self>, editor: &gtk::Box) {
+    /// Rebuild the editor's rows. The rebuild destroys the button a move
+    /// was made with, so `focus` names the toggle and button to focus in
+    /// its place, for the keyboard to carry on from.
+    fn populate_editor(self: &Rc<Self>, editor: &gtk::Box, focus: Option<(&str, QsMove)>) {
         while let Some(child) = editor.first_child() {
             editor.remove(&child);
         }
@@ -1743,7 +1772,7 @@ impl QsGrid {
                             order.swap(index, index - 1);
                             save_qs_layout(&up_settings, &order);
                             grid.relayout();
-                            grid.populate_editor(&up_editor);
+                            grid.populate_editor(&up_editor, Some((&id, QsMove::Up)));
                         }
                     }
                 });
@@ -1766,12 +1795,17 @@ impl QsGrid {
                             order.swap(index, index + 1);
                             save_qs_layout(&down_settings, &order);
                             grid.relayout();
-                            grid.populate_editor(&down_editor);
+                            grid.populate_editor(&down_editor, Some((&id, QsMove::Down)));
                         }
                     }
                 });
                 row.append(&down);
                 editor.append(&row);
+                match focus {
+                    Some((id, QsMove::Up)) if id == item.id => up.grab_focus(),
+                    Some((id, QsMove::Down)) if id == item.id => down.grab_focus(),
+                    _ => false,
+                };
             }
         }
     }
@@ -2786,7 +2820,7 @@ fn quick_settings_popover(
                 button.set_label("Edit");
                 button.update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
             } else {
-                grid.populate_editor(&editor);
+                grid.populate_editor(&editor, None);
                 grid.grid.set_visible(false);
                 editor.set_visible(true);
                 button.set_label("Done");
@@ -6142,15 +6176,117 @@ mod qs_grid_tests {
 
     #[test]
     fn configured_layout_reorders_known_items_and_appends_unknown_items() {
-        let registered =
-            ["wifi", "night-light", "dark-style", "extension:example"].map(str::to_owned);
+        let registered = [
+            "wifi",
+            "night-light",
+            "dark-style",
+            "extension:example:toggle",
+        ]
+        .map(str::to_owned);
         let configured = ["dark-style", "wifi", "removed-item"].map(str::to_owned);
         let hidden = ["night-light"].map(str::to_owned);
 
         assert_eq!(
             quick_settings_order(&registered, &configured, &hidden),
-            ["dark-style", "wifi", "extension:example"]
+            ["dark-style", "wifi", "extension:example:toggle"]
         );
+    }
+
+    #[test]
+    fn stored_layout_applies_only_while_editable() {
+        let registered = [
+            "wifi".to_owned(),
+            "night-light".to_owned(),
+            "dark-style".to_owned(),
+            extensions::toggle_id("org.example.Two", "first"),
+            extensions::toggle_id("org.example.Two", "second"),
+        ];
+        let layout = ["dark-style", "wifi", "removed-item"].map(str::to_owned);
+        let hidden = ["night-light"].map(str::to_owned);
+
+        assert_eq!(
+            quick_settings_grid_ids(&registered, false, &layout, &hidden),
+            registered,
+            "editing off is the fixed grid"
+        );
+        assert_eq!(
+            quick_settings_grid_ids(&registered, true, &layout, &hidden),
+            [
+                "dark-style",
+                "wifi",
+                "extension:org.example.Two:first",
+                "extension:org.example.Two:second",
+            ],
+            "unlisted toggles append, and both of one extension's survive"
+        );
+    }
+
+    /// Moving a toggle rebuilds the editor; the keyboard focus stays on
+    /// the same toggle's same button.
+    fn editor_move_keeps_the_keyboard_focus() {
+        fn button(editor: &gtk::Box, label: &str) -> gtk::Button {
+            let mut row = editor.first_child();
+            while let Some(widget) = row {
+                let mut child = widget.first_child();
+                while let Some(candidate) = child {
+                    child = candidate.next_sibling();
+                    if let Ok(button) = candidate.downcast::<gtk::Button>() {
+                        if button.label().as_deref() == Some(label) {
+                            return button;
+                        }
+                    }
+                }
+                row = widget.next_sibling();
+            }
+            panic!("no {label} button in the editor");
+        }
+        let fixture = crate::test_settings::SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let settings = fixture.settings("org.tuna.shell.quick-settings");
+        settings.set_boolean("editable", true).unwrap();
+        let panel = gtk::Popover::new();
+        let grid = QsGrid::new(&panel, Some(settings.clone()));
+        for (id, title) in [("a", "A"), ("b", "B"), ("c", "C"), ("d", "D")] {
+            let tile = qs_tile("night-light-symbolic", title, None);
+            grid.add(id, "Device", title, &tile, None);
+        }
+        let editor = grid.editor();
+        let window = gtk::Window::builder().child(&editor).build();
+        window.present();
+        let layout = || settings.strv("layout").join(Some(","));
+
+        // The focused button, once GTK has painted the rebuilt editor: it
+        // moves the focus off a removed widget only after a frame.
+        let focused = |label: &str| {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+            while std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let focus = gtk::prelude::GtkWindowExt::focus(&window)
+                .and_downcast::<gtk::Button>()
+                .expect("a move lost the keyboard focus");
+            assert!(focus.is_ancestor(&editor), "the focus is on a removed row");
+            assert_eq!(focus.label().as_deref(), Some(label));
+            focus
+        };
+
+        // A's Move down, from the first row to the last.
+        assert!(button(&editor, "Move down").grab_focus());
+        for expected in ["b,a,c,d", "b,c,a,d", "b,c,d,a"] {
+            focused("Move down").emit_clicked();
+            assert_eq!(layout(), expected, "the focus left the moved toggle");
+        }
+        // Then its Move up, back to the first.
+        let up = focused("Move down").prev_sibling().expect("A's Move up");
+        assert!(up.grab_focus());
+        for expected in ["b,c,a,d", "b,a,c,d", "a,b,c,d"] {
+            focused("Move up").emit_clicked();
+            assert_eq!(layout(), expected, "the focus left the moved toggle");
+        }
+        focused("Move up");
+        window.destroy();
     }
 
     /// The gtk-shell job runs this under private Xvfb/D-Bus with
@@ -6165,6 +6301,7 @@ mod qs_grid_tests {
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
         crate::motion::set(tuna_shell_control::MotionPolicy::default());
+        editor_move_keeps_the_keyboard_focus();
         let panel = gtk::Popover::new();
         let grid = QsGrid::new(&panel, None);
         let wifi_menu = QsMenu::new("network-wireless-symbolic", "Wi-Fi");
@@ -6195,7 +6332,7 @@ mod qs_grid_tests {
         let ext_menu = QsMenu::new("application-x-addon-symbolic", "Extension");
         let ext = qs_menu_tile("application-x-addon-symbolic", "Extension", None, &ext_menu);
         grid.add(
-            "extension:example",
+            "extension:example:toggle",
             "Personalization",
             "Extension",
             &ext,
