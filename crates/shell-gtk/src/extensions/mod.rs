@@ -740,6 +740,7 @@ impl Host {
                 return;
             }
         };
+        tuna_shell_host::app_scope::place_extension(id, launched.child.id());
         let (out_tx, out_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_EVENTS);
         match launched.socket.try_clone() {
             Ok(writer) => spawn_writer(writer, out_rx),
@@ -1432,6 +1433,10 @@ impl Host {
                     .get(&m.id)
                     .map(|c| c.session.granted().iter().map(|c| c.as_str()).collect())
                     .unwrap_or_default();
+                let sandbox_status = conns
+                    .get(&m.id)
+                    .map(|c| c.sandbox.describe())
+                    .unwrap_or_else(|| "not sandboxed".to_owned());
                 let revoked = registry.revoked(&m.id);
                 // Who owns each decoratable anchor, for extensions that
                 // may decorate at all.
@@ -1468,6 +1473,12 @@ impl Host {
                         "revoked": revoked.contains(c),
                     })).collect::<Vec<_>>(),
                     "granted": granted,
+                    "sandbox": m.sandbox.as_ref().map(|sandbox| serde_json::json!({
+                        "fs_read": sandbox.fs_read,
+                        "fs_write": sandbox.fs_write,
+                        "net_connect": sandbox.net_connect,
+                    })),
+                    "sandbox_status": sandbox_status,
                     // Who owns each decoratable anchor, for extensions
                     // that may decorate at all.
                     "anchors": anchors,
@@ -2042,6 +2053,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    use tuna_extension::discovery::{Found, Installed, Origin};
     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
     use tuna_extension::protocol::Request;
     use tuna_extension::Manifest;
@@ -2109,6 +2121,110 @@ mod tests {
         // The file stem must match the id, as discovery requires.
         let path = std::path::PathBuf::from(format!("/x/{id}.toml"));
         Manifest::parse(&text, &path, true).unwrap()
+    }
+
+    fn sandbox_manifest(id: &str, sandbox: Option<&str>) -> Manifest {
+        let sandbox = sandbox
+            .map(|value| format!("\n[sandbox]\n{value}\n"))
+            .unwrap_or_default();
+        let text = format!(
+            "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\n\
+             capabilities = []{sandbox}"
+        );
+        let path = std::path::PathBuf::from(format!("/x/{id}.toml"));
+        Manifest::parse(&text, &path, true).unwrap()
+    }
+
+    fn assert_list_json_sandbox_fields() {
+        let host = Host::headless();
+        let sandboxed_id = "org.tuna.extensions.SandboxedList";
+        let stopped_id = "org.tuna.extensions.StoppedSandboxList";
+        let plain_id = "org.tuna.extensions.PlainList";
+        let sandboxed = sandbox_manifest(
+            sandboxed_id,
+            Some("fs-read = [\"~/Documents\"]\nnet-connect = [\"127.0.0.1:8384\"]"),
+        );
+        let stopped = sandbox_manifest(
+            stopped_id,
+            Some("fs-read = [\"~/Documents\"]\nnet-connect = [\"127.0.0.1:8384\"]"),
+        );
+        let plain = sandbox_manifest(plain_id, None);
+        let found = Found {
+            extensions: [
+                (sandboxed_id.to_owned(), sandboxed),
+                (stopped_id.to_owned(), stopped),
+                (plain_id.to_owned(), plain),
+            ]
+            .into_iter()
+            .map(|(id, manifest)| {
+                (
+                    id.clone(),
+                    Installed {
+                        path: format!("/x/{id}.toml").into(),
+                        manifest,
+                        origin: Origin::User,
+                    },
+                )
+            })
+            .collect(),
+            problems: Vec::new(),
+        };
+        host.registry
+            .borrow_mut()
+            .reconcile(found, Settings::default());
+        let _events = connected(&host, sandboxed_id, &[]);
+        host.conns
+            .borrow_mut()
+            .get_mut(sandboxed_id)
+            .unwrap()
+            .sandbox = tuna_extension::sandbox::Status {
+            filesystem: true,
+            network: true,
+        };
+
+        let listed: serde_json::Value =
+            serde_json::from_str(&host.list_json()).expect("List returns JSON");
+        let sandboxed = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == sandboxed_id)
+            .unwrap();
+        assert_eq!(
+            sandboxed["sandbox"],
+            serde_json::json!({
+                "fs_read": ["~/Documents"],
+                "fs_write": [],
+                "net_connect": ["127.0.0.1:8384"],
+            })
+        );
+        assert_eq!(
+            sandboxed["sandbox_status"],
+            "filesystem confined, network denied"
+        );
+        let stopped = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == stopped_id)
+            .unwrap();
+        assert_eq!(
+            stopped["sandbox"],
+            serde_json::json!({
+                "fs_read": ["~/Documents"],
+                "fs_write": [],
+                "net_connect": ["127.0.0.1:8384"],
+            })
+        );
+        assert_eq!(stopped["sandbox_status"], "not sandboxed");
+        let plain = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == plain_id)
+            .unwrap();
+        assert!(plain["sandbox"].is_null());
+        assert_eq!(plain["sandbox_status"], "not sandboxed");
     }
 
     fn frame(request: &Request) -> Vec<u8> {
@@ -2212,6 +2328,7 @@ mod tests {
         if no_display() {
             return;
         }
+        assert_list_json_sandbox_fields();
         renders_indicator_menu_and_toggle_updates();
         keeps_contribution_and_menu_bounds_under_a_hostile_sequence();
     }

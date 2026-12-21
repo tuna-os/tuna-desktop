@@ -206,6 +206,33 @@ def valid_tour_public_ui_error(value):
     return valid_inventory_error(value)
 
 
+def valid_explicit_sync_error(value):
+    """tuna-explicit-sync-guest's failure record: always the unstaged
+    observation-exception code, a fixed type, bounded errno/returncode and
+    the helper's own (function, line) frames and an optional message of at
+    most 200 printable-ASCII characters."""
+    oserrors = {"OSError", "FileNotFoundError", "PermissionError", "ProcessLookupError"}
+    types = oserrors | {"RuntimeError", "ValueError", "TypeError", "KeyError", "IndexError",
+                        "AttributeError", "StopIteration", "JSONDecodeError", "UnicodeDecodeError",
+                        "CalledProcessError", "TimeoutExpired", "OtherError"}
+    base = {"stage", "exception_type", "code", "frames"}
+    if type(value) is not dict or not base <= set(value) or not set(value) <= base | {"errno", "returncode", "message"}:
+        return False
+    if "message" in value and (type(value["message"]) is not str or len(value["message"]) > 200
+                               or any(not " " <= c <= "~" for c in value["message"])):
+        return False
+    if (value["stage"] != "unstaged" or value["code"] != "observation-exception"
+            or type(value["exception_type"]) is not str or value["exception_type"] not in types):
+        return False
+    if "errno" in value and (value["exception_type"] not in oserrors or type(value["errno"]) is not int
+                             or not 0 <= value["errno"] <= 4095):
+        return False
+    if "returncode" in value and (value["exception_type"] != "CalledProcessError"
+                                  or type(value["returncode"]) is not int or not -255 <= value["returncode"] <= 255):
+        return False
+    return valid_probe_frames(value["frames"])
+
+
 COLOUR_OS_ERRORS = {"OSError", "FileNotFoundError", "FileExistsError", "PermissionError",
                     "ProcessLookupError", "NotADirectoryError", "IsADirectoryError",
                     "BlockingIOError", "TimeoutError", "InterruptedError"}
@@ -271,10 +298,12 @@ FAILURE_RECORDS = {"orca-read": ("orca_read_error", valid_orca_read_error),
                    "core-apps": ("core_apps_error", valid_core_apps_error),
                    "autotz": ("autotz_error", valid_autotz_error),
                    "tour-public-ui": ("tour_public_ui_error", valid_tour_public_ui_error),
-                   "colour": ("colour_error", valid_colour_error)}
+                   "colour": ("colour_error", valid_colour_error),
+                   "explicit-sync": ("explicit_sync_error", valid_explicit_sync_error)}
 # Records that must be the whole output and are logged before raising, so a
 # caller's cleanup failure cannot hide them.
-LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "core-apps", "autotz", "colour"}
+LOGGED_FAILURE_RECORDS = {"delayed-auth-state", "inventory", "core-apps", "autotz", "colour",
+                          "explicit-sync"}
 def speech_failure_diagnostic(encoded):
     if not isinstance(encoded, str) or len(encoded) > 5464:
         return None

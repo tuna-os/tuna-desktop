@@ -252,10 +252,8 @@ that this merge has runtime or current-image qualification.
 Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
-- `select-lanes` always runs, and `check` always runs on
-  [Pipelines-as-Code](#pipelines-as-code-tuna-check) as the
-  `Pipelines as Code CI / tuna-check` check, not in `ci`; a **draft** pull
-  request runs nothing else (marking it ready for review starts the proof
+- `select-lanes` and `check` always run in `ci` (GitHub-hosted
+  `ubuntu-24.04`); a **draft** pull request runs nothing else (marking it ready for review starts the proof
   lanes).
 - Every proof lane starts beside `check` instead of after it: hosted
   minutes are free for this public repository, and with 180 hosted runners
@@ -286,46 +284,54 @@ it can affect:
 - `marlin-tuna-nightly` qualifies the published image on schedule and
   dispatch only; dispatch it on a branch to test a change to it.
 
-## Pipelines-as-Code (tuna-check)
+## Pipelines-as-Code (tuna-check, retired)
 
-A pull request's `check` runs on the tuna-os k3s cluster through
+**Retired 2026-12-21** (hybrid CI: fast gates on GitHub, heavy builds on the
+cluster). `check` runs in `ci` on GitHub-hosted runners for every event
+again, and its PipelineRun `check.yaml` was removed from `.tekton/`. On the contended cluster
+`tuna-check` took ~32 min against ~16 hosted, and its timing-sensitive
+compositor tests (`session_manager`, `login_screen_saver`) timed out where
+the hosted `check` passed on the same commit (#2171, #2173), so it blocked
+merges. The tooling below (`scripts/ci-pac-job`, `ci-pac-bootstrap`,
+`.tekton/ci-image`) is kept: restoring that `check.yaml` from git
+history runs `check` on the cluster again. The rest of this section
+describes it as it ran.
+
+A pull request's `check` ran on the tuna-os k3s cluster through
 [Pipelines-as-Code](https://pipelinesascode.com) (PaC), not on a runner:
 GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
 (Dec 2026), while `check` itself takes 20.
 
-- [.tekton/check.yaml](../.tekton/check.yaml) is a PipelineRun named
+- `check.yaml` was a PipelineRun named
   `tuna-check`; PaC (its GitHub App is installed on the org; Repository CR
   `tuna-desktop` in namespace `pac-tuna-os`) starts it for every pull
   request into `main` and every merge-queue branch push
   (`gh-readonly-queue/main/*`), and reports it as the check
   `Pipelines as Code CI / tuna-check`. A newer push cancels the older run.
 - It clones the pull request merged into its base (what `refs/pull/N/merge`
-  holds), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
-  own `check` steps on stock `ubuntu:24.04` (pulled through the cluster's
-  registry cache, so a run can land on any node), which
-  [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) first equips like
-  the runner image above: its apt packages (read from the Containerfile),
-  user `runner` with passwordless sudo, rustup and a pinned `sccache`.
+  holds), borrowing objects from a bare mirror on the cache volume
+  (`git-mirror.git`, fetched incrementally under a lock and never pruned;
+  if the mirror cannot fetch, the run fetches from GitHub as before), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
+  own `check` steps in `ghcr.io/tuna-os/tuna-desktop-ci` (pinned by digest,
+  pulled through the cluster's registry cache, so a run can land on any
+  node): `ubuntu:24.04` with the runner image's apt packages and user
+  `runner` baked in by [.tekton/ci-image](../.tekton/ci-image/Containerfile),
+  which [ci-image.yml](../.github/workflows/ci-image.yml) rebuilds when the
+  package list or the bootstrap change and weekly; Renovate moves the pin.
+  [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) then installs only
+  packages missing from the image (none, normally: no apt, no apt lock),
+  hands the checkout to `runner`, and installs rustup and a pinned
+  `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
-  (on bihar) keeps apt archives, rustup, cargo and `ci-tool` installs, and
-  two flock'd cargo target slots, each wiped past 30 GB; rustc output is
+  (a hostPath on each node) keeps apt archives, rustup, cargo and `ci-tool`
+  installs, and up to five flock'd cargo target slots (at least one per run
+  Kueue admits on that node), each wiped past 30 GB; rustc output is
   shared through the cluster's `sccache` WebDAV cache
   (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
   `sccache --show-stats`. Uploaded artifacts are kept only in
   the run's workspace. A job needing `github.token`, a secret or another
   job's artifacts cannot run there (the test rejects one).
-- In `ci`, `check` is skipped on `pull_request` and `merge_group`, which
-  `tuna-check` covers, and the gates accept that. `parity-ledger` reads
-  `check`'s cargo test list, so a pull request or group that selects it
-  runs `pr-test-list` (`check`'s build steps, by YAML alias) for the list.
-  Push, schedule and dispatch still run `check` in `ci`.
-- `tuna-check` and `ci-gate` are both required; see
-  [The required ci-gate](#the-required-ci-gate). Setting the repository
-  variable `CI_CHECK_ON_GITHUB` to `true` runs `check` in `ci` again (for
-  example while the cluster is down), and the required `ci-gate` then waits
-  for it; `tuna-check` must then stop being required. Leaving the variable
-  set while the cluster is up runs `check` twice per pull request.
 - Logs: the check's details link, or
   `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
   `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
@@ -340,10 +346,9 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 
 ## The required ci-gate
 
-Ruleset 28229332 requires `Pipelines as Code CI / tuna-check` and
-`ci-gate`. On a pull request or merge group, the check named `ci-gate` is
-the job `pr-gate`. It needs only `select-lanes` and `check`, and `check` is
-skipped there unless `CI_CHECK_ON_GITHUB=true`. It runs on `&runner-light`.
+Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
+check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
+`check`, and both must succeed. It runs on `&runner-light`.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
@@ -363,8 +368,7 @@ the ruleset next to `ci-gate`.
 
 The merge queue requires `ci-gate` on each merge group (ruleset 28229332).
 A group runs a fixed fast battery, not every lane: `select-lanes`,
-`gtk-shell-smoke`, and `check` on Pipelines-as-Code (`tuna-check`; `ci`
-runs `check` for a group only when `CI_CHECK_ON_GITHUB=true`). The smoke
+`gtk-shell-smoke`, and `check` (GitHub-hosted). The smoke
 runs on GitHub-hosted `ubuntu-24.04`, not the self-hosted pool: pull request
 runs kept every self-hosted slot busy, and a group's `check` waited over 40
 minutes for one (27 Nov 2026). It reports through `proof-lanes`, not the

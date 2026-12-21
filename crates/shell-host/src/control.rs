@@ -992,6 +992,17 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Tell the compositor a workspace key ran into the first (`-1`) or
+    /// last (`1`) workspace (0.84). Returns the request id.
+    pub fn workspace_edge(&mut self, direction: i32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::WorkspaceEdge { direction },
+        })?;
+        Ok(id)
+    }
+
     /// Answer the compositor's pending shortcut consent request.
     pub fn shortcut_consent(&mut self, request: u64, allow: bool) -> Result<u64, ControlError> {
         let id = self.alloc_request_id();
