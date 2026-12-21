@@ -810,18 +810,18 @@ class Gates:
         finally:
             self.guest("gates-night-light", "set", str(original["enabled"]).lower(),
                        str(original["temperature"]))
-            self.wait_night_light(original["enabled"], original["temperature"])
+            self.wait_night_light(original["active"], original["current_temperature"])
 
-    def wait_night_light(self, enabled, temperature):
+    def wait_night_light(self, active, current_temperature):
         deadline = time.monotonic() + 30
         last = None
         while time.monotonic() < deadline:
             last = self.guest("gates-night-light", "get", timeout=10)
-            if (last.get("active") is enabled
-                    and last.get("current_temperature") == temperature):
+            if (last.get("active") is active
+                    and last.get("current_temperature") == current_temperature):
                 return self.state()
             time.sleep(0.15)
-        raise GateError(f"Night Light did not reach {temperature} K / {enabled}: {last}")
+        raise GateError(f"Night Light did not reach {current_temperature} K / active={active}: {last}")
 
     def wait_tray(self, predicate, message):
         deadline = time.monotonic() + 30

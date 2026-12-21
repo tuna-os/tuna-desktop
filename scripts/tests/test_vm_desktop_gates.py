@@ -305,6 +305,29 @@ class Pixels(unittest.TestCase):
         self.assertIn('action == "gates-night-light"', source)
 
 
+class NightLightCleanup(unittest.TestCase):
+    def test_enabled_but_inactive_night_light_restores_its_live_state(self):
+        original = {"enabled": True, "temperature": 2700, "active": False,
+                    "current_temperature": 6500}
+        fixture = {"fixture": {"app_id": "org.tuna.VmGates.nl.main"}}
+        value = {"scene": scene(windows=[{"app_id": fixture["fixture"]["app_id"], "rect": [0, 0, 100, 100]}])}
+        with tempfile.TemporaryDirectory() as out:
+            gate = gates.Gates(None, None, out, lambda *args: None, read_ppm=None)
+            gate.guest = mock.Mock(side_effect=lambda action, *args, **kwargs:
+                                   original if action == "gates-night-light" and args == ("get",)
+                                   else fixture if action == "gates-start" else {})
+            gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}])
+            gate.frame = mock.Mock(side_effect=[(4, 4, bytes(4 * 4 * 3)), (4, 4, bytes(4 * 4 * 3))])
+            gate.move = mock.Mock()
+            gate.save = mock.Mock()
+            with mock.patch.object(gates, "night_light_pixel_problems", return_value=[]):
+                gate.night_light()
+
+        self.assertEqual(gate.wait_night_light.call_args_list,
+                         [mock.call(False, 6500), mock.call(True, 2700), mock.call(False, 6500)])
+        self.assertIn(mock.call("gates-night-light", "set", "true", "2700"), gate.guest.call_args_list)
+
+
 class Tray(unittest.TestCase):
     def test_item_point_is_the_top_bar_origin_plus_window_extents(self):
         item = {"name": gates.TRAY_TITLE, "showing": True, "toplevel": "Top Bar", "extents": [1000, 2, 28, 28]}
