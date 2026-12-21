@@ -763,6 +763,10 @@ pub struct WindowManager {
     /// Super+R preset slot or a pointer-resized fixed width. Columns
     /// with no member left drop their entry.
     strip_widths: HashMap<u64, ColumnWidth>,
+    /// Strip columns shown as tabs (niri `toggle-column-tabbed-display`,
+    /// Super+W). Every member takes the column's full height; only the
+    /// active tab is drawn ([`Self::tab_active`]).
+    strip_tabbed: HashSet<u64>,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
     focus_indicator: FocusIndicator,
@@ -1164,6 +1168,7 @@ impl WindowManager {
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
             strip_widths: HashMap::new(),
+            strip_tabbed: HashSet::new(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
             taken: Vec::new(),
@@ -2073,7 +2078,8 @@ impl WindowManager {
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
-        let hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_by_minimize();
+        hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -2351,7 +2357,8 @@ impl WindowManager {
     /// Visible windows bottom-to-top with their ids and target geometry.
     fn visible_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let active = self.model.active_workspace();
-        let hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_by_minimize();
+        hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .into_iter()
             .filter(|id| {
@@ -8502,14 +8509,23 @@ impl WindowManager {
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
-            let heights = self.strip_tile_heights(&members, work.size.h);
+            let tabbed = self.strip_tabbed.contains(&column);
+            let heights = if tabbed {
+                let full = self.strip_tile_heights(&members[..1], work.size.h)[0];
+                vec![full; members.len()]
+            } else {
+                self.strip_tile_heights(&members, work.size.h)
+            };
             let mut y = work.loc.y + Self::STRIP_GAP;
             let tiles = members
                 .into_iter()
                 .zip(heights)
                 .map(|(id, h)| {
                     let tile = (id, y, h);
-                    y = y.saturating_add(h).saturating_add(Self::STRIP_GAP);
+                    // Tabs share one slot: the hidden ones stay on it.
+                    if !tabbed {
+                        y = y.saturating_add(h).saturating_add(Self::STRIP_GAP);
+                    }
                     tile
                 })
                 .collect();
@@ -9335,10 +9351,11 @@ impl WindowManager {
         true
     }
 
-    /// Drop width choices of columns no window belongs to any more.
+    /// Drop width and tab choices of columns no window belongs to any more.
     fn retain_strip_widths(&mut self) {
         let live: HashSet<u64> = self.windows.values().map(|w| w.strip_column).collect();
         self.strip_widths.retain(|column, _| live.contains(column));
+        self.strip_tabbed.retain(|column| live.contains(column));
     }
 
     /// A new column for a window leaving column `source`, keeping that
@@ -12267,6 +12284,9 @@ impl WindowManager {
                     self.open_position
                 );
             }
+            W_KEYCODE if !shift && !ctrl && !alt => {
+                self.toggle_column_tabbed(state);
+            }
             // PaperWM's take mode: Super+T picks the focused window up,
             // Super+Ctrl+T adds another, and Super+T again drops them all
             // as columns right of the focused column.
@@ -12455,7 +12475,63 @@ impl WindowManager {
         )
     }
 
-    /// Whether the focused strip window shares its column.
+    /// Whether the focused strip column shows tabs (`Super+W`).
+    pub fn focused_column_tabbed(&self) -> bool {
+        self.strip_focus_columns()
+            .is_some_and(|(_, _, columns, column, _)| {
+                self.strip_tabbed.contains(&columns[column].0)
+            })
+    }
+
+    /// Sorted ids of the windows hidden as inactive tabs, for the state dump.
+    pub fn tab_hidden_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.hidden_by_tabs().into_iter().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The members of tabbed strip columns other than their active tab,
+    /// which stay off screen in scroll mode.
+    fn hidden_by_tabs(&self) -> HashSet<u64> {
+        if self.mode != SessionMode::Scroll {
+            return HashSet::new();
+        }
+        self.model
+            .workspaces()
+            .iter()
+            .flat_map(|workspace| self.strip_columns_on(*workspace))
+            .filter(|(column, members)| members.len() > 1 && self.strip_tabbed.contains(column))
+            .flat_map(|(_, members)| {
+                let active = self.tab_active(&members);
+                members.into_iter().filter(move |id| *id != active)
+            })
+            .collect()
+    }
+
+    /// The tab a tabbed column shows: its member focused most recently,
+    /// else its first. `members` must not be empty.
+    fn tab_active(&self, members: &[u64]) -> u64 {
+        self.focus_history
+            .iter()
+            .copied()
+            .find(|id| members.contains(id))
+            .unwrap_or(members[0])
+    }
+
+    /// niri `toggle-column-tabbed-display` for the focused column.
+    fn toggle_column_tabbed(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let id = columns[column].0;
+        if !self.strip_tabbed.remove(&id) {
+            self.strip_tabbed.insert(id);
+        }
+        self.relayout_strip(state);
+        true
+    }
+
     fn strip_column_shared(&self) -> bool {
         self.strip_focus_columns()
             .is_some_and(|(_, _, columns, column, _)| columns[column].1.len() > 1)

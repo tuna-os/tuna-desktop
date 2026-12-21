@@ -1629,6 +1629,20 @@ strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left th
 cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
     fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
 pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
+# niri's Mod+W tabbed display (#1667): the focused window stays the shown
+# tab, and the display survives a Super+Shift+T round trip.
+xdotool key super+w
+cstate '.focused as $f | .focused_column_tabbed == true and (.tab_hidden | index($f)) == null' "Super+W tabs the focused column" ||
+    fail G-SCROLL-TABS "Super+W did not tab the focused column: $(jq -c '{focused, focused_column_tabbed, tab_hidden}' "$CSTATE")"
+xdotool key super+shift+t
+cstate '.session_mode == "gnome"' "gnome mode for the tab round trip" || fail G-SCROLL-TABS "Super+Shift+T did not leave scroll mode"
+xdotool key super+shift+t
+cstate '.session_mode == "scroll" and .focused_column_tabbed == true' "tabbed column after the round trip" ||
+    fail G-SCROLL-TABS "the tabbed display did not survive Super+Shift+T"
+xdotool key super+w
+cstate '.focused_column_tabbed == false and .tab_hidden == []' "Super+W restores the column" ||
+    fail G-SCROLL-TABS "a second Super+W did not restore the column"
+pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, and the display survives Super+Shift+T"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1

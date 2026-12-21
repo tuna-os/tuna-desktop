@@ -242,8 +242,8 @@ slot until the drop instead of leaving the layout, so both sides of that slot
 name it; drop bars are 8px rather than niri's 300px hint areas; dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
-dragged); interactive sizes floor at 120×80px; and there is no tabbed column
-display
+dragged); interactive sizes floor at 120×80px; tabbed columns have no drawn
+tab indicator, no click on it and no `default-column-display` option
 ([#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)), window height
 presets or `Mod+Ctrl+R` height reset
 ([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)).
@@ -263,7 +263,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | fixed at niri's defaults; GNOME's focus mode scrolls without a limit | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End | Super+arrows, Shift moves; Super+Home/End stay GNOME's workspace keys | by design |
-| Tabbed columns | Mod+W | none | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
+| Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down switch tabs; no drawn indicator, no `default-column-display` | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | requests keep the column's width | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
