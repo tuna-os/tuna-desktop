@@ -4317,7 +4317,7 @@ fn scroll_maximize_joins_strip_as_column() {
 }
 
 #[test]
-fn scroll_fullscreen_joins_strip_as_column() {
+fn scroll_fullscreen_covers_output_and_restores_column() {
     let mut f = layout_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
@@ -4325,20 +4325,42 @@ fn scroll_fullscreen_joins_strip_as_column() {
     f.client_b.configure_sizes.clear();
     f.client_b.configure_states.clear();
 
-    // Fullscreen mid-scroll joins as a same-height column instead of
-    // covering the 1280x800 output.
+    // Fullscreen covers the output, including the panel strip.
     assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    assert!(f.manager.is_fullscreen(f.id_b));
+    let fullscreen = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((fullscreen.loc.x, fullscreen.loc.y), (0, 0));
+    assert_eq!((fullscreen.size.w, fullscreen.size.h), (1280, 800));
+    assert_eq!(
+        f.manager
+            .fullscreen_outputs(&f.comp.state.output_slices())
+            .len(),
+        1
+    );
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1280, 800))
+    });
+    assert!(has_state(
+        f.client_b
+            .configure_states
+            .last()
+            .expect("fullscreen configure must advertise state"),
+        2
+    ));
+    // Un-fullscreen restores the column and its previous preset width.
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     let col = f.manager.geometry(f.id_b).unwrap();
     assert_eq!((col.loc.x, col.loc.y), (648, 48));
     assert_eq!((col.size.w, col.size.h), (616, 736));
-    // Un-fullscreen mid-scroll stays a column too.
-    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
-    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
+    assert!(!f.manager.is_fullscreen(f.id_b));
+    assert!(f
+        .manager
+        .fullscreen_outputs(&f.comp.state.output_slices())
+        .is_empty());
     assert!(!f.manager.set_fullscreen(&mut f.comp.state, 999, true));
 
-    // The column size is advertised with no Fullscreen state.
+    // Fullscreen is advertised, then withdrawn after restoring the column.
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
         c.configure_sizes.last() == Some(&(616, 736))
     });
@@ -4349,8 +4371,30 @@ fn scroll_fullscreen_joins_strip_as_column() {
         .expect("strip configure must advertise state");
     assert!(
         !has_state(states, 2),
-        "scroll column advertised Fullscreen: {states:?}"
+        "restored scroll column still advertises Fullscreen: {states:?}"
     );
+}
+
+#[test]
+fn scroll_super_shift_f_toggles_fullscreen_and_restores_column() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    let column = f.manager.geometry(f.id_b).unwrap();
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE]);
+    assert!(f.manager.is_fullscreen(f.id_b));
+    let fullscreen = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((fullscreen.loc.x, fullscreen.loc.y), (0, 0));
+    assert_eq!((fullscreen.size.w, fullscreen.size.h), (1280, 800));
+    assert!(f.manager.is_fullscreen(f.id_b));
+    assert!(!f.client_b.keys.contains(&(F_KEYCODE, true)));
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), column);
+    assert!(!f.manager.is_fullscreen(f.id_b));
 }
 
 #[test]
@@ -4424,7 +4468,7 @@ fn scroll_map_lands_directly_in_strip() {
 }
 
 #[test]
-fn scroll_client_requests_join_as_columns() {
+fn scroll_client_maximize_keeps_column_and_fullscreen_restores_it() {
     let mut f = layout_windows();
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
@@ -4433,8 +4477,7 @@ fn scroll_client_requests_join_as_columns() {
     f.client_b.configure_sizes.clear();
     f.client_b.configure_states.clear();
 
-    // Client maximize/unmaximize/fullscreen requests drain through the
-    // same setters, so every direction resolves to a column.
+    // Client maximize/unmaximize requests remain columns.
     f.client_b.toplevel.as_ref().unwrap().set_maximized();
     f.queue_b.flush().unwrap();
     f.comp.pump();
@@ -4459,19 +4502,40 @@ fn scroll_client_requests_join_as_columns() {
     f.queue_b.flush().unwrap();
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.is_fullscreen(f.id_b));
+    let fullscreen = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((fullscreen.loc.x, fullscreen.loc.y), (0, 0));
+    assert_eq!((fullscreen.size.w, fullscreen.size.h), (1280, 800));
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1280, 800))
+    });
+    assert!(has_state(
+        f.client_b
+            .configure_states
+            .last()
+            .expect("client fullscreen request must advertise state"),
+        2
+    ));
+
+    f.client_b.toplevel.as_ref().unwrap().unset_fullscreen();
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
-
-    // The column size is advertised with no managed xdg state.
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
-        !c.configure_sizes.is_empty()
+        c.configure_sizes.last() == Some(&(616, 736))
     });
-    for states in &f.client_b.configure_states {
-        assert!(
-            !has_state(states, 1) && !has_state(states, 2),
-            "scroll column advertised a managed state: {states:?}"
-        );
-    }
+    assert!(
+        !has_state(
+            f.client_b
+                .configure_states
+                .last()
+                .expect("unfullscreen configure must advertise state"),
+            2
+        ),
+        "restored scroll column still advertises Fullscreen"
+    );
 }
 
 #[test]
@@ -9893,6 +9957,97 @@ fn mosaic_arranges_floating_windows_without_overlap() {
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.mosaic_summary()["active"], false);
+}
+
+/// Mosaic (experiment, #1722): of two overflowing windows only one floats
+/// centred in front; the other is stashed along the bottom edge, and
+/// focusing it swaps them.
+#[test]
+fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
+    let mut f = layout_windows();
+    for (client, conn, queue) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    assert!(f.manager.resize_window(f.id_a, 1300, 200));
+    assert!(f.manager.resize_window(f.id_b, 1300, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(
+        summary["overflow"].as_array().unwrap().len(),
+        2,
+        "{summary}"
+    );
+    let front = summary["front"].as_u64().unwrap();
+    let stashed = f.id_a.min(f.id_b) + f.id_a.max(f.id_b) - front;
+    let stash = summary["stash"].as_array().unwrap();
+    assert_eq!(stash.len(), 1, "{summary}");
+    assert_eq!(stash[0]["id"], serde_json::json!(stashed));
+    // About 256 px wide, flush with the bottom edge of the work area.
+    let rect = stash[0]["rect"].as_array().unwrap();
+    assert_eq!(rect[2], serde_json::json!(256), "{summary}");
+    assert_eq!(
+        rect[1].as_i64().unwrap() + rect[3].as_i64().unwrap(),
+        800 - 8
+    );
+    let loc = |m: &WindowManager, id| {
+        let g = m.geometry(id).unwrap();
+        (g.loc.x, g.loc.y)
+    };
+    // Slots are reported but not applied yet: the stashed window stays
+    // inside the work area, centred as before.
+    let (sx, sy) = loc(&f.manager, stashed);
+    assert!(
+        (0..=1280).contains(&sx) && (0..=800).contains(&sy),
+        "{sx},{sy}"
+    );
+    assert_eq!((sx, sy), (0, 316), "stashed window keeps centred placement");
+    assert_eq!(loc(&f.manager, front), (0, 316), "the front one is centred");
+
+    // Focusing the stashed window brings it forward, stashes the other.
+    assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["front"], serde_json::json!(stashed), "{summary}");
+    assert_eq!(summary["stash"][0]["id"], serde_json::json!(front));
+    assert_eq!(loc(&f.manager, stashed), (0, 316));
+    assert_eq!(loc(&f.manager, front), (0, 316));
+}
+
+/// Mosaic (experiment, #1722): while a maximized window covers the work
+/// area the layout is held; restoring it with the same arrangement moves
+/// nothing.
+#[test]
+fn mosaic_holds_layout_while_a_window_covers_the_work_area() {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let (a, b) = (
+        f.manager.geometry(f.id_a).unwrap(),
+        f.manager.geometry(f.id_b).unwrap(),
+    );
+    let tiled = f.manager.mosaic_summary()["tiled"].clone();
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    f.manager.reconcile(&mut f.comp.state);
+    // The other window did not move while alpha covers the screen.
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b);
+    assert_eq!(f.manager.mosaic_summary()["tiled"], tiled);
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap(), a);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), b);
+    assert_eq!(f.manager.mosaic_summary()["tiled"], tiled);
 }
 
 /// Mosaic (experiment): a dialog stays over its parent when Mosaic moves

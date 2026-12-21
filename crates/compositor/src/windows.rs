@@ -179,6 +179,9 @@ pub enum WindowLayout {
     /// stash vehicle so entering the strip preserves floating geometry
     /// through the existing stash-once/restore path.
     Strip,
+    /// A scroll-mode column fullscreened over its output. Its column
+    /// membership and width remain stashed in the strip model.
+    StripFullscreen,
 }
 
 /// What a moved window dropped at a point snaps to.
@@ -295,7 +298,10 @@ const CONSTRAINED_STATES: [xdg_toplevel::State; 4] = [
 pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
     use xdg_toplevel::State;
     let constrained: &[State] = match layout {
-        WindowLayout::Floating | WindowLayout::Fullscreen | WindowLayout::Strip => &[],
+        WindowLayout::Floating
+        | WindowLayout::Fullscreen
+        | WindowLayout::Strip
+        | WindowLayout::StripFullscreen => &[],
         WindowLayout::Maximized => &CONSTRAINED_STATES,
         WindowLayout::Tiled(TileSide::Left) => &[
             State::ConstrainedTop,
@@ -2016,9 +2022,12 @@ impl WindowManager {
     }
 
     pub fn is_fullscreen(&self, id: u64) -> bool {
-        self.windows
-            .get(&id)
-            .is_some_and(|w| w.layout == WindowLayout::Fullscreen)
+        self.windows.get(&id).is_some_and(|w| {
+            matches!(
+                w.layout,
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+            )
+        })
     }
     /// Shell-published dash icon bounds for `id`.
     pub fn icon_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
@@ -2437,10 +2446,12 @@ impl WindowManager {
     /// suppress that output's hot corner.
     pub fn fullscreen_at(&self, pos: Point<f64, Logical>) -> bool {
         self.visible_entries().iter().any(|(id, _, geometry)| {
-            self.windows
-                .get(id)
-                .is_some_and(|window| window.layout == WindowLayout::Fullscreen)
-                && geometry.to_f64().contains(pos)
+            self.windows.get(id).is_some_and(|window| {
+                matches!(
+                    window.layout,
+                    WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                )
+            }) && geometry.to_f64().contains(pos)
         })
     }
 
@@ -2536,9 +2547,10 @@ impl WindowManager {
                     WindowLayout::Floating | WindowLayout::Strip => {
                         crate::background_effect::WINDOW_CORNER_RADIUS
                     }
-                    WindowLayout::Maximized | WindowLayout::Tiled(_) | WindowLayout::Fullscreen => {
-                        0
-                    }
+                    WindowLayout::Maximized
+                    | WindowLayout::Tiled(_)
+                    | WindowLayout::Fullscreen
+                    | WindowLayout::StripFullscreen => 0,
                 };
                 Some((
                     surface,
@@ -2568,7 +2580,7 @@ impl WindowManager {
                 continue;
             }
             let layout = self.windows.get(&id).map(|window| window.layout);
-            let fullscreen = layout == Some(WindowLayout::Fullscreen);
+            let fullscreen = self.is_fullscreen(id);
             if fullscreen && frame.overlaps(output) {
                 overlap.fullscreen = true;
             }
@@ -3340,7 +3352,7 @@ impl WindowManager {
             WindowLayout::Floating => (WindowState::Floating, Some(geometry), None),
             // A scroll-mode column has no GNOME counterpart: it is
             // remembered as the floating window it was.
-            WindowLayout::Strip => (
+            WindowLayout::Strip | WindowLayout::StripFullscreen => (
                 WindowState::Floating,
                 Some(window.restore.unwrap_or(geometry)),
                 None,
@@ -4690,7 +4702,11 @@ impl WindowManager {
                 if only_changes
                     && surface.is_activated() == activated
                     && surface.is_maximized() == (layout == WindowLayout::Maximized)
-                    && surface.is_fullscreen() == (layout == WindowLayout::Fullscreen)
+                    && surface.is_fullscreen()
+                        == matches!(
+                            layout,
+                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                        )
                     && surface.edge_constraints() == Some(edges)
                     && surface.geometry() == buffer
                 {
@@ -4701,7 +4717,10 @@ impl WindowManager {
                         .set_maximized(layout == WindowLayout::Maximized)
                         .is_err()
                     || surface
-                        .set_fullscreen(layout == WindowLayout::Fullscreen)
+                        .set_fullscreen(matches!(
+                            layout,
+                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                        ))
                         .is_err()
                     || surface.set_edge_constraints(edges).is_err()
                     || surface.configure(Some(buffer)).is_err()
@@ -4746,7 +4765,7 @@ impl WindowManager {
                 WindowLayout::Maximized => {
                     pending.states.set(xdg_toplevel::State::Maximized);
                 }
-                WindowLayout::Fullscreen => {
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen => {
                     pending.states.set(xdg_toplevel::State::Fullscreen);
                 }
                 WindowLayout::Floating | WindowLayout::Strip | WindowLayout::Tiled(_) => {}
@@ -4833,8 +4852,9 @@ impl WindowManager {
                 let launcher = self.is_launcher_family(*id, &parents);
                 (
                     launcher,
-                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
+                    !launcher && self.is_fullscreen(*id),
                     !launcher && self.scroll_dialogs.contains(id),
+                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
                 )
             });
         } else {
@@ -7605,7 +7625,7 @@ impl WindowManager {
         match action {
             WindowAction::ToggleShowDesktop => unreachable!("handled above"),
             WindowAction::ToggleFullscreen => {
-                let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                let fullscreen = self.is_fullscreen(id);
                 self.set_fullscreen(state, id, !fullscreen)
             }
             WindowAction::Raise => {
@@ -10015,16 +10035,28 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
-        // Forced strip membership, like maximize: fullscreen changes
-        // mid-scroll stay columns instead of covering the screen.
-        if self.mode == SessionMode::Scroll
+        // A scroll column keeps its identity and width while fullscreen;
+        // only its presented geometry changes.
+        let scroll_column = self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
-            && !self.scroll_attached(id)
-        {
-            return self.apply_layout(state, id, WindowLayout::Strip);
+            && !self.scroll_attached(id);
+        if scroll_column && self.window_layout(id) != Some(WindowLayout::StripFullscreen) {
+            if self.window_layout(id) != Some(WindowLayout::Strip) {
+                self.apply_layout(state, id, WindowLayout::Strip);
+            }
+            if !fullscreen {
+                return self.apply_layout(state, id, WindowLayout::Strip);
+            }
         }
         if fullscreen {
-            self.apply_layout(state, id, WindowLayout::Fullscreen)
+            let layout = if scroll_column {
+                WindowLayout::StripFullscreen
+            } else {
+                WindowLayout::Fullscreen
+            };
+            self.apply_layout(state, id, layout)
+        } else if scroll_column && self.window_layout(id) == Some(WindowLayout::StripFullscreen) {
+            self.apply_layout(state, id, WindowLayout::Strip)
         } else {
             self.restore_window(id)
         }
@@ -10180,6 +10212,10 @@ impl WindowManager {
             ),
             WindowLayout::Fullscreen => match self.windows.get(&id) {
                 Some(window) => Self::fullscreen_area(state, floating_rect(window)),
+                None => return false,
+            },
+            WindowLayout::StripFullscreen => match self.windows.get(&id) {
+                Some(window) => Self::fullscreen_area(state, window.geometry),
                 None => return false,
             },
             WindowLayout::Strip => self.strip_column_area(state, id),
@@ -12501,7 +12537,7 @@ impl WindowManager {
                 if !shift {
                     self.toggle_full_width(state);
                 } else if let Some(id) = self.model.focused() {
-                    let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                    let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }

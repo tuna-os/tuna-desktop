@@ -15,10 +15,21 @@
 //!   transient windows (dialogs with a parent) stay out of the
 //!   arrangement; transients keep floating over their parent, moving
 //!   with it when Mosaic moves it.
-//! - A window that does not fit (the newest first) floats centred over
-//!   the work area, the 2026-12 mockup's "transient" state. It is centred
-//!   once, when it starts overflowing; after that it stays where it is
-//!   (or where the user drags it) until it fits again.
+//! - A window that does not fit (the newest first) is "transient", as in
+//!   the 2026-12 mockup (#1722). Only one is in front, centred over the
+//!   work area: the focused one, else the one that was in front, else the
+//!   newest. The others are stashed along the bottom edge in open order,
+//!   in slots [`STASH_WIDTH`] wide. The slots (and the scale a renderer
+//!   would draw them at) are computed and reported in the state snapshot
+//!   but not yet applied: the renderer slice that draws stashed windows
+//!   scaled down has not landed, so overflowing windows keep the old
+//!   placement (centred when they start to overflow, then left where
+//!   they are). Focusing a stashed window brings it
+//!   forward and stashes the previous one. The front one stays where it is
+//!   (or where the user drags it) until it is stashed or fits again.
+//! - While a maximized or fullscreen window covers the work area Mosaic
+//!   holds the layout, and applies it once when that window is restored:
+//!   an unchanged arrangement moves nothing.
 //! - While the user moves or resizes a window Mosaic waits; when the
 //!   grab ends it arranges again, so a dragged window drops back into
 //!   its place (drag to rearrange is a later slice).
@@ -37,6 +48,12 @@ use super::{committed_size, SessionMode, WindowLayout, WindowManager};
 /// minimum its client allows: GNOME's HIG treats 360 px as the narrowest
 /// useful window width.
 pub const MIN_TILE: (i32, i32) = (360, 240);
+
+/// The width of a stashed transient window's slot along the bottom edge.
+pub const STASH_WIDTH: i32 = 256;
+
+/// The gap between stashed slots, and between them and the work area.
+const STASH_GAP: i32 = 8;
 use crate::mosaic_layout::{self, Rect, Tile};
 use crate::State;
 
@@ -78,6 +95,8 @@ struct Inputs {
     workspace: u32,
     work: Rect,
     tiles: Vec<Tile>,
+    /// The focused window: it decides which transient is in front.
+    focused: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +105,10 @@ struct Applied {
     tiled: Vec<u64>,
     overflow: Vec<u64>,
     shrink: u32,
+    /// The transient window in front, if any overflows.
+    front: Option<u64>,
+    /// Stashed transients in open order: id, slot, scale in permille.
+    stash: Vec<(u64, Rect, u32)>,
 }
 
 impl WindowManager {
@@ -127,6 +150,21 @@ impl WindowManager {
             "tiled": last.map(|l| l.tiled.clone()).unwrap_or_default(),
             "overflow": last.map(|l| l.overflow.clone()).unwrap_or_default(),
             "shrink": last.map_or(mosaic_layout::NATURAL, |l| l.shrink),
+            "front": last.and_then(|l| l.front),
+            "stash": last
+                .map(|l| {
+                    l.stash
+                        .iter()
+                        .map(|(id, r, scale)| {
+                            serde_json::json!({
+                                "id": id,
+                                "rect": [r.x, r.y, r.w, r.h],
+                                "scale": scale,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
             "own_sizes": self
                 .mosaic
                 .own
@@ -263,6 +301,30 @@ impl WindowManager {
         }
     }
 
+    /// Whether a maximized or fullscreen window covers the work area of
+    /// `workspace` on the primary output.
+    fn mosaic_covered(
+        &self,
+        workspace: u32,
+        primary: Option<&str>,
+        outputs: &[(String, Rectangle<i32, Logical>)],
+    ) -> bool {
+        self.windows.iter().any(|(id, window)| {
+            matches!(
+                window.layout,
+                WindowLayout::Maximized | WindowLayout::Fullscreen
+            ) && !window.minimized
+                && window.surface.alive()
+                && (primary.is_none()
+                    || Self::output_of(window.geometry, outputs)
+                        .is_some_and(|(name, _)| Some(name.as_str()) == primary))
+                && self
+                    .model
+                    .window(*id)
+                    .is_some_and(|e| e.workspace == workspace || e.on_all_workspaces)
+        })
+    }
+
     /// The primary output's work area, in global coordinates.
     fn mosaic_work_area(state: &State) -> Rect {
         let primary = state
@@ -299,6 +361,11 @@ impl WindowManager {
             .iter()
             .find(|entry| entry.primary)
             .map(|entry| entry.name.clone());
+        // A maximized or fullscreen window covers everything: hold the
+        // layout, and apply it once when that window is restored.
+        if self.mosaic_covered(workspace, primary.as_deref(), &outputs) {
+            return;
+        }
         let member = |manager: &Self, id: u64| {
             manager.mosaic_member(id, workspace, primary.as_deref(), &outputs)
         };
@@ -341,6 +408,7 @@ impl WindowManager {
             workspace,
             work: Self::mosaic_work_area(state),
             tiles,
+            focused: self.model.focused(),
         };
         if self.mosaic.applied.as_ref() == Some(&inputs) {
             return;
@@ -352,24 +420,45 @@ impl WindowManager {
             .iter()
             .map(|(id, rect)| (*id, (rect.x, rect.y)))
             .collect();
-        // A window starting to overflow floats centred over the work
-        // area, inside it where it fits, as the newest window would open
-        // in GNOME. One already overflowing stays where it is.
+        // Overflowing windows are transient: one is in front, centred, as
+        // the newest window would open in GNOME; the rest are stashed.
+        let mut overflow: Vec<u64> = arranged.overflow.clone();
+        overflow.sort_by_key(|id| self.mosaic.order.iter().position(|o| o == id));
+        let previous_front = self.mosaic.last.as_ref().and_then(|l| l.front);
+        let front = inputs
+            .focused
+            .filter(|id| overflow.contains(id))
+            .or(previous_front.filter(|id| overflow.contains(id)))
+            .or(overflow.last().copied());
         let overflowing: &[u64] = self
             .mosaic
             .last
             .as_ref()
             .map_or(&[], |last| last.overflow.as_slice());
-        for id in &arranged.overflow {
-            if overflowing.contains(id) {
-                continue;
-            }
+        let mut stash = Vec::new();
+        let mut slot_x = work.x + STASH_GAP;
+        for id in &overflow {
             let Some(tile) = inputs.tiles.iter().find(|t| t.id == *id) else {
                 continue;
             };
-            let x = work.x + (work.w - tile.w).max(0) / 2;
-            let y = work.y + (work.h - tile.h).max(0) / 2;
-            targets.push((*id, (x, y)));
+            // Slots are computed and reported below, but not applied yet:
+            // overflowing windows keep the old placement. One already
+            // overflowing stays where it is; one that newly overflows is
+            // centred over the work area.
+            if !overflowing.contains(id) {
+                let x = work.x + (work.w - tile.w).max(0) / 2;
+                let y = work.y + (work.h - tile.h).max(0) / 2;
+                targets.push((*id, (x, y)));
+            }
+            if Some(*id) == front {
+                continue;
+            }
+            let scale = ((STASH_WIDTH * 1000 + tile.w - 1) / tile.w.max(1)).clamp(1, 1000);
+            let (w, h) = (tile.w * scale / 1000, (tile.h * scale / 1000).max(1));
+            let x = slot_x.min(work.x + work.w - w - STASH_GAP).max(work.x);
+            let y = (work.y + work.h - h - STASH_GAP).max(work.y);
+            slot_x += w + STASH_GAP;
+            stash.push((*id, Rect::new(x, y, w, h), scale as u32));
         }
         let mut moved: HashMap<u64, (i32, i32)> = HashMap::new();
         for (id, (x, y)) in targets {
@@ -408,6 +497,8 @@ impl WindowManager {
             tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
             overflow: arranged.overflow,
             shrink: arranged.shrink,
+            front,
+            stash,
         });
         self.mosaic.applied = Some(inputs);
     }
