@@ -779,6 +779,8 @@ pub struct WindowManager {
     /// Session mode flips made from the keyboard, for the runtime to write
     /// back to `org.tuna.shell.strip enabled` so the choice persists.
     mode_writes: Vec<bool>,
+    /// Super+Shift+W cycles not yet written to `open-window-position`.
+    position_writes: Vec<OpenWindowPosition>,
     /// Last strip column id handed out.
     next_strip_column: u64,
     /// Tile heights of the column under a direct strip resize, for
@@ -1168,6 +1170,7 @@ impl WindowManager {
             high_contrast: false,
             selection: None,
             mode_writes: Vec::new(),
+            position_writes: Vec::new(),
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
             strip_hints: HashMap::new(),
@@ -8690,6 +8693,12 @@ impl WindowManager {
         std::mem::take(&mut self.mode_writes)
     }
 
+    /// Open-window-position cycles made from the keyboard since the last
+    /// call.
+    pub fn take_position_writes(&mut self) -> Vec<OpenWindowPosition> {
+        std::mem::take(&mut self.position_writes)
+    }
+
     /// The focused strip window and where its column is now, in strip
     /// coordinates; `None` when nothing in the strip holds the focus.
     fn selection_target(&self) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -12251,6 +12260,7 @@ impl WindowManager {
             // PaperWM's `switch-open-window-position`.
             W_KEYCODE if shift && !ctrl && !alt => {
                 self.open_position = self.open_position.next();
+                self.position_writes.push(self.open_position);
                 // Greppable end-to-end signal for the CI proof.
                 eprintln!(
                     "tuna-compositor: open-window-position now {:?}",
@@ -14098,6 +14108,30 @@ pub enum OpenWindowPosition {
 }
 
 impl OpenWindowPosition {
+    /// The `org.tuna.shell.strip open-window-position` nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Start => "start",
+            Self::End => "end",
+            Self::Below => "below",
+            Self::Above => "above",
+        }
+    }
+
+    /// Parse a nick; unknown values fall back to the default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "left" => Self::Left,
+            "start" => Self::Start,
+            "end" => Self::End,
+            "below" => Self::Below,
+            "above" => Self::Above,
+            _ => Self::Right,
+        }
+    }
+
     /// The next value in the Super+Shift+W cycle.
     pub fn next(self) -> Self {
         match self {

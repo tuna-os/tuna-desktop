@@ -203,6 +203,7 @@ mod shortcut_consent;
 mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
+mod strip_position;
 mod switcher;
 mod switcheroo;
 #[cfg(test)]
@@ -1579,6 +1580,8 @@ struct PanelIcons {
     dnd: gtk::Image,
     airplane: gtk::Image,
     caffeine: gtk::Image,
+    /// Scroll mode's open-window-position (strip_position.rs).
+    strip_position: gtk::Image,
     /// The update indicator (updates.rs).
     updates: gtk::Image,
     volume: gtk::Image,
@@ -2257,6 +2260,7 @@ fn quick_settings_popover(
         }
         None => scrolling.present(false),
     }
+    strip_position::wire(&icons.strip_position, settings(STRIP_SCHEMA).as_ref());
     match settings(COLOR_SCHEMA) {
         Some(color) => {
             night
@@ -2872,6 +2876,8 @@ fn build(app: &adw::Application) {
     let panel_airplane = status_icon(rfkill::ICON, false);
     panel_airplane.update_property(&[gtk::accessible::Property::Label(rfkill::TITLE)]);
     let panel_caffeine = status_icon(caffeine::ICON_ON, false);
+    // Tuna's scroll-mode open-window-position indicator (#2008).
+    let panel_strip_position = status_icon(strip_position::icon("right"), false);
     // Tuna's update indicator (#1713): shown while updates wait.
     let panel_updates = status_icon(updates::ICON, false);
     let panel_volume = status_icon("audio-volume-high-symbolic", false);
@@ -3114,6 +3120,7 @@ fn build(app: &adw::Application) {
             dnd: panel_dnd,
             airplane: panel_airplane,
             caffeine: panel_caffeine,
+            strip_position: panel_strip_position,
             updates: panel_updates,
             volume: panel_volume,
             power_profile: panel_power_profile,
