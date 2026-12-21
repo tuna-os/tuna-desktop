@@ -234,7 +234,9 @@ High contrast turns it off with the rest of the blur.
 
 `scripts/tuna-gtk-shell-proof --blur-apps-only` (CI: gtk-shell, "Blur
 behind application windows"; frames `blur-apps-*.png`): G-BLUR-APPS-OFF,
-G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-STYLE (brightness 0.5 darkens the
+G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD (a transparent toplevel
+over a striped subsurface placed below it, as GTK lays out a maximized
+window with offloaded content: blurred behind, stripes sharp), G-BLUR-STYLE (brightness 0.5 darkens the
 backdrop; sigma 30 blurs with radius 60), G-BLUR-PIPELINE (Blur my
 Shell 2's pipelines win over the root sigma: radius 30 at brightness 0.6,
 the bar's own pipeline without auto mode) and G-BLUR-OVERVIEW (the
@@ -244,7 +246,13 @@ Shell's switch or Tuna's `overview` key turns it off; frame
 (control protocol 0.72) and the overview's with `SetOverviewBlur` (0.81).
 The pop-ups' rules, their tints at any brightness and the extension's
 switches are unit-tested (`blur::tests`, `blur_my_shell::tests`); their
-blur regions need GTK 4.24, which the gtk-shell lane does not have.
+blur regions need GTK 4.24, which the gtk-shell lane does not have. The
+blur-parity lane's shell capture (`tests/blur-reference/run-shell.sh`,
+GTK 4.24) proves them: G-SHELL-BLUR-MENU (the date menu's popup, listed in
+its layer's `popups[]` in the compositor's state snapshot, commits a
+region and smooths the stripes) and G-SHELL-BLUR-BANNER (a notification
+makes `tuna-shell-banners` commit a region, white text keeps 4.5:1, and
+`blur-my-shell/popup blur-notifications false` removes the region).
 
 Follow-up work is tracked in [parity-ledger.md](parity-ledger.md) row
 P-EX-02.

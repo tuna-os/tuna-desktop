@@ -363,6 +363,9 @@ pub struct Widgets {
     /// The sound output menu's rows and the slider's arrow opening it.
     pub sound_list: gtk::Box,
     pub sound_arrow: gtk::ToggleButton,
+    /// The microphone slider's input menu rows and the arrow opening it.
+    pub input_list: gtk::Box,
+    pub input_arrow: gtk::ToggleButton,
     pub brightness: gtk::Scale,
     pub brightness_controller: Rc<crate::brightness_service::Controller>,
 }
@@ -1273,7 +1276,70 @@ impl AudioUi {
             self.rebuild_outputs(&snapshot.outputs);
             self.publish_available_outputs(&snapshot.outputs);
         }
+        if snapshot.inputs != self.last.borrow().inputs {
+            self.rebuild_inputs(&snapshot.inputs);
+        }
         *self.last.borrow_mut() = snapshot;
+    }
+
+    /// Fill the sound input menu (the microphone slider's), as the output
+    /// menu is filled. The menu is offered with more than one input.
+    fn rebuild_inputs(self: &Rc<Self>, inputs: &[crate::audio_state::Output]) {
+        let w = &self.widgets;
+        while let Some(child) = w.input_list.first_child() {
+            w.input_list.remove(&child);
+        }
+        for input in inputs {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.append(&gtk::Image::from_icon_name(
+                "audio-input-microphone-symbolic",
+            ));
+            let label = gtk::Label::new(Some(&input.name));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&label);
+            let check = gtk::Image::from_icon_name("ornament-check-symbolic");
+            check.set_visible(input.selected);
+            row.append(&check);
+            let button = gtk::Button::builder().child(&row).build();
+            button.add_css_class("qs-menu-item");
+            button.update_property(&[gtk::accessible::Property::Label(&input.name)]);
+            let input = input.clone();
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |b| {
+                if let Some(popover) = b
+                    .ancestor(gtk::Popover::static_type())
+                    .and_downcast::<gtk::Popover>()
+                {
+                    popover.popdown();
+                }
+                // A source that vanished since the menu was built is a no-op.
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if !crate::audio_state::still_listed(&ui.last.borrow().inputs, &input) {
+                    return;
+                }
+                let source = input.sink.to_string();
+                if let (Some(device), Some((index, profile_device))) = (input.device, input.route) {
+                    let params =
+                        format!("{{ index: {index}, device: {profile_device}, save: true }}");
+                    audio_command(
+                        &["pw-cli", "set-param", &device.to_string(), "Route", &params],
+                        move |ok| {
+                            if ok {
+                                wpctl(&["set-default", &source], |_| {});
+                            }
+                        },
+                    );
+                } else {
+                    wpctl(&["set-default", &source], |_| {});
+                }
+            });
+            w.input_list.append(&button);
+        }
+        w.input_arrow.set_visible(inputs.len() > 1);
     }
 
     /// Fill the sound output menu: the outputs the user has not hidden
@@ -1589,6 +1655,7 @@ fn audio(w: &Rc<Widgets>) {
     w.panel_mic.set_visible(false);
     w.panel_camera.set_visible(false);
     w.sound_arrow.set_visible(false);
+    w.input_arrow.set_visible(false);
     let ui = Rc::new(AudioUi {
         widgets: w.clone(),
         state: RefCell::default(),

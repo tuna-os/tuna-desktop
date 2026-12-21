@@ -33,12 +33,18 @@
 //!   together toward its minimum ("Shrink before overflowing", #1720):
 //!   each size is `min + (own - min) * shrink / 1000`, and the largest
 //!   [`SHRINK_STEP`] multiple of `shrink` that fits wins. Fixed-size
-//!   windows (minimum equals own size) never shrink. A window that does
-//!   not fit even with everyone at the minimum overflows, and the next
-//!   window is tried: one window that does not fit never pushes out a
-//!   newer, smaller one. So the newest window overflows first, and a
-//!   single window larger than the work area overflows too. The others
-//!   land exactly where they would without the overflowing windows.
+//!   windows (minimum equals own size) never shrink.
+//! - Before a window overflows, the windows already in are tried in other
+//!   orders (#1721): every permutation up to [`PERMUTATION_LIMIT`] windows,
+//!   else the area- and height-descending orders. The largest shrink wins,
+//!   then the arrangement that moves the fewest of the current rectangles,
+//!   then the least total movement, then the given order. A window the
+//!   open order would overflow can still tile when another order fits.
+//! - A window that does not fit even then, at the minimum sizes, overflows,
+//!   and the next window is tried: one window that does not fit never
+//!   pushes out a newer, smaller one. So the newest window overflows first,
+//!   and a single window larger than the work area overflows too. Windows
+//!   that overflow leave the others where they are.
 
 /// Scores closer than this are a tie.
 const SCORE_EPSILON: f64 = 1e-9;
@@ -50,6 +56,11 @@ pub const GAP: i32 = 8;
 /// Up to this many windows every cut into shelves is a candidate
 /// (2^(n-1) cuts per orientation: 512 at ten).
 pub const EXHAUSTIVE_LIMIT: usize = 10;
+
+/// Up to this many windows, every order of them is tried before one
+/// overflows (120 at five); past it only the area- and height-descending
+/// orders are.
+pub const PERMUTATION_LIMIT: usize = 5;
 
 /// `shrink` moves in steps of this many thousandths.
 pub const SHRINK_STEP: u32 = 50;
@@ -195,7 +206,10 @@ pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
     let mut overflow = Vec::new();
     for tile in tiles {
         kept.push(*tile);
-        match fit(inner, &kept, shrink) {
+        let prev: &[(u64, Rect)] = found.as_ref().map_or(&[], |f| &f.placed);
+        let attempt =
+            fit(inner, &kept, shrink).or_else(|| fit_reordered(inner, &kept, shrink, prev));
+        match attempt {
             Some((candidate, fitted)) => {
                 found = Some(candidate);
                 shrink = fitted;
@@ -218,6 +232,19 @@ pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
             overflow,
             ..Layout::default()
         },
+    }
+}
+
+/// Every permutation of `items`, pushed onto `out`.
+fn permute(items: &mut Vec<usize>, from: usize, out: &mut Vec<Vec<usize>>) {
+    if from == items.len() {
+        out.push(items.clone());
+        return;
+    }
+    for i in from..items.len() {
+        items.swap(from, i);
+        permute(items, from + 1, out);
+        items.swap(from, i);
     }
 }
 
@@ -249,6 +276,77 @@ fn fit(inner: Rect, tiles: &[Tile], from: u32) -> Option<(Candidate, u32)> {
         }
     }
     Some((found, lo * SHRINK_STEP))
+}
+
+/// Fit `kept` in another order, when it does not fit in its given order.
+/// The largest shrink wins; then the arrangement that moves the fewest of
+/// `prev`'s rectangles, then the least total movement; then the order
+/// tried first. The result lists windows in `kept`'s order.
+fn fit_reordered(
+    inner: Rect,
+    kept: &[Tile],
+    from: u32,
+    prev: &[(u64, Rect)],
+) -> Option<(Candidate, u32)> {
+    let mut winner: Option<(Candidate, u32, (usize, i64))> = None;
+    for order in other_orders(kept) {
+        let tiles: Vec<Tile> = order.iter().map(|&i| kept[i]).collect();
+        let Some((mut candidate, fitted)) = fit(inner, &tiles, from) else {
+            continue;
+        };
+        candidate
+            .placed
+            .sort_by_key(|(id, _)| kept.iter().position(|t| t.id == *id));
+        let cost = movement(&candidate.placed, prev);
+        let better = winner
+            .as_ref()
+            .is_none_or(|(_, f, c)| fitted > *f || (fitted == *f && cost < *c));
+        if better {
+            winner = Some((candidate, fitted, cost));
+        }
+    }
+    winner.map(|(candidate, fitted, _)| (candidate, fitted))
+}
+
+/// The orders of `kept` to try besides its given order, as indexes into
+/// `kept`: every permutation up to [`PERMUTATION_LIMIT`] windows, else the
+/// area-descending and height-descending orders.
+fn other_orders(kept: &[Tile]) -> Vec<Vec<usize>> {
+    let identity: Vec<usize> = (0..kept.len()).collect();
+    if kept.len() <= PERMUTATION_LIMIT {
+        let mut all = Vec::new();
+        permute(&mut identity.clone(), 0, &mut all);
+        all.retain(|order| *order != identity);
+        return all;
+    }
+    let by = |key: fn(&Tile) -> i64| {
+        let mut order = identity.clone();
+        order.sort_by_key(|&i| std::cmp::Reverse(key(&kept[i])));
+        order
+    };
+    vec![
+        by(|t| i64::from(t.w) * i64::from(t.h)),
+        by(|t| i64::from(t.h)),
+    ]
+}
+
+/// How many of `placed`'s windows moved away from their rectangle in
+/// `prev`, and the total distance their centres moved (in doubled pixels,
+/// so exact).
+fn movement(placed: &[(u64, Rect)], prev: &[(u64, Rect)]) -> (usize, i64) {
+    let mut moved = 0;
+    let mut total = 0;
+    for (id, rect) in placed {
+        let Some((_, before)) = prev.iter().find(|(pid, _)| pid == id) else {
+            continue;
+        };
+        if rect != before {
+            moved += 1;
+        }
+        total += i64::from((2 * rect.x + rect.w - 2 * before.x - before.w).abs())
+            + i64::from((2 * rect.y + rect.h - 2 * before.y - before.h).abs());
+    }
+    (moved, total)
 }
 
 /// Whether `layout` is a valid arrangement of `tiles` in `work`: every
@@ -741,6 +839,46 @@ mod tests {
             assert_eq!(layout(WORK, &tiles), out, "round {round}");
             assert_eq!(out.shrink % SHRINK_STEP, 0, "round {round}");
         }
+    }
+
+    /// The four windows of #1721's evaluation (B, E and two others).
+    fn four() -> Vec<Tile> {
+        vec![
+            tile(1, 360, 480),
+            tile(2, 420, 300),
+            tile(3, 480, 360),
+            tile(4, 300, 240),
+        ]
+    }
+
+    #[test]
+    fn the_same_windows_tile_in_any_open_order() {
+        // B then E tiled all four; E then B overflowed B (#1721).
+        let mut orders = Vec::new();
+        permute(&mut (0..4).collect(), 0, &mut orders);
+        let base = four();
+        for order in orders {
+            let tiles: Vec<Tile> = order.iter().map(|&i| base[i]).collect();
+            let out = checked(WORK, &tiles);
+            assert!(out.overflow.is_empty(), "{tiles:?}: {out:?}");
+            assert_eq!(out.placed.len(), 4);
+        }
+    }
+
+    #[test]
+    fn six_windows_try_the_area_and_height_orders() {
+        // Given in this order, the sixth overflows; past five windows the
+        // area-descending order tiles all six (#1721).
+        let tiles = [
+            tile(1, 259, 417),
+            tile(2, 382, 288),
+            tile(3, 544, 350),
+            tile(4, 241, 247),
+            tile(5, 366, 414),
+            tile(6, 596, 184),
+        ];
+        let out = checked(WORK, &tiles);
+        assert!(out.overflow.is_empty(), "{out:?}");
     }
 
     #[test]

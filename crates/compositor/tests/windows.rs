@@ -10081,6 +10081,26 @@ fn super_shift_w_cycles_open_window_position() {
     );
 }
 
+#[test]
+fn super_shift_w_asks_for_the_position_to_be_saved() {
+    let mut f = layout_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.take_position_writes().is_empty());
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    for _ in 0..2 {
+        press(&mut f.manager, &mut f.comp, W_KEYCODE);
+        release(&mut f.manager, &mut f.comp, W_KEYCODE);
+    }
+    assert_eq!(
+        f.manager.take_position_writes(),
+        vec![OpenWindowPosition::Left, OpenWindowPosition::Start]
+    );
+    // Applying the key (read back) writes nothing.
+    f.manager.set_open_window_position(OpenWindowPosition::End);
+    assert!(f.manager.take_position_writes().is_empty());
+}
+
 fn strip_titles(f: &Fixture) -> Vec<String> {
     let mut windows: Vec<_> = f
         .manager
