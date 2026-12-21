@@ -170,7 +170,7 @@ pub enum WindowLayout {
     Floating,
     /// Fills the work area (output minus the panel strip).
     Maximized,
-    /// Fills one work-area half.
+    /// Fills a work-area half or quarter.
     Tiled(TileSide),
     /// Covers the whole output, including the panel strip.
     Fullscreen,
@@ -189,7 +189,7 @@ pub enum WindowLayout {
 pub enum Snap {
     /// The top edge: maximize.
     Maximize,
-    /// A side edge: tile that half.
+    /// An edge or corner: tile that half or quarter.
     Tile(TileSide),
 }
 
@@ -218,6 +218,30 @@ pub fn snap_target_for_outputs(
     if outputs.len() <= 1 {
         return snap_target(pos, primary_width);
     }
+    snap_target_in_outputs(pos, outputs, false)
+}
+
+/// GNOME's snap target, with Tuna's opt-in work-area corner zones.
+pub fn snap_target_for_outputs_with_corners(
+    pos: Point<f64, Logical>,
+    outputs: &[(String, Rectangle<i32, Logical>)],
+    primary_width: i32,
+    corner_tiling: bool,
+) -> Option<Snap> {
+    if !corner_tiling {
+        return snap_target_for_outputs(pos, outputs, primary_width);
+    }
+    if outputs.is_empty() {
+        return snap_target(pos, primary_width);
+    }
+    snap_target_in_outputs(pos, outputs, true)
+}
+
+fn snap_target_in_outputs(
+    pos: Point<f64, Logical>,
+    outputs: &[(String, Rectangle<i32, Logical>)],
+    corner_tiling: bool,
+) -> Option<Snap> {
     let (name, rect) = outputs.iter().find(|(_, r)| {
         pos.x >= f64::from(r.loc.x)
             && pos.x < f64::from(r.loc.x + r.size.w)
@@ -227,6 +251,12 @@ pub fn snap_target_for_outputs(
     let shares_top = outputs.iter().any(|(other, r)| {
         other != name
             && r.loc.y + r.size.h == rect.loc.y
+            && pos.x >= f64::from(r.loc.x)
+            && pos.x < f64::from(r.loc.x + r.size.w)
+    });
+    let shares_bottom = outputs.iter().any(|(other, r)| {
+        other != name
+            && r.loc.y == rect.loc.y + rect.size.h
             && pos.x >= f64::from(r.loc.x)
             && pos.x < f64::from(r.loc.x + r.size.w)
     });
@@ -242,6 +272,21 @@ pub fn snap_target_for_outputs(
             && pos.y >= f64::from(r.loc.y)
             && pos.y < f64::from(r.loc.y + r.size.h)
     });
+    if corner_tiling {
+        let near_top = !shares_top && pos.y <= f64::from(rect.loc.y + WORK_AREA_TOP) + SNAP_EDGE_PX;
+        let near_bottom =
+            !shares_bottom && pos.y >= f64::from(rect.loc.y + rect.size.h) - 1.0 - SNAP_EDGE_PX;
+        let near_left = !shares_left && pos.x <= f64::from(rect.loc.x) + SNAP_EDGE_PX;
+        let near_right =
+            !shares_right && pos.x >= f64::from(rect.loc.x + rect.size.w) - 1.0 - SNAP_EDGE_PX;
+        match (near_top, near_bottom, near_left, near_right) {
+            (true, false, true, false) => return Some(Snap::Tile(TileSide::TopLeft)),
+            (true, false, false, true) => return Some(Snap::Tile(TileSide::TopRight)),
+            (false, true, true, false) => return Some(Snap::Tile(TileSide::BottomLeft)),
+            (false, true, false, true) => return Some(Snap::Tile(TileSide::BottomRight)),
+            _ => {}
+        }
+    }
     if !shares_top && pos.y <= f64::from(rect.loc.y + WORK_AREA_TOP) + SNAP_EDGE_PX {
         Some(Snap::Maximize)
     } else if !shares_left && pos.x <= f64::from(rect.loc.x) + SNAP_EDGE_PX {
@@ -253,13 +298,21 @@ pub fn snap_target_for_outputs(
     }
 }
 
-/// Which work-area half a tiled window fills.
+/// Which work-area half or quarter a tiled window fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileSide {
     /// Left half.
     Left,
     /// Right half.
     Right,
+    /// Top-left quarter.
+    TopLeft,
+    /// Top-right quarter.
+    TopRight,
+    /// Bottom-left quarter.
+    BottomLeft,
+    /// Bottom-right quarter.
+    BottomRight,
 }
 
 const TILED_STATES: [xdg_toplevel::State; 4] = [
@@ -276,13 +329,31 @@ const CONSTRAINED_STATES: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::ConstrainedLeft,
 ];
 
+const TOP_LEFT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedTop,
+    xdg_toplevel::State::ConstrainedLeft,
+];
+const TOP_RIGHT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedTop,
+    xdg_toplevel::State::ConstrainedRight,
+];
+const BOTTOM_LEFT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedBottom,
+    xdg_toplevel::State::ConstrainedLeft,
+];
+const BOTTOM_RIGHT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedBottom,
+    xdg_toplevel::State::ConstrainedRight,
+];
+
 /// The xdg_toplevel edge states a layout configures, in Mutter 51's
 /// order (`fill_states` in src/wayland/meta-wayland-xdg-shell.c).
 ///
 /// Mutter derives them from the window's edge constraints
 /// (`update_edge_constraints` in src/core/window.c): maximized
 /// constrains every edge to the monitor; a half tile constrains its
-/// top, bottom and outer edge, leaving the inner edge free. Each
+/// top, bottom and outer edge, while a quarter tile constrains its two
+/// outer edges. Each
 /// constrained edge is also tiled (version 2 states); the constrained
 /// states (version 7) tell the client it cannot resize that edge.
 /// Smithay drops what an older client's bind cannot carry.
@@ -313,6 +384,10 @@ pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
             State::ConstrainedRight,
             State::ConstrainedBottom,
         ],
+        WindowLayout::Tiled(TileSide::TopLeft) => &TOP_LEFT_CONSTRAINTS,
+        WindowLayout::Tiled(TileSide::TopRight) => &TOP_RIGHT_CONSTRAINTS,
+        WindowLayout::Tiled(TileSide::BottomLeft) => &BOTTOM_LEFT_CONSTRAINTS,
+        WindowLayout::Tiled(TileSide::BottomRight) => &BOTTOM_RIGHT_CONSTRAINTS,
     };
     let tiled = constrained.iter().map(|state| match state {
         State::ConstrainedTop => State::TiledTop,
@@ -3364,6 +3439,20 @@ impl WindowManager {
             WindowLayout::Tiled(TileSide::Right) => {
                 (WindowState::TiledRight, window.restore, Some(geometry))
             }
+            WindowLayout::Tiled(TileSide::TopLeft) => {
+                (WindowState::TiledTopLeft, window.restore, Some(geometry))
+            }
+            WindowLayout::Tiled(TileSide::TopRight) => {
+                (WindowState::TiledTopRight, window.restore, Some(geometry))
+            }
+            WindowLayout::Tiled(TileSide::BottomLeft) => {
+                (WindowState::TiledBottomLeft, window.restore, Some(geometry))
+            }
+            WindowLayout::Tiled(TileSide::BottomRight) => (
+                WindowState::TiledBottomRight,
+                window.restore,
+                Some(geometry),
+            ),
             WindowLayout::Fullscreen => (WindowState::Fullscreen, window.restore, Some(geometry)),
         };
         Some(ToplevelState {
@@ -3420,6 +3509,18 @@ impl WindowManager {
             }
             WindowState::TiledRight => {
                 self.set_tiled(state, id, TileSide::Right);
+            }
+            WindowState::TiledTopLeft => {
+                self.set_tiled(state, id, TileSide::TopLeft);
+            }
+            WindowState::TiledTopRight => {
+                self.set_tiled(state, id, TileSide::TopRight);
+            }
+            WindowState::TiledBottomLeft => {
+                self.set_tiled(state, id, TileSide::BottomLeft);
+            }
+            WindowState::TiledBottomRight => {
+                self.set_tiled(state, id, TileSide::BottomRight);
             }
             WindowState::Fullscreen => {
                 self.set_fullscreen(state, id, true);
@@ -5587,7 +5688,12 @@ impl WindowManager {
             if !self.workspace_policy.edge_tiling || snapped || self.is_launcher(id) {
                 return;
             }
-            match snap_target_for_outputs(point, &state.output_slices(), state.primary_size().w) {
+            match snap_target_for_outputs_with_corners(
+                point,
+                &state.output_slices(),
+                state.primary_size().w,
+                self.workspace_policy.corner_tiling,
+            ) {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
@@ -5679,10 +5785,11 @@ impl WindowManager {
         if self.is_launcher(id) {
             return None;
         }
-        let snap = snap_target_for_outputs(
+        let snap = snap_target_for_outputs_with_corners(
             self.grab_point(),
             &state.output_slices(),
             state.primary_size().w,
+            self.workspace_policy.corner_tiling,
         )?;
         let work = self
             .window_work_area(state, id)
@@ -10118,7 +10225,7 @@ impl WindowManager {
         }
     }
 
-    /// Tile a window into one work-area half, stashing its floating
+    /// Tile a window into one work-area half or quarter, stashing its floating
     /// geometry. Idempotent; false for unknown ids.
     pub fn set_tiled(&mut self, state: &mut State, id: u64, side: TileSide) -> bool {
         if self.is_launcher(id) {
@@ -13022,16 +13129,31 @@ fn rect_tuple(rect: Rectangle<i32, Logical>) -> crate::output_constraints::Rect 
 
 /// The rectangle a window floats at: its geometry while floating, else
 /// the restore rectangle its managed layout stashed.
-/// One half of a work area.
+/// A half or quarter of a work area.
 fn half_of(work: Rectangle<i32, Logical>, side: TileSide) -> Rectangle<i32, Logical> {
     let half = work.size.w / 2;
-    let (x, w) = match side {
-        TileSide::Left => (work.loc.x, half),
-        TileSide::Right => (work.loc.x + work.size.w - half, half),
+    let half_h = work.size.h / 2;
+    let (x, y, w, h) = match side {
+        TileSide::Left => (work.loc.x, work.loc.y, half, work.size.h),
+        TileSide::Right => (
+            work.loc.x + work.size.w - half,
+            work.loc.y,
+            half,
+            work.size.h,
+        ),
+        TileSide::TopLeft => (work.loc.x, work.loc.y, half, half_h),
+        TileSide::TopRight => (work.loc.x + half, work.loc.y, work.size.w - half, half_h),
+        TileSide::BottomLeft => (work.loc.x, work.loc.y + half_h, half, work.size.h - half_h),
+        TileSide::BottomRight => (
+            work.loc.x + half,
+            work.loc.y + half_h,
+            work.size.w - half,
+            work.size.h - half_h,
+        ),
     };
     Rectangle {
-        loc: (x, work.loc.y).into(),
-        size: (w, work.size.h).into(),
+        loc: (x, y).into(),
+        size: (w, h).into(),
     }
 }
 

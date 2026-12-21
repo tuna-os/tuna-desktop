@@ -371,9 +371,12 @@ impl ProtocolVersion {
     /// `0.84` appends `CommandKind::WorkspaceEdge`: a workspace key the
     /// shell resolved to the first or last workspace (#1726).
     /// Positional postcard peers must ship together.
+    /// `0.85` appends the opt-in `corner_tiling` preference to
+    /// `WorkspacePolicy` (`org.tuna.shell.wm corner-tiling`).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 84,
+        minor: 85,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -2060,6 +2063,8 @@ pub struct WorkspacePolicy {
     pub fixed_count: u32,
     pub only_on_primary: bool,
     pub edge_tiling: bool,
+    /// Tuna's opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`).
+    pub corner_tiling: bool,
 }
 
 impl Default for WorkspacePolicy {
@@ -2069,6 +2074,7 @@ impl Default for WorkspacePolicy {
             fixed_count: 4,
             only_on_primary: true,
             edge_tiling: true,
+            corner_tiling: false,
         }
     }
 }
@@ -3592,12 +3598,14 @@ mod tests {
                             fixed_count,
                             only_on_primary: !enabled,
                             edge_tiling: enabled,
+                            corner_tiling: !enabled,
                         },
                         ..Default::default()
                     })),
                 });
             }
         }
+        assert!(!WorkspacePolicy::default().corner_tiling);
     }
 
     #[test]
@@ -3736,11 +3744,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_84() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 84));
-        // A 0.83 shell still negotiates; a newer minor does not.
+    fn current_version_is_0_85() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 85));
+        // A 0.84 shell still negotiates; a newer minor does not.
         assert!(ProtocolVersion::new(0, 83).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 85).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 86).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
