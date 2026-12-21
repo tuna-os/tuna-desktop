@@ -1414,6 +1414,32 @@ jobs:
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             exit 1
           fi
+      - name: Verify scroll-mode client drag-and-drop
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/scroll-client-dnd"
+          if cargo test --locked -p tuna-compositor --test data_device client_dnd_edge_scrolls_the_strip_after_the_edge_dwell -- --exact > "$RUNNER_TEMP/scroll-client-dnd/edge.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-client-dnd/edge.log"
+            printf '%s\n' 'G-SCROLL-DND-EDGE pass Client drag scrolls the strip at an output edge after the dwell' >> "$RUNNER_TEMP/scroll-client-dnd/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-client-dnd/edge.log"
+            exit 1
+          fi
+          if cargo test --locked -p tuna-compositor --test data_device a_client_drag_hovering_a_scroll_window_activates_it -- --exact > "$RUNNER_TEMP/scroll-client-dnd/hover.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-client-dnd/hover.log"
+            printf '%s\n' 'G-SCROLL-DND-HOVER pass Client drag activates a scroll-mode window on hover' >> "$RUNNER_TEMP/scroll-client-dnd/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-client-dnd/hover.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: scroll-client-dnd
+          path: ${{ runner.temp }}/scroll-client-dnd/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -4041,6 +4067,10 @@ jobs:
         with:
           name: scroll-layout-settings
           path: ledger-in/scroll-layout-settings
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: scroll-client-dnd
+          path: ledger-in/scroll-client-dnd
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4115,6 +4145,7 @@ jobs:
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
+            --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
