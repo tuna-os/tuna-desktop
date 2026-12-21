@@ -180,16 +180,38 @@ gdbus call --session --dest org.freedesktop.Notifications \
     --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.CloseNotification "$notification" >/dev/null
 wait_for "[$BANNERS | select(.blur_region != null)] | length == 0" "banner closed"
-# Show the session keyboard through the same a11y setting as GNOME Shell.
+# The on-screen keyboard: as in GNOME, the setting only lets it open; a
+# click into a focused text field asks for it.
 OSK='.layers[] | select(.namespace == "tuna-osk")'
+ENTRY='.windows[] | select(.app_id == "org.tuna.BlurProbe.Entry")'
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+GTK_IM_MODULE=wayland WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" entry \
+    >"$OUT/shell-entry.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for "[$ENTRY] | length == 1" "osk: the entry window maps"
+xdotool windowfocus --sync "$wid"
+# GTK 4.24 sends show_input_panel after the click's last commit, and it
+# applies at the next one, which another click makes: click until it opens.
+for _ in $(seq 1 10); do
+    sleep 1
+    ! jq -e "[$OSK] | length == 1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 || break
+    # The entry is in the middle of its window.
+    entry_x="$(jq -r "$ENTRY | .rect[0] + (.rect[2] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+    entry_y="$(jq -r "$ENTRY | .rect[1] + (.rect[3] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+    xdotool mousemove --window "$wid" "$entry_x" "$entry_y" click 1
+done
+wait_for "[$OSK] | length == 1" "osk: clicking the entry opens the keyboard"
 wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: tuna-osk commits a region"
 capture osk
 gsettings set org.tuna.shell.blur-my-shell.popup blur-keyboard false
-wait_for "[$OSK | select(.blur_region != null)] | length == 0" "osk-off: the switch removes the region"
+wait_for "[$OSK | .blur_region] == [null]" "osk-off: the switch removes the region, the keyboard stays"
 capture osk-off
 gsettings reset org.tuna.shell.blur-my-shell.popup blur-keyboard
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+wait_for "[$OSK] | length == 0" "osk: the keyboard closes with the setting"
+kill "$client"
+wait_for ".windows | length == 0" "osk: the entry window is gone"
 gsettings set org.tuna.shell.blur enabled false
 wait_for "$PANEL | .blur_region == null"
 capture off-again

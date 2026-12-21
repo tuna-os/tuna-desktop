@@ -34,9 +34,10 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       and white text keeps 4.5:1 on it; Blur my
                       Shell's popup blur-notifications false removes the
                       region
-  G-SHELL-BLUR-OSK    the tuna-osk layer commits a region that smooths the
-                      stripes with white text at 4.5:1; blur-keyboard false
-                      removes it while the keyboard stays showing
+  G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
+                      behind its keyless margins are blurred, with white
+                      text at 4.5:1; blur-keyboard false removes the region
+                      and leaves the keyboard showing, opaque
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
 Exits nonzero when a gate fails.
 """
@@ -124,6 +125,46 @@ def region_stats(image, rects, median=False):
         steps.sort()
         return steps[len(steps) // 2], greys[len(greys) // 2]
     return sum(steps) / len(steps), greys[len(greys) // 2]
+
+
+def keyboard_margins(rect):
+    """The outer eighths of the on-screen keyboard's layer. Its keys keep
+    their aspect ratio in the middle (crates/osk/src/view.rs, an
+    AspectFrame), so on a wide monitor only its background is there."""
+    x, y, width, height = rect
+    return [[x, y, width // 8, height], [x + width - width // 8, y, width // 8, height]]
+
+
+def judge_osk(on_meta, off_meta, on, off, plain):
+    """G-SHELL-BLUR-OSK: (passed, report, text) from the osk and osk-off
+    layers and frames and an unblurred frame of the same wallpaper. The
+    keys are opaque and the 80% tint alone cuts the stripes' step to 51,
+    so it reads the keyless margins against the absolute SMOOTH."""
+    layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-osk"]
+              for meta in (on_meta, off_meta)]
+    shown = [len(found) == 1 for found in layers]
+    region = regions_of(on_meta, "tuna-osk")
+    region_off = regions_of(off_meta, "tuna-osk")
+    margins = keyboard_margins(layers[0][0]["rect"]) if shown[0] else []
+    step, grey = region_stats(on, margins)
+    off_step, off_grey = region_stats(off, margins)
+    plain_step, _ = region_stats(plain, margins)
+    report = {"regions": region, "regions_when_off": region_off,
+              "shown": shown[0], "shown_when_off": shown[1], "margins": margins,
+              "mean_step": step, "median_grey": grey, "off_mean_step": off_step,
+              "off_median_grey": off_grey, "unblurred_mean_step": plain_step}
+    # With the switch off the margins are the flat opaque background: no
+    # key reaches them, and the blurred stripes show through as lighter.
+    ok = all(shown) and bool(region) and not region_off and step is not None \
+        and plain_step > SHARP and step < SMOOTH \
+        and off_step < 1 and grey > off_grey \
+        and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"the tuna-osk layer commits a blur region ({len(region)} rectangles), the stripes "
+            f"behind its keyless margins are blurred (mean step {round(step or 0, 2)} against "
+            f"{round(plain_step or 0, 2)} unblurred), white text keeps {TEXT_CONTRAST}:1 (median "
+            f"grey {grey}), and blur-keyboard false removes the region from the keyboard still "
+            f"showing (shown {shown[1]}, opaque grey {off_grey})")
+    return ok, report, text
 
 
 def main():
@@ -257,21 +298,10 @@ def main():
             f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
             f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
             f"{banner_grey}) and the switch removes the region")
-    osk = regions_of(extra_meta["osk"], "tuna-osk")
-    osk_step, osk_grey = region_stats(extra_img["osk"], osk, median=True)
-    osk_plain, _ = region_stats(extra_img["on-again"], osk, median=True)
-    osk_off = regions_of(extra_meta["osk-off"], "tuna-osk")
-    report["osk"] = {"regions": osk, "median_step": osk_step, "median_grey": osk_grey,
-                     "unblurred_median_step": osk_plain, "regions_when_off": osk_off}
-    osk_ok = bool(osk) and not osk_off and osk_step is not None \
-        and osk_plain is not None and osk_step < osk_plain / 2 \
-        and osk_grey is not None \
-        and (1.05 / (luminance(osk_grey) + 0.05)) >= TEXT_CONTRAST
-    verdict("G-SHELL-BLUR-OSK", osk_ok,
-            f"the tuna-osk layer commits a blur region ({len(osk)} rectangles), the stripes "
-            f"behind it are smoothed (median step {round(osk_step or 0, 2)} against "
-            f"{round(osk_plain or 0, 2)} unblurred), white text keeps {TEXT_CONTRAST}:1 "
-            f"(median grey {osk_grey}) and blur-keyboard false removes the region")
+    osk_ok, report["osk"], osk_text = judge_osk(
+        extra_meta["osk"], extra_meta["osk-off"],
+        extra_img["osk"], extra_img["osk-off"], extra_img["on-again"])
+    verdict("G-SHELL-BLUR-OSK", osk_ok, osk_text)
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")
