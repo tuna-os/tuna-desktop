@@ -8,6 +8,11 @@ script_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # Override for a pinned, corrected wayland-protocols tree when the system
 # package still contains the obsolete Blur=0 staging enum.
 protocol_root=${WAYLAND_PROTOCOLS_DIR:-$(pkg-config --variable=pkgdatadir wayland-protocols)}
+effect_xml="$protocol_root/staging/ext-background-effect/ext-background-effect-v1.xml"
+if [[ ! -f "$effect_xml" ]]; then
+    echo "tuna-background-effect-client-build: required Wayland protocol XML not found: $effect_xml (install wayland-protocols with staging/ext-background-effect/ext-background-effect-v1.xml or set WAYLAND_PROTOCOLS_DIR)" >&2
+    exit 1
+fi
 mkdir -p -- "$1"
 output_root=$(cd -- "$1" && pwd)
 for entry in 'stable/xdg-shell/xdg-shell.xml:xdg-shell' 'staging/ext-background-effect/ext-background-effect-v1.xml:ext-background-effect-v1'; do

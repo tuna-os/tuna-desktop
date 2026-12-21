@@ -133,6 +133,13 @@ class WorkflowSync(unittest.TestCase):
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             if path.name == "ci.yml":
                 continue
+            if path.name == "gnome-orca-reference.yml":
+                # The non-gating GNOME 51 Orca recorder re-records on pull
+                # requests that touch the recorder (#352). Only that path
+                # filter is allowed, and it asserts nothing.
+                on = triggers(yaml.safe_load(path.read_text())) or {}
+                self.assertEqual(set(on["pull_request"]), {"paths"})
+                continue
             with self.subTest(workflow=path.name):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 if isinstance(on, (str, list)):
