@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use tuna_extension::broker::{Fault, Outcome, Session};
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
+use tuna_extension::limits::MAX_FRAME;
 use tuna_extension::link::{FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
 use tuna_extension::protocol::{write_frame, FrameError, FrameReader};
@@ -470,13 +471,7 @@ impl Broker {
                     loop {
                         match running.reader.read_frame(&mut running.socket) {
                             Ok(Some(frame)) => {
-                                let outcome = self
-                                    .hub
-                                    .session_mut(&id)
-                                    .ok_or_else(|| Fault::Exited("session missing".into()))
-                                    .and_then(|session| {
-                                        session.handle_frame(&frame, Instant::now())
-                                    });
+                                let outcome = self.hub.handle_frame(&id, &frame, Instant::now());
                                 match outcome {
                                     Ok(Outcome::Welcome(event)) => {
                                         running.welcomed = true;
@@ -701,6 +696,7 @@ fn run() -> Result<(), String> {
             return Err(format!("duplicate extension id `{}`", manifest.id));
         }
     }
+    validate_snapshot_capacity(&manifests)?;
 
     let reconnect_listener = ReconnectListener::from_env()?;
     let link = shell_link_from_stdin()?;
@@ -710,6 +706,21 @@ fn run() -> Result<(), String> {
     let mut broker = Broker::new(link, reconnect_listener, manifests);
     broker.run();
     Ok(())
+}
+
+fn validate_snapshot_capacity(manifests: &[Manifest]) -> Result<(), String> {
+    let mut hub = Hub::new();
+    let now = Instant::now();
+    for manifest in manifests {
+        hub.insert(Session::new(manifest, &BTreeSet::new(), now));
+    }
+    if hub.snapshot_fits() {
+        Ok(())
+    } else {
+        Err(format!(
+            "configured extension snapshot exceeds the {MAX_FRAME}-byte shell link frame limit"
+        ))
+    }
 }
 
 fn main() {

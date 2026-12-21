@@ -22,7 +22,8 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::broker::{Contribution, Session};
+use crate::broker::{Contribution, Fault, Outcome, Session};
+use crate::limits::MAX_FRAME;
 use crate::protocol::{Event, NotifyAction};
 use crate::supervisor::{Decision, RestartBudget};
 
@@ -108,6 +109,35 @@ impl Hub {
         let id = session.id().to_owned();
         self.down.remove(&id);
         self.sessions.insert(id, session);
+    }
+
+    /// Handle an extension frame, refusing state changes that would make
+    /// the complete resynchronization snapshot exceed the wire-frame limit.
+    pub fn handle_frame(&mut self, id: &str, frame: &[u8], now: Instant) -> Result<Outcome, Fault> {
+        let (outcome, previous) = {
+            let session = self
+                .sessions
+                .get_mut(id)
+                .ok_or_else(|| Fault::Exited("session missing".into()))?;
+            let previous = session.contributions().clone();
+            (session.handle_frame(frame, now)?, previous)
+        };
+        if matches!(outcome, Outcome::Upsert(_)) && !self.snapshot_fits() {
+            self.sessions
+                .get_mut(id)
+                .ok_or_else(|| Fault::Exited("session missing".into()))?
+                .restore_contributions(previous);
+            return Ok(Outcome::Reply(Event::Denied {
+                request: "contribution".into(),
+                reason: format!("snapshot would exceed {MAX_FRAME} bytes"),
+            }));
+        }
+        Ok(outcome)
+    }
+
+    /// Whether the current full snapshot can be sent in one wire frame.
+    pub fn snapshot_fits(&self) -> bool {
+        serde_json::to_vec(&self.snapshot()).is_ok_and(|body| body.len() <= MAX_FRAME)
     }
 
     pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
@@ -313,7 +343,19 @@ impl ShellView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::{Outcome, Session};
+    use crate::capability::Capability;
+    use crate::manifest::Manifest;
+    use crate::protocol::{write_frame, MenuItem, Request};
+    use std::collections::BTreeSet;
+    use std::path::Path;
     use std::time::Duration;
+
+    fn frame(value: &impl serde::Serialize) -> Vec<u8> {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, value).unwrap();
+        wire[4..].to_vec()
+    }
 
     fn indicator(label: &str) -> Contribution {
         Contribution::Indicator {
@@ -388,5 +430,71 @@ mod tests {
             extension: "a".into(),
         });
         assert!(!v.shown()[0].2.sensitive);
+    }
+
+    #[test]
+    fn broker_rejects_contributions_that_make_snapshot_too_large() {
+        let id = "org.example.Test";
+        let manifest = Manifest::parse(
+            r#"
+id = "org.example.Test"
+name = "Test"
+exec = "/bin/true"
+api = 1
+capabilities = ["add-panel-menu"]
+"#,
+            Path::new("/x/org.example.Test.toml"),
+            true,
+        )
+        .unwrap();
+        let now = Instant::now();
+        let mut hub = Hub::new();
+        hub.insert(Session::new(&manifest, &BTreeSet::<Capability>::new(), now));
+        let hello = frame(&Request::Hello {
+            api: crate::API_VERSION,
+            id: id.into(),
+        });
+        assert!(matches!(
+            hub.handle_frame(id, &hello, now),
+            Ok(Outcome::Welcome(_))
+        ));
+
+        let items: Vec<_> = (0..140)
+            .map(|index| MenuItem::action(&format!("item-{index}"), &"x".repeat(200)))
+            .collect();
+        for key in ["menu-one", "menu-two"] {
+            let request = Request::SetPanelMenu {
+                key: key.into(),
+                icon: "menu-symbolic".into(),
+                label: String::new(),
+                tooltip: String::new(),
+                items: items.clone(),
+                placement: None,
+            };
+            let request = frame(&request);
+            assert!(request.len() < crate::limits::MAX_FRAME);
+            let result = hub.handle_frame(id, &request, now).unwrap();
+            if key == "menu-one" {
+                assert!(matches!(result, Outcome::Upsert(_)));
+            } else {
+                assert!(matches!(
+                    result,
+                    Outcome::Reply(crate::protocol::Event::Denied { .. })
+                ));
+            }
+        }
+
+        let snapshot = serde_json::to_vec(&hub.snapshot()).unwrap();
+        assert!(snapshot.len() <= crate::limits::MAX_FRAME);
+        assert!(hub
+            .session_mut(id)
+            .unwrap()
+            .contributions()
+            .contains_key("menu-one"));
+        assert!(!hub
+            .session_mut(id)
+            .unwrap()
+            .contributions()
+            .contains_key("menu-two"));
     }
 }
