@@ -291,13 +291,45 @@ class Pixels(unittest.TestCase):
         with self.assertRaises(gates.GateError):
             gates.changed_pixels(left, (4, 4, bytes(48)), [0, 0, 1, 1])
 
-    def test_installed_night_light_pixels_match_the_gnome_blackbody_reference(self):
-        neutral = (4, 4, bytes((200, 100, 50)) * 16)
-        expected = (200, round(100 * 0.6765), round(50 * 0.3479))
-        warm = (4, 4, bytes(expected) * 16)
-        self.assertEqual(gates.night_light_pixel_problems(neutral, warm, [1, 1, 2, 2]), [])
-        wrong = (4, 4, bytes((200, 100, 50)) * 16)
-        self.assertTrue(gates.night_light_pixel_problems(neutral, wrong, [1, 1, 2, 2]))
+    def test_installed_night_light_pixels_match_gnome_reference_for_window_and_cursor(self):
+        width, height = 12, 6
+        neutral_pixels = bytearray(bytes((204, 102, 51)) * width * height)
+        regions = [
+            {"name": "fixture-window", "kind": "window", "rect": [1, 1, 3, 3],
+             "baseline": [204, 102, 51]},
+            {"name": "rendered-cursor", "kind": "cursor", "rect": [7, 1, 2, 2],
+             "background": [204, 102, 51]},
+        ]
+        reference_colors = {
+            bytes((204, 102, 51)): bytes((204, 69, 18)),
+            bytes((224, 27, 36)): bytes((224, 18, 13)),
+        }
+        for y in range(1, 3):
+            for x in range(7, 9):
+                offset = (y * width + x) * 3
+                neutral_pixels[offset:offset + 3] = bytes((224, 27, 36))
+        neutral = (width, height, bytes(neutral_pixels))
+        warm_pixels = bytearray(neutral[2])
+        for region in regions:
+            x, y, w, h = region["rect"]
+            for row in range(y, y + h):
+                for column in range(x, x + w):
+                    offset = (row * width + column) * 3
+                    source = neutral_pixels[offset:offset + 3]
+                    warm_pixels[offset:offset + 3] = reference_colors[bytes(source)]
+        warm = (width, height, bytes(warm_pixels))
+        self.assertEqual(gates.night_light_pixel_problems(neutral, warm, regions), [])
+
+        wrong_cursor = bytearray(warm[2])
+        wrong_cursor[(1 * width + 7) * 3:(1 * width + 7) * 3 + 3] = bytes((224, 27, 36))
+        wrong = (width, height, bytes(wrong_cursor))
+        self.assertTrue(gates.night_light_pixel_problems(neutral, wrong, regions))
+        self.assertTrue(gates.night_light_pixel_problems(neutral, warm, regions[:1]))
+
+        no_cursor = (width, height, bytes((204, 102, 51)) * width * height)
+        no_cursor_warm = (width, height, bytes((204, 69, 18)) * (width * height))
+        self.assertIn("no visible cursor pixels",
+                      gates.night_light_pixel_problems(no_cursor, no_cursor_warm, regions)[0])
 
     def test_installed_night_light_gate_is_emitted_and_served_by_the_guest(self):
         self.assertIn("V-NIGHT-LIGHT", gates.GATES)
@@ -316,16 +348,20 @@ class NightLightCleanup(unittest.TestCase):
             gate.guest = mock.Mock(side_effect=lambda action, *args, **kwargs:
                                    original if action == "gates-night-light" and args == ("get",)
                                    else fixture if action == "gates-start" else {})
+            gate.state = mock.Mock(return_value={"scene": {"pointer_position": [82, 50]}})
             gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}])
             gate.frame = mock.Mock(side_effect=[(4, 4, bytes(4 * 4 * 3)), (4, 4, bytes(4 * 4 * 3))])
             gate.move = mock.Mock()
             gate.save = mock.Mock()
-            with mock.patch.object(gates, "night_light_pixel_problems", return_value=[]):
+            with mock.patch.object(gates, "night_light_pixel_problems", return_value=[]) as pixel_check:
                 gate.night_light()
 
         self.assertEqual(gate.wait_night_light.call_args_list,
                          [mock.call(False, 6500), mock.call(True, 2700), mock.call(False, 6500)])
         self.assertIn(mock.call("gates-night-light", "set", "true", "2700"), gate.guest.call_args_list)
+        regions = pixel_check.call_args.args[2]
+        self.assertEqual({region["kind"] for region in regions}, {"window", "cursor"})
+        self.assertEqual(gate.move.call_args_list, [mock.call(82, 50), mock.call(1200, 780)])
 
 
 class Tray(unittest.TestCase):

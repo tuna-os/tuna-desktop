@@ -302,30 +302,55 @@ def changed_pixels(left, right, rect):
     return changed
 
 
-def night_light_pixel_problems(neutral, warm, rect, *, kelvin=2700, tolerance=3):
-    """Compare an installed framebuffer sample with GNOME 51's colord transform."""
+class _PixelFrame:
+    def __init__(self, frame):
+        self.width, self.height, self.pixels = frame
+        self.size = (self.width, self.height)
+
+    def getpixel(self, point):
+        x, y = point
+        offset = (y * self.width + x) * 3
+        return tuple(self.pixels[offset:offset + 3])
+
+
+def night_light_pixel_problems(neutral, warm, regions, *, kelvin=2700, tolerance=3):
+    """Compare installed window and cursor pixels with GNOME 51's reference."""
     if neutral[:2] != warm[:2]:
         return ["frame dimensions changed"]
     width, height = neutral[:2]
     if (len(neutral[2]) != width * height * 3 or len(warm[2]) != width * height * 3
-            or len(rect) != 4 or any(type(value) is not int for value in rect)):
+            or not isinstance(regions, (list, tuple))):
         return ["invalid pixel frame or sample rectangle"]
-    x, y, w, h = rect
-    if w < 1 or h < 1 or x < 0 or y < 0 or x + w > width or y + h > height:
-        return ["sample rectangle is outside the framebuffer"]
-    gains = _PIXELS.blackbody_rgb(kelvin)
-    for row in range(y, y + h):
-        for column in range(x, x + w):
-            offset = (row * width + column) * 3
-            before = neutral[2][offset:offset + 3]
-            after = warm[2][offset:offset + 3]
-            if max(before) < 100:
-                return ["neutral sample is too dark to distinguish the tint"]
-            expected = tuple(channel * gain for channel, gain in zip(before, gains))
-            error = max(abs(channel - target) for channel, target in zip(after, expected))
-            if error > tolerance:
-                return [f"installed pixels differ from the GNOME 51 colord reference by {error:.1f} "
-                        f"levels at ({column}, {row})"]
+    kinds = {region.get("kind") for region in regions if isinstance(region, dict)}
+    if not {"window", "cursor"} <= kinds:
+        return ["GNOME 51 pixel comparison requires window and cursor samples"]
+    try:
+        _PIXELS.verify_regions(
+            _PixelFrame(neutral),
+            _PixelFrame(warm),
+            regions,
+            kelvin,
+            tolerance=tolerance,
+            required_kinds=frozenset(("window", "cursor")),
+        )
+    except (AssertionError, IndexError, KeyError, TypeError, ValueError) as error:
+        return [f"installed pixels differ from the GNOME 51 reference: {error!r}"]
+    pixels = _PixelFrame(neutral)
+    for region in regions:
+        if region["kind"] != "cursor":
+            continue
+        background = region.get("background")
+        if not isinstance(background, (list, tuple)) or len(background) != 3:
+            return ["cursor sample has no known fixture background"]
+        x, y, w, h = region["rect"]
+        visible = sum(
+            max(abs(channel - expected) for channel, expected in zip(pixels.getpixel((column, row)), background))
+            > tolerance
+            for row in range(y, y + h)
+            for column in range(x, x + w)
+        )
+        if not visible:
+            return ["installed framebuffer cursor sample contains no visible cursor pixels"]
     return []
 
 
@@ -785,6 +810,7 @@ class Gates:
 
     def night_light(self):
         original = self.guest("gates-night-light", "get")
+        cursor_moved = False
         try:
             fixture = self.guest("gates-start", "night-light", self.key)
             self.guest("gates-night-light", "set", "false", "6500")
@@ -794,23 +820,43 @@ class Gates:
                 raise GateError("the Night Light pixel fixture window did not map")
             rect = window["rect"]
             sample = [rect[0] + rect[2] // 2 - 8, rect[1] + rect[3] // 2 - 8, 16, 16]
-            self.move(1200, 780)
+            cursor_point = (rect[0] + rect[2] // 2 + 32, rect[1] + rect[3] // 2)
+            if not inside(cursor_point, rect):
+                raise GateError(f"cursor sample point {cursor_point} is outside the fixture window {rect}")
+            self.move(*cursor_point)
+            cursor_moved = True
+            pointer = self.state().get("scene", {}).get("pointer_position")
+            if (not isinstance(pointer, (list, tuple)) or len(pointer) != 2
+                    or any(type(value) not in (int, float) for value in pointer)):
+                raise GateError(f"the compositor did not report the Night Light cursor position: {pointer}")
+            regions = [
+                {"name": "fixture-window", "kind": "window", "rect": sample,
+                 "baseline": [204, 102, 51]},
+                {"name": "rendered-cursor", "kind": "cursor",
+                 "rect": [round(pointer[0]) + 2, round(pointer[1]) + 2, 12, 12],
+                 "background": [204, 102, 51]},
+            ]
             neutral = self.frame("night-light-neutral")
             self.guest("gates-night-light", "set", "true", "2700")
             self.guest("gates-night-light", "preview")
             self.wait_night_light(True, 2700)
             warm = self.frame("night-light-warm")
-            problems = night_light_pixel_problems(neutral, warm, sample)
+            problems = night_light_pixel_problems(neutral, warm, regions)
             self.save("night-light.json", {"reference": "GNOME 51 colord Planckian blackbody at 2700 K",
-                                           "sample": sample, "problems": problems})
+                                           "regions": regions, "problems": problems})
             if problems:
                 raise GateError("; ".join(problems))
             return ("the installed framebuffer's Night Light tint matches GNOME 51's colord "
-                    "2700 K blackbody within 3 levels (desktop-gates/night-light-*.png)")
+                    "2700 K blackbody within 3 levels in the window and cursor "
+                    "(desktop-gates/night-light-*.png)")
         finally:
-            self.guest("gates-night-light", "set", str(original["enabled"]).lower(),
-                       str(original["temperature"]))
-            self.wait_night_light(original["active"], original["current_temperature"])
+            try:
+                self.guest("gates-night-light", "set", str(original["enabled"]).lower(),
+                           str(original["temperature"]))
+                self.wait_night_light(original["active"], original["current_temperature"])
+            finally:
+                if cursor_moved:
+                    self.move(1200, 780)
 
     def wait_night_light(self, active, current_temperature):
         deadline = time.monotonic() + 30
