@@ -25,6 +25,8 @@ session-user GTK fixtures it launches from this same file:
   --portal-server NONCE      local HTTP server for V-CAPTIVE-PORTAL: redirects
                              /nm-check in portal mode or answers online
   --portal-session OP [ARG]  session-bus helper for V-CAPTIVE-PORTAL
+  --sound-client NONCE       a GTK3 client for V-SOUND-FEEDBACK: on SIGUSR1 it
+                             shows a message dialog, and plays nothing itself
   --display-scale get|set [1.0|1.25]
                              read or temporarily set primary output scale via
                              Mutter DisplayConfig (method 1, no monitors.xml)
@@ -36,6 +38,8 @@ request above).
 Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
+import array
+import hashlib
 import json
 import os
 import pathlib
@@ -97,6 +101,12 @@ NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
 PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
 PORTAL_HELPER_PATH = "/org/gnome/Shell/PortalHelper"
 SCALE_VALUES = ("1.0", "1.25")
+# V-SOUND-FEEDBACK: what the evidence names, and one bounded capture, 8 s of
+# the sink's monitor in signed 16-bit mono.
+SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
+SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
+SOUND_RATE, SOUND_SECONDS = 24000, 8
+SOUND_CASE_SECONDS = 60
 
 
 def nonce(value):
@@ -547,6 +557,47 @@ def notify_monitor(key):
                              "/org/freedesktop/Notifications", None, Gio.DBusSignalFlags.NONE, received)
     write({"signal": "ready"})
     GLib.MainLoop().run()
+
+
+def sound_client(key):
+    """Session user, its own process because the other fixtures are GTK 4: a
+    GTK3 client that shows a warning dialog on SIGUSR1. GTK3 loads
+    libcanberra's module from GTK_MODULES, and only that module answers the
+    dialog with a theme sound; this client never plays anything."""
+    import gi
+    from gi.repository import GLib
+    GLib.set_prgname(app_id("sound", key))  # the Wayland app_id and WM_CLASS instance
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gtk
+    Gdk.set_program_class(app_id("sound", key))
+    signal.alarm(120)  # Independent lifetime cap; the probe stops it first.
+    display = Gdk.Display.get_default()
+    if display is None:
+        raise RuntimeError("GTK3 has no display")
+    settings = Gtk.Settings.get_default()
+    settings.set_property("gtk-enable-event-sounds", True)
+    settings.set_property("gtk-sound-theme-name", "freedesktop")
+    state = {"pid": os.getpid(), "display": type(display).__name__, "mapped": False}
+    publish = publisher(state_path("sound", key), state)
+    asked, dialogs = [], []
+    signal.signal(signal.SIGUSR1, lambda *_: asked.append(True))
+
+    def mapped(*_):
+        state["mapped"] = True
+        publish()
+
+    def poll():
+        if asked and not dialogs:
+            dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.CLOSE,
+                                       text="Tuna VM sound feedback")
+            dialogs.append(dialog)
+            dialog.connect("map", mapped)
+            dialog.show()
+        return GLib.SOURCE_CONTINUE
+    GLib.timeout_add(50, poll)
+    publish()
+    Gtk.main()
 
 
 def display_scale(action, value=None):
@@ -1745,9 +1796,294 @@ def portal(action, key):
     raise ValueError("unknown portal action")
 
 
+# ---- V-SOUND-FEEDBACK ------------------------------------------------------
+
+def sound_dir(key):
+    return pathlib.Path(f"/run/tuna-vm-sound-{key}")
+
+
+def sound_pcm(key):
+    return RUNTIME / f"tuna-vm-gates-sound-{key}.pcm"
+
+
+def pw_objects():
+    return json.loads(call_user("pw-dump", "--no-colors", timeout=10))
+
+
+def default_sinks(objects):
+    """The default sink names in PipeWire's metadata, and the Audio/Sink nodes so named."""
+    values = [entry["value"] for obj in objects if (obj.get("props") or {}).get("metadata.name") == "default"
+              for entry in obj.get("metadata") or []
+              if entry.get("subject") == 0 and entry.get("key") == "default.audio.sink"]
+    names = [(json.loads(value) if isinstance(value, str) else value)["name"] for value in values]
+    nodes = [obj for obj in objects for props in [(obj.get("info") or {}).get("props") or {}]
+             if props.get("media.class") == "Audio/Sink" and props.get("node.name") in names]
+    return names, nodes
+
+
+def one_sink(objects):
+    names, nodes = default_sinks(objects)
+    if len(names) != 1 or len(nodes) != 1:
+        raise RuntimeError(f"default sinks {names} name {len(nodes)} Audio/Sink nodes, not one")
+    return nodes[0]
+
+
+def playing_streams(objects):
+    """Output streams PipeWire is running now (an idle, connected client is not playing)."""
+    keys = ("node.name", "media.name", "application.name", "application.process.id", "application.process.binary")
+    return [{"id": obj["id"], **{key: props[key] for key in keys if key in props}}
+            for obj in objects for info in [obj.get("info") or {}] for props in [info.get("props") or {}]
+            if props.get("media.class") == "Stream/Output/Audio" and info.get("state") == "running"]
+
+
+def recorder_linked(objects, name, sink):
+    recorders = [obj["id"] for obj in objects if ((obj.get("info") or {}).get("props") or {}).get("node.name") == name]
+    return len(recorders) == 1 and any(
+        obj.get("type") == "PipeWire:Interface:Link" and obj["info"].get("input-node-id") == recorders[0]
+        and obj["info"].get("output-node-id") == sink for obj in objects)
+
+
+def pcm_levels(data):
+    """Peak and RMS of signed 16-bit little-endian samples; the audio itself never leaves the guest."""
+    samples = array.array("h", data[:len(data) // 2 * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    count = len(samples)
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "peak": max((abs(value) for value in samples), default=0),
+            "rms": round((sum(value * value for value in samples) / count) ** 0.5, 2) if count else 0}
+
+
+def sound_module():
+    """The GTK3 module file of the installed libcanberra, as GTK_MODULES resolves it."""
+    listed = subprocess.run(["pacman", "-Ql", "libcanberra"], capture_output=True, text=True, timeout=15,
+                            check=True).stdout.splitlines()
+    paths = [pathlib.Path(line.split(" ", 1)[1]) for line in listed
+             if line.endswith("/libcanberra-gtk-module.so") and "/gtk-3.0/" in line]
+    if len(paths) != 1:
+        raise RuntimeError(f"libcanberra owns {len(paths)} GTK3 modules, not one")
+    return {"path": str(paths[0]), "realpath": str(paths[0].resolve(strict=True)),
+            "sha256": hashlib.sha256(paths[0].read_bytes()).hexdigest()}
+
+
+def module_maps(maps, module):
+    """The files named like the module (its link or its target) in a /proc/PID/maps text."""
+    names = {pathlib.Path(module[key]).name for key in ("path", "realpath")}
+    files = {fields[5] for fields in (line.split(None, 5) for line in maps.splitlines()) if len(fields) == 6}
+    return sorted(path for path in files if pathlib.Path(path.removesuffix(" (deleted)")).name in names)
+
+
+def sink_receipt(node):
+    """The sink's identity: PipeWire's own properties and the kernel driver of its card."""
+    props = node["info"]["props"]
+    keys = ("node.name", "node.description", "factory.name", "device.api", "api.alsa.path", "api.alsa.pcm.card",
+            "alsa.card", "alsa.card_name", "alsa.driver_name")
+    card = props.get("api.alsa.pcm.card", props.get("alsa.card"))
+    driver = pathlib.Path(f"/sys/class/sound/card{card}/device/driver")
+    return {"id": node["id"], **{key: props[key] for key in keys if key in props},
+            "kernel_driver": driver.resolve().name if driver.exists() else None}
+
+
+def sound_identity():
+    packages = {}
+    for name in SOUND_PACKAGES:
+        found = subprocess.run(["pacman", "-Q", name], capture_output=True, text=True, timeout=15, check=False)
+        packages[name] = found.stdout.split()[1] if found.returncode == 0 else None
+    names, nodes = default_sinks(pw_objects())
+    return {"packages": packages, "module": sound_module(),
+            # The installed version is the one the image shipped, before the fixture layer.
+            "libcanberra_shipped": f"libcanberra {packages['libcanberra']}" in SHIPPED_PACKAGES.read_text().splitlines(),
+            "sink": {"defaults": names, "sinks": [sink_receipt(node) for node in nodes]}}
+
+
+def sound_command(key, module_case, backend, module):
+    """The client's argv. The control is the same argv in a private mount
+    namespace whose module directory is an empty one: the image's files and
+    every other process keep theirs."""
+    display = []
+    if backend == "x11":
+        current = scene()
+        if not current["x11_ready"] or not re.fullmatch(r":[0-9]{1,5}", str(current["x11_display"])):
+            raise RuntimeError("Xwayland is not ready")
+        display = [f"DISPLAY={current['x11_display']}", "GDK_BACKEND=x11"]
+    client = ["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), *display,
+              "GTK_MODULES=canberra-gtk-module", sys.executable, SELF, "--sound-client", key]
+    if module_case == "present":
+        return client
+    return ["unshare", "--mount", "--propagation", "private", "sh", "-c",
+            'mount --bind "$1" "$2" && shift 2 && exec "$@"', "sh",
+            str(sound_dir(key) / "empty"), str(pathlib.Path(module["path"]).parent), *client]
+
+
+def sound_client_pids(key):
+    pids = []
+    for pid in user_pids(key):
+        try:
+            if b"--sound-client" in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                pids.append(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return pids
+
+
+def set_sink_volume(level, muted):
+    call_user("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{level:.6f}", timeout=5)
+    call_user("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0", timeout=5)
+
+
+def sound_release(key, processes=()):
+    """Retire the client, its dialog and the recorder, restore the sink and
+    remove the files. Every step runs; returns what failed. Bounded by 45 s."""
+    errors = []
+
+    def retire(find, what):
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            for pid in find():
+                try:
+                    os.kill(pid, number)
+                except ProcessLookupError:
+                    pass
+            try:
+                return wait_for(lambda: not find(), 4, f"{what} did not exit")
+            except RuntimeError:
+                if number == signal.SIGKILL:
+                    raise
+
+    def reap():
+        for process in processes:
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+
+    def restore():
+        saved = sound_dir(key) / "volume.json"
+        if saved.exists():
+            volume = json.loads(saved.read_text())
+            set_sink_volume(volume["level"], volume["muted"])
+
+    def remove():
+        state_path("sound", key).unlink(missing_ok=True)
+        sound_pcm(key).unlink(missing_ok=True)
+        if sound_dir(key).exists():
+            shutil.rmtree(sound_dir(key))
+    for step in (lambda: retire(lambda: sound_client_pids(key), "sound client"),
+                 lambda: retire(lambda: user_pids(str(sound_pcm(key))), "sound recorder"), reap, restore, remove,
+                 lambda: wait_for(lambda: not sound_windows(key), 5, "the sound dialog remains")):
+        try:
+            step()
+        except Exception as error:
+            errors.append(f"{type(error).__name__}: {error}"[:200])
+    return {"errors": errors}
+
+
+def sound_windows(key):
+    return [w for w in scene()["windows"] or [] if w.get("app_id") == app_id("sound", key)]
+
+
+def sound_capture(key, module_case, backend, processes):
+    module = sound_module()
+    state, pcm, directory = state_path("sound", key), sound_pcm(key), sound_dir(key)
+    if state.exists() or pcm.exists() or directory.exists():
+        raise RuntimeError("a sound case already exists")
+    sink = one_sink(pw_objects())
+    volume = sink["info"]["params"]["Props"][0]
+    levels = volume["channelVolumes"]
+    if max(levels) - min(levels) > 1e-4:
+        raise RuntimeError("the sink's channels are unbalanced; wpctl could not restore them")
+    directory.mkdir(mode=0o700)
+    (directory / "empty").mkdir(mode=0o755)
+    (directory / "volume.json").write_text(json.dumps(
+        {"level": levels[0] ** (1 / 3), "muted": bool(volume.get("mute", False))}))  # wpctl's cubic scale
+    set_sink_volume(1.0, False)
+
+    def spawn(argv):
+        processes.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, start_new_session=True))
+        return processes[-1]
+    client_process = spawn(sound_command(key, module_case, backend, module))
+
+    def client_ready():
+        if client_process.poll() is not None:
+            raise RuntimeError(f"the sound client exited with {client_process.returncode}")
+        return state.exists() and owned_json(state)
+    client = wait_for(client_ready, 20, "the GTK3 sound client never started")
+    if client["pid"] not in sound_client_pids(key):
+        raise RuntimeError("the sound client's pid is not its own process")
+    wait_for(lambda: not playing_streams(pw_objects()), 5, "another output stream is already playing")
+
+    os.close(os.open(pcm, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    os.chown(pcm, OWNER.pw_uid, OWNER.pw_gid)
+    name, samples = f"tuna-vm-sound-{key}", SOUND_RATE * SOUND_SECONDS
+    recorder = spawn(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "pw-record",
+                      f"--target={sink['info']['props']['node.name']}",
+                      "--properties=" + json.dumps({"stream.capture.sink": True, "node.name": name}),
+                      "--raw", "--format=s16", f"--rate={SOUND_RATE}", "--channels=1",
+                      f"--sample-count={samples}", str(pcm)])
+    wait_for(lambda: recorder_linked(pw_objects(), name, sink["id"]), 6, "the recorder never linked to the sink")
+    os.kill(client["pid"], signal.SIGUSR1)
+    windows, shown, streams = [], False, {}
+    deadline = time.monotonic() + SOUND_SECONDS + 4
+    while recorder.poll() is None and pcm.stat().st_size < samples * 2 and time.monotonic() < deadline:
+        for stream in playing_streams(pw_objects()):
+            streams.setdefault(stream["id"], stream)
+        if not shown:
+            windows = sound_windows(key)
+            shown = len(windows) == 1 and owned_json(state)["mapped"]
+        time.sleep(0.1)
+    maps = module_maps(pathlib.Path(f"/proc/{client['pid']}/maps").read_text(), module)
+    # A recorder still at work flushes its file when asked to stop.
+    for pid in user_pids(str(pcm)):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    recorder.wait(timeout=5)
+    with os.fdopen(os.open(pcm, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        data = stream.read(samples * 4)
+    return {"module": module_case, "backend": backend, "display": client["display"], "client_pid": client["pid"],
+            "module_maps": maps, "shown": shown, "windows": windows, "sink": sink["info"]["props"]["node.name"],
+            "streams": list(streams.values()), "pcm": {**pcm_levels(data), "expected_bytes": samples * 2}}
+
+
+def sound(action, key, *args):
+    """V-SOUND-FEEDBACK: the image's libcanberra GTK3 module, and what the
+    default sink's monitor hears of one dialog with and without it."""
+    if action == "identity":
+        return sound_identity()
+    if action == "stop":
+        return sound_release(key)
+    if action != "play":
+        raise ValueError("unknown sound action")
+    module_case, backend = args
+    if module_case not in ("present", "absent") or backend not in ("wayland", "x11"):
+        raise ValueError("invalid sound case")
+    processes, failure = [], None
+
+    def expired(*_):
+        raise TimeoutError(f"the sound case exceeded {SOUND_CASE_SECONDS} s")
+    # One bound over every wait above, so that this action always ends, cleaned
+    # up, before the lane's own guest-agent timeout.
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(SOUND_CASE_SECONDS)
+    try:
+        result = sound_capture(key, module_case, backend, processes)
+    except Exception as error:
+        failure = f"{type(error).__name__}: {error}"
+    finally:
+        signal.alarm(0)
+        released = sound_release(key, processes)
+    problems = ([failure] if failure else []) + released["errors"]
+    if problems:
+        raise RuntimeError("; ".join(problems))
+    return result
+
+
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
-    monitor and waiters, the captive-portal stub and the app-grid entries; confirm absence."""
+    monitor and waiters, the captive-portal stub, the sound client and recorder
+    and the app-grid entries; confirm absence."""
     stopped = []
     for role, value in fixtures(key).items():
         if value["alive"]:
@@ -1757,6 +2093,7 @@ def stop(key):
     notify_stopped = notify("stop", key)["stopped"]
     portal_active = portal_dir(key).exists()
     portal_stopped = portal("stop", key)["stopped"] if portal_active else []
+    sound_errors = sound_release(key)["errors"]  # reported; a dialog left behind still fails below
     apps_removed = apps("stop", key)["removed"]
 
     def remaining():
@@ -1765,7 +2102,8 @@ def stop(key):
                 or (portal_active and w.get("app_id") == PORTAL_HELPER_NAME)]
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
-            "portal_stopped": portal_stopped, "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
+            "portal_stopped": portal_stopped, "sound_errors": sound_errors,
+            "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
 
 
 def main():
@@ -1792,6 +2130,9 @@ def main():
         return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--portal-session":
         print(json.dumps(portal_session(sys.argv[2], *sys.argv[3:4])))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--sound-client":
+        sound_client(nonce(sys.argv[2]))
         return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--display-scale":
         print(json.dumps(display_scale(sys.argv[2], *sys.argv[3:4])))
@@ -1823,6 +2164,8 @@ def main():
         result = banners(*args)
     elif action == "gates-portal":
         result = portal(args[0], nonce(args[1]))
+    elif action == "gates-sound":
+        result = sound(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-password-entry":
         result = password_entry_state()
     elif action == "gates-lockdown-setting":
