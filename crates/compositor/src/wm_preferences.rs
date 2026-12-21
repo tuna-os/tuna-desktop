@@ -43,6 +43,9 @@ pub(crate) const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
 const KEY_STRIP_ENABLED: &str = "enabled";
 const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
+const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
+const KEY_STRIP_GAPS: &str = "gaps";
+const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
@@ -69,7 +72,7 @@ const WM_KEYS: [(&str, &str); 6] = [
 ];
 
 /// One completed read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawWmPreferences {
     pub(crate) focus: RawFocusSettings,
     /// `xwayland-grab-access-rules`; `None` when `org.gnome.mutter.wayland`
@@ -88,7 +91,7 @@ pub(crate) struct RawWmPreferences {
 }
 
 /// `org.tuna.shell.strip` as read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
     /// Whether the session is in scroll mode.
     pub(crate) enabled: bool,
@@ -98,6 +101,12 @@ pub(crate) struct RawStripSettings {
     pub(crate) touchpad_swipe: Option<String>,
     /// `open-window-position`'s nick; `None` when the schema lacks the key.
     pub(crate) open_window_position: Option<String>,
+    /// `center-focused-column`'s nick; `None` when the schema lacks it.
+    pub(crate) center_focused_column: Option<String>,
+    /// `gaps`; `None` when the schema lacks it.
+    pub(crate) gaps: Option<i32>,
+    /// `preset-column-widths`; `None` when the schema lacks it.
+    pub(crate) preset_column_widths: Option<Vec<f64>>,
 }
 
 #[derive(Clone, Copy)]
@@ -490,6 +499,9 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_FOCUS_INDICATOR
             || key == KEY_OPEN_WINDOW_POSITION
             || key == KEY_TOUCHPAD_SWIPE
+            || key == KEY_CENTER_FOCUSED_COLUMN
+            || key == KEY_STRIP_GAPS
+            || key == KEY_PRESET_COLUMN_WIDTHS
             || key == KEY_HIGH_CONTRAST
             || key == KEY_LAUNCHER_APP_IDS
             || key == KEY_EDGE_FEEDBACK
@@ -518,6 +530,12 @@ struct GioReader {
     touchpad_swipe: bool,
     /// Whether `strip` has `open-window-position` (an enum, read as its nick).
     open_position: bool,
+    /// Whether `strip` has `center-focused-column` (an enum).
+    strip_centering: bool,
+    /// Whether `strip` has `gaps` (a signed integer).
+    strip_gaps: bool,
+    /// Whether `strip` has `preset-column-widths` (an array of doubles).
+    strip_presets: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
@@ -628,6 +646,14 @@ impl GioReader {
         self.open_position = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_WINDOW_POSITION, "s")]));
+        self.strip_centering = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_CENTER_FOCUSED_COLUMN, "s")]));
+        self.strip_gaps = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_GAPS, "i")]));
+        self.strip_presets = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -671,6 +697,9 @@ impl GioReader {
             strip: None,
             touchpad_swipe: false,
             open_position: false,
+            strip_centering: false,
+            strip_gaps: false,
+            strip_presets: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -686,6 +715,21 @@ impl NativeReader for GioReader {
             strip
                 .set_string(KEY_OPEN_WINDOW_POSITION, "left")
                 .expect("set the open-window-position fixture");
+            if self.strip_centering {
+                strip
+                    .set_string(KEY_CENTER_FOCUSED_COLUMN, "always")
+                    .expect("set the center-focused-column fixture");
+            }
+            if self.strip_gaps {
+                strip
+                    .set_int(KEY_STRIP_GAPS, 24)
+                    .expect("set the strip gaps fixture");
+            }
+            if self.strip_presets {
+                strip
+                    .set_value(KEY_PRESET_COLUMN_WIDTHS, &[0.25, 0.5, 0.75].to_variant())
+                    .expect("set the strip width presets fixture");
+            }
         } else {
             self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
             if let Some(wayland) = &self.wayland {
@@ -760,6 +804,36 @@ impl NativeReader for GioReader {
                             .get::<String>()
                             .ok_or_else(error)?,
                     )
+                } else {
+                    None
+                },
+                center_focused_column: if self.strip_centering {
+                    Some(
+                        strip
+                            .value(KEY_CENTER_FOCUSED_COLUMN)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                gaps: if self.strip_gaps {
+                    Some(strip.value(KEY_STRIP_GAPS).get::<i32>().ok_or_else(error)?)
+                } else {
+                    None
+                },
+                preset_column_widths: if self.strip_presets {
+                    let widths = strip
+                        .value(KEY_PRESET_COLUMN_WIDTHS)
+                        .get::<Vec<f64>>()
+                        .ok_or_else(error)?;
+                    if widths
+                        .iter()
+                        .any(|width| !width.is_finite() || *width <= 0.0 || *width > 1.0)
+                    {
+                        return Err(ReadError("invalid strip preset-column-widths value".into()));
+                    }
+                    Some(widths)
                 } else {
                     None
                 },
@@ -930,10 +1004,16 @@ mod tests {
         </schema>";
     const STRIP_XML: &str = "<enum id='org.tuna.shell.OpenWindowPosition'>\
         <value nick='right' value='0'/><value nick='left' value='1'/>\
+        </enum><enum id='org.tuna.shell.CenterFocusedColumn'>\
+        <value nick='never' value='0'/><value nick='always' value='1'/>\
+        <value nick='on-overflow' value='2'/>\
         </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
         <key name='enabled' type='b'><default>false</default></key>\
         <key name='focus-indicator' type='s'><default>'follow'</default></key>\
         <key name='open-window-position' enum='org.tuna.shell.OpenWindowPosition'><default>'right'</default></key>\
+        <key name='center-focused-column' enum='org.tuna.shell.CenterFocusedColumn'><default>'never'</default></key>\
+        <key name='gaps' type='i'><default>16</default></key>\
+        <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         </schema>";
 
     const WORKSPACES_XML: &str =
@@ -1030,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn actual_gio_watch_delivers_live_open_window_position_changes_on_owned_context() {
+    fn actual_gio_watch_delivers_live_strip_layout_setting_changes_on_owned_context() {
         let dir = tempfile::tempdir().unwrap();
         compile(
             dir.path(),
@@ -1046,6 +1126,21 @@ mod tests {
                 .as_ref()
                 .and_then(|strip| strip.open_window_position.as_deref()),
             Some("right")
+        );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.center_focused_column.as_deref()),
+            Some("never")
+        );
+        assert_eq!(first.strip.as_ref().and_then(|strip| strip.gaps), Some(16));
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.preset_column_widths.as_deref()),
+            Some([0.3333333333, 0.5, 0.6666666667].as_slice())
         );
 
         let source = glib::idle_source_new(
@@ -1073,6 +1168,24 @@ mod tests {
                 .as_ref()
                 .and_then(|strip| strip.open_window_position.as_deref()),
             Some("left")
+        );
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.center_focused_column.as_deref()),
+            Some("always")
+        );
+        assert_eq!(
+            changed.strip.as_ref().and_then(|strip| strip.gaps),
+            Some(24)
+        );
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.preset_column_widths.as_deref()),
+            Some([0.25, 0.5, 0.75].as_slice())
         );
         retire(&reader);
     }
