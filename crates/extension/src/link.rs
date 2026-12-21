@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::broker::{Contribution, Fault, Outcome, Session};
 use crate::limits::MAX_FRAME;
-use crate::protocol::{Event, NotifyAction};
+use crate::protocol::{decode_request, Event, NotifyAction};
 use crate::supervisor::{Decision, RestartBudget};
 
 /// Broker to shell.
@@ -128,16 +128,20 @@ impl Hub {
                 .ok_or_else(|| Fault::Exited("session missing".into()))?
                 .restore_contributions(previous);
             return Ok(Outcome::Reply(Event::Denied {
-                request: "contribution".into(),
+                request: decode_request(frame)
+                    .map_or("contribution", |request| request.kind())
+                    .into(),
                 reason: format!("snapshot would exceed {MAX_FRAME} bytes"),
             }));
         }
         Ok(outcome)
     }
 
-    /// Whether the current full snapshot can be sent in one wire frame.
+    /// Whether the full snapshot can be sent in one wire frame, now and
+    /// after any of the extensions goes down: `false` is a byte longer
+    /// than `true`, so every extension is measured as unavailable.
     pub fn snapshot_fits(&self) -> bool {
-        serde_json::to_vec(&self.snapshot()).is_ok_and(|body| body.len() <= MAX_FRAME)
+        serde_json::to_vec(&self.snapshot_with(|_| false)).is_ok_and(|body| body.len() <= MAX_FRAME)
     }
 
     pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
@@ -159,13 +163,17 @@ impl Hub {
 
     /// The first frame for a newly connected shell.
     pub fn snapshot(&self) -> ToShell {
+        self.snapshot_with(|id| !self.down.contains(id))
+    }
+
+    fn snapshot_with(&self, available: impl Fn(&str) -> bool) -> ToShell {
         ToShell::Snapshot {
             extensions: self
                 .sessions
                 .iter()
                 .map(|(id, s)| ExtensionState {
                     id: id.clone(),
-                    available: !self.down.contains(id),
+                    available: available(id),
                     contributions: s.contributions().clone(),
                 })
                 .collect(),
@@ -479,7 +487,8 @@ capabilities = ["add-panel-menu"]
             } else {
                 assert!(matches!(
                     result,
-                    Outcome::Reply(crate::protocol::Event::Denied { .. })
+                    Outcome::Reply(crate::protocol::Event::Denied { ref request, .. })
+                        if request == "set-panel-menu"
                 ));
             }
         }
@@ -496,5 +505,66 @@ capabilities = ["add-panel-menu"]
             .unwrap()
             .contributions()
             .contains_key("menu-two"));
+    }
+
+    #[test]
+    fn a_full_snapshot_still_fits_after_its_extension_goes_down() {
+        const ITEMS: usize = 140;
+        let id = "org.example.Test";
+        let manifest = Manifest::parse(
+            r#"
+id = "org.example.Test"
+name = "Test"
+exec = "/bin/true"
+api = 1
+capabilities = ["add-panel-menu"]
+"#,
+            Path::new("/x/org.example.Test.toml"),
+            true,
+        )
+        .unwrap();
+        let mut now = Instant::now();
+        let mut hub = Hub::new();
+        hub.insert(Session::new(&manifest, &BTreeSet::<Capability>::new(), now));
+        let hello = frame(&Request::Hello {
+            api: crate::API_VERSION,
+            id: id.into(),
+        });
+        hub.handle_frame(id, &hello, now).unwrap();
+
+        // A menu whose labels hold `text` bytes in total.
+        let mut set_menu = |hub: &mut Hub, key: &str, text: usize| {
+            now += Duration::from_secs(1);
+            let items = (0..ITEMS)
+                .map(|n| {
+                    let length = text / ITEMS + usize::from(n < text % ITEMS);
+                    MenuItem::action(&format!("item-{n}"), &"x".repeat(length))
+                })
+                .collect();
+            let request = Request::SetPanelMenu {
+                key: key.into(),
+                icon: "menu-symbolic".into(),
+                label: String::new(),
+                tooltip: String::new(),
+                items,
+                placement: None,
+            };
+            hub.handle_frame(id, &frame(&request), now).unwrap()
+        };
+        let size = |hub: &Hub| serde_json::to_vec(&hub.snapshot()).unwrap().len();
+
+        // Fill the snapshot, then grow it a byte at a time until refused.
+        let accepted = |outcome: Outcome| matches!(outcome, Outcome::Upsert(_));
+        assert!(accepted(set_menu(&mut hub, "one", ITEMS * 100)));
+        assert!(accepted(set_menu(&mut hub, "two", ITEMS)));
+        let mut text = ITEMS + MAX_FRAME - size(&hub) - 8;
+        assert!(accepted(set_menu(&mut hub, "two", text)));
+        while accepted(set_menu(&mut hub, "two", text + 1)) {
+            text += 1;
+        }
+
+        hub.mark_down(id);
+        assert_eq!(size(&hub), MAX_FRAME, "the whole frame is usable");
+        assert!(write_frame(&mut Vec::new(), &hub.snapshot()).is_ok());
     }
 }

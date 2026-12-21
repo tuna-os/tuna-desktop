@@ -1,8 +1,8 @@
 # ADR 0014: Run the extension broker outside the shell
 
-- Status: Accepted (#1902)
+- Status: Proposed (#1902); owner decision pending
 - Date: 2026-12-20
-- Owner: project
+- Owner: project (decision pending)
 - Dependent speks: 005 (extension broker and public API)
 - Related: [extensions](../extensions.md),
   [ADR 0002](0002-shell-control-ipc-envelope.md),

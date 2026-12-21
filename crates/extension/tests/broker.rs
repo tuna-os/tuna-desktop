@@ -300,3 +300,92 @@ fn broker_delivers_notifications_and_routes_their_actions() {
         "broker-test:open"
     );
 }
+
+/// Times the process has blocked so far, i.e. how often it has woken.
+fn voluntary_switches(pid: u32) -> u64 {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// The idle budget `scripts/tuna-idle-wakeups-proof` holds the compositor
+/// and the shell to: one wakeup a second.
+fn assert_idle(pid: u32, state: &str) {
+    const SECONDS: u64 = 5;
+    // Let the work that led to this state finish.
+    std::thread::sleep(Duration::from_millis(500));
+    let before = voluntary_switches(pid);
+    std::thread::sleep(Duration::from_secs(SECONDS));
+    let woke = voluntary_switches(pid) - before;
+    assert!(
+        woke <= SECONDS,
+        "idle broker woke {woke} times in {SECONDS} s {state}"
+    );
+}
+
+#[test]
+fn an_idle_broker_sleeps_with_and_without_a_shell() {
+    let dir = tempdir().unwrap();
+    let manifest = manifest(dir.path());
+    let socket_path = dir.path().join("broker.sock");
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let broker = Broker(child);
+    let snapshot: ToShell = read(&mut shell_end, &mut FrameReader::new());
+    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
+
+    assert_idle(broker.0.id(), "with a shell connected");
+    drop(shell_end);
+    assert_idle(broker.0.id(), "with no shell connected");
+
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    let snapshot: ToShell = read(&mut shell_end, &mut FrameReader::new());
+    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
+}
+
+#[test]
+fn broker_notices_an_exit_that_leaves_the_socket_open() {
+    let dir = tempdir().unwrap();
+    let pid_file = dir.path().join("extension.pid");
+    let wrapper = dir.path().join("orphan");
+    // The script exits at once; `sleep` outlives it, still holding the socket.
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho $$ >> '{}'\nsleep 8 <&0 &\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
+    let (broker_end, _shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .arg(manifest)
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+
+    // The restart is due after 1 s. Without the exit itself waking it, the
+    // broker would sleep until the initial snapshot's deadline at 5 s.
+    wait_for_pid_count(&pid_file, 2, Duration::from_millis(4500));
+}

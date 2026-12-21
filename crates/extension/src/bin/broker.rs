@@ -6,14 +6,15 @@ use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::limits::MAX_FRAME;
@@ -23,7 +24,8 @@ use tuna_extension::protocol::{write_frame, FrameError, FrameReader};
 use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
 
 const HEARTBEAT: Duration = Duration::from_secs(5);
-const LOOP_DELAY: Duration = Duration::from_millis(10);
+/// Pause after a failed accept, which would otherwise be retried at once.
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);
 const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
@@ -68,6 +70,9 @@ fn read_manifest(path: &Path) -> Result<Manifest, String> {
 
 struct RunningExtension {
     child: Child,
+    /// Readable once `child` exits, even if a process it left behind
+    /// still holds the socket.
+    exit: OwnedFd,
     socket: UnixStream,
     reader: FrameReader,
     writer: FrameQueue,
@@ -93,6 +98,16 @@ impl FrameQueue {
         self.queued_bytes += frame.len();
         self.frames.push_back(frame);
         Ok(())
+    }
+
+    /// What to poll this queue's socket for: always input, and output
+    /// only while frames wait for room.
+    fn interest(&self) -> PollFlags {
+        if self.frames.is_empty() {
+            PollFlags::IN
+        } else {
+            PollFlags::IN | PollFlags::OUT
+        }
     }
 
     fn flush(&mut self, stream: &mut impl Write) -> io::Result<()> {
@@ -158,6 +173,7 @@ struct Broker {
     link_writer: FrameQueue,
     pending_notifications: FrameQueue,
     link_closed: bool,
+    accept_after: Instant,
     extensions: Vec<Extension>,
     hub: Hub,
     snapshot_sent: bool,
@@ -274,6 +290,7 @@ impl Broker {
             link_writer: FrameQueue::default(),
             pending_notifications: FrameQueue::default(),
             link_closed: false,
+            accept_after: now,
             extensions: Vec::new(),
             hub: Hub::new(),
             snapshot_sent: false,
@@ -371,7 +388,9 @@ impl Broker {
         }
     }
 
-    fn initial_snapshot_ready(&self, now: Instant) -> bool {
+    /// When the first snapshot on this link is due: once every extension
+    /// has started and gone quiet, or at the startup deadline.
+    fn initial_snapshot_at(&self) -> Instant {
         let all_ready = self.extensions.iter().all(|extension| {
             extension.disabled
                 || extension
@@ -379,32 +398,83 @@ impl Broker {
                     .as_ref()
                     .is_some_and(|running| running.welcomed)
         });
-        (all_ready
-            && now.saturating_duration_since(self.last_extension_frame) >= INITIAL_SNAPSHOT_QUIET)
-            || now >= self.startup_deadline
+        if all_ready {
+            self.startup_deadline
+                .min(self.last_extension_frame + INITIAL_SNAPSHOT_QUIET)
+        } else {
+            self.startup_deadline
+        }
     }
 
-    fn run(&mut self) {
+    fn run(&mut self) -> io::Result<()> {
         loop {
             let now = Instant::now();
             self.restart_due(now);
             self.poll_extensions(now);
-            self.accept_reconnect();
+            self.accept_reconnect(now);
             self.poll_link();
+            if !self.snapshot_sent && Instant::now() >= self.initial_snapshot_at() {
+                self.send_snapshot();
+            }
             if !self.link_closed {
                 if let Err(error) = self.link_writer.flush(&mut self.link) {
                     self.close_link(format!("shell link write failed: {error}"));
                 }
             }
-            if !self.snapshot_sent && self.initial_snapshot_ready(Instant::now()) {
-                self.send_snapshot();
-            }
-            thread::sleep(LOOP_DELAY);
+            self.wait()?;
         }
     }
 
-    fn accept_reconnect(&mut self) {
+    /// The next moment something is due without any descriptor waking us.
+    fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let extensions = self.extensions.iter().filter_map(|extension| {
+            extension.restart_at.or_else(|| {
+                extension.running.as_ref().map(|running| {
+                    if running.welcomed {
+                        running.next_ping
+                    } else {
+                        running.hello_deadline
+                    }
+                })
+            })
+        });
+        let link = if self.link_closed {
+            (now < self.accept_after).then_some(self.accept_after)
+        } else {
+            (!self.snapshot_sent).then(|| self.initial_snapshot_at())
+        };
+        extensions.chain(link).min()
+    }
+
+    /// Block until a descriptor is ready or the next deadline passes.
+    fn wait(&self) -> io::Result<()> {
+        let now = Instant::now();
+        let mut fds = Vec::with_capacity(1 + 2 * self.extensions.len());
         if !self.link_closed {
+            fds.push(PollFd::new(&self.link, self.link_writer.interest()));
+        } else if now >= self.accept_after {
+            fds.push(PollFd::new(
+                &self.reconnect_listener.listener,
+                PollFlags::IN,
+            ));
+        }
+        for running in self.extensions.iter().filter_map(|e| e.running.as_ref()) {
+            fds.push(PollFd::new(&running.socket, running.writer.interest()));
+            fds.push(PollFd::new(&running.exit, PollFlags::IN));
+        }
+        let timeout = self
+            .next_deadline(now)
+            .map(|at| Timespec::try_from(at.saturating_duration_since(now)))
+            .transpose()
+            .map_err(io::Error::other)?;
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn accept_reconnect(&mut self, now: Instant) {
+        if !self.link_closed || now < self.accept_after {
             return;
         }
         match self.reconnect_listener.listener.accept() {
@@ -423,6 +493,7 @@ impl Broker {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => {
                 eprintln!("tuna-extension-broker: reconnect accept failed: {error}");
+                self.accept_after = now + ACCEPT_RETRY;
             }
         }
     }
@@ -647,13 +718,23 @@ enum ExtensionOutput {
 }
 
 fn running(mut launched: Launched) -> io::Result<RunningExtension> {
-    if let Err(error) = launched.socket.set_nonblocking(true) {
-        let _ = launched.child.kill();
-        let _ = launched.child.wait();
-        return Err(error);
-    }
+    let exit = launched.socket.set_nonblocking(true).and_then(|()| {
+        Ok(pidfd_open(
+            Pid::from_child(&launched.child),
+            PidfdFlags::empty(),
+        )?)
+    });
+    let exit = match exit {
+        Ok(exit) => exit,
+        Err(error) => {
+            let _ = launched.child.kill();
+            let _ = launched.child.wait();
+            return Err(error);
+        }
+    };
     Ok(RunningExtension {
         child: launched.child,
+        exit,
         socket: launched.socket,
         reader: FrameReader::new(),
         writer: FrameQueue::default(),
@@ -704,8 +785,9 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("cannot configure shell-link stdin: {e}"))?;
 
     let mut broker = Broker::new(link, reconnect_listener, manifests);
-    broker.run();
-    Ok(())
+    broker
+        .run()
+        .map_err(|e| format!("cannot wait for events: {e}"))
 }
 
 fn validate_snapshot_capacity(manifests: &[Manifest]) -> Result<(), String> {
@@ -734,6 +816,7 @@ fn main() {
 mod tests {
     use super::*;
     use std::process::Command;
+    use std::thread;
 
     fn parse(args: &[&str]) -> Result<Arguments, String> {
         parse_args(args.iter().map(OsString::from))
