@@ -1,0 +1,96 @@
+# ADR 0014: Run the extension broker outside the shell
+
+- Status: Proposed (#1902); owner decision pending
+- Date: 2026-12-20
+- Owner: project (decision pending)
+- Dependent speks: 005 (extension broker and public API)
+- Related: [extensions](../extensions.md),
+  [ADR 0002](0002-shell-control-ipc-envelope.md),
+  [ADR 0003](0003-nested-supervision-and-recovery.md),
+  [ADR 0012](0012-out-of-process-panel-applet-contract.md)
+
+## Context
+
+The broker (`tuna_extension::broker::Session`) and the supervisor
+(`supervisor::launch`, `RestartBudget`) run inside `tuna-shell-gtk`, and
+the shell holds each extension's socket pair. A shell restart (a crash,
+or ADR 0003 recovery) closes every extension connection, so every
+extension restarts and the bar flickers. `docs/extensions.md` already
+requires that the broker "must survive, or cleanly resynchronize across,
+shell restarts".
+
+## Decision
+
+Move the broker and supervisor into a small process,
+`tuna-extension-broker`, and keep the policy code in the toolkit-free
+`tuna-extension` crate so both processes link it.
+
+**Who starts and supervises it.** The session starts the broker next to
+the shell, as a sibling unit, so a shell restart does not touch it. The
+compositor's supervisor owns the broker's lifecycle in nested runs. The
+broker is supervised with the extension restart policy: three restarts
+in 60 s with 1, 2, 4 s backoff, then off for the session
+(`RestartBudget`). The broker is not a trusted identity of its own: it
+runs as the user, as the shell does ([ADR 0010](0010-same-uid-trusted-identity.md)).
+
+**Link.** The shell connects over a socket the supervisor creates and
+inherits into both processes (the extensions' own pattern: no path, no
+listener to claim). Frames are the existing length-prefixed JSON
+(`protocol::write_frame`). Types live in `tuna_extension::link`:
+
+- Broker to shell: `Snapshot` (every extension, its availability and
+  contributions) as the first frame on every connection, then `Upsert`,
+  `Removed` and `Unavailable` deltas. The snapshot replaces the shell's
+  state, as the control socket's does ([ADR 0002](0002-shell-control-ipc-envelope.md)),
+  so a missed delta cannot leave the bar wrong.
+- Shell to broker: `Press` and `MenuItem`. The broker routes them through
+  the same `Session::press`/`menu_item` checks, so the shell can only
+  report rows the extension drew.
+- Extension processes and their sockets stay owned by the broker; they
+  see no change.
+
+**Grace period.** When the link drops, the shell keeps drawing the
+last-known contributions, insensitive, until the next snapshot
+(`ShellView`). The shell reconnects with the same finite budget; once it
+is spent the shell shows the extensions unavailable and draws none of
+their contributions, rather than waiting forever
+(`LinkState::Unavailable`).
+
+**Broker crash.** A broker crash does restart the extensions (their
+sockets die with it). It is supervised with the budget above; during the
+restart the shell is in grace, then shows a fresh snapshot.
+
+## Alternatives
+
+- **Keep the broker in the shell** (today). Simplest, no new process, but
+  every shell restart restarts every extension. Rejected by the issue.
+- **File-descriptor passing through the compositor** (the shell
+  re-requests its extension sockets after a restart). Extensions would
+  survive and the broker would stay in the shell, but the session state
+  (`Session` quotas, granted caps, contributions, heartbeat) would need to
+  be rebuilt from the extension side. Rejected: resynchronisation belongs
+  with the state owner.
+- **Run the broker as a thread in the compositor.** Ties extension
+  failures to the process that must not crash; rejected under ADR 0003.
+
+## Consequences
+
+- One more process in the session, with its own journal identity and
+  budget; extension PIDs are stable across shell restarts.
+- The shell loses direct access to the extension's `Session`; anything it
+  reads from one today (granted capabilities, tray supersession, notices)
+  must be added to the link before the in-shell broker is removed.
+- A same-UID process that can reach the inherited socket can press rows;
+  the socket is never on a filesystem path.
+
+## Status of the work
+
+A prototype of the link types and both halves of the state exists in
+`crates/extension/src/link.rs`, not wired into `tuna-shell-gtk`. The
+shell keeps its in-process broker, which is the default; moving the
+launch into a `tuna-extension-broker` binary and the shell to
+`ShellView` is the follow-up, behind an off-by-default setting until the
+integration proofs pass. Evidence:
+`crates/extension/tests/link.rs` (a dropped shell leaves the extension's
+PID unchanged and the contributions reappear on reconnect) and the unit
+tests in `link.rs` (grace, finite budget).

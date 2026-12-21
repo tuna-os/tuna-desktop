@@ -30,6 +30,10 @@ spec:
     # the clone step alone can take ~1h when the cluster is slow, so the
     # budget must cover a slow clone plus a ~25m check.
     pipeline: 120m
+    # Without this the check TaskRun keeps Tekton's 1h default and dies
+    # with TaskRunTimeout at 59m (tuna-check-4b2q8 on #2133, -sj2ff on
+    # #2129) even though the pipeline budget is 120m.
+    tasks: 120m
   workspaces:
     - name: source
       volumeClaimTemplate:
@@ -70,10 +74,12 @@ spec:
             - name: dshm
               emptyDir: {medium: Memory, sizeLimit: 2Gi}
           stepTemplate:
-            # Stock Ubuntu 24.04 (GitHub's ubuntu-24.04) through the
-            # cluster's registry cache, so a run can land on any node;
-            # scripts/ci-pac-bootstrap adds what the runner image has.
-            image: mirror.gcr.io/library/ubuntu:24.04
+            # Ubuntu 24.04 (GitHub's ubuntu-24.04) with the runner image's
+            # apt packages baked in (.tekton/ci-image, built by
+            # .github/workflows/ci-image.yml), through the cluster's registry
+            # cache, so a run can land on any node and skips apt; Renovate
+            # moves the digest.
+            image: ghcr.io/tuna-os/tuna-desktop-ci:latest@sha256:69000c0a5ccd610ada2b6903ca5b366f8d5ca2ae13414ec3e3a804edcd60bd68
             workingDir: $(workspaces.source.path)
             volumeMounts:
               - {name: dshm, mountPath: /dev/shm}

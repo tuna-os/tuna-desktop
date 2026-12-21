@@ -1,0 +1,50 @@
+name: gnome-motion-reference
+
+# Records GNOME 51's own motion with scripts/tuna-gnome-reference: the
+# keyboard workspace switch (--workspace-motion, P-AN-05, #596), window
+# effects (--motion) and overview open/close (--overview-motion), and uploads
+# each output directory. Manual and non-gating: it asserts nothing and
+# publishes nothing. A maintainer distils the workspace-switch artifact with
+# scripts/tuna-workspace-motion-reference and commits the reference.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record GNOME 51 workspace switch
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --workspace-motion --out "$PWD/gnome-reference-workspace-motion"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-workspace-motion
+          path: gnome-reference-workspace-motion
+          if-no-files-found: warn
+      - name: Record GNOME 51 window motion
+        if: always()
+        continue-on-error: true
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --motion --out "$PWD/gnome-reference-motion"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-motion
+          path: gnome-reference-motion
+          if-no-files-found: warn
+      - name: Record GNOME 51 overview motion
+        if: always()
+        continue-on-error: true
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --overview-motion --out "$PWD/gnome-reference-overview-motion"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-overview-motion
+          path: gnome-reference-overview-motion
+          if-no-files-found: warn

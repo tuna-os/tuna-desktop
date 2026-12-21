@@ -163,6 +163,13 @@ def changed_markdown(root, base):
             raise RuntimeError(f"git {' '.join(argv)} failed: {result.stderr.strip()}")
         return result.stdout
     merge_base = git("merge-base", base, "HEAD").strip()
+    # Refresh the index's stat data first. The PaC merge-queue checkout is a
+    # blob:none partial clone chowned to `runner`, so every entry is
+    # stat-dirty, and Ubuntu 24.04's git 2.43 segfaults (exit 139, empty
+    # stderr) when `git diff <rev>` refreshes them itself. A non-zero exit
+    # here only means some file differs, which the diff below reports.
+    subprocess.run(["git", "-C", str(root), "update-index", "-q", "--refresh"],
+                   capture_output=True, text=True)
     changed = git("diff", "--name-only", "-z", "--diff-filter=d", merge_base, "--", "*.md")
     paths = [path for path in changed.split("\0") if path]
     return [root / path for path in paths if (root / path).is_file()]
