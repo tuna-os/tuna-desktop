@@ -77,6 +77,11 @@
     <value nick="niri" value="0"/>
     <value nick="gnome" value="1"/>
   </enum>
+  <enum id="org.tuna.shell.CenterFocusedColumn">
+    <value nick="never" value="0"/>
+    <value nick="always" value="1"/>
+    <value nick="on-overflow" value="2"/>
+  </enum>
   <!-- Tuna's top-level shell settings. -->
   <schema id="org.tuna.shell" path="/org/tuna/shell/">
     <key name="default-agent" type="s">
@@ -111,6 +116,33 @@
         "paperwm" draws PaperWM's selection: a translucent rounded
         rectangle in the accent colour just outside the focused window.
         "ring" draws niri's thin focus ring. "none" draws nothing.
+      </description>
+    </key>
+    <key name="center-focused-column" enum="org.tuna.shell.CenterFocusedColumn">
+      <default>'never'</default>
+      <summary>How the scrolling layout centers the focused column</summary>
+      <description>
+        "never" scrolls only far enough to show the focused column whole.
+        "always" centers it in the work area where the strip's ends allow.
+        "on-overflow" centers it only when the column and its gaps are
+        wider than the work area. Gesture snapping uses the same mode.
+      </description>
+    </key>
+    <key name="gaps" type="i">
+      <range min="0" max="1024"/>
+      <default>16</default>
+      <summary>Gap around scrolling-layout columns, in logical pixels</summary>
+      <description>
+        The niri scrolling-layout gap on every side of a column. The
+        default 16 keeps today's layout.
+      </description>
+    </key>
+    <key name="preset-column-widths" type="ad">
+      <default>[0.3333333333, 0.5, 0.6666666667]</default>
+      <summary>Column width presets as fractions of the work area</summary>
+      <description>
+        Fractions between zero and one, cycled by Super+R in the order
+        listed. The default is one third, one half, and two thirds.
       </description>
     </key>
     <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">

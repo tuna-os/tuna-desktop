@@ -316,8 +316,8 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
   (a hostPath on each node) keeps apt archives, rustup, cargo and `ci-tool`
-  installs, and three flock'd cargo target slots (one per run Kueue admits
-  on that node), each wiped past 30 GB; rustc output is
+  installs, and up to five flock'd cargo target slots (at least one per run
+  Kueue admits on that node), each wiped past 30 GB; rustc output is
   shared through the cluster's `sccache` WebDAV cache
   (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
   `sccache --show-stats`. Uploaded artifacts are kept only in

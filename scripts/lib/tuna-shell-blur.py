@@ -5,6 +5,7 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again and off-again (run-shell.sh),
+plus datemenu, banner and banner-off,
 shell-compositor.log (with the shell's
 WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the
 key was set). The wallpaper is one-pixel black and white columns at scale
@@ -23,6 +24,16 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       background box
   G-SHELL-BLUR-NEAR   a maximized window turns the bar opaque (no region),
                       and closing it brings the blur back
+  G-SHELL-BLUR-MENU   the date menu's popup (listed in its layer's popups[])
+                      commits a blur region and the stripes behind it are
+                      smoothed
+  G-SHELL-BLUR-BANNER a notification's banner makes the tuna-shell-banners
+                      layer commit a region, the stripes behind it are
+                      smoothed (median step against the unblurred on-again
+                      capture; banner-off only checks the region goes)
+                      and white text keeps 4.5:1 on it; Blur my
+                      Shell's popup blur-notifications false removes the
+                      region
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
 Exits nonzero when a gate fails.
 """
@@ -61,6 +72,55 @@ def mean_step(image, columns, rows):
     steps = [abs(image.getpixel((x + 1, y)) - image.getpixel((x, y)))
              for y in rows for x in columns if x + 1 in present]
     return sum(steps) / len(steps) if steps else None
+
+
+# White text needs a backdrop of at most this relative luminance for 4.5:1
+# ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
+TEXT_CONTRAST = 4.5
+EXTRA = ("on-again", "datemenu", "banner", "banner-off")
+
+
+def luminance(value):
+    """Relative luminance of an sRGB channel value 0..255 (grey)."""
+    c = value / 255
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def regions_of(meta, namespace=None):
+    """Global rectangles of the blur regions in a capture: a layer's own
+    (surface-local, shifted by its rect) or, with no namespace, its
+    popups' (surface-local, shifted by the popup's surface origin)."""
+    out = []
+    for layer in meta["layers"]:
+        if namespace is not None:
+            if layer["namespace"] == namespace and layer.get("blur_region"):
+                out += [[layer["rect"][0] + r[0], layer["rect"][1] + r[1], r[2], r[3]]
+                        for r in layer["blur_region"]]
+        else:
+            for popup in layer.get("popups", []):
+                if popup.get("blur_region"):
+                    out += [[popup["origin"][0] + r[0], popup["origin"][1] + r[1], r[2], r[3]]
+                            for r in popup["blur_region"]]
+    return out
+
+
+def region_stats(image, rects, median=False):
+    """Mean (or, with median, median) step between neighbouring pixels and
+    the median grey over the rectangles, inset a few pixels from their
+    edges. The median ignores the opaque text a popover draws."""
+    steps, greys = [], []
+    for x, y, w, h in rects:
+        for row in range(y + 4, y + h - 4):
+            for col in range(x + 4, x + w - 4):
+                greys.append(image.getpixel((col, row)))
+                steps.append(abs(image.getpixel((col + 1, row)) - image.getpixel((col, row))))
+    if not steps:
+        return None, None
+    greys.sort()
+    if median:
+        steps.sort()
+        return steps[len(steps) // 2], greys[len(greys) // 2]
+    return sum(steps) / len(steps), greys[len(greys) // 2]
 
 
 def main():
@@ -162,6 +222,38 @@ def main():
     verdict("G-SHELL-BLUR-LIVE", live_ok,
             "disabled live, the bar drops its region and turns opaque again (brightest "
             f"{steps['off-again']['bar_brightest']}) without a restart")
+    extra_meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in EXTRA}
+    extra_img = {step: Image.open(out / f"shell-{step}.png").convert("L") for step in EXTRA}
+    menu = regions_of(extra_meta["datemenu"])
+    menu_step, menu_grey = region_stats(extra_img["datemenu"], menu, median=True)
+    menu_plain, _ = region_stats(extra_img["on-again"], menu, median=True)
+    banner = regions_of(extra_meta["banner"], "tuna-shell-banners")
+    banner_step, banner_grey = region_stats(extra_img["banner"], banner, median=True)
+    plain_step, _ = region_stats(extra_img["on-again"], banner, median=True)
+    off_step, _ = region_stats(extra_img["banner-off"], banner, median=True)
+    report["datemenu"] = {"regions": menu, "median_step": menu_step,
+                        "unblurred_median_step": menu_plain, "median_grey": menu_grey}
+    report["banner"] = {"regions": banner, "median_step": banner_step, "median_grey": banner_grey,
+                        "unblurred_median_step": plain_step, "off_median_step": off_step,
+                        "regions_when_off": regions_of(extra_meta["banner-off"], "tuna-shell-banners")}
+    menu_ok = bool(menu) and menu_step is not None and menu_plain is not None \
+        and menu_step < menu_plain / 2 \
+        and menu_grey is not None \
+        and (1.05 / (luminance(menu_grey) + 0.05)) >= TEXT_CONTRAST
+    verdict("G-SHELL-BLUR-MENU", menu_ok,
+            f"the date menu's popup commits a blur region ({len(menu)} rectangles), the stripes "
+            f"behind it are blurred (median step {round(menu_step or 0, 2)} against {round(menu_plain or 0, 2)} unblurred) and white text keeps "
+            f"{TEXT_CONTRAST}:1 on it (median grey {menu_grey})")
+    banner_ok = bool(banner) and not report["banner"]["regions_when_off"] \
+        and banner_step is not None and plain_step is not None and banner_step < plain_step / 2 \
+        and banner_grey is not None \
+        and (1.05 / (luminance(banner_grey) + 0.05)) >= TEXT_CONTRAST
+    verdict("G-SHELL-BLUR-BANNER", banner_ok,
+            f"a notification's banner makes tuna-shell-banners commit a blur region "
+            f"({len(banner)} rectangles), the stripes behind it are smoothed (median step "
+            f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
+            f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
+            f"{banner_grey}) and the switch removes the region")
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")
