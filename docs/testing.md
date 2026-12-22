@@ -1512,6 +1512,19 @@ old behaviour produces:
   shapes: one overlay over either monitor only, and a Screen capture that
   is the primary's frame whatever Right selected, B in logical pixels, or
   the whole desktop.
+- `D-MAGNIFIER-MULTI` (P-A11Y-03): on the same layout, with the screen
+  magnifier full-screen at factor 2 and the pointer tracked centred, the
+  compositor state has one zoom region per connector, each over that
+  output's own physical pixels: the pointer's output is centred on the
+  pointer, the other on the point of its own nearest the pointer. A capture
+  of each output through the screenshot UI must show the magenta marker
+  within 4 px of the rectangle worked out from its window, the output's
+  offset and scale and the region, and no marker pixel on the other output;
+  first with the window and pointer on B, then on A, then with the
+  magnifier off again. Its unit tests reject one region spanning both
+  outputs, an unmagnified capture, the other output's scale and marker
+  pixels on the other output. It reads per-output captures and compositor
+  state, not scanout pixels or physical panels;
 - `D-LID-DOCKED` (P-SY-02): with A as the built-in panel
   (`TUNA_PROOF_BUILTIN_CONNECTOR`) and a uinput lid switch, closing the
   lid turns A's CRTC off in the kernel and leaves B alone at the origin

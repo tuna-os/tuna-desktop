@@ -711,6 +711,15 @@ class Selection(unittest.TestCase):
                     self.assertIn("drm-smoke", lanes)
                     self.assertIn("gtk-shell", lanes)
 
+    def test_magnifier_runs_the_two_output_leg(self):
+        # D-MAGNIFIER-MULTI (scripts/tuna-drm-dual, drm-smoke) proves each
+        # output's own zoom region; gtk-shell runs the nested M-* gates.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("crates/compositor/src/magnifier.rs", run=run)
+                for lane in ("drm-smoke", "desktop-proofs", "gtk-shell"):
+                    self.assertIn(lane, lanes)
+
     def test_pull_requests_never_rotate_the_push_only_image_lane(self):
         self.assertNotIn("marlin-image", m.ROTATION)
         for run in range(len(m.ROTATION)):

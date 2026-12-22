@@ -22,6 +22,8 @@ PIE_NAMESPACE = "tuna-pointer-a11y"
 MARKER_RGB = (255, 0, 255)
 MARKER_MIN_SHARE = 0.05
 MARKER_MAX_SHARE = 0.005
+# How much of its own bounding box the marker fills (its corners may round).
+MARKER_MIN_FILL = 0.95
 
 
 def configfs_script(path, pipes):
@@ -389,6 +391,119 @@ def check_capture(label, size, marker_share, expected_size, marker_shown):
     if not marker_shown and marker_share > MARKER_MAX_SHARE:
         problems.append(f"{label}: the marker client covers {marker_share:.1%}, over {MARKER_MAX_SHARE:.1%}: "
                         "the other output's pixels")
+    return problems
+
+
+def color_box(pixels, width, height, rowstride, channels, rgb, tolerance=8):
+    """The bounding box [x, y, w, h] of a picture's pixels within
+    `tolerance` of `rgb` in every channel and the share of the box they
+    fill, or None without any."""
+    near = [bytes(abs(value - c) <= tolerance for value in range(256)) for c in rgb]
+    left, right, top, bottom, hits = width, -1, None, None, 0
+    for y in range(height):
+        row = pixels[y * rowstride:y * rowstride + width * channels]
+        # One byte per pixel, 1 where every channel matches.
+        mask = -1
+        for channel, table in enumerate(near):
+            mask &= int.from_bytes(row[channel::channels].translate(table), "big")
+        if not mask:
+            continue
+        matches = mask.to_bytes(width, "big")
+        left, right = min(left, matches.index(1)), max(right, matches.rindex(1))
+        top, bottom = y if top is None else top, y
+        hits += matches.count(1)
+    if top is None:
+        return None
+    box = [left, top, right - left + 1, bottom - top + 1]
+    return box, hits / (box[2] * box[3])
+
+
+# A magnifier check's `frame` is one output's place: {"offset": its global
+# logical origin, "scale", "size": its physical mode}.
+
+
+def expected_center(pointer, frame, mag):
+    """The zoom region's centre on one output with the pointer tracked
+    `centered`: the pointer in that output's own physical pixels, held
+    where the region of interest (the output over `mag`) stays inside it.
+    A pointer on another output leaves the edge nearest to it."""
+    return tuple(min(max((pointer[i] - frame["offset"][i]) * frame["scale"], frame["size"][i] / mag / 2),
+                     frame["size"][i] - frame["size"][i] / mag / 2) for i in (0, 1))
+
+
+def check_magnifier_regions(state, frames, mag, tolerance=1.0):
+    """The magnifier is on with one full-screen region per output of
+    `frames` ({connector: frame}), each over that output's own physical
+    pixels at factor `mag`, centred by `expected_center`."""
+    magnifier = state.get("magnifier") or {}
+    pointer = state.get("pointer_position")
+    if not magnifier.get("active") or not pointer:
+        return [f"the magnifier is not on: {magnifier}, pointer {pointer}"]
+    regions = magnifier.get("regions", {})
+    problems = []
+    if sorted(regions) != sorted(frames):
+        problems.append(f"zoom regions on {sorted(regions)}, not one on each of {sorted(frames)}")
+    for name in sorted(set(regions) & set(frames)):
+        region, frame = regions[name], frames[name]
+        if region["viewport"] != [0, 0, *frame["size"]]:
+            problems.append(f"{name}'s region covers {region['viewport']}, not its own {frame['size']}")
+        if abs(region["mag"] - mag) > 1e-6:
+            problems.append(f"{name} is magnified {region['mag']} times, not {mag}")
+        want = expected_center(pointer, frame, mag)
+        if any(abs(got - w) > tolerance for got, w in zip(region["center"], want)):
+            problems.append(f"{name}'s region is centred on {region['center']}, not {list(want)} "
+                            f"(pointer {pointer})")
+    return problems
+
+
+def check_magnifier_off(state):
+    magnifier = state.get("magnifier") or {}
+    if magnifier.get("active") is not False or magnifier.get("regions"):
+        return [f"the magnifier is not off: {magnifier}"]
+    return []
+
+
+def marker_rect(rect, frame, center=None, mag=1):
+    """Where a window at `rect` (global logical) shows on an output, in
+    its physical pixels [x, y, w, h] cut to the output, or None: through
+    the region centred on `center` at `mag`, else unmagnified."""
+    edges = []
+    for i in (0, 1):
+        size = frame["size"][i]
+        # ZoomView::origin (crates/compositor/src/magnifier.rs): where
+        # the output's unmagnified corner lands, a whole pixel.
+        origin = 0 if center is None else math.floor(size / 2 - center[i] * mag + 0.5)
+        start = origin + (rect[i] - frame["offset"][i]) * frame["scale"] * mag
+        end = start + rect[i + 2] * frame["scale"] * mag
+        edges.append((max(round(start), 0), min(round(end), size)))
+    (left, right), (top, bottom) = edges
+    if right <= left or bottom <= top:
+        return None
+    return [left, top, right - left, bottom - top]
+
+
+def check_marker_box(label, size, found, frame, want, tolerance=4):
+    """A capture has the output's physical size and holds the marker
+    (`found`, from `color_box`) filling `want` (from `marker_rect`), each
+    edge within `tolerance` pixels; no marker pixel when `want` is None."""
+    problems = []
+    if tuple(size) != tuple(frame["size"]):
+        problems.append(f"{label}: saved {size[0]}x{size[1]}, not the output's "
+                        f"{frame['size'][0]}x{frame['size'][1]}")
+    if want is None or found is None:
+        if want is not None:
+            problems.append(f"{label}: no marker, not one at {want}")
+        elif found is not None:
+            problems.append(f"{label}: marker pixels at {found[0]} of the other output")
+        return problems
+    box, fill = found
+
+    def edges(r):
+        return r[0], r[1], r[0] + r[2], r[1] + r[3]
+    if any(abs(got - w) > tolerance for got, w in zip(edges(box), edges(want))):
+        problems.append(f"{label}: the marker is at {box}, not {want}")
+    if fill < MARKER_MIN_FILL:
+        problems.append(f"{label}: the marker fills {fill:.0%} of {box}, under {MARKER_MIN_FILL:.0%}")
     return problems
 
 
