@@ -7899,6 +7899,8 @@ impl Runtime {
                     sticky: self.manager.is_sticky(window),
                     workspace_left: self.manager.workspace_left_of(window),
                     workspace_right: self.manager.workspace_right_of(window),
+                    mosaic_floated: self.manager.mosaic_floated(window),
+                    mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
                 });
         }
         if !self.control.overview_open() {
@@ -8732,6 +8734,12 @@ impl Runtime {
                     presets,
                     center,
                 ) {
+                    self.active_at = now;
+                }
+                if self
+                    .manager
+                    .set_insert_hint(strip.insert_hint.unwrap_or(true))
+                {
                     self.active_at = now;
                 }
                 self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");

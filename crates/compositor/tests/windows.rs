@@ -7317,7 +7317,7 @@ fn strip_pointer_move_presents_actor_keeps_slots_and_commits_only_own_button() {
     );
     let (_, marker) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(
-        marker.size.w, 8,
+        marker.size.w, 300,
         "insertion marker is distinct from half tiling"
     );
     assert_eq!(f.manager.render_entries().last().unwrap().0, f.id_a);
@@ -7735,10 +7735,10 @@ fn strip_drag_survives_unrelated_map_and_neighbor_close_without_resurrection() {
     assert!(actor_center < center(strip_drawn_geometry(&f.manager, f.id_c).unwrap()));
     let (preview_owner, insertion) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(preview_owner, f.id_a);
-    assert_eq!(insertion.size.w, 8);
+    assert_eq!(insertion.size.w, 300);
     assert_eq!(
         insertion.loc.x,
-        strip_drawn_geometry(&f.manager, f.id_c).unwrap().loc.x - 4
+        strip_drawn_geometry(&f.manager, f.id_c).unwrap().loc.x - 8 - 150
     );
     // A different release cannot commit the initiating left-button grab.
     f.manager
@@ -9351,8 +9351,8 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     assert_eq!(owner, f.id_a);
     assert_eq!(
         (bar.loc.x, bar.loc.y, bar.size.w, bar.size.h),
-        (b.loc.x, b.loc.y - 8 - 4, b.size.w, 8),
-        "a horizontal bar across B's column, in the gap above B"
+        (b.loc.x, b.loc.y, b.size.w, 150),
+        "niri's hint across the top of B's column"
     );
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
@@ -9380,8 +9380,8 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     let (_, bar) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(
         (bar.loc.x, bar.size.w),
-        (c.loc.x + c.size.w + 16 - 4, 8),
-        "an upright bar in the gap after C"
+        ((c.loc.x + c.size.w + 16).min(1280 - 150), 300),
+        "niri's hint after C, half of it kept on screen"
     );
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 15);
@@ -9391,6 +9391,78 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     assert_eq!(c.loc.x, b.loc.x + 405 + 16);
     assert_eq!((a.loc.x, a.size.w), (c.loc.x + 616 + 16, 405));
     assert_eq!((a.loc.y, a.size.h), (48, 736));
+}
+
+/// The insert hint shown with the pointer at `at` during a strip move.
+fn insert_hint_at(f: &mut ThreeFixture, at: (i32, i32)) -> (i32, i32, i32, i32) {
+    let at = (f64::from(at.0), f64::from(at.1)).into();
+    f.manager.pointer_motion(&mut f.comp.state, at, 12);
+    let (_, hint) = f.manager.tile_preview(&f.comp.state).unwrap();
+    (hint.loc.x, hint.loc.y, hint.size.w, hint.size.h)
+}
+
+#[test]
+fn strip_insert_hint_covers_niris_areas() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    // The view rests at the strip's start: A, B, then C past the edge.
+    let [_, b, c] = rects3(&f);
+    assert_eq!((b.loc.x, b.size.w, c.loc.x), (648, 616, 1280));
+    // niri `insert_hint_area`: beside the first column, over the middle of
+    // the gap between two, and inside a column at its top or bottom.
+    assert_eq!(insert_hint_at(&mut f, (658, 400)), (332, 48, 300, 736));
+    assert_eq!(insert_hint_at(&mut f, (1200, 400)), (1122, 48, 300, 736));
+    assert_eq!(insert_hint_at(&mut f, (956, 60)), (648, 48, 616, 150));
+    assert_eq!(insert_hint_at(&mut f, (956, 780)), (648, 634, 616, 150));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // Between two windows of a column, 150px to each side of their gap.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    start_strip_drag(&mut f, id_a);
+    let [_, b, c] = rects3(&f);
+    assert_eq!((b.loc.x, c.loc.x, c.loc.y), (648, 648, 424));
+    assert_eq!(insert_hint_at(&mut f, (956, 416)), (648, 266, 616, 300));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // A tabbed column shows one window, so the hint is at its top or bottom.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (956, 60)), (648, 48, 616, 150));
+    assert_eq!(insert_hint_at(&mut f, (956, 780)), (648, 634, 616, 150));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    // The only window of a workspace: where its column would start.
+    for id in [f.id_b, f.id_c] {
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 1));
+    }
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (700, 400)), (16, 48, 300, 736));
+}
+
+#[test]
+fn strip_insert_hint_can_be_turned_off_during_a_move() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    assert_eq!(insert_hint_at(&mut f, (1200, 400)), (1122, 48, 300, 736));
+    assert!(f.manager.set_insert_hint(false));
+    assert!(!f.manager.set_insert_hint(false), "unchanged");
+    assert!(f.manager.tile_preview(&f.comp.state).is_none());
+    // The drop itself is the same without the hint.
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
+    let [a, b, c] = rects3(&f);
+    assert!(b.loc.x < a.loc.x && a.loc.x < c.loc.x);
 }
 
 #[test]
@@ -9606,8 +9678,8 @@ fn strip_stationary_edge_reveals_offscreen_column_and_commits_observed_slot() {
     assert!(actor.loc.x + actor.size.w / 2 > c.loc.x + c.size.w / 2);
     let (owner, bar) = f.manager.tile_preview(&f.comp.state).unwrap();
     assert_eq!(owner, f.id_a);
-    assert_eq!(bar.size.w, 8);
-    assert_eq!(bar.loc.x, c.loc.x + c.size.w + 16 - 4);
+    assert_eq!(bar.size.w, 300);
+    assert_eq!(bar.loc.x, (c.loc.x + c.size.w + 16).min(1280 - 150));
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT + 1, false, 13);
     assert!(f.manager.grab_active());
@@ -10111,7 +10183,7 @@ fn strip_edge_fractional_matching_release_returns_to_ordinary_layout_convention(
     let c = strip_drawn_geometry(&f.manager, f.id_c).unwrap();
     assert!(c.loc.x >= 0 && c.loc.x + c.size.w <= 1280);
     let (_, bar) = f.manager.tile_preview(&f.comp.state).unwrap();
-    assert_eq!(bar.loc.x, c.loc.x + c.size.w + 16 - 4);
+    assert_eq!(bar.loc.x, (c.loc.x + c.size.w + 16).min(1280 - 150));
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
     assert!(!f.manager.grab_active());
@@ -12751,6 +12823,250 @@ fn mosaic_off_keeps_windows_where_the_user_moved_them() {
     f.manager.set_mosaic(false);
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.geometry(f.id_b), moved);
+}
+
+/// Mosaic (experiment, #2038): the float toggle takes a window out of the
+/// tiling, above it, where it stays; toggled again it takes its place back.
+#[test]
+fn mosaic_float_toggle_takes_a_window_out_of_the_tiling_and_back() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    // Without Mosaic there is nothing to float above.
+    assert_eq!(f.manager.mosaic_floated(f.id_a), None);
+    assert!(!f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, ToggleMosaicFloat));
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let work = (0, 32, 1280, 768);
+    let (tile_a, tile_b) = (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b));
+    assert_eq!(f.manager.mosaic_floated(f.id_a), Some(false));
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(f.id_a), Some(true));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_b]));
+    assert_eq!(summary["overflow"], serde_json::json!([]));
+    assert_eq!(summary["floated"], serde_json::json!([f.id_a]));
+    assert_eq!(f.manager.geometry(f.id_a), tile_a, "floated in place");
+    assert_centred(&f, f.id_b, work);
+
+    // It keeps the place and size the user gives it, whatever the tiling
+    // does, and stays above a focused tiled window.
+    let from = tile_a.unwrap().loc;
+    assert!(f.manager.move_window(f.id_a, 40 - from.x, 60 - from.y));
+    assert!(f.manager.resize_window(f.id_a, 420, 310));
+    assert!(f.manager.resize_window(f.id_b, 600, 300));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.reconcile(&mut f.comp.state);
+    let placed = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((placed.loc.x, placed.loc.y), (40, 60));
+    assert_eq!((placed.size.w, placed.size.h), (420, 310));
+    assert_centred(&f, f.id_b, work);
+    assert_eq!(f.manager.stacking_order(), [f.id_b, f.id_a]);
+
+    // A maximized window covers the floating layer too; restored, it is
+    // under it again.
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.stacking_order(), [f.id_a, f.id_b]);
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.stacking_order(), [f.id_b, f.id_a]);
+
+    // Back in the tiling, in its old place in the order.
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(f.id_a), Some(false));
+    assert_eq!(f.manager.geometry(f.id_a), tile_a);
+    assert_eq!(f.manager.geometry(f.id_b), tile_b);
+}
+
+/// Mosaic (experiment, #2038): the window menu's sensitivity and the toggle
+/// agree in every layout: only a window at its own geometry toggles.
+#[test]
+fn mosaic_float_is_offered_only_where_the_toggle_works() {
+    use tuna_shell_control::WindowAction::{
+        ToggleFullscreen, ToggleMaximize, ToggleMosaicFloat, ToggleTiledLeft, ToggleTiledTopRight,
+    };
+    let mut f = layout_windows();
+    let id = f.id_a;
+    assert!(!f.manager.mosaic_can_toggle(id), "Mosaic is off");
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    for floated in [false, true] {
+        assert!(f.manager.mosaic_can_toggle(id));
+        for layout in [
+            ToggleMaximize,
+            ToggleFullscreen,
+            ToggleTiledLeft,
+            ToggleTiledTopRight,
+        ] {
+            let act = |f: &mut Fixture, action| {
+                let done = f.manager.window_action(&mut f.comp.state, id, action);
+                f.manager.reconcile(&mut f.comp.state);
+                done
+            };
+            assert!(act(&mut f, layout), "{layout:?}");
+            assert!(!f.manager.mosaic_can_toggle(id), "{layout:?}");
+            assert!(!act(&mut f, ToggleMosaicFloat), "{layout:?}");
+            assert_eq!(f.manager.mosaic_floated(id), Some(floated), "{layout:?}");
+            assert!(act(&mut f, layout), "undo {layout:?}");
+            assert!(f.manager.mosaic_can_toggle(id), "undo {layout:?}");
+        }
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, id, ToggleMosaicFloat));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.mosaic_floated(id), Some(!floated));
+    }
+}
+
+/// Mosaic (experiment, #2038): a shrunk window gets its own size back when
+/// it is floated, inside the work area, and the rest grow into its room.
+#[test]
+fn mosaic_float_restores_a_shrunk_windows_own_size() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 1000, 700));
+    assert!(f.manager.resize_window(f.id_b, 900, 700));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let size = |f: &Fixture, id| {
+        let g = f.manager.geometry(id).unwrap();
+        (g.size.w, g.size.h)
+    };
+    assert!(f.manager.mosaic_summary()["shrink"].as_u64().unwrap() < 1000);
+    assert_ne!(size(&f, f.id_b), (900, 700));
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(size(&f, f.id_a), (1000, 700));
+    assert_eq!(size(&f, f.id_b), (900, 700));
+    let floated = f.manager.geometry(f.id_b).unwrap();
+    assert!(
+        floated.loc.x >= 0
+            && floated.loc.y >= 32
+            && floated.loc.x + 900 <= 1280
+            && floated.loc.y + 700 <= 800,
+        "{floated:?}"
+    );
+}
+
+/// Mosaic (experiment, #2038): floating a shrunk window moves it back inside
+/// the work area, and its dialog with it.
+#[test]
+fn mosaic_float_carries_the_dialogs_of_a_window_moved_inside() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    let (dialog, ..) = open_beta_dialog(&mut f);
+    assert!(f.manager.resize_window(f.id_a, 1000, 700));
+    assert!(f.manager.resize_window(f.id_b, 900, 700));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let loc = |f: &Fixture, id| f.manager.geometry(id).unwrap().loc;
+    let (beta_tiled, dialog_tiled) = (loc(&f, f.id_b), loc(&f, dialog));
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    let moved = loc(&f, f.id_b) - beta_tiled;
+    assert_ne!((moved.x, moved.y), (0, 0), "beta had to move");
+    assert_eq!(loc(&f, dialog) - dialog_tiled, moved);
+}
+
+/// Mosaic (experiment, #2038): a window that grows back to its own size when
+/// it is floated stays on its output, even if from its tile's corner it
+/// would lie mostly on the next one.
+#[test]
+fn mosaic_float_keeps_a_grown_window_on_its_output() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1920, 1080);
+    assert!(f.manager.resize_window(f.id_a, 1278, 760));
+    assert!(f.manager.resize_window(f.id_b, 1278, 760));
+    // Beta, the least recently used, shrinks first: its tile is at the edge.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let tiled = f.manager.mosaic_summary()["tiled"].clone();
+    assert_eq!(tiled, serde_json::json!([f.id_a, f.id_b]));
+    let tile = f.manager.geometry(f.id_b).unwrap();
+    assert!(tile.loc.x + 1278 / 2 > 1280, "{tile:?}");
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    let floated = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((floated.size.w, floated.size.h), (1278, 760));
+    assert!(
+        floated.loc.x >= 0 && floated.loc.x + 1278 <= 1280,
+        "{floated:?}"
+    );
+}
+
+/// Mosaic (experiment, #2038): a window maximized or made fullscreen while
+/// its dialog has the focus covers the floated windows, dialog on top;
+/// restored, both are under them again.
+#[test]
+fn mosaic_window_covers_the_floated_ones_while_its_dialog_is_focused() {
+    use tuna_shell_control::WindowAction::{ToggleFullscreen, ToggleMaximize, ToggleMosaicFloat};
+    let mut f = layout_windows();
+    let (dialog, ..) = open_beta_dialog(&mut f);
+    let (alpha, beta) = (f.id_a, f.id_b);
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let act = |f: &mut Fixture, id, action| {
+        assert!(f.manager.window_action(&mut f.comp.state, id, action));
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    act(&mut f, alpha, ToggleMosaicFloat);
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.stacking_order(), [beta, dialog, alpha]);
+    for cover in [ToggleMaximize, ToggleFullscreen] {
+        act(&mut f, beta, cover);
+        assert_eq!(f.manager.model().focused(), Some(dialog), "{cover:?}");
+        let covered = f.manager.stacking_order();
+        assert_eq!(covered, [alpha, beta, dialog], "{cover:?}");
+        act(&mut f, beta, cover);
+        let restored = f.manager.stacking_order();
+        assert_eq!(restored, [beta, dialog, alpha], "undo {cover:?}");
+    }
+}
+
+/// Mosaic (experiment, #2038): under `new-workspace` a floated window that
+/// would not fit stays on its workspace, as does the one tiled under it.
+#[test]
+fn mosaic_new_workspace_policy_leaves_floated_windows_alone() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
+    assert!(f.manager.mosaic_deadline().is_some(), "beta is to move");
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 0));
 }
 
 /// Window `id` is centred in `work` (x, y, width, height), to the pixel.

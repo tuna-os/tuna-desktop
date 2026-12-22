@@ -977,6 +977,9 @@ pub struct WindowManager {
     /// niri's live scrolling-layout options.
     strip_gap: i32,
     strip_presets: Vec<f64>,
+    /// Whether a strip move shows where it would drop
+    /// (`org.tuna.shell.strip insert-hint`).
+    insert_hint: bool,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
     /// Farthest pointer focus may scroll the view, as a fraction of the
@@ -1402,6 +1405,7 @@ impl WindowManager {
             strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
+            insert_hint: true,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
@@ -5187,6 +5191,69 @@ impl WindowManager {
         (remaining, into.unwrap_or(StripInsert::Column(slot)))
     }
 
+    /// Where a strip move would drop, as niri draws it
+    /// (`insert_hint_area`): 300px across the gap a new column would
+    /// take, or beside the first or last column, at least half of it on
+    /// screen; or the column's width at the boundary between two of its
+    /// windows, 150px to each side.
+    fn strip_insert_hint(
+        &self,
+        state: &State,
+        owner: StripPointer,
+    ) -> Option<Rectangle<i32, Logical>> {
+        const SIZE: i32 = 300;
+        let gap = self.strip_gap;
+        let (columns, insert) = self.strip_insert_target(owner.id);
+        let drawn = |id: &u64| self.geometry(*id).map(|g| self.shifted(*id, g));
+        match insert {
+            StripInsert::Tile { column, tile } => {
+                let (column, members) = columns.get(column)?;
+                let first = drawn(members.first()?)?;
+                let last = drawn(members.last()?)?;
+                let bottom = last.loc.y.saturating_add(last.size.h);
+                let (y, h) = if tile == 0 {
+                    (first.loc.y, SIZE / 2)
+                } else if tile >= members.len() || self.strip_tabbed.contains(column) {
+                    // Tabs share one slot: only its top and bottom exist.
+                    (bottom.saturating_sub(SIZE / 2), SIZE / 2)
+                } else {
+                    let top = drawn(&members[tile])?.loc.y;
+                    (top.saturating_sub(gap / 2 + SIZE / 2), SIZE)
+                };
+                Some(Rectangle::new(
+                    (first.loc.x, y).into(),
+                    (first.size.w, h).into(),
+                ))
+            }
+            StripInsert::Column(slot) => {
+                let edge = |index: usize| {
+                    let (_, members) = columns.get(index)?;
+                    drawn(members.first()?)
+                };
+                let x = if columns.is_empty() {
+                    // The only column starts at the strip's start.
+                    owner.work.loc.x.saturating_add(gap)
+                } else if slot == 0 {
+                    edge(0)?.loc.x.saturating_sub(gap + SIZE)
+                } else if let Some(next) = edge(slot) {
+                    next.loc.x.saturating_sub(gap / 2 + SIZE / 2)
+                } else {
+                    let last = edge(columns.len() - 1)?;
+                    last.loc.x.saturating_add(last.size.w).saturating_add(gap)
+                };
+                let view = state.primary_size().w;
+                Some(Rectangle::new(
+                    (
+                        x.min(view - SIZE / 2).max(-SIZE / 2),
+                        owner.work.loc.y.saturating_add(gap),
+                    )
+                        .into(),
+                    (SIZE, (owner.work.size.h - 2 * gap).max(1)).into(),
+                ))
+            }
+        }
+    }
+
     /// Drop the dragged window where [`strip_insert_target`] points: as
     /// a new column, keeping its column (and width) unless it shared
     /// one, whose width it then takes along; or as a window of an
@@ -5951,70 +6018,17 @@ impl WindowManager {
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). A strip move shows a narrow bar
-    /// instead: upright in the gap a new column would take, or across a
-    /// column where the window would join it.
+    /// work area, or one half of it). A strip move shows niri's insert
+    /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
+    /// unless `org.tuna.shell.strip insert-hint` is off.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
-        if let Some(PointerGrab::StripMove {
-            owner,
-            geometry_start,
-            ..
-        }) = self.grab
-        {
-            if !self.strip_pointer_valid(state, owner) {
+        if let Some(PointerGrab::StripMove { owner, .. }) = self.grab {
+            if !self.insert_hint || !self.strip_pointer_valid(state, owner) {
                 return None;
             }
-            let (remaining, insert) = self.strip_insert_target(owner.id);
-            let drawn = |id: u64| self.geometry(id).map(|g| self.shifted(id, g));
-            let first = |column: &(u64, Vec<u64>)| column.1.first().and_then(|id| drawn(*id));
-            if let StripInsert::Tile { column, tile } = insert {
-                let members = &remaining[column].1;
-                let column_rect = first(&remaining[column])?;
-                let y = match members.get(tile) {
-                    Some(id) => drawn(*id)?.loc.y,
-                    None => {
-                        let last = drawn(*members.last()?)?;
-                        last.loc
-                            .y
-                            .saturating_add(last.size.h)
-                            .saturating_add(self.strip_gap)
-                    }
-                };
-                return Some((
-                    owner.id,
-                    Rectangle::new(
-                        (column_rect.loc.x, y.saturating_sub(self.strip_gap / 2 + 4)).into(),
-                        (column_rect.size.w, 8).into(),
-                    ),
-                ));
-            }
-            let StripInsert::Column(slot) = insert else {
-                return None;
-            };
-            let x = remaining
-                .get(slot)
-                .and_then(|column| first(column).map(|g| g.loc.x))
-                .or_else(|| {
-                    remaining.last().and_then(first).map(|g| {
-                        g.loc
-                            .x
-                            .saturating_add(g.size.w)
-                            .saturating_add(self.strip_gap)
-                    })
-                })
-                .unwrap_or(geometry_start.loc.x);
-            // A narrow insertion bar, never the half-screen snapping area.
-            return Some((
-                owner.id,
-                Rectangle::new(
-                    (
-                        x.saturating_sub(4),
-                        owner.work.loc.y.saturating_add(self.strip_gap),
-                    )
-                        .into(),
-                    (8, (owner.work.size.h - 2 * self.strip_gap).max(1)).into(),
-                ),
-            ));
+            return self
+                .strip_insert_hint(state, owner)
+                .map(|hint| (owner.id, hint));
         }
         if !self.workspace_policy.edge_tiling {
             return None;
@@ -8092,6 +8106,7 @@ impl WindowManager {
             WindowAction::ToggleTiledBottomRight => {
                 self.toggle_tiled(state, id, TileSide::BottomRight)
             }
+            WindowAction::ToggleMosaicFloat => self.toggle_mosaic_float(state, id),
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }
@@ -9344,6 +9359,12 @@ impl WindowManager {
             self.relayout_strip(state);
         }
         true
+    }
+
+    /// Apply `org.tuna.shell.strip insert-hint` (niri's `insert-hint`
+    /// `off`). Returns whether it changed.
+    pub fn set_insert_hint(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.insert_hint, on) != on
     }
 
     /// Apply `org.tuna.shell.strip default-column-width`: the work-area

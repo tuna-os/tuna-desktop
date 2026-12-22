@@ -183,6 +183,15 @@
         listed. The default is one third, one half, and two thirds.
       </description>
     </key>
+    <key name="insert-hint" type="b">
+      <default>true</default>
+      <summary>Show where a moved window lands in the scrolling layout</summary>
+      <description>
+        While a window is dragged along the strip, highlight the place it
+        would be dropped, as niri's insert-hint does: 300 pixels where a
+        new column would open, or part of the column it would join.
+      </description>
+    </key>
     <key name="default-column-width" type="d">
       <range min="0.0" max="1.0"/>
       <default>0.5</default>
@@ -407,6 +416,17 @@
         or restore it when already there. Unbound by default, as GNOME 51
         has no such shortcut; works whether or not org.tuna.shell.wm
         corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-mosaic-float" type="as">
+      <default>[]</default>
+      <summary>Float window above the mosaic</summary>
+      <description>
+        Take the focused window out of the Mosaic layout, to float above it
+        where it is placed, or put it back. Unbound by default, as GNOME 51
+        has no such shortcut; does nothing unless org.tuna.shell.wm
+        layout-mode is "mosaic", or while the window is maximized,
+        fullscreen or tiled to an edge.
       </description>
     </key>
   </schema>

@@ -384,9 +384,13 @@ impl ProtocolVersion {
     /// through GDM (which certificate of a smart card), answered with
     /// `AnswerQuery` carrying the chosen key (#366).
     /// Positional postcard peers must ship together.
+    /// `0.89` appends `ToggleMosaicFloat` to `WindowAction` and
+    /// `mosaic_floated` and `mosaic_can_toggle` to `WindowMenu` (Mosaic's
+    /// float/tile toggle, #2038).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 88,
+        minor: 89,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1516,6 +1520,10 @@ pub enum WindowAction {
     /// Tile the bottom right quarter, or untile (Tuna's
     /// `toggle-tiled-bottom-right`).
     ToggleTiledBottomRight,
+    /// Take the window out of the Mosaic tiling, to float above it, or put
+    /// it back (Tuna's `toggle-mosaic-float`). Does nothing while Mosaic is
+    /// not arranging windows.
+    ToggleMosaicFloat,
 }
 
 /// A direction on screen.
@@ -1768,6 +1776,12 @@ pub enum Message {
         /// Whether there is a workspace to its left, and to its right.
         workspace_left: bool,
         workspace_right: bool,
+        /// Whether the user floated it above the Mosaic tiling; `None`
+        /// when it has no part in one (Mosaic off, a dialog). Since 0.89.
+        mosaic_floated: Option<bool>,
+        /// Whether `ToggleMosaicFloat` would act on it now: not while it is
+        /// maximized, fullscreen or tiled to an edge. Since 0.89.
+        mosaic_can_toggle: bool,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -3861,11 +3875,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_88() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 88));
-        // A 0.87 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 87).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 89).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_89() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 89));
+        // A 0.88 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 88).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 90).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6510,5 +6524,56 @@ mod workspace_edge_wire_tests {
         let edge =
             postcard::to_slice(&CommandKind::WorkspaceEdge { direction: -1 }, &mut buffer).unwrap();
         assert_eq!(edge[0], effects + 1);
+    }
+}
+
+#[cfg(test)]
+mod mosaic_float_wire_tests {
+    use super::*;
+
+    #[test]
+    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, tail) in [
+            (None, false, &[0, 0][..]),
+            (Some(false), true, &[1, 0, 1]),
+            (Some(true), false, &[1, 1, 0]),
+        ] {
+            let message = Message::WindowMenu {
+                window: 300,
+                x: 1,
+                y: -1,
+                maximized: true,
+                above: false,
+                sticky: true,
+                workspace_left: false,
+                workspace_right: true,
+                mosaic_floated,
+                mosaic_can_toggle,
+            };
+            let frame = encode_frame(&message);
+            // After the variant tag: the varint window id, the zigzag
+            // position and the older flags, then what 0.89 appended.
+            assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
+            assert_eq!(&frame[14..], tail);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn toggle_mosaic_float_follows_the_0_87_quarter_tiling_actions() {
+        let tag = |action: WindowAction| {
+            let mut buffer = [0_u8; 16];
+            postcard::to_slice(&action, &mut buffer).unwrap().to_vec()
+        };
+        let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
+        assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
+        let command = Message::Command {
+            id: 1,
+            kind: CommandKind::WindowAction {
+                window: 300,
+                action: WindowAction::ToggleMosaicFloat,
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
     }
 }

@@ -205,6 +205,9 @@ before decoding.
   it did not offer. `auth_choices_valid` bounds it (`MAX_AUTH_CHOICES`,
   `MAX_AUTH_CHOICE_LEN`, at least one choice, no key twice); decoding refuses
   anything else (#366).
+- Mosaic float toggle (0.89): appends `WindowAction::ToggleMosaicFloat` and
+  `Message::WindowMenu`'s `mosaic_floated` and `mosaic_can_toggle`
+  (peers >=89, #2038).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

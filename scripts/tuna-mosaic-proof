@@ -29,11 +29,16 @@ Gates (assertions.txt):
   G-MOSAIC-DRAG      a tiled window dragged by its header bar drops back into
                      its place on release; the overflowing window dragged
                      aside stays where it is dropped
+  G-MOSAIC-FLOAT     toggle-mosaic-float, bound live, takes a tiled window out:
+                     the rest re-flow, it stays where it is dragged, and above
+                     them when one it overlaps is clicked and takes the
+                     focus; the window menu's Float Above Mosaic tiles it
+                     again (#2038)
+  G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
+                     re-arranges the rest, still valid
   G-MOSAIC-KEYS      Super+Ctrl+Left and Right focus the neighbouring tiled
                      window without moving any; with Shift the focused window
                      changes places with it, and back (#2034)
-  G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
-                     re-arranges the rest, still valid
   G-MOSAIC-REORDER   a tiled window dropped on another's slot takes that slot
                      in the order, and again when it is relaunched
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
@@ -224,6 +229,15 @@ def drag(wid, rect, dx, dy):
                 f"dragging-{wid}", timeout=5)
     subprocess.run(["xdotool", "mouseup", "1"], env=env, check=True)
     return rects(held)[wid]
+
+
+def dump(label, press=None):
+    """The shell's accessible tree (after pressing `press`, if given)."""
+    out = art / f"a11y-{label}.json"
+    args = ["/usr/bin/python3", str(root / "scripts/lib/tuna-a11y-dump.py"), "tuna-shell-gtk", str(out), "20"]
+    subprocess.run(args + (["--press", press] if press else []), env=env, check=True,
+                   capture_output=True, timeout=60)
+    return json.loads(out.read_text())
 
 
 def settled(count):
@@ -417,7 +431,73 @@ try:
                    f"overflow window {echo} stays at {rects(moved)[echo][:2]}")
 
     stop(clients.pop("Echo"))
+    wait(lambda d: settled(4)(d) and len(d["mosaic"]["tiled"]) == 4, "echo-closed")
+
+    # Float Alpha above the mosaic with the key (#2038), then tile it again
+    # from the window menu. Not an F key: xdotool taps Alt around those on
+    # Xvfb's keymap, so their Super chords never match (tuna-gtk-shell-proof).
+    subprocess.run(["gsettings", "set", "org.tuna.shell.keybindings", "toggle-mosaic-float", "['<Super>j']"],
+                   env=env, check=True)
+    time.sleep(1)
+    host = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env, check=True,
+                          capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", host], env=env, check=True)
+    alpha_rect = before[alpha]
+    # Away from where drag() presses: two clicks there would be a double
+    # click, which maximizes.
+    subprocess.run(["xdotool", "mousemove", str(alpha_rect[0] + 60), str(alpha_rect[1] + 20), "click", "1"],
+                   env=env, check=True)
+    wait(lambda d: d["focused"] == alpha, "alpha-focused", timeout=10)
+    subprocess.run(["xdotool", "key", "super+j"], env=env, check=True)
+
+    def floated(d):
+        m = d["mosaic"]
+        return m["floated"] == [alpha] and len(m["tiled"]) == 3 and not m["overflow"] and alpha not in m["tiled"]
+    out = wait(floated, "alpha-floated", timeout=10)
+    # Up, so that the window it will overlap still shows below it.
+    drag(alpha, rects(out)[alpha], -40, -20)
+    time.sleep(1)
+    out = wait(lambda d: floated(d) and d["interactive_move_window"] is None, "alpha-dropped", timeout=10)
+    placed = rects(out)[alpha]
+    assert placed[:2] != alpha_rect[:2], f"the floated window went back to its tile {alpha_rect}"
+    valid_arrangement(out, "floated")
+    assert {i: rects(out)[i] for i in out["mosaic"]["tiled"]} != {
+        i: r for i, r in before.items() if i != alpha}, "the other windows did not re-flow"
+    # Another window closes: the tiling changes, the floated one does not.
     stop(clients.pop("Bravo"))
+    out = wait(lambda d: len(d["windows"]) == 3 and d["mosaic"]["floated"] == [alpha]
+               and len(d["mosaic"]["tiled"]) == 2, "floated-relayout", timeout=10)
+    time.sleep(.5)
+    out = wait(lambda d: rects(d)[alpha] == placed, "floated-stays", timeout=5)
+    valid_arrangement(out, "floated-relayout")
+    # Click a tiled window it overlaps: that one takes the focus, and a click
+    # raises, but the floated one stays above every tiled window.
+    under = [i for i in out["mosaic"]["tiled"] if overlaps(rects(out)[i], placed)]
+    assert under, f"the floated window at {placed} overlaps no tiled window"
+    assert out["focused"] == alpha, f"window {out['focused']} has the focus, not the floated one"
+    below, x, y = subprocess.check_output(
+        [sys.executable, str(root / "scripts/lib/tuna-focus-points.py"), str(art / "floated-stays.json"),
+         "beneath", *map(str, under)], text=True).split()
+    subprocess.run(["xdotool", "mousemove", x, y, "click", "1"], env=env, check=True)
+    wait(lambda d: d["focused"] == int(below), "tiled-focused", timeout=10)
+    time.sleep(.5)
+    out = wait(lambda d: d["focused"] == int(below) and rects(d)[alpha] == placed, "floated-above", timeout=5)
+    screenshot("02c-floated")
+    stacking = out["stacking"]  # bottom to top
+    covering = [i for i in out["mosaic"]["tiled"] if stacking.index(i) > stacking.index(alpha)]
+    assert not covering, f"tiled windows {covering} are above the floated window {alpha}: {stacking}"
+    # Right click its header bar: GNOME's menu, with Mosaic's row.
+    subprocess.run(["xdotool", "mousemove", str(placed[0] + 60), str(placed[1] + 20), "click", "3"],
+                   env=env, check=True)
+    time.sleep(1.5)
+    assert [n for n in dump("float-menu") if n["name"] == "Float Above Mosaic" and n["showing"]], \
+        "the window menu has no Float Above Mosaic"
+    screenshot("02d-float-menu")
+    dump("float-menu-press", press="Float Above Mosaic")
+    wait(lambda d: not d["mosaic"]["floated"] and alpha in d["mosaic"]["tiled"], "alpha-tiled-again", timeout=10)
+    results.append(f"G-MOSAIC-FLOAT pass the key floated window {alpha} at {placed} while the rest re-flowed; "
+                   f"it stayed above window {below}, tiled and focused; "
+                   "the window menu tiled it again")
     three = wait(lambda d: settled(3)(d) and len(d["mosaic"]["tiled"]) == 3, "three-relayout")
     time.sleep(.5)
     three = wait(lambda d: settled(3)(d) and len(d["mosaic"]["tiled"]) == 3, "three-relayout")
