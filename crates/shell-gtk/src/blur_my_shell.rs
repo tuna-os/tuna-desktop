@@ -462,6 +462,20 @@ mod tests {
     }
 
     #[test]
+    fn the_dialog_backdrop_switch_matches_the_extension() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        let schema = popup.settings_schema().unwrap();
+        assert!(schema.has_key("blur-behind-dialogs"));
+        let key = schema.key("blur-behind-dialogs");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(true));
+        assert!(switch(Some(&popup), "blur-behind-dialogs"));
+        popup.set_boolean("blur-behind-dialogs", false).unwrap();
+        assert!(!switch(Some(&popup), "blur-behind-dialogs"));
+    }
+
+    #[test]
     fn the_style_is_dark_unless_the_user_prefers_light() {
         let fixture = SettingsFixture::new(
             r#"<schemalist>

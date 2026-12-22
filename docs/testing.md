@@ -2586,8 +2586,8 @@ its own GTK shell (the frost runs above start none, `no-shell.sh`) at
 columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
-overview, near, on-again, parts, parts-menu, osk, osk-off, osk-disabled
-and off-again):
+overview, near, on-again, parts, parts-menu, dialog, dialog-off, osk,
+osk-off, osk-disabled and off-again):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2604,6 +2604,13 @@ and off-again):
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
 - G-SHELL-BLUR-PART-STYLES: the panel's red pipeline and its date-menu popup's distinct green pipeline render as different colours through the shell's own tints (72% black, 80% `#36363a`), set live on an idle session; `scripts/lib/tuna-shell-blur-tests.py` holds the gate's colours to `blur.rs`.
+- G-SHELL-BLUR-DIALOG: Alt+F2 opens the run dialog, whose full-screen
+  layer commits a blur region covering all of it; the stripes beside the
+  card, dimmed by the vignette, step by under an eighth of what they do
+  with `popup blur-behind-dialogs false`, and the card keeps 4.5:1 for
+  white text. The switch leaves the dialog showing with only its card's
+  region (`blur-dialogs` is still on). Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
   mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes
