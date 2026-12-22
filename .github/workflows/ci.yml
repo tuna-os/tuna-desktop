@@ -400,6 +400,8 @@ jobs:
       # The agent-driven session's targets, geometry and MCP server; the
       # desktop-proofs job drives a live one.
       - run: python3 scripts/tests/test_tuna_agent.py
+      # `sh` scripts that only bash can parse stop a lane midway (dash is /bin/sh here).
+      - run: python3 scripts/tests/test_sh_syntax.py
       # The locked wayland-protocols XML stager's integrity checks (#1744).
       - run: python3 scripts/tests/test_protocol_xml_stage.py
       # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).

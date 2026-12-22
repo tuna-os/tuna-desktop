@@ -1820,8 +1820,12 @@ cstate '.focused as $f | (.tab_hidden | length) == 1 and (.tab_indicators | leng
 strip_whole "tabbed column whole" || fail G-SCROLL-TABS "the tabbed column is not whole"
 sleep 1
 tab_id="$(jq -r '.tab_hidden[0]' "$CSTATE")"
-read -r tab_x tab_y < <(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
-read -r shown_x shown_y < <(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+read -r tab_x tab_y <<EOF2
+$(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+EOF2
+read -r shown_x shown_y <<EOF2
+$(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+EOF2
 tabs_png="$ARTIFACTS/24l-scroll-tabs.png"
 scrot -o "$tabs_png" >/dev/null
 tab_contrast="$(px_delta "$tabs_png" "$tabs_png" "$shown_x" "$shown_y" "$tab_x" "$tab_y")"
@@ -1890,6 +1894,20 @@ dialog_centered() {
         (\$d[1] - ([32, \$p[1] + (\$p[3] - \$d[3]) / 2] | max) | fabs) <= 1 and
         \$d[3] < \$p[3]" "$1" 10
 }
+# Alt+Tab above follows recent focus, so it may have left another column
+# focused and this one off screen; opening a dialog there rightly scrolls
+# to it. Start from the parent focused and whole.
+for scroll_direction in Left Right; do
+    for _ in 1 2 3 4 5 6; do
+        snapshot_state "$CSTATE" "$ARTIFACTS/scroll-dialog-parent.json"
+        [ "$(jq .focused "$ARTIFACTS/scroll-dialog-parent.json")" != "$scroll_parent" ] || break 2
+        xdotool key "super+$scroll_direction"
+        sleep 0.5
+    done
+done
+cstate ".focused == $scroll_parent" "dialog parent focused" ||
+    fail G-SCROLL-DIALOG "the dialogs' parent column did not take focus"
+strip_whole "dialog parent whole" || fail G-SCROLL-DIALOG "the dialogs' parent column is not whole"
 scroll_dialog_generation=4
 for scroll_dialog in alert chooser; do
     scroll_columns="$(columns_now)"
