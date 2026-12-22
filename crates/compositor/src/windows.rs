@@ -20,6 +20,8 @@ mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
 mod unmanaged;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_modal_tests;
 
 pub use mosaic::MosaicOverflow;
 use std::collections::{HashMap, HashSet};
@@ -584,6 +586,15 @@ enum StripInsert {
     Column(usize),
     /// Into remaining column `column`, before its tile `tile`.
     Tile { column: usize, tile: usize },
+}
+
+/// Neighbouring strip columns whole in the view together.
+struct WholeColumns {
+    /// Strip x of the first one's leading edge.
+    start: i32,
+    /// From there to the last one's trailing edge, gaps between included.
+    span: i32,
+    count: usize,
 }
 
 /// One laid-out strip column: its id, screen x (view offset applied),
@@ -2155,6 +2166,28 @@ impl WindowManager {
             .collect();
     }
 
+    /// Whether Mutter attaches the X11 window `dialog` to its transient
+    /// parent `parent`: `meta_window_x11_recalc_window_type` makes a dialog
+    /// (an untyped transient is one) with `_NET_WM_STATE_MODAL` a modal
+    /// dialog, and `meta_window_should_attach_to_parent` attaches that to a
+    /// normal or dialog window.
+    #[cfg(feature = "xwayland")]
+    fn x11_attaches(&self, dialog: &X11Surface, parent: u64) -> bool {
+        // Smithay's name for the _NET_WM_STATE_MODAL state.
+        dialog.is_popup()
+            && matches!(dialog.window_type(), None | Some(WmWindowType::Dialog))
+            && self
+                .windows
+                .get(&parent)
+                .and_then(|window| window.surface.x11_surface())
+                .is_none_or(|parent| {
+                    matches!(
+                        parent.window_type(),
+                        None | Some(WmWindowType::Normal | WmWindowType::Dialog)
+                    )
+                })
+    }
+
     pub fn modal_dim(&self) -> &crate::modal_dim::ModalDim {
         &self.modal_dim
     }
@@ -2179,10 +2212,10 @@ impl WindowManager {
                 {
                     self.transient_parent(*id)
                 }
-                // X11 modal role: a dialog the compositor attached to its
-                // managed X11 parent (the same relation modal_target uses).
                 #[cfg(feature = "xwayland")]
-                WindowSurface::X11(_) if w.x11_parent.is_some() => self.transient_parent(*id),
+                WindowSurface::X11(dialog) => self
+                    .transient_parent(*id)
+                    .filter(|parent| self.x11_attaches(dialog, *parent)),
                 _ => None,
             })
             .collect();
@@ -7823,6 +7856,14 @@ impl WindowManager {
             WindowAction::Maximize => self.set_maximized(state, id, true),
             WindowAction::ToggleTiledLeft => self.toggle_tiled(state, id, TileSide::Left),
             WindowAction::ToggleTiledRight => self.toggle_tiled(state, id, TileSide::Right),
+            WindowAction::ToggleTiledTopLeft => self.toggle_tiled(state, id, TileSide::TopLeft),
+            WindowAction::ToggleTiledTopRight => self.toggle_tiled(state, id, TileSide::TopRight),
+            WindowAction::ToggleTiledBottomLeft => {
+                self.toggle_tiled(state, id, TileSide::BottomLeft)
+            }
+            WindowAction::ToggleTiledBottomRight => {
+                self.toggle_tiled(state, id, TileSide::BottomRight)
+            }
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }
@@ -12781,6 +12822,15 @@ impl WindowManager {
             T_KEYCODE if !shift && !alt => {
                 self.take_or_drop(state, ctrl);
             }
+            // niri `reset-window-height`; with Shift
+            // `switch-preset-window-height` (Alt: backwards).
+            R_KEYCODE if ctrl && (shift || !alt) => {
+                if shift {
+                    self.cycle_tile_height(state, if alt { -1 } else { 1 });
+                } else {
+                    self.reset_tile_height(state);
+                }
+            }
             // Cycle width presets (Alt: backwards), Shift for heights.
             R_KEYCODE if !ctrl => {
                 let direction = if alt { -1 } else { 1 };
@@ -12790,6 +12840,10 @@ impl WindowManager {
                     self.cycle_preset(state, direction);
                 }
             }
+            // niri `expand-column-to-available-width`.
+            F_KEYCODE if ctrl && !shift && !alt => {
+                self.expand_column_to_available_width(state);
+            }
             F_KEYCODE if !ctrl && !alt => {
                 if !shift {
                     self.toggle_full_width(state);
@@ -12798,8 +12852,12 @@ impl WindowManager {
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }
-            C_KEYCODE if !shift && !ctrl && !alt => {
-                self.center_focused_column(state);
+            C_KEYCODE if !shift && !alt => {
+                if ctrl {
+                    self.center_visible_columns(state);
+                } else {
+                    self.center_focused_column(state);
+                }
             }
             BACKSPACE_KEYCODE if !shift && !ctrl && !alt => {
                 self.close_focused();
@@ -12898,6 +12956,129 @@ impl WindowManager {
         }
         let next = pick(height, work_h).clamp(MIN_WINDOW_SIZE.1, work_h.max(MIN_WINDOW_SIZE.1));
         self.set_strip_height(focused, TileHeight::Fixed(next));
+        self.relayout_strip(state);
+        true
+    }
+
+    /// niri `reset-window-height`: the focused window of a shared column
+    /// goes back to an automatic height; in a tabbed column every window
+    /// does, since the one with the fixed height may be hidden.
+    fn reset_tile_height(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let (column, members) = &columns[index];
+        if members.len() < 2 {
+            return false;
+        }
+        if self.strip_tabbed.contains(column) {
+            for id in members {
+                self.set_strip_height(*id, TileHeight::AUTO);
+            }
+        } else {
+            self.set_strip_height(focused, TileHeight::AUTO);
+        }
+        self.relayout_strip(state);
+        true
+    }
+
+    /// The run of columns whole in the view, a gap from each edge or
+    /// more, when the focused one (at `focused` in `columns`) is among
+    /// them. niri's column actions do nothing when it is not.
+    fn strip_whole_columns(
+        &self,
+        columns: &[(u64, Vec<u64>)],
+        focused: usize,
+        work_w: i32,
+    ) -> Option<WholeColumns> {
+        let offset = self.strip_offset();
+        let mut start = 0;
+        let mut whole: Option<WholeColumns> = None;
+        let mut has_focused = false;
+        for (index, (_, members)) in columns.iter().enumerate() {
+            let width = self.strip_column_pixels(members, work_w);
+            // The same bounds `follow_strip_column` scrolls to.
+            let right = f64::from(start + width + 2 * self.strip_gap - work_w);
+            if f64::from(start) >= offset && right <= offset {
+                has_focused |= index == focused;
+                let run = whole.get_or_insert(WholeColumns {
+                    start,
+                    span: 0,
+                    count: 0,
+                });
+                run.span = start + width - run.start;
+                run.count += 1;
+            }
+            start += width + self.strip_gap;
+        }
+        whole.filter(|_| has_focused)
+    }
+
+    /// niri `expand-column-to-available-width`: the focused column takes
+    /// the width the other whole columns leave, and the view moves to the
+    /// leftmost of them so that all stay whole. With no other whole
+    /// column, or with the focused column always centered, it becomes full
+    /// width, which Super+F undoes.
+    fn expand_column_to_available_width(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let current = self.strip_column_width(focused);
+        if current.full {
+            return false;
+        }
+        if self.center_focused_column == CenterFocusedColumn::Always {
+            return self.set_strip_column_full_width(state, focused, true);
+        }
+        let work_w = Self::work_area(state).size.w;
+        let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
+            return false;
+        };
+        let available = work_w - 2 * self.strip_gap - whole.span;
+        if available <= 0 {
+            return false;
+        }
+        if whole.count == 1 {
+            return self.set_strip_column_full_width(state, focused, true);
+        }
+        let (column, members) = &columns[index];
+        let next = self.strip_column_pixels(members, work_w) + available;
+        self.strip_widths.insert(
+            *column,
+            ColumnWidth {
+                preset: None,
+                fixed: Some(next),
+                full: false,
+                awaits_client: false,
+                ..current
+            },
+        );
+        self.set_strip_offset(f64::from(whole.start));
+        // The client's maximum width can leave the strip shorter.
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// niri `center-visible-columns`: scroll so the columns whole in view
+    /// sit centered together, as far as the strip's ends allow. A focused
+    /// column that is always centered stays where it is.
+    fn center_visible_columns(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        if self.center_focused_column == CenterFocusedColumn::Always {
+            return false;
+        }
+        let work_w = Self::work_area(state).size.w;
+        let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
+            return false;
+        };
+        let centered = self.center_strip_offset(whole.start, whole.span, work_w);
+        self.set_strip_offset(centered.clamp(0.0, self.strip_max_offset(state)));
         self.relayout_strip(state);
         true
     }

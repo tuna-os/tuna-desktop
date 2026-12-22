@@ -9,7 +9,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use tuna_extension::broker::{Outcome, Session};
-use tuna_extension::link::{FromShell, Hub, LinkState, ShellView, ToShell};
+use tuna_extension::link::{
+    link_reader, write_link_frame, FromShell, Hub, LinkState, ShellView, ToShell,
+};
 use tuna_extension::protocol::{write_frame, FrameReader};
 use tuna_extension::supervisor::launch;
 use tuna_extension::{Capability, Manifest};
@@ -29,15 +31,14 @@ fn manifest() -> Manifest {
 /// A shell connecting: the broker writes the snapshot, the shell reads it.
 fn connect(hub: &Hub, view: &mut ShellView) {
     let (mut broker_end, mut shell_end) = UnixStream::pair().unwrap();
-    write_frame(&mut broker_end, &hub.snapshot()).unwrap();
-    shell_end
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let frame = FrameReader::new()
-        .read_frame(&mut shell_end)
-        .unwrap()
-        .unwrap();
-    view.apply(serde_json::from_slice::<ToShell>(&frame).unwrap());
+    for frame in hub.snapshot() {
+        write_link_frame(&mut broker_end, &frame).unwrap();
+    }
+    drop(broker_end);
+    let mut reader = link_reader();
+    while let Ok(Some(frame)) = reader.read_frame(&mut shell_end) {
+        view.apply(serde_json::from_slice::<ToShell>(&frame).unwrap());
+    }
 }
 
 #[test]

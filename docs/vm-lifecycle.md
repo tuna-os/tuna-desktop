@@ -128,7 +128,12 @@ commit and trees, package hash, image ID, base image and member hashes, the
 installed inventory it observed (application, package, version, desktop-entry
 hash, installation receipt and observer hashes), the applications assigned to
 it and the ones it completed, the timezone verdict, every lane assertion of
-the boot and the CI run. It never states the matrix.
+the boot and the CI run. It never states the matrix. A failed leg's
+`V-CORE-APPS-LEG` row names the cause, how many of its applications completed
+and any it opened without completing, plus any fixture restoration that
+failed; the lane repeats every failed row, bounded to one line, at the end of
+the job log. The seconds in the final `FAILED` line are when the
+session came up, not when the leg stopped.
 
 `native-core-apps` runs whenever the consumer was selected, whatever happened
 to the image job and the legs (`core_apps_legs.py join`). It passes only when

@@ -806,6 +806,12 @@ def excerpt(serial, n=60):
             "\n--- last raw serial lines ---\n" + "\n".join(lines[-40:]))
 
 
+def failure_report(results):
+    """One bounded line per failed assertion; assertions.txt keeps the full text."""
+    return [f"tuna-vm-lane: {test_id} FAIL: {core_apps_legs.one_line(detail, 2000)}"
+            for test_id, (ok, detail) in sorted(results.items()) if not ok]
+
+
 def read_ppm(path):
     """Parse a binary P6 PPM (QMP screendump's default format)."""
     with open(path, "rb") as fh:
@@ -5607,8 +5613,11 @@ def main():
         sys.exit("tuna-vm-lane: assertions passed but the tour video was not produced")
     if failed:
         print(excerpt(text), file=sys.stderr)
-        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} "
-                 f"(after {elapsed:.0f}s of {a.timeout}s)")
+        # The reasons go last, where the job log is read; `elapsed` is when
+        # the session came up, not when an assertion failed (#2140).
+        print("\n".join(failure_report(results)), file=sys.stderr)
+        reached = f"session up after {elapsed:.0f}s" if drm and shell else "session not up"
+        sys.exit(f"tuna-vm-lane: FAILED {', '.join(sorted(failed))} ({reached}; boot limit {a.timeout}s)")
     log(f"OK: Tuna Desktop hardware session up on Marlin in {elapsed:.0f}s; artifacts in {out}")
 
 
