@@ -175,6 +175,46 @@
         default 16 keeps today's layout.
       </description>
     </key>
+    <key name="strut-left" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the left of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the left edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. Columns still show
+        through this space as the strip scrolls; its ends stop short of it.
+      </description>
+    </key>
+    <key name="strut-right" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the right of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the right edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-left.
+      </description>
+    </key>
+    <key name="strut-top" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept above the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the top edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. The top bar
+        and docks already have their own space.
+      </description>
+    </key>
+    <key name="strut-bottom" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept below the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the bottom edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-top.
+      </description>
+    </key>
     <key name="preset-column-widths" type="ad">
       <default>[0.3333333333, 0.5, 0.6666666667]</default>
       <summary>Column width presets as fractions of the work area</summary>
@@ -696,6 +736,22 @@
         no blur behind app windows (enable-all alone does not turn it on).
         Apps that ask for a blur region themselves keep theirs.
       </description>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
     </key>
     <key name="enable-all" type="b">
       <default>false</default>

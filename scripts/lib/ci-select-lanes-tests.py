@@ -98,7 +98,9 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-gnome-reference-tests.sh",
                      "scripts/tuna-workspace-motion-reference",
                      "scripts/lib/tuna-workspace-motion-reference-tests.py",
-                     "tests/gnome-reference/workspace-motion.js"):
+                     "tests/gnome-reference/workspace-motion.js",
+                     "tests/gnome-reference/close-dialog.js",
+                     "scripts/lib/tuna-close-dialog-compare"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
 
@@ -430,7 +432,8 @@ class Selection(unittest.TestCase):
     def test_vm_legs_follow_the_event(self):
         def legs(event):
             return [leg["artifact"] for leg in m.vm_matrix(event)["include"]]
-        primary = ["marlin-vm", "marlin-vm-autotz", "native-colour", "native-explicit-sync"]
+        primary = ["marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "native-colour",
+                   "native-explicit-sync"]
         # The primary lifecycle leg carries the V-ORCA-* gates the ledger
         # cites, so a pull request running parity-ledger adds no leg; the
         # references stay off pull requests.
@@ -1195,6 +1198,9 @@ class WorkflowSync(unittest.TestCase):
         self.assertEqual(step["env"]["PROOF_LANES_AT"], "${{ vars.CI_PROOF_LANES_AT }}")
         self.assertEqual(step["env"]["MERGE_GROUP_BASE_SHA"], "${{ github.event.merge_group.base_sha }}")
         self.assertIn('if [ "$PROOF_LANES_AT" = merge_group ]; then', step["run"])
+        # `main`: the pull request runs the queue's battery too, and the
+        # group falls through to the selector's own fast battery.
+        self.assertIn('if [ "$PROOF_LANES_AT" = main ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then', step["run"])
         self.assertIn("scripts/ci-select-lanes --event merge_group >>", step["run"])
         self.assertIn('scripts/ci-select-lanes --event pull_request --changed - --base "$MERGE_GROUP_BASE_SHA"', step["run"])
         # The stack and draft decisions come first: a draft or a lower
@@ -1206,8 +1212,9 @@ class WorkflowSync(unittest.TestCase):
 
     def test_parity_ledger_reads_every_vm_leg_assertion_file_it_cites(self):
         # The ledger cites V-AUTOTZ (marlin-vm-autotz), the V-ORCA-* gates
-        # of the primary lifecycle leg (marlin-vm) and the native colour
-        # capture gates (native-colour): each leg's artifact must be
+        # of the primary lifecycle leg (marlin-vm), the app-integration gates
+        # (marlin-vm-integration) and the native colour capture gates
+        # (native-colour): each leg's artifact must be
         # downloaded, passed with --assertions, and built whenever
         # parity-ledger runs.
         job = self.jobs["parity-ledger"]
@@ -1219,14 +1226,56 @@ class WorkflowSync(unittest.TestCase):
         inputs = re.findall(r"--assertions (\S+)", command)
         legs = {leg["artifact"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
         read = {name for name in downloads if name in legs}
-        self.assertEqual(read, {"marlin-vm", "marlin-vm-autotz", "native-colour", "native-explicit-sync"})
-        # The colour leg's proof writes its assertions under its own profile.
-        nested = {"native-colour": "colour/native-colour-capture/"}
+        self.assertEqual(read, {"marlin-vm", "marlin-vm-integration", "marlin-vm-autotz", "native-colour",
+                                "native-explicit-sync"})
+        # The colour leg's proof writes its assertions under its own profile;
+        # the integration leg's boots each have their own directory.
+        nested = {"native-colour": "colour/native-colour-capture/",
+                  "marlin-vm-integration": "app-integration/"}
         for name in read:
             self.assertIn(f"{downloads[name]}/{nested.get(name, '')}assertions.txt", inputs, name)
         for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
             built = {leg["artifact"] for leg in m.vm_matrix(event)["include"]}
             self.assertLessEqual(read, built, event)
+
+    def test_lifecycle_and_integration_legs_run_each_vm_workload_exactly_once(self):
+        # No coverage dropped by the split (#2057): the five-boot lifecycle,
+        # the fresh-account journey and the app-integration boot each have one
+        # step, on one leg, and both legs run whenever marlin-vm does.
+        steps = self.jobs["marlin-vm"]["steps"]
+        profiles = {leg["profile"] for leg in [*m.VM_PRIMARY, *m.VM_REFERENCES]}
+        primary = {leg["profile"] for leg in m.VM_PRIMARY}
+
+        def legs(step):
+            condition = str(step["if"]).replace("matrix.profile", "github.event_name")
+            return {profile for profile in profiles if evaluate(condition, profile)}
+        workloads = {"--boots 5": "lifecycle", "--fresh-accounts": "integration",
+                     "--app-integration": "integration"}
+        for flag, profile in workloads.items():
+            with self.subTest(flag=flag):
+                owners = [step for step in steps if "scripts/tuna-vm-lane" in str(step.get("run", ""))
+                          and re.search(rf"(?<!\S){flag}(?!\S)", step["run"])]
+                self.assertEqual(len(owners), 1)
+                self.assertEqual(legs(owners[0]), {profile})
+                self.assertIn(profile, primary)
+                # A failing workload fails its leg.
+                self.assertNotIn("continue-on-error", owners[0])
+                if profile == "integration":
+                    # One boot failing never hides the other's result.
+                    self.assertIn("!cancelled()", owners[0]["if"])
+                    self.assertTrue(owners[0]["run"].startswith("test -f /mnt/vm/disk.raw && "))
+                    self.assertEqual(owners[0]["env"]["PRODUCT_COMMIT"],
+                                     "${{ steps.fresh-product.outputs.product_commit }}")
+        self.assertNotIn("continue-on-error", self.jobs["marlin-vm"])
+        # The integration leg builds and admits the ordinary fixture image
+        # itself, from this run's package.
+        by_id = {step["id"]: step for step in steps if "id" in step}
+        for name in ("native-base", "fresh-product", "build-fixture", "gdm51-overlay",
+                     "inspect-image", "bind-image"):
+            self.assertIn("matrix.profile == 'integration'", by_id[name]["if"], name)
+        self.assertNotIn("integration", by_id["native-product"]["if"])
+        self.assertEqual(by_id["bind-image"]["env"]["IMAGE_FIXTURE"],
+                         "${{ matrix.profile == 'integration' && 'lifecycle' || matrix.profile }}")
 
     def test_vm_matrix_names_the_artifacts_the_vm_job_uploads(self):
         uploads = m._upload_names(self.jobs["marlin-vm"])

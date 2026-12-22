@@ -56,6 +56,10 @@ const KEY_FOCUS_INDICATOR: &str = "focus-indicator";
 const KEY_OPEN_WINDOW_POSITION: &str = "open-window-position";
 const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
+const KEY_STRUT_LEFT: &str = "strut-left";
+const KEY_STRUT_RIGHT: &str = "strut-right";
+const KEY_STRUT_TOP: &str = "strut-top";
+const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
@@ -140,6 +144,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) center_focused_column: Option<String>,
     /// `gaps`; `None` when the schema lacks it.
     pub(crate) gaps: Option<i32>,
+    /// The `strut-*` keys; `None` when the schema lacks one.
+    pub(crate) struts: Option<crate::windows::StripStruts>,
     /// `preset-column-widths`; `None` when the schema lacks it.
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
@@ -588,6 +594,8 @@ struct GioReader {
     strip_centering: bool,
     /// Whether `strip` has `gaps` (a signed integer).
     strip_gaps: bool,
+    /// Whether `strip` has every `strut-*` key (signed integers).
+    strip_struts: bool,
     /// Whether `strip` has `preset-column-widths` (an array of doubles).
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
@@ -752,6 +760,18 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_CENTER_FOCUSED_COLUMN, "s")]));
         self.strip_gaps = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_GAPS, "i")]));
+        self.strip_struts = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_STRUT_LEFT, "i"),
+                        (KEY_STRUT_RIGHT, "i"),
+                        (KEY_STRUT_TOP, "i"),
+                        (KEY_STRUT_BOTTOM, "i"),
+                    ],
+                )
+            });
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
@@ -824,6 +844,7 @@ impl GioReader {
             open_position: false,
             strip_centering: false,
             strip_gaps: false,
+            strip_struts: false,
             strip_presets: false,
             strip_insert_hint: false,
             strip_default_width: false,
@@ -987,6 +1008,17 @@ impl NativeReader for GioReader {
                 },
                 gaps: if self.strip_gaps {
                     Some(strip.value(KEY_STRIP_GAPS).get::<i32>().ok_or_else(error)?)
+                } else {
+                    None
+                },
+                struts: if self.strip_struts {
+                    let strut = |key| strip.value(key).get::<i32>().ok_or_else(error);
+                    Some(crate::windows::StripStruts {
+                        left: strut(KEY_STRUT_LEFT)?,
+                        right: strut(KEY_STRUT_RIGHT)?,
+                        top: strut(KEY_STRUT_TOP)?,
+                        bottom: strut(KEY_STRUT_BOTTOM)?,
+                    })
                 } else {
                     None
                 },
@@ -1481,10 +1513,14 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 15] = [
+        const CHANGES: [(&str, &str); 19] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
+            (KEY_STRUT_LEFT, "40"),
+            (KEY_STRUT_RIGHT, "24"),
+            (KEY_STRUT_TOP, "10"),
+            (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
@@ -1544,6 +1580,16 @@ mod tests {
             assert_ne!(after, before, "{key} was re-read but not picked up");
             before = after;
         }
+        // Each edge reads its own key.
+        assert_eq!(
+            before.unwrap().struts,
+            Some(crate::windows::StripStruts {
+                left: 40,
+                right: 24,
+                top: 10,
+                bottom: 30,
+            })
+        );
         retire(&reader);
     }
 

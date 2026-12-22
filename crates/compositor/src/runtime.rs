@@ -8741,6 +8741,12 @@ impl Runtime {
                 }
                 if self
                     .manager
+                    .set_strip_struts(&mut self.state, strip.struts.unwrap_or_default())
+                {
+                    self.active_at = now;
+                }
+                if self
+                    .manager
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
                 {
                     self.active_at = now;
