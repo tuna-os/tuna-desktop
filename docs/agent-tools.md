@@ -21,6 +21,9 @@ Neither is turned on by installing Tuna Desktop. Nothing is added to any
 agent's configuration; each user registers them with the agent they use,
 as below. Like every AI feature in TunaOS, this is opt-in.
 
+Neither can click, type or see the screen. To drive a separate, headless
+desktop for testing, see [agent testing](agent-testing.md).
+
 ## Registering the MCP server
 
 `tuna-mcp` takes no arguments and opens no socket: the agent starts it
