@@ -107,33 +107,6 @@ impl SurfacePlacement {
     }
 }
 
-/// Every live popup of `parent`, parents before children (bottom to
-/// top), placed for a parent whose surface origin is `parent_origin`.
-/// `geometry_relative` is true for xdg toplevels (positioners are
-/// relative to the parent's window geometry) and false for layer
-/// surfaces (relative to the surface itself).
-pub fn placed_popups(
-    parent: &WlSurface,
-    parent_origin: Point<i32, Logical>,
-    geometry_relative: bool,
-) -> Vec<PlacedPopup> {
-    let base = if geometry_relative {
-        parent_origin + window_geometry_loc(parent)
-    } else {
-        parent_origin
-    };
-    PopupManager::popups_for_surface(parent)
-        .map(|(popup, offset)| {
-            let at = base + offset;
-            PlacedPopup {
-                surface: popup.wl_surface().clone(),
-                origin: at - popup.geometry().loc,
-                rect: Rectangle::new(at, configured_size(&popup)),
-            }
-        })
-        .collect()
-}
-
 /// [`placed_popups`] of a toplevel whose window geometry is drawn at
 /// `window_loc`, scaled by `scale`. Popups keep their own size: one of the
 /// toplevel moves with its anchor, and those opened from it move along.
@@ -180,6 +153,33 @@ pub fn placed_popups_scaled(
         }
     }
     placed
+}
+
+/// Every live popup of `parent`, parents before children (bottom to
+/// top), placed for a parent whose surface origin is `parent_origin`.
+/// `geometry_relative` is true for xdg toplevels (positioners are
+/// relative to the parent's window geometry) and false for layer
+/// surfaces (relative to the surface itself).
+pub fn placed_popups(
+    parent: &WlSurface,
+    parent_origin: Point<i32, Logical>,
+    geometry_relative: bool,
+) -> Vec<PlacedPopup> {
+    let base = if geometry_relative {
+        parent_origin + window_geometry_loc(parent)
+    } else {
+        parent_origin
+    };
+    PopupManager::popups_for_surface(parent)
+        .map(|(popup, offset)| {
+            let at = base + offset;
+            PlacedPopup {
+                surface: popup.wl_surface().clone(),
+                origin: at - popup.geometry().loc,
+                rect: Rectangle::new(at, configured_size(&popup)),
+            }
+        })
+        .collect()
 }
 
 /// Topmost popup containing `pos` among `placed` (bottom-to-top order).
