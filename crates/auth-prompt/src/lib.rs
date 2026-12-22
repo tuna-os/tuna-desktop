@@ -620,8 +620,11 @@ impl AuthMachine {
         if self.password != Some(request) || self.status == Status::Succeeded {
             return;
         }
-        // Nothing typed for an entry outlives this step.
-        self.clear_entry();
+        // `clear()`, as before a next question; and nothing typed for an
+        // entry stays behind a list, even a first one.
+        if self.queried || matches!(ask, Ask::Choices { .. }) {
+            self.clear_entry();
+        }
         self.queried = true;
         self.step += 1;
         self.query = Some(sequence);
@@ -2150,6 +2153,37 @@ mod tests {
         assert_eq!(host.take(), vec![Call::Answer(1, "wake-and-rest".into())]);
     }
 
+    /// Text typed after the wake key, not submitted, outlives the start of
+    /// the conversation: the first question keeps it, a list never does.
+    #[test]
+    fn typed_text_stays_for_a_first_question_and_goes_for_a_first_list() {
+        let list = AuthEvent::ChoiceQuery {
+            sequence: 1,
+            prompt: "Select a certificate".into(),
+            choices: vec![("cert-1".into(), "Login".into())],
+        };
+        for (first, cleared) in [(query(1, "Password:", true), false), (list, true)] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            m.show_prompt(&host, true);
+            let pw = host.begins()[0].1;
+            m.text_changed(true); // the wake character
+            m.text_changed(true); // and more, before PAM asks
+            m.take_effects();
+            host.take();
+            m.event(&host, pw, PW, &first);
+            assert_eq!(
+                m.take_effects().contains(&Effect::ClearEntry),
+                cleared,
+                "{first:?}"
+            );
+            assert!(host.take().is_empty(), "nothing typed is sent");
+            // The question after it starts empty either way.
+            m.event(&host, pw, PW, &query(2, "PIN:", true));
+            assert!(m.take_effects().contains(&Effect::ClearEntry));
+        }
+    }
+
     #[test]
     fn preemptive_answer_goes_to_the_first_query_only() {
         let host = Fake::new();
@@ -2959,6 +2993,32 @@ mod ask_tests {
         );
         let v = m.view();
         assert_eq!((v.ask, v.hint.as_str(), v.back), (None, "PIN", true));
+    }
+
+    /// Only a list clears what was typed before the first step; the login
+    /// screen's other steps clear from the second step on.
+    #[test]
+    fn a_first_button_or_web_login_keeps_the_entry_and_a_first_list_clears_it() {
+        let button = || Ask::Button {
+            label: "Log In".into(),
+        };
+        let web = Ask::WebLogin {
+            message: "m".into(),
+            url: "u".into(),
+            code: None,
+        };
+        for (first, cleared) in [(button(), false), (web, false), (list(), true)] {
+            let (host, mut m) = started();
+            m.take_effects();
+            m.ask(&host, 1, 1, first.clone());
+            assert_eq!(
+                m.take_effects().contains(&Effect::ClearEntry),
+                cleared,
+                "{first:?}"
+            );
+            m.ask(&host, 1, 2, button());
+            assert!(m.take_effects().contains(&Effect::ClearEntry));
+        }
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! The prompt's steps other than the entry (gnome-shell 51
 //! `js/gdm/authPrompt.js`): the choice list (`authList.js`, a ChoiceList
-//! query or SSSD's certificates; [`ChoiceList`], shared with the lock), the single button (`_authButton`, web
-//! login's "Log In") and the web login dialog (`webLogin.js`: message,
-//! QR code of the URL, the URL without its scheme, "Login code: ",
-//! Cancel and Done), plus the prompt's timed login indicator.
+//! query or SSSD's certificates; [`ChoiceList`], shared with the lock),
+//! the single button (`_authButton`, web login's "Log In") and the web
+//! login dialog (`webLogin.js`: message, QR code of the URL, the URL
+//! without its scheme, "Login code: ", Cancel and Done), plus the prompt's
+//! timed login indicator.
 
 use std::cell::RefCell;
 use std::rc::Rc;

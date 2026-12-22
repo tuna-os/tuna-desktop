@@ -1629,9 +1629,9 @@ impl LockUi {
                 if page != Page::Clock {
                     // The prompt arrived without a user lift
                     // (auth-driven show): a sensitive entry, or the list in
-                    // its place, takes the focus, as on every lift path, so keyboard users
-                    // can type immediately. Already-focused entries
-                    // are unaffected.
+                    // its place, takes the focus, as on every lift path, so
+                    // keyboard users can type immediately. Already-focused
+                    // entries are unaffected.
                     if page == Page::Prompt {
                         if let (Some(entry), Some(choices)) = (entry.upgrade(), choices.upgrade()) {
                             PromptInput { entry, choices }.refocus();
