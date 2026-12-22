@@ -2411,8 +2411,10 @@ mod tests {
 
     /// "Other users are logged in" lists its rows by user name as soon as
     /// logind has answered; AccountsService fills them in when it does.
+    /// The gtk-shell job runs this under private Xvfb/D-Bus with
+    /// `TUNA_REQUIRE_END_SESSION_UI=1` and requires its pass marker;
+    /// anywhere else it skips.
     #[test]
-    #[ignore = "requires owned Xvfb/private D-Bus and explicit end-session admission"]
     fn actual_gtk_other_users_show_before_accountsservice_answers() {
         use crate::launcher_entry::tests::{connect, private_bus, spin_until};
         const LOGIND_XML: &str = r#"<node>
@@ -2430,10 +2432,10 @@ mod tests {
         </node>"#;
         const OWN: &str = "/org/freedesktop/login1/session/own";
         const OTHER: &str = "/org/freedesktop/login1/session/other";
-        assert_eq!(
-            std::env::var("TUNA_REQUIRE_END_SESSION_UI").as_deref(),
-            Ok("1")
-        );
+        if std::env::var("TUNA_REQUIRE_END_SESSION_UI").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_other_users_show_before_accountsservice_answers: needs TUNA_REQUIRE_END_SESSION_UI=1");
+            return;
+        }
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         gtk::init().expect("actual GTK display required");
         let bus = private_bus().expect("dbus-daemon required");
