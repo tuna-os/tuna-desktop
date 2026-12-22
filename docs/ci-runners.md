@@ -519,6 +519,11 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
   python3 scripts/tuna-ci-rerun
 ```
 
+To see what past reruns recovered, run the workflow with its `report` input
+(or the script with `--report`) set to a range of UTC dates, such as
+`2026-12-13..2026-12-20`. That run only reads and reruns nothing; see
+[Why ci-gate looked flaky](testing.md#why-ci-gate-looked-flaky).
+
 ## Measuring evidence uploads
 
 [`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`
