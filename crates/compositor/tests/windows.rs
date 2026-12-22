@@ -11305,6 +11305,79 @@ mod client_resize {
         assert_eq!(size(&f, f.id_a), (500, 400));
     }
 
+    /// Mosaic (#1722): restore a window from maximized or tiled whose client
+    /// draws once more for the old state, at another size, before it answers.
+    /// No managed buffer is a size the client chose: nothing moves.
+    fn mosaic_restore_with_a_late_buffer(tiled: bool) {
+        let mut f = layout_windows();
+        assert!(f.manager.resize_window(f.id_a, 500, 400));
+        assert!(f.manager.resize_window(f.id_b, 300, 200));
+        let draw_a = |f: &mut Fixture, size| {
+            draw(
+                &mut f.comp,
+                &f.conn_a,
+                &mut f.queue_a,
+                &mut f.client_a,
+                size,
+            );
+            f.manager.reconcile(&mut f.comp.state);
+        };
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        draw_a(&mut f, (500, 400));
+        draw(
+            &mut f.comp,
+            &f.conn_b,
+            &mut f.queue_b,
+            &mut f.client_b,
+            (300, 200),
+        );
+        f.manager.set_mosaic(true);
+        f.manager.reconcile(&mut f.comp.state);
+        let before = (real_rect(&f, f.id_a), real_rect(&f, f.id_b));
+
+        let (shown, late) = if tiled {
+            assert!(f
+                .manager
+                .set_tiled(&mut f.comp.state, f.id_a, TileSide::Left));
+            ((640, 768), (640, 740))
+        } else {
+            assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+            ((1280, 768), (1280, 740))
+        };
+        f.manager.reconcile(&mut f.comp.state);
+        // The client reads the configure, then draws for it.
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        draw_a(&mut f, shown);
+
+        if tiled {
+            assert!(f.manager.restore_window(f.id_a));
+        } else {
+            assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+        }
+        f.manager.reconcile(&mut f.comp.state);
+        let rects = |f: &Fixture| (real_rect(f, f.id_a), real_rect(f, f.id_b));
+        assert_eq!(rects(&f), before, "not answered yet");
+        // Drawn before the client reads the restore.
+        draw_a(&mut f, late);
+        assert_eq!(rects(&f), before, "a late buffer");
+        draw_a(&mut f, (500, 400));
+        assert_eq!(rects(&f), before, "answered");
+        assert_eq!(f.manager.mosaic_summary()["shrink"], 1000);
+    }
+
+    /// The late buffer has another size than the last one the window
+    /// covered the screen with.
+    #[test]
+    fn mosaic_ignores_a_late_maximized_buffer_after_a_restore() {
+        mosaic_restore_with_a_late_buffer(false);
+    }
+
+    /// A tiled window never covered the screen.
+    #[test]
+    fn mosaic_ignores_a_late_tiled_buffer_after_a_restore() {
+        mosaic_restore_with_a_late_buffer(true);
+    }
+
     #[test]
     fn a_client_that_resizes_itself_again_keeps_getting_what_it_drew() {
         // Run 46196257385: Papers grew to 1280x1280 for a document, then
@@ -11698,19 +11771,38 @@ fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
         rect[1].as_i64().unwrap() + rect[3].as_i64().unwrap(),
         800 - 8
     );
-    let loc = |m: &WindowManager, id| {
+    let geometry = |m: &WindowManager, id| {
         let g = m.geometry(id).unwrap();
-        (g.loc.x, g.loc.y)
+        (g.loc.x, g.loc.y, g.size.w, g.size.h)
     };
-    // Slots are reported but not applied yet: the stashed window stays
-    // inside the work area, centred as before.
-    let (sx, sy) = loc(&f.manager, stashed);
-    assert!(
-        (0..=1280).contains(&sx) && (0..=800).contains(&sy),
-        "{sx},{sy}"
+    // The slot only changes where the window is drawn and picked: its
+    // real geometry stays its full size, centred on screen.
+    let (slot_x, slot_y, slot_w, slot_h) = (
+        rect[0].as_i64().unwrap() as i32,
+        rect[1].as_i64().unwrap() as i32,
+        rect[2].as_i64().unwrap() as i32,
+        rect[3].as_i64().unwrap() as i32,
     );
-    assert_eq!((sx, sy), (0, 316), "stashed window keeps centred placement");
-    assert_eq!(loc(&f.manager, front), (0, 316), "the front one is centred");
+    assert!(slot_x >= 0 && slot_y >= 32, "{summary}");
+    assert!(
+        slot_x + slot_w <= 1280 && slot_y + slot_h <= 800,
+        "{summary}"
+    );
+    let (drawn, scale) = f.manager.mosaic_stash(stashed).unwrap();
+    assert_eq!(
+        (drawn.loc.x, drawn.loc.y, drawn.size.w, drawn.size.h),
+        (slot_x, slot_y, slot_w, slot_h)
+    );
+    assert!((scale - 256.0 / 1300.0).abs() < 0.002, "{scale}");
+    assert!(f.manager.mosaic_stash(front).is_none());
+    assert_eq!(geometry(&f.manager, stashed), (0, 316, 1300, 200));
+    assert_eq!(geometry(&f.manager, front), (0, 316, 1300, 200));
+    let slot_center = (
+        f64::from(slot_x + slot_w / 2),
+        f64::from(slot_y + slot_h / 2),
+    )
+        .into();
+    assert_eq!(f.manager.window_at(slot_center), Some(stashed));
 
     // Focusing the stashed window brings it forward, stashes the other.
     assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
@@ -11718,8 +11810,695 @@ fn mosaic_stashes_overflowing_windows_and_focus_brings_one_forward() {
     let summary = f.manager.mosaic_summary();
     assert_eq!(summary["front"], serde_json::json!(stashed), "{summary}");
     assert_eq!(summary["stash"][0]["id"], serde_json::json!(front));
-    assert_eq!(loc(&f.manager, stashed), (0, 316));
-    assert_eq!(loc(&f.manager, front), (0, 316));
+    assert!(f.manager.mosaic_stash(stashed).is_none());
+    assert!(f.manager.mosaic_stash(front).is_some());
+    assert_eq!(geometry(&f.manager, stashed), (0, 316, 1300, 200));
+    assert_eq!(geometry(&f.manager, front), (0, 316, 1300, 200));
+    assert_eq!(f.manager.window_at(slot_center), Some(front));
+}
+
+/// Mosaic (experiment, #1722): stashed transients keep their slot below a
+/// maximized window that covers the work area, and take no input there.
+#[test]
+fn mosaic_keeps_the_stash_below_a_covering_window() {
+    let mut f = layout_windows();
+    for (client, conn, queue) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    assert!(f.manager.resize_window(f.id_a, 1300, 200));
+    assert!(f.manager.resize_window(f.id_b, 1300, 200));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    let front = summary["front"].as_u64().unwrap();
+    let stash = &summary["stash"][0];
+    let stashed = stash["id"].as_u64().unwrap();
+    let stash_before = summary["stash"].clone();
+    let rect = stash["rect"].as_array().unwrap();
+    let slot_center = (
+        f64::from(rect[0].as_i64().unwrap() as i32 + rect[2].as_i64().unwrap() as i32 / 2),
+        f64::from(rect[1].as_i64().unwrap() as i32 + rect[3].as_i64().unwrap() as i32 / 2),
+    )
+        .into();
+    assert!(f.manager.mosaic_stash(stashed).is_some());
+    let stashed_geometry = f.manager.geometry(stashed).unwrap();
+    let front_geometry = f.manager.geometry(front).unwrap();
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+
+    // Still a miniature behind the window while that grows over it, never
+    // a full-size window.
+    assert!(f.manager.mosaic_drawn_stash(stashed).is_some());
+    assert!(f.manager.mosaic_stash_covered(stashed));
+    assert_eq!(drawn_order(&f), [stashed, front]);
+    assert_eq!(f.manager.window_at(slot_center), Some(front));
+    assert_eq!(f.manager.geometry(stashed).unwrap(), stashed_geometry);
+    assert_eq!(f.manager.mosaic_summary()["stash"], stash_before);
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(stashed).is_some());
+    assert!(!f.manager.mosaic_stash_covered(stashed));
+    assert_eq!(f.manager.geometry(stashed).unwrap(), stashed_geometry);
+    assert_eq!(f.manager.geometry(front).unwrap(), front_geometry);
+    assert_eq!(f.manager.mosaic_summary()["stash"], stash_before);
+}
+
+/// Two fixed-size windows of the given sizes with Mosaic on, neither
+/// fitting beside the other: `(fixture, front, stashed)`.
+fn mosaic_two_overflowing(size_a: (i32, i32), size_b: (i32, i32)) -> (Fixture, u64, u64) {
+    let mut f = layout_windows();
+    for (client, conn, queue, (w, h)) in [
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a, size_a),
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b, size_b),
+    ] {
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel.set_min_size(w, h);
+        toplevel.set_max_size(w, h);
+        client.surface.as_ref().unwrap().commit();
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+    assert!(f.manager.resize_window(f.id_a, size_a.0, size_a.1));
+    assert!(f.manager.resize_window(f.id_b, size_b.0, size_b.1));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    let front = summary["front"].as_u64().unwrap();
+    assert_eq!(summary["stash"].as_array().unwrap().len(), 1, "{summary}");
+    let stashed = summary["stash"][0]["id"].as_u64().unwrap();
+    (f, front, stashed)
+}
+
+/// `id`'s real rectangle, as `(x, y, w, h)`.
+fn real_rect(f: &Fixture, id: u64) -> (i32, i32, i32, i32) {
+    let g = f.manager.geometry(id).unwrap();
+    (g.loc.x, g.loc.y, g.size.w, g.size.h)
+}
+
+/// The centre of `id`'s stash slot.
+fn slot_center(f: &Fixture, id: u64) -> Point<f64, Logical> {
+    let (slot, _) = f.manager.mosaic_stash(id).expect("a stash slot");
+    (
+        f64::from(slot.loc.x) + f64::from(slot.size.w) / 2.0,
+        f64::from(slot.loc.y) + f64::from(slot.size.h) / 2.0,
+    )
+        .into()
+}
+
+/// The windows this frame draws, bottom to top.
+fn drawn_order(f: &Fixture) -> Vec<u64> {
+    f.manager.render_entries().iter().map(|e| e.0).collect()
+}
+
+/// Mosaic (#1722): a pointer resting on a miniature does not focus it in
+/// the modes where focus follows the pointer: the swap would put the other
+/// window under the pointer, and swap them back, without end. A press does.
+#[test]
+fn mosaic_miniature_is_not_focused_by_the_pointer_resting_on_it() {
+    for mode in [FocusMode::Sloppy, FocusMode::Mouse] {
+        for rest in [false, true] {
+            let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+            f.manager.set_focus_policy(FocusPolicy {
+                focus_change_on_pointer_rest: rest,
+                auto_raise: true,
+                ..policy(mode)
+            });
+            // As the runtime does every tick, each past every deadline.
+            let mut now = std::time::Instant::now();
+            let mut ticks = |f: &mut Fixture| {
+                let mut fronts = Vec::new();
+                for _ in 0..6 {
+                    now += std::time::Duration::from_secs(2);
+                    f.manager.reconcile(&mut f.comp.state);
+                    f.manager.repick_pointer_window(&mut f.comp.state);
+                    f.manager.run_focus_timers(&mut f.comp.state, now);
+                    fronts.push(f.manager.mosaic_summary()["front"].as_u64().unwrap());
+                }
+                fronts
+            };
+            // An activation's sticky focus lets go on the way (50 px).
+            assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+            let at = slot_center(&f, stashed);
+            f.manager
+                .pointer_motion(&mut f.comp.state, at - Point::from((0.0, 200.0)), 1);
+            f.manager.pointer_motion(&mut f.comp.state, at, 2);
+            assert_eq!(ticks(&mut f), [front; 6], "{mode:?} rest={rest}");
+            f.manager
+                .pointer_motion(&mut f.comp.state, at + Point::from((60.0, 0.0)), 3);
+            assert_eq!(ticks(&mut f), [front; 6], "{mode:?} rest={rest}");
+            assert_eq!(f.manager.model().focused(), Some(front));
+
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, true, 4);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, false, 5);
+            assert_eq!(ticks(&mut f), [stashed; 6], "{mode:?} rest={rest}");
+            assert_eq!(f.manager.model().focused(), Some(stashed));
+        }
+    }
+}
+
+/// Super+drag window `id` down from `from`, checking every step.
+fn super_drag_down(f: &mut Fixture, from: Point<f64, Logical>, mut step: impl FnMut(&mut Fixture)) {
+    f.manager.pointer_motion(&mut f.comp.state, from, 1);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    for dy in 0..4 {
+        let to = from + Point::from((0.0, f64::from(dy) * 100.0));
+        f.manager.pointer_motion(&mut f.comp.state, to, 3);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.grab_active());
+        step(f);
+    }
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Mosaic (#1722): dragging the covering window off maximize uncovers the
+/// miniature in its slot, at once and through the whole drag.
+#[test]
+fn mosaic_miniature_keeps_its_slot_while_a_window_is_dragged_off_maximize() {
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    let slot = f.manager.mosaic_stash(stashed).unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash_covered(stashed));
+    super_drag_down(&mut f, (640.0, 100.0).into(), |f| {
+        assert_eq!(f.manager.window_layout(front), Some(WindowLayout::Floating));
+        assert_eq!(f.manager.mosaic_drawn_stash(stashed), Some(slot));
+        assert!(!f.manager.mosaic_stash_covered(stashed));
+        assert!(f.manager.mosaic_stash(front).is_none());
+        // It takes input there again too.
+        assert_eq!(f.manager.window_at(slot_center(f, stashed)), Some(stashed));
+    });
+    assert_eq!(f.manager.mosaic_stash(stashed), Some(slot));
+}
+
+/// Mosaic (#1722): the arrangement held under a covering window still has a
+/// slot for a stashed window that was itself maximized since. Dragged off
+/// maximize, it stays the full-size window under the pointer.
+#[test]
+fn mosaic_stashed_window_dragged_off_maximize_is_no_miniature() {
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.set_maximized(&mut f.comp.state, stashed, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.minimize(&mut f.comp.state, front));
+    f.manager.reconcile(&mut f.comp.state);
+    super_drag_down(&mut f, (640.0, 100.0).into(), |f| {
+        assert_eq!(
+            f.manager.window_layout(stashed),
+            Some(WindowLayout::Floating)
+        );
+        assert!(f.manager.mosaic_stash(stashed).is_none());
+    });
+    assert!(f.manager.mosaic_stash(stashed).is_none());
+}
+
+/// Mosaic (#1722): under a covering window only focus lifts a miniature out
+/// of its slot, wherever it was stacked, until the covering window is back
+/// on top.
+#[test]
+fn mosaic_only_focus_lifts_a_miniature_over_a_covering_window() {
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    map_toplevel(
+        &mut f.comp,
+        &f.conn_a,
+        &mut f.queue_a,
+        &mut f.client_a,
+        "gamma",
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    let gamma = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "gamma")
+        .unwrap()
+        .id;
+    for id in [gamma, stashed, front] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    // Gamma, at the bottom, goes fullscreen by itself: the miniature was
+    // stacked above it, and slips below it instead of popping up.
+    let slot = f.manager.mosaic_stash(stashed);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, gamma, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.stacking_order(), [gamma, stashed, front]);
+    assert_eq!(f.manager.mosaic_drawn_stash(stashed), slot);
+    assert_eq!(drawn_order(&f), [stashed, gamma, front]);
+
+    // Focused over it, it shows full size, also once the focus moves on.
+    for (id, other) in [(stashed, front), (front, stashed)] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.mosaic_stash(stashed).is_none());
+        assert_eq!(drawn_order(&f), [gamma, other, id]);
+    }
+    assert!(f.manager.focus(&mut f.comp.state, Some(gamma)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_drawn_stash(stashed), slot);
+    assert_eq!(drawn_order(&f), [front, stashed, gamma]);
+}
+
+/// Mosaic (#1722): a stashed window focused over a maximized one (as
+/// Alt+Tab or the dock does) shows at its normal place, not its slot's.
+#[test]
+fn mosaic_stashed_window_focused_while_covered_is_on_screen() {
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(stashed).is_none());
+    // Centred in the work area: 1280x768 from y 32.
+    assert_eq!(real_rect(&f, stashed), (0, 66, 1300, 700));
+    assert_eq!(f.manager.window_at((640.0, 100.0).into()), Some(stashed));
+}
+
+/// Mosaic (#1722): turning Mosaic off, or scroll mode on and off again,
+/// leaves a stashed window at its normal place.
+#[test]
+fn mosaic_stashed_window_is_on_screen_once_mosaic_stops() {
+    let (mut f, _, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    f.manager.set_mosaic(false);
+    assert!(f.manager.mosaic_stash(stashed).is_none());
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(real_rect(&f, stashed), (0, 66, 1300, 700));
+
+    let (mut f, _, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(stashed).is_none());
+    f.manager.set_mosaic(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(real_rect(&f, stashed), (0, 66, 1300, 700));
+}
+
+/// Mosaic (#1722): a stash slot at the bottom edge does not hand the
+/// window to an output below the primary.
+#[test]
+fn mosaic_stash_survives_an_output_below_the_primary() {
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    f.comp.state.add_output("below", None, 1280, 800);
+    f.comp.state.set_output_location("below", (0, 800));
+    for _ in 0..2 {
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["front"], serde_json::json!(front), "{summary}");
+    assert_eq!(summary["stash"].as_array().unwrap().len(), 1, "{summary}");
+    assert_eq!(summary["stash"][0]["id"], serde_json::json!(stashed));
+    assert!(f.manager.mosaic_stash(stashed).is_some());
+}
+
+/// Mosaic (#1722): a stashed window's full-size rectangle reaches past the
+/// primary output, but it is drawn in its slot, so the top bar stays hidden
+/// over a fullscreen window on the output beside it.
+#[test]
+fn mosaic_stashed_window_does_not_uncover_a_fullscreen_output() {
+    // The narrow one overflows by its height, so it stays off the side output.
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 700), (1200, 780));
+    let (wide, narrow) = (f.id_a, f.id_b);
+    f.comp.state.add_output("side", None, 1280, 800);
+    f.comp.state.set_output_location("side", (1280, 0));
+    let (conn_c, mut queue_c, mut client_c) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_c, &mut queue_c, &mut client_c, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let video = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "gamma")
+        .unwrap()
+        .id;
+    f.manager.move_window(video, 1400, 100);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, video, true));
+    // Stacks the wide window above the fullscreen one.
+    for id in [video, wide, narrow] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    assert_eq!(real_rect(&f, video), (1280, 0, 1280, 800));
+    assert!(f.manager.mosaic_stash(wide).is_some());
+    assert!(f.manager.mosaic_stash(narrow).is_none());
+    let outputs = f.comp.state.output_slices();
+    let (_, side) = outputs.iter().find(|(name, _)| name == "side").unwrap();
+    assert!(f.manager.geometry(wide).unwrap().overlaps(*side));
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), vec!["side"]);
+}
+
+/// Mosaic (#1722): a stashed window takes input in its slot only, not
+/// over the full-size rectangle it is not drawn in.
+#[test]
+fn mosaic_stashed_window_takes_no_input_outside_its_slot() {
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 200));
+    if front == f.id_a {
+        // The small one in front leaves the large one's rectangle bare.
+        assert!(f.manager.focus(&mut f.comp.state, Some(stashed)));
+        f.manager.reconcile(&mut f.comp.state);
+    }
+    let (small, large) = (f.id_b, f.id_a);
+    assert_eq!(real_rect(&f, large), (0, 66, 1300, 700));
+    assert_eq!(f.manager.window_at((640.0, 416.0).into()), Some(small));
+    assert_eq!(f.manager.window_at((640.0, 150.0).into()), None);
+    assert_eq!(f.manager.window_at(slot_center(&f, large)), Some(large));
+}
+
+/// Mosaic (#1722): the mapping pointer, touch and tablet share. A point
+/// in the slot reaches the client at the matching point of its
+/// full-size surface; an ordinary window's origin is its own.
+#[test]
+fn mosaic_stash_input_maps_to_the_full_size_surface() {
+    let (f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    let local = |id: u64, pos: Point<f64, Logical>| {
+        let surface = f.manager.surface_of(id).unwrap();
+        pos - f.manager.input_origin(id, &surface, pos)
+    };
+    let center = local(stashed, slot_center(&f, stashed));
+    assert!(
+        (center.x - 650.0).abs() < 6.0 && (center.y - 350.0).abs() < 6.0,
+        "{center:?}"
+    );
+    let (slot, _) = f.manager.mosaic_stash(stashed).unwrap();
+    let corner = local(stashed, slot.loc.to_f64());
+    assert!(corner.x.abs() < 0.01 && corner.y.abs() < 0.01, "{corner:?}");
+    let at = local(front, (100.0, 166.0).into());
+    assert_eq!((at.x, at.y), (100.0, 100.0));
+}
+
+/// Map a dialog of `owner` (one of the fixture's windows), without giving
+/// it focus back to its parent: `(id, objects to keep alive)`.
+fn map_dialog_of(
+    f: &mut Fixture,
+    owner: u64,
+    modal: bool,
+) -> (
+    u64,
+    (WlSurface, XdgSurface, XdgToplevel, Option<XdgDialogV1>),
+) {
+    let (client, conn, queue) = if owner == f.id_a {
+        (&mut f.client_a, &f.conn_a, &mut f.queue_a)
+    } else {
+        (&mut f.client_b, &f.conn_b, &mut f.queue_b)
+    };
+    let qh = queue.handle();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_title("stash dialog".into());
+    top.set_parent(client.toplevel.as_ref());
+    let dialog = modal.then(|| {
+        let dialog = client
+            .dialogs
+            .as_ref()
+            .unwrap()
+            .get_xdg_dialog(&top, &qh, ());
+        dialog.set_modal();
+        dialog
+    });
+    surface.commit();
+    sync_client(&mut f.comp, conn, queue, client);
+    f.manager.reconcile(&mut f.comp.state);
+    let id = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "stash dialog")
+        .unwrap()
+        .id;
+    assert!(f.manager.resize_window(id, 400, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    (id, (surface, xdg, top, dialog))
+}
+
+/// Mosaic (#1722): a stashed window's dialog is hidden with it, takes no
+/// input and brings the window forward when focus reaches it.
+#[test]
+fn mosaic_dialog_waits_with_its_stashed_parent_and_brings_it_forward() {
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    let (first, second) = (f.id_a, f.id_b);
+    let (dialog, _keep) = map_dialog_of(&mut f, second, false);
+    assert!(f.manager.focus(&mut f.comp.state, Some(first)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.mosaic_stash(second).is_some());
+    let drawn: Vec<u64> = f.manager.render_entries().iter().map(|e| e.0).collect();
+    assert!(!drawn.contains(&dialog), "{drawn:?}");
+    assert!(drawn.contains(&second));
+    // Not even where its rectangle, over the front window, would be.
+    let g = f.manager.geometry(dialog).unwrap();
+    let center = (
+        f64::from(g.loc.x + g.size.w / 2),
+        f64::from(g.loc.y + g.size.h / 2),
+    );
+    assert_eq!(f.manager.window_at(center.into()), Some(first));
+
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+    assert_eq!(summary["front"], serde_json::json!(second), "{summary}");
+    assert_eq!(summary["stash"][0]["id"], serde_json::json!(first));
+    let drawn: Vec<u64> = f.manager.render_entries().iter().map(|e| e.0).collect();
+    assert!(drawn.contains(&dialog), "{drawn:?}");
+    assert_eq!(f.manager.window_at(center.into()), Some(dialog));
+}
+
+/// Mosaic (#1722): the overview opens from and closes to what the desktop
+/// shows. A miniature glides between its slot and its preview, stacked where
+/// the desktop paints it, and its hidden dialog fades in over it.
+#[test]
+fn mosaic_overview_glides_miniatures_between_their_slot_and_preview() {
+    use tuna_compositor::overview::{layout, stack_active_previews, transition};
+    let output = smithay::utils::Rectangle::new((0, 0).into(), (1280, 800).into());
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 200), (1300, 200));
+    let (front, stashed) = (f.id_a, f.id_b);
+    let (dialog, _keep) = map_dialog_of(&mut f, stashed, false);
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    f.manager.reconcile(&mut f.comp.state);
+    let slot = f.manager.mosaic_stash(stashed).unwrap().0;
+    let real = f.manager.geometry(stashed).unwrap();
+
+    let windows = f.manager.overview_windows();
+    // The resting overview, the thumbnails and screenshots use the real size.
+    let listed = windows.iter().find(|w| w.id == stashed).unwrap();
+    assert_eq!(listed.geometry, real);
+    let open = layout(output, 32, &[0], 0, &windows);
+    let frame = |p: f64| {
+        let mut frame = transition(&open, p, output, 32, &windows);
+        stack_active_previews(&mut frame, &windows);
+        frame.previews.retain(|preview| preview.active);
+        frame.previews
+    };
+    let order = |p: f64| {
+        frame(p)
+            .iter()
+            .map(|preview| preview.id)
+            .collect::<Vec<_>>()
+    };
+    let find = |p: f64, id: u64| frame(p).into_iter().find(|preview| preview.id == id);
+
+    // The first frame is the desktop: the miniature above the front window,
+    // in its slot, without its dialog.
+    assert_eq!(order(0.0), [front, stashed]);
+    let start = find(0.0, stashed).unwrap();
+    assert_eq!(start.rect, slot);
+    assert_eq!(start.exact, slot.to_f64());
+    assert_eq!(start.alpha, 1.0);
+    let scale = f64::from(slot.size.w) / f64::from(real.size.w);
+    assert!((start.scale - scale).abs() < 1e-9, "{}", start.scale);
+    let ahead = find(0.0, front).unwrap();
+    assert_eq!(ahead.rect, f.manager.geometry(front).unwrap());
+
+    // On the way the dialog fades in, from over the miniature.
+    assert_eq!(order(0.01), [front, stashed, dialog]);
+    let fading = find(0.01, dialog).unwrap();
+    assert!((fading.alpha - 0.01).abs() < 1e-6, "{}", fading.alpha);
+    assert!(fading.rect.size.w < f.manager.geometry(dialog).unwrap().size.w / 2);
+    assert!(fading.rect.loc.y > 700, "{:?}", fading.rect);
+    assert_eq!(transition(&open, 1.0, output, 32, &windows), open);
+
+    // Under a maximized window the miniature starts below it.
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    let windows = f.manager.overview_windows();
+    let open = layout(output, 32, &[0], 0, &windows);
+    let mut start = transition(&open, 0.0, output, 32, &windows);
+    stack_active_previews(&mut start, &windows);
+    let start: Vec<_> = start
+        .previews
+        .iter()
+        .map(|preview| (preview.id, preview.rect))
+        .collect();
+    assert_eq!(start[0], (stashed, slot));
+    assert_eq!(start[1].0, front);
+}
+
+/// Mosaic (#1722): clicking the miniature of a window blocked by a modal
+/// dialog focuses the dialog and brings both forward.
+#[test]
+fn mosaic_click_on_a_miniature_with_a_modal_dialog_brings_it_forward() {
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    let (first, second) = (f.id_a, f.id_b);
+    let (dialog, _keep) = map_dialog_of(&mut f, second, true);
+    assert!(f.manager.focus(&mut f.comp.state, Some(first)));
+    f.manager.reconcile(&mut f.comp.state);
+    let at = slot_center(&f, second);
+    f.manager.pointer_motion(&mut f.comp.state, at, 1);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 3);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(f.manager.model().focused(), Some(dialog));
+    assert_eq!(summary["front"], serde_json::json!(second), "{summary}");
+    assert_eq!(summary["stash"][0]["id"], serde_json::json!(first));
+}
+
+/// Mosaic (#1722): Super+drag and Super+resize on a miniature bring the
+/// window forward and grab nothing; the full-size window stays put.
+#[test]
+fn mosaic_miniature_is_not_moved_or_resized_by_a_modifier_drag() {
+    for button in [BTN_LEFT, BTN_LEFT + 1] {
+        let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+        let mut policy = f.manager.focus_policy();
+        policy.resize_with_right_button = true;
+        f.manager.set_focus_policy(policy);
+        let at = slot_center(&f, stashed);
+        f.manager.pointer_motion(&mut f.comp.state, at, 1);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.pointer_button(&mut f.comp.state, button, true, 2);
+        assert!(!f.manager.grab_active());
+        f.manager
+            .pointer_motion(&mut f.comp.state, at + Point::from((40.0, -40.0)), 3);
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager
+            .pointer_button(&mut f.comp.state, button, false, 4);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(f.manager.mosaic_summary()["front"], stashed);
+        assert!(f.manager.mosaic_stash(front).is_some());
+        assert_eq!(real_rect(&f, stashed), (0, 66, 1300, 700));
+    }
+}
+
+/// The dock sees a miniature where it shows, not at the full-size
+/// rectangle behind it.
+#[test]
+fn mosaic_miniature_overlaps_the_dock_where_it_is_drawn() {
+    let (f, _, _) = mosaic_two_overflowing((1300, 200), (1300, 200));
+    let output = smithay::utils::Rectangle::new((0, 0).into(), (1280, 800).into());
+    let below = |x: i32| {
+        let dock = smithay::utils::Rectangle::new((x, 740).into(), (200, 60).into());
+        f.manager.dock_overlap(dock, output).any
+    };
+    assert!(below(20), "the miniature reaches the dock");
+    assert!(!below(600), "nothing is drawn there");
+}
+
+/// Mosaic (#1722): a workspace switch carries the miniatures along, on
+/// the way out and on the way back, and each workspace keeps its own.
+#[test]
+fn mosaic_stash_slides_with_its_workspace() {
+    let ms = std::time::Duration::from_millis;
+    let (mut f, front, stashed) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    let slot = f.manager.mosaic_stash(stashed).unwrap().0;
+    assert_eq!(f.manager.mosaic_drawn_stash(stashed).unwrap().0, slot);
+    // The user put the front window somewhere: a switch keeps it there.
+    assert!(f.manager.move_window(front, -10, -20));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(real_rect(&f, front), (-10, 46, 1300, 700));
+
+    let observe = |f: &mut Fixture, now| {
+        let active = f.manager.model().active_workspace();
+        let workspaces = f.manager.model().workspaces().to_vec();
+        f.manager.workspace_slide_mut().observe(
+            active,
+            &workspaces,
+            1280,
+            tuna_shell_control::MotionPolicy::default(),
+            false,
+            now,
+        );
+    };
+    f.manager.set_motion_allowed(true);
+    let mut now = ms(10_000);
+    observe(&mut f, now);
+    for delta in [1, -1] {
+        assert!(f.manager.switch_relative(&mut f.comp.state, delta));
+        f.manager.reconcile(&mut f.comp.state);
+        observe(&mut f, now);
+        for at in [50, 125, 200] {
+            assert!(f.manager.workspace_slide_mut().step(now + ms(at)));
+            f.manager.reconcile(&mut f.comp.state);
+            let dx = f.manager.slide_dx(stashed);
+            assert!((-1380..0).contains(&dx), "{dx}");
+            let entries = f.manager.render_entries();
+            assert!(entries.iter().any(|(id, _, _)| *id == stashed));
+            let (drawn, _) = f
+                .manager
+                .mosaic_drawn_stash(stashed)
+                .expect("still a miniature while it slides");
+            assert_eq!(drawn.size, slot.size);
+            assert_eq!((drawn.loc.x, drawn.loc.y), (slot.loc.x + dx, slot.loc.y));
+            assert!(f.manager.mosaic_drawn_stash(front).is_none());
+        }
+        now += ms(1000);
+        f.manager.workspace_slide_mut().step(now);
+    }
+    assert_eq!(f.manager.mosaic_drawn_stash(stashed).unwrap().0, slot);
+    assert_eq!(real_rect(&f, front), (-10, 46, 1300, 700));
+}
+
+/// Mosaic (#1722): a workspace inserted before this one renumbers it, and
+/// its stash goes along before anything is laid out again.
+#[test]
+fn mosaic_stash_follows_its_renumbered_workspace() {
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 700), (1300, 700));
+    map_toplevel(
+        &mut f.comp,
+        &f.conn_a,
+        &mut f.queue_a,
+        &mut f.client_a,
+        "gamma",
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    let gamma = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "gamma")
+        .unwrap()
+        .id;
+    let stash = f.manager.mosaic_summary()["stash"].clone();
+    let stashed = stash[0]["id"].as_u64().unwrap();
+    assert!(f
+        .manager
+        .insert_workspace_and_move(&mut f.comp.state, gamma, 0));
+    assert_eq!(f.manager.model().window(stashed).unwrap().workspace, 1);
+    assert!(f.manager.mosaic_stash(stashed).is_some());
 }
 
 /// Mosaic (experiment, #1722): while a maximized window covers the work

@@ -18,9 +18,14 @@ Gates (assertions.txt):
   G-MOSAIC-SETTING   the compositor reads the key: mosaic enabled and active
   G-MOSAIC-ARRANGE   four windows of different sizes: all tiled, each at its
                      own size, none overlapping, all inside the work area
+  G-MOSAIC-FREEZE    maximizing a tiled window holds the other windows'
+                     layout until it is restored
   G-MOSAIC-OVERFLOW  a fifth, fixed-size window too big to fit even with
                      everyone shrunk floats (overflow) and the four tiled
                      windows do not move
+  G-MOSAIC-STASH     a second overflowing window is drawn scaled in its
+                     bottom slot while its real rectangle stays elsewhere,
+                     and clicking it swaps it with the front transient
   G-MOSAIC-DRAG      a tiled window dragged by its header bar drops back into
                      its place on release; the overflowing window dragged
                      aside stays where it is dropped
@@ -59,6 +64,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+from PIL import Image
 
 if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
     # One owned session on a private bus: nothing this run starts outlives it (#1082).
@@ -165,11 +172,12 @@ def request(title, kind, generation):
     os.replace(staged, path)
 
 
-def open_window(title, size, color, fixed=False):
+def open_window(title, size, color, fixed=False, solid=False):
     return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
                  f"window-{title.lower()}",
                  {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
                   "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0",
+                  "TUNA_TEST_SOLID_BACKGROUND": "1" if solid else "0",
                   "TUNA_TEST_REQUESTS": str(art / f"requests-{title.lower()}.json")})
 
 
@@ -311,6 +319,30 @@ try:
         assert abs(gw - ww) <= 4 and abs(gh - wh) <= 4, f"window sizes {got} are not their own {want}"
     results.append(f"G-MOSAIC-ARRANGE pass 4 windows {got} disjoint inside work area {work}")
 
+    # A maximized window covers the work area: Mosaic holds the other
+    # windows in place, then leaves the unchanged arrangement untouched.
+    frozen_id = four["focused"]
+    assert frozen_id in rects(four), f"no focused Mosaic window: {four}"
+    before_freeze = rects(four)
+    # Xvfb has no window manager: keys reach the nested compositor only once
+    # its X window holds the input focus.
+    nested = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env, check=True,
+                            capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", nested], env=env, check=True)
+    fx, fy, fw, fh = before_freeze[frozen_id]
+    subprocess.run(["xdotool", "mousemove", str(fx + fw // 2), str(fy + fh // 2)], env=env, check=True)
+    time.sleep(.2)
+    subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
+    frozen = wait(lambda d: rects(d)[frozen_id] == work, "maximize-freeze")
+    assert frozen["mosaic"]["tiled"] == four["mosaic"]["tiled"], frozen["mosaic"]
+    assert {i: r for i, r in rects(frozen).items() if i != frozen_id} == {
+        i: r for i, r in before_freeze.items() if i != frozen_id
+    }, "windows moved while the maximized window covered the work area"
+    subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
+    # The client commits its restored size a moment after the layout changes.
+    wait(lambda d: rects(d) == before_freeze, "restore-freeze")
+    results.append("G-MOSAIC-FREEZE pass maximized coverage held the layout; restore moved no windows")
+
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
     # Drag a tiled window away: Mosaic waits out the grab, then puts it back.
     alpha = next(w["id"] for w in four["windows"] if w["app_id"] == "tuna-test-alpha")
@@ -374,6 +406,59 @@ try:
     valid_arrangement(again, "relaunched")
     results.append(f"G-MOSAIC-REORDER pass alpha dropped on charlie's slot: order {reordered}, "
                    "kept when alpha is relaunched")
+
+    # With no tiled windows, the only overlap possible is between two
+    # transients. The older one must be scaled to its bottom-edge slot.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty-stash")
+    clients["Echo"] = open_window("Echo", (1300, 200), "#c01c28", fixed=True, solid=True)
+    wait(settled(1), "stash-one")
+    clients["Foxtrot"] = open_window("Foxtrot", (1300, 200), "#3584e4", fixed=True, solid=True)
+    stashed = wait(lambda d: settled(2)(d) and len(d["mosaic"]["stash"]) == 1, "stash-two")
+    front_id = stashed["mosaic"]["front"]
+    slot = stashed["mosaic"]["stash"][0]["rect"]
+    stashed_id = stashed["mosaic"]["stash"][0]["id"]
+    work = stashed["mosaic"]["work_area"]
+    assert inside(slot, work), f"stash slot {slot} leaves work area {work}"
+    # The slot is presentation only: the window's real rectangle is not it.
+    real = rects(stashed)[stashed_id]
+    assert real != slot and real[:2] != slot[:2], f"stashed window's real rect {real} is its slot {slot}"
+    assert stashed["mosaic"]["stash"][0]["scale"] < 1000, stashed["mosaic"]
+    stashed_app = next(w["app_id"] for w in stashed["windows"] if w["id"] == stashed_id)
+    expected = {"tuna-test-echo": (0xC0, 0x1C, 0x28),
+                "tuna-test-foxtrot": (0x35, 0x84, 0xE4)}[stashed_app]
+    center = (slot[0] + slot[2] // 2, slot[1] + slot[3] // 2)
+    # Solid color only: left of the centred title, below the header bar.
+    sample = (slot[0] + slot[2] // 4, slot[1] + slot[3] * 2 // 3)
+    patch_points = [(sample[0] + dx, sample[1] + dy)
+                    for dx in range(-5, 6, 2) for dy in range(-5, 6, 2)]
+    deadline = time.monotonic() + 5
+    while True:
+        screenshot("03-stashed")
+        with Image.open(art / "03-stashed.png") as capture:
+            image = capture.convert("RGB")
+        patch = [image.getpixel(point) for point in patch_points]
+        visible = sum(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
+                      for pixel in patch)
+        if visible >= len(patch) // 2:
+            break
+        assert time.monotonic() < deadline, (
+            f"stashed window is not visibly drawn in its slot ({visible}/{len(patch)} matching pixels)"
+        )
+        time.sleep(.05)
+    outside = [image.getpixel((slot[0] + slot[2] + 20 + dx, sample[1] + dy))
+               for dx in range(5) for dy in range(-3, 4)]
+    assert not any(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
+                   for pixel in outside), "stashed window is still drawn at full size"
+    subprocess.run(
+        ["xdotool", "mousemove", "--sync", str(center[0]), str(center[1]), "click", "1"],
+        env=env,
+        check=True,
+    )
+    swapped = wait(lambda d: d["mosaic"]["front"] == stashed_id, "stash-click")
+    assert swapped["mosaic"]["stash"][0]["id"] == front_id, swapped["mosaic"]
+    results.append("G-MOSAIC-STASH pass a stashed transient is drawn scaled in its slot and a click swaps it forward")
 
     # Shrink before overflowing (#1720): the nested evaluation's eight
     # windows, which at their own sizes tile 5 and overflow 3.
