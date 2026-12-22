@@ -418,6 +418,8 @@ jobs:
       - run: python3 scripts/lib/ci-runner-guard-tests.py
       - run: python3 scripts/lib/ci-artifact-compression-tests.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
+      # The one automatic rerun of ci and its quarantine list (#2112).
+      - run: python3 scripts/tests/test_ci_rerun.py
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
       - run: python3 scripts/tests/test_ci_pac_job.py
