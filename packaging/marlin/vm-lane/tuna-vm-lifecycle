@@ -792,11 +792,11 @@ POWER_BUTTON_LOG_BOUND = 64 << 20
 MEDIA_KEYS = "org.gnome.SettingsDaemon.MediaKeys"
 # gsd-media-keys' GrabAccelerators/AcceleratorActivated exchange with the
 # org.gnome.Shell key grabber, gnome-session's Shutdown entry point (and the
-# power menu's Reboot and Logout, GNOME Shell 51 systemActions.js) and the
-# shell's EndSessionDialog. Method returns are matched to their calls by
+# power menu's Suspend, Reboot and Logout, GNOME Shell 51 systemActions.js)
+# and the shell's EndSessionDialog. Method returns are matched to their calls by
 # (destination, reply_serial) because the replier's unique name is not
 # known when the monitor starts.
-END_SESSION_METHODS = ("Reboot", "Shutdown", "Logout")
+END_SESSION_METHODS = ("Suspend", "Reboot", "Shutdown", "Logout")
 POWER_BUTTON_SESSION_RULES = (
     "type='method_call',interface='org.gnome.Shell',member='GrabAccelerators'",
     "type='method_return'",
@@ -804,6 +804,10 @@ POWER_BUTTON_SESSION_RULES = (
     "type='signal',interface='org.gnome.Shell',member='AcceleratorActivated'",
     *(f"type='method_call',interface='org.gnome.SessionManager',member='{member}'"
       for member in END_SESSION_METHODS),
+    "type='method_call',interface='org.gnome.SessionManager',member='RegisterClient'",
+    "type='method_call',interface='org.gnome.SessionManager',member='UnregisterClient'",
+    "type='signal',interface='org.gnome.SessionManager.ClientPrivate'",
+    "type='method_call',interface='org.gnome.SessionManager.ClientPrivate',member='EndSessionResponse'",
     "type='method_call',interface='org.gnome.SessionManager.EndSessionDialog'",
     "type='signal',interface='org.gnome.SessionManager.EndSessionDialog'")
 # logind power requests, their error replies and logind's own announcement
@@ -944,6 +948,7 @@ def dbus_monitor_messages(text):
                 destination = header.get("destination")
                 messages.append({"index": len(messages), "type": kind, "sender": header.get("sender"),
                                  "destination": None if destination in (None, "(null") else destination,
+                                 "path": header.get("path"),
                                  "serial": header.get("serial"), "reply_serial": header.get("reply_serial"),
                                  "interface": header.get("interface"), "member": header.get("member"),
                                  "error_name": header.get("error_name"), "args": block[1:]})
@@ -1039,10 +1044,16 @@ def power_button_observe():
                    for m in session if m["type"] == "method call"
                    and m["interface"] == "org.gnome.SessionManager" and m["member"] in END_SESSION_METHODS]
     shutdowns = [request for request in end_session if request["member"] == "Shutdown"]
+    # Open(type, timestamp, seconds, inhibitors): dbus-monitor prints the array
+    # over several lines, flushed one by one, so an Open counts only once its
+    # array is closed.
     dialog = [{"index": m["index"], "type": m["type"], "sender": m["sender"], "destination": m["destination"],
-               "member": m["member"], "args": m["args"][:3]}
+               "member": m["member"], "args": m["args"][:3],
+               "inhibitors": [arg[len('object path "'):-1] for arg in m["args"][3:]
+                              if arg.startswith('object path "')]}
               for m in session if m["interface"] == "org.gnome.SessionManager.EndSessionDialog"
-              and m["type"] in ("method call", "signal")]
+              and m["type"] in ("method call", "signal")
+              and (m["member"] != "Open" or m["args"][-1:] == ["]"])]
     power_calls = [{"index": m["index"], "member": m["member"], "sender": m["sender"],
                     "sender_pid": system_bus_pid(m["sender"]), "args": m["args"][:1],
                     "reply": reply_of(system_replies, m)}
@@ -1053,6 +1064,11 @@ def power_button_observe():
     layers = json.loads(STATE.read_text()).get("layers")
     return {"session_count": len(session), "system_count": len(system), "grabs": grabs,
             "activations": activations, "end_session": end_session, "shutdowns": shutdowns, "dialog": dialog,
+            "client_signals": [{"index": m["index"], "type": m["type"], "sender": m["sender"],
+                                "destination": m["destination"], "path": m.get("path"),
+                                "member": m["member"], "args": m["args"][:2]}
+                               for m in session if m["interface"] == "org.gnome.SessionManager.ClientPrivate"
+                               and m["type"] in ("method call", "signal")],
             "system": power_calls,
             "media_keys": gsd_plugin_row("MediaKeys"), "inhibitors": logind_inhibitors(),
             "prepare": [{"index": m["index"], "member": m["member"], "args": m["args"][:1]}
@@ -1192,6 +1208,171 @@ def power_button_block(mode):
             raise RuntimeError("fixture shutdown block inhibitor was not released")
         time.sleep(0.1)
     return {"released": True}
+
+
+ACCOUNTS_REALNAME_STATE = pathlib.Path("/run/tuna-vm-accounts-realname.json")
+ACCOUNTS_REALNAME_MODES = {"proof": "Tuna Proof", "live": "Tuna Live"}
+END_SESSION_CLIENT_STATE = pathlib.Path("/run/tuna-vm-end-session-client.json")
+END_SESSION_CLIENT_LOG = pathlib.Path(RUNTIME, "tuna-vm-end-session-client.log")
+SESSION_INHIBITOR_PATH = r"/org/gnome/SessionManager/Inhibitor[0-9]+"
+
+
+def read_real_name(user_path):
+    return json.loads(call("busctl", "--system", "--json=short", "get-property", "org.freedesktop.Accounts",
+                           user_path, "org.freedesktop.Accounts.User", "RealName"))["data"]
+
+
+def set_real_name(user_path, name):
+    """Return only once AccountsService itself reports `name`, so what the
+    lane reads next is judged against the new record, never the old one."""
+    call("busctl", "--system", "call", "org.freedesktop.Accounts", user_path,
+         "org.freedesktop.Accounts.User", "SetRealName", "s", name)
+    deadline = time.monotonic() + 5
+    while read_real_name(user_path) != name:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("AccountsService never reported the RealName it accepted")
+        time.sleep(0.1)
+
+
+def accounts_realname(mode):
+    """Set or restore the fixture user's real AccountsService RealName."""
+    if mode == "restore":
+        if ACCOUNTS_REALNAME_STATE.exists():
+            saved = json.loads(ACCOUNTS_REALNAME_STATE.read_text())
+            set_real_name(saved["path"], saved["real_name"])
+            ACCOUNTS_REALNAME_STATE.unlink()
+        return {"mode": "restore"}
+    if mode not in ACCOUNTS_REALNAME_MODES:
+        raise ValueError("unknown accounts realname mode")
+    user_path = shlex.split(call("busctl", "--system", "call", "org.freedesktop.Accounts",
+                                 "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
+                                 "FindUserByName", "s", OWNER.pw_name))[1]
+    if not ACCOUNTS_REALNAME_STATE.exists():
+        original = read_real_name(user_path)
+        ACCOUNTS_REALNAME_STATE.write_text(json.dumps({"path": user_path, "real_name": original}))
+    set_real_name(user_path, ACCOUNTS_REALNAME_MODES[mode])
+    return {"mode": mode}
+
+
+def end_session_client_start():
+    """Register a session-bus client objecting to QueryEndSession (#1210)."""
+    if END_SESSION_CLIENT_STATE.exists():
+        raise RuntimeError("end-session client already started")
+    if END_SESSION_CLIENT_LOG.exists():
+        END_SESSION_CLIENT_LOG.unlink()
+    script = r"""
+import json, pathlib, sys
+from gi.repository import Gio, GLib
+log_path = pathlib.Path(sys.argv[1])
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def note(entry):
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+existing = list(bus.call_sync(
+    "org.gnome.SessionManager", "/org/gnome/SessionManager",
+    "org.gnome.SessionManager", "GetClients", None,
+    GLib.VariantType.new("(ao)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0])
+client_path = bus.call_sync(
+    "org.gnome.SessionManager", "/org/gnome/SessionManager",
+    "org.gnome.SessionManager", "RegisterClient",
+    GLib.Variant("(ss)", ("org.tuna.EndSessionProof", "")),
+    GLib.VariantType.new("(o)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+def on_signal(_conn, _sender, _path, _iface, member, params):
+    if member == "QueryEndSession":
+        flags = params.unpack()[0]
+        note({"event": "query", "flags": flags})
+        bus.call_sync(
+            "org.gnome.SessionManager", client_path,
+            "org.gnome.SessionManager.ClientPrivate", "EndSessionResponse",
+            GLib.Variant("(bs)", (False, "Proof unsaved document")),
+            None, Gio.DBusCallFlags.NONE, 5000, None)
+    elif member == "CancelEndSession":
+        note({"event": "cancel"})
+bus.signal_subscribe(
+    "org.gnome.SessionManager", "org.gnome.SessionManager.ClientPrivate",
+    None, client_path, None, Gio.DBusSignalFlags.NONE, on_signal)
+note({"event": "ready", "client_path": client_path, "existing_clients": existing})
+GLib.MainLoop().run()
+"""
+    proc = subprocess.Popen(
+        ["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
+         f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus", sys.executable, "-c", script,
+         str(END_SESSION_CLIENT_LOG)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    deadline = time.monotonic() + 5
+    ready = None
+    while time.monotonic() < deadline:
+        if END_SESSION_CLIENT_LOG.exists():
+            lines = [line for line in END_SESSION_CLIENT_LOG.read_text().splitlines() if line.strip()]
+            if lines:
+                ready = json.loads(lines[0])
+                break
+        if proc.poll() is not None:
+            raise RuntimeError("end-session proof client exited before registering")
+        time.sleep(0.1)
+    if not ready or ready.get("event") != "ready":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        raise RuntimeError("end-session proof client never became ready")
+    state = {"pid": proc.pid, "client_path": ready["client_path"],
+             "existing_clients": ready["existing_clients"]}
+    END_SESSION_CLIENT_STATE.write_text(json.dumps(state))
+    return state
+
+
+def end_session_client_observe(*paths):
+    """The client's signals, and what each inhibitor in `paths` answers. The
+    paths are those EndSessionDialog.Open was given: a client's refusal is
+    exported for that one dialog and GetInhibitors never lists it."""
+    if not all(re.fullmatch(SESSION_INHIBITOR_PATH, path) for path in paths):
+        raise ValueError("not a session inhibitor path")
+    saved = json.loads(END_SESSION_CLIENT_STATE.read_text())
+    events = [json.loads(line) for line in END_SESSION_CLIENT_LOG.read_text().splitlines() if line.strip()]
+    probe = r"""
+import json, sys
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+rows = []
+for path in sys.argv[1:]:
+    def ask(method):
+        try:
+            return bus.call_sync(
+                "org.gnome.SessionManager", path,
+                "org.gnome.SessionManager.Inhibitor", method, None,
+                None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        except GLib.Error:
+            return None
+    rows.append({"path": path, "app_id": ask("GetAppId"), "reason": ask("GetReason"),
+                 "flags": ask("GetFlags"), "client_id": ask("GetClientId")})
+print(json.dumps(rows))
+"""
+    inhibitors = json.loads(call(sys.executable, "-c", probe, *paths, user=True))
+    return {"client_path": saved["client_path"], "existing_clients": saved["existing_clients"],
+            "events": events, "inhibitors": inhibitors}
+
+
+def end_session_client_stop():
+    """Unregister and stop the QueryEndSession proof client."""
+    events = []
+    if END_SESSION_CLIENT_LOG.exists():
+        events = [json.loads(line) for line in END_SESSION_CLIENT_LOG.read_text().splitlines() if line.strip()]
+    if END_SESSION_CLIENT_STATE.exists():
+        saved = json.loads(END_SESSION_CLIENT_STATE.read_text())
+        call("gdbus", "call", "--session", "--dest", "org.gnome.SessionManager",
+             "--object-path", "/org/gnome/SessionManager",
+             "--method", "org.gnome.SessionManager.UnregisterClient", saved["client_path"],
+             user=True, check=False)
+        try:
+            os.killpg(saved["pid"], signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        END_SESSION_CLIENT_STATE.unlink()
+    if END_SESSION_CLIENT_LOG.exists():
+        END_SESSION_CLIENT_LOG.unlink()
+    return {"stopped": True, "events": events}
 
 
 def power_button_stop():
@@ -3754,6 +3935,17 @@ print(json.dumps(result))
             raise ValueError("power button action requires exactly one fixed argument")
         result = {"power-button-chassis": power_button_chassis, "power-button-action": power_button_action,
                   "power-button-block": power_button_block}[action](sys.argv[2])
+    elif action == "accounts-realname":
+        if len(sys.argv) != 3:
+            raise ValueError("accounts-realname requires one fixed mode")
+        result = accounts_realname(sys.argv[2])
+    elif action == "end-session-client-observe":
+        result = end_session_client_observe(*sys.argv[2:])
+    elif action in ("end-session-client-start", "end-session-client-stop"):
+        if len(sys.argv) != 2:
+            raise ValueError("end-session-client action takes no arguments")
+        result = {"end-session-client-start": end_session_client_start,
+                  "end-session-client-stop": end_session_client_stop}[action]()
     elif action == "logout":
         # The published lane's Log Out: the compositor's org.gnome.SessionManager
         # Logout(1), no confirmation, which ends the compositor (the session

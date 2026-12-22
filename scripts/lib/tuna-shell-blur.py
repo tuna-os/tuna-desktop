@@ -4,13 +4,13 @@
 Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
-off-overview, on, overview, near, on-again and off-again (run-shell.sh),
-plus datemenu, banner, banner-off, osk, osk-off and osk-disabled,
-shell-compositor.log (with the shell's WAYLAND_DEBUG=client requests)
-and shell-off.offset (its size when the key was set). The wallpaper is one-pixel black and white columns at scale
-1, so a bar pixel shows whether the blur covers it: unblurred, neighbours
-differ by the stripes' full step through the bar's tint; blurred, they
-average out.
+off-overview, on, overview, near, on-again, parts, parts-menu and off-again
+(run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off, osk,
+osk-off and osk-disabled, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
+requests) and shell-off.offset (its size when the key was set). The
+wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
+shows whether the blur covers it: unblurred, neighbours differ by the
+stripes' full step through the bar's tint; blurred, they average out.
 
 Appends to OUT/assertions.txt and writes OUT/shell-report.json:
   G-SHELL-BLUR-OFF    with the key unset (GNOME 51's default) the shell
@@ -33,6 +33,13 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       and white text keeps 4.5:1 on it; Blur my
                       Shell's popup blur-notifications false removes the
                       region
+  G-SHELL-BLUR-PART-STYLES the panel and its date-menu popup render their
+                      distinct red and green Blur my Shell pipelines
+  G-SHELL-BLUR-DIALOG the run dialog's full-screen layer commits a region
+                      covering all of it, the stripes beside its card are
+                      smoothed under the vignette (against dialog-off, dimmed
+                      alike) and white text keeps 4.5:1 on the card;
+                      blur-behind-dialogs false leaves the card's region alone
   G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
                       behind its keyless margins are blurred, with white
                       text at 4.5:1; blur-keyboard false, and disabling the
@@ -47,7 +54,10 @@ from pathlib import Path
 
 from PIL import Image
 
-STEPS = ("off", "off-overview", "on", "overview", "near", "on-again", "off-again")
+STEPS = (
+    "off", "off-overview", "on", "overview", "near", "on-again", "parts",
+    "parts-menu", "off-again",
+)
 # A bar pixel this dark is GNOME's opaque black bar (no glyph near it).
 BLACK = 8
 # Mean step between neighbouring pixels: blurred stripes stay under it,
@@ -81,7 +91,8 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off", "osk", "osk-off", "osk-disabled")
+EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
+         "dialog", "dialog-off", "osk", "osk-off", "osk-disabled")
 
 
 def luminance(value):
@@ -125,6 +136,32 @@ def region_stats(image, rects, median=False):
         steps.sort()
         return steps[len(steps) // 2], greys[len(greys) // 2]
     return sum(steps) / len(steps), greys[len(greys) // 2]
+
+
+def median_rgb(image, rects, inset=4):
+    channels = [[], [], []]
+    for x, y, width, height in rects:
+        for row in range(y + inset, y + height - inset):
+            for col in range(x + inset, x + width - inset):
+                pixel = image.getpixel((col, row))
+                for channel in range(3):
+                    channels[channel].append(pixel[channel])
+    if not channels[0]:
+        return None
+    return tuple(sorted(channel)[len(channel) // 2] for channel in channels)
+
+
+def part_styles_ok(panel_rgb, popup_rgb):
+    """Whether the bar shows a red backdrop and the popup a green one,
+    through the shell's own tints (blur.rs): the bar's 72% black leaves
+    pure red at (71, 0, 0), the menu's 80% #36363a pure green at
+    (43, 94, 46). Untinted stripes give greys: about 36 and 69."""
+    if panel_rgb is None or popup_rgb is None:
+        return False
+    red, green, blue = panel_rgb
+    bar = red >= 50 and max(green, blue) <= 20
+    red, green, blue = popup_rgb
+    return bar and green >= 80 and max(red, blue) <= 60
 
 
 def keyboard_margins(rect):
@@ -171,6 +208,58 @@ def judge_osk(on_meta, off_meta, disabled_meta, on, off, disabled, plain):
             f"grey {grey}), and blur-keyboard false removes the region from the keyboard still "
             f"showing (shown {shown[1]}, opaque grey {off_grey}), as does disabling the blur live "
             f"(shown {shown[2]}, opaque grey {disabled_grey})")
+    return ok, report, text
+
+
+def covers(layer):
+    """Whether a layer's blur region covers its whole surface. The
+    rectangles of a Wayland region do not overlap."""
+    _, _, width, height = layer["rect"]
+    region = layer.get("blur_region") or []
+    return sum((max(0, min(x + w, width) - max(x, 0)) * max(0, min(y + h, height) - max(y, 0)))
+               for x, y, w, h in region) >= width * height
+
+
+def dialog_sides(rect):
+    """The outer eighths of a modal dialog's full-screen layer, half its
+    height: clear of the bar above and of the card in the middle."""
+    x, y, width, height = rect
+    return [[x, y + height // 4, width // 8, height // 2],
+            [x + width - width // 8, y + height // 4, width // 8, height // 2]]
+
+
+def judge_dialog(on_meta, off_meta, on, off):
+    """G-SHELL-BLUR-DIALOG: (passed, report, text) from the dialog and
+    dialog-off layers and frames. The vignette dims the stripes in both, so
+    the blurred ones are held to the sharp ones over the same rectangles,
+    not to the undimmed SHARP. The card is where its own region remains
+    with the backdrop's switch off."""
+    layers = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-run-dialog"]
+              for meta in (on_meta, off_meta)]
+    shown = [len(found) == 1 for found in layers]
+    full = [ok and covers(found[0]) for ok, found in zip(shown, layers)]
+    sides = dialog_sides(layers[0][0]["rect"]) if shown[0] else []
+    card = regions_of(off_meta, "tuna-run-dialog")
+    clear = not any(cx < x + w and x < cx + cw and cy < y + h and y < cy + ch
+                    for cx, cy, cw, ch in card for x, y, w, h in sides)
+    step, _ = region_stats(on, sides)
+    off_step, _ = region_stats(off, sides)
+    _, grey = region_stats(on, card)
+    report = {"shown": shown[0], "shown_when_off": shown[1],
+              "regions": regions_of(on_meta, "tuna-run-dialog"), "regions_when_off": card,
+              "covers_the_layer": full[0], "covers_the_layer_when_off": full[1],
+              "sides": sides, "mean_step": step, "off_mean_step": off_step,
+              "card_median_grey": grey}
+    ok = all(shown) and full[0] and not full[1] and bool(card) and clear \
+        and step is not None and off_step is not None \
+        and off_step > SMOOTH and step < off_step / 8 \
+        and grey is not None and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"the run dialog's layer commits a blur region covering all of it ({full[0]}), the "
+            f"dimmed stripes beside its card are blurred (mean step {round(step or 0, 2)} against "
+            f"{round(off_step or 0, 2)} with blur-behind-dialogs false), white text keeps "
+            f"{TEXT_CONTRAST}:1 on the card (median grey {grey}), and the switch leaves the dialog "
+            f"showing ({shown[1]}) with its card's region alone ({len(card)} rectangles, covering "
+            f"the layer {full[1]})")
     return ok, report, text
 
 
@@ -305,6 +394,35 @@ def main():
             f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
             f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
             f"{banner_grey}) and the switch removes the region")
+    panel_style = panel_of(extra_meta["parts"])
+    panel_rgb = median_rgb(
+        Image.open(out / "shell-parts.png").convert("RGB"),
+        [[column, 4, 1, panel_style["rect"][3] - 8] for column in columns],
+        inset=0,
+    ) if panel_style and columns else None
+    part_popups = [popup for layer in extra_meta["parts-menu"]["layers"]
+                   for popup in layer.get("popups", []) if popup.get("blur_region")]
+    popup_rects = [
+        [popup["origin"][0] + x, popup["origin"][1] + y, width, height]
+        for popup in part_popups
+        for x, y, width, height in popup["blur_region"]
+    ]
+    popup_rgb = median_rgb(
+        Image.open(out / "shell-parts-menu.png").convert("RGB"), popup_rects
+    )
+    report["part_styles"] = {
+        "panel_median_rgb": panel_rgb,
+        "popup_median_rgb": popup_rgb,
+    }
+    parts_ok = len(columns) >= 200 and len(part_popups) == 1 \
+        and part_styles_ok(panel_rgb, popup_rgb)
+    verdict("G-SHELL-BLUR-PART-STYLES", parts_ok,
+            f"the panel's own pipeline renders red (median RGB {panel_rgb}) while its date-menu "
+            f"popup's distinct pipeline renders green (median RGB {popup_rgb})")
+    dialog_ok, report["dialog"], dialog_text = judge_dialog(
+        extra_meta["dialog"], extra_meta["dialog-off"],
+        extra_img["dialog"], extra_img["dialog-off"])
+    verdict("G-SHELL-BLUR-DIALOG", dialog_ok, dialog_text)
     osk_ok, report["osk"], osk_text = judge_osk(
         extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],

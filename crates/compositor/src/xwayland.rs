@@ -583,6 +583,7 @@ pub fn on_xwayland_event(
                         eprintln!("tuna-compositor: xwayland: XSETTINGS not released: {error}");
                     }
                     runtime.state_mut().xwm = Some(xwm);
+                    runtime.state_mut().offer_selections_to_x11();
                     runtime.set_x11_display(display_number);
                     crate::session_services::x11_display_ready(display_number);
                     eprintln!(
@@ -607,6 +608,9 @@ pub fn on_xwayland_event(
 
 #[cfg(feature = "xwayland")]
 mod handlers {
+    use std::os::fd::OwnedFd;
+
+    use smithay::wayland::selection::SelectionTarget;
     use smithay::wayland::xwayland_shell::XWaylandShellHandler;
     use smithay::xwayland::xwm::{Reorder, X11Surface, X11Window, XwmHandler, XwmId};
     use smithay::xwayland::X11Wm;
@@ -881,6 +885,42 @@ mod handlers {
 
                 fn bell(&mut self, _xwm: XwmId, window: Option<X11Window>, time: u32) {
                     push($state(self), X11ManagerEvent::Bell { window, time });
+                }
+
+                // Mutter bridges selections for every X11 client, focused
+                // or not (`crate::x11_selection`).
+                fn allow_selection_access(&mut self, _xwm: XwmId, _ty: SelectionTarget) -> bool {
+                    true
+                }
+
+                fn send_selection(
+                    &mut self,
+                    _xwm: XwmId,
+                    ty: SelectionTarget,
+                    mime_type: String,
+                    fd: OwnedFd,
+                ) {
+                    $state(self).send_selection_to_x11(ty, mime_type, fd);
+                }
+
+                // Password managers mark a secret with a target that is
+                // not shaped like a mime type.
+                fn is_selection_mime_type(&mut self, _xwm: XwmId, target: &str) -> bool {
+                    target.contains('/')
+                        || crate::clipboard_history::SENSITIVE_TYPES.contains(&target)
+                }
+
+                fn new_selection(
+                    &mut self,
+                    _xwm: XwmId,
+                    ty: SelectionTarget,
+                    mime_types: Vec<String>,
+                ) {
+                    $state(self).x11_selection_taken(ty, mime_types);
+                }
+
+                fn cleared_selection(&mut self, _xwm: XwmId, ty: SelectionTarget) {
+                    $state(self).x11_selection_cleared(ty);
                 }
             }
         };

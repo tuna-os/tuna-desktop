@@ -90,6 +90,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [testing.md](testing.md) — every CI check run locally: `just` recipes,
   lane selection, nested proofs, the Marlin VM lane, the ledger check,
   stress and fuzzing.
+- [agent-testing.md](agent-testing.md) — drive a headless session from an
+  agent or a script: snapshots, clicks by name, screenshots, MCP, Playwright.
 - [test-strategy.md](test-strategy.md) — verification layers and required
   journeys. Read when deciding how a requirement is proved.
 - [requirements.md](requirements.md) — parent requirements R1–R16 used for
@@ -300,6 +302,8 @@ format. Architecture decisions are recorded there, not in other documents.
   capture grant lifecycle. Proposed.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
+- [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
+  the compositor's main loop. Accepted.
 
 Design proposals, not yet decisions:
 

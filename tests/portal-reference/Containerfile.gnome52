@@ -1,0 +1,14 @@
+# GNOME 52's portal backend (xdg-desktop-portal-gnome main, #1636) over the
+# GNOME 51 reference: compositor admission takes only the root-owned
+# /usr/libexec/xdg-desktop-portal-gnome, so it replaces the packaged one.
+# Replace the pinned commit by the 52 package once Fedora ships it.
+FROM localhost/tuna-portal-reference
+RUN dnf -y --setopt=install_weak_deps=False install gcc git-core gettext meson glib2-devel wayland-devel 'pkgconfig(fontconfig)' 'pkgconfig(gnome-bg-4)' 'pkgconfig(gnome-desktop-4)' 'pkgconfig(gsettings-desktop-schemas)' 'pkgconfig(gtk4)' 'pkgconfig(gtk4-unix-print)' 'pkgconfig(gtk4-wayland)' 'pkgconfig(gtk4-x11)' 'pkgconfig(libadwaita-1)' 'pkgconfig(x11)' 'pkgconfig(xdg-desktop-portal)' && dnf clean all
+ARG XDP_GNOME_COMMIT=bae15b895154a6d111989163600c10fd59adac20
+RUN git init -q /src && cd /src && \
+    git fetch -q --depth=1 https://gitlab.gnome.org/GNOME/xdg-desktop-portal-gnome.git "$XDP_GNOME_COMMIT" && \
+    git checkout -q --detach FETCH_HEAD && \
+    meson setup build --prefix=/usr --libexecdir=libexec -Dsystemd=disabled && \
+    meson install -C build && \
+    git rev-parse HEAD > /usr/share/xdg-desktop-portal-gnome-commit && \
+    rm -rf /src

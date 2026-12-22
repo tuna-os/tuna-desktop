@@ -7,6 +7,9 @@
   capability's status and the tests that prove it.
 - [docs/testing.md](docs/testing.md) runs every CI check locally
   (`just check`, `just proof <name>`) and explains lane selection.
+- [docs/agent-testing.md](docs/agent-testing.md) drives a headless session
+  (`scripts/tuna-agent start`, `snapshot`, `click button:System`,
+  `screenshot`): use it to see a bug or a change for yourself.
 - Current behaviour comes from the code, tests, `.github/workflows/ci.yml`
   and `scripts/`; when a document disagrees, fix the document.
 - Every feature pull request adds unit tests and an integration gate: an

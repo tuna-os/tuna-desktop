@@ -16,10 +16,11 @@ The register distinguishes decided choices from remaining release gates. Record 
 | Production lock/auth and portal/capture grant lifecycle | 004 implementation | Proposed (#1162); owner decision pending ([0011](0011-lock-auth-and-capture-grant-lifecycle.md)). 1.0 release blocker until decided |
 | Out-of-process panel applet contract (first slice of spek 005) | 005 extensions | Proposed (#1364); owner decision pending ([0012](0012-out-of-process-panel-applet-contract.md)). Post-1.0 |
 | Coding-agent access to desktop settings (skill and allowlisted MCP server) | #1914 | Proposed; owner decision pending ([0013](0013-coding-agent-tools.md)) |
-| Extension broker outside the shell, so extensions survive shell restarts | 005 extensions | Proposed (#1902); owner decision pending ([0014](0014-extension-broker-process.md)); link prototype in `tuna-extension`, not wired into the shell |
+| Extension broker outside the shell, so extensions survive shell restarts | 005 extensions | Proposed (#1902); owner decision pending; standalone `tuna-extension-broker` exists in `tuna-extension`, initial link inherited on broker stdin and fresh shell connections accepted on the session reconnect socket, not wired into the shell ([0014](0014-extension-broker-process.md)) |
 | Settings compatibility map and notification/service ownership | 002/004 | Open; blocks truthful integration behavior |
 | Tiling requirement for 1.0 | Release scope review | Proposed later; promote only by evidence-backed scope change |
 | Package/session upgrade rollback per distro | 006 release | Open; blocks daily-driver release |
 | Performance regression thresholds | 006 release; #315 | Decided: GNOME-relative budgets that only ratchet tighter ([0009](0009-performance-regression-budgets.md)) |
+| Hardware cursor off the compositor main loop: KMS cursor plane, then an input thread | #1931; #1045 step 1 | Accepted; mechanism revisable ([0015](0015-off-main-loop-hardware-cursor.md)); the plane is behind `TUNA_HW_CURSOR=1`, the thread and stall proof are open |
 | Monorepo vs split-off repos | All | Decided: monorepo, preserve seams ([004](0004-no-split-preserve-seams.md)) |
 | v1 beta track, all-TunaOS v1 scope, waived GPU/power comparison, emulated proof for device-only rows | 006 release; v1 definition | Decided ([0008](0008-v1-beta-track-and-release-scope.md)) |

@@ -19,6 +19,7 @@ gtk-shell	assertions.txt	A11Y-PANEL
 gtk-shell	assertions.txt	A11Y-QS
 gtk-shell	assertions.txt	G-A11Y-BOUNCE
 gtk-shell	assertions.txt	G-A11Y-DWELL
+gtk-shell	assertions.txt	G-A11Y-DWELL-CHOOSER
 gtk-shell	assertions.txt	G-A11Y-KEYMAP
 gtk-shell	assertions.txt	G-A11Y-MENU-CLOSE-STABLE
 gtk-shell	assertions.txt	G-A11Y-MENU-RESTART
@@ -53,6 +54,7 @@ gtk-shell	assertions.txt	G-CAPTURE-REVOKE
 gtk-shell	assertions.txt	G-CENTER-NEW-WINDOWS
 gtk-shell	assertions.txt	G-CLIPBOARD-PERSIST
 gtk-shell	assertions.txt	G-CLOCK-DAMAGE
+gtk-shell	assertions.txt	G-CLOSE-DIALOG
 gtk-shell	assertions.txt	G-CTRL-ALT-TAB
 gtk-shell	assertions.txt	G-CURSOR-FRAME
 gtk-shell	assertions.txt	G-CURSOR-SCALE
@@ -88,6 +90,7 @@ gtk-shell	assertions.txt	G-END-SESSION-REALNAME
 gtk-shell	assertions.txt	G-END-SESSION-RESTART
 gtk-shell	assertions.txt	G-END-SESSION-USERS
 gtk-shell	assertions.txt	G-EXT-RESTORE
+gtk-shell	assertions.txt	G-EXTENSION-BROKER
 gtk-shell	assertions.txt	G-EXTENSIONS
 gtk-shell	assertions.txt	G-EXTENSIONS-CRASH-GUARD
 gtk-shell	assertions.txt	G-FOCUS-AUTORAISE
@@ -235,6 +238,8 @@ gtk-shell	assertions.txt	G-QS-CAFFEINE
 gtk-shell	assertions.txt	G-QS-DARK
 gtk-shell	assertions.txt	G-QS-DIM-ALL
 gtk-shell	assertions.txt	G-QS-DIM-OPAQUE
+gtk-shell	assertions.txt	G-QS-EDIT
+gtk-shell	assertions.txt	G-QS-EDIT-RESTART
 gtk-shell	assertions.txt	G-QS-EXTERNAL-SYNC
 gtk-shell	assertions.txt	G-QS-INPUT-MENU
 gtk-shell	assertions.txt	G-QS-LOCATION
@@ -242,6 +247,7 @@ gtk-shell	assertions.txt	G-QS-LOCATION-ABSENT
 gtk-shell	assertions.txt	G-QS-MENU-KEY
 gtk-shell	assertions.txt	G-QS-MIC
 gtk-shell	assertions.txt	G-QS-MIC-EVENT
+gtk-shell	assertions.txt	G-QS-MIC-FEEDBACK
 gtk-shell	assertions.txt	G-QS-NIGHT
 gtk-shell	assertions.txt	G-QS-OPEN
 gtk-shell	assertions.txt	G-QS-POWER
@@ -282,7 +288,9 @@ gtk-shell	assertions.txt	G-SCROLL-OVERVIEW
 gtk-shell	assertions.txt	G-SCROLL-ROUNDED
 gtk-shell	assertions.txt	G-SCROLL-SELECTION
 gtk-shell	assertions.txt	G-SCROLL-SETTING
+gtk-shell	assertions.txt	G-SCROLL-SIZES
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
+gtk-shell	assertions.txt	G-SCROLL-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-SWITCHER
 gtk-shell	assertions.txt	G-SCROLL-TABS
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
@@ -544,6 +552,8 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-MAXTRIES
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-HYGIENE
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-MULTISTEP
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-NO-PRINTS
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-curtain/assertions.txt	LOCK-CURTAIN
 gtk-shell	lock-idle-frames/assertions.txt	LOCK-IDLE-FRAMES
@@ -552,7 +562,10 @@ gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-SETTINGS
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-WRITEBACK
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-ZOOM
 gtk-shell	magnifier/assertions.txt	M-ATSPI-FOCUS
+gtk-shell	magnifier/assertions.txt	M-BRIGHTNESS
+gtk-shell	magnifier/assertions.txt	M-CARET
 gtk-shell	magnifier/assertions.txt	M-CLICK
+gtk-shell	magnifier/assertions.txt	M-CONTRAST
 gtk-shell	magnifier/assertions.txt	M-CROSSHAIRS
 gtk-shell	magnifier/assertions.txt	M-CURSOR
 gtk-shell	magnifier/assertions.txt	M-DISABLE
@@ -564,6 +577,7 @@ gtk-shell	magnifier/assertions.txt	M-LIVE
 gtk-shell	magnifier/assertions.txt	M-LOCK
 gtk-shell	magnifier/assertions.txt	M-NOPANIC
 gtk-shell	magnifier/assertions.txt	M-OFF
+gtk-shell	magnifier/assertions.txt	M-SATURATION
 gtk-shell	magnifier/assertions.txt	M-SETTINGS
 gtk-shell	magnifier/assertions.txt	M-TRACK
 gtk-shell	magnifier/assertions.txt	M-ZOOM
@@ -574,11 +588,16 @@ gtk-shell	modal-dim/assertions.txt	MD-DIM
 gtk-shell	modal-dim/assertions.txt	MD-MOTION
 gtk-shell	modal-dim/assertions.txt	MD-NATIVE
 gtk-shell	modal-dim/assertions.txt	MD-OVERLAP
+gtk-shell	modal-dim/assertions.txt	MD-OVERVIEW
 gtk-shell	modal-dim/assertions.txt	MD-PREFERENCE
 gtk-shell	modal-dim/assertions.txt	MD-UNDIM
+gtk-shell	modal-dim/assertions.txt	MD-X11
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-COVER-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-MIGRATE
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
@@ -604,6 +623,7 @@ gtk-shell	osk/assertions.txt	G-OSK-SHOW
 gtk-shell	osk/assertions.txt	G-OSK-SLIDE
 gtk-shell	osk/assertions.txt	G-OSK-TYPE
 gtk-shell	osk/assertions.txt	G-OSK-WORD-DELETE
+gtk-shell	osk/assertions.txt	G-OSK-X11
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-FRACTIONAL
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-RTL
@@ -701,6 +721,7 @@ gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL
 gtk-shell	slow-portal/assertions.txt	P-SHELL-NAME
 gtk-shell	slow-portal/assertions.txt	P-SLOW-PORTAL
+gtk-shell	sound-alerts/assertions.txt	G-QS-MIC-FEEDBACK
 gtk-shell	sound-alerts/assertions.txt	G-QS-VOLUME-FEEDBACK
 gtk-shell	sound-alerts/assertions.txt	G-SHELL-CAIRO
 gtk-shell	sound-alerts/assertions.txt	G-SOUND-ALERT-THEME
@@ -809,6 +830,7 @@ tuna-deb-installed-proof	controls/assertions.txt	A11Y-PANEL
 tuna-deb-installed-proof	controls/assertions.txt	A11Y-QS
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-BOUNCE
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-DWELL
+tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-DWELL-CHOOSER
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-KEYMAP
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-MOUSEKEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-SECONDARY
@@ -841,6 +863,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-CAPTURE-REVOKE
 tuna-deb-installed-proof	controls/assertions.txt	G-CENTER-NEW-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-CLIPBOARD-PERSIST
 tuna-deb-installed-proof	controls/assertions.txt	G-CLOCK-DAMAGE
+tuna-deb-installed-proof	controls/assertions.txt	G-CLOSE-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-CTRL-ALT-TAB
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-FRAME
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-SCALE
@@ -1023,6 +1046,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-CAFFEINE
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DARK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-ALL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-OPAQUE
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-EDIT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-EXTERNAL-SYNC
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-INPUT-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION
@@ -1030,6 +1054,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION-ABSENT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-MENU-KEY
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-MIC
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-MIC-EVENT
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-MIC-FEEDBACK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-NIGHT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-OPEN
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-POWER
@@ -1070,7 +1095,9 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-OVERVIEW
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-ROUNDED
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SIZES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE-FINGERS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL

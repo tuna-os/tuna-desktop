@@ -190,6 +190,14 @@ before decoding.
   tells the compositor a workspace key ran into the first (-1) or last (1)
   workspace, so it can bump the strip (#1726).
 - Corner tiling (0.85): appends `WorkspacePolicy::corner_tiling` (peers >=85).
+- Per-part blur (0.86): `CommandKind::SetBlurPartStyle { style: BlurPartStyle }`
+  (peers >=86) gives one shell part (`BlurPart`: panel, dash-to-dock, popup,
+  appfolder, applications) its sigma, brightness and `BlurEffects`; layer
+  surfaces are classed by namespace (`BlurPart::of_namespace`); a part never
+  sent keeps the `SetBlurStyle` look (#1945).
+- Quarter tiling keys (0.87): appends `WindowAction::ToggleTiledTopLeft`,
+  `ToggleTiledTopRight`, `ToggleTiledBottomLeft` and `ToggleTiledBottomRight`
+  (peers >=87, #1644).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

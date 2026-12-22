@@ -4,10 +4,11 @@
 
 Open Quick Settings and turn on **Scrolling**, or press **Super+Shift+T**.
 Every window in the session joins one strip of columns. Do the same again
-to go back to floating, and each window returns to its floating size and
-position. Both write `org.tuna.shell.strip enabled`, so the choice is
-kept across logins; `gsettings set org.tuna.shell.strip enabled true`
-works too. The mode applies to the whole session, not to one workspace.
+to go back to the previous layout, floating unless
+[Mosaic](experimental-modes.md) was on, and each window returns to its
+floating size and position. Both write `org.tuna.shell.wm layout-mode`, so
+the choice is kept across logins;
+`gsettings set org.tuna.shell.wm layout-mode scrolling` works too. The mode applies to the whole session, not to one workspace.
 
 The focused column is marked as PaperWM marks it: a translucent rounded
 rectangle in the accent colour, 10px outside the window and behind it,
@@ -26,6 +27,8 @@ In the strip:
 | Super+Shift+= / Super+Shift+- | The same for the height of a window in a shared column |
 | Super+R / Super+Alt+R | Step the focused column through 1/3, 1/2 and 2/3 of the work area |
 | Super+Shift+R / Super+Alt+Shift+R | Step a shared column's window through those heights |
+| Super+Ctrl+Shift+R | The same (niri `switch-preset-window-height`; with Alt: backwards) |
+| Super+Ctrl+R | Give a shared column's window its automatic height back (niri `reset-window-height`) |
 | Super+Left / Super+Right, Super+, / Super+. | Focus the column to the left or right |
 | Super+Shift or Super+Ctrl with those | Move the focused column |
 | Super+Home / Super+End | Focus the first or last column |
@@ -40,6 +43,8 @@ In the strip:
 | Super+wheel down / up | Focus the next or previous workspace, at most once per 150 ms (niri's `cooldown-ms=150`) |
 | Super+F | Give the focused column the full work-area width, or its width back (niri `maximize-column`) |
 | Super+C | Center the focused column, as far as the strip's ends allow (niri `center-column`) |
+| Super+Ctrl+F | Widen the focused column by what the other columns whole in view leave free, keeping them whole; alone in view, full width (niri `expand-column-to-available-width`) |
+| Super+Ctrl+C | Center the columns whole in view as one group, as far as the strip's ends allow (niri `center-visible-columns`) |
 
 Plain wheel and two-finger touchpad scrolling reach the window under the
 pointer in scroll mode, as in niri and GNOME
@@ -79,6 +84,13 @@ The floating layout, the overview and the lock screen keep GNOME 51's
 gestures unchanged. `gsettings set org.tuna.shell.strip touchpad-swipe gnome`
 keeps them in scroll mode too. niri itself has no option for its touchpad
 swipes.
+
+`org.tuna.shell.strip strip-swipe-fingers` sets how many fingers scroll the
+strip, as PaperWM's horizontal swipe setting does: `three` (the default),
+`four` or `disabled`
+([#2028](https://github.com/tuna-os/tuna-desktop/issues/2028)). A sideways
+swipe with any other number of fingers switches workspaces, GNOME's gesture.
+Up and down swipes do not change.
 
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
@@ -255,17 +267,23 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   keeps GNOME's modifier and buttons rather than niri's fixed Mod+RMB, so
   the two modes agree.
 
+As in niri, Super+Ctrl+F and Super+Ctrl+C count a column as whole only a gap
+or more from each edge of the view, and do nothing when the focused column is
+not. With `center-focused-column "always"`, Super+Ctrl+F gives full width and
+Super+Ctrl+C does nothing.
+
 Remaining differences: a lone window stays full height (niri lets a vertical
-resize shorten it, and has no reset bind here); the dragged window keeps its
+resize or a height preset shorten it); a double click on a resize edge does
+not reset the height or toggle full width
+([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)); centering
+stops at the strip's ends; the dragged window keeps its
 slot until the drop instead of leaving the layout, so both sides of that slot
 name it; dialogs cannot
 be moved or resized by pointer in scroll mode and fixed-size windows without
 a parent still take a column (niri floats both kinds and lets them be
-dragged); interactive sizes floor at 120×80px; tabbed columns have no drawn
-tab indicator, no click on it and no `default-column-display` option
-([#1667](https://github.com/tuna-os/tuna-desktop/issues/1667)), window height
-presets or `Mod+Ctrl+R` height reset
-([#1666](https://github.com/tuna-os/tuna-desktop/issues/1666)).
+dragged); interactive sizes floor at 120×80px; tabbed columns have no
+`default-column-display` or `tab-indicator` options, and a strip without gaps
+draws no tab indicator.
 
 ## Gaps against niri 26.04
 
@@ -276,13 +294,13 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | --- | --- | --- | --- |
 | Touchpad | three fingers: view (sideways), workspaces (up/down); four: overview | same, with the differences above | [#1648](https://github.com/tuna-os/tuna-desktop/issues/1648) |
 | Wheel | plain scrolling to the client; Mod+wheel binds | same | [#1652](https://github.com/tuna-os/tuna-desktop/issues/1652) |
-| Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand | presets, Super+F; no ±10% or expand | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
-| Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | pointer resize only | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
-| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C and `center-focused-column`, clamped to the strip's ends; no `always-center-single-column` | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
+| Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand, double click on a side edge toggles full width | presets, Super+F, Super+Minus/Equal, Super+Ctrl+F; no double-click edge action | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
+| Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize, all in shared columns only (a lone window stays full height); no double-click edge resets | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
+| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; `center-focused-column` as a setting; no `always-center-single-column` | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | presets, default width and gaps in `org.tuna.shell.strip`; no struts; the strip keeps click focus, so no scroll limit | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End | Super+arrows, Shift moves; Super+Home/End stay GNOME's workspace keys | by design |
-| Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down switch tabs; no drawn indicator, no `default-column-display` | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
+| Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |

@@ -12,14 +12,20 @@
 //! and focused; titles are read from the surface role data; stacking is
 //! insertion order with focus raising to top. All code here is original.
 
+mod accelerators;
 mod alive;
 mod attention;
+mod modifiers;
 mod mosaic;
+mod switcher;
 mod tablet_input;
 mod toplevel_drag;
 #[cfg(feature = "xwayland")]
 mod unmanaged;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_modal_tests;
 
+pub use mosaic::MosaicOverflow;
 use std::collections::{HashMap, HashSet};
 
 /// Fixed audio-key observations only; no arbitrary key or application data.
@@ -66,7 +72,7 @@ use smithay::{
     },
     desktop::{Window, WindowSurface},
     input::{
-        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, ModifiersState, XkbConfig},
+        keyboard::{xkb, FilterResult, KeyboardHandle, Keycode, XkbConfig},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -86,7 +92,9 @@ use crate::{
     xdg_session::{ToplevelState, WindowState},
     State, WindowRequest,
 };
-use tuna_shell_control::{switcher_keys, SwitcherAction, PANEL_HEIGHT};
+use accelerators::{accelerator_matches, accelerator_mods, AdmittedGrab};
+use modifiers::{builtin_opener, is_modifier};
+use tuna_shell_control::{SwitcherAction, PANEL_HEIGHT};
 
 /// Default floating size for a newly mapped window.
 const DEFAULT_WIDTH: i32 = 800;
@@ -487,6 +495,60 @@ pub enum SessionMode {
     Scroll,
 }
 
+/// The window layout the user chose (`org.tuna.shell.wm layout-mode`,
+/// #2039).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayoutMode {
+    /// GNOME's floating windows (the default).
+    #[default]
+    Windowed,
+    /// Mosaic, the experiment that arranges floating windows.
+    Mosaic,
+    /// Scroll mode's strip of columns.
+    Scrolling,
+}
+
+impl LayoutMode {
+    /// The GSettings nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Self::Windowed => "windowed",
+            Self::Mosaic => "mosaic",
+            Self::Scrolling => "scrolling",
+        }
+    }
+
+    /// Parse a nick; unknown values fall back to the default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "mosaic" => Self::Mosaic,
+            "scrolling" => Self::Scrolling,
+            _ => Self::Windowed,
+        }
+    }
+
+    /// The layout, and the one to go back to from scrolling, that the two
+    /// `enabled` keys `layout-mode` replaced asked for. Each is `None`
+    /// when the user never set it; with neither set there is nothing to
+    /// migrate. Scrolling took precedence over Mosaic.
+    pub fn migrate(strip: Option<bool>, mosaic: Option<bool>) -> Option<(Self, Self)> {
+        if strip.is_none() && mosaic.is_none() {
+            return None;
+        }
+        let under = if mosaic == Some(true) {
+            Self::Mosaic
+        } else {
+            Self::Windowed
+        };
+        let mode = if strip == Some(true) {
+            Self::Scrolling
+        } else {
+            under
+        };
+        Some((mode, under))
+    }
+}
+
 /// Floating window manager over one workspace.
 ///
 /// Owns the [`StateModel`] and the surface↔model index. The [`State`]
@@ -584,6 +646,15 @@ enum StripInsert {
     Tile { column: usize, tile: usize },
 }
 
+/// Neighbouring strip columns whole in the view together.
+struct WholeColumns {
+    /// Strip x of the first one's leading edge.
+    start: i32,
+    /// From there to the last one's trailing edge, gaps between included.
+    span: i32,
+    count: usize,
+}
+
 /// One laid-out strip column: its id, screen x (view offset applied),
 /// width, and each member's y and height.
 #[derive(Debug, Clone, PartialEq)]
@@ -593,6 +664,25 @@ struct StripColumnLayout {
     width: i32,
     tiles: Vec<(u64, i32, i32)>,
 }
+
+/// One tab of a tabbed column's indicator, where it is drawn this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabIndicator {
+    /// The member window this tab shows.
+    pub id: u64,
+    /// The segment on screen, in logical coordinates.
+    pub rect: Rectangle<i32, Logical>,
+    /// Whether this is the tab the column shows.
+    pub active: bool,
+    /// The column's opacity this frame ([`WindowManager::render_alpha`]).
+    pub alpha: f32,
+}
+
+/// niri's default `tab-indicator` width and its gap from the column.
+const TAB_INDICATOR_WIDTH: i32 = 4;
+const TAB_INDICATOR_MARGIN: i32 = 5;
+/// Space between two tabs of an indicator.
+const TAB_INDICATOR_SPACING: i32 = 4;
 
 /// xdg_toplevel ResizeEdge bits.
 const EDGE_TOP: u32 = 1;
@@ -639,17 +729,6 @@ pub fn resized(
         y = start.loc.y + start.size.h - h;
     }
     Rectangle::new((x, y).into(), (w, h).into())
-}
-
-/// A physical key whose press the compositor consumed. `grab` holds the
-/// accelerator grab and its admission generation it fired, or `None`
-/// for a key consumed for another reason (Escape cancelling the strip
-/// pointer); `mode` is the action mode at the press.
-#[derive(Clone, Copy)]
-struct HeldAccelerator {
-    keycode: u32,
-    grab: Option<(tuna_shell_control::AcceleratorGrab, u64)>,
-    mode: u32,
 }
 
 /// Mutter's sticky mouse focus: an activation in sloppy or mouse mode
@@ -776,21 +855,9 @@ pub struct WindowManager {
     /// touch capability only then).
     touch: Option<smithay::input::touch::TouchHandle<State>>,
     pointer_pos: Point<f64, Logical>,
-    /// org.gnome.Shell accelerator grabs (GrabAccelerators), as plain
-    /// accelerators for the wm-key ownership check and traces.
-    accelerators: Vec<tuna_shell_control::Accelerator>,
-    /// The same grabs with their GNOME flags and admission generation.
-    accelerator_grabs: Vec<(tuna_shell_control::AcceleratorGrab, u64)>,
-    /// Last admission generation handed out (0 is never admitted).
-    accelerator_generation: u64,
-    /// Keys whose press fired an accelerator (or cancelled the strip
-    /// pointer): their repeats and release are swallowed too.
-    accel_held: Vec<HeldAccelerator>,
-    /// Released GRAB_TRIGGER_RELEASE grabs `(action, time, mode)`,
-    /// drained by the runtime.
-    accel_released: Vec<(u32, u32, u32)>,
-    /// Fired accelerators `(action, time, mode)`, drained by the runtime.
-    accel_fired: Vec<(u32, u32, u32)>,
+    /// The shell's accelerator grabs, the keys held on them and what
+    /// they fired (see [`accelerators`]).
+    accelerators: accelerators::Accelerators,
     /// Input is going to the session-lock surface.
     lock_input_active: bool,
     /// The session is locked: from `engage_lock` (or the first
@@ -813,44 +880,24 @@ pub struct WindowManager {
     menu_requests: Vec<(u64, i32, i32)>,
     /// The active workspace at the last reconcile.
     last_active_workspace: Option<u32>,
-    /// The modifiers of the chord that opened the switcher, Shift
-    /// aside: releasing them all commits (GNOME's modifier mask).
-    switcher_opener: u32,
-    /// The shell's switcher chords (GNOME's `switch-applications` and
-    /// `switch-group` keys); `None` until it sends them, and then the
-    /// built-in Alt/Super+Tab and Above_Tab stand aside.
-    switcher_keys: Option<Vec<tuna_shell_control::SwitcherKey>>,
-    /// Control held (either side), for switcher chords.
-    ctrl_held: bool,
+    /// The Alt-Tab switcher: its chords, session and drive events.
+    switcher: switcher::Switcher,
+    /// Shift, Ctrl, Alt and Super holds (see [`modifiers`]).
+    modifiers: modifiers::HeldModifiers,
     /// Workspace-switcher popups `(index, count)` for the shell.
     workspace_popups: Vec<(u32, u32)>,
     /// A workspace key or wheel step that had nowhere to go: -1 before the
     /// first workspace, 1 past the last. The runtime shows it as the edge
     /// bump ([`crate::workspace_slide::WorkspaceSlide::bump`]) when asked.
     edge_bump: Option<i32>,
-    /// Super held (either side) for workspace keybindings.
-    super_held: bool,
     /// Key repeat as last set: rate (keys/s, 0 off) and delay (ms).
     repeat: (i32, i32),
     a11y_shadow: crate::a11y_shadow::Shadow,
     keymap_generation: u64,
-    /// Shift held (either side) for move-window keybindings.
-    shift_held: bool,
-    /// Alt held (either side) for the Alt-Tab switcher.
-    alt_held: bool,
-    /// Whether an Alt-Tab switcher session is open (Alt held past a
-    /// Tab tap). Guards Escape-cancel consumption and Alt-release
-    /// commit so plain Escape/Alt keep reaching clients.
-    switcher_open: bool,
-    /// Switcher drive events queued for the hub broadcast, drained by
-    /// the runtime after each input event.
-    switcher_queue: Vec<SwitcherAction>,
-    /// Keys the open switcher took: their releases stay invisible too.
-    switcher_swallowed: Vec<u32>,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
     /// Session window-management mode (scrollable-tiling spec).
-    /// Gnome by default; Super+Shift+T flips the whole session.
+    /// Gnome by default; Super+Shift+T switches the whole session.
     mode: SessionMode,
     /// Horizontal strip view offset in logical pixels, per workspace.
     /// Each target is clamped to that workspace's strip overflow.
@@ -911,9 +958,9 @@ pub struct WindowManager {
     /// The PaperWM-style selection: the window it marks and its spring in
     /// strip coordinates (the columns' own, before the view's offset).
     selection: Option<(u64, crate::animation::ColumnSpring)>,
-    /// Session mode flips made from the keyboard, for the runtime to write
-    /// back to `org.tuna.shell.strip enabled` so the choice persists.
-    mode_writes: Vec<bool>,
+    /// Layouts chosen from the keyboard, for the runtime to write back to
+    /// `org.tuna.shell.wm layout-mode` so the choice persists.
+    mode_writes: Vec<LayoutMode>,
     /// Super+Shift+W cycles not yet written to `open-window-position`.
     position_writes: Vec<OpenWindowPosition>,
     /// Last strip column id handed out.
@@ -1004,7 +1051,9 @@ pub struct WindowManager {
     suspension: crate::suspend::Suspension,
     /// Mutter's `demands-attention` and `urgent` flags.
     attention: attention::Attention,
-    /// Mosaic mode (experiment, `org.tuna.shell.mosaic`).
+    /// Mosaic mode (experiment, `org.tuna.shell.mosaic`). It stays on
+    /// underneath scroll mode, which is how leaving scroll mode finds the
+    /// previous layout.
     mosaic: mosaic::Mosaic,
     /// Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
     launcher_app_ids: HashSet<String>,
@@ -1182,10 +1231,12 @@ impl WindowManager {
 
     /// Mutter's automatic placement preferences: `center-new-windows`
     /// and the text direction its first-fit and cascade mirror under.
-    /// Applies to windows placed from now on, as in mutter.
+    /// Applies to windows placed from now on, as in mutter. The workspace
+    /// strip mirrors under the same text direction.
     pub fn set_window_placement(&mut self, center_new_windows: bool, right_to_left: bool) {
         self.center_new_windows = center_new_windows;
         self.right_to_left = right_to_left;
+        self.workspace_slide.set_right_to_left(right_to_left);
     }
 
     /// Follow `org.gnome.mutter auto-maximize` live; it decides for
@@ -1268,12 +1319,7 @@ impl WindowManager {
             pointer,
             touch: None,
             pointer_pos: (0.0, 0.0).into(),
-            accelerators: Vec::new(),
-            accelerator_grabs: Vec::new(),
-            accelerator_generation: 0,
-            accel_held: Vec::new(),
-            accel_released: Vec::new(),
-            accel_fired: Vec::new(),
+            accelerators: accelerators::Accelerators::default(),
             lock_input_active: false,
             session_locked: false,
             unlock_quarantined: HashSet::new(),
@@ -1282,9 +1328,8 @@ impl WindowManager {
             tablet: tablet_input::TabletFocus::default(),
             menu_requests: Vec::new(),
             last_active_workspace: None,
-            switcher_opener: 0,
-            switcher_keys: None,
-            ctrl_held: false,
+            switcher: switcher::Switcher::default(),
+            modifiers: modifiers::HeldModifiers::default(),
             workspace_popups: Vec::new(),
             edge_bump: None,
             swallowed_button: None,
@@ -1331,16 +1376,10 @@ impl WindowManager {
             strip_stacking: Vec::new(),
             scroll_dialogs: HashSet::new(),
             workspace_slide: Default::default(),
-            super_held: false,
             // add_keyboard below: 200 ms delay, 200 keys/s.
             repeat: (200, 200),
             a11y_shadow: Default::default(),
             keymap_generation: 1,
-            shift_held: false,
-            alt_held: false,
-            switcher_open: false,
-            switcher_queue: Vec::new(),
-            switcher_swallowed: Vec::new(),
             input_source_switches: Vec::new(),
             overview_open: false,
             pre_overview_focus: None,
@@ -2156,6 +2195,28 @@ impl WindowManager {
             .collect();
     }
 
+    /// Whether Mutter attaches the X11 window `dialog` to its transient
+    /// parent `parent`: `meta_window_x11_recalc_window_type` makes a dialog
+    /// (an untyped transient is one) with `_NET_WM_STATE_MODAL` a modal
+    /// dialog, and `meta_window_should_attach_to_parent` attaches that to a
+    /// normal or dialog window.
+    #[cfg(feature = "xwayland")]
+    fn x11_attaches(&self, dialog: &X11Surface, parent: u64) -> bool {
+        // Smithay's name for the _NET_WM_STATE_MODAL state.
+        dialog.is_popup()
+            && matches!(dialog.window_type(), None | Some(WmWindowType::Dialog))
+            && self
+                .windows
+                .get(&parent)
+                .and_then(|window| window.surface.x11_surface())
+                .is_none_or(|parent| {
+                    matches!(
+                        parent.window_type(),
+                        None | Some(WmWindowType::Normal | WmWindowType::Dialog)
+                    )
+                })
+    }
+
     pub fn modal_dim(&self) -> &crate::modal_dim::ModalDim {
         &self.modal_dim
     }
@@ -2180,10 +2241,10 @@ impl WindowManager {
                 {
                     self.transient_parent(*id)
                 }
-                // X11 modal role: a dialog the compositor attached to its
-                // managed X11 parent (the same relation modal_target uses).
                 #[cfg(feature = "xwayland")]
-                WindowSurface::X11(_) if w.x11_parent.is_some() => self.transient_parent(*id),
+                WindowSurface::X11(dialog) => self
+                    .transient_parent(*id)
+                    .filter(|parent| self.x11_attaches(dialog, *parent)),
                 _ => None,
             })
             .collect();
@@ -2281,6 +2342,7 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
+            self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
@@ -6057,6 +6119,9 @@ impl WindowManager {
         // sloppy and mouse modes (pointer_crossing).
         let under = self.window_at(pos);
         let target = under
+            // A tab segment is the compositor's, not the resize border of
+            // the window around it.
+            .filter(|_| self.tab_at(state, pos).is_none())
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
@@ -6445,6 +6510,15 @@ impl WindowManager {
         if pressed && !strip_owned && self.x11_grab_press(state, button, time) {
             return;
         }
+        // The strip's tab indicators are the compositor's own.
+        if pressed
+            && button == crate::focus_policy::BUTTON_LEFT
+            && !strip_owned
+            && self.press_tab(state, self.pointer_pos)
+        {
+            self.swallowed_button = Some(button);
+            return;
+        }
         if pressed && !self.overview_open && !strip_owned {
             let pos = self.pointer_pos;
             if self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none() {
@@ -6680,6 +6754,9 @@ impl WindowManager {
         slot: u32,
         pos: Point<f64, Logical>,
     ) -> bool {
+        if self.grab.is_none() && self.press_tab(state, pos) {
+            return true;
+        }
         let on_popup = self.popup_at(state, pos).is_some();
         // The xdg-shell grab rule, as for a press: a touch on another
         // client's surface (or nothing) dismisses the grabbed popups and
@@ -7500,11 +7577,7 @@ impl WindowManager {
                 keycode.saturating_add(XKB_X11_OFFSET).into(),
                 KeyState::Pressed,
             );
-            self.accel_held.push(HeldAccelerator {
-                keycode,
-                grab: None,
-                mode: 0,
-            });
+            self.accelerators.hold(keycode, 0);
             return true;
         }
         let mode = if self.lock_input_active {
@@ -7516,35 +7589,18 @@ impl WindowManager {
         } else {
             tuna_shell_control::MODE_NORMAL
         };
-        // A grabbed accelerator's release follows its press: swallowed.
-        // The original physical key is always cleared, even after a
-        // rebind or lock; modifiers are not re-resolved (they may be
-        // lifted first). Only a still-installed GRAB_TRIGGER_RELEASE grab
-        // in the press's mode reports the release.
-        if !pressed {
-            if let Some(i) = self
-                .accel_held
-                .iter()
-                .position(|held| held.keycode == keycode)
-            {
-                let held = self.accel_held.remove(i);
-                if let Some(grab) = held.grab {
-                    if self.grab_admitted(&grab)
-                        && held.mode == mode
-                        && grab.0.flags & tuna_shell_control::GRAB_TRIGGER_RELEASE != 0
-                        && !state.shortcuts_inhibited()
-                    {
-                        self.accel_released
-                            .push((grab.0.accelerator.action, time, mode));
-                    }
-                }
-                keyboard.input_discard(
-                    state,
-                    keycode.saturating_add(XKB_X11_OFFSET).into(),
-                    KeyState::Released,
-                );
-                return true;
-            }
+        // The release of a key whose press was consumed is swallowed.
+        if !pressed
+            && self
+                .accelerators
+                .release(keycode, time, mode, state.shortcuts_inhibited())
+        {
+            keyboard.input_discard(
+                state,
+                keycode.saturating_add(XKB_X11_OFFSET).into(),
+                KeyState::Released,
+            );
+            return true;
         }
         let mode_mask = if self.lock_input_active {
             tuna_shell_control::MODE_LOCK_SCREEN | tuna_shell_control::MODE_UNLOCK_SCREEN
@@ -7554,36 +7610,17 @@ impl WindowManager {
         // A window with approved shortcut inhibition receives the shell's
         // grabbed accelerators too. Lock input always remains compositor-owned.
         let inhibited = !self.lock_input_active && state.shortcuts_inhibited();
-        // A held grab's duplicate key-down keeps its original identity:
-        // it is consumed, activates again only without
-        // GRAB_IGNORE_AUTOREPEAT, and never creates a second release.
-        let held = self
-            .accel_held
-            .iter()
-            .find(|held| held.keycode == keycode)
-            .and_then(|held| held.grab.map(|grab| (grab, held.mode)));
-        if let Some((grab, held_mode)) = held.filter(|_| pressed) {
+        // The duplicate key-down of a key held on a grab is consumed too.
+        if pressed && self.accelerators.repeat(keycode, time, mode, inhibited) {
             keyboard.input_discard(
                 state,
                 keycode.saturating_add(XKB_X11_OFFSET).into(),
                 KeyState::Pressed,
             );
-            if grab.0.flags & tuna_shell_control::GRAB_IGNORE_AUTOREPEAT == 0
-                && held_mode == mode
-                && !inhibited
-                && self.grab_admitted(&grab)
-            {
-                self.accel_fired
-                    .push((grab.0.accelerator.action, time, mode));
-            }
             return true;
         }
-        let grabs: Vec<(tuna_shell_control::AcceleratorGrab, u64)> = if pressed && !inhibited {
-            self.accelerator_grabs
-                .iter()
-                .filter(|(g, _)| g.accelerator.modes & mode_mask != 0)
-                .copied()
-                .collect()
+        let grabs = if pressed && !inhibited {
+            self.accelerators.active_in(mode_mask)
         } else {
             Vec::new()
         };
@@ -7598,7 +7635,7 @@ impl WindowManager {
         // `Some(None)` is a key swallowed without an action (see
         // [`lock_super_chord_is_swallowed`]).
         let lock_input = self.lock_input_active;
-        let intercepted = keyboard.input::<Option<(tuna_shell_control::AcceleratorGrab, u64)>, _>(
+        let intercepted = keyboard.input::<Option<AdmittedGrab>, _>(
             state,
             keycode.saturating_add(XKB_X11_OFFSET).into(),
             if pressed {
@@ -7638,12 +7675,8 @@ impl WindowManager {
         );
         if let Some(None) = intercepted {
             // Swallowed: its release must not reach the lock surface either.
-            if pressed && !self.accel_held.iter().any(|h| h.keycode == keycode) {
-                self.accel_held.push(HeldAccelerator {
-                    keycode,
-                    grab: None,
-                    mode,
-                });
+            if pressed && !self.accelerators.is_held(keycode) {
+                self.accelerators.hold(keycode, mode);
             }
         }
         if let Some(Some((grab, generation))) = intercepted {
@@ -7664,21 +7697,10 @@ impl WindowManager {
                     self.lock_input_active,
                 );
             }
-            self.accel_held.push(HeldAccelerator {
-                keycode,
-                grab: Some((grab, generation)),
-                mode,
-            });
-            self.accel_fired.push((action, time, mode));
+            self.accelerators
+                .fire(keycode, (grab, generation), time, mode);
         }
         true
-    }
-
-    /// Whether this exact grab (same flags, same admission generation)
-    /// is still installed: a removed or re-created grab never receives
-    /// a repeat or release from an earlier physical press.
-    fn grab_admitted(&self, grab: &(tuna_shell_control::AcceleratorGrab, u64)) -> bool {
-        self.accelerator_grabs.contains(grab)
     }
 
     /// GNOME's Hide: take the window off the screen and hand focus to
@@ -7818,6 +7840,14 @@ impl WindowManager {
             WindowAction::Maximize => self.set_maximized(state, id, true),
             WindowAction::ToggleTiledLeft => self.toggle_tiled(state, id, TileSide::Left),
             WindowAction::ToggleTiledRight => self.toggle_tiled(state, id, TileSide::Right),
+            WindowAction::ToggleTiledTopLeft => self.toggle_tiled(state, id, TileSide::TopLeft),
+            WindowAction::ToggleTiledTopRight => self.toggle_tiled(state, id, TileSide::TopRight),
+            WindowAction::ToggleTiledBottomLeft => {
+                self.toggle_tiled(state, id, TileSide::BottomLeft)
+            }
+            WindowAction::ToggleTiledBottomRight => {
+                self.toggle_tiled(state, id, TileSide::BottomRight)
+            }
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }
@@ -8206,44 +8236,19 @@ impl WindowManager {
     /// their admission generation; removed and re-created grabs get a
     /// new one, so an earlier physical press cannot report to them.
     pub fn set_accelerator_grabs(&mut self, grabs: Vec<tuna_shell_control::AcceleratorGrab>) {
-        let previous = std::mem::take(&mut self.accelerator_grabs);
-        let mut admitted = Vec::new();
-        for grab in grabs
-            .into_iter()
-            .take(tuna_shell_control::MAX_ACCELERATORS)
-            .filter(|g| g.flags & !tuna_shell_control::SUPPORTED_GRAB_FLAGS == 0)
-        {
-            let generation = match previous.iter().find(|(old, _)| *old == grab) {
-                Some((_, generation)) => *generation,
-                None => {
-                    // u64 admissions cannot run out in a session; saturating
-                    // keeps exhaustion from wrapping onto an old generation.
-                    self.accelerator_generation = self.accelerator_generation.saturating_add(1);
-                    self.accelerator_generation
-                }
-            };
-            admitted.push((grab, generation));
-        }
-        self.accelerators = admitted.iter().map(|(g, _)| g.accelerator).collect();
-        self.accelerator_grabs = admitted;
+        self.accelerators.set_grabs(grabs);
     }
 
     /// Crossing the lock boundary invalidates pre-lock repeats and
     /// releases; the physical keys stay owned until their real release.
     pub fn invalidate_held_accelerators(&mut self) {
-        for held in &mut self.accel_held {
-            if let Some((_, generation)) = held.grab.as_mut() {
-                *generation = 0;
-            }
-        }
-        self.accel_released.clear();
-        self.accel_fired.clear();
+        self.accelerators.invalidate_held();
     }
 
     /// Releases of GRAB_TRIGGER_RELEASE grabs since the last call:
     /// `(action, time, mode)`.
     pub fn take_accelerators_released(&mut self) -> Vec<(u32, u32, u32)> {
-        std::mem::take(&mut self.accel_released)
+        self.accelerators.take_released()
     }
 
     pub fn trace_media_accelerators(&self, locked: bool) {
@@ -8253,7 +8258,7 @@ impl WindowManager {
         trace_media(
             "accelerators-runtime-applied",
             serde_json::json!({
-                "media": self.accelerators.iter()
+                "media": self.accelerators.installed().iter()
                     .filter(|a| matches!(a.keysym, 0x1008ff11 | 0x1008ff12 | 0x1008ff13 | 0x1008ffb2))
                     .map(|a| [a.action, a.keysym, a.mods, a.modes]).collect::<Vec<_>>(),
             }),
@@ -8263,23 +8268,12 @@ impl WindowManager {
 
     /// Replace the switcher's chords (the shell's GNOME keybindings).
     pub fn set_switcher_keys(&mut self, keys: Vec<tuna_shell_control::SwitcherKey>) {
-        // Fixed-shape receipt for the CI journey: count plus the
-        // direct-cycle chords, so a rebound key that never arrives
-        // names the applied list instead of failing silently.
-        eprintln!(
-            "tuna-compositor: switcher keys: {} chords, cycle-group {:?}, cycle-windows {:?}",
-            keys.len(),
-            keys.iter()
-                .find(|k| k.kind == tuna_shell_control::SwitcherKeyKind::CycleGroup),
-            keys.iter()
-                .find(|k| k.kind == tuna_shell_control::SwitcherKeyKind::CycleWindows)
-        );
-        self.switcher_keys = Some(keys);
+        self.switcher.set_keys(keys);
     }
 
     /// Accelerators fired since the last call: `(action, time, mode)`.
     pub fn take_accelerators_fired(&mut self) -> Vec<(u32, u32, u32)> {
-        std::mem::take(&mut self.accel_fired)
+        self.accelerators.take_fired()
     }
 
     /// Move a window by a delta, keeping it on its workspace. A manual
@@ -9126,9 +9120,50 @@ impl WindowManager {
         self.high_contrast = on;
     }
 
-    /// Session mode flips made from the keyboard since the last call.
-    pub fn take_mode_writes(&mut self) -> Vec<bool> {
+    /// Layouts chosen from the keyboard since the last call.
+    pub fn take_mode_writes(&mut self) -> Vec<LayoutMode> {
         std::mem::take(&mut self.mode_writes)
+    }
+
+    /// The window layout in force.
+    pub fn layout_mode(&self) -> LayoutMode {
+        match self.mode {
+            SessionMode::Scroll => LayoutMode::Scrolling,
+            SessionMode::Gnome => self.previous_layout_mode(),
+        }
+    }
+
+    /// The layout leaving scroll mode goes back to; outside scroll mode,
+    /// the one in force.
+    pub fn previous_layout_mode(&self) -> LayoutMode {
+        if self.mosaic_enabled() {
+            LayoutMode::Mosaic
+        } else {
+            LayoutMode::Windowed
+        }
+    }
+
+    /// Switch to `mode`. Scrolling keeps the current layout as the one to
+    /// go back to.
+    pub fn set_layout_mode(&mut self, state: &mut State, mode: LayoutMode) {
+        let scroll = mode == LayoutMode::Scrolling;
+        if scroll != (self.mode == SessionMode::Scroll) {
+            self.set_scroll(state, scroll);
+        }
+        if !scroll {
+            self.set_mosaic(mode == LayoutMode::Mosaic);
+        }
+    }
+
+    /// Switch to scroll mode, or from it back to the previous layout.
+    /// Returns the layout now in force.
+    pub fn toggle_scrolling(&mut self, state: &mut State) -> LayoutMode {
+        let mode = match self.layout_mode() {
+            LayoutMode::Scrolling => self.previous_layout_mode(),
+            _ => LayoutMode::Scrolling,
+        };
+        self.set_layout_mode(state, mode);
+        mode
     }
 
     /// Open-window-position cycles made from the keyboard since the last
@@ -9611,7 +9646,7 @@ impl WindowManager {
         time: u32,
     ) -> bool {
         if self.mode != SessionMode::Scroll
-            || !self.super_held
+            || !self.modifiers.super_held()
             || source != ScrollSource::Wheel
             || self.overview_open
         {
@@ -9627,7 +9662,7 @@ impl WindowManager {
         let right = detents(&mut self.strip_wheel.0, horizontal);
         let down = detents(&mut self.strip_wheel.1, vertical);
         let mut columns = right;
-        if self.shift_held {
+        if self.modifiers.shift_held() {
             // One wheel click is one column. A backend that reports a
             // Shift+wheel click on both axes (the nested X11 one does) must
             // not move two, so the vertical detent wins and the horizontal
@@ -10767,6 +10802,16 @@ impl WindowManager {
 
     /// Create the workspace represented by an overview drop placeholder.
     pub fn insert_workspace_and_move(&mut self, state: &mut State, id: u64, at: u32) -> bool {
+        if !self.insert_workspace_with(id, at) {
+            return false;
+        }
+        self.focus_topmost(state, self.model.active_workspace());
+        true
+    }
+
+    /// Insert a workspace before `at` holding window `id`, leaving focus
+    /// to the caller.
+    fn insert_workspace_with(&mut self, id: u64, at: u32) -> bool {
         if !self.windows.contains_key(&id) {
             return false;
         }
@@ -10790,8 +10835,8 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
+        self.remap_mosaic_homes(&indices);
         self.detach_strip_column(id);
-        self.focus_topmost(state, self.model.active_workspace());
         true
     }
 
@@ -11035,8 +11080,8 @@ impl WindowManager {
             keycode, pressed, ..
         } = input
         {
-            self.track_workspace_modifiers(*keycode, *pressed);
-            self.track_switcher_modifiers(*keycode, *pressed);
+            self.modifiers.track_workspace(*keycode, *pressed);
+            self.modifiers.track_switcher(*keycode, *pressed);
         }
     }
 
@@ -11053,7 +11098,7 @@ impl WindowManager {
             if !*pressed {
                 self.unlock_quarantined
                     .remove(&keycode.saturating_add(XKB_X11_OFFSET).into());
-                self.accel_held.retain(|held| held.keycode != *keycode);
+                self.accelerators.forget(*keycode);
             }
             keyboard.input_discard(
                 state,
@@ -11065,26 +11110,6 @@ impl WindowManager {
                 },
             );
         }
-    }
-
-    /// Track Super/Shift hold state for workspace keybindings. The
-    /// modifier events themselves still forward to clients. Under
-    /// `TUNA_MODIFIER_TRACE` every transition is logged once: a press
-    /// the harness never sent (or a release it never delivered) shows
-    /// up here first. An event reaches this twice (`note_modifiers`
-    /// runs before `on_input`), so only a change of state is a line.
-    fn track_workspace_modifiers(&mut self, keycode: u32, pressed: bool) {
-        let (name, held) = if keycode == SUPER_LEFT_KEYCODE || keycode == SUPER_RIGHT_KEYCODE {
-            ("super", &mut self.super_held)
-        } else if keycode == SHIFT_LEFT_KEYCODE || keycode == SHIFT_RIGHT_KEYCODE {
-            ("shift", &mut self.shift_held)
-        } else {
-            return;
-        };
-        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
-            eprintln!("{line}");
-        }
-        *held = pressed;
     }
 
     /// Focus the topmost window on `workspace`, or unfocus when empty.
@@ -11376,19 +11401,6 @@ static MODIFIER_TRACE: std::sync::LazyLock<bool> =
 static WINDOW_TRACE: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var_os("TUNA_WINDOW_TRACE").is_some());
 
-/// The trace line for a Super/Shift/Alt/Ctrl event, when tracing is on
-/// and the event changes the held state.
-fn modifier_trace_line(
-    enabled: bool,
-    name: &str,
-    keycode: u32,
-    held: bool,
-    pressed: bool,
-) -> Option<String> {
-    (enabled && held != pressed)
-        .then(|| format!("tuna-compositor: modifier {name} keycode={keycode} pressed={pressed}"))
-}
-
 /// Overview trigger keycodes (evdev, 002 R1).
 pub const SUPER_LEFT_KEYCODE: u32 = 125;
 /// Space (evdev): Super+Space switches input source.
@@ -11432,20 +11444,6 @@ pub const W_KEYCODE: u32 = 17;
 pub const CTRL_LEFT_KEYCODE: u32 = 29;
 pub const CTRL_RIGHT_KEYCODE: u32 = 97;
 
-/// The keysym the open switcher hears for an evdev key it acts on
-/// (GNOME's AppSwitcherPopup: arrows, Q, W, F4).
-fn switcher_keysym(keycode: u32) -> Option<u32> {
-    Some(match keycode {
-        ARROW_LEFT_KEYCODE => switcher_keys::LEFT,
-        ARROW_UP_KEYCODE => switcher_keys::UP,
-        ARROW_RIGHT_KEYCODE => switcher_keys::RIGHT,
-        ARROW_DOWN_KEYCODE => switcher_keys::DOWN,
-        F4_KEYCODE => switcher_keys::F4,
-        Q_KEYCODE => switcher_keys::Q,
-        W_KEYCODE => switcher_keys::W,
-        _ => return None,
-    })
-}
 /// Strip preset-cycle key (evdev): Super+R steps the focused column
 /// forward through the width presets, Super+Shift+R backward. Only
 /// consumed in scroll mode; in gnome mode the press reaches clients
@@ -12109,7 +12107,7 @@ impl WindowManager {
     /// compositor's built-in defaults for them then stand aside, so
     /// rebound keys win and unbound ones reach clients.
     fn shell_owns_wm_keys(&self) -> bool {
-        !self.accelerators.is_empty()
+        !self.accelerators.installed().is_empty()
     }
 
     /// Active layout and repeat, for the state file.
@@ -12146,8 +12144,8 @@ impl WindowManager {
     /// never reach clients (taps queue `Step`, Shift reverses,
     /// releases are swallowed), Alt release queues `Commit`, Escape
     /// queues `Cancel`; the Alt/Escape releases still reach clients.
-    /// Alt+F4 asks the focused client to close (cancelling an open
-    /// switcher with it); its press is consumed too.
+    /// Alt+F4 asks the focused client to close (an open switcher takes
+    /// the F4 for itself); its press is consumed too.
     pub fn on_input(&mut self, state: &mut State, input: ManagerInput) {
         if self.discard_quarantined_key_input(state, &input) {
             return;
@@ -12158,124 +12156,64 @@ impl WindowManager {
                 pressed,
                 time,
             } => {
-                self.track_workspace_modifiers(keycode, pressed);
-                self.track_switcher_modifiers(keycode, pressed);
+                self.modifiers.track_workspace(keycode, pressed);
+                self.modifiers.track_switcher(keycode, pressed);
                 // Exclusive shell overlays own their navigation chords. Normal
                 // workspace/window/switcher shortcuts must not steal Alt arrows.
                 // Explicit popup-mode system accelerators still run below.
                 if crate::layer::exclusive_popup_keyboard_layer(state).is_some() {
-                    if !pressed && self.switcher_swallowed.contains(&keycode) {
-                        self.switcher_swallowed.retain(|k| *k != keycode);
-                    } else {
+                    if pressed || !self.switcher.take_swallowed(keycode) {
                         self.keyboard_key(state, keycode, pressed, time);
                     }
                     return;
                 }
-                if !self.switcher_open && state.shortcuts_inhibited() {
+                if !self.switcher.is_open() && state.shortcuts_inhibited() {
                     self.inhibited_key(state, keycode, pressed, time);
                     return;
                 }
-                let modifier = self.is_alt(keycode)
-                    || matches!(
-                        keycode,
-                        SUPER_LEFT_KEYCODE
-                            | SUPER_RIGHT_KEYCODE
-                            | SHIFT_LEFT_KEYCODE
-                            | SHIFT_RIGHT_KEYCODE
-                            | CTRL_LEFT_KEYCODE
-                            | CTRL_RIGHT_KEYCODE
-                    );
-                if !pressed && self.switcher_swallowed.contains(&keycode) {
+                let modifier = is_modifier(keycode);
+                if !pressed && self.switcher.take_swallowed(keycode) {
                     // The switcher took the press: the release too.
-                    self.switcher_swallowed.retain(|k| *k != keycode);
                 } else if let Some((kind, opener)) = self.switcher_chord(state, keycode, pressed) {
                     // One of the shell's switcher chords. The press and
                     // its release stay invisible to apps.
-                    self.switcher_swallowed.push(keycode);
-                    use tuna_shell_control::SwitcherKeyKind as K;
-                    if matches!(
-                        kind,
-                        K::CycleWindows
-                            | K::CycleWindowsBackward
-                            | K::CycleGroup
-                            | K::CycleGroupBackward
-                    ) {
-                        if self.switcher_open {
-                            // The open popup holds the keyboard (pushModal
-                            // leaves no NORMAL action mode), so the cycle
-                            // keybinding never fires: the popup's handler
-                            // passes the action on and only Escape or Tab
-                            // dismiss it (switcherPopup.js:211-219). GNOME's
-                            // default cycle-windows, Alt+Escape, cancels.
-                            if matches!(keycode, ESCAPE_KEYCODE | TAB_KEYCODE) {
-                                self.switcher_open = false;
-                                self.push_switcher(SwitcherAction::Cancel);
-                            }
-                            return;
-                        }
-                        self.push_switcher(SwitcherAction::Cycle {
-                            forward: matches!(kind, K::CycleWindows | K::CycleGroup),
-                            group: matches!(kind, K::CycleGroup | K::CycleGroupBackward),
-                        });
-                        return;
-                    }
-                    let reopen = !self.switcher_open;
-                    if reopen {
-                        self.switcher_opener = opener;
-                    }
-                    self.switcher_open = true;
-                    self.push_switcher(match kind {
-                        K::Applications => SwitcherAction::Step { forward: true },
-                        K::ApplicationsBackward => SwitcherAction::Step { forward: false },
-                        K::Group => SwitcherAction::StepWindow { forward: true },
-                        K::GroupBackward => SwitcherAction::StepWindow { forward: false },
-                        K::Windows => SwitcherAction::StepAllWindows { forward: true },
-                        K::WindowsBackward => SwitcherAction::StepAllWindows { forward: false },
-                        _ => unreachable!("cycle keys returned above"),
-                    });
-                    if reopen && opener == 0 {
-                        // No modifier to hold it open: GNOME picks at once.
-                        self.switcher_open = false;
-                        self.push_switcher(SwitcherAction::Commit);
-                    }
+                    self.switcher.press_chord(keycode, kind, opener);
                 } else if pressed
                     && keycode == GRAVE_KEYCODE
-                    && self.switcher_keys.is_none()
-                    && (self.switcher_open || self.alt_held || self.super_held)
+                    && !self.switcher.has_shell_keys()
+                    && (self.switcher.is_open()
+                        || self.modifiers.alt_held()
+                        || self.modifiers.super_held())
                 {
                     // GNOME's switch-group (Alt+Above_Tab): the selected
                     // app's windows, opening the switcher when closed.
-                    if !self.switcher_open {
-                        self.switcher_opener = self.builtin_opener();
-                    }
-                    self.switcher_open = true;
-                    self.switcher_swallowed.push(keycode);
-                    self.push_switcher(SwitcherAction::StepWindow {
-                        forward: !self.shift_held,
-                    });
+                    self.switcher.swallow(keycode);
+                    self.switcher.step_group(
+                        builtin_opener(self.modifiers.alt_held()),
+                        !self.modifiers.shift_held(),
+                    );
                 } else if pressed
-                    && self.switcher_open
+                    && self.switcher.is_open()
                     && !modifier
-                    && (keycode != TAB_KEYCODE || self.switcher_keys.is_some())
+                    && (keycode != TAB_KEYCODE || self.switcher.has_shell_keys())
                     && keycode != ESCAPE_KEYCODE
                 {
                     // GNOME's switcher holds the keyboard: arrows, Q, W
                     // and F4 act on it, every other key goes nowhere.
-                    self.switcher_swallowed.push(keycode);
-                    if let Some(keysym) = switcher_keysym(keycode) {
-                        self.push_switcher(SwitcherAction::Key { keysym });
-                    }
-                } else if keycode == SPACE_KEYCODE && self.super_held && !self.shell_owns_wm_keys()
+                    self.switcher.press_key(keycode);
+                } else if keycode == SPACE_KEYCODE
+                    && self.modifiers.super_held()
+                    && !self.shell_owns_wm_keys()
                 {
                     // GNOME's next input source; press and release stay
                     // with the compositor.
                     if pressed {
-                        self.switcher_swallowed.push(keycode);
+                        self.switcher.swallow(keycode);
                         self.input_source_switches.push(false);
                     }
                 } else if keycode == TAB_KEYCODE
-                    && self.switcher_keys.is_none()
-                    && (self.alt_held || self.super_held)
+                    && !self.switcher.has_shell_keys()
+                    && (self.modifiers.alt_held() || self.modifiers.super_held())
                 {
                     // Alt+Tab and Super+Tab (GNOME's switch-applications
                     // defaults). The whole chord stays invisible to apps:
@@ -12283,39 +12221,30 @@ impl WindowManager {
                     // that never saw the press must not see the release
                     // either).
                     if pressed {
-                        if !self.switcher_open {
-                            // Released, this modifier commits.
-                            self.switcher_opener = self.builtin_opener();
-                        }
-                        self.switcher_open = true;
-                        self.push_switcher(SwitcherAction::Step {
-                            forward: !self.shift_held,
-                        });
+                        // Released, the opening modifier commits.
+                        self.switcher.step(
+                            builtin_opener(self.modifiers.alt_held()),
+                            !self.modifiers.shift_held(),
+                        );
                     }
-                } else if keycode == F4_KEYCODE && self.alt_held && !self.shell_owns_wm_keys() {
+                } else if keycode == F4_KEYCODE
+                    && self.modifiers.alt_held()
+                    && !self.shell_owns_wm_keys()
+                {
                     // Alt+F4 closes the focused window politely. An open
                     // switcher cancels with it: committing onto a window
                     // the user just closed would surprise. Press and
                     // release both stay invisible: a client that never
                     // saw the press must not see the release either.
                     if pressed {
-                        if self.switcher_open {
-                            self.switcher_open = false;
-                            self.push_switcher(SwitcherAction::Cancel);
-                        }
+                        self.switcher.cancel();
                         self.close_focused();
                     }
-                } else if pressed && keycode == ESCAPE_KEYCODE && self.switcher_open {
-                    self.switcher_open = false;
-                    self.push_switcher(SwitcherAction::Cancel);
+                } else if pressed && keycode == ESCAPE_KEYCODE && self.switcher.is_open() {
+                    self.switcher.cancel();
                 } else {
-                    if !pressed
-                        && self.switcher_open
-                        && modifier
-                        && self.held_mods() & self.switcher_opener == 0
-                    {
-                        self.switcher_open = false;
-                        self.push_switcher(SwitcherAction::Commit);
+                    if !pressed && modifier && self.switcher.is_open() {
+                        self.switcher.modifiers_released(self.held_mods());
                     }
                     self.on_workspace_key(state, keycode, pressed, time);
                 }
@@ -12479,13 +12408,16 @@ impl WindowManager {
     /// except Super+Escape, Mutter's restore-shortcuts, which hands the
     /// shortcuts back (press and release stay with the compositor).
     fn inhibited_key(&mut self, state: &mut State, keycode: u32, pressed: bool, time: u32) {
-        if !pressed && self.switcher_swallowed.contains(&keycode) {
-            self.switcher_swallowed.retain(|k| *k != keycode);
+        if !pressed && self.switcher.take_swallowed(keycode) {
             return;
         }
-        if pressed && keycode == ESCAPE_KEYCODE && self.super_held && state.restore_shortcuts() {
+        if pressed
+            && keycode == ESCAPE_KEYCODE
+            && self.modifiers.super_held()
+            && state.restore_shortcuts()
+        {
             eprintln!("tuna-compositor: shortcuts restored");
-            self.switcher_swallowed.push(keycode);
+            self.switcher.swallow(keycode);
             return;
         }
         self.keyboard_key(state, keycode, pressed, time);
@@ -12716,7 +12648,7 @@ impl WindowManager {
     /// Queued switcher drive events, drained by the runtime into the
     /// hub broadcast after each input event.
     pub fn take_switcher_queue(&mut self) -> Vec<SwitcherAction> {
-        std::mem::take(&mut self.switcher_queue)
+        self.switcher.take_queue()
     }
 
     /// Super-chord window actions (002 workspaces and window actions).
@@ -12727,33 +12659,42 @@ impl WindowManager {
     /// everything else — modifiers included — still reaches clients.
     fn on_workspace_key(&mut self, state: &mut State, keycode: u32, pressed: bool, time: u32) {
         let builtin = !self.shell_owns_wm_keys();
-        if builtin && pressed && self.super_held && !self.shift_held && keycode == H_KEYCODE {
+        if builtin
+            && pressed
+            && self.modifiers.super_held()
+            && !self.modifiers.shift_held()
+            && keycode == H_KEYCODE
+        {
             // GNOME's minimize binding: Super+H hides the focused window.
             if let Some(id) = self.model.focused() {
                 self.minimize(state, id);
             }
-        } else if pressed && self.super_held && self.shift_held && keycode == T_KEYCODE {
-            // Whole-session mode toggle (scrollable-tiling spec):
-            // Super+Shift+T flips floating/strip and re-lays out every
-            // window in place. Consumed like the other Super chords;
-            // the release still reaches clients.
-            let scroll = self.mode != SessionMode::Scroll;
-            self.set_scroll(state, scroll);
-            // Persist the choice (`org.tuna.shell.strip enabled`, #1492).
-            self.mode_writes.push(scroll);
         } else if pressed
-            && self.super_held
+            && self.modifiers.super_held()
+            && self.modifiers.shift_held()
+            && keycode == T_KEYCODE
+        {
+            // Whole-session mode toggle (scrollable-tiling spec):
+            // Super+Shift+T enters scroll mode, or goes back to the layout
+            // before it, and re-lays out every window in place. Consumed
+            // like the other Super chords; the release still reaches
+            // clients.
+            let mode = self.toggle_scrolling(state);
+            // Persist the choice (`layout-mode`, #1492, #2039).
+            self.mode_writes.push(mode);
+        } else if pressed
+            && self.modifiers.super_held()
             && self.mode == SessionMode::Scroll
             && self.strip_chord(state, keycode)
         {
             // Consumed by a scroll-mode chord.
         } else if builtin
             && pressed
-            && self.super_held
+            && self.modifiers.super_held()
             && (keycode == PAGE_UP_KEYCODE || keycode == PAGE_DOWN_KEYCODE)
         {
             let delta = if keycode == PAGE_UP_KEYCODE { -1 } else { 1 };
-            let switched = if self.shift_held {
+            let switched = if self.modifiers.shift_held() {
                 self.move_focused_relative(state, delta)
             } else {
                 self.switch_relative_key(state, delta)
@@ -12774,7 +12715,7 @@ impl WindowManager {
                 self.workspace_popups.push(self.workspace_popup());
             }
         } else if pressed
-            && self.super_held
+            && self.modifiers.super_held()
             && Self::is_arrow(keycode)
             && (builtin || self.mode == SessionMode::Scroll)
         {
@@ -12786,7 +12727,7 @@ impl WindowManager {
                 // column one slot. Consumed in all cases, like the gnome
                 // chords.
                 let delta = if keycode == ARROW_LEFT_KEYCODE { -1 } else { 1 };
-                if self.shift_held {
+                if self.modifiers.shift_held() {
                     self.move_focused_in_strip(state, delta);
                 } else {
                     self.focus_neighbor_in_strip(state, delta);
@@ -12797,7 +12738,7 @@ impl WindowManager {
                 // gnome meaning below, which forced membership turns back
                 // into its column.
                 let delta = if keycode == ARROW_UP_KEYCODE { -1 } else { 1 };
-                if self.shift_held {
+                if self.modifiers.shift_held() {
                     self.move_in_column(state, delta);
                 } else {
                     self.focus_in_column(state, delta);
@@ -12836,7 +12777,11 @@ impl WindowManager {
     /// scroll mode none of these is taken. False when the chord is not
     /// one of them, so it goes on as usual.
     fn strip_chord(&mut self, state: &mut State, keycode: u32) -> bool {
-        let (shift, ctrl, alt) = (self.shift_held, self.ctrl_held, self.alt_held);
+        let (shift, ctrl, alt) = (
+            self.modifiers.shift_held(),
+            self.modifiers.ctrl_held(),
+            self.modifiers.alt_held(),
+        );
         let step = match keycode {
             MINUS_KEYCODE | LEFT_BRACE_KEYCODE | COMMA_KEYCODE | ARROW_LEFT_KEYCODE
             | ARROW_UP_KEYCODE | HOME_KEYCODE => -1,
@@ -12870,6 +12815,15 @@ impl WindowManager {
             T_KEYCODE if !shift && !alt => {
                 self.take_or_drop(state, ctrl);
             }
+            // niri `reset-window-height`; with Shift
+            // `switch-preset-window-height` (Alt: backwards).
+            R_KEYCODE if ctrl && (shift || !alt) => {
+                if shift {
+                    self.cycle_tile_height(state, if alt { -1 } else { 1 });
+                } else {
+                    self.reset_tile_height(state);
+                }
+            }
             // Cycle width presets (Alt: backwards), Shift for heights.
             R_KEYCODE if !ctrl => {
                 let direction = if alt { -1 } else { 1 };
@@ -12879,6 +12833,10 @@ impl WindowManager {
                     self.cycle_preset(state, direction);
                 }
             }
+            // niri `expand-column-to-available-width`.
+            F_KEYCODE if ctrl && !shift && !alt => {
+                self.expand_column_to_available_width(state);
+            }
             F_KEYCODE if !ctrl && !alt => {
                 if !shift {
                     self.toggle_full_width(state);
@@ -12887,8 +12845,12 @@ impl WindowManager {
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }
-            C_KEYCODE if !shift && !ctrl && !alt => {
-                self.center_focused_column(state);
+            C_KEYCODE if !shift && !alt => {
+                if ctrl {
+                    self.center_visible_columns(state);
+                } else {
+                    self.center_focused_column(state);
+                }
             }
             BACKSPACE_KEYCODE if !shift && !ctrl && !alt => {
                 self.close_focused();
@@ -12991,6 +12953,129 @@ impl WindowManager {
         true
     }
 
+    /// niri `reset-window-height`: the focused window of a shared column
+    /// goes back to an automatic height; in a tabbed column every window
+    /// does, since the one with the fixed height may be hidden.
+    fn reset_tile_height(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let (column, members) = &columns[index];
+        if members.len() < 2 {
+            return false;
+        }
+        if self.strip_tabbed.contains(column) {
+            for id in members {
+                self.set_strip_height(*id, TileHeight::AUTO);
+            }
+        } else {
+            self.set_strip_height(focused, TileHeight::AUTO);
+        }
+        self.relayout_strip(state);
+        true
+    }
+
+    /// The run of columns whole in the view, a gap from each edge or
+    /// more, when the focused one (at `focused` in `columns`) is among
+    /// them. niri's column actions do nothing when it is not.
+    fn strip_whole_columns(
+        &self,
+        columns: &[(u64, Vec<u64>)],
+        focused: usize,
+        work_w: i32,
+    ) -> Option<WholeColumns> {
+        let offset = self.strip_offset();
+        let mut start = 0;
+        let mut whole: Option<WholeColumns> = None;
+        let mut has_focused = false;
+        for (index, (_, members)) in columns.iter().enumerate() {
+            let width = self.strip_column_pixels(members, work_w);
+            // The same bounds `follow_strip_column` scrolls to.
+            let right = f64::from(start + width + 2 * self.strip_gap - work_w);
+            if f64::from(start) >= offset && right <= offset {
+                has_focused |= index == focused;
+                let run = whole.get_or_insert(WholeColumns {
+                    start,
+                    span: 0,
+                    count: 0,
+                });
+                run.span = start + width - run.start;
+                run.count += 1;
+            }
+            start += width + self.strip_gap;
+        }
+        whole.filter(|_| has_focused)
+    }
+
+    /// niri `expand-column-to-available-width`: the focused column takes
+    /// the width the other whole columns leave, and the view moves to the
+    /// leftmost of them so that all stay whole. With no other whole
+    /// column, or with the focused column always centered, it becomes full
+    /// width, which Super+F undoes.
+    fn expand_column_to_available_width(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let current = self.strip_column_width(focused);
+        if current.full {
+            return false;
+        }
+        if self.center_focused_column == CenterFocusedColumn::Always {
+            return self.set_strip_column_full_width(state, focused, true);
+        }
+        let work_w = Self::work_area(state).size.w;
+        let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
+            return false;
+        };
+        let available = work_w - 2 * self.strip_gap - whole.span;
+        if available <= 0 {
+            return false;
+        }
+        if whole.count == 1 {
+            return self.set_strip_column_full_width(state, focused, true);
+        }
+        let (column, members) = &columns[index];
+        let next = self.strip_column_pixels(members, work_w) + available;
+        self.strip_widths.insert(
+            *column,
+            ColumnWidth {
+                preset: None,
+                fixed: Some(next),
+                full: false,
+                awaits_client: false,
+                ..current
+            },
+        );
+        self.set_strip_offset(f64::from(whole.start));
+        // The client's maximum width can leave the strip shorter.
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// niri `center-visible-columns`: scroll so the columns whole in view
+    /// sit centered together, as far as the strip's ends allow. A focused
+    /// column that is always centered stays where it is.
+    fn center_visible_columns(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        if self.center_focused_column == CenterFocusedColumn::Always {
+            return false;
+        }
+        let work_w = Self::work_area(state).size.w;
+        let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
+            return false;
+        };
+        let centered = self.center_strip_offset(whole.start, whole.span, work_w);
+        self.set_strip_offset(centered.clamp(0.0, self.strip_max_offset(state)));
+        self.relayout_strip(state);
+        true
+    }
+
     /// PaperWM's `resize-h-inc` / `resize-h-dec`.
     fn resize_tile_height(&mut self, state: &mut State, step: i32) -> bool {
         self.set_tile_height(state, |height, work_h| height + step * work_h / 10)
@@ -13072,6 +13157,99 @@ impl WindowManager {
         ids
     }
 
+    /// The tab indicators drawn this frame (niri
+    /// `src/layout/tab_indicator.rs`): for each tabbed column with several
+    /// members, one segment per member in the gap left of the column,
+    /// together spanning the shown window's height. A strip without gaps
+    /// has no room for one, and a fullscreen tab covers it.
+    pub fn tab_indicators(&self) -> Vec<TabIndicator> {
+        let width = TAB_INDICATOR_WIDTH.min(self.strip_gap);
+        if self.mode != SessionMode::Scroll || self.strip_tabbed.is_empty() || width <= 0 {
+            return Vec::new();
+        }
+        let margin = TAB_INDICATOR_MARGIN.min(self.strip_gap - width);
+        let drawn: HashMap<u64, (Window, Rectangle<i32, Logical>)> = self
+            .render_entries()
+            .into_iter()
+            .map(|(id, window, rect)| (id, (window, rect)))
+            .collect();
+        let mut tabs = Vec::new();
+        for workspace in self.model.workspaces() {
+            for (column, members) in self.strip_columns_on(*workspace) {
+                if members.len() < 2 || !self.strip_tabbed.contains(&column) {
+                    continue;
+                }
+                let active = self.tab_active(&members);
+                let Some((window, shown)) = drawn
+                    .get(&active)
+                    .filter(|_| self.window_layout(active) == Some(WindowLayout::Strip))
+                else {
+                    continue;
+                };
+                let alpha = self.render_alpha(window);
+                let count = members.len() as i64;
+                let span = i64::from(shown.size.h) + i64::from(TAB_INDICATOR_SPACING);
+                // The rounding spreads over the tabs, so the last one ends
+                // where the window does.
+                let start = |index: i64| (index * span / count) as i32;
+                for (index, id) in (0..).zip(members) {
+                    let height = start(index + 1) - start(index) - TAB_INDICATOR_SPACING;
+                    tabs.push(TabIndicator {
+                        id,
+                        rect: Rectangle::new(
+                            (
+                                shown.loc.x.saturating_sub(margin + width),
+                                shown.loc.y.saturating_add(start(index)),
+                            )
+                                .into(),
+                            (width, height.max(1)).into(),
+                        ),
+                        active: id == active,
+                        alpha,
+                    });
+                }
+            }
+        }
+        tabs
+    }
+
+    /// The member whose tab segment is under `pos`. The gap a segment is
+    /// drawn in is also inside the invisible resize border of the windows
+    /// beside it, which the segment wins over; popups, shell chrome, and
+    /// windows drawn over the strip win over the segment.
+    fn tab_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<u64> {
+        if self.overview_open {
+            return None;
+        }
+        let tab = self
+            .tab_indicators()
+            .into_iter()
+            .find(|tab| contains(tab.rect, pos))?;
+        let covered = self.window_at(pos).is_some_and(|id| {
+            self.window_layout(id) != Some(WindowLayout::Strip)
+                || self
+                    .render_geometry(id)
+                    .is_some_and(|frame| contains(frame, pos))
+        });
+        (!covered && self.chrome_at(state, pos).is_none() && self.popup_at(state, pos).is_none())
+            .then_some(tab.id)
+    }
+
+    /// A primary press or touch at `pos` on a tab segment shows that tab by
+    /// focusing its window; under an open popup grab it only closes the
+    /// popups, as any press outside them does. Returns whether it hit one.
+    fn press_tab(&mut self, state: &mut State, pos: Point<f64, Logical>) -> bool {
+        let Some(id) = self.tab_at(state, pos) else {
+            return false;
+        };
+        if state.popup_grab_active() {
+            state.dismiss_popup_grab();
+        } else {
+            self.apply_focus_raise(state, Some(id), false);
+        }
+        true
+    }
+
     /// The members of tabbed strip columns other than their active tab,
     /// which stay off screen in scroll mode.
     fn hidden_by_tabs(&self) -> HashSet<u64> {
@@ -13091,11 +13269,12 @@ impl WindowManager {
     }
 
     /// The tab a tabbed column shows: its member focused most recently,
-    /// else its first. `members` must not be empty.
+    /// itself or through a dialog attached to it, else its first. `members`
+    /// must not be empty.
     fn tab_active(&self, members: &[u64]) -> u64 {
         self.focus_history
             .iter()
-            .copied()
+            .map(|id| self.strip_anchor(*id))
             .find(|id| members.contains(id))
             .unwrap_or(members[0])
     }
@@ -13128,155 +13307,29 @@ impl WindowManager {
         }
     }
 
-    /// Whether `keycode` is either Alt side.
-    fn is_alt(&self, keycode: u32) -> bool {
-        keycode == ALT_LEFT_KEYCODE || keycode == ALT_RIGHT_KEYCODE
-    }
-
-    /// Track Alt and Ctrl hold state for the switcher. The modifier
-    /// events themselves still forward to clients. Under
-    /// `TUNA_MODIFIER_TRACE` every transition is logged once, as for
-    /// Super and Shift: a press the harness never sent (or a release
-    /// it never delivered) shows up here first.
-    fn track_switcher_modifiers(&mut self, keycode: u32, pressed: bool) {
-        let (name, held) = if self.is_alt(keycode) {
-            ("alt", &mut self.alt_held)
-        } else if keycode == CTRL_LEFT_KEYCODE || keycode == CTRL_RIGHT_KEYCODE {
-            ("ctrl", &mut self.ctrl_held)
-        } else {
-            return;
-        };
-        if let Some(line) = modifier_trace_line(*MODIFIER_TRACE, name, keycode, *held, pressed) {
-            eprintln!("{line}");
-        }
-        *held = pressed;
-    }
-
-    /// The modifiers held now, as `MOD_*` bits.
-    ///
-    /// A latch bit only counts when the seat's XKB machine agrees it is
-    /// held (with no seat yet, the latch stands alone). A press delivered
-    /// without its release — a backend/XTest edge the G-CYCLE-KEYS proof
-    /// watched turn Super+F1 into Super+Alt — leaves the latch set while
-    /// nothing is physically held; the seat still advances on every event
-    /// it sees, so the intersection clears the stale bit while a genuine
-    /// hold (both sides set) keeps matching.
+    /// The modifiers held now, as `MOD_*` bits, where the latch and the
+    /// seat agree ([`modifiers::HeldModifiers::bits`]).
     fn held_mods(&self) -> u32 {
         let seat = self
             .keyboard
             .clone()
             .map(|keyboard| keyboard.modifier_state());
-        Self::combine_mods(
-            self.shift_held,
-            self.ctrl_held,
-            self.alt_held,
-            self.super_held,
-            seat,
-        )
-    }
-
-    /// Intersect the press/release latch with the seat's XKB modifier
-    /// state, as `MOD_*` bits. With no seat yet the latch stands alone;
-    /// once the seat exists both sides must agree, so a stale bit on
-    /// either side clears instead of matching a chord it should not.
-    fn combine_mods(
-        shift: bool,
-        ctrl: bool,
-        alt: bool,
-        logo: bool,
-        seat: Option<ModifiersState>,
-    ) -> u32 {
-        use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
-        let (shift, ctrl, alt, logo) = match seat {
-            None => (shift, ctrl, alt, logo),
-            Some(state) => (
-                shift && state.shift,
-                ctrl && state.ctrl,
-                alt && state.alt,
-                logo && state.logo,
-            ),
-        };
-        [
-            (shift, MOD_SHIFT),
-            (ctrl, MOD_CTRL),
-            (alt, MOD_ALT),
-            (logo, MOD_LOGO),
-        ]
-        .into_iter()
-        .filter(|(held, _)| *held)
-        .fold(0, |bits, (_, bit)| bits | bit)
-    }
-
-    /// The built-in chords' opener: Alt when held, else Super.
-    fn builtin_opener(&self) -> u32 {
-        if self.alt_held {
-            tuna_shell_control::MOD_ALT
-        } else {
-            tuna_shell_control::MOD_LOGO
-        }
+        self.modifiers.bits(seat)
     }
 
     /// The shell's switcher chord this press makes, with the modifiers
-    /// that hold the switcher open. Matched as Mutter matches: the key's
-    /// base-level keysym in the active layout and the exact modifiers;
-    /// Shift on a forward chord steps backward, as in GNOME's popup.
+    /// that hold the switcher open.
     fn switcher_chord(
         &self,
         state: &mut State,
         keycode: u32,
         pressed: bool,
     ) -> Option<(tuna_shell_control::SwitcherKeyKind, u32)> {
-        use tuna_shell_control::{SwitcherKeyKind as K, KEYSYM_ABOVE_TAB, MOD_SHIFT};
-        let keys = self
-            .switcher_keys
-            .as_ref()
-            .filter(|k| pressed && !k.is_empty())?;
-        let sym = self.base_keysym(state, keycode);
-        let mods = self.held_mods();
-        let key = keys.iter().find(|k| {
-            let same = if k.keysym == KEYSYM_ABOVE_TAB {
-                keycode == GRAVE_KEYCODE
-            } else {
-                sym == Some(k.keysym)
-            };
-            same && (k.mods == mods || k.mods | MOD_SHIFT == mods)
-        });
-        if key.is_none()
-            && keys.iter().any(|k| {
-                matches!(
-                    k.kind,
-                    K::CycleGroup
-                        | K::CycleGroupBackward
-                        | K::CycleWindows
-                        | K::CycleWindowsBackward
-                ) && Some(k.keysym) == sym
-            })
-        {
-            // Fixed-shape near-miss receipt for the CI journey: the
-            // direct-cycle key arrived with the rebound keysym but the
-            // modifiers did not match, so no Cycle action queued. Every
-            // F-key tap without its chord is one, so it is a
-            // `TUNA_MODIFIER_TRACE` line, not a session log line.
-            if *MODIFIER_TRACE {
-                eprintln!("tuna-compositor: cycle chord near-miss: sym={sym:?} mods={mods}");
-            }
+        if !pressed || !self.switcher.has_chords() {
+            return None;
         }
-        let key = key?;
-        let flip = mods & MOD_SHIFT != 0 && key.mods & MOD_SHIFT == 0;
-        let kind = match (key.kind, flip) {
-            (K::Applications, true) => K::ApplicationsBackward,
-            (K::ApplicationsBackward, true) => K::Applications,
-            (K::Group, true) => K::GroupBackward,
-            (K::GroupBackward, true) => K::Group,
-            (K::Windows, true) => K::WindowsBackward,
-            (K::WindowsBackward, true) => K::Windows,
-            (K::CycleWindows, true) => K::CycleWindowsBackward,
-            (K::CycleWindowsBackward, true) => K::CycleWindows,
-            (K::CycleGroup, true) => K::CycleGroupBackward,
-            (K::CycleGroupBackward, true) => K::CycleGroup,
-            (kind, false) => kind,
-        };
-        Some((kind, key.mods & !MOD_SHIFT))
+        let sym = self.base_keysym(state, keycode);
+        self.switcher.chord(keycode, sym, self.held_mods())
     }
 
     /// The keysym `keycode` types at the base level of the active layout.
@@ -13313,14 +13366,6 @@ impl WindowManager {
                 })
             })
         })
-    }
-
-    /// Queue one switcher drive event with a greppable trail for the
-    /// CI journey (an empty switcher renders nothing, so pixels alone
-    /// cannot prove the drive arrived).
-    fn push_switcher(&mut self, action: SwitcherAction) {
-        eprintln!("tuna-compositor: switcher {action:?}");
-        self.switcher_queue.push(action);
     }
 }
 
@@ -13830,81 +13875,7 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn modifier_trace_is_opt_in_and_one_line_per_transition() {
-        // Off by default: no per-keypress line reaches the journal.
-        assert_eq!(modifier_trace_line(false, "super", 125, false, true), None);
-        // On: a press and a release are one line each; the second
-        // sighting of the same event (note_modifiers, then on_input) is
-        // not a transition.
-        assert_eq!(
-            modifier_trace_line(true, "super", 125, false, true).as_deref(),
-            Some("tuna-compositor: modifier super keycode=125 pressed=true")
-        );
-        assert_eq!(modifier_trace_line(true, "super", 125, true, true), None);
-        assert_eq!(
-            modifier_trace_line(true, "shift", 42, true, false).as_deref(),
-            Some("tuna-compositor: modifier shift keycode=42 pressed=false")
-        );
-        assert_eq!(modifier_trace_line(true, "shift", 42, false, false), None);
-    }
-
     use super::*;
-
-    #[test]
-    fn shifted_keysyms_grab_with_shift_held_like_mutter() {
-        use tuna_shell_control::{MOD_LOGO, MOD_SHIFT};
-        let (slash, question, a, upper_a, one, bang) = (0x2f, 0x3f, 0x61, 0x41, 0x31, 0x21);
-        // <Super>question fires on Super+Shift+/ (the key that types ?).
-        assert!(accelerator_matches(
-            question,
-            MOD_LOGO,
-            &[slash],
-            question,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        // <Super><Shift>question is the same chord.
-        assert!(accelerator_matches(
-            question,
-            MOD_LOGO | MOD_SHIFT,
-            &[slash],
-            question,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        // Super alone on / is not Super+?.
-        assert!(!accelerator_matches(
-            question,
-            MOD_LOGO,
-            &[slash],
-            slash,
-            MOD_LOGO
-        ));
-        // Letters and digits keep their exact modifiers: Shift is not
-        // swallowed when the grab's keysym is the key's own.
-        assert!(accelerator_matches(a, MOD_LOGO, &[a], a, MOD_LOGO));
-        assert!(!accelerator_matches(
-            a,
-            MOD_LOGO,
-            &[a],
-            upper_a,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        assert!(!accelerator_matches(
-            one,
-            MOD_LOGO,
-            &[one],
-            bang,
-            MOD_LOGO | MOD_SHIFT
-        ));
-        // Extra modifiers never match.
-        assert!(!accelerator_matches(
-            question,
-            MOD_LOGO,
-            &[slash],
-            question,
-            MOD_SHIFT
-        ));
-    }
 
     #[test]
     fn a_fixed_dock_shrinks_the_work_area_like_a_strut() {
@@ -13955,65 +13926,6 @@ mod tests {
         assert!(!at(0, -600, 1280, 600));
         // Partly on the bar's output counts, as Mutter's monitor would.
         assert!(at(1200, 32, 400, 300));
-    }
-
-    #[test]
-    fn evdev_switcher_wire_mapping_uses_shared_keys_and_refuses_unmapped_input() {
-        for (code, keysym) in [
-            (ARROW_LEFT_KEYCODE, 0xff51),
-            (ARROW_UP_KEYCODE, 0xff52),
-            (ARROW_RIGHT_KEYCODE, 0xff53),
-            (ARROW_DOWN_KEYCODE, 0xff54),
-            (F4_KEYCODE, 0xffc1),
-            (Q_KEYCODE, 0x71),
-            (W_KEYCODE, 0x77),
-        ] {
-            assert_eq!(switcher_keysym(code), Some(keysym));
-        }
-        for code in [0, TAB_KEYCODE, GRAVE_KEYCODE, CTRL_LEFT_KEYCODE, u32::MAX] {
-            assert_eq!(switcher_keysym(code), None);
-        }
-    }
-
-    #[test]
-    fn stale_latch_bits_clear_against_the_seat_while_genuine_holds_match() {
-        use tuna_shell_control::{MOD_ALT, MOD_CTRL, MOD_LOGO, MOD_SHIFT};
-        // No seat yet: the latch stands alone.
-        assert_eq!(
-            WindowManager::combine_mods(false, false, true, true, None),
-            MOD_ALT | MOD_LOGO
-        );
-        let seat = |shift: bool, ctrl: bool, alt: bool, logo: bool| {
-            Some(ModifiersState {
-                shift,
-                ctrl,
-                alt,
-                logo,
-                ..ModifiersState::default()
-            })
-        };
-        // Both sides agree: genuine holds keep matching.
-        assert_eq!(
-            WindowManager::combine_mods(true, true, true, true, seat(true, true, true, true)),
-            MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_LOGO
-        );
-        // The G-CYCLE-KEYS failure: Alt released (seat free) but the
-        // latch stuck, so Super+F1 arrived as Super+Alt.
-        assert_eq!(
-            WindowManager::combine_mods(false, false, true, true, seat(false, false, false, true)),
-            MOD_LOGO
-        );
-        // A latch the seat never saw clears the same way.
-        assert_eq!(
-            WindowManager::combine_mods(
-                true,
-                false,
-                false,
-                false,
-                seat(false, false, false, false)
-            ),
-            0
-        );
     }
 
     #[test]
@@ -14530,25 +14442,6 @@ pub(crate) fn committed_size(
     Some(geometry.map(|g| g.size).unwrap_or(buffer))
 }
 
-/// Whether a key press with `raw` (unmodified) and `modified` keysyms
-/// under `mods` fires a grab of `keysym` with `grab_mods`. A keysym the
-/// key only gives on its Shift level matches with Shift held too, as
-/// Mutter resolves `<Super>question` to Super+Shift and the key that
-/// types `?` (keybindings.c `get_keycodes_for_keysym` adds the level's
-/// modifiers), so `<Super>question` and `<Super><Shift>question` are one
-/// chord.
-fn accelerator_matches(keysym: u32, grab_mods: u32, raw: &[u32], modified: u32, mods: u32) -> bool {
-    if grab_mods == mods && (raw.contains(&keysym) || modified == keysym) {
-        return true;
-    }
-    let shift = tuna_shell_control::MOD_SHIFT;
-    grab_mods & shift == 0
-        && mods == grab_mods | shift
-        && modified == keysym
-        && !raw.contains(&keysym)
-}
-
-/// The control schema's modifier bits for xkb's current modifiers.
 /// GNOME never inserts text into the unlock entry for a Super chord: a
 /// chord with the logo modifier that no lock-mode grab claimed (Super+Shift+V
 /// with the clipboard history, which is not bound while locked) is dropped
@@ -14559,23 +14452,6 @@ fn lock_super_chord_is_swallowed(mods: u32, raw: &[u32]) -> bool {
         .iter()
         .all(|k| (0xffe1..=0xffee).contains(k) || *k == 0xfe03);
     mods & tuna_shell_control::MOD_LOGO != 0 && !raw.is_empty() && !modifier_key
-}
-
-fn accelerator_mods(m: &smithay::input::keyboard::ModifiersState) -> u32 {
-    let mut bits = 0;
-    if m.shift {
-        bits |= tuna_shell_control::MOD_SHIFT;
-    }
-    if m.ctrl {
-        bits |= tuna_shell_control::MOD_CTRL;
-    }
-    if m.alt {
-        bits |= tuna_shell_control::MOD_ALT;
-    }
-    if m.logo {
-        bits |= tuna_shell_control::MOD_LOGO;
-    }
-    bits
 }
 
 /// GNOME normal/dialog/modal-dialog/utility eligibility. X11 modal dialogs

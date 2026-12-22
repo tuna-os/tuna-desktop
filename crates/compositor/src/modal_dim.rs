@@ -103,6 +103,10 @@ impl ModalDim {
             1.0
         }
     }
+    /// Whether any parent is drawn dimmed.
+    pub fn dims(&self) -> bool {
+        self.enabled && self.entries.values().any(|t| t.value < 1.0)
+    }
     pub fn running(&self) -> bool {
         self.enabled
             && self

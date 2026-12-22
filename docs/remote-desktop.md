@@ -24,9 +24,11 @@ session". A stream recorded on an active session starts with its own
 `Stream.Stop` ("Stream not started" before Start) ends that stream and removes
 its object; on a plain session it closes the session (`on_stream_closed`),
 while a linked session lives on until its RemoteDesktop session ends.
-PipeWireStreamAdded goes to the session's owner only, as mutter's
-`on_stream_ready` sends it. Every Start, Stop and Record call checks the
-owner, lock and revocation.
+PipeWireStreamAddedV2 (`node-id`, `node-serial`; API version 5) and the
+deprecated PipeWireStreamAdded go to the session's owner only, as mutter's
+`on_stream_ready` sends them, though V2 goes first here and second in
+mutter. Every Start, Stop and Record call checks the owner, lock and
+revocation.
 
 Advertised devices are keyboard and pointer (bitmask 3). Legacy evdev keycodes,
 keysyms, relative/stream-relative absolute motion, buttons and scroll are

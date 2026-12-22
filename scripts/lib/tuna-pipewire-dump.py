@@ -33,3 +33,13 @@ def dump_objects(raw):
     # Keep every typed object across documents: observing a node anywhere
     # conservatively requires another bounded dump before claiming withdrawal.
     return objects
+
+
+def node_serial(objects, node):
+    """The `object.serial` PipeWire gave the node with id NODE."""
+    for item in objects:
+        if item["id"] == node and item["type"] == "PipeWire:Interface:Node":
+            serial = ((item.get("info") or {}).get("props") or {}).get("object.serial")
+            if type(serial) is int:
+                return serial
+    raise ValueError("no serial for PipeWire node %d" % node)

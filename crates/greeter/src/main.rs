@@ -34,7 +34,6 @@ mod power;
 mod presence;
 mod quick;
 mod sessions;
-mod smartcard;
 mod timed_login;
 
 use std::cell::{Cell, RefCell};
@@ -166,7 +165,7 @@ struct Greeter {
     channels: channel::Channels,
     accounts_watch: RefCell<Option<gio::SignalSubscription>>,
     logind_watch: RefCell<Option<gio::SignalSubscription>>,
-    smartcard: RefCell<Option<smartcard::Watch>>,
+    smartcard: RefCell<Option<tuna_auth_prompt::smartcard::Watch>>,
     /// gnome-session's presence going idle cancels the prompt.
     presence_watch: RefCell<Option<gio::SignalSubscription>>,
     /// The login screen's own logind session and whether it was active.
@@ -1188,7 +1187,7 @@ impl Greeter {
         if self.smartcard.borrow().is_none() {
             if let Ok(session) = gio::bus_get_future(gio::BusType::Session).await {
                 let weak = Rc::downgrade(self);
-                let watch = smartcard::watch(&session, move |inserted, any| {
+                let watch = tuna_auth_prompt::smartcard::watch(&session, move |inserted, any| {
                     if let Some(greeter) = weak.upgrade() {
                         trace(&format!("greeter smartcard inserted={inserted}"));
                         greeter.host.smartcard_changed(any);
