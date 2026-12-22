@@ -69,7 +69,7 @@ import re
 import subprocess
 import sys
 
-# Selectable ci.yml proof jobs, in workflow order.
+# Selectable ci.yml proof lanes, in workflow order.
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
@@ -655,9 +655,13 @@ NO_LANE = [
 
 
 WORKFLOW = ".github/workflows/ci.yml"
-# ci.yml job name -> the lane that owns it. Every other lane is its own job.
+# Lanes that share the package-proofs job, in its step order: each proves the
+# Arch package in its own podman container (#2144).
+PACKAGE_PROOFS = ["portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk"]
+# ci.yml job name -> the lane that owns it (job_lanes adds package-proofs,
+# which runs several). Every other lane is its own job.
 WORKFLOW_JOB_LANE = {
-    **{lane: lane for lane in LANES},
+    **{lane: lane for lane in LANES if lane not in PACKAGE_PROOFS},
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
@@ -675,6 +679,13 @@ WORKFLOW_JOB_LANE = {
 # Jobs that run on every pull request regardless of selection (check's
 # three parts; pr-gate is a pull request's required ci-gate).
 WORKFLOW_ALWAYS_ON_JOBS = {"check", "check-scripts", "check-lint", "ci-gate", "pr-gate"}
+
+
+def job_lanes(job):
+    """The lanes a ci.yml job runs; empty for a job that is no proof lane's."""
+    if job == "package-proofs":
+        return set(PACKAGE_PROOFS)
+    return {WORKFLOW_JOB_LANE[job]} if job in WORKFLOW_JOB_LANE else set()
 
 
 def matches(path, patterns):
@@ -764,7 +775,7 @@ def workflow_lanes(base_text, head_text):
         if name in called:
             continue
         if base_jobs.get(name) != head_jobs.get(name):
-            if name == "select-lanes" or (name not in WORKFLOW_JOB_LANE
+            if name == "select-lanes" or (not job_lanes(name)
                                           and name not in WORKFLOW_ALWAYS_ON_JOBS):
                 return None
             pending.append(name)
@@ -774,9 +785,9 @@ def workflow_lanes(base_text, head_text):
             continue
         affected.add(name)
         pending.extend(consumers.get(name, ()))
-    if any(name not in WORKFLOW_JOB_LANE and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
+    if any(not job_lanes(name) and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
         return None
-    return {WORKFLOW_JOB_LANE[name] for name in affected if name in WORKFLOW_JOB_LANE}
+    return {lane for name in affected for lane in job_lanes(name)}
 
 
 def workflow_texts(base):
