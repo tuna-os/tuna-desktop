@@ -3771,6 +3771,41 @@ fn scroll_shift_arrow_moves_focused_slot() {
     assert_no_arrow_press(&f);
 }
 
+/// Super+Ctrl+Left/Right move the focused column with any number of
+/// monitors; Super+Shift+arrows are to focus monitors (#2005).
+#[test]
+fn super_ctrl_arrows_move_the_focused_column() {
+    fn move_right_and_back(f: &mut ThreeFixture) {
+        chord3(
+            f,
+            &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE],
+        );
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(column_xs(f), (0, 1264, 632));
+        chord3(
+            f,
+            &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, ARROW_LEFT_KEYCODE],
+        );
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(column_xs(f), (0, 632, 1264));
+    }
+
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    sync_three(&mut f);
+    clear_three(&mut f);
+    assert_eq!(column_xs(&f), (0, 632, 1264));
+    move_right_and_back(&mut f);
+
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    move_right_and_back(&mut f);
+
+    sync_three(&mut f);
+    assert_no_arrow_press(&f);
+}
+
 #[test]
 fn gnome_shift_arrows_still_tile_and_consume() {
     let mut f = layout_windows();
