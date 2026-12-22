@@ -100,11 +100,12 @@ the window to a new workspace, is a [setting](#overflow-policy).
 
 The layout is a pure function,
 `crates/compositor/src/mosaic_layout.rs`. Its inputs are the work area
-and the windows, in order, with the size each one wants. The result
+and the windows, in order, with the size each one wants and its recency
+rank. The result
 depends on those inputs alone.
 
-1. **Order.** Windows are laid out in a fixed order. For now this is open
-   order. Later, the user's drags will set it.
+1. **Order.** Windows are laid out in a fixed order: open order, until
+   the user's [drags](#drag-to-rearrange) change it.
 2. **Candidates.** Each candidate cuts that order into consecutive
    *shelves*. Shelves can run as rows (stacked top to bottom) or as
    columns (side by side).
@@ -124,25 +125,29 @@ depends on those inputs alone.
    density score. On a tie, the first candidate found wins: rows come
    before columns, and fewer shelves before more.
 6. **Shrink before overflowing** (#1720). When a joining window does not
-   fit at everyone's own size, all windows shrink together toward their
-   minimum. Each size is `min + (own - min) × shrink / 1000`, and the
-   largest `shrink` in steps of 50 that fits wins (a binary search:
-   fitting only gets easier as windows shrink). The minimum is the
+   fit at everyone's own size, windows shrink toward their minimum, the
+   least recently used first (#2037). Each window has a recency rank; a
+   rank starts to shrink only when every less recent one is at its
+   minimum, and windows of equal rank shrink together. Each size is
+   `min + (own - min) × shrink / 1000`, with `shrink` in steps of 50, and
+   the fewest steps that fit win (a binary search: fitting only gets
+   easier as windows shrink). The minimum is the
    client's, but at least 360×240 (GNOME's HIG treats 360 px as the
    narrowest useful width) and never above the window's own size.
    Fixed-size windows (xdg minimum equal to maximum) never shrink. When a
-   window closes, the layout starts again from 1000, so the rest grow
-   back.
-7. **Reorder before overflowing** (#1721). Windows join in open order,
-   oldest first. When a joining window does not fit in that order, the
+   window closes, the layout starts again from own sizes, so the rest
+   grow back.
+7. **Reorder before overflowing** (#1721). Windows join in the order of
+   step 1. When a joining window does not fit in that order, the
    windows already in are tried in other orders: every permutation up to
    five windows, else the area-descending and height-descending orders.
-   The largest shrink wins, then the arrangement that moves the fewest
-   current rectangles, then the least total movement; the open order
+   The fewest shrink steps win, then the arrangement that moves the fewest
+   current rectangles, then the least total movement; the order of step 1
    breaks remaining ties.
 8. **Overflow.** A window that still does not fit, even with everyone at
    their minimum and in any tried order, overflows, and the next one is
-   tried. So the newest window overflows first, and one large window never
+   tried. So the last window in the order overflows first (the newest,
+   unless the user rearranged them), and one large window never
    pushes out a newer, smaller one that fits.
    - The windows that stay do not move when a window overflows.
    - A single window larger than the work area also overflows.
@@ -202,18 +207,96 @@ The layout reruns when any of these changes:
 - the active workspace;
 - the output's work area.
 
-A window floats centred over the work area when it starts to overflow.
-After that it stays where it is, or where the user drags it, until it
-fits again.
+Recency is the focus history; using a dialog counts as using its parent,
+and windows never focused come last. Focus alone does not resize anything,
+so a click never resizes a window under the pointer: the ranks are read
+again when the set of windows, their order or one of their sizes changes.
+
+A window is centred over the work area when it starts to overflow. The
+focused overflowing window (else the last one in front, else the newest)
+is the transient in front. The others are drawn scaled into about-256 px
+slots along the bottom edge in open order; clicking or focusing one brings
+it to the front and stashes the previous transient. Where focus follows the
+pointer (`focus-mode` `sloppy` or `mouse`), pointing at a miniature is not
+enough: the swap would put the other one under the pointer, and so on.
+
+A slot is presentation only. It decides where the window is drawn and
+takes pointer, touch and tablet input, which is mapped back to the
+full-size surface. The window's geometry, which `rect` in the state file
+reports, stays full size at its normal place, so it shows there as soon as
+nothing scales it: when it comes to the front, when it is focused over a
+maximized window, or when Mosaic is turned off.
+
+A miniature only comes forward:
+
+- Focusing a dialog of a stashed window, or clicking a miniature blocked by
+  a modal dialog, brings the window forward with its dialog. Until then its
+  floating dialogs are hidden with it.
+- Super+drag and Super+resize on a miniature bring it forward and grab
+  nothing.
+- It cannot lock or confine the pointer; a constraint its window held ends.
+  A pointer warp lands on the matching point of the slot.
+
+Animations start and end at the slot, never at the hidden full-size
+rectangle: opening and closing the overview, minimizing (show desktop
+included) and restoring, opening straight into the stash, closing, and
+maximizing. In the overview itself a stashed window is previewed like any
+other, and its hidden dialogs fade in with the overview.
+
+Each workspace keeps its own arrangement. A workspace switch slides the
+miniatures of both workspaces in their slots, and an overflowing window the
+user moved is still there on the way back.
+
+Maximized and fullscreen windows hold the current layout until restored,
+so windows behind them do not churn. The miniatures stay in their slots,
+right below the covering window: they are there while it grows, shrinks or
+is dragged off maximize. One focused over the covering window shows there
+at full size until that window is on top again.
+
+Turned off, Mosaic gives the windows it shrank their own sizes back and
+leaves them where they are, moved only as far as needed to lie inside
+their output's work area (one larger than it goes to its top left corner).
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
-When the grab ends it arranges again: a tiled window dragged by hand drops
-back into its place, and a resized one is laid out at its new size. The
-compositor
-logs each layout as `tuna-compositor: mosaic layout ...`. Under
+When the grab ends it arranges again, and a resized window is laid out at
+its new size.
+
+#### Drag to rearrange
+
+A tiled window dropped with the pointer over another tiled window's slot
+takes that slot in the order; the windows between the two move up to close
+the gap (#2033). Dropped anywhere else, it goes back into its place. So it
+does when the new order would make a tiled window overflow. A drop on a
+screen edge still tiles or maximizes the window.
+
+Only letting go of a pointer or touch move over a slot in sight counts as a
+drop. These leave the order alone:
+
+- a snapping (Shift) move, whose release is ignored as it is at a screen
+  edge;
+- a click that ends a keyboard move (Alt+F7), and a touch the device cancels;
+- a slot whose window closed or was minimized during the drag, or that a
+  maximized or fullscreen window covers;
+- a launcher (`org.tuna.shell.launcher app-ids`), which is never tiled.
+
+`org.gnome.mutter edge-tiling` is about screen edges: with it off, drops on a
+slot still reorder.
+
+The order is kept by app id, one entry per window, in
+`$XDG_STATE_HOME/tuna/mosaic-order.json` (at most 64 entries). When a
+window of a remembered app opens, in this session or a later one, it takes
+a free place of that app in the order: one whose window closed, or that has
+not reopened yet. A minimized or maximized window keeps its place. Windows on
+other workspaces and outputs do not use up the places here. Every other window
+joins at the end. Nothing is stored until the user drops a window on a slot.
+
+#### Logs and state
+
+The compositor logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
 `enabled` (also true while scrolling, if Mosaic is the layout before it),
-`active`, `work_area`, `tiled` and `overflow`, with
+`active`, `work_area`, `tiled`, `overflow`, `front` and `stash` (each
+stashed window's id, slot and scale), with
 `overflow_policy` and `moved` (each window `new-workspace` moved, and the
 workspace it returns to). The layout fields there are the primary
 output's; `outputs` has the same ones for every output, by name.
@@ -221,68 +304,86 @@ output's; `outputs` has the same ones for every output, by name.
 ### Proofs
 
 - **Unit tests.**
-  - `cargo test -p tuna-compositor --lib mosaic_layout`: 22 tests,
-    covering the algorithm, overflow, re-layout and determinism.
+  - `cargo test -p tuna-compositor --lib mosaic_layout`: the
+    algorithm, shrinking by recency, overflow, re-layout, drops and
+    determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
     their parent. Two outputs are laid out separately, through hotplug and
     a change of primary; CI's `desktop-proofs` job records those tests as
-    `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`. Both
+    `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`, and the one for shrinking
+    the least recently used window first as `G-MOSAIC-LRU`. Both
     overflow policies are covered, with the 200 ms debounce, the way back
-    and renumbered workspaces.
+    and renumbered workspaces. Stashed windows keep their normal geometry
+    and take input only in their slot. A tiled window dropped on another's
+    slot takes it, and the order survives a relaunch. The overview glides
+    miniatures between their slot and preview.
+  - `cargo test -p tuna-compositor --lib mosaic_`: drawn frames, where
+    surfaceless EGL is available: a miniature minimizes, restores, opens,
+    closes and maximizes from its slot.
+  - `cargo test -p tuna-compositor --test input_protocols mosaic`: a
+    miniature holds no pointer constraint, and a pointer warp lands on the
+    matching point of its slot.
+  - `cargo test -p tuna-compositor --test touch_events mosaic`: a touch on
+    a stashed window's miniature lands at the matching client point.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
   fixed-size one that is too large. It drags a tiled window and the
-  overflowing one, then closes two. Then it opens the evaluation's eight
+  overflowing one, then closes two. It drops a tiled window on another's
+  slot and relaunches it. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
-  reverse. Last, it sets `overflow` to `new-workspace`: a window that does
+  reverse, and turns Mosaic off with a shrunk window open. Last, it
+  sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. It starts from a profile with both old
   `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
+  `G-MOSAIC-REORDER`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
-  `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
+  `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-OFF` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
+  The script's header docstring explains every gate, `G-MOSAIC-STASH` and
+  `G-MOSAIC-FREEZE` included.
 
 ### Limits of the first slice
 
-- There is no drag to rearrange.
+- Dropping a tiled window on a transient window, or into free space, does
+  not rearrange anything, and nothing shows where a drop will land.
+- When the windows tile only in an order other than theirs (step 7 above),
+  the slots do not follow the order, so a drop may not land where it was
+  aimed.
 - The keyboard cannot move windows within the mosaic.
 - Windows snap to their new positions with no animation.
-- A tiled window the user drags by hand drops back into its place.
+- Dropping a tiled window on a slot of another output does not take that
+  slot: the window joins that output's layout as the newest.
 - Several outputs are proven on synthetic outputs only, not yet in a live
   session.
-- No transient stash at the screen edge, and no rule that only one
-  transient window can be in the foreground. Several overflowing windows
-  open centred on top of one another.
 - Reordering is a search over at most 120 orders (five windows) or two
   heuristic orders (more), so a tiling that needs an order outside it
   still overflows.
-- Shrinking is uniform: every window moves the same fraction toward its
-  minimum. MosaicWM shrinks the least recently used windows first;
-  that, and mutter!5520's preferred widths, are later refinements.
+- Shrinking knows only a window's minimum, not the width range its app
+  prefers (mutter!5520).
 
 ### Next slices
 
-1. **Drag to rearrange.** Dropping a window on a slot reorders it. Dropping
-   it on a transient window swaps them, as in the 2026-12 mockup.
-2. **Transient stash.** Overflowing windows scale down to a screen edge
-   and come forward on click. Only one is in the foreground.
-3. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
+1. **More drops.** Dropping a window on a transient window swaps them, as
+   in the 2026-12 mockup. Dropping it into free space tiles it there. Show
+   where the drop will land.
+2. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
    for the moves.
-4. **Lone oversized windows.** Maximize a window that is too large for a
+3. **Lone oversized windows.** Maximize a window that is too large for a
    workspace of its own.
-5. **Smarter shrinking.** Shrink the least recently used windows first,
-   and use the app's preferred width range (mutter!5520) once it
+4. **Smarter shrinking.** The least recently used windows already shrink
+   first. Use the app's preferred width range (mutter!5520) too, once it
    settles.
-6. **Workspaces per monitor.** Pair the per-output layouts with a
+5. **Workspaces per monitor.** Pair the per-output layouts with a
    workspace set for each output.
-7. **Quick Settings toggle.** Add one beside Scrolling.
-8. **WindowManager split.** Move Mosaic onto the layout seam that #649
+6. **Quick Settings toggle.** Add one beside Scrolling.
+7. **WindowManager split.** Move Mosaic onto the layout seam that #649
    creates.
 
 Tracking issue: #1685. Findings go back to GNOME Design, as the Design

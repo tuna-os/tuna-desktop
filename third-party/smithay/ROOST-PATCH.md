@@ -35,6 +35,25 @@ Roost resets the buffer pool and KMS state, then drains obsolete queued DRM
 vblank completions before queuing the locked scene. Existing APIs and the
 pinned 0.7.0 version remain unchanged.
 
+GPU reset recovery additionally changes src/backend/egl/context.rs and
+src/backend/renderer/utils/wayland.rs. The additive EGLContext::new_robust
+constructor opts into EGL_EXT_create_context_robustness when the display
+advertises it, requesting robust access and EGL_LOSE_CONTEXT_ON_RESET_EXT.
+EGLContext::is_robust reports whether robustness was requested; displays
+without the extension retain the existing context attributes and report false.
+RendererSurfaceState's additive clear_renderer_data API drops renderer-owned
+textures and context bookkeeping while retaining the committed Wayland buffer
+for re-import, and reports whether release_imported_shm_buffer (#1084) already
+sent that buffer back, so the caller knows its client may be drawing into it.
+The additive forget_uploaded_damage makes the next attached buffer upload
+whole after such a read, and import_surface skips a buffer that was released
+early and then destroyed: its memory may be freed, and the failed read would be
+posted as that client's protocol error. GlesRenderer::graphics_reset_status safely queries the
+core/KHR/EXT reset-status entry points within its active EGL context, keeping
+the raw function-pointer boundary inside Smithay. Existing constructors are
+unchanged. The isolated source diff is retained in
+EGL-ROBUSTNESS-API-PATCH.diff.
+
 Issue #346 additionally changes src/input/keyboard/mod.rs. The additive
 KeyboardHandle::input_discard API advances physical/XKB state without
 calling client or grab input, and removes consumed releases from the held
@@ -1007,16 +1026,17 @@ isolated diff is retained in X11-MODAL-STATE-PATCH.diff.
 
 ## Patch count
 
-There are 49 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 50 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus two made against
-0.7.1: X11-SELECTION-API-PATCH.diff (#587) and X11-MODAL-STATE-PATCH.diff
-(#498).
+from before it does not match the files then on disk), plus three made
+against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
+X11-MODAL-STATE-PATCH.diff (#498) and EGL-ROBUSTNESS-API-PATCH.diff, for GPU
+reset recovery (#1639).
 
-In addition to those 49 diffs, several in-tree changes in
+In addition to those 50 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 49 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 50 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):

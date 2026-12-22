@@ -16,7 +16,8 @@ schedule and workflow_dispatch run it whenever marlin-vm runs; a pull request
 also needs a change to its source, guest observers or image transport
 (CORE_APPS_SOURCES). push does not run it until its legs first pass
 (tuna-desktop#1881): they have never passed, and on push they kept main's
-ci-gate red. The nightly schedule keeps reporting them.
+ci-gate red. A nightly that runs (one whose commit's full battery has not
+passed: ci.yml's nightly step) and a dispatch still report them.
 
 push runs every lane but the merge queue's gtk-shell-smoke, whose gates
 its full gtk-shell job proves -- batched (#2062): ci.yml passes
@@ -149,11 +150,15 @@ CODE_OWNED = [
     # Scroll-mode client DnD's Wayland integration tests emit ledger
     # assertions in the desktop-proofs lane.
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
-    ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
     # G-MOSAIC-OUTPUTS, G-MOSAIC-HOTPLUG (#2036): Mosaic on several outputs.
+    # G-MOSAIC-LRU (#2037): the least recently used window shrinks first.
+    ("crates/compositor/src/mosaic_layout.rs", ["desktop-proofs"]),
     ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
+    ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
+    ("crates/compositor/src/buffer_upload.rs", ["drm-smoke"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
@@ -959,7 +964,7 @@ def main():
                         help="a draft pull request: no proof lane until it is ready for review")
     args = parser.parse_args()
     if args.draft:
-        changed, lanes, reason = [], [], "draft pull request: check job only"
+        changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (no check or proof lane)"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []
         wf_lanes = None

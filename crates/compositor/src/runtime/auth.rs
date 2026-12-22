@@ -91,10 +91,36 @@ struct Batch {
     binding: Binding,
     sequence: u32,
     messages: Vec<Message>,
+    /// GDM's choice list, whose prompt is the batch's one message: only the
+    /// key of one of these (key, label) pairs answers it.
+    choices: Option<Vec<(String, String)>>,
     response: Option<ResponseHandle>,
     answers: Vec<Answer>,
     /// The wire sequence of the question waiting for the shell's answer.
     asked: Option<u32>,
+}
+
+impl Batch {
+    /// Take the shell's answer to the outstanding question `sequence`.
+    /// Anything else (a stale sequence, a key the list did not offer) is
+    /// wiped and dropped, and the question stays.
+    fn take_answer(&mut self, sequence: u32, answer: AnswerText) -> bool {
+        if self.asked != Some(sequence)
+            || self
+                .choices
+                .as_ref()
+                .is_some_and(|choices| !choices.iter().any(|(key, _)| key == answer.as_str()))
+        {
+            return false;
+        }
+        let index = self.messages[self.answers.len()].index;
+        self.answers.push(Answer {
+            index,
+            text: Some(answer),
+        });
+        self.asked = None;
+        true
+    }
 }
 
 /// A PAM conversation relayed question by question: the password service
@@ -345,6 +371,7 @@ impl Runtime {
             AuthEvent::Info { .. } => "info",
             AuthEvent::Problem { .. } => "problem",
             AuthEvent::Query { .. } => "query",
+            AuthEvent::ChoiceQuery { .. } => "choices",
             AuthEvent::FingerprintScan { .. } => "scan",
             AuthEvent::Unavailable => "unavailable",
         };
@@ -352,6 +379,9 @@ impl Runtime {
             AuthEvent::Query {
                 sequence, secret, ..
             } => serde_json::json!({ "sequence": sequence, "secret": secret }),
+            AuthEvent::ChoiceQuery {
+                sequence, choices, ..
+            } => serde_json::json!({ "sequence": sequence, "count": choices.len() }),
             AuthEvent::FingerprintScan { swipe } => serde_json::json!({ "swipe": swipe }),
             _ => serde_json::json!({}),
         };
@@ -619,19 +649,12 @@ impl Runtime {
         }) else {
             return;
         };
-        let Some(batch) = conversation
-            .batch
-            .as_mut()
-            .filter(|batch| batch.asked == Some(sequence))
-        else {
+        let Some(batch) = conversation.batch.as_mut() else {
             return;
         };
-        let index = batch.messages[batch.answers.len()].index;
-        batch.answers.push(Answer {
-            index,
-            text: Some(answer),
-        });
-        batch.asked = None;
+        if !batch.take_answer(sequence, answer) {
+            return;
+        }
         if batch.answers.len() < batch.messages.len() {
             // An answered question inside a longer batch is user input: it
             // restarts the relay's inactivity watch for the next question.
@@ -726,6 +749,7 @@ impl Runtime {
                                 binding: challenge.binding,
                                 sequence: challenge.sequence,
                                 messages: challenge.messages,
+                                choices: challenge.choices,
                                 response: Some(challenge.response),
                                 answers: Vec::new(),
                                 asked: None,
@@ -760,10 +784,17 @@ impl Runtime {
                             Style::Visible | Style::Secret => {
                                 conversation.queries = conversation.queries.saturating_add(1);
                                 batch.asked = Some(conversation.queries);
-                                events.push(AuthEvent::Query {
-                                    sequence: conversation.queries,
-                                    question: message.text.clone(),
-                                    secret: message.style == Style::Secret,
+                                events.push(match &batch.choices {
+                                    Some(choices) => AuthEvent::ChoiceQuery {
+                                        sequence: conversation.queries,
+                                        prompt: message.text.clone(),
+                                        choices: choices.clone(),
+                                    },
+                                    None => AuthEvent::Query {
+                                        sequence: conversation.queries,
+                                        question: message.text.clone(),
+                                        secret: message.style == Style::Secret,
+                                    },
                                 });
                             }
                         }
@@ -1145,5 +1176,68 @@ impl Runtime {
             serde_json::json!({ "applied": applied }),
         );
         self.control.finish_unlock(winner.origin, applied);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn batch(style: Style, choices: Option<Vec<(String, String)>>) -> Batch {
+        Batch {
+            binding: Binding {
+                origin: Origin {
+                    connection: 1,
+                    request: 1,
+                },
+                attempt: 1,
+                epoch: 1,
+            },
+            sequence: 1,
+            messages: vec![Message {
+                index: 0,
+                style,
+                text: "asked".into(),
+            }],
+            choices,
+            response: None,
+            answers: Vec::new(),
+            asked: Some(3),
+        }
+    }
+
+    #[test]
+    fn a_choice_list_takes_only_an_offered_key_for_its_own_question() {
+        let answer = |text: &str| AnswerText::new(text.into());
+        let mut list = batch(
+            Style::Visible,
+            Some(vec![
+                ("cert-1".into(), "Login".into()),
+                ("cert-2".into(), "Signing".into()),
+            ]),
+        );
+        // Not a key, a label, nothing, and a key for another question: the
+        // list stays out, unanswered.
+        for (sequence, text) in [
+            (3, "cert-3"),
+            (3, "Signing"),
+            (3, ""),
+            (2, "cert-2"),
+            (4, "cert-2"),
+        ] {
+            assert!(
+                !list.take_answer(sequence, answer(text)),
+                "{sequence} {text}"
+            );
+            assert_eq!(list.asked, Some(3));
+            assert!(list.answers.is_empty());
+        }
+        assert!(list.take_answer(3, answer("cert-2")));
+        assert_eq!(list.answers[0].text.as_ref().unwrap().as_str(), "cert-2");
+        assert_eq!(list.asked, None);
+        // Answered once.
+        assert!(!list.take_answer(3, answer("cert-1")));
+        // A plain question takes any text.
+        assert!(batch(Style::Secret, None).take_answer(3, answer("4711")));
     }
 }

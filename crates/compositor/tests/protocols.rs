@@ -40,6 +40,7 @@ use wayland_protocols::xdg::{
 };
 
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
@@ -700,6 +701,8 @@ struct Feedback {
 struct DmabufClient {
     globals: BTreeMap<String, (u32, u32)>,
     feedback: Feedback,
+    /// Buffer import replies and sync callbacks, in arrival order.
+    replies: Vec<&'static str>,
 }
 
 impl Dispatch<WlRegistry, ()> for DmabufClient {
@@ -758,6 +761,110 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for DmabufClient {
 }
 
 wayland_client::delegate_noop!(DmabufClient: ignore ZwpLinuxDmabufV1);
+wayland_client::delegate_noop!(DmabufClient: ignore wayland_client::protocol::wl_buffer::WlBuffer);
+
+impl Dispatch<ZwpLinuxBufferParamsV1, ()> for DmabufClient {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_linux_buffer_params_v1::Event::Created { .. } => state.replies.push("created"),
+            zwp_linux_buffer_params_v1::Event::Failed => state.replies.push("failed"),
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(DmabufClient, ZwpLinuxBufferParamsV1, [
+        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE =>
+            (wayland_client::protocol::wl_buffer::WlBuffer, ()),
+    ]);
+}
+
+impl Dispatch<wayland_client::protocol::wl_callback::WlCallback, ()> for DmabufClient {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_callback::WlCallback,
+        _: wayland_client::protocol::wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.replies.push("sync");
+    }
+}
+
+/// Import one 4x4 buffer into a compositor whose renderer accepts buffers
+/// or not; the replies in order, and the protocol error's code if any.
+fn import_dmabuf(importable: bool, immediate: bool) -> (Vec<&'static str>, Option<u32>) {
+    let mut comp = TestCompositor::new();
+    comp.state
+        .set_dmabuf_import_check(Box::new(move |_| importable));
+    comp.state.enable_dmabuf(
+        vec![smithay::backend::allocator::Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        }],
+        None,
+    );
+    let (server, stream) = UnixStream::pair().unwrap();
+    comp.add_client(server);
+    let conn = Connection::from_socket(stream).unwrap();
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let registry = conn.display().get_registry(&qh, ());
+    let mut client = DmabufClient::default();
+    let mut pump = |client: &mut DmabufClient, comp: &mut TestCompositor| {
+        for _ in 0..10 {
+            // Fails once the client was disconnected by its error.
+            let _ = queue.flush();
+            comp.pump();
+            if let Some(guard) = queue.prepare_read() {
+                let _ = guard.read();
+            }
+            let _ = queue.dispatch_pending(client);
+        }
+    };
+    pump(&mut client, &mut comp);
+    let (name, version) = client.globals["zwp_linux_dmabuf_v1"];
+    let dmabuf: ZwpLinuxDmabufV1 = registry.bind(name, version, &qh, ());
+    let params = dmabuf.create_params(&qh, ());
+    let file = std::fs::File::from(
+        rustix::fs::memfd_create("not-a-dmabuf", rustix::fs::MemfdFlags::CLOEXEC).unwrap(),
+    );
+    file.set_len(4 * 4 * 4).unwrap();
+    params.add(std::os::fd::AsFd::as_fd(&file), 0, 0, 16, 0, 0);
+    let flags = zwp_linux_buffer_params_v1::Flags::empty();
+    let format = Fourcc::Argb8888 as u32;
+    if immediate {
+        params.create_immed(4, 4, format, flags, &qh, ());
+    } else {
+        params.create(4, 4, format, flags);
+    }
+    conn.display().sync(&qh, ());
+    pump(&mut client, &mut comp);
+    (client.replies, conn.protocol_error().map(|e| e.code))
+}
+
+/// linux-dmabuf-v1: a failed import answers `failed`, or is the
+/// invalid_wl_buffer error for `create_immed`. The answer comes before the
+/// reply to a later request, so a client's roundtrip after `create` sees it.
+#[test]
+fn a_dmabuf_the_renderer_cannot_import_is_refused() {
+    assert_eq!(import_dmabuf(true, false), (vec!["created", "sync"], None));
+    assert_eq!(import_dmabuf(false, false), (vec!["failed", "sync"], None));
+    assert_eq!(import_dmabuf(true, true), (vec!["sync"], None));
+    let (replies, error) = import_dmabuf(false, true);
+    assert!(replies.is_empty(), "{replies:?}");
+    assert_eq!(
+        error,
+        Some(zwp_linux_buffer_params_v1::Error::InvalidWlBuffer as u32)
+    );
+}
 
 #[test]
 fn dmabuf_feedback_names_the_renderer_device_like_mutter() {

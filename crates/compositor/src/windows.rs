@@ -17,6 +17,8 @@ mod alive;
 mod attention;
 mod modifiers;
 mod mosaic;
+pub(crate) mod mosaic_order;
+pub use mosaic::stash_buffer;
 mod switcher;
 mod tablet_input;
 mod toplevel_drag;
@@ -153,6 +155,10 @@ struct ManagedWindow {
     /// Hidden (GNOME's minimize): off the screen and out of focus, still
     /// in the overview and Alt+Tab; activating it brings it back.
     minimized: bool,
+    /// niri's windowed fullscreen: the client is told it is fullscreen
+    /// while the window stays a [`WindowLayout::Strip`] column. Only ever
+    /// set on such a column: [`Self::set_layout`] ends it with the layout.
+    windowed_fullscreen: bool,
     /// Always on Top: stacked above every window without it.
     above: bool,
     /// Always on Visible Workspace: shown on every workspace.
@@ -172,6 +178,16 @@ struct ManagedWindow {
     /// Verified app id from the client's `wp_security_context_v1` context,
     /// read at map time; `None` for host and X11 windows (#1686).
     security_app_id: Option<String>,
+}
+
+impl ManagedWindow {
+    /// Change the presentation layout. Every change goes through here, so
+    /// that windowed fullscreen ends however a window stops being a strip
+    /// column.
+    fn set_layout(&mut self, layout: WindowLayout) {
+        self.layout = layout;
+        self.windowed_fullscreen &= layout == WindowLayout::Strip;
+    }
 }
 
 /// Compositor-side presentation layout (002 window actions).
@@ -963,6 +979,9 @@ pub struct WindowManager {
     strip_presets: Vec<f64>,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
+    /// Farthest pointer focus may scroll the view, as a fraction of the
+    /// work-area width.
+    strip_hover_max_scroll: f64,
     center_focused_column: CenterFocusedColumn,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
@@ -982,6 +1001,9 @@ pub struct WindowManager {
     mode_writes: Vec<LayoutMode>,
     /// Super+Shift+W cycles not yet written to `open-window-position`.
     position_writes: Vec<OpenWindowPosition>,
+    /// Super+Ctrl+B's choice, kept for the session; it applies in scroll
+    /// mode only ([`Self::top_bar_hidden`]).
+    top_bar_off: bool,
     /// Last strip column id handed out.
     next_strip_column: u64,
     /// Tile heights of the column under a direct strip resize, for
@@ -1381,6 +1403,7 @@ impl WindowManager {
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
+            strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
@@ -1389,6 +1412,7 @@ impl WindowManager {
             selection: None,
             mode_writes: Vec::new(),
             position_writes: Vec::new(),
+            top_bar_off: false,
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
             strip_hints: HashMap::new(),
@@ -1602,12 +1626,14 @@ impl WindowManager {
     /// overview (#54). Excludes verified launcher windows (#1686).
     pub fn overview_windows(&self) -> Vec<crate::overview::OverviewWindow> {
         let parents = self.transient_parents();
+        let depths = self.mosaic_paint_order(&parents);
         self.stacking
             .iter()
             .filter(|id| !self.is_launcher_family(**id, &parents))
             .filter_map(|id| {
                 let entry = self.model.window(*id)?;
                 let window = self.windows.get(id)?;
+                let (drawn, shown) = self.mosaic_desktop_place(*id, &parents)?;
                 Some(crate::overview::OverviewWindow {
                     id: *id,
                     // A sticky window sits on whichever workspace shows.
@@ -1617,6 +1643,9 @@ impl WindowManager {
                         entry.workspace
                     },
                     geometry: window.geometry,
+                    drawn,
+                    shown,
+                    depth: depths.iter().position(|other| other == id)?,
                 })
             })
             .collect()
@@ -1787,7 +1816,7 @@ impl WindowManager {
             if window.layout != WindowLayout::Strip {
                 continue;
             }
-            window.layout = WindowLayout::Floating;
+            window.set_layout(WindowLayout::Floating);
             if let Some(restore) = window.restore {
                 window.geometry.size = restore.size;
             }
@@ -2129,7 +2158,10 @@ impl WindowManager {
         if self.workspace_slide.running() {
             return self.sliding_entries();
         }
-        let visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
+        let mut visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
+        for id in self.mosaic_hidden_dialogs() {
+            visible.remove(&id);
+        }
         let active = self.model.active_workspace();
         self.presentation_order()
             .into_iter()
@@ -2174,6 +2206,15 @@ impl WindowManager {
             )
         })
     }
+
+    /// Whether `id` is a scroll-mode column whose client is told it is
+    /// fullscreen ([`Self::set_windowed_fullscreen`]).
+    pub fn is_windowed_fullscreen(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|window| window.windowed_fullscreen)
+    }
+
     /// Shell-published dash icon bounds for `id`.
     pub fn icon_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
         self.icon_geometries.get(&id).copied()
@@ -2312,6 +2353,7 @@ impl WindowManager {
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let mut hidden = self.hidden_by_minimize();
         hidden.extend(self.hidden_by_tabs());
+        hidden.extend(self.mosaic_hidden_dialogs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -2361,6 +2403,7 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
+            self.remap_mosaic(&indices);
             self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
@@ -2631,9 +2674,10 @@ impl WindowManager {
     /// transient of a fullscreen window (a dialog over a fullscreen
     /// video keeps the bar hidden). Any other window above it on that
     /// output brings the bar back, as does un-fullscreening, minimizing
-    /// or leaving the workspace.
+    /// or leaving the workspace. A window in the Mosaic stash counts at its
+    /// slot, and its hidden dialogs do not count.
     pub fn fullscreen_outputs(&self, outputs: &[(String, Rectangle<i32, Logical>)]) -> Vec<String> {
-        let entries = self.visible_entries();
+        let entries = self.presented_entries();
         let mut decided: Vec<&str> = Vec::new();
         let mut fullscreen = Vec::new();
         for (id, _, geometry) in entries.iter().rev() {
@@ -2681,7 +2725,7 @@ impl WindowManager {
     /// `has_window_near_panel`, `window_proximity.js`): see
     /// [`reaches_panel`]. Minimized and hidden windows never do.
     pub fn window_near_panel(&self, panel: Rectangle<i32, Logical>) -> bool {
-        self.visible_entries().iter().any(|(id, _, frame)| {
+        self.presented_entries().iter().any(|(id, _, frame)| {
             !self.is_launcher(*id)
                 && self.lifecycle_kind(*id).is_some()
                 && reaches_panel(panel, *frame)
@@ -2713,6 +2757,8 @@ impl WindowManager {
                 let loc = window.geometry.loc - origin;
                 let frame = Rectangle::new(loc, window.geometry.size);
                 let radius = match window.layout {
+                    // Told it is fullscreen, the client draws no corners.
+                    WindowLayout::Strip if window.windowed_fullscreen => 0,
                     WindowLayout::Floating | WindowLayout::Strip => {
                         crate::background_effect::WINDOW_CORNER_RADIUS
                     }
@@ -2744,7 +2790,7 @@ impl WindowManager {
         let focused = self.model.focused();
         let focused_app = focused.map(|id| (id, app_of(id)));
         let mut overlap = crate::control::DockOverlap::default();
-        for (id, _, frame) in self.visible_entries() {
+        for (id, _, frame) in self.presented_entries() {
             if self.is_launcher(id) || self.lifecycle_kind(id).is_none() {
                 continue;
             }
@@ -3104,6 +3150,7 @@ impl WindowManager {
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
+                windowed_fullscreen: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -3504,7 +3551,7 @@ impl WindowManager {
         let area = Self::work_area(state);
         if let Some(window) = self.windows.get_mut(&id) {
             window.restore = Some(window.geometry);
-            window.layout = WindowLayout::Maximized;
+            window.set_layout(WindowLayout::Maximized);
             window.geometry = area;
             eprintln!("tuna-compositor: window {id} auto-maximized");
         }
@@ -3731,6 +3778,7 @@ impl WindowManager {
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
+                windowed_fullscreen: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -4480,9 +4528,10 @@ impl WindowManager {
                     // Relative to the surface (Mutter adds it to the
                     // buffer origin), not the window geometry: GTK's
                     // shadow margin is part of it.
-                    if let Some(window) = self.windows.get(&id) {
-                        let loc = crate::popup::surface_origin(&wl, window.geometry.loc);
-                        self.menu_requests.push((id, loc.x + x, loc.y + y));
+                    let local = Point::from((f64::from(x), f64::from(y)));
+                    if let Some(at) = self.surface_point(id, &wl, local) {
+                        let at = at.to_i32_round();
+                        self.menu_requests.push((id, at.x, at.y));
                     }
                 }
             }
@@ -4877,6 +4926,11 @@ impl WindowManager {
         let layout = window.layout;
         let maximized = layout == WindowLayout::Maximized
             || (layout == WindowLayout::Strip && self.strip_column_width(id).full);
+        let fullscreen = window.windowed_fullscreen
+            || matches!(
+                layout,
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+            );
         match window.surface.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 // An unplaced floating window gets no size: the client
@@ -4896,6 +4950,7 @@ impl WindowManager {
                     size,
                     activated,
                     maximized,
+                    fullscreen,
                     only_changes,
                 );
             }
@@ -4905,7 +4960,7 @@ impl WindowManager {
                 // window carrying the surface is larger by the invisible
                 // borders, and the window manager places the client
                 // inside it (meta_window_x11_move_resize_internal).
-                // _NET_WM_STATE follows the layout, on the client and its
+                // _NET_WM_STATE follows the state told, on the client and its
                 // frame (meta_window_x11_set_net_wm_state): GTK draws a
                 // maximized frame without shadow and a fullscreen one
                 // without title bar, and the frame's extents follow. So
@@ -4916,11 +4971,7 @@ impl WindowManager {
                 if only_changes
                     && surface.is_activated() == activated
                     && surface.is_maximized() == maximized
-                    && surface.is_fullscreen()
-                        == matches!(
-                            layout,
-                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
-                        )
+                    && surface.is_fullscreen() == fullscreen
                     && surface.edge_constraints() == Some(edges)
                     && surface.geometry() == buffer
                 {
@@ -4928,12 +4979,7 @@ impl WindowManager {
                 }
                 if surface.set_activated(activated).is_err()
                     || surface.set_maximized(maximized).is_err()
-                    || surface
-                        .set_fullscreen(matches!(
-                            layout,
-                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
-                        ))
-                        .is_err()
+                    || surface.set_fullscreen(fullscreen).is_err()
                     || surface.set_edge_constraints(edges).is_err()
                     || surface.configure(Some(buffer)).is_err()
                 {
@@ -4952,6 +4998,7 @@ impl WindowManager {
         size: Option<Size<i32, Logical>>,
         activated: bool,
         maximized: bool,
+        fullscreen: bool,
         only_changes: bool,
     ) {
         surface.with_pending_state(|pending| {
@@ -4961,9 +5008,9 @@ impl WindowManager {
             } else {
                 pending.states.unset(xdg_toplevel::State::Activated);
             }
-            // Exactly one presentation state: managed layouts advertise
-            // theirs, floating advertises none. Edge states follow
-            // after it (see `edge_states`).
+            // Managed layouts advertise their presentation state (a strip
+            // column may be told both), floating advertises none. Edge
+            // states follow after it (see `edge_states`).
             for state in [
                 xdg_toplevel::State::Maximized,
                 xdg_toplevel::State::Fullscreen,
@@ -4974,14 +5021,8 @@ impl WindowManager {
             {
                 pending.states.unset(state);
             }
-            match layout {
-                WindowLayout::Fullscreen | WindowLayout::StripFullscreen => {
-                    pending.states.set(xdg_toplevel::State::Fullscreen);
-                }
-                WindowLayout::Floating
-                | WindowLayout::Maximized
-                | WindowLayout::Strip
-                | WindowLayout::Tiled(_) => {}
+            if fullscreen {
+                pending.states.set(xdg_toplevel::State::Fullscreen);
             }
             if maximized {
                 pending.states.set(xdg_toplevel::State::Maximized);
@@ -5075,6 +5116,7 @@ impl WindowManager {
             });
         } else {
             order.sort_by_key(|id| self.is_launcher_family(*id, &parents));
+            self.mosaic_stack_covered(&mut order);
         }
         order
     }
@@ -5243,6 +5285,11 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
+        // A miniature only comes forward (the press focused it): its frame
+        // is not under the pointer, and a grab would hold the swap back.
+        if self.mosaic_stash(id).is_some() {
+            return;
+        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
@@ -5312,7 +5359,7 @@ impl WindowManager {
             })
             .collect();
         let windows: Vec<Rectangle<i32, Logical>> = self
-            .visible_entries()
+            .presented_entries()
             .into_iter()
             .filter(|(other, _, _)| *other != id)
             .map(|(other, _, geometry)| self.shifted(other, geometry))
@@ -5469,6 +5516,11 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
+        // A miniature only comes forward (the press focused it): its frame
+        // is not under the pointer, and a grab would hold the swap back.
+        if self.mosaic_stash(id).is_some() {
+            return;
+        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
@@ -5660,6 +5712,16 @@ impl WindowManager {
         self.grab.is_some()
     }
 
+    /// The window an interactive move or resize holds.
+    fn grab_window(&self) -> Option<u64> {
+        match self.grab? {
+            PointerGrab::Move { id, .. } | PointerGrab::Resize { id, .. } => Some(id),
+            PointerGrab::StripMove { owner, .. } | PointerGrab::StripResize { owner, .. } => {
+                Some(owner.id)
+            }
+        }
+    }
+
     /// The window owning a native move, not a pending client request or resize.
     pub(crate) fn interactive_move_window(&self) -> Option<u64> {
         match self.grab? {
@@ -5815,8 +5877,10 @@ impl WindowManager {
     }
 
     /// End the grab on button release. A move dropped at the top edge
-    /// maximizes; at a side edge it tiles that half (GNOME snapping).
-    fn end_grab(&mut self, state: &mut State) {
+    /// maximizes; at a side edge it tiles that half (GNOME snapping); on a
+    /// Mosaic slot it takes that slot, unless the grab was `cancelled`
+    /// rather than let go.
+    fn end_grab(&mut self, state: &mut State, cancelled: bool) {
         let point = self.grab_point();
         let Some(grab) = self.grab.take() else {
             return;
@@ -5849,28 +5913,38 @@ impl WindowManager {
             }
             return;
         }
-        if let PointerGrab::Move { id, .. } = grab {
+        if let PointerGrab::Move { id, keyboard, .. } = grab {
             self.move_edges = None;
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
-            // A snapping move never tiles, and its release is ignored.
+            // A snapping move never tiles, and its release is ignored: on
+            // a Mosaic slot too, as is a launcher's.
             let snapped = std::mem::take(&mut self.move_snapping);
-            if !self.workspace_policy.edge_tiling || snapped || self.is_launcher(id) {
+            if snapped || self.is_launcher(id) {
                 return;
             }
-            match snap_target_for_outputs_with_corners(
-                point,
-                &state.output_slices(),
-                state.primary_size().w,
-                self.workspace_policy.corner_tiling,
-            ) {
+            // `edge-tiling` governs the screen edges only, not Mosaic.
+            let snap = if self.workspace_policy.edge_tiling {
+                snap_target_for_outputs_with_corners(
+                    point,
+                    &state.output_slices(),
+                    state.primary_size().w,
+                    self.workspace_policy.corner_tiling,
+                )
+            } else {
+                None
+            };
+            match snap {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
                 Some(Snap::Tile(side)) => {
                     self.set_tiled(state, id, side);
                 }
-                None => {}
+                // Not a drop: a click that ends a keyboard move, wherever
+                // the pointer is, or a touch the device cancelled.
+                None if keyboard || cancelled => {}
+                None => self.mosaic_drop(state, id, point),
             }
         }
     }
@@ -5976,7 +6050,11 @@ impl WindowManager {
     /// layers they hang off paint above windows).
     pub fn placed_popups(&self, state: &State) -> Vec<crate::popup::PlacedPopup> {
         let mut out = Vec::new();
-        for (id, window, geometry) in self.visible_entries() {
+        for (id, window, geometry) in self.presented_entries() {
+            // A miniature is drawn without its popups.
+            if self.mosaic_stash(id).is_some() {
+                continue;
+            }
             let geometry = self.shifted(id, geometry);
             if let Some(surface) = window.wl_surface() {
                 let origin = crate::popup::surface_origin(&surface, geometry.loc);
@@ -6021,19 +6099,64 @@ impl WindowManager {
     /// non-reactive so the drag finds the target beneath).
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<u64> {
         let active = self.model.active_workspace();
-        self.presentation_order().into_iter().rev().find(|id| {
+        let order = self.presentation_order();
+        let hidden = self.mosaic_hidden_dialogs();
+        let eligible = |id: &u64| {
             !self.toplevel_dragged(*id)
+                && !hidden.contains(id)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
+                        && self.windows.get(id).is_some_and(|w| !w.minimized)
+                })
+        };
+        order
+            .iter()
+            .rev()
+            .find(|id| {
+                eligible(id)
+                    && !self.mosaic_stash_covered(**id)
+                    && self
+                        .mosaic_stash(**id)
+                        .is_some_and(|(rect, _)| contains(self.shifted(**id, rect), pos))
+            })
+            .copied()
+            .or_else(|| {
+                order.into_iter().rev().find(|id| {
+                    eligible(id)
                         && self.windows.get(id).is_some_and(|w| {
-                            if w.minimized {
-                                return false;
+                            // A stashed window is not drawn at its geometry.
+                            if let Some((slot, _)) = self.mosaic_stash(*id) {
+                                return contains(self.shifted(*id, slot), pos);
                             }
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
                 })
-        })
+            })
+    }
+
+    /// The origin to report for window `id`'s `surface` with an input
+    /// event at `pos`, so that `pos` minus it is the point of the surface
+    /// under the pointer, touch point or tablet tool. That is where the
+    /// surface is: its window rect is the xdg geometry, and the surface
+    /// starts up-left of it by the client-side shadow. A window drawn
+    /// scaled in a Mosaic stash slot undoes the scale instead.
+    pub fn input_origin(
+        &self,
+        id: u64,
+        surface: &WlSurface,
+        pos: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        if let Some((slot, scale)) = self.mosaic_stash(id) {
+            let slot = self.shifted(id, slot).loc.to_f64();
+            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
+            return pos - ((pos - slot).upscale(1.0 / scale) + geometry);
+        }
+        self.windows
+            .get(&id)
+            .map(|window| crate::popup::surface_origin(surface, window.geometry.loc))
+            .unwrap_or_default()
+            .to_f64()
     }
 
     /// Whether `pos`, outside the rectangle `frame` of `window`, is on
@@ -6143,7 +6266,12 @@ impl WindowManager {
             if let Some(id) = under {
                 self.check_alive(id);
             }
-            self.pointer_crossing(state, under);
+            // A press or a closed popup re-delivers motion where the pointer
+            // already is; in the strip only real motion crosses
+            // ([`Self::repick_pointer_window`]).
+            if self.mode != SessionMode::Scroll || travelled > 0.0 {
+                self.pointer_crossing(state, under);
+            }
         }
     }
 
@@ -6194,12 +6322,10 @@ impl WindowManager {
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
-            .and_then(|id| self.windows.get(&id))
-            .and_then(|window| {
+            .and_then(|id| self.windows.get(&id).map(|window| (id, window)))
+            .and_then(|(id, window)| {
                 let surface = window.surface.wl_surface()?.into_owned();
-                // The window rect is its xdg geometry; the surface origin
-                // sits up-left of it by the client-side shadow.
-                let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+                let origin = self.input_origin(id, &surface, pos);
                 // A mapped subsurface whose input region holds the point
                 // takes it, as Mutter picks the topmost surface of the
                 // tree: GTK 4 draws Connections' address popover in a
@@ -6209,15 +6335,15 @@ impl WindowManager {
                 // offload) leave the point to the window as before.
                 if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
                     &surface,
-                    pos,
-                    origin,
+                    pos - origin,
+                    (0, 0),
                     smithay::desktop::WindowSurfaceType::SUBSURFACE,
                 )
                 .filter(|(under, _)| *under != surface)
                 {
-                    return Some((sub, at.to_f64()));
+                    return Some((sub, origin + at.to_f64()));
                 }
-                Some((surface, (origin.x as f64, origin.y as f64).into()))
+                Some((surface, origin))
             });
         (target, Some(under))
     }
@@ -6329,18 +6455,44 @@ impl WindowManager {
     }
 
     /// Whether pointer crossings may move keyboard focus now: sloppy or
-    /// mouse mode on the floating desktop, with no grab, overview, modal
-    /// shell surface or popup holding input. The scrollable strip keeps
-    /// click focus (Tuna's own layout; focus there scrolls the view).
+    /// mouse mode, with no grab, strip swipe, overview, modal shell surface
+    /// or popup holding input. In the scrollable strip, focus scrolls the
+    /// view, so [`Self::hover_scroll_allowed`] limits it further.
     fn pointer_focus_active(&self, state: &State) -> bool {
         self.focus_policy.mode.follows_pointer()
-            && self.mode == SessionMode::Gnome
             && self.grab.is_none()
+            && !self.strip_swiping()
             && !self.overview_open
             && self.overview_held.is_none()
             && self.exclusive_held.is_none()
             && !self.lock_input_active
             && !state.popup_grab_active()
+    }
+
+    /// Whether pointer focus may go to `id` in the strip: showing its
+    /// column scrolls the view by at most `focus-follows-mouse-max-scroll`.
+    /// A window with no column to show needs no scroll.
+    fn hover_scroll_allowed(&self, state: &State, id: u64) -> bool {
+        if self.mode != SessionMode::Scroll {
+            return true;
+        }
+        let limit = self.strip_hover_max_scroll * f64::from(Self::work_area(state).size.w);
+        self.strip_follow_offset(state, self.modal_target(id))
+            .is_none_or(|target| (target - self.strip_offset()).abs() <= limit)
+    }
+
+    /// Whether a crossing into `window` still holds when its delayed focus
+    /// is due. The strip can scroll under a still pointer without a
+    /// crossing, so there the scene is picked again; the floating desktop
+    /// repicks as it changes.
+    fn still_under_pointer(&self, state: &State, window: Option<u64>) -> bool {
+        if self.mode != SessionMode::Scroll {
+            return true;
+        }
+        let pos = self.pointer_pos;
+        let (_, crossing) = self.pointer_pick(state, pos);
+        // On a popup the pointer has not left the window beneath.
+        crossing.unwrap_or_else(|| self.window_at(pos)) == window
     }
 
     /// Integer pointer position, as Mutter's pointer-rest poll compares it.
@@ -6388,16 +6540,26 @@ impl WindowManager {
     }
 
     /// display.c focus_mouse_mode: focus without raising, queue auto-raise,
-    /// or in mouse mode unfocus over no window.
+    /// or in mouse mode unfocus over no window. The strip keeps focus over
+    /// its gaps, and refuses a window too far to scroll to.
     fn focus_mouse_mode(
         &mut self,
         state: &mut State,
         target: Option<u64>,
         now: std::time::Instant,
     ) {
+        // Focus brings a miniature forward and puts another in the slot
+        // under the pointer, which would be focused next, without end. It
+        // takes a press.
+        if target.is_some_and(|id| self.mosaic_stash(id).is_some()) {
+            return;
+        }
         let focused = self.model.focused();
         match self.focus_policy.focus_mouse_mode(target, focused) {
             crate::focus_policy::Enter::Focus { id, auto_raise } => {
+                if !self.hover_scroll_allowed(state, id) {
+                    return;
+                }
                 if focused != Some(self.modal_target(id)) {
                     self.apply_focus_raise(state, Some(id), false);
                 }
@@ -6405,8 +6567,10 @@ impl WindowManager {
                     self.auto_raise = Some((id, now + delay));
                 }
             }
-            crate::focus_policy::Enter::Unfocus => self.apply_focus_raise(state, None, false),
-            crate::focus_policy::Enter::Nothing => {}
+            crate::focus_policy::Enter::Unfocus if self.mode != SessionMode::Scroll => {
+                self.apply_focus_raise(state, None, false);
+            }
+            crate::focus_policy::Enter::Unfocus | crate::focus_policy::Enter::Nothing => {}
         }
     }
 
@@ -6423,7 +6587,7 @@ impl WindowManager {
         }
         self.sticky_focus = None;
         if let Some(under) = self.pointer_window {
-            if self.pointer_focus_active(state) {
+            if self.pointer_focus_active(state) && self.still_under_pointer(state, under) {
                 self.focus_mouse_mode(state, under, std::time::Instant::now());
             }
         }
@@ -6432,10 +6596,13 @@ impl WindowManager {
     /// Clutter's repick after the scene changed under a stationary
     /// pointer (a window mapped, closed, restacked or the workspace
     /// switched): the surface beneath gets pointer enter, and in sloppy
-    /// or mouse focus mode the window crossing moves keyboard focus.
+    /// or mouse focus mode the window crossing moves keyboard focus. Not in
+    /// the strip: focus scrolls the view, which would bring the next column
+    /// under the pointer and focus that too. The crossing is left
+    /// unrecorded, so the next real motion makes it.
     pub fn repick_pointer_window(&mut self, state: &mut State) {
         self.repick_pointer_surface(state);
-        if !self.pointer_focus_active(state) {
+        if self.mode == SessionMode::Scroll || !self.pointer_focus_active(state) {
             return;
         }
         let pos = self.pointer_pos;
@@ -6477,6 +6644,7 @@ impl WindowManager {
                 } else if rest
                     .window
                     .is_none_or(|id| self.pointer_window == Some(Some(id)))
+                    && self.still_under_pointer(state, rest.window)
                 {
                     self.focus_mouse_mode(state, rest.window, now);
                 }
@@ -6568,7 +6736,7 @@ impl WindowManager {
                 Self::strip_grab_owner(grab).is_none_or(|owner| owner.button == button)
             })
         {
-            self.end_grab(state);
+            self.end_grab(state, false);
         }
         if pressed {
             self.resize_press = Some(ResizePress {
@@ -6815,8 +6983,8 @@ impl WindowManager {
             .filter(|id| self.modal_target(*id) == *id)?;
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
-        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
-        Some((surface, origin.to_f64()))
+        let origin = self.input_origin(id, &surface, pos);
+        Some((surface, origin))
     }
 
     /// A touch begin is a primary press for focus
@@ -7026,7 +7194,7 @@ impl WindowManager {
         self.touch_points.remove(&slot);
         state.touch_presses.remove(&slot);
         if self.touch_grab == Some(slot) {
-            self.end_grab(state);
+            self.end_grab(state, false);
             return;
         }
         if self.touch_swallowed.remove(&slot) {
@@ -7075,7 +7243,7 @@ impl WindowManager {
     /// get `wl_touch.cancel` and a touch-driven move ends.
     pub fn cancel_touch(&mut self, state: &mut State) {
         if self.touch_grab.is_some() {
-            self.end_grab(state);
+            self.end_grab(state, true);
         }
         self.cancel_client_touches(state);
         self.touch_points.clear();
@@ -8398,7 +8566,7 @@ impl WindowManager {
             if let Some(restore) = window.restore.take() {
                 window.geometry = restore;
             }
-            window.layout = WindowLayout::Floating;
+            window.set_layout(WindowLayout::Floating);
             window.restore = None;
             // Never placed floating (opened in scroll mode before its
             // first commit): a Wayland client picks its own
@@ -9032,6 +9200,15 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
+        if let Some(offset) = self.strip_follow_offset(state, id) {
+            self.set_strip_offset(offset);
+        }
+    }
+
+    /// The view offset that shows `id`'s column as the centering mode
+    /// wants, within the strip's ends; `None` when it has no column on the
+    /// active workspace.
+    fn strip_follow_offset(&self, state: &State, id: u64) -> Option<f64> {
         let focused = self.strip_anchor(id);
         let work = Self::work_area(state);
         let mut start = 0;
@@ -9044,7 +9221,7 @@ impl WindowManager {
             }
             start += w + self.strip_gap;
         }
-        let Some(width) = width else { return };
+        let width = width?;
         // Column `start` sits at gap + start - offset in the view.
         let offset = if self.should_center_strip_column(width, work.size.w) {
             self.center_strip_offset(start, width, work.size.w)
@@ -9059,7 +9236,7 @@ impl WindowManager {
             }
             offset
         };
-        self.set_strip_offset(offset.clamp(0.0, self.strip_max_offset(state)));
+        Some(offset.clamp(0.0, self.strip_max_offset(state)))
     }
 
     fn strip_offset_for_workspace(&self, workspace: u32) -> f64 {
@@ -9180,6 +9357,18 @@ impl WindowManager {
         };
     }
 
+    /// Apply `org.tuna.shell.strip focus-follows-mouse-max-scroll`: how
+    /// far, as a fraction of the work-area width, sloppy and mouse focus
+    /// may scroll the view to show the hovered column. Takes effect from
+    /// the next hover; neither the view nor the focus moves now.
+    pub fn set_strip_hover_max_scroll(&mut self, limit: f64) {
+        self.strip_hover_max_scroll = if (0.0..=1.0).contains(&limit) {
+            limit
+        } else {
+            0.0
+        };
+    }
+
     /// Whether high contrast is on (the selection draws opaque).
     pub fn high_contrast(&self) -> bool {
         self.high_contrast
@@ -9188,6 +9377,12 @@ impl WindowManager {
     /// Apply `org.gnome.desktop.a11y.interface high-contrast`.
     pub fn set_high_contrast(&mut self, on: bool) {
         self.high_contrast = on;
+    }
+
+    /// Whether Super+Ctrl+B has hidden the top bar. Only scroll mode hides
+    /// it: the chord that brings it back exists nowhere else.
+    pub fn top_bar_hidden(&self) -> bool {
+        self.mode == SessionMode::Scroll && self.top_bar_off
     }
 
     /// Layouts chosen from the keyboard since the last call.
@@ -10450,6 +10645,11 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
+        // Real fullscreen replaces the windowed one, and a client leaving
+        // fullscreen leaves whichever it was told.
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.windowed_fullscreen = false;
+        }
         // A scroll column keeps its identity and width while fullscreen;
         // only its presented geometry changes.
         let scroll_column = self.mode == SessionMode::Scroll
@@ -10475,6 +10675,26 @@ impl WindowManager {
         } else {
             self.restore_window(id)
         }
+    }
+
+    /// niri's windowed fullscreen: tell `id`'s client it is fullscreen
+    /// (or no longer) while the window stays the scroll-mode column it is,
+    /// for sharing a presentation or video in a window. A column covering
+    /// its output returns to the strip first. Leaving the strip (scroll
+    /// mode ending, the column becoming a dialog), real fullscreen and the
+    /// client's own unfullscreen request end it. False for a window that
+    /// is no strip column.
+    pub fn set_windowed_fullscreen(&mut self, state: &mut State, id: u64, on: bool) -> bool {
+        let Some(window) = self.windows.get_mut(&id).filter(|window| {
+            matches!(
+                window.layout,
+                WindowLayout::Strip | WindowLayout::StripFullscreen
+            )
+        }) else {
+            return false;
+        };
+        window.windowed_fullscreen = on;
+        self.apply_layout(state, id, WindowLayout::Strip)
     }
 
     /// Fullscreen a window on the output `xdg_toplevel.set_fullscreen`
@@ -10647,7 +10867,7 @@ impl WindowManager {
         }
         let old = window.geometry;
         let only_changes = only_changes && window.layout == layout;
-        window.layout = layout;
+        window.set_layout(layout);
         window.geometry = area;
         self.configure_with(id, self.model.focused() == Some(id), only_changes);
         if !only_changes || old.size != area.size {
@@ -10905,6 +11125,7 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
+        self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.detach_strip_column(id);
         true
@@ -11534,6 +11755,9 @@ pub const O_KEYCODE: u32 = 24;
 pub const HOME_KEYCODE: u32 = 102;
 pub const END_KEYCODE: u32 = 107;
 pub const C_KEYCODE: u32 = 46;
+/// evdev KEY_B: in strip mode Super+Ctrl+B hides or shows the top bar
+/// (PaperWM's `toggle-top-and-position-bar`). GNOME 51 does not bind it.
+pub const B_KEYCODE: u32 = 48;
 /// evdev KEY_LEFTBRACE / KEY_RIGHTBRACE: in strip mode Super+[ and Super+]
 /// drift the view (PaperWM `drift-left/right`); with Shift they consume or
 /// expel (niri `consume-or-expel-window-left/right`).
@@ -12506,21 +12730,21 @@ impl WindowManager {
             {
                 continue;
             }
-            let origin = self
+            let window = self
                 .windows
-                .values()
-                .find(|w| w.surface.wl_surface().is_some_and(|s| *s == surface))
-                .map(|w| crate::popup::surface_origin(&surface, w.geometry.loc))
-                .or_else(|| {
-                    crate::layer::layer_layout(state)
-                        .into_iter()
-                        .find(|(s, _, _)| *s == surface)
-                        .map(|(_, (x, y), _)| Point::from((x, y)))
-                });
-            let Some(origin) = origin else {
+                .iter()
+                .find(|(_, w)| w.surface.wl_surface().is_some_and(|s| *s == surface))
+                .map(|(id, _)| *id);
+            let pos = match window {
+                Some(id) => self.surface_point(id, &surface, local),
+                None => crate::layer::layer_layout(state)
+                    .into_iter()
+                    .find(|(s, _, _)| *s == surface)
+                    .map(|(_, (x, y), _)| Point::from((f64::from(x), f64::from(y))) + local),
+            };
+            let Some(pos) = pos else {
                 continue;
             };
-            let pos = origin.to_f64() + local;
             let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
             self.pointer_motion(state, pos, time);
         }
@@ -12592,7 +12816,16 @@ impl WindowManager {
             })
     }
 
+    /// The origin of `surface` for an event at the pointer's position.
     fn surface_origin_of(&self, state: &State, surface: &WlSurface) -> Point<f64, Logical> {
+        if self.mosaic_stashed_surface(surface) {
+            // Scaled in its slot: the origin the last pick reported.
+            if let (Some((picked, origin)), _) = self.pointer_pick(state, self.pointer_pos) {
+                if picked == *surface {
+                    return origin;
+                }
+            }
+        }
         self.constrained_surface_geometry(state, surface)
             .map(|(origin, _)| origin)
             .unwrap_or_default()
@@ -12642,6 +12875,7 @@ impl WindowManager {
     /// Active constraints and eligible pending constraints own the next
     /// motion before native barriers. Ineligible persistent registrations
     /// can later reactivate; they do not permanently swallow corner input.
+    /// A miniature in Mosaic's stash holds none (see `constrain`).
     pub fn pointer_constraint_owns_motion(&self, state: &State) -> bool {
         use smithay::wayland::pointer_constraints::with_pointer_constraint;
         let Some(pointer) = self.pointer.as_ref() else {
@@ -12650,7 +12884,9 @@ impl WindowManager {
         let Some(surface) = pointer.current_focus() else {
             return false;
         };
-        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
+        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some())
+            || self.mosaic_stashed_surface(&surface)
+        {
             return false;
         }
         let mut owns_motion = false;
@@ -12679,6 +12915,17 @@ impl WindowManager {
             return Some(pos);
         };
         if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
+            return Some(pos);
+        }
+        // Mutter gives a constraint to the focused window alone, which is
+        // never in Mosaic's stash; the regions are full size there, and
+        // would hold the pointer somewhere the miniature is not.
+        if self.mosaic_stashed_surface(&surface) {
+            with_pointer_constraint(&surface, pointer, |constraint| {
+                if let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) {
+                    constraint.deactivate();
+                }
+            });
             return Some(pos);
         }
         let mut position = Some(pos);
@@ -12879,6 +13126,11 @@ impl WindowManager {
             W_KEYCODE if !shift && !ctrl && !alt => {
                 self.toggle_column_tabbed(state);
             }
+            // PaperWM's `toggle-top-and-position-bar`: the bar only, its
+            // place in the work area stays so nothing moves.
+            B_KEYCODE if ctrl && !shift && !alt => {
+                self.top_bar_off = !self.top_bar_off;
+            }
             // PaperWM's take mode: Super+T picks the focused window up,
             // Super+Ctrl+T adds another, and Super+T again drops them all
             // as columns right of the focused column.
@@ -12913,6 +13165,13 @@ impl WindowManager {
                 } else if let Some(id) = self.model.focused() {
                     let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
+                }
+            }
+            // niri's `toggle-windowed-fullscreen`.
+            F_KEYCODE if shift && ctrl && !alt => {
+                if let Some(id) = self.model.focused() {
+                    let on = !self.is_windowed_fullscreen(id);
+                    self.set_windowed_fullscreen(state, id, on);
                 }
             }
             C_KEYCODE if !shift && !alt => {
