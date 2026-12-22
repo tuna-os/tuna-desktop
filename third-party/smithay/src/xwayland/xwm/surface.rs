@@ -1739,6 +1739,50 @@ impl X11Surface {
         }
     }
 
+    /// Take over `_NET_WM_STATE_MODAL` from the state the client set before
+    /// mapping (EWMH: the window manager reads `_NET_WM_STATE` then, and
+    /// only client messages change it afterwards).
+    pub(super) fn read_initial_modal(&self) -> Result<(), ConnectionError> {
+        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+        let reply = match conn
+            .get_property(
+                false,
+                self.window,
+                self.atoms._NET_WM_STATE,
+                AtomEnum::ATOM,
+                0,
+                2048,
+            )?
+            .reply_unchecked()
+        {
+            Ok(reply) => reply,
+            Err(ConnectionError::ParseError(_)) => None,
+            Err(err) => return Err(err),
+        };
+        let modal = self.atoms._NET_WM_STATE_MODAL;
+        let set = reply
+            .as_ref()
+            .and_then(|reply| reply.value32())
+            .is_some_and(|mut atoms| atoms.any(|atom| atom == modal));
+        let mut state = self.state.lock().unwrap();
+        if set {
+            state.net_state.insert(modal);
+        } else {
+            state.net_state.remove(&modal);
+        }
+        Ok(())
+    }
+
+    /// Sets or clears `_NET_WM_STATE_MODAL`, as Mutter's window-x11.c does
+    /// for a client's `_NET_WM_STATE` message.
+    pub(super) fn set_modal(&self, modal: bool) -> Result<(), ConnectionError> {
+        if modal {
+            self.change_net_state(&[self.atoms._NET_WM_STATE_MODAL], &[])
+        } else {
+            self.change_net_state(&[], &[self.atoms._NET_WM_STATE_MODAL])
+        }
+    }
+
     fn update_class(&self) -> Result<(), ConnectionError> {
         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
         let (class, instance) = match WmClass::get(&*conn, self.window)?.reply_unchecked() {

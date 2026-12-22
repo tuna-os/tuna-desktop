@@ -384,6 +384,8 @@ CONTROL_XML = f"""
     <method name="CloseGreeterChannels"/>
     <method name="ActivateGreeterSession"/>
     <method name="EndSessions"><arg name="user" direction="in" type="s"/></method>
+    <method name="SetFallbackSession"><arg name="session" direction="in" type="s"/></method>
+    <method name="SetDenyOpenSession"><arg name="deny" direction="in" type="b"/></method>
   </interface>
 </node>
 """
@@ -947,6 +949,7 @@ class Mock:
         self.passkey_connected = False
         self.timed_login = None
         self.autologin_user = None
+        self.deny_open_session = False
         self.peers = []
         self.reauth_servers = []
         self.localed = localed
@@ -1090,6 +1093,9 @@ class Mock:
     def manager_call(self, _c, sender, _path, iface, member, params, inv):
         def handle(_iface, member, args):
             if member == "OpenSession":
+                if self.deny_open_session:
+                    raise Refused("org.freedesktop.DBus.Error.AccessDenied",
+                                  "Can only be called before user is logged in")
                 return GLib.Variant("(s)", (self.server.get_client_address(),))
             if member == "OpenReauthenticationChannel":
                 (user,) = args
@@ -1163,6 +1169,10 @@ class Mock:
                 path = self.user_path(entry)
                 self.bus.unregister_object(self.user_objects.pop(path))
                 self.accounts_signal("UserDeleted", path)
+            elif member == "SetFallbackSession":
+                self.fallback_session = args[0]
+            elif member == "SetDenyOpenSession":
+                self.deny_open_session = bool(args[0])
             else:
                 raise Refused("org.freedesktop.DBus.Error.UnknownMethod", member)
             return None

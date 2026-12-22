@@ -2542,14 +2542,14 @@ impl DragRig {
     fn hover(&self) -> Hover {
         let pos = self.manager.client_dnd_pos(&self.comp.state);
         let activities = self.comp.state.overview_activities_at(&self.triggers, pos);
-        if self.overview_open {
-            Hover::in_overview(&self.layout(), pos, activities)
-        } else {
-            Hover {
-                activities,
-                ..Hover::default()
-            }
-        }
+        tuna_compositor::dnd_overview::client_dnd_hover(
+            activities,
+            self.overview_open,
+            false,
+            self.manager.session_mode() == tuna_compositor::windows::SessionMode::Scroll,
+            || Hover::in_overview(&self.layout(), pos, activities),
+            || self.manager.window_at(pos),
+        )
     }
 
     fn at(&self, ms: u64) -> Instant {
@@ -2557,10 +2557,11 @@ impl DragRig {
     }
 
     fn sync_dnd_motion(&mut self, ms: u64) -> Vec<DndAction> {
-        let actions = self.dnd.motion(
+        let actions = self.dnd.motion_with_overview(
             self.hover(),
             self.manager.model().active_workspace(),
             self.at(ms),
+            self.overview_open,
         );
         self.apply(&actions);
         actions
@@ -2795,6 +2796,76 @@ fn a_drag_resting_on_a_window_preview_activates_that_window() {
     // The overview is gone: the drop stays where the window is.
     assert!(rig.follow().is_empty());
     assert_eq!(rig.manager.model().active_workspace(), 0);
+}
+
+#[test]
+fn client_dnd_edge_scrolls_the_strip_after_the_edge_dwell() {
+    let mut rig = DragRig::new(false);
+    rig.start();
+    rig.manager.set_strip_preferences(
+        &mut rig.comp.state,
+        16,
+        vec![1.0],
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    rig.manager.set_scroll(&mut rig.comp.state, true);
+    for (keycode, pressed) in [
+        (tuna_compositor::windows::SUPER_LEFT_KEYCODE, true),
+        (tuna_compositor::windows::R_KEYCODE, true),
+        (tuna_compositor::windows::R_KEYCODE, false),
+        (tuna_compositor::windows::SUPER_LEFT_KEYCODE, false),
+    ] {
+        rig.manager.on_input(
+            &mut rig.comp.state,
+            ManagerInput::Key {
+                keycode,
+                pressed,
+                time: rig.time,
+            },
+        );
+    }
+    rig.manager.scroll_strip_view(&mut rig.comp.state, 10_000.0);
+    let before = rig.manager.strip_offset();
+    assert!(
+        before > 0.0,
+        "the strip must overflow to test edge scrolling"
+    );
+
+    rig.motion((1.0, 400.0));
+    rig.manager.set_client_dnd_edge(&rig.comp.state, true);
+    for _ in 0..5 {
+        rig.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    }
+
+    assert!(
+        rig.manager.strip_offset() < before,
+        "a client drag at the left edge should scroll the strip after 100 ms"
+    );
+}
+
+#[test]
+fn a_client_drag_hovering_a_scroll_window_activates_it() {
+    let mut rig = DragRig::new(false);
+    rig.manager.set_strip_preferences(
+        &mut rig.comp.state,
+        16,
+        Vec::new(),
+        tuna_compositor::windows::CenterFocusedColumn::Never,
+    );
+    rig.manager.set_scroll(&mut rig.comp.state, true);
+    rig.start();
+    assert_eq!(rig.manager.model().focused(), Some(rig.dragger_id));
+    let target_at = rig.center(rig.target_id);
+    assert_eq!(rig.manager.window_at(target_at.into()), Some(rig.target_id));
+
+    assert_eq!(
+        rig.drag_to(target_at, 100),
+        [DndAction::ActivateWindow(rig.target_id)]
+    );
+    assert_eq!(rig.manager.model().focused(), Some(rig.target_id));
+    assert!(rig
+        .drag_to((target_at.0 + 1.0, target_at.1), 101)
+        .is_empty());
 }
 
 #[test]

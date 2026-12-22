@@ -50,7 +50,8 @@ react live; no restart or logout is needed.
     `org.tuna.shell.blur-my-shell.applications` — Blur my Shell.
   - `org.tuna.shell.strip enabled` — niri-style scrolling tiling
     (Super+Shift+T toggles it); `focus-indicator`, `touchpad-swipe`.
-  - `org.tuna.shell.mosaic enabled` — experimental non-overlapping layout.
+  - `org.tuna.shell.mosaic enabled` — experimental non-overlapping layout;
+    `overflow` (`transient` or `new-workspace`) places what does not fit.
   - `org.tuna.shell.color-filter enabled, filter`;
     `org.tuna.shell.pointer shake-to-find`;
     `org.tuna.shell.clipboard enabled` (clipboard history, Super+Shift+V);

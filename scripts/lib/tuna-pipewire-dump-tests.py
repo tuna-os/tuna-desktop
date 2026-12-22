@@ -24,6 +24,16 @@ class DumpTests(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises((ValueError, json.JSONDecodeError)):
                 dump.dump_objects(raw)
 
+    def test_node_serial_is_the_nodes_object_serial(self):
+        node = {**NODE, "info": {"props": {"object.serial": 99}}}
+        client = {"id": 44, "type": "PipeWire:Interface:Client", "info": {"props": {"object.serial": 100}}}
+        self.assertEqual(dump.node_serial([CORE, node, client], 43), 99)
+        # Another object's id, a missing node and a node without a serial
+        # are no answer.
+        for objects, wanted in (([CORE, node, client], 44), ([CORE], 43), ([CORE, NODE], 43)):
+            with self.subTest(wanted=wanted), self.assertRaises(ValueError):
+                dump.node_serial(objects, wanted)
+
     def test_byte_and_document_budgets_fail_closed(self):
         for raw in [b" " * (8 * 1024 * 1024 + 1), (json.dumps([CORE]) + "\n" + "[]\n" * 64).encode()]:
             with self.assertRaises(ValueError):

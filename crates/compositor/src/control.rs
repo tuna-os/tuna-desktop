@@ -366,6 +366,9 @@ pub struct Session<'a> {
     blur_windows: Option<crate::background_effect::WindowBlurPolicy>,
     blur_style: Option<(u32, u32)>,
     blur_effects: Option<tuna_shell_control::BlurEffects>,
+    blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
+    /// The last `WorkspaceEdge` direction, drained by the hub (#1726).
+    workspace_edge: Option<i32>,
     /// Blur my Shell's overview blur (sigma, brightness), `Some(None)`
     /// turning it off, when the shell changed it.
     overview_blur: Option<Option<(u32, u32)>>,
@@ -508,6 +511,8 @@ impl<'a> Session<'a> {
             blur_windows: None,
             blur_style: None,
             blur_effects: None,
+            blur_part_styles: Vec::new(),
+            workspace_edge: None,
             overview_blur: None,
             dock_pressure: None,
             activities_bounds: None,
@@ -632,6 +637,12 @@ impl<'a> Session<'a> {
     /// The latest `SetIdleTimeout` the shell sent, once (#63).
     pub fn take_idle_timeout(&mut self) -> Option<u64> {
         self.idle_timeout.take()
+    }
+
+    /// The edge (`-1` or `1`) a shell-owned workspace key ran into since
+    /// the last call (#1726).
+    pub fn take_workspace_edge(&mut self) -> Option<i32> {
+        self.workspace_edge.take()
     }
 
     /// Whether the shell woke the locked screen since the last call.
@@ -1145,6 +1156,23 @@ impl<'a> Session<'a> {
             }
             Message::Command {
                 id,
+                kind: CommandKind::WorkspaceEdge { direction },
+            } => {
+                let status = if direction == 0 {
+                    CommandStatus::Denied {
+                        reason: "workspace edge needs a direction".into(),
+                    }
+                } else {
+                    self.workspace_edge = Some(direction.signum());
+                    CommandStatus::Applied
+                };
+                let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
                 kind: CommandKind::SetBlurEffects { effects },
             } => {
                 let status = if effects.is_valid() {
@@ -1153,6 +1181,25 @@ impl<'a> Session<'a> {
                 } else {
                     CommandStatus::Denied {
                         reason: "blur effects out of range".into(),
+                    }
+                };
+                let applied = matches!(status, CommandStatus::Applied);
+                self.conn
+                    .write_frame(&Message::CommandResult { id, status })?;
+                Ok(Handled::CommandResult { id, applied })
+            }
+            Message::Command {
+                id,
+                kind: CommandKind::SetBlurPartStyle { style },
+            } => {
+                let status = if style.is_valid() {
+                    // A newer style for a part replaces the one waiting.
+                    self.blur_part_styles.retain(|s| s.part != style.part);
+                    self.blur_part_styles.push(style);
+                    CommandStatus::Applied
+                } else {
+                    CommandStatus::Denied {
+                        reason: "blur part style out of range".into(),
                     }
                 };
                 let applied = matches!(status, CommandStatus::Applied);
@@ -2169,6 +2216,8 @@ fn apply_command(
         | CommandKind::SetBlurWindows { .. }
         | CommandKind::SetBlurStyle { .. }
         | CommandKind::SetBlurEffects { .. }
+        | CommandKind::SetBlurPartStyle { .. }
+        | CommandKind::WorkspaceEdge { .. }
         | CommandKind::SetOverviewBlur { .. }
         | CommandKind::SetDockPressure { .. }
         | CommandKind::SetActivitiesBounds { .. }
@@ -2239,6 +2288,10 @@ pub struct PollOutcome {
     pub blur_style: Option<(u32, u32)>,
     /// Blur my Shell's colour, grain and saturation, when changed.
     pub blur_effects: Option<tuna_shell_control::BlurEffects>,
+    /// Blur styles of single shell parts, when changed.
+    pub blur_part_styles: Vec<tuna_shell_control::BlurPartStyle>,
+    /// The edge a shell-owned workspace key ran into (`-1` or `1`).
+    pub workspace_edge: Option<i32>,
     /// Blur my Shell's overview blur (sigma, brightness thousandths; `None`:
     /// off), when changed.
     pub overview_blur: Option<Option<(u32, u32)>>,
@@ -3406,9 +3459,15 @@ impl ControlHub {
                     if let Some(style) = session.blur_style.take() {
                         outcome.blur_style = Some(style);
                     }
+                    if let Some(edge) = session.take_workspace_edge() {
+                        outcome.workspace_edge = Some(edge);
+                    }
                     if let Some(effects) = session.blur_effects.take() {
                         outcome.blur_effects = Some(effects);
                     }
+                    outcome
+                        .blur_part_styles
+                        .append(&mut session.blur_part_styles);
                     if let Some(blur) = session.overview_blur.take() {
                         outcome.overview_blur = Some(blur);
                     }
@@ -4182,6 +4241,55 @@ mod auth_origin_tests {
                 },
             })
             .unwrap();
+    }
+    #[test]
+    fn set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied() {
+        use tuna_shell_control::{BlurEffects, BlurPart, BlurPartStyle};
+        let style = |part, sigma, brightness_milli| BlurPartStyle {
+            part,
+            sigma,
+            brightness_milli,
+            effects: BlurEffects::NEUTRAL,
+        };
+        let send = |client: &mut ControlConn, id, style| {
+            client
+                .write_frame(&Message::Command {
+                    id,
+                    kind: CommandKind::SetBlurPartStyle { style },
+                })
+                .unwrap();
+        };
+        let (_dir, mut hub, mut model) = setup();
+        let mut client = connect(&mut hub, &mut model);
+
+        let first = style(BlurPart::DashToDock, 20, 600);
+        send(&mut client, 1, first);
+        let outcome = hub.poll(&mut model);
+        assert_eq!(drain(&mut client), [(1, CommandStatus::Applied)]);
+        assert_eq!(outcome.blur_part_styles, [first]);
+
+        // Two styles for one part: the later one is the last the outcome carries.
+        let early = style(BlurPart::DashToDock, 10, 500);
+        let late = style(BlurPart::DashToDock, 30, 700);
+        send(&mut client, 2, early);
+        send(&mut client, 3, late);
+        // One command is applied per poll round; the outcome keeps the later.
+        let mut styles = hub.poll(&mut model).blur_part_styles;
+        styles.extend(hub.poll(&mut model).blur_part_styles);
+        assert_eq!(
+            drain(&mut client),
+            [(2, CommandStatus::Applied), (3, CommandStatus::Applied)]
+        );
+        assert_eq!(styles.last(), Some(&late));
+
+        // Out of range is denied and reaches nothing.
+        send(&mut client, 4, style(BlurPart::Panel, 101, 600));
+        let outcome = hub.poll(&mut model);
+        assert!(matches!(
+            drain(&mut client).as_slice(),
+            [(4, CommandStatus::Denied { .. })]
+        ));
+        assert!(outcome.blur_part_styles.is_empty());
     }
     #[test]
     fn same_wire_id_routes_only_to_origin_and_all_excess_requests_are_denied() {

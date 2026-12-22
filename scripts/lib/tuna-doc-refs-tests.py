@@ -161,10 +161,27 @@ class ChangedFiles(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout),
                          (1, "docs/old.md:1: link 'gone.md' does not resolve\n"))
 
-    def test_an_unknown_base_is_an_error_not_a_pass(self):
+    def test_a_missing_base_falls_back_to_origin_main(self):
+        # An ejected merge group's ref and commit are gone from the remote (#2143).
+        git(self.root, "update-ref", "refs/remotes/origin/main", self.base)
+        for missing in ("1" * 40, "origin/gh-readonly-queue/main/pr-2128-gone"):
+            with self.subTest(base=missing):
+                (self.root / "docs/edited.md").write_text("still fine\n")
+                result = self.run_script("--base", missing)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"base {missing} is missing; using origin/main", result.stderr)
+                self.assertIn("1 Markdown file(s) checked, 0 unresolved", result.stderr)
+                # The fallback still checks the change.
+                (self.root / "docs/edited.md").write_text("[moved](moved.md)\n")
+                result = self.run_script("--base", missing)
+                self.assertEqual((result.returncode, result.stdout),
+                                 (1, "docs/edited.md:1: link 'moved.md' does not resolve\n"))
+
+    def test_no_base_and_no_origin_main_is_an_error_not_a_pass(self):
         result = self.run_script("--base", "no-such-revision")
         self.assertEqual(result.returncode, 2)
         self.assertIn("no-such-revision", result.stderr)
+        self.assertIn("origin/main", result.stderr)
 
     def test_untracked_top_level_entries_are_not_repository_paths(self):
         (self.root / "target").mkdir()
@@ -174,14 +191,15 @@ class ChangedFiles(unittest.TestCase):
 
 class Wiring(unittest.TestCase):
     def test_check_job_runs_the_self_test_and_the_resolver_on_the_change(self):
-        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["check"]["steps"]
+        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["check-scripts"]["steps"]
         runs = [step.get("run", "").strip() for step in steps]
         self.assertIn("python3 scripts/lib/tuna-doc-refs-tests.py", runs)
         resolver = [step for step in steps if step.get("run", "").startswith("scripts/tuna-doc-refs")]
         self.assertEqual(len(resolver), 1)
         self.assertEqual(resolver[0]["run"].strip(), 'scripts/tuna-doc-refs --base "$DOC_REFS_BASE"')
         self.assertEqual(resolver[0]["env"]["DOC_REFS_BASE"],
-                         "${{ github.event.pull_request.base.sha || github.event.before }}")
+                         "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha "
+                         "|| github.event.before }}")
 
     def test_just_recipe_runs_the_resolver(self):
         self.assertIn("scripts/tuna-doc-refs --base", (ROOT / "justfile").read_text())

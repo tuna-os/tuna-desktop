@@ -85,14 +85,17 @@ run by itself, so labelling never cancels a run in progress.
 
 | Runner (when opted in) | Lanes |
 | --- | --- |
-| `tuna-ci-24.04` | select-lanes, check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger, docs-shots and ci-gate |
+| `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
+| `tuna-ci-24.04`, whatever `CI_RUNNERS` | select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
-| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
 - **arch-package** is a `container:` job; the runner needs a Docker daemon
   to start the job container, and a daemon needs a privileged pod.
+- **nix-package** installs Nix, which creates `/nix` and its build users as
+  root.
 - **drm-smoke** loads `vkms` (and may install its kernel modules) into the
   runner's kernel. On karnataka that is the shared host kernel under punjab
   and KubeVirt, a Fedora kernel the Ubuntu module install cannot target, and
@@ -108,16 +111,24 @@ Why the always-hosted lanes stay hosted:
   with a `packages: write` token. Publishing stays on GitHub's ephemeral VMs
   so a compromised long-lived node (or its shared image store) can never
   sign or push a release image.
-- **select-lanes, native-reference-context, parity-ledger, docs-shots and
-  ci-gate** run for seconds to a few minutes (git, Python, artifacts,
+- **native-reference-context, parity-ledger and docs-shots** (and, before
+  `&runner-light`, select-lanes and ci-gate) run for seconds to a few minutes (git, Python, artifacts,
   shellcheck, jq). On 26-27 Nov 2026, on the old fixed pool, they waited 35
   to 131 minutes for a self-hosted slot, so they were pinned to GitHub-hosted
   runners. In December 2026 the hosted side became the bottleneck instead:
   org-wide hosted queues of several hundred runs held select-lanes and
   ci-gate for hours while the autoscaling karnataka scale set sat idle. They
-  now follow `&runner-24` like check (merge groups stay hosted), so the
-  routing for every movable job lives in one expression (select-lanes holds
-  the anchor).
+  follow `&runner-24` like check (merge groups stay hosted), so the routing
+  for every movable job lives in one expression (check holds the anchor).
+- **select-lanes, ci-gate and pr-gate** take `&runner-light`: the pool for
+  every repository run (merge groups, drafts and bot pull requests
+  included) even while `CI_RUNNERS` is `hosted`. On 19 Dec 2026, with 60 to
+  120 runs in the org's hosted queue, select-lanes and the required ci-gate
+  each waited there while the pool sat idle. Forks stay hosted. Setting the
+  repository variable `CI_LIGHT_RUNNERS` to `hosted` sends the three back
+  to `ubuntu-24.04`, for example while the pool is down: the required
+  ci-gate runs on this alias, so a pool outage holds every merge until the
+  variable is set.
 
 The required `gdm51-native-package` factory remains GitHub-hosted and feeds
 only the ordinary lifecycle images' final GDM overlay and fresh-account
@@ -243,16 +254,14 @@ that this merge has runtime or current-image qualification.
 Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
-- `select-lanes` always runs, and `check` always runs on
-  [Pipelines-as-Code](#pipelines-as-code-tuna-check) as the
-  `Pipelines as Code CI / tuna-check` check, not in `ci`; a **draft** pull
-  request runs nothing else (marking it ready for review starts the proof
+- `select-lanes` and `check` always run in `ci` (GitHub-hosted
+  `ubuntu-24.04`); a **draft** pull request runs nothing else (marking it ready for review starts the proof
   lanes).
 - Every proof lane starts beside `check` instead of after it: hosted
   minutes are free for this public repository, and with 180 hosted runners
   the 10-15 minutes `check` takes (run 42332450103: `cargo test` 194 s,
   `maintained-media-tests` 69 s, apt 52 s) were pure delay on every proof
-  run. `ci-gate` still fails when `check` does. `desktop-proofs` and
+  run. The gates still fail when `check` does. `desktop-proofs` and
   `gtk-shell` check out the event commit `check` tests, and wait for `check`
   to finish just before their admission steps, which still require this
   run attempt's `check` to have succeeded.
@@ -277,47 +286,65 @@ it can affect:
 - `marlin-tuna-nightly` qualifies the published image on schedule and
   dispatch only; dispatch it on a branch to test a change to it.
 
-## Pipelines-as-Code (tuna-check)
+## Pipelines-as-Code (tuna-check, retired)
 
-A pull request's `check` runs on the tuna-os k3s cluster through
+**Retired 2026-12-21** (hybrid CI: fast gates on GitHub, heavy builds on the
+cluster). `check` runs in `ci` on GitHub-hosted runners for every event
+again, and its PipelineRun `check.yaml` was removed from `.tekton/`. On the contended cluster
+`tuna-check` took ~32 min against ~16 hosted, and its timing-sensitive
+compositor tests (`session_manager`, `login_screen_saver`) timed out where
+the hosted `check` passed on the same commit (#2171, #2173), so it blocked
+merges. The tooling below (`scripts/ci-pac-job`, `ci-pac-bootstrap`,
+`.tekton/ci-image`) is kept: restoring that `check.yaml` from git
+history runs `check` on the cluster again. The rest of this section
+describes it as it ran.
+
+A pull request's `check` ran on the tuna-os k3s cluster through
 [Pipelines-as-Code](https://pipelinesascode.com) (PaC), not on a runner:
 GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
 (Dec 2026), while `check` itself takes 20.
 
-- [.tekton/check.yaml](../.tekton/check.yaml) is a PipelineRun named
+- `check.yaml` was a PipelineRun named
   `tuna-check`; PaC (its GitHub App is installed on the org; Repository CR
   `tuna-desktop` in namespace `pac-tuna-os`) starts it for every pull
   request into `main` and every merge-queue branch push
   (`gh-readonly-queue/main/*`), and reports it as the check
   `Pipelines as Code CI / tuna-check`. A newer push cancels the older run.
 - It clones the pull request merged into its base (what `refs/pull/N/merge`
-  holds), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
-  own `check` steps on stock `ubuntu:24.04` (pulled through the cluster's
-  registry cache, so a run can land on any node), which
-  [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) first equips like
-  the runner image above: its apt packages (read from the Containerfile),
-  user `runner` with passwordless sudo, rustup and a pinned `sccache`.
+  holds), borrowing objects from a bare mirror on the cache volume
+  (`git-mirror.git`, fetched incrementally under a lock and never pruned;
+  if the mirror cannot fetch, the run fetches from GitHub as before), then [scripts/ci-pac-job](../scripts/ci-pac-job) runs `ci.yml`'s
+  own `check` steps in `ghcr.io/tuna-os/tuna-desktop-ci` (pinned by digest,
+  pulled through the cluster's registry cache, so a run can land on any
+  node): `ubuntu:24.04` with the runner image's apt packages and user
+  `runner` baked in by [.tekton/ci-image](../.tekton/ci-image/Containerfile),
+  which [ci-image.yml](../.github/workflows/ci-image.yml) rebuilds when the
+  package list or the bootstrap change and weekly; Renovate moves the pin.
+  [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) then installs only
+  packages missing from the image (none, normally: no apt, no apt lock),
+  hands the checkout to `runner`, and installs rustup and a pinned
+  `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
-  (on bihar) keeps apt archives, rustup, cargo and `ci-tool` installs, and
-  two flock'd cargo target slots, each wiped past 30 GB; rustc output is
-  shared through the cluster's `sccache` WebDAV cache
+  (a hostPath on each node) keeps apt archives, rustup, cargo and `ci-tool`
+  installs, and up to five flock'd cargo target slots (at least one per run
+  Kueue admits on that node), each wiped past 60 GB
+  (`CI_PAC_TARGET_MAX_GB`). The last `check.yaml` built with
+  `CARGO_PROFILE_{DEV,TEST}_DEBUG=line-tables-only`, which makes a slot
+  about 18 GB; full debuginfo makes it 39–43 GB. Leftovers can grow each
+  slot to the cap, so before restoring it, allow at least 300 GB per node
+  (5 × 60 GB; the size is checked only when a run starts) or lower the cap.
+  Rustc output is shared through the cluster's `sccache` WebDAV cache
   (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
   `sccache --show-stats`. Uploaded artifacts are kept only in
   the run's workspace. A job needing `github.token`, a secret or another
   job's artifacts cannot run there (the test rejects one).
-- In `ci`, `check` is skipped on `pull_request` and `ci-gate` accepts that.
-  `parity-ledger` reads `check`'s cargo test list, so a pull request that
-  selects it runs `pr-test-list` (`check`'s build steps, by YAML alias) for
-  the list. Push, schedule, dispatch and merge groups still run `check` in
-  `ci`.
-- `tuna-check` and `ci-gate` are both required: `ci-gate` for the proof
-  lanes, which still run here. Setting the repository variable
-  `CI_CHECK_ON_GITHUB` to `true` runs `check` in `ci` again (for example
-  while the cluster is down); `tuna-check` must then stop being required.
 - Logs: the check's details link, or
   `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
-  `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
+  `=== [n/N]` and `--- [n/N] <outcome>`, and a failed job's output ends with
+  the failing step's name and last lines, because PaC copies only the log's
+  last 40 lines into the check. A restored `check.yaml` must print nothing
+  after them (`sccache --show-stats` goes before). Reproduce on a commit with the
   file rendered by hand (`{{ revision }}` etc.) and `kubectl create -f`.
 
 The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s
@@ -327,14 +354,35 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 `colour-native` and `marlin-vm` need `/dev/kvm` or `/dev/dri`
 (karnataka has KubeVirt and both devices; a later phase).
 
+## The required ci-gate
+
+Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
+check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
+`check`, and both must succeed. It runs on `&runner-light`.
+The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
+those events. On push, schedule and dispatch it reports as `ci-gate`,
+where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
+`pr-gate` is skipped. Each job's `name:` expression picks its name for the
+event. `FastRequiredGate` in `scripts/lib/ci-select-lanes-tests.py` checks
+that each event reports exactly one `ci-gate`.
+
+The proof lanes (gtk-shell, journey, the package lanes, marlin-vm and the
+other KVM/DRM lanes) still run on GitHub for every selected pull request
+and show red on `proof-lanes`. They no longer hold a merge: their hosted
+queue time (up to hours in December 2026) was the merge latency. A
+regression they catch shows on the pull request and on the push battery
+after the merge. To make them block merges again, require `proof-lanes` in
+the ruleset next to `ci-gate`.
+
 ## What a merge group runs
 
 The merge queue requires `ci-gate` on each merge group (ruleset 28229332).
-A group runs a fixed fast battery, not every lane: `select-lanes`, `check`
-and `gtk-shell-smoke`, which runs beside `check`. Both run on GitHub-hosted
-`ubuntu-24.04`, not the self-hosted pool: pull request runs kept every
-self-hosted slot busy, and a group's `check` waited over 40 minutes for one
-(27 Nov 2026). The
+A group runs a fixed fast battery, not every lane: `select-lanes`,
+`gtk-shell-smoke`, and `check` (GitHub-hosted). The smoke
+runs on GitHub-hosted `ubuntu-24.04`, not the self-hosted pool: pull request
+runs kept every self-hosted slot busy, and a group's `check` waited over 40
+minutes for one (27 Nov 2026). It reports through `proof-lanes`, not the
+required `ci-gate`. The
 smoke is one nested GTK session, `scripts/tuna-gtk-shell-proof
 --smoke-only`: the session starts, the bar maps (`G-PANEL`, `A11Y-PANEL`),
 three app windows map (`G-WINDOWS`), the overview opens and picks one

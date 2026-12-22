@@ -151,7 +151,8 @@ pub struct DrmOutput {
     white_point: crate::color_manager::WhitePoint,
     /// The connector's privacy screen (#356).
     privacy: privacy::PrivacyScreen,
-    /// The CRTC takes no white point: the renderer tints instead.
+    /// The renderer applies Night Light: the CRTC takes no white point,
+    /// or scans out BT.2100 with no calibration session open.
     pub tint_fallback: bool,
 }
 
@@ -501,7 +502,11 @@ fn discover_output(
         None
     };
     let mut color = color::CrtcColor::new(drm, crtc);
-    color.reset(drm);
+    let mut white_point = crate::color_manager::WhitePoint::default();
+    if let Err(error) = color.reset(drm) {
+        eprintln!("tuna-compositor: drm: {name} colour reset: {error}");
+        white_point.invalidate();
+    }
     let privacy = privacy::discover(drm, handle);
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
     let output = Output::new(
@@ -564,7 +569,7 @@ fn discover_output(
         connector_color,
         color_mode: crate::display_config::ColorMode::Default,
         hdr_buffer,
-        white_point: Default::default(),
+        white_point,
         privacy,
         tint_fallback: false,
     }))
@@ -1674,9 +1679,10 @@ impl DrmBackend {
 
     /// Program every lit output's white point (`update_white_point`):
     /// calibration session ramps, else the assigned profile's vcgt
-    /// scaled by the Night Light `temperature`. Off-seat nothing is
-    /// programmed; activation programs again. Returns whether any
-    /// output fell back to the renderer tint.
+    /// scaled by the Night Light `temperature` (BT.2100 outputs keep it
+    /// neutral, see [`crate::color_manager::WhitePoint::update_output`]).
+    /// Off-seat nothing is programmed; activation programs again. Returns
+    /// whether the renderer applies Night Light to any output.
     pub fn update_white_points(
         &mut self,
         share: &crate::color_manager::ColorShare,
@@ -1694,15 +1700,16 @@ impl DrmBackend {
             }
             let device = share.device(&out.name);
             let session = share.calibration_for(&out.name);
-            let update = out.white_point.update(
+            let white_point = out.white_point.update_output(
+                out.color_mode == crate::display_config::ColorMode::Bt2100,
                 out.color.caps(atomic),
                 device.as_ref().is_some_and(|d| d.assigned.is_some()),
                 device.as_ref().and_then(|d| d.calibration.as_deref()),
                 session.as_ref().map(Option::as_ref),
                 temperature,
             );
-            out.tint_fallback = update == WhitePointUpdate::Unsupported;
-            if let WhitePointUpdate::Program(programming) = update {
+            out.tint_fallback = white_point.renderer_night_light;
+            if let WhitePointUpdate::Program(programming) = white_point.update {
                 if let Err(error) = out.color.program(&self.drm, &programming) {
                     eprintln!("tuna-compositor: drm: {} white point: {error}", out.name);
                     out.white_point.invalidate();
@@ -1712,8 +1719,7 @@ impl DrmBackend {
         self.outputs.iter().any(|o| o.enabled && o.tint_fallback)
     }
 
-    /// Whether `output` takes Night Light in the renderer (no CRTC
-    /// white point).
+    /// Whether `output` takes Night Light in the renderer.
     pub fn tints(&self, output: &str) -> bool {
         self.outputs
             .iter()

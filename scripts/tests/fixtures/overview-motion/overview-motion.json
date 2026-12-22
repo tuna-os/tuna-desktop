@@ -593,6 +593,9 @@
       0.5
      ]
     }
+   },
+   "overview": {
+    "visible": true
    }
   },
   "close": {
@@ -630,6 +633,9 @@
       0.5
      ]
     }
+   },
+   "overview": {
+    "visible": true
    }
   }
  }

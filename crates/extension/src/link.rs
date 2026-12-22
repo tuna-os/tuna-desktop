@@ -1,0 +1,562 @@
+//! The link between a stand-alone extension broker and the shell
+//! (ADR 0014; prototype, not yet wired into `tuna-shell-gtk`).
+//!
+//! Today the shell owns every extension's socket pair, so a shell
+//! restart kills every extension. In the split design a small
+//! `tuna-extension-broker` process owns the extension processes and
+//! their [`Session`]s; the shell uses an initial inherited socket, or
+//! reconnects over the session's Unix socket, and receives a full
+//! snapshot of current contributions, then [`ToShell`] deltas and
+//! notifications. Presses,
+//! menu choices and notification actions flow back as [`FromShell`] and
+//! are routed by [`Hub::route`] through the same session checks as before.
+//!
+//! Both halves here are pure state with no I/O beyond the framing in
+//! [`crate::protocol`]: [`Hub`] is the broker's side, [`ShellView`] the
+//! shell's, including the grace period (last-known contributions drawn
+//! insensitive) and the finite budget for reconnecting to a broker that
+//! keeps dying.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, Write};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::broker::{Contribution, Session};
+use crate::limits::MAX_FRAME;
+use crate::protocol::{write_frame_within, Event, FrameReader, NotifyAction};
+use crate::supervisor::{Decision, RestartBudget};
+
+/// Largest broker-to-shell frame. A contribution arrives in a request of
+/// at most [`MAX_FRAME`] and is sent on in a frame of its own, longer
+/// only by its envelope and by the fields its rows left at their
+/// defaults: under 128 bytes for each of up to 256 rows. So every
+/// contribution a session accepts fits.
+pub const MAX_LINK_FRAME: usize = 2 * MAX_FRAME;
+
+/// Write one broker-to-shell frame.
+pub fn write_link_frame(out: &mut impl Write, message: &ToShell) -> io::Result<()> {
+    write_frame_within(out, message, MAX_LINK_FRAME)
+}
+
+/// The shell's reader for [`write_link_frame`]'s frames.
+pub fn link_reader() -> FrameReader {
+    FrameReader::with_limit(MAX_LINK_FRAME)
+}
+
+/// Broker to shell.
+///
+/// A snapshot is several frames, so its size is bounded by what each
+/// extension may draw and no extension takes room from another:
+/// [`ToShell::SnapshotBegin`], then for every extension an
+/// [`ToShell::Available`] followed by its [`ToShell::Upsert`]s or an
+/// [`ToShell::Unavailable`], then [`ToShell::SnapshotEnd`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToShell {
+    /// Always the first frame on a new connection.
+    SnapshotBegin,
+    /// The state since [`ToShell::SnapshotBegin`] is complete; it
+    /// replaces whatever the shell remembered.
+    SnapshotEnd,
+    /// The extension completed its hello.
+    Available {
+        extension: String,
+    },
+    Upsert {
+        extension: String,
+        key: String,
+        contribution: Contribution,
+    },
+    Removed {
+        extension: String,
+        key: String,
+    },
+    Notification {
+        extension: String,
+        title: String,
+        body: String,
+        icon: String,
+        id: String,
+        actions: Vec<NotifyAction>,
+    },
+    /// The extension is not running (starting, restarting or off for the
+    /// session). Its contributions are gone.
+    Unavailable {
+        extension: String,
+    },
+}
+
+/// Shell to broker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FromShell {
+    /// Ask for the full state on a live link when the shell needs to
+    /// resynchronize. A new connection receives a snapshot automatically.
+    Reconnect,
+    Press {
+        extension: String,
+        key: String,
+        active: bool,
+    },
+    MenuItem {
+        extension: String,
+        key: String,
+        item: String,
+        value: Option<u8>,
+    },
+    NotificationAction {
+        extension: String,
+        id: String,
+        action: String,
+    },
+}
+
+/// The broker's side: the sessions it owns.
+#[derive(Debug, Default)]
+pub struct Hub {
+    sessions: BTreeMap<String, Session>,
+    /// Extensions whose process is gone. They have no session.
+    down: BTreeSet<String>,
+}
+
+impl Hub {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Track `session` (a restarted extension replaces its old one).
+    pub fn insert(&mut self, session: Session) {
+        let id = session.id().to_owned();
+        self.down.remove(&id);
+        self.sessions.insert(id, session);
+    }
+
+    pub fn session_mut(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions.get_mut(id)
+    }
+
+    /// The extension's process is gone, and with it its session and
+    /// contributions; the shell is told.
+    pub fn mark_down(&mut self, id: &str) -> ToShell {
+        self.sessions.remove(id);
+        self.down.insert(id.to_owned());
+        ToShell::Unavailable {
+            extension: id.to_owned(),
+        }
+    }
+
+    /// The full state, as the frames to send a newly connected shell.
+    pub fn snapshot(&self) -> Vec<ToShell> {
+        let mut frames = vec![ToShell::SnapshotBegin];
+        for (id, session) in &self.sessions {
+            let extension = id.clone();
+            if !session.welcomed() {
+                frames.push(ToShell::Unavailable { extension });
+                continue;
+            }
+            frames.push(ToShell::Available { extension });
+            frames.extend(session.contributions().iter().map(|(key, contribution)| {
+                ToShell::Upsert {
+                    extension: id.clone(),
+                    key: key.clone(),
+                    contribution: contribution.clone(),
+                }
+            }));
+        }
+        frames.extend(self.down.iter().map(|id| ToShell::Unavailable {
+            extension: id.clone(),
+        }));
+        frames.push(ToShell::SnapshotEnd);
+        frames
+    }
+
+    /// The delta for `key` after its session changed, if it exists.
+    pub fn upsert(&self, id: &str, key: &str) -> Option<ToShell> {
+        let contribution = self.sessions.get(id)?.contribution(key)?.clone();
+        Some(ToShell::Upsert {
+            extension: id.to_owned(),
+            key: key.to_owned(),
+            contribution,
+        })
+    }
+
+    /// The event to write to an extension for a shell request, only
+    /// when the session would have produced it for a shell that owned
+    /// the socket itself: unknown or down extensions, keys and rows the
+    /// extension did not draw yield `None`.
+    pub fn route(&self, request: &FromShell) -> Option<(String, Event)> {
+        let (id, event) = match request {
+            FromShell::Reconnect => return None,
+            FromShell::Press {
+                extension,
+                key,
+                active,
+            } => (
+                extension,
+                self.sessions.get(extension)?.press(key, *active)?,
+            ),
+            FromShell::MenuItem {
+                extension,
+                key,
+                item,
+                value,
+            } => (
+                extension,
+                self.sessions.get(extension)?.menu_item(key, item, *value)?,
+            ),
+            FromShell::NotificationAction {
+                extension,
+                id,
+                action,
+            } => (
+                extension,
+                self.sessions
+                    .get(extension)?
+                    .notification_action(id, action)?,
+            ),
+        };
+        Some((id.clone(), event))
+    }
+}
+
+/// How the shell sees the broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    Connected,
+    /// Lost; last-known contributions stay drawn, insensitive, until
+    /// the next snapshot.
+    Grace,
+    /// The reconnect budget is spent: extensions are unavailable.
+    Unavailable,
+}
+
+/// What the shell draws for one contribution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown<'a> {
+    pub contribution: &'a Contribution,
+    /// False during the grace period.
+    pub sensitive: bool,
+}
+
+/// What the shell knows of one extension.
+#[derive(Debug, Default)]
+struct ExtensionState {
+    available: bool,
+    contributions: BTreeMap<String, Contribution>,
+}
+
+/// The shell's side: the last snapshot plus deltas.
+#[derive(Debug)]
+pub struct ShellView {
+    extensions: BTreeMap<String, ExtensionState>,
+    /// A snapshot still arriving; the old state is drawn until it ends.
+    incoming: Option<BTreeMap<String, ExtensionState>>,
+    state: LinkState,
+    budget: RestartBudget,
+}
+
+impl Default for ShellView {
+    fn default() -> Self {
+        Self {
+            extensions: BTreeMap::new(),
+            incoming: None,
+            state: LinkState::Grace,
+            budget: RestartBudget::new(),
+        }
+    }
+}
+
+impl ShellView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn state(&self) -> LinkState {
+        self.state
+    }
+
+    /// Apply one frame from the broker.
+    pub fn apply(&mut self, frame: ToShell) {
+        match frame {
+            ToShell::SnapshotBegin => self.incoming = Some(BTreeMap::new()),
+            ToShell::SnapshotEnd => {
+                if let Some(extensions) = self.incoming.take() {
+                    self.extensions = extensions;
+                    self.state = LinkState::Connected;
+                }
+            }
+            ToShell::Available { extension } => self.entry(extension).available = true,
+            ToShell::Upsert {
+                extension,
+                key,
+                contribution,
+            } => {
+                let e = self.entry(extension);
+                e.available = true;
+                e.contributions.insert(key, contribution);
+            }
+            ToShell::Removed { extension, key } => {
+                self.entry(extension).contributions.remove(&key);
+            }
+            // Notifications are transient link events, not contribution state.
+            ToShell::Notification { .. } => {}
+            ToShell::Unavailable { extension } => {
+                *self.entry(extension) = ExtensionState::default();
+            }
+        }
+    }
+
+    fn entry(&mut self, id: String) -> &mut ExtensionState {
+        self.incoming
+            .as_mut()
+            .unwrap_or(&mut self.extensions)
+            .entry(id)
+            .or_default()
+    }
+
+    /// Whether the extension is running, as far as the shell knows.
+    pub fn available(&self, id: &str) -> bool {
+        self.state == LinkState::Connected && self.extensions.get(id).is_some_and(|e| e.available)
+    }
+
+    /// The connection to the broker dropped. Returns what to do about
+    /// reconnecting; once the budget is spent the extensions are shown
+    /// unavailable instead of the shell waiting forever.
+    pub fn lost(&mut self, now: Instant) -> Decision {
+        self.incoming = None;
+        let decision = self.budget.failed(now);
+        self.state = match decision {
+            Decision::RestartAfter(_) => LinkState::Grace,
+            Decision::Disable => LinkState::Unavailable,
+        };
+        decision
+    }
+
+    /// What to draw: nothing once the broker is unavailable, otherwise
+    /// last-known contributions, insensitive unless connected.
+    pub fn shown(&self) -> Vec<(&str, &str, Shown<'_>)> {
+        if self.state == LinkState::Unavailable {
+            return Vec::new();
+        }
+        let live = self.state == LinkState::Connected;
+        self.extensions
+            .iter()
+            .flat_map(|(id, e)| {
+                e.contributions.iter().map(move |(key, contribution)| {
+                    (
+                        id.as_str(),
+                        key.as_str(),
+                        Shown {
+                            contribution,
+                            sensitive: live,
+                        },
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::{Outcome, Session};
+    use crate::capability::Capability;
+    use crate::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
+    use crate::manifest::Manifest;
+    use crate::protocol::{write_frame, Request};
+    use std::path::Path;
+    use std::time::Duration;
+
+    fn frame(value: &impl serde::Serialize) -> Vec<u8> {
+        let mut wire = Vec::new();
+        write_frame(&mut wire, value).unwrap();
+        wire[4..].to_vec()
+    }
+
+    fn upsert(key: &str) -> ToShell {
+        ToShell::Upsert {
+            extension: "a".into(),
+            key: key.into(),
+            contribution: Contribution::Indicator {
+                icon: "x".into(),
+                label: "one".into(),
+                tooltip: String::new(),
+                area: crate::protocol::IndicatorArea::default(),
+            },
+        }
+    }
+
+    fn keys(view: &ShellView) -> Vec<&str> {
+        view.shown().iter().map(|(_, key, _)| *key).collect()
+    }
+
+    /// A view connected with one contribution, `k`, from `a`.
+    fn connected() -> ShellView {
+        let mut v = ShellView::new();
+        for frame in [ToShell::SnapshotBegin, upsert("k"), ToShell::SnapshotEnd] {
+            v.apply(frame);
+        }
+        v
+    }
+
+    /// A welcomed session for `id` in `hub`.
+    fn welcome(hub: &mut Hub, id: &str, now: Instant) {
+        let manifest = Manifest::parse(
+            &format!(
+                "id = \"{id}\"\nname = \"Test\"\nexec = \"/bin/true\"\napi = 1\n\
+                 capabilities = [\"add-panel-menu\"]\n"
+            ),
+            Path::new(&format!("/x/{id}.toml")),
+            true,
+        )
+        .unwrap();
+        hub.insert(Session::new(&manifest, &BTreeSet::<Capability>::new(), now));
+        let hello = frame(&Request::Hello {
+            api: crate::API_VERSION,
+            id: id.into(),
+        });
+        assert!(matches!(
+            hub.session_mut(id).unwrap().handle_frame(&hello, now),
+            Ok(Outcome::Welcome(_))
+        ));
+    }
+
+    /// The menu that grows most on its way to the shell: a request of
+    /// exactly [`MAX_FRAME`] with every row, each leaving out all it may.
+    fn largest_menu(key: &str) -> Vec<u8> {
+        let build = |text: usize| {
+            let items: Vec<_> = (0..MAX_MENU_ITEMS)
+                .map(|n| {
+                    let length = text / MAX_MENU_ITEMS + usize::from(n < text % MAX_MENU_ITEMS);
+                    serde_json::json!({"kind": "header", "label": "x".repeat(length)})
+                })
+                .collect();
+            serde_json::to_vec(&serde_json::json!({
+                "type": "set-panel-menu", "key": key, "icon": "x", "items": items,
+            }))
+            .unwrap()
+        };
+        let request = build(MAX_FRAME - build(0).len());
+        assert_eq!(request.len(), MAX_FRAME);
+        request
+    }
+
+    #[test]
+    fn snapshot_replaces_and_deltas_apply() {
+        let mut v = ShellView::new();
+        v.apply(upsert("stale"));
+        v.apply(ToShell::SnapshotBegin);
+        v.apply(upsert("k"));
+        assert_eq!(keys(&v), ["stale"], "drawn until the snapshot is complete");
+        assert_eq!(v.state(), LinkState::Grace);
+        v.apply(ToShell::SnapshotEnd);
+        assert_eq!(keys(&v), ["k"]);
+        assert_eq!(v.state(), LinkState::Connected);
+        v.apply(ToShell::Removed {
+            extension: "a".into(),
+            key: "k".into(),
+        });
+        assert!(v.shown().is_empty());
+    }
+
+    #[test]
+    fn a_snapshot_cut_short_keeps_the_last_known_state() {
+        let mut v = connected();
+        v.apply(ToShell::SnapshotBegin);
+        v.apply(upsert("partial"));
+        v.lost(Instant::now());
+        assert_eq!(keys(&v), ["k"]);
+        // Its end never came; a stray one must not count as a snapshot.
+        v.apply(ToShell::SnapshotEnd);
+        assert_eq!(v.state(), LinkState::Grace);
+        assert_eq!(keys(&v), ["k"]);
+    }
+
+    #[test]
+    fn grace_draws_last_known_insensitive_then_budget_spends() {
+        let mut v = connected();
+        assert!(v.shown()[0].2.sensitive);
+        let t = Instant::now();
+        assert!(matches!(v.lost(t), Decision::RestartAfter(_)));
+        assert_eq!(v.state(), LinkState::Grace);
+        assert!(!v.shown()[0].2.sensitive);
+        v.lost(t);
+        v.lost(t);
+        assert_eq!(v.lost(t + Duration::from_secs(1)), Decision::Disable);
+        assert_eq!(v.state(), LinkState::Unavailable);
+        assert!(v.shown().is_empty());
+    }
+
+    #[test]
+    fn a_down_extension_takes_its_contributions_with_it() {
+        let id = "org.example.Test";
+        let now = Instant::now();
+        let mut hub = Hub::new();
+        welcome(&mut hub, id, now);
+        let menu = largest_menu("menu");
+        let session = hub.session_mut(id).unwrap();
+        assert!(matches!(
+            session.handle_frame(&menu, now),
+            Ok(Outcome::Upsert(_))
+        ));
+        let press = FromShell::Press {
+            extension: id.into(),
+            key: "menu".into(),
+            active: false,
+        };
+        assert!(hub.route(&press).is_some());
+        let mut v = ShellView::new();
+        hub.snapshot().into_iter().for_each(|f| v.apply(f));
+        assert!(v.available(id));
+        assert_eq!(keys(&v), ["menu"]);
+
+        // The delta and a later snapshot agree.
+        v.apply(hub.mark_down(id));
+        assert!(!v.available(id));
+        assert!(v.shown().is_empty());
+        assert!(hub.route(&press).is_none());
+        assert_eq!(
+            hub.snapshot(),
+            [
+                ToShell::SnapshotBegin,
+                ToShell::Unavailable {
+                    extension: id.into()
+                },
+                ToShell::SnapshotEnd,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_full_extension_leaves_the_others_their_own_allowance() {
+        let (full, other) = ("org.example.Full", "org.example.Other");
+        let now = Instant::now();
+        let mut hub = Hub::new();
+        welcome(&mut hub, full, now);
+        welcome(&mut hub, other, now);
+        for id in [full, other] {
+            for n in 0..MAX_CONTRIBUTIONS {
+                let menu = largest_menu(&format!("menu-{n}"));
+                let outcome = hub.session_mut(id).unwrap().handle_frame(&menu, now);
+                assert!(matches!(outcome, Ok(Outcome::Upsert(_))), "{outcome:?}");
+            }
+        }
+
+        // Every frame fits the link and reads back.
+        let mut wire = Vec::new();
+        for message in hub.snapshot() {
+            write_link_frame(&mut wire, &message).unwrap();
+        }
+        let mut reader = link_reader();
+        let mut wire = wire.as_slice();
+        let mut v = ShellView::new();
+        while let Ok(Some(frame)) = reader.read_frame(&mut wire) {
+            v.apply(serde_json::from_slice(&frame).unwrap());
+        }
+        assert_eq!(v.state(), LinkState::Connected);
+        assert_eq!(v.shown().len(), 2 * MAX_CONTRIBUTIONS);
+    }
+}

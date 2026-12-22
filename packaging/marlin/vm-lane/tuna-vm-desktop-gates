@@ -10,6 +10,8 @@ session-user GTK fixtures it launches from this same file:
                              asks to be minimized itself (gtk_window_minimize,
                              xdg_toplevel.set_minimized), as an app may
   --window bystander NONCE   another client, maximized, counting presses
+  --window night-light NONCE a solid-color window for installed Night Light
+                             framebuffer sampling
   --window placed NONCE CONNECTOR
                              fullscreen on the output with that connector
   --window launched NONCE    the app the shell's own app grid launches (a
@@ -22,6 +24,11 @@ session-user GTK fixtures it launches from this same file:
                              change, one JSON line each
   --notify-monitor NONCE     the session bus's NotificationClosed and
                              ActionInvoked signals, one JSON line each
+  --portal-server NONCE      local HTTP server for V-CAPTIVE-PORTAL: redirects
+                             /nm-check in portal mode or answers online
+  --portal-session OP [ARG]  session-bus helper for V-CAPTIVE-PORTAL
+  --sound-client NONCE       a GTK3 client for V-SOUND-FEEDBACK: on SIGUSR1 it
+                             shows a message dialog, and plays nothing itself
   --display-scale get|set [1.0|1.25]
                              read or temporarily set primary output scale via
                              Mutter DisplayConfig (method 1, no monitors.xml)
@@ -33,6 +40,8 @@ request above).
 Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
+import array
+import hashlib
 import json
 import os
 import pathlib
@@ -52,7 +61,7 @@ SELF = "/usr/libexec/tuna-vm-desktop-gates"
 TRAY_STUB = "/usr/libexec/tuna-tray-item-stub"
 # The nested proof's StatusNotifierItem stub (scripts/lib/tuna-tray-item-stub.py).
 TRAY_TITLE, TRAY_TIP, TRAY_ROW = "Tuna Desktop Tray Probe", "Tray probe tip", "Open Probe"
-ROLES = ("main", "bystander", "placed", "launched")
+ROLES = ("main", "bystander", "placed", "launched", "night-light")
 NONCE = re.compile(r"[0-9a-f]{16,32}")
 # Mutter's work-area keys, the overview's drawn state and the workspace
 # switch records the shell gates (scripts/lib/vm_shell_gates.py) read.
@@ -86,7 +95,20 @@ APPS_DIR = pathlib.Path(OWNER.pw_dir) / ".local" / "share" / "applications"
 PAGE_APPS = 30
 TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}")
 ACTION = re.compile(r"[a-z]{1,16}=[A-Za-z0-9 ]{1,24}")
+NM_BUS = "org.freedesktop.NetworkManager"
+NM_PATH = "/org/freedesktop/NetworkManager"
+NM_ACTIVE_IFACE = "org.freedesktop.NetworkManager.Connection.Active"
+NM_CONF_DIR = pathlib.Path("/run/NetworkManager/conf.d")
+NM_CONF_FILE = NM_CONF_DIR / "zz-tuna-vm-captive-portal.conf"
+PORTAL_HELPER_NAME = "org.gnome.Shell.PortalHelper"
+PORTAL_HELPER_PATH = "/org/gnome/Shell/PortalHelper"
 SCALE_VALUES = ("1.0", "1.25")
+# V-SOUND-FEEDBACK: what the evidence names, and one bounded capture, 8 s of
+# the sink's monitor in signed 16-bit mono.
+SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
+SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
+SOUND_RATE, SOUND_SECONDS = 24000, 8
+SOUND_CASE_SECONDS = 60
 
 
 def nonce(value):
@@ -195,6 +217,12 @@ def window_fixture(role, key, connector=None):
             body.append(entry)
             window.set_child(body)
             widgets = {"menu": menu, "entry": entry, "header": header}
+        elif role == "night-light":
+            window.set_default_size(480, 360)
+            swatch = Gtk.DrawingArea(content_width=480, content_height=360)
+            swatch.set_draw_func(lambda _area, context, *_: (context.set_source_rgb(204 / 255, 102 / 255, 51 / 255),
+                                                             context.paint()))
+            window.set_child(swatch)
         else:
             window.set_default_size(640, 420)
             window.set_child(Gtk.Label(label=f"Tuna VM gates {role}"))
@@ -539,6 +567,47 @@ def notify_monitor(key):
     GLib.MainLoop().run()
 
 
+def sound_client(key):
+    """Session user, its own process because the other fixtures are GTK 4: a
+    GTK3 client that shows a warning dialog on SIGUSR1. GTK3 loads
+    libcanberra's module from GTK_MODULES, and only that module answers the
+    dialog with a theme sound; this client never plays anything."""
+    import gi
+    from gi.repository import GLib
+    GLib.set_prgname(app_id("sound", key))  # the Wayland app_id and WM_CLASS instance
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, Gtk
+    Gdk.set_program_class(app_id("sound", key))
+    signal.alarm(120)  # Independent lifetime cap; the probe stops it first.
+    display = Gdk.Display.get_default()
+    if display is None:
+        raise RuntimeError("GTK3 has no display")
+    settings = Gtk.Settings.get_default()
+    settings.set_property("gtk-enable-event-sounds", True)
+    settings.set_property("gtk-sound-theme-name", "freedesktop")
+    state = {"pid": os.getpid(), "display": type(display).__name__, "mapped": False}
+    publish = publisher(state_path("sound", key), state)
+    asked, dialogs = [], []
+    signal.signal(signal.SIGUSR1, lambda *_: asked.append(True))
+
+    def mapped(*_):
+        state["mapped"] = True
+        publish()
+
+    def poll():
+        if asked and not dialogs:
+            dialog = Gtk.MessageDialog(message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.CLOSE,
+                                       text="Tuna VM sound feedback")
+            dialogs.append(dialog)
+            dialog.connect("map", mapped)
+            dialog.show()
+        return GLib.SOURCE_CONTINUE
+    GLib.timeout_add(50, poll)
+    publish()
+    Gtk.main()
+
+
 def display_scale(action, value=None):
     """Session user: read or temporarily set the display scale via Mutter's
     DisplayConfig (method 1 = temporary, no confirmation dialog or monitors.xml)."""
@@ -765,6 +834,43 @@ def settings(action, size=None, locate=None):
     elif action != "get":
         raise ValueError("unknown settings action")
     return {name: call_user("gsettings", "get", "org.gnome.desktop.interface", name) for name, _ in keys}
+
+
+def night_light_settings(action, enabled=None, temperature=None):
+    schema = "org.gnome.settings-daemon.plugins.color"
+    if action == "set":
+        enabled = str(enabled).lower()
+        temperature = str(temperature)
+        if enabled not in ("true", "false") or not temperature.isdigit() or not 1000 <= int(temperature) <= 10000:
+            raise ValueError("invalid Night Light settings")
+        call_user("gsettings", "set", schema, "night-light-temperature", temperature)
+        call_user("gsettings", "set", schema, "night-light-enabled", enabled)
+    elif action == "preview":
+        call_user(
+            "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
+            "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",
+            "org.gnome.SettingsDaemon.Color.NightLightPreview", "20")
+    elif action != "get":
+        raise ValueError("unknown Night Light action")
+
+    configured_enabled = call_user("gsettings", "get", schema, "night-light-enabled")
+    # gsettings prints this `u` key with its type: "uint32 2700".
+    configured_temperature = call_user("gsettings", "get", schema, "night-light-temperature").split()[-1]
+    temperature_reply = call_user(
+        "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
+        "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",
+        "org.freedesktop.DBus.Properties.Get", "org.gnome.SettingsDaemon.Color", "Temperature")
+    active_reply = call_user(
+        "gdbus", "call", "--session", "--dest", "org.gnome.SettingsDaemon.Color",
+        "--object-path", "/org/gnome/SettingsDaemon/Color", "--method",
+        "org.freedesktop.DBus.Properties.Get", "org.gnome.SettingsDaemon.Color", "NightLightActive")
+    match_temperature = re.search(r"<uint32 ([0-9]+)>", temperature_reply)
+    match_active = re.search(r"<(true|false)>", active_reply)
+    if match_temperature is None or match_active is None:
+        raise RuntimeError("GNOME Color returned malformed Night Light properties")
+    return {"enabled": configured_enabled == "true", "temperature": int(configured_temperature),
+            "active": match_active.group(1) == "true",
+            "current_temperature": int(match_temperature.group(1))}
 
 
 def a11y_client_gate(key):
@@ -1343,9 +1449,686 @@ def terminate(pids, what):
     return pids
 
 
+def portal_dir(key):
+    return pathlib.Path(f"/run/tuna-vm-portal-{key}")
+
+
+def portal_urls(address, port):
+    """(NetworkManager check uri, redirect Location) for a server on address:port."""
+    base = f"http://{address}:{port}"
+    return f"{base}/nm-check", f"{base}/portal"
+
+
+def portal_http_server(directory, address):
+    """Build (not run) the V-CAPTIVE-PORTAL HTTP/1.1 server bound to `address`:
+    it redirects /nm-check in 'portal' mode (302 -> /portal) so NetworkManager
+    reports PORTAL and the helper loads /portal, or answers 200 online in
+    'online' mode. NetworkManager binds its probe to the device interface, so
+    `address` must be the guest's own IPv4 address, not loopback."""
+    import http.server
+    import threading
+    import urllib.parse
+
+    mode_path = directory / "mode"
+    log_path = directory / "requests.jsonl"
+    lock = threading.Lock()
+
+    def current_mode():
+        try:
+            return mode_path.read_text().strip() or "portal"
+        except OSError:
+            return "portal"
+
+    def record(row):
+        line = json.dumps({**row, "t": time.monotonic()}, separators=(",", ":")) + "\n"
+        with lock:
+            fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+            try:
+                os.write(fd, line.encode())
+            finally:
+                os.close(fd)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def handle_probe(self, head_only):
+            parsed = urllib.parse.urlsplit(self.path)
+            port = self.server.server_address[1]
+            mode = current_mode()
+            headers = [("Cache-Control", "no-store"), ("Connection", "close")]
+            body = b""
+            if parsed.path == "/nm-check":
+                if mode == "online":
+                    status = 200
+                    body = b"NetworkManager is online"
+                    headers += [("X-NetworkManager-Status", "online"),
+                                ("Content-Type", "text/plain; charset=utf-8")]
+                else:
+                    status = 302
+                    headers.append(("Location", portal_urls(address, port)[1]))
+            elif parsed.path == "/portal":
+                status = 200
+                body = (b"<!doctype html><html><head><title>Hotspot Login</title></head>"
+                        b"<body><h1>Captive Portal</h1><p>Sign in required</p></body></html>")
+                headers.append(("Content-Type", "text/html; charset=utf-8"))
+            else:
+                status = 404
+                body = b"Not Found"
+                headers.append(("Content-Type", "text/plain; charset=utf-8"))
+            record({"method": "HEAD" if head_only else "GET", "path": parsed.path, "mode": mode,
+                    "status": status, "user_agent": self.headers.get("User-Agent") or ""})
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body and not head_only:
+                self.wfile.write(body)
+            self.close_connection = True
+
+        def do_GET(self):
+            self.handle_probe(False)
+
+        def do_HEAD(self):
+            self.handle_probe(True)
+
+    class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    return Server((address, 0), Handler)
+
+
+def portal_server(key):
+    """Run the V-CAPTIVE-PORTAL server on the address `portal start` recorded."""
+    import threading
+
+    signal.alarm(300)
+    directory = portal_dir(key)
+    address = (directory / "address").read_text().strip()
+    srv = portal_http_server(directory, address)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ready = directory / "ready.json"
+    tmp = directory / "ready.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump({"port": port, "address": address, "pid": os.getpid()}, stream)
+    tmp.replace(ready)
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    while True:
+        signal.pause()
+
+
+def portal_session(operation, arg=None):
+    """Session user: inspect or close org.gnome.Shell.PortalHelper on the session bus."""
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    if operation == "activatable":
+        names = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                              "ListActivatableNames", None, GLib.VariantType("(as)"),
+                              Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        return {"activatable": PORTAL_HELPER_NAME in names}
+    owned = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                          "NameHasOwner", GLib.Variant("(s)", (PORTAL_HELPER_NAME,)),
+                          GLib.VariantType("(b)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    if operation == "pid":
+        if not owned:
+            return {"pid": None}
+        pid = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                            "GetConnectionUnixProcessID", GLib.Variant("(s)", (PORTAL_HELPER_NAME,)),
+                            GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+        return {"pid": int(pid)}
+    if operation == "close":
+        if not owned or not arg:
+            return {"closed": False}
+        bus.call_sync(PORTAL_HELPER_NAME, PORTAL_HELPER_PATH, PORTAL_HELPER_NAME,
+                      "Close", GLib.Variant("(o)", (arg,)), None, Gio.DBusCallFlags.NONE, 5000, None)
+        return {"closed": True}
+    raise ValueError("unknown portal-session operation")
+
+
+def nm_system_bus():
+    from gi.repository import Gio
+    return Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+
+def nm_props(bus, path=NM_PATH, iface=NM_BUS):
+    from gi.repository import Gio, GLib
+    return bus.call_sync(NM_BUS, path, "org.freedesktop.DBus.Properties", "GetAll",
+                         GLib.Variant("(s)", (iface,)), GLib.VariantType("(a{sv})"),
+                         Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+
+
+def nm_set_check_enabled(bus, enabled):
+    from gi.repository import Gio, GLib
+    bus.call_sync(NM_BUS, NM_PATH, "org.freedesktop.DBus.Properties", "Set",
+                  GLib.Variant("(ssv)", (NM_BUS, "ConnectivityCheckEnabled", GLib.Variant("b", bool(enabled)))),
+                  None, Gio.DBusCallFlags.NONE, 5000, None)
+
+
+def nm_reload(bus):
+    from gi.repository import Gio, GLib
+    bus.call_sync(NM_BUS, NM_PATH, NM_BUS, "Reload", GLib.Variant("(u)", (1,)),
+                  None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
+def nm_check_connectivity(bus):
+    from gi.repository import Gio, GLib
+    return int(bus.call_sync(NM_BUS, NM_PATH, NM_BUS, "CheckConnectivity", None,
+                             GLib.VariantType("(u)"), Gio.DBusCallFlags.NONE, 15000, None).unpack()[0])
+
+
+def nm_main_connection(bus):
+    props = nm_props(bus)
+    path = props.get("PrimaryConnection") or "/"
+    if path == "/":
+        path = props.get("ActivatingConnection") or "/"
+    if path == "/":
+        return None
+    active = nm_props(bus, path=path, iface=NM_ACTIVE_IFACE)
+    return {"path": str(path), "id": str(active.get("Id") or ""), "state": int(active.get("State") or 0)}
+
+
+def nm_primary_ipv4(bus, active_path):
+    """First IPv4 address of an active connection (Ip4Config AddressData[0])."""
+    config = nm_props(bus, path=active_path, iface=NM_ACTIVE_IFACE).get("Ip4Config") or "/"
+    if config == "/":
+        raise RuntimeError(f"active connection {active_path} has no IPv4 configuration")
+    addresses = nm_props(bus, path=config, iface="org.freedesktop.NetworkManager.IP4Config").get("AddressData") or []
+    if not addresses or not addresses[0].get("address"):
+        raise RuntimeError(f"active connection {active_path} has no IPv4 address")
+    return str(addresses[0]["address"])
+
+
+def portal_diagnostics(bus, key, uri=""):
+    """One line describing what NetworkManager and the server saw, for failures."""
+    try:
+        props = nm_props(bus)
+        seen = (f"Connectivity={props.get('Connectivity')} ConnectivityCheckUri={props.get('ConnectivityCheckUri')!r} "
+                f"ConnectivityCheckAvailable={props.get('ConnectivityCheckAvailable')}")
+    except Exception as error:
+        seen = f"NetworkManager properties unreadable: {error}"
+    return f"{seen} uri_written={uri!r} requests={json.dumps(portal_requests(key))[:400]}"
+
+
+def portal_requests(key):
+    log_path = portal_dir(key) / "requests.jsonl"
+    if not log_path.exists():
+        return []
+    return [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
+
+
+def portal_write(path, content, mode=0o600):
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, "w") as stream:
+        stream.write(content)
+    tmp.replace(path)
+
+
+def portal(action, key):
+    """Drive NetworkManager against a local redirecting HTTP server for V-CAPTIVE-PORTAL."""
+    directory = portal_dir(key)
+    bus = nm_system_bus()
+    if action == "start":
+        if directory.exists():
+            raise RuntimeError("captive portal state directory already exists")
+        if NM_CONF_FILE.exists():
+            raise RuntimeError(f"{NM_CONF_FILE} already exists")
+        if not json.loads(call_user(sys.executable, SELF, "--portal-session", "activatable")).get("activatable"):
+            raise RuntimeError(f"{PORTAL_HELPER_NAME} is not activatable on the session bus")
+        conn = wait_for(lambda: (lambda c: c if c and c["state"] == 2 else None)(nm_main_connection(bus)), 10,
+                        "NetworkManager has no activated primary connection")
+        props = nm_props(bus)
+        orig_enabled = bool(props.get("ConnectivityCheckEnabled"))
+        orig_connectivity = int(props.get("Connectivity") or 0)
+        if orig_connectivity == 2:
+            raise RuntimeError("NetworkManager Connectivity is already PORTAL (2) before the gate")
+        nm_run_existed = NM_CONF_DIR.parent.exists()
+        conf_dir_existed = NM_CONF_DIR.exists()
+        address = nm_primary_ipv4(bus, conn["path"])
+        directory.mkdir(mode=0o700)
+        uri = ""
+        server_proc = None
+        try:
+            portal_write(directory / "address", address)
+            portal_write(directory / "orig.json", json.dumps({
+                "orig_enabled": orig_enabled,
+                "orig_connectivity": orig_connectivity,
+                "nm_run_existed": nm_run_existed,
+                "conf_dir_existed": conf_dir_existed,
+                "connection_path": conn["path"],
+                "connection_id": conn["id"],
+            }))
+            portal_write(directory / "mode", "portal")
+            with open(directory / "server.log", "w") as stderr:
+                server_proc = subprocess.Popen([sys.executable, SELF, "--portal-server", key],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=stderr, start_new_session=True)
+            ready = wait_for(lambda: json.loads((directory / "ready.json").read_text())
+                             if (directory / "ready.json").exists() else None, 10,
+                             "captive-portal HTTP server did not become ready")
+            port = int(ready["port"])
+            uri = portal_urls(address, port)[0]
+            NM_CONF_DIR.mkdir(parents=True, exist_ok=True)
+            portal_write(NM_CONF_FILE, (
+                "[connectivity]\n"
+                "enabled=true\n"
+                f"uri={uri}\n"
+                "response=NetworkManager is online\n"
+                "interval=5\n"
+            ), mode=0o644)
+            nm_reload(bus)
+            wait_for(lambda: (lambda p: p.get("ConnectivityCheckAvailable") is True
+                              and p.get("ConnectivityCheckUri") == uri)(nm_props(bus)), 10,
+                     f"NetworkManager did not reload ConnectivityCheckUri={uri}: " + portal_diagnostics(bus, key, uri))
+            if not nm_props(bus).get("ConnectivityCheckEnabled"):
+                nm_set_check_enabled(bus, True)
+                wait_for(lambda: nm_props(bus).get("ConnectivityCheckEnabled") is True, 5,
+                         "NetworkManager did not enable ConnectivityCheckEnabled")
+            checked = nm_check_connectivity(bus)
+            wait_for(lambda: int(nm_props(bus).get("Connectivity") or 0) == 2
+                     and any(r.get("path") == "/nm-check" and r.get("status") == 302
+                             for r in portal_requests(key)), 15,
+                     "NetworkManager did not reach PORTAL (2) from the redirecting HTTP server: "
+                     + portal_diagnostics(bus, key, uri))
+            return {
+                "port": port,
+                "address": address,
+                "uri": uri,
+                "connection_path": conn["path"],
+                "connection_id": conn["id"],
+                "connectivity": 2,
+                "checked": checked,
+                "original_enabled": orig_enabled,
+                "original_connectivity": orig_connectivity,
+                "requests": portal_requests(key),
+            }
+        except Exception:
+            # Reap our own child first: an unwaited child stays a zombie in /proc,
+            # which would make portal stop wait out terminate() and then raise.
+            if server_proc is not None and server_proc.poll() is None:
+                server_proc.terminate()
+                try:
+                    server_proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server_proc.kill()
+                    server_proc.wait()
+            try:
+                portal("stop", key)
+            except Exception:
+                pass
+            raise
+    if action == "status":
+        return {
+            "connectivity": int(nm_props(bus).get("Connectivity") or 0),
+            "uri": str(nm_props(bus).get("ConnectivityCheckUri") or ""),
+            "requests": portal_requests(key),
+            "scene": scene(),
+        }
+    if action == "online":
+        if not directory.exists():
+            raise RuntimeError("captive portal state directory does not exist")
+        portal_write(directory / "mode", "online")
+        checked = nm_check_connectivity(bus)
+        wait_for(lambda: int(nm_props(bus).get("Connectivity") or 0) == 4, 15,
+                 "NetworkManager did not return to FULL (4) connectivity: " + portal_diagnostics(bus, key))
+        return {"connectivity": 4, "checked": checked, "requests": portal_requests(key)}
+    if action == "stop":
+        orig = None
+        if (directory / "orig.json").exists():
+            orig = json.loads((directory / "orig.json").read_text())
+        NM_CONF_FILE.unlink(missing_ok=True)
+        if orig is not None:
+            if not orig.get("conf_dir_existed") and NM_CONF_DIR.exists():
+                try:
+                    NM_CONF_DIR.rmdir()
+                except OSError:
+                    pass
+            if not orig.get("nm_run_existed") and NM_CONF_DIR.parent.exists():
+                try:
+                    NM_CONF_DIR.parent.rmdir()
+                except OSError:
+                    pass
+            try:
+                nm_set_check_enabled(bus, orig["orig_enabled"])
+            except Exception:
+                pass
+            try:
+                nm_reload(bus)
+            except Exception:
+                pass
+            if orig.get("orig_enabled"):
+                try:
+                    nm_check_connectivity(bus)
+                except Exception:
+                    pass
+            try:
+                call_user(sys.executable, SELF, "--portal-session", "close", orig["connection_path"])
+            except Exception:
+                pass
+        stopped = []
+        try:
+            pid = json.loads(call_user(sys.executable, SELF, "--portal-session", "pid")).get("pid")
+            if pid and pathlib.Path(f"/proc/{pid}").exists():
+                stopped += terminate([int(pid)], "portal helper")
+        except Exception:
+            pass
+        if (directory / "ready.json").exists():
+            try:
+                srv_pid = int(json.loads((directory / "ready.json").read_text())["pid"])
+                if pathlib.Path(f"/proc/{srv_pid}").exists():
+                    stopped += terminate([srv_pid], "portal HTTP server")
+            except Exception:
+                pass
+        for proc in pathlib.Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                cmdline = (proc / "cmdline").read_bytes().split(b"\0")
+                if b"--portal-server" in cmdline and key.encode() in cmdline:
+                    stopped += terminate([int(proc.name)], "portal HTTP server")
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+        wait_for(lambda: not any(w.get("app_id") == PORTAL_HELPER_NAME for w in scene()["windows"] or []), 10,
+                 f"{PORTAL_HELPER_NAME} window remains after stop")
+        shutil.rmtree(directory, ignore_errors=True)
+        return {"stopped": stopped, "restored": orig is not None}
+    raise ValueError("unknown portal action")
+
+
+# ---- V-SOUND-FEEDBACK ------------------------------------------------------
+
+def sound_dir(key):
+    return pathlib.Path(f"/run/tuna-vm-sound-{key}")
+
+
+def sound_pcm(key):
+    return RUNTIME / f"tuna-vm-gates-sound-{key}.pcm"
+
+
+def pw_objects():
+    return json.loads(call_user("pw-dump", "--no-colors", timeout=10))
+
+
+def default_sinks(objects):
+    """The default sink names in PipeWire's metadata, and the Audio/Sink nodes so named."""
+    values = [entry["value"] for obj in objects if (obj.get("props") or {}).get("metadata.name") == "default"
+              for entry in obj.get("metadata") or []
+              if entry.get("subject") == 0 and entry.get("key") == "default.audio.sink"]
+    names = [(json.loads(value) if isinstance(value, str) else value)["name"] for value in values]
+    nodes = [obj for obj in objects for props in [(obj.get("info") or {}).get("props") or {}]
+             if props.get("media.class") == "Audio/Sink" and props.get("node.name") in names]
+    return names, nodes
+
+
+def one_sink(objects):
+    names, nodes = default_sinks(objects)
+    if len(names) != 1 or len(nodes) != 1:
+        raise RuntimeError(f"default sinks {names} name {len(nodes)} Audio/Sink nodes, not one")
+    return nodes[0]
+
+
+def playing_streams(objects):
+    """Output streams PipeWire is running now (an idle, connected client is not playing)."""
+    keys = ("node.name", "media.name", "application.name", "application.process.id", "application.process.binary")
+    return [{"id": obj["id"], **{key: props[key] for key in keys if key in props}}
+            for obj in objects for info in [obj.get("info") or {}] for props in [info.get("props") or {}]
+            if props.get("media.class") == "Stream/Output/Audio" and info.get("state") == "running"]
+
+
+def recorder_linked(objects, name, sink):
+    recorders = [obj["id"] for obj in objects if ((obj.get("info") or {}).get("props") or {}).get("node.name") == name]
+    return len(recorders) == 1 and any(
+        obj.get("type") == "PipeWire:Interface:Link" and obj["info"].get("input-node-id") == recorders[0]
+        and obj["info"].get("output-node-id") == sink for obj in objects)
+
+
+def pcm_levels(data):
+    """Peak and RMS of signed 16-bit little-endian samples; the audio itself never leaves the guest."""
+    samples = array.array("h", data[:len(data) // 2 * 2])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    count = len(samples)
+    return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "peak": max((abs(value) for value in samples), default=0),
+            "rms": round((sum(value * value for value in samples) / count) ** 0.5, 2) if count else 0}
+
+
+def sound_module():
+    """The GTK3 module file of the installed libcanberra, as GTK_MODULES resolves it."""
+    listed = subprocess.run(["pacman", "-Ql", "libcanberra"], capture_output=True, text=True, timeout=15,
+                            check=True).stdout.splitlines()
+    paths = [pathlib.Path(line.split(" ", 1)[1]) for line in listed
+             if line.endswith("/libcanberra-gtk-module.so") and "/gtk-3.0/" in line]
+    if len(paths) != 1:
+        raise RuntimeError(f"libcanberra owns {len(paths)} GTK3 modules, not one")
+    return {"path": str(paths[0]), "realpath": str(paths[0].resolve(strict=True)),
+            "sha256": hashlib.sha256(paths[0].read_bytes()).hexdigest()}
+
+
+def module_maps(maps, module):
+    """The files named like the module (its link or its target) in a /proc/PID/maps text."""
+    names = {pathlib.Path(module[key]).name for key in ("path", "realpath")}
+    files = {fields[5] for fields in (line.split(None, 5) for line in maps.splitlines()) if len(fields) == 6}
+    return sorted(path for path in files if pathlib.Path(path.removesuffix(" (deleted)")).name in names)
+
+
+def sink_receipt(node):
+    """The sink's identity: PipeWire's own properties and the kernel driver of its card."""
+    props = node["info"]["props"]
+    keys = ("node.name", "node.description", "factory.name", "device.api", "api.alsa.path", "api.alsa.pcm.card",
+            "alsa.card", "alsa.card_name", "alsa.driver_name")
+    card = props.get("api.alsa.pcm.card", props.get("alsa.card"))
+    driver = pathlib.Path(f"/sys/class/sound/card{card}/device/driver")
+    return {"id": node["id"], **{key: props[key] for key in keys if key in props},
+            "kernel_driver": driver.resolve().name if driver.exists() else None}
+
+
+def sound_identity():
+    packages = {}
+    for name in SOUND_PACKAGES:
+        found = subprocess.run(["pacman", "-Q", name], capture_output=True, text=True, timeout=15, check=False)
+        packages[name] = found.stdout.split()[1] if found.returncode == 0 else None
+    names, nodes = default_sinks(pw_objects())
+    return {"packages": packages, "module": sound_module(),
+            # The installed version is the one the image shipped, before the fixture layer.
+            "libcanberra_shipped": f"libcanberra {packages['libcanberra']}" in SHIPPED_PACKAGES.read_text().splitlines(),
+            "sink": {"defaults": names, "sinks": [sink_receipt(node) for node in nodes]}}
+
+
+def sound_command(key, module_case, backend, module):
+    """The client's argv. The control is the same argv in a private mount
+    namespace whose module directory is an empty one: the image's files and
+    every other process keep theirs."""
+    display = []
+    if backend == "x11":
+        current = scene()
+        if not current["x11_ready"] or not re.fullmatch(r":[0-9]{1,5}", str(current["x11_display"])):
+            raise RuntimeError("Xwayland is not ready")
+        display = [f"DISPLAY={current['x11_display']}", "GDK_BACKEND=x11"]
+    client = ["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), *display,
+              "GTK_MODULES=canberra-gtk-module", sys.executable, SELF, "--sound-client", key]
+    if module_case == "present":
+        return client
+    return ["unshare", "--mount", "--propagation", "private", "sh", "-c",
+            'mount --bind "$1" "$2" && shift 2 && exec "$@"', "sh",
+            str(sound_dir(key) / "empty"), str(pathlib.Path(module["path"]).parent), *client]
+
+
+def sound_client_pids(key):
+    pids = []
+    for pid in user_pids(key):
+        try:
+            if b"--sound-client" in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                pids.append(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return pids
+
+
+def set_sink_volume(level, muted):
+    call_user("wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{level:.6f}", timeout=5)
+    call_user("wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if muted else "0", timeout=5)
+
+
+def sound_release(key, processes=()):
+    """Retire the client, its dialog and the recorder, restore the sink and
+    remove the files. Every step runs; returns what failed. Bounded by 45 s."""
+    errors = []
+
+    def retire(find, what):
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            for pid in find():
+                try:
+                    os.kill(pid, number)
+                except ProcessLookupError:
+                    pass
+            try:
+                return wait_for(lambda: not find(), 4, f"{what} did not exit")
+            except RuntimeError:
+                if number == signal.SIGKILL:
+                    raise
+
+    def reap():
+        for process in processes:
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=2)
+
+    def restore():
+        saved = sound_dir(key) / "volume.json"
+        if saved.exists():
+            volume = json.loads(saved.read_text())
+            set_sink_volume(volume["level"], volume["muted"])
+
+    def remove():
+        state_path("sound", key).unlink(missing_ok=True)
+        sound_pcm(key).unlink(missing_ok=True)
+        if sound_dir(key).exists():
+            shutil.rmtree(sound_dir(key))
+    for step in (lambda: retire(lambda: sound_client_pids(key), "sound client"),
+                 lambda: retire(lambda: user_pids(str(sound_pcm(key))), "sound recorder"), reap, restore, remove,
+                 lambda: wait_for(lambda: not sound_windows(key), 5, "the sound dialog remains")):
+        try:
+            step()
+        except Exception as error:
+            errors.append(f"{type(error).__name__}: {error}"[:200])
+    return {"errors": errors}
+
+
+def sound_windows(key):
+    return [w for w in scene()["windows"] or [] if w.get("app_id") == app_id("sound", key)]
+
+
+def sound_capture(key, module_case, backend, processes):
+    module = sound_module()
+    state, pcm, directory = state_path("sound", key), sound_pcm(key), sound_dir(key)
+    if state.exists() or pcm.exists() or directory.exists():
+        raise RuntimeError("a sound case already exists")
+    sink = one_sink(pw_objects())
+    volume = sink["info"]["params"]["Props"][0]
+    levels = volume["channelVolumes"]
+    if max(levels) - min(levels) > 1e-4:
+        raise RuntimeError("the sink's channels are unbalanced; wpctl could not restore them")
+    directory.mkdir(mode=0o700)
+    (directory / "empty").mkdir(mode=0o755)
+    (directory / "volume.json").write_text(json.dumps(
+        {"level": levels[0] ** (1 / 3), "muted": bool(volume.get("mute", False))}))  # wpctl's cubic scale
+    set_sink_volume(1.0, False)
+
+    def spawn(argv):
+        processes.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL, start_new_session=True))
+        return processes[-1]
+    client_process = spawn(sound_command(key, module_case, backend, module))
+
+    def client_ready():
+        if client_process.poll() is not None:
+            raise RuntimeError(f"the sound client exited with {client_process.returncode}")
+        return state.exists() and owned_json(state)
+    client = wait_for(client_ready, 20, "the GTK3 sound client never started")
+    if client["pid"] not in sound_client_pids(key):
+        raise RuntimeError("the sound client's pid is not its own process")
+    wait_for(lambda: not playing_streams(pw_objects()), 5, "another output stream is already playing")
+
+    os.close(os.open(pcm, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    os.chown(pcm, OWNER.pw_uid, OWNER.pw_gid)
+    name, samples = f"tuna-vm-sound-{key}", SOUND_RATE * SOUND_SECONDS
+    recorder = spawn(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "pw-record",
+                      f"--target={sink['info']['props']['node.name']}",
+                      "--properties=" + json.dumps({"stream.capture.sink": True, "node.name": name}),
+                      "--raw", "--format=s16", f"--rate={SOUND_RATE}", "--channels=1",
+                      f"--sample-count={samples}", str(pcm)])
+    wait_for(lambda: recorder_linked(pw_objects(), name, sink["id"]), 6, "the recorder never linked to the sink")
+    os.kill(client["pid"], signal.SIGUSR1)
+    windows, shown, streams = [], False, {}
+    deadline = time.monotonic() + SOUND_SECONDS + 4
+    while recorder.poll() is None and pcm.stat().st_size < samples * 2 and time.monotonic() < deadline:
+        for stream in playing_streams(pw_objects()):
+            streams.setdefault(stream["id"], stream)
+        if not shown:
+            windows = sound_windows(key)
+            shown = len(windows) == 1 and owned_json(state)["mapped"]
+        time.sleep(0.1)
+    maps = module_maps(pathlib.Path(f"/proc/{client['pid']}/maps").read_text(), module)
+    # A recorder still at work flushes its file when asked to stop.
+    for pid in user_pids(str(pcm)):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    recorder.wait(timeout=5)
+    with os.fdopen(os.open(pcm, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        data = stream.read(samples * 4)
+    return {"module": module_case, "backend": backend, "display": client["display"], "client_pid": client["pid"],
+            "module_maps": maps, "shown": shown, "windows": windows, "sink": sink["info"]["props"]["node.name"],
+            "streams": list(streams.values()), "pcm": {**pcm_levels(data), "expected_bytes": samples * 2}}
+
+
+def sound(action, key, *args):
+    """V-SOUND-FEEDBACK: the image's libcanberra GTK3 module, and what the
+    default sink's monitor hears of one dialog with and without it."""
+    if action == "identity":
+        return sound_identity()
+    if action == "stop":
+        return sound_release(key)
+    if action != "play":
+        raise ValueError("unknown sound action")
+    module_case, backend = args
+    if module_case not in ("present", "absent") or backend not in ("wayland", "x11"):
+        raise ValueError("invalid sound case")
+    processes, failure = [], None
+
+    def expired(*_):
+        raise TimeoutError(f"the sound case exceeded {SOUND_CASE_SECONDS} s")
+    # One bound over every wait above, so that this action always ends, cleaned
+    # up, before the lane's own guest-agent timeout.
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(SOUND_CASE_SECONDS)
+    try:
+        result = sound_capture(key, module_case, backend, processes)
+    except Exception as error:
+        failure = f"{type(error).__name__}: {error}"
+    finally:
+        signal.alarm(0)
+        released = sound_release(key, processes)
+    problems = ([failure] if failure else []) + released["errors"]
+    if problems:
+        raise RuntimeError("; ".join(problems))
+    return result
+
+
 def stop(key):
     """Retire every fixture of this nonce, the tray stub, the notification
-    monitor and waiters and the app-grid entries; confirm absence."""
+    monitor and waiters, the captive-portal stub, the sound client and recorder
+    and the app-grid entries; confirm absence."""
     stopped = []
     for role, value in fixtures(key).items():
         if value["alive"]:
@@ -1353,12 +2136,18 @@ def stop(key):
         state_path(role, key).unlink(missing_ok=True)
     tray_stopped = tray("stop", key)["stopped"]
     notify_stopped = notify("stop", key)["stopped"]
+    portal_active = portal_dir(key).exists()
+    portal_stopped = portal("stop", key)["stopped"] if portal_active else []
+    sound_errors = sound_release(key)["errors"]  # reported; a dialog left behind still fails below
     apps_removed = apps("stop", key)["removed"]
 
     def remaining():
-        return [w["id"] for w in scene()["windows"] or [] if f".n{key}." in (w.get("app_id") or "")]
+        return [w["id"] for w in scene()["windows"] or []
+                if f".n{key}." in (w.get("app_id") or "")
+                or (portal_active and w.get("app_id") == PORTAL_HELPER_NAME)]
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
+            "portal_stopped": portal_stopped, "sound_errors": sound_errors,
             "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
 
 
@@ -1381,6 +2170,15 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--portal-server":
+        portal_server(nonce(sys.argv[2]))
+        return
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--portal-session":
+        print(json.dumps(portal_session(sys.argv[2], *sys.argv[3:4])))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--sound-client":
+        sound_client(nonce(sys.argv[2]))
+        return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--display-scale":
         print(json.dumps(display_scale(sys.argv[2], *sys.argv[3:4])))
         return
@@ -1395,6 +2193,8 @@ def main():
         result = watch(nonce(args[0]), args[1], int(args[2]), float(args[3]), *args[4:5])
     elif action == "gates-settings":
         result = settings(*args)
+    elif action == "gates-night-light":
+        result = night_light_settings(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":
@@ -1409,6 +2209,10 @@ def main():
         result = notify(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
+    elif action == "gates-portal":
+        result = portal(args[0], nonce(args[1]))
+    elif action == "gates-sound":
+        result = sound(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-password-entry":
         result = password_entry_state()
     elif action == "gates-lockdown-setting":

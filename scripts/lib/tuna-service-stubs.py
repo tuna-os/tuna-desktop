@@ -43,6 +43,7 @@ starts), just enough of each daemon behind GNOME 51's quick settings:
   logged to POWER_LOG like the power calls.
 - AccountsService (opt-in, "accounts"): FindUserByName for this user
   (RealName "Proof Person") and bob ("Bob Builder"); others are unknown.
+  The users' SetRealName and SetIconFile emit Changed, as accounts-daemon.
 
 - polkit: the Authority's RegisterAuthenticationAgent, recording the
   agent's bus name and object path in $TUNA_STUB_POLKIT_LOG (one line,
@@ -198,6 +199,9 @@ XML = """
     <property name="UserName" type="s" access="read"/>
     <property name="RealName" type="s" access="read"/>
     <property name="IconFile" type="s" access="read"/>
+    <method name="SetRealName"><arg type="s" direction="in"/></method>
+    <method name="SetIconFile"><arg type="s" direction="in"/></method>
+    <signal name="Changed"/>
   </interface>
   <interface name="org.freedesktop.PolicyKit1.Authority">
     <method name="RegisterAuthenticationAgent">
@@ -607,6 +611,10 @@ def method_call(c, sender, path, iface, method, params, invocation):
             invocation.return_dbus_error("org.freedesktop.Accounts.Error.Failed", "unknown user")
             return
         invocation.return_value(GLib.Variant("(o)", (found[0],)))
+    elif method in ("SetRealName", "SetIconFile"):
+        state[(path, iface)][method.removeprefix("Set")] = params.get_child_value(0)
+        c.emit_signal(None, path, iface, "Changed", None)
+        invocation.return_value(None)
     elif method in ("Suspend", "SuspendWithFlags", "Reboot", "PowerOff", "SetRebootToBootLoaderMenu"):
         if method.startswith("Suspend"):
             c.emit_signal(None, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",

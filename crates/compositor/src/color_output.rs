@@ -19,6 +19,7 @@ use crate::color_state::{self, ColorState};
 pub(crate) struct HdrBuffer {
     pub(crate) texture: GlesTexture,
     pub(crate) blending: Arc<ColorState>,
+    transform: color_state::Transform,
     program: GlesTexProgram,
     uniforms: Vec<Uniform<'static>>,
     size: Size<i32, Physical>,
@@ -63,6 +64,7 @@ impl HdrBuffer {
         Ok(Self {
             texture,
             blending,
+            transform,
             program,
             uniforms,
             size,
@@ -97,6 +99,34 @@ impl HdrBuffer {
     /// The source texture is already the fully blended scene (including the
     /// cursor, shell, effects and wallpaper), never a per-surface PQ blend.
     pub(crate) fn present(&self, frame: &mut GlesFrame<'_, '_>) -> Result<(), GlesError> {
+        self.present_with_uniforms(frame, &self.uniforms)
+    }
+
+    /// Present the blended scene with optional Night Light gains applied in
+    /// linear light ahead of the BT.2020/PQ encode. SDR outputs keep their
+    /// existing tint path.
+    pub(crate) fn present_with_night_light(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        gains: Option<crate::night_light::ColorGains>,
+    ) -> Result<(), GlesError> {
+        match gains {
+            None => self.present(frame),
+            Some(gains) => {
+                let tinted = self
+                    .transform
+                    .with_linear_gains(crate::night_light::gains_f32(gains));
+                let uniforms = crate::color_render::final_output_uniforms(&tinted);
+                self.present_with_uniforms(frame, &uniforms)
+            }
+        }
+    }
+
+    fn present_with_uniforms(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        uniforms: &[Uniform<'static>],
+    ) -> Result<(), GlesError> {
         let output = Rectangle::from_size(self.size);
         let source = Rectangle::<f64, Buffer>::from_size(
             (f64::from(self.size.w), f64::from(self.size.h)).into(),
@@ -110,7 +140,7 @@ impl HdrBuffer {
             Transform::Normal,
             1.0,
             Some(&self.program),
-            &self.uniforms,
+            uniforms,
         )
     }
 }
@@ -181,11 +211,113 @@ mod tests {
         frame.finish().unwrap().wait().unwrap();
     }
 
-    /// Actual EGL shader consumers, FP16 alpha blending, ten-bit output
-    /// framebuffer and packed pixel readback. The strict native CI lane sets
-    /// TUNA_REQUIRE_COLOR_GL so missing driver support cannot silently pass.
+    fn read_pq_pixel(
+        renderer: &mut GlesRenderer,
+        hdr: &HdrBuffer,
+        encoded: &mut GlesTexture,
+        gains: Option<crate::night_light::ColorGains>,
+    ) -> [f32; 3] {
+        let mut bound = renderer.bind(encoded).unwrap();
+        let mut frame = renderer
+            .render(&mut bound, (1, 1).into(), Transform::Normal)
+            .unwrap();
+        hdr.present_with_night_light(&mut frame, gains).unwrap();
+        frame.finish().unwrap().wait().unwrap();
+        let mapping = renderer
+            .copy_framebuffer(
+                &bound,
+                Rectangle::from_size((1, 1).into()),
+                Fourcc::Abgr2101010,
+            )
+            .unwrap();
+        let bytes = renderer.map_texture(&mapping).unwrap();
+        let packed = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+        [packed & 1023, (packed >> 10) & 1023, (packed >> 20) & 1023]
+            .map(|value| value as f32 / 1023.0)
+    }
+
     #[test]
-    fn fp16_blend_then_ten_bit_pq_preserves_hdr_and_sdr_reference_white() {
+    fn night_light_tints_bt2100_pixels_in_linear_light() {
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+
+        let renderer = (|| {
+            let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.ok()?;
+            let context = EGLContext::new(&display).ok()?;
+            unsafe { GlesRenderer::new(context) }.ok()
+        })();
+        let Some(mut renderer) = renderer else {
+            unavailable("surfaceless EGL renderer");
+            return;
+        };
+        let mut hdr = match HdrBuffer::new(&mut renderer, (1, 1).into()) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                unavailable(&error);
+                return;
+            }
+        };
+        {
+            let mut target = renderer.bind(&mut hdr.texture).unwrap();
+            let mut frame = renderer
+                .render(&mut target, (1, 1).into(), Transform::Normal)
+                .unwrap();
+            frame
+                .clear(
+                    Color32F::new(1.25, 1.25, 1.25, 1.0),
+                    &[Rectangle::from_size((1, 1).into())],
+                )
+                .unwrap();
+            frame.finish().unwrap().wait().unwrap();
+        }
+        let mut encoded = renderer
+            .create_buffer(Fourcc::Abgr2101010, (1, 1).into())
+            .unwrap();
+        let untinted = read_pq_pixel(&mut renderer, &hdr, &mut encoded, None);
+        let gains = crate::night_light::temperature_to_gains(3000);
+        let tinted = read_pq_pixel(&mut renderer, &hdr, &mut encoded, Some(gains));
+
+        let linear = ColorState::params(color_state::Params::named(
+            color_state::Colorspace::Srgb,
+            color_state::TransferFunction::Linear,
+        ));
+        let output = ColorState::params(color_state::hdr_output_params());
+        let to_linear = color_state::transform(&hdr.blending, &linear).unwrap();
+        let to_output = color_state::transform(&linear, &output).unwrap();
+        let scene = [1.25, 1.25, 1.25, 1.0];
+        let untinted_linear = to_linear.apply(scene);
+        let expected_untinted = to_output.apply(untinted_linear);
+        let tinted_linear = crate::night_light::apply_gains(
+            [untinted_linear[0], untinted_linear[1], untinted_linear[2]],
+            gains,
+        );
+        let expected = to_output.apply([tinted_linear[0], tinted_linear[1], tinted_linear[2], 1.0]);
+        for channel in 0..3 {
+            assert!(
+                (untinted[channel] - expected_untinted[channel]).abs() <= 4.0 / 1023.0,
+                "untinted={untinted:?}, scene={scene:?}"
+            );
+            assert!(
+                (tinted[channel] - expected[channel]).abs() <= 4.0 / 1023.0,
+                "tinted={tinted:?}, expected={expected:?}"
+            );
+        }
+        assert_ne!(tinted, untinted, "Night Light must alter BT.2100 pixels");
+        assert!(tinted[2] < untinted[2], "warm tint should reduce blue");
+        eprintln!("NATIVE_HDR_NIGHT_LIGHT untinted={untinted:?} tinted={tinted:?}");
+    }
+
+    struct HdrTestContext {
+        renderer: GlesRenderer,
+        hdr: HdrBuffer,
+        encoded: GlesTexture,
+        opaque: GlesTexture,
+        alpha: GlesTexture,
+        source: Arc<ColorState>,
+        to_blending: color_state::Transform,
+    }
+
+    fn setup_hdr_test() -> Option<HdrTestContext> {
         use smithay::backend::egl::native::EGLSurfacelessDisplay;
         use smithay::backend::egl::{EGLContext, EGLDisplay};
         let renderer = (|| {
@@ -195,7 +327,7 @@ mod tests {
         })();
         let Some(mut renderer) = renderer else {
             unavailable("surfaceless EGL renderer");
-            return;
+            return None;
         };
         // The native DEV virgl colour profile admits only the context it
         // names: Mesa's surfaceless platform takes the first render node.
@@ -219,17 +351,17 @@ mod tests {
             Ok(buffer) => buffer,
             Err(error) => {
                 unavailable(&error);
-                return;
+                return None;
             }
         };
-        let mut encoded: GlesTexture =
-            match renderer.create_buffer(Fourcc::Abgr2101010, (3, 1).into()) {
-                Ok(texture) => texture,
-                Err(error) => {
-                    unavailable(&error.to_string());
-                    return;
-                }
-            };
+        let encoded: GlesTexture = match renderer.create_buffer(Fourcc::Abgr2101010, (3, 1).into())
+        {
+            Ok(texture) => texture,
+            Err(error) => {
+                unavailable(&error.to_string());
+                return None;
+            }
+        };
         let opaque = renderer
             .import_memory(
                 &[192, 192, 192, 255],
@@ -250,20 +382,76 @@ mod tests {
             &alpha,
             &to_blending,
         );
+        Some(HdrTestContext {
+            renderer,
+            hdr,
+            encoded,
+            opaque,
+            alpha,
+            source,
+            to_blending,
+        })
+    }
+
+    fn present_readback_10bit(
+        renderer: &mut GlesRenderer,
+        hdr: &HdrBuffer,
+        encoded: &mut GlesTexture,
+        gains: Option<crate::night_light::ColorGains>,
+    ) -> Vec<[f32; 3]> {
+        let mut bound = renderer.bind(encoded).unwrap();
+        {
+            let mut frame = renderer
+                .render(&mut bound, (3, 1).into(), Transform::Normal)
+                .unwrap();
+            hdr.present_with_night_light(&mut frame, gains).unwrap();
+            frame.finish().unwrap().wait().unwrap();
+        }
+        let mapping = renderer
+            .copy_framebuffer(
+                &bound,
+                Rectangle::from_size((3, 1).into()),
+                Fourcc::Abgr2101010,
+            )
+            .unwrap();
+        let bytes = renderer.map_texture(&mapping).unwrap();
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(3)
+            .map(|bytes| {
+                let packed = u32::from_ne_bytes(*bytes);
+                [packed & 1023, (packed >> 10) & 1023, (packed >> 20) & 1023]
+                    .map(|v| v as f32 / 1023.0)
+            })
+            .collect()
+    }
+
+    /// Actual EGL shader consumers, FP16 alpha blending, ten-bit output
+    /// framebuffer and packed pixel readback. The strict native CI lane sets
+    /// TUNA_REQUIRE_COLOR_GL so missing driver support cannot silently pass.
+    #[test]
+    fn fp16_blend_then_ten_bit_pq_preserves_hdr_and_sdr_reference_white() {
+        let Some(mut ctx) = setup_hdr_test() else {
+            return;
+        };
         // The magnifier's identity-copy route uses Smithay's default shader,
         // not the colour override. Its sampler must preserve FP16 values >1.
-        let mut copied: GlesTexture = renderer
+        let mut copied: GlesTexture = ctx
+            .renderer
             .create_buffer(Fourcc::Abgr16161616f, (3, 1).into())
             .unwrap();
         {
-            let mut bound = renderer.bind(&mut copied).unwrap();
-            let mut frame = renderer
+            let mut bound = ctx.renderer.bind(&mut copied).unwrap();
+            let mut frame = ctx
+                .renderer
                 .render(&mut bound, (3, 1).into(), Transform::Normal)
                 .unwrap();
             let whole = Rectangle::from_size((3, 1).into());
             frame
                 .render_texture_from_to(
-                    &hdr.texture,
+                    &ctx.hdr.texture,
                     Rectangle::<f64, Buffer>::from_size((3.0, 1.0).into()),
                     whole,
                     &[whole],
@@ -276,36 +464,14 @@ mod tests {
                 .unwrap();
             frame.finish().unwrap().wait().unwrap();
         }
-        hdr.texture = copied;
-        let mut bound = renderer.bind(&mut encoded).unwrap();
-        {
-            let mut frame = renderer
-                .render(&mut bound, (3, 1).into(), Transform::Normal)
-                .unwrap();
-            hdr.present(&mut frame).unwrap();
-            frame.finish().unwrap().wait().unwrap();
-        }
-        let mapping = renderer
-            .copy_framebuffer(
-                &bound,
-                Rectangle::from_size((3, 1).into()),
-                Fourcc::Abgr2101010,
-            )
-            .unwrap();
-        let bytes = renderer.map_texture(&mapping).unwrap();
-        let pixels: Vec<[f32; 3]> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(3)
-            .map(|bytes| {
-                let packed = u32::from_ne_bytes(*bytes);
-                [packed & 1023, (packed >> 10) & 1023, (packed >> 20) & 1023]
-                    .map(|v| v as f32 / 1023.0)
-            })
-            .collect();
-        let bright = to_blending.apply([192.0 / 255.0, 192.0 / 255.0, 192.0 / 255.0, 1.0]);
-        let half = to_blending.apply([96.0 / 255.0, 96.0 / 255.0, 96.0 / 255.0, 128.0 / 255.0]);
+        ctx.hdr.texture = copied;
+        let pixels = present_readback_10bit(&mut ctx.renderer, &ctx.hdr, &mut ctx.encoded, None);
+        let bright = ctx
+            .to_blending
+            .apply([192.0 / 255.0, 192.0 / 255.0, 192.0 / 255.0, 1.0]);
+        let half = ctx
+            .to_blending
+            .apply([96.0 / 255.0, 96.0 / 255.0, 96.0 / 255.0, 128.0 / 255.0]);
         let blended = [
             half[0] + 1.0 - half[3],
             half[1] + 1.0 - half[3],
@@ -313,8 +479,8 @@ mod tests {
             1.0,
         ];
         let output = ColorState::params(color_state::hdr_output_params());
-        let encode = color_state::transform(&hdr.blending, &output).unwrap();
-        let decode = color_state::transform(&output, &hdr.blending).unwrap();
+        let encode = color_state::transform(&ctx.hdr.blending, &output).unwrap();
+        let decode = color_state::transform(&output, &ctx.hdr.blending).unwrap();
         for (pixel, expected) in pixels.iter().zip([bright, blended, [1.0; 4]]) {
             let want = encode.apply(expected);
             for channel in 0..3 {
@@ -332,29 +498,103 @@ mod tests {
             "HDR source must really exceed SDR blending range"
         );
         eprintln!("NATIVE_HDR_FP16_10BIT actual_pq_rgb={pixels:?} blending_opaque={bright:?} blending_alpha={blended:?}");
-        drop(bound);
         // The same HDR sources drawn to the fixed SDR target clip, while
         // reference white remains white. This is a real framebuffer control,
         // not a transform-only numerical assertion.
         let sdr = ColorState::params(color_state::output_params());
-        let to_sdr = color_state::transform(&source, &sdr).unwrap();
-        let mut capture: GlesTexture = renderer
+        let to_sdr = color_state::transform(&ctx.source, &sdr).unwrap();
+        let mut capture: GlesTexture = ctx
+            .renderer
             .create_buffer(Fourcc::Abgr8888, (3, 1).into())
             .unwrap();
-        draw_sources(&mut renderer, &mut capture, &opaque, &alpha, &to_sdr);
-        let bound = renderer.bind(&mut capture).unwrap();
-        let mapping = renderer
+        draw_sources(
+            &mut ctx.renderer,
+            &mut capture,
+            &ctx.opaque,
+            &ctx.alpha,
+            &to_sdr,
+        );
+        let bound = ctx.renderer.bind(&mut capture).unwrap();
+        let mapping = ctx
+            .renderer
             .copy_framebuffer(
                 &bound,
                 Rectangle::from_size((3, 1).into()),
                 Fourcc::Abgr8888,
             )
             .unwrap();
-        let bytes = renderer.map_texture(&mapping).unwrap();
+        let bytes = ctx.renderer.map_texture(&mapping).unwrap();
         assert!(bytes[..12]
             .as_chunks::<4>()
             .0
             .iter()
             .all(|pixel| pixel[..3].iter().all(|channel| *channel >= 253)));
+    }
+
+    /// Extended-sRGB (gamma 2.2) scene value to BT.2020/PQ with `gains`
+    /// applied in linear light. Written out from the published constants,
+    /// sharing no code with [`color_state::Transform`].
+    fn reference_pq(scene: [f32; 3], gains: [f64; 3]) -> [f32; 3] {
+        // ITU-R BT.2087 linear BT.709 -> BT.2020.
+        const M: [[f64; 3]; 3] = [
+            [0.6274, 0.3293, 0.0433],
+            [0.0691, 0.9195, 0.0114],
+            [0.0164, 0.0880, 0.8956],
+        ];
+        // SDR reference white is 203 cd/m2 of PQ's 10000 (ITU-R BT.2408).
+        let linear: [f64; 3] = std::array::from_fn(|c| f64::from(scene[c]).powf(2.2) * gains[c]);
+        M.map(|row| {
+            let y = row.iter().zip(linear).map(|(m, v)| m * v).sum::<f64>() * 203.0 / 10000.0;
+            // SMPTE ST 2084 inverse EOTF.
+            let p = y.clamp(0.0, 1.0).powf(2610.0 / 16384.0);
+            let pq = (3424.0 / 4096.0 + 2413.0 / 128.0 * p) / (1.0 + 2392.0 / 128.0 * p);
+            pq.powf(2523.0 / 32.0) as f32
+        })
+    }
+
+    #[test]
+    fn fp16_blend_then_ten_bit_pq_applies_night_light_in_linear_light() {
+        let Some(mut ctx) = setup_hdr_test() else {
+            return;
+        };
+        // colord 1.4.7 blackbody_data_d65plankian at 2700 K.
+        const WARM: [f64; 3] = [1.0, 0.6765, 0.3479];
+        let gains = crate::night_light::temperature_to_gains(2700);
+        let tinted =
+            present_readback_10bit(&mut ctx.renderer, &ctx.hdr, &mut ctx.encoded, Some(gains));
+        // A capture pass (no gains) on the same FP16 scene stays neutral.
+        let untinted = present_readback_10bit(&mut ctx.renderer, &ctx.hdr, &mut ctx.encoded, None);
+        let bright = ctx
+            .to_blending
+            .apply([192.0 / 255.0, 192.0 / 255.0, 192.0 / 255.0, 1.0]);
+        let half = ctx
+            .to_blending
+            .apply([96.0 / 255.0, 96.0 / 255.0, 96.0 / 255.0, 128.0 / 255.0]);
+        let blended = [0, 1, 2].map(|c| half[c] + 1.0 - half[3]);
+        let scenes = [[bright[0], bright[1], bright[2]], blended, [1.0; 3]];
+        for ((tinted, untinted), scene) in tinted.iter().zip(&untinted).zip(scenes) {
+            let want_tinted = reference_pq(scene, WARM);
+            let want_untinted = reference_pq(scene, [1.0; 3]);
+            for channel in 0..3 {
+                assert!(
+                    (tinted[channel] - want_tinted[channel]).abs() <= 4.0 / 1023.0,
+                    "tinted {tinted:?} != {want_tinted:?}"
+                );
+                assert!(
+                    (untinted[channel] - want_untinted[channel]).abs() <= 4.0 / 1023.0,
+                    "untinted {untinted:?} != {want_untinted:?}"
+                );
+            }
+            // The tint must be visible, and weaker than a gamma-2.2 one.
+            assert!(
+                tinted[2] < untinted[2] - 0.05,
+                "Night Light must lower blue: {tinted:?} vs {untinted:?}"
+            );
+            let gamma = reference_pq(scene, WARM.map(|gain| gain.powf(2.2)));
+            assert!(
+                tinted[2] > gamma[2] + 0.05,
+                "HDR Night Light must not apply in gamma 2.2: {tinted:?} vs {gamma:?}"
+            );
+        }
     }
 }
