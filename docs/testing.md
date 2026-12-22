@@ -2845,14 +2845,24 @@ Phases, in order (`--phases` runs a subset):
   beside a healthy popup client: malformed opcodes, zero and huge buffers,
   out-of-order destruction, invalid and never-acknowledged configures,
   death mid-transaction, 5,000 unthrottled commits each, 300 freshly
-  written 2 MiB SHM buffers each, 1,000 connections held open at once, and
+  written 2 MiB SHM buffers each, 1,000 connections held open at once,
+  64 image descriptions each from a 32 MiB ICC profile against the 64 MiB
+  per-client budget (held by descriptions, then by surfaces alone, then
+  given back), 8,000 surfaces each created and destroyed in waves of 2,000
+  under a 5 s response deadline per wave, and
   a seeded fuzzer: per attacker 100 sessions of up to 256 random requests
   to every bound global and the objects they create, shaped by each
   request's signature and kept valid in type and lifetime except one
   request in 32 (wrong-typed, destroyed or null objects, edge integers);
   requests that ended earlier sessions are picked less often, and every
   request must be answered within 5 s (the day's seeds are in the report).
-- `dbus`: 1,000 notifications, 2,000 `ShowOSD` calls, accelerator grab and
+- `dbus`: 1,000 notifications, 100 `org.gtk.Notifications` calls with
+  oversized activation data and distinct 1 MiB `bytes` icons (their files go
+  with the notifications), `org.gtk.MountOperationHandler` prompts up to the
+  per-sender and total caps, 40 MPRIS players with over 2.5 MiB of metadata
+  each while locked (the shell follows 32, stays within 48 MiB, and follows
+  the rest once those leave),
+  2,000 `ShowOSD` calls, accelerator grab and
   ungrab floods (then a live grab fires and a departed caller's grab is
   released), 300 tray items registered from their own connections and
   pruned after leaving, a search-provider query flood with every other

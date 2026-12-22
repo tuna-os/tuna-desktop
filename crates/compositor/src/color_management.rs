@@ -26,6 +26,10 @@
 //!   information, with Mutter's validation and errors (mastering
 //!   primaries and luminances are unsupported, max-CLL/FALL ignored,
 //!   ICC files are read synchronously instead of on a thread).
+//! - Beyond Mutter, a client's ICC colour states share a budget of
+//!   [`MAX_CLIENT_ICC_BYTES`] (#1472). A description past it fails with
+//!   `operating_system`; the client stays connected. A state is charged
+//!   for as long as a description or a surface holds it.
 //! - A surface's image description is double-buffered state applied on
 //!   commit; destroying the surface object reverts it to the default.
 //!   [`crate::color_render`] draws surfaces through the transform.
@@ -40,16 +44,18 @@
 //! `src/wayland/meta-wayland-color-representation.c`,
 //! `src/wayland/meta-wayland-versions.h`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, PoisonError, Weak as ArcWeak};
 
 use smithay::{
     backend::allocator::Fourcc,
     output::Output,
     reexports::wayland_server::{
-        backend::GlobalId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch,
-        DisplayHandle, GlobalDispatch, New, Resource, WEnum, Weak,
+        backend::{ClientId, GlobalId, ObjectId},
+        protocol::wl_surface::WlSurface,
+        Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum, Weak,
     },
     wayland::compositor::{self, with_states, Cacheable},
 };
@@ -79,8 +85,8 @@ use wayland_protocols::wp::{
 };
 
 use crate::color_state::{
-    self, ColorState, Colorimetry, Colorspace, Eotf, Icc, Kind, Luminance, Params, Primaries,
-    TransferFunction,
+    self, ColorState, Colorimetry, Colorspace, Eotf, Icc, IccCharge, Kind, Luminance, Params,
+    Primaries, TransferFunction,
 };
 use crate::State;
 
@@ -91,6 +97,10 @@ pub const COLOR_REPRESENTATION_VERSION: u32 = 1;
 
 /// Largest ICC file a client may hand over (Mutter's 32 MB).
 const MAX_ICC_SIZE: u32 = 32 * 1024 * 1024;
+/// Most ICC data one client's live colour states may add up to: each counts
+/// its profile and the model derived from it. One profile of
+/// [`MAX_ICC_SIZE`] always fits.
+const MAX_CLIENT_ICC_BYTES: usize = 64 * 1024 * 1024;
 
 /// How a surface's buffer stores alpha (`MetaMultiTextureAlphaMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -328,7 +338,10 @@ pub(crate) struct ColorManagement {
     output_objects: Vec<WpColorManagementOutputV1>,
     /// All live surfaces, including clients without colour objects:
     /// unmanaged content still needs a transform on a non-default output.
-    surfaces: Vec<Weak<WlSurface>>,
+    surfaces: HashMap<ObjectId, Weak<WlSurface>>,
+    /// ICC bytes charged per client; the count lives as long as the
+    /// states charged to it ([`color_state::IccCharge`]).
+    icc_usage: HashMap<ClientId, ArcWeak<AtomicUsize>>,
     /// Version 1 `ready`/`preferred_changed` identities
     /// (`get_image_description_id`): per state, freed ids reused lowest
     /// first.
@@ -350,7 +363,8 @@ impl ColorManagement {
             default: ColorState::params(color_state::default_params()),
             outputs: Vec::new(),
             output_objects: Vec::new(),
-            surfaces: Vec::new(),
+            surfaces: HashMap::new(),
+            icc_usage: HashMap::new(),
             v1_ids: Vec::new(),
             v1_free: BTreeSet::new(),
             v1_next: 0,
@@ -379,25 +393,30 @@ impl ColorManagement {
     }
 
     pub(crate) fn track(&mut self, surface: &WlSurface) {
-        self.surfaces.retain(|weak| weak.upgrade().is_ok());
-        if !self
-            .surfaces
-            .iter()
-            .any(|weak| weak.upgrade().is_ok_and(|s| s == *surface))
-        {
-            self.surfaces.push(surface.downgrade());
-        }
+        self.surfaces.insert(surface.id(), surface.downgrade());
     }
 
     /// A destroyed surface leaves the renderer's list.
     pub(crate) fn surface_destroyed(&mut self, surface: &WlSurface) {
-        self.surfaces
-            .retain(|weak| weak.upgrade().is_ok_and(|s| s != *surface));
+        self.surfaces.remove(&surface.id());
     }
 
     /// Live surfaces, including surfaces without an explicit image description.
     pub(crate) fn tracked_surfaces(&self) -> impl Iterator<Item = WlSurface> + '_ {
-        self.surfaces.iter().filter_map(|weak| weak.upgrade().ok())
+        self.surfaces
+            .values()
+            .filter_map(|weak| weak.upgrade().ok())
+    }
+
+    /// The ICC bytes `client`'s live colour states are charged.
+    fn icc_usage(&mut self, client: ClientId) -> Arc<AtomicUsize> {
+        self.icc_usage.retain(|_, used| used.strong_count() > 0);
+        if let Some(used) = self.icc_usage.get(&client).and_then(ArcWeak::upgrade) {
+            return used;
+        }
+        let used = Arc::default();
+        self.icc_usage.insert(client, Arc::downgrade(&used));
+        used
     }
 
     fn v1_id(&mut self, state: &Arc<ColorState>) -> u32 {
@@ -1240,7 +1259,7 @@ impl Dispatch<WpColorManagementSurfaceFeedbackV1, SurfaceData> for State {
 impl Dispatch<WpImageDescriptionCreatorIccV1, IccCreator> for State {
     fn request(
         state: &mut Self,
-        _: &Client,
+        client: &Client,
         resource: &WpImageDescriptionCreatorIccV1,
         request: creator_icc::Request,
         data: &IccCreator,
@@ -1277,7 +1296,8 @@ impl Dispatch<WpImageDescriptionCreatorIccV1, IccCreator> for State {
                     );
                     return;
                 };
-                match read_icc(&fd, offset, length).and_then(|bytes| Icc::parse(&bytes)) {
+                let used = state.protocols.color.icc_usage(client.id());
+                match charged_icc(&used, &fd, offset, length) {
                     Ok(icc) => set_ready(state, &object, ColorState::new(Kind::Icc(icc)), false),
                     Err(message) => {
                         set_failed(&object, image_desc::Cause::OperatingSystem, &message)
@@ -1322,6 +1342,25 @@ fn check_icc_file(
         ));
     }
     Ok(())
+}
+
+/// Read and parse an ICC file within the budget `used` counts. The declared
+/// length is charged first, so a client past its budget costs no read.
+fn charged_icc(
+    used: &Arc<AtomicUsize>,
+    fd: &OwnedFd,
+    offset: u32,
+    length: u32,
+) -> Result<Icc, String> {
+    let charge = |bytes| {
+        IccCharge::new(used, bytes, MAX_CLIENT_ICC_BYTES)
+            .ok_or_else(|| "The client holds too much ICC data".to_owned())
+    };
+    let length_charge = charge(length as usize)?;
+    let icc = read_icc(fd, offset, length).and_then(|bytes| Icc::parse(&bytes))?;
+    drop(length_charge);
+    let total = (length as usize).saturating_add(icc.retained_bytes());
+    Ok(icc.charged(charge(total)?))
 }
 
 /// `meta_read_bytes`: exactly `length` bytes at `offset`.
