@@ -182,18 +182,21 @@ gdbus call --session --dest org.freedesktop.Notifications \
     --method org.freedesktop.Notifications.CloseNotification "$notification" >/dev/null
 wait_for "[$BANNERS | select(.blur_region != null)] | length == 0" "banner closed"
 # The on-screen keyboard: as in GNOME, the setting only lets it open; a
-# click into a focused text field asks for it.
+# tap into a focused text field asks for it. GTK 4.24 asks only for touch
+# (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so
+# touch-ui makes the entry client take the pointer for one.
 OSK='.layers[] | select(.namespace == "tuna-osk")'
 ENTRY='.windows[] | select(.app_id == "org.tuna.BlurProbe.Entry")'
 gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
-GTK_IM_MODULE=wayland WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" entry \
+GTK_DEBUG=touch-ui GTK_IM_MODULE=wayland WAYLAND_DISPLAY=tuna-shell-blur \
+    python3 "$BREF/blur-client.py" entry \
     >"$OUT/shell-entry.log" 2>&1 &
 client=$!
 pids="$pids $client"
 wait_for "[$ENTRY] | length == 1" "osk: the entry window maps"
 xdotool windowfocus --sync "$wid"
-# GTK 4.24 sends show_input_panel after the click's last commit, and it
-# applies at the next one, which another click makes: click until it opens.
+# GTK 4.24 sends show_input_panel after the tap's last commit, and it
+# applies at the next one, which another tap makes: tap until it opens.
 for _ in $(seq 1 10); do
     sleep 1
     ! jq -e "[$OSK] | length == 1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 || break
@@ -202,7 +205,7 @@ for _ in $(seq 1 10); do
     entry_y="$(jq -r "$ENTRY | .rect[1] + (.rect[3] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
     xdotool mousemove --window "$wid" "$entry_x" "$entry_y" click 1
 done
-wait_for "[$OSK] | length == 1" "osk: clicking the entry opens the keyboard"
+wait_for "[$OSK] | length == 1" "osk: tapping the entry opens the keyboard"
 wait_for "[$OSK | select(.blur_region != null)] | length == 1" "osk: tuna-osk commits a region"
 capture osk
 gsettings set org.tuna.shell.blur-my-shell.popup blur-keyboard false

@@ -2488,8 +2488,9 @@ overview, near, on-again and off-again):
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
-- G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a click into a GTK
-  entry opens `tuna-osk`, whose layer commits a blur region; the stripes
+- G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
+  entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
+  mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes
   behind its keyless side margins are blurred (mean step under 16; the tint
   alone leaves 51) with 4.5:1 for white text. `popup blur-keyboard false`,
   and then disabling the whole blur live, each remove the region and leave
