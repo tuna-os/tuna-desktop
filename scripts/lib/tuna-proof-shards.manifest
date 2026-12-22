@@ -360,6 +360,7 @@ gtk-shell	assertions.txt	G-WELLBEING-BREAK
 gtk-shell	assertions.txt	G-WELLBEING-HISTORY
 gtk-shell	assertions.txt	G-WELLBEING-LIMIT
 gtk-shell	assertions.txt	G-WELLBEING-NEGATIVE
+gtk-shell	assertions.txt	G-WELLBEING-PARENTAL
 gtk-shell	assertions.txt	G-WELLBEING-PIXEL-BOTH
 gtk-shell	assertions.txt	G-WELLBEING-PIXEL-FADE
 gtk-shell	assertions.txt	G-WELLBEING-PIXEL-GRAY
@@ -1168,6 +1169,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-BREAK
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-HISTORY
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-LIMIT
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-NEGATIVE
+tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PARENTAL
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PIXEL-BOTH
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PIXEL-FADE
 tuna-deb-installed-proof	controls/assertions.txt	G-WELLBEING-PIXEL-GRAY
