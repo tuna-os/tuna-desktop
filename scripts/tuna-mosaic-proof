@@ -5,30 +5,57 @@ Usage: scripts/tuna-mosaic-proof --bin-dir TARGET/debug --artifacts DIR [--displ
                                  [--shell tuna-shell-gtk]
 
 Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
-there). Starts a private Xvfb, settings (keyfile backend with
-org.tuna.shell.mosaic enabled=true) and runtime directory, the nested
+there). Starts a private Xvfb, settings (keyfile backend with both
+`enabled` keys that layout-mode replaced still on) and runtime directory, the nested
 compositor with its shell (tuna-shell-gtk by default), then opens libadwaita test windows of
 different sizes (scripts/lib/tuna-test-window.py) and reads the
 compositor's TUNA_COMPOSITOR_STATE.
 
 Gates (assertions.txt):
+  G-MOSAIC-MIGRATE   the two old `enabled` keys become layout-mode
+                     scrolling and are reset; Super+Shift+T goes back to
+                     Mosaic, the layout under it, and saves it (#2039)
   G-MOSAIC-SETTING   the compositor reads the key: mosaic enabled and active
   G-MOSAIC-ARRANGE   four windows of different sizes: all tiled, each at its
                      own size, none overlapping, all inside the work area
+  G-MOSAIC-FREEZE    maximizing a tiled window holds the other windows'
+                     layout until it is restored
   G-MOSAIC-OVERFLOW  a fifth, fixed-size window too big to fit even with
                      everyone shrunk floats (overflow) and the four tiled
                      windows do not move
+  G-MOSAIC-STASH     a second overflowing window is drawn scaled in its
+                     bottom slot while its real rectangle stays elsewhere,
+                     and clicking it swaps it with the front transient
   G-MOSAIC-DRAG      a tiled window dragged by its header bar drops back into
                      its place on release; the overflowing window dragged
                      aside stays where it is dropped
+  G-MOSAIC-FLOAT     toggle-mosaic-float, bound live, takes a tiled window out:
+                     the rest re-flow, it stays where it is dragged, and above
+                     them when one it overlaps is clicked and takes the
+                     focus; the window menu's Float Above Mosaic tiles it
+                     again (#2038)
   G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
                      re-arranges the rest, still valid
+  G-MOSAIC-REORDER   a tiled window dropped on another's slot takes that slot
+                     in the order, and again when it is relaunched
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
-                     tile, shrunk together toward their minimum (at least
+                     tile, shrunk toward their minimum (at least
                      360x240, never below the client's), the fixed one at
                      its own size, disjoint inside the work area (#1720)
   G-MOSAIC-GROW      closing five of them lets the other three grow back
                      to their own sizes
+  G-MOSAIC-ORDER     the issue's four windows (one fixed-size) tile all four
+                     when opened forward and in reverse (#1721)
+  G-MOSAIC-OFF       turned off, live: a window shrunk beside a fixed-size one
+                     gets its own size back and lies inside the work area,
+                     though from its tile that size would cross the right
+                     and bottom edges (#2246)
+  G-MOSAIC-NEW-WORKSPACE  overflow set to new-workspace, live: the window that
+                     does not fit moves alone to a new workspace with the
+                     view, and returns once closing another makes room (#2177)
+  G-MOSAIC-COVER-WORKSPACE  under new-workspace a maximized, then a fullscreen
+                     window moves alone to a new workspace, and returns to
+                     its tile at its own size when restored (#2177)
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -42,6 +69,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+from PIL import Image
 
 if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
     # One owned session on a private bus: nothing this run starts outlives it (#1082).
@@ -91,6 +120,7 @@ env.pop("WAYLAND_DISPLAY", None)
 
 processes = []
 logs = []
+last_state = None
 
 
 def spawn(args, name, extra=None, **kw):
@@ -116,12 +146,14 @@ def stop(proc):
 
 
 def wait(check, label, timeout=30):
+    global last_state
     end = time.monotonic() + timeout
     last = None
     while time.monotonic() < end:
         try:
             data = json.loads(state.read_text())
             last = data
+            last_state = data
             if check(data):
                 (art / f"{label}.json").write_text(json.dumps(data, indent=2))
                 return data
@@ -137,11 +169,21 @@ def screenshot(name):
     subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
 
 
-def open_window(title, size, color, fixed=False):
+def request(title, kind, generation):
+    """Have the test window `title` make a window request of its own."""
+    path = art / f"requests-{title.lower()}.json"
+    staged = path.with_suffix(".tmp")
+    staged.write_text(json.dumps({"generation": generation, "request": kind}))
+    os.replace(staged, path)
+
+
+def open_window(title, size, color, fixed=False, solid=False):
     return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
                  f"window-{title.lower()}",
                  {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
-                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0"})
+                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0",
+                  "TUNA_TEST_SOLID_BACKGROUND": "1" if solid else "0",
+                  "TUNA_TEST_REQUESTS": str(art / f"requests-{title.lower()}.json")})
 
 
 def rects(data):
@@ -186,6 +228,15 @@ def drag(wid, rect, dx, dy):
     return rects(held)[wid]
 
 
+def dump(label, press=None):
+    """The shell's accessible tree (after pressing `press`, if given)."""
+    out = art / f"a11y-{label}.json"
+    args = ["/usr/bin/python3", str(root / "scripts/lib/tuna-a11y-dump.py"), "tuna-shell-gtk", str(out), "20"]
+    subprocess.run(args + (["--press", press] if press else []), env=env, check=True,
+                   capture_output=True, timeout=60)
+    return json.loads(out.read_text())
+
+
 def settled(count):
     """`count` windows mapped and the last layout covers all of them."""
     def check(d):
@@ -228,13 +279,40 @@ try:
     shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
     env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
-    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"], env=env, check=True)
+
+    def setting(schema, key):
+        return subprocess.check_output(["gsettings", "get", schema, key], env=env, text=True).strip().strip("'")
+
+    def wait_setting(schema, key, value):
+        end = time.monotonic() + 10
+        while setting(schema, key) != value:
+            assert time.monotonic() < end, f"{schema} {key} is {setting(schema, key)}, not {value}"
+            time.sleep(.1)
+
+    # A profile from before layout-mode (#2039), with both layouts on.
+    old_keys = ("org.tuna.shell.strip.deprecated", "org.tuna.shell.mosaic.deprecated")
+    for schema in old_keys:
+        subprocess.run(["gsettings", "set", schema, "enabled", "true"], env=env, check=True)
 
     spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
            "--shell-bin", str(bin_dir / a.shell)], "compositor")
-    wait(lambda d: d["rendered_frames"] >= 5 and d["mosaic"]["enabled"] and d["mosaic"]["active"],
-         "ready", timeout=60)
-    results.append("G-MOSAIC-SETTING pass org.tuna.shell.mosaic enabled read; mosaic active")
+    wait(lambda d: d["rendered_frames"] >= 5 and d["session_mode"] == "scroll" and not d["mosaic"]["active"],
+         "migrated", timeout=60)
+    wait_setting("org.tuna.shell.wm", "layout-mode", "scrolling")
+    for schema in old_keys:
+        wait_setting(schema, "enabled", "false")
+    nested = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
+                            capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", nested], env=env, check=False)
+    subprocess.run(["xdotool", "key", "super+shift+t"], env=env, check=True)
+    wait(lambda d: d["session_mode"] == "gnome" and d["mosaic"]["active"], "previous-layout")
+    wait_setting("org.tuna.shell.wm", "layout-mode", "mosaic")
+    results.append("G-MOSAIC-MIGRATE pass both old enabled keys became layout-mode scrolling; "
+                   "Super+Shift+T went back to mosaic and saved it")
+    for mode, active in (("windowed", False), ("mosaic", True)):
+        subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", mode], env=env, check=True)
+        wait(lambda d: d["mosaic"]["active"] == active, f"ready-{mode}")
+    results.append("G-MOSAIC-SETTING pass org.tuna.shell.wm layout-mode read live; mosaic active")
 
     # Sizes chosen to fit 1280x768 only as two rows of two (rows [2, 2]).
     sizes = {"Alpha": (560, 380), "Bravo": (360, 440), "Charlie": (480, 280), "Delta": (320, 260)}
@@ -254,6 +332,30 @@ try:
     for (gw, gh), (ww, wh) in zip(got, want):
         assert abs(gw - ww) <= 4 and abs(gh - wh) <= 4, f"window sizes {got} are not their own {want}"
     results.append(f"G-MOSAIC-ARRANGE pass 4 windows {got} disjoint inside work area {work}")
+
+    # A maximized window covers the work area: Mosaic holds the other
+    # windows in place, then leaves the unchanged arrangement untouched.
+    frozen_id = four["focused"]
+    assert frozen_id in rects(four), f"no focused Mosaic window: {four}"
+    before_freeze = rects(four)
+    # Xvfb has no window manager: keys reach the nested compositor only once
+    # its X window holds the input focus.
+    nested = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env, check=True,
+                            capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", nested], env=env, check=True)
+    fx, fy, fw, fh = before_freeze[frozen_id]
+    subprocess.run(["xdotool", "mousemove", str(fx + fw // 2), str(fy + fh // 2)], env=env, check=True)
+    time.sleep(.2)
+    subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
+    frozen = wait(lambda d: rects(d)[frozen_id] == work, "maximize-freeze")
+    assert frozen["mosaic"]["tiled"] == four["mosaic"]["tiled"], frozen["mosaic"]
+    assert {i: r for i, r in rects(frozen).items() if i != frozen_id} == {
+        i: r for i, r in before_freeze.items() if i != frozen_id
+    }, "windows moved while the maximized window covered the work area"
+    subprocess.run(["xdotool", "key", "alt+F10"], env=env, check=True)
+    # The client commits its restored size a moment after the layout changes.
+    wait(lambda d: rects(d) == before_freeze, "restore-freeze")
+    results.append("G-MOSAIC-FREEZE pass maximized coverage held the layout; restore moved no windows")
 
     before = {i: rects(four)[i] for i in four["mosaic"]["tiled"]}
     # Drag a tiled window away: Mosaic waits out the grab, then puts it back.
@@ -288,13 +390,155 @@ try:
                    f"overflow window {echo} stays at {rects(moved)[echo][:2]}")
 
     stop(clients.pop("Echo"))
+    wait(lambda d: settled(4)(d) and len(d["mosaic"]["tiled"]) == 4, "echo-closed")
+
+    # Float Alpha above the mosaic with the key (#2038), then tile it again
+    # from the window menu. Not an F key: xdotool taps Alt around those on
+    # Xvfb's keymap, so their Super chords never match (tuna-gtk-shell-proof).
+    subprocess.run(["gsettings", "set", "org.tuna.shell.keybindings", "toggle-mosaic-float", "['<Super>j']"],
+                   env=env, check=True)
+    time.sleep(1)
+    host = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env, check=True,
+                          capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", host], env=env, check=True)
+    alpha_rect = before[alpha]
+    # Away from where drag() presses: two clicks there would be a double
+    # click, which maximizes.
+    subprocess.run(["xdotool", "mousemove", str(alpha_rect[0] + 60), str(alpha_rect[1] + 20), "click", "1"],
+                   env=env, check=True)
+    wait(lambda d: d["focused"] == alpha, "alpha-focused", timeout=10)
+    subprocess.run(["xdotool", "key", "super+j"], env=env, check=True)
+
+    def floated(d):
+        m = d["mosaic"]
+        return m["floated"] == [alpha] and len(m["tiled"]) == 3 and not m["overflow"] and alpha not in m["tiled"]
+    out = wait(floated, "alpha-floated", timeout=10)
+    # Up, so that the window it will overlap still shows below it.
+    drag(alpha, rects(out)[alpha], -40, -20)
+    time.sleep(1)
+    out = wait(lambda d: floated(d) and d["interactive_move_window"] is None, "alpha-dropped", timeout=10)
+    placed = rects(out)[alpha]
+    assert placed[:2] != alpha_rect[:2], f"the floated window went back to its tile {alpha_rect}"
+    valid_arrangement(out, "floated")
+    assert {i: rects(out)[i] for i in out["mosaic"]["tiled"]} != {
+        i: r for i, r in before.items() if i != alpha}, "the other windows did not re-flow"
+    # Another window closes: the tiling changes, the floated one does not.
     stop(clients.pop("Bravo"))
+    out = wait(lambda d: len(d["windows"]) == 3 and d["mosaic"]["floated"] == [alpha]
+               and len(d["mosaic"]["tiled"]) == 2, "floated-relayout", timeout=10)
+    time.sleep(.5)
+    out = wait(lambda d: rects(d)[alpha] == placed, "floated-stays", timeout=5)
+    valid_arrangement(out, "floated-relayout")
+    # Click a tiled window it overlaps: that one takes the focus, and a click
+    # raises, but the floated one stays above every tiled window.
+    under = [i for i in out["mosaic"]["tiled"] if overlaps(rects(out)[i], placed)]
+    assert under, f"the floated window at {placed} overlaps no tiled window"
+    assert out["focused"] == alpha, f"window {out['focused']} has the focus, not the floated one"
+    below, x, y = subprocess.check_output(
+        [sys.executable, str(root / "scripts/lib/tuna-focus-points.py"), str(art / "floated-stays.json"),
+         "beneath", *map(str, under)], text=True).split()
+    subprocess.run(["xdotool", "mousemove", x, y, "click", "1"], env=env, check=True)
+    wait(lambda d: d["focused"] == int(below), "tiled-focused", timeout=10)
+    time.sleep(.5)
+    out = wait(lambda d: d["focused"] == int(below) and rects(d)[alpha] == placed, "floated-above", timeout=5)
+    screenshot("02c-floated")
+    stacking = out["stacking"]  # bottom to top
+    covering = [i for i in out["mosaic"]["tiled"] if stacking.index(i) > stacking.index(alpha)]
+    assert not covering, f"tiled windows {covering} are above the floated window {alpha}: {stacking}"
+    # Right click its header bar: GNOME's menu, with Mosaic's row.
+    subprocess.run(["xdotool", "mousemove", str(placed[0] + 60), str(placed[1] + 20), "click", "3"],
+                   env=env, check=True)
+    time.sleep(1.5)
+    assert [n for n in dump("float-menu") if n["name"] == "Float Above Mosaic" and n["showing"]], \
+        "the window menu has no Float Above Mosaic"
+    screenshot("02d-float-menu")
+    dump("float-menu-press", press="Float Above Mosaic")
+    wait(lambda d: not d["mosaic"]["floated"] and alpha in d["mosaic"]["tiled"], "alpha-tiled-again", timeout=10)
+    results.append(f"G-MOSAIC-FLOAT pass the key floated window {alpha} at {placed} while the rest re-flowed; "
+                   f"it stayed above window {below}, tiled and focused; "
+                   "the window menu tiled it again")
     three = wait(lambda d: settled(3)(d) and len(d["mosaic"]["tiled"]) == 3, "three-relayout")
     time.sleep(.5)
     three = wait(lambda d: settled(3)(d) and len(d["mosaic"]["tiled"]) == 3, "three-relayout")
     screenshot("03-relayout")
     valid_arrangement(three, "three")
     results.append("G-MOSAIC-RELAYOUT pass closing 2 windows re-arranges 3, disjoint inside work area")
+
+    # Drag to rearrange (#2033): Alpha dropped with the pointer on
+    # Charlie's slot takes that slot, and takes it again when relaunched.
+    def order(d):
+        by_id = {w["id"]: w["app_id"].removeprefix("tuna-test-") for w in d["windows"]}
+        return [by_id[i] for i in d["mosaic"]["tiled"]]
+    assert order(three) == ["alpha", "charlie", "delta"], f"unexpected order {order(three)}"
+    charlie = next(w["id"] for w in three["windows"] if w["app_id"] == "tuna-test-charlie")
+    source, slot = rects(three)[alpha], rects(three)[charlie]
+    drag(alpha, source, slot[0] + slot[2] // 2 - (source[0] + source[2] // 2),
+         slot[1] + slot[3] // 2 - (source[1] + 20))
+    reordered = ["charlie", "alpha", "delta"]
+    dropped = wait(lambda d: d["interactive_move_window"] is None and settled(3)(d) and order(d) == reordered,
+                   "drag-reorder", timeout=10)
+    screenshot("03b-reordered")
+    valid_arrangement(dropped, "reordered")
+    stop(clients.pop("Alpha"))
+    wait(settled(2), "reorder-alpha-closed")
+    clients["Alpha"] = open_window("Alpha", sizes["Alpha"], colors[0])
+    again = wait(lambda d: settled(3)(d) and order(d) == reordered, "reorder-alpha-relaunched")
+    valid_arrangement(again, "relaunched")
+    results.append(f"G-MOSAIC-REORDER pass alpha dropped on charlie's slot: order {reordered}, "
+                   "kept when alpha is relaunched")
+
+    # With no tiled windows, the only overlap possible is between two
+    # transients. The older one must be scaled to its bottom-edge slot.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty-stash")
+    clients["Echo"] = open_window("Echo", (1300, 200), "#c01c28", fixed=True, solid=True)
+    wait(settled(1), "stash-one")
+    clients["Foxtrot"] = open_window("Foxtrot", (1300, 200), "#3584e4", fixed=True, solid=True)
+    stashed = wait(lambda d: settled(2)(d) and len(d["mosaic"]["stash"]) == 1, "stash-two")
+    front_id = stashed["mosaic"]["front"]
+    slot = stashed["mosaic"]["stash"][0]["rect"]
+    stashed_id = stashed["mosaic"]["stash"][0]["id"]
+    work = stashed["mosaic"]["work_area"]
+    assert inside(slot, work), f"stash slot {slot} leaves work area {work}"
+    # The slot is presentation only: the window's real rectangle is not it.
+    real = rects(stashed)[stashed_id]
+    assert real != slot and real[:2] != slot[:2], f"stashed window's real rect {real} is its slot {slot}"
+    assert stashed["mosaic"]["stash"][0]["scale"] < 1000, stashed["mosaic"]
+    stashed_app = next(w["app_id"] for w in stashed["windows"] if w["id"] == stashed_id)
+    expected = {"tuna-test-echo": (0xC0, 0x1C, 0x28),
+                "tuna-test-foxtrot": (0x35, 0x84, 0xE4)}[stashed_app]
+    center = (slot[0] + slot[2] // 2, slot[1] + slot[3] // 2)
+    # Solid color only: left of the centred title, below the header bar.
+    sample = (slot[0] + slot[2] // 4, slot[1] + slot[3] * 2 // 3)
+    patch_points = [(sample[0] + dx, sample[1] + dy)
+                    for dx in range(-5, 6, 2) for dy in range(-5, 6, 2)]
+    deadline = time.monotonic() + 5
+    while True:
+        screenshot("03-stashed")
+        with Image.open(art / "03-stashed.png") as capture:
+            image = capture.convert("RGB")
+        patch = [image.getpixel(point) for point in patch_points]
+        visible = sum(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
+                      for pixel in patch)
+        if visible >= len(patch) // 2:
+            break
+        assert time.monotonic() < deadline, (
+            f"stashed window is not visibly drawn in its slot ({visible}/{len(patch)} matching pixels)"
+        )
+        time.sleep(.05)
+    outside = [image.getpixel((slot[0] + slot[2] + 20 + dx, sample[1] + dy))
+               for dx in range(5) for dy in range(-3, 4)]
+    assert not any(max(abs(channel - want) for channel, want in zip(pixel, expected)) < 32
+                   for pixel in outside), "stashed window is still drawn at full size"
+    subprocess.run(
+        ["xdotool", "mousemove", "--sync", str(center[0]), str(center[1]), "click", "1"],
+        env=env,
+        check=True,
+    )
+    swapped = wait(lambda d: d["mosaic"]["front"] == stashed_id, "stash-click")
+    assert swapped["mosaic"]["stash"][0]["id"] == front_id, swapped["mosaic"]
+    results.append("G-MOSAIC-STASH pass a stashed transient is drawn scaled in its slot and a click swaps it forward")
 
     # Shrink before overflowing (#1720): the nested evaluation's eight
     # windows, which at their own sizes tile 5 and overflow 3.
@@ -350,10 +594,143 @@ try:
     valid_arrangement(three, "grown")
     results.append("G-MOSAIC-GROW pass closing 5 of 8 lets A, B and E grow back to their own sizes")
 
+    # The open order does not decide the tiling (#1721): the issue's four
+    # windows tile when opened forward and when opened in reverse.
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "empty-order")
+    four = {"P": ((360, 480), False), "Q": ((420, 300), True),
+            "R": ((480, 360), False), "S": ((300, 240), False)}
+    for label, opening in (("forward", "PQRS"), ("reverse", "SRQP")):
+        for n, title in enumerate(opening, 1):
+            size, fixed = four[title]
+            clients[title] = open_window(title, size, colors[n % len(colors)], fixed=fixed)
+            wait(settled(n), f"order-{label}-{title.lower()}")
+        tiled_all = wait(lambda d: settled(4)(d) and not d["mosaic"]["overflow"],
+                         f"order-{label}", timeout=30)
+        valid_arrangement(tiled_all, f"order-{label}")
+        for title in list(clients):
+            stop(clients.pop(title))
+        wait(lambda d: not d["windows"], f"order-{label}-empty")
+    results.append("G-MOSAIC-ORDER pass the same four windows tile in forward and reverse open order")
+
+    # Turned off (#2246): own sizes again, every window still on screen.
+    # Mike cannot shrink, so November, the newest and in use, has to.
+    own = {"tuna-test-mike": (700, 520), "tuna-test-november": (870, 690)}
+    for n, (title, app) in enumerate((("Mike", "tuna-test-mike"), ("November", "tuna-test-november")), 1):
+        clients[title] = open_window(title, own[app], colors[n], fixed=title == "Mike")
+        wait(settled(n), f"off-{title.lower()}")
+
+    def off_shrunk(d):
+        if not settled(2)(d) or d["mosaic"]["overflow"] or d["mosaic"]["shrink"] >= 1000:
+            return False
+        try:
+            valid_arrangement(d, "off")
+        except AssertionError:
+            return False
+        return True
+
+    wait(off_shrunk, "off-shrunk")
+    time.sleep(1)
+    shrunk = wait(off_shrunk, "off-shrunk", timeout=10)
+    work = shrunk["mosaic"]["work_area"]
+    tile = next(w["rect"] for w in shrunk["windows"] if w["app_id"] == "tuna-test-november")
+    assert tile[0] + 870 > work[0] + work[2] and tile[1] + 690 > work[1] + work[3], \
+        f"870x690 from tile {tile} would not cross the right and bottom edges of {work}"
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "windowed"], env=env, check=True)
+
+    def restored(d):
+        return (not d["mosaic"]["enabled"] and len(d["windows"]) == 2
+                and all(abs(w["rect"][2] - own[w["app_id"]][0]) <= 4 and abs(w["rect"][3] - own[w["app_id"]][1]) <= 4
+                        and inside(w["rect"], work) for w in d["windows"]))
+
+    wait(restored, "off-restored")
+    time.sleep(1)
+    off = wait(restored, "off-settled", timeout=5)
+    screenshot("05b-off")
+    results.append(f"G-MOSAIC-OFF pass turned off, windows {sorted(rects(off).values())} have their own sizes "
+                   f"inside work area {work}")
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "off-empty")
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "mosaic"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["active"], "on-again")
+
+    # The 2023 overflow rule (#2177). Whiskey tiles beside Xray or Yankee,
+    # but there is no room for both fixed windows.
+    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "overflow", "new-workspace"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["overflow_policy"] == "new-workspace", "policy-new-workspace")
+
+    def places(d):
+        """Each test window's (id, workspace), by the title it was opened with."""
+        return {w["app_id"].removeprefix("tuna-test-"): (w["id"], w["workspace"]) for w in d["windows"]}
+
+    def together(d, *titles):
+        """Exactly `titles` are open, all tiled on the workspace shown."""
+        at = places(d)
+        return (set(at) == set(titles) and {ws for _, ws in at.values()} == {d["active_workspace"]}
+                and set(d["mosaic"]["tiled"]) == {i for i, _ in at.values()}
+                and not d["mosaic"]["moved"])
+
+    def apart(d, title):
+        """`title` is focused and shown alone; the others share one other workspace."""
+        at = places(d)
+        wid, own = at.pop(title)
+        homes = {ws for _, ws in at.values()}
+        return (d["active_workspace"] == own and d["focused"] == wid and len(homes) == 1
+                and own not in homes and [m["id"] for m in d["mosaic"]["moved"]] == [wid])
+
+    clients["Whiskey"] = open_window("Whiskey", (400, 320), colors[0])
+    wait(lambda d: together(d, "whiskey"), "ws-whiskey")
+    clients["Xray"] = open_window("Xray", (700, 500), colors[1], fixed=True)
+    wait(lambda d: together(d, "whiskey", "xray"), "ws-xray")
+    clients["Yankee"] = open_window("Yankee", (700, 500), colors[2], fixed=True)
+    away = wait(lambda d: len(places(d)) == 3 and apart(d, "yankee"), "ws-yankee-away")
+    time.sleep(1)
+    away = wait(lambda d: len(places(d)) == 3 and apart(d, "yankee"), "ws-yankee-stays", timeout=5)
+    screenshot("06-new-workspace")
+    stop(clients.pop("Xray"))
+    wait(lambda d: together(d, "whiskey", "yankee"), "ws-yankee-back")
+    time.sleep(1)
+    back = wait(lambda d: together(d, "whiskey", "yankee"), "ws-yankee-settled", timeout=5)
+    valid_arrangement(back, "ws-yankee-back")
+    results.append(f"G-MOSAIC-NEW-WORKSPACE pass overflowing window {places(away)['yankee'][0]} moved alone to "
+                   f"workspace {places(away)['yankee'][1]} and returned when it fit")
+
+    whiskey = places(back)["whiskey"][0]
+    tile = rects(back)[whiskey]
+    subprocess.run(["xdotool", "mousemove", str(tile[0] + tile[2] // 2), str(tile[1] + 20), "click", "1"],
+                   env=env, check=True)
+    wait(lambda d: d["focused"] == whiskey, "ws-whiskey-focused", timeout=10)
+    for n, (cover, restore) in enumerate((("maximize", "unmaximize"), ("fullscreen", "unfullscreen"))):
+        request("Whiskey", cover, 2 * n)
+        wait(lambda d: apart(d, "whiskey") and rects(d)[whiskey][2] == 1280, f"ws-{cover}")
+        time.sleep(1)
+        wait(lambda d: apart(d, "whiskey") and rects(d)[whiskey][2] == 1280, f"ws-{cover}-stays", timeout=5)
+        screenshot(f"07-{cover}")
+        request("Whiskey", restore, 2 * n + 1)
+        home = lambda d: together(d, "whiskey", "yankee") and rects(d)[whiskey] == tile
+        wait(home, f"ws-{restore}")
+        time.sleep(1)
+        wait(home, f"ws-{restore}-settled", timeout=5)
+    results.append(f"G-MOSAIC-COVER-WORKSPACE pass window {whiskey} maximized, then fullscreen, on a workspace "
+                   f"of its own; restored, it is back at {tile}")
+
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"
     assert "tuna-compositor: mosaic layout" in log, "no mosaic layout line in the compositor log"
     success = True
+except Exception as error:
+    print(f"mosaic proof failed: {error}", flush=True)
+    print(f"gates passed: {results}", flush=True)
+    if last_state is None:
+        print("last state: unavailable", flush=True)
+    else:
+        print(f"last mosaic: {last_state.get('mosaic')}", flush=True)
+        windows = last_state.get("windows", [])
+        print(f"last window rects: {[(window.get('id'), window.get('rect')) for window in windows]}",
+              flush=True)
+    raise
 finally:
     for proc in reversed(processes):
         stop(proc)

@@ -299,7 +299,11 @@ impl Greeter {
         ) {
             self.channels.queue.borrow_mut().hold();
         }
-        let chosen = self.chosen_session.borrow().clone();
+        let chosen = self
+            .chosen_session
+            .borrow()
+            .clone()
+            .or_else(|| self.fallback_session.borrow().clone());
         match after_reply(result.is_ok(), begin, on_main, chosen) {
             After::Nothing => {}
             After::SelectSession(session) => self.send(Call::SelectSession { session }),
@@ -347,7 +351,7 @@ impl Greeter {
         let channel = self.attach(connection);
         // libgdm enables the extensions when it makes the channel's
         // UserVerifier proxy.
-        let (interface, method, args) = Call::EnableExtensions.wire();
+        let (interface, method, args) = Call::EnableExtensions(&gdm::EXTENSIONS).wire();
         if let Err(error) = channel
             .connection
             .call_future(

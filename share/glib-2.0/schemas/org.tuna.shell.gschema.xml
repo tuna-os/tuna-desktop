@@ -56,6 +56,23 @@
     <value nick="ring" value="1"/>
     <value nick="none" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.LayoutMode">
+    <value nick="windowed" value="0"/>
+    <value nick="mosaic" value="1"/>
+    <value nick="scrolling" value="2"/>
+  </enum>
+  <enum id="org.tuna.shell.MosaicOverflow">
+    <value nick="transient" value="0"/>
+    <value nick="new-workspace" value="1"/>
+  </enum>
+  <enum id="org.tuna.shell.OpenWindowPosition">
+    <value nick="right" value="0"/>
+    <value nick="left" value="1"/>
+    <value nick="start" value="2"/>
+    <value nick="end" value="3"/>
+    <value nick="below" value="4"/>
+    <value nick="above" value="5"/>
+  </enum>
   <enum id="org.tuna.shell.ColorFilter">
     <value nick="protanopia-correction" value="1"/>
     <value nick="deuteranopia-correction" value="2"/>
@@ -68,6 +85,16 @@
   <enum id="org.tuna.shell.TouchpadSwipe">
     <value nick="niri" value="0"/>
     <value nick="gnome" value="1"/>
+  </enum>
+  <enum id="org.tuna.shell.StripSwipeFingers">
+    <value nick="three" value="0"/>
+    <value nick="four" value="1"/>
+    <value nick="disabled" value="2"/>
+  </enum>
+  <enum id="org.tuna.shell.CenterFocusedColumn">
+    <value nick="never" value="0"/>
+    <value nick="always" value="1"/>
+    <value nick="on-overflow" value="2"/>
   </enum>
   <!-- Tuna's top-level shell settings. -->
   <schema id="org.tuna.shell" path="/org/tuna/shell/">
@@ -84,18 +111,42 @@
       </description>
     </key>
   </schema>
-  <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
-    <key name="enabled" type="b">
-      <default>false</default>
-      <summary>Scrolling window layout</summary>
+  <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
+    <key name="layout-mode" enum="org.tuna.shell.LayoutMode">
+      <default>'windowed'</default>
+      <summary>Window layout</summary>
       <description>
-        Arrange every window as a column of one horizontally scrolling
-        strip, as niri and PaperWM do, instead of floating. Off by
-        default: GNOME Shell 51 floats windows. Super+Shift+T and the
-        Quick Settings "Scrolling" toggle change this key, so the choice
-        is kept across logins.
+        "windowed" floats windows, as GNOME Shell 51 does. "mosaic"
+        (experimental) arranges the windows of the active workspace
+        automatically, without overlap, at the size each window asks for,
+        after GNOME Design's Mosaic mockups; org.tuna.shell.mosaic
+        overflow says what happens to a window that does not fit.
+        "scrolling" arranges every window as a column of one horizontally
+        scrolling strip, as niri and PaperWM do; org.tuna.shell.strip has
+        its options. Super+Shift+T and the Quick Settings "Scrolling"
+        toggle switch between "scrolling" and the layout before it, and
+        change this key, so the choice is kept across logins.
       </description>
     </key>
+    <key name="previous-layout-mode" enum="org.tuna.shell.LayoutMode">
+      <default>'windowed'</default>
+      <summary>Layout to return to from scrolling</summary>
+      <description>
+        The layout in use before "scrolling", which Super+Shift+T and the
+        Quick Settings "Scrolling" toggle go back to. The compositor
+        writes it; set layout-mode instead.
+      </description>
+    </key>
+    <key name="corner-tiling" type="b">
+      <default>false</default>
+      <summary>Allow quarter tiling at screen corners</summary>
+      <description>
+        Dragging a window to a work-area corner tiles it to that quarter.
+        Off by default to match GNOME Shell 51.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="focus-indicator" enum="org.tuna.shell.FocusIndicator">
       <default>'paperwm'</default>
       <summary>How the focused column is marked</summary>
@@ -103,6 +154,116 @@
         "paperwm" draws PaperWM's selection: a translucent rounded
         rectangle in the accent colour just outside the focused window.
         "ring" draws niri's thin focus ring. "none" draws nothing.
+      </description>
+    </key>
+    <key name="center-focused-column" enum="org.tuna.shell.CenterFocusedColumn">
+      <default>'never'</default>
+      <summary>How the scrolling layout centers the focused column</summary>
+      <description>
+        "never" scrolls only far enough to show the focused column whole.
+        "always" centers it in the work area where the strip's ends allow.
+        "on-overflow" centers it only when the column and its gaps are
+        wider than the work area. Gesture snapping uses the same mode.
+      </description>
+    </key>
+    <key name="gaps" type="i">
+      <range min="0" max="1024"/>
+      <default>16</default>
+      <summary>Gap around scrolling-layout columns, in logical pixels</summary>
+      <description>
+        The niri scrolling-layout gap on every side of a column. The
+        default 16 keeps today's layout.
+      </description>
+    </key>
+    <key name="strut-left" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the left of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the left edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. Columns still show
+        through this space as the strip scrolls; its ends stop short of it.
+      </description>
+    </key>
+    <key name="strut-right" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept to the right of the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the right edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-left.
+      </description>
+    </key>
+    <key name="strut-top" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept above the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the top edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. The top bar
+        and docks already have their own space.
+      </description>
+    </key>
+    <key name="strut-bottom" type="i">
+      <range min="0" max="1024"/>
+      <default>0</default>
+      <summary>Space kept below the scrolling layout, in logical pixels</summary>
+      <description>
+        Reserved at the bottom edge of the work area besides gaps, as
+        niri's struts and PaperWM's margins are. See
+        strut-top.
+      </description>
+    </key>
+    <key name="preset-column-widths" type="ad">
+      <default>[0.3333333333, 0.5, 0.6666666667]</default>
+      <summary>Column width presets as fractions of the work area</summary>
+      <description>
+        Fractions between zero and one, cycled by Super+R in the order
+        listed. The default is one third, one half, and two thirds.
+      </description>
+    </key>
+    <key name="insert-hint" type="b">
+      <default>true</default>
+      <summary>Show where a moved window lands in the scrolling layout</summary>
+      <description>
+        While a window is dragged along the strip, highlight the place it
+        would be dropped, as niri's insert-hint does: 300 pixels where a
+        new column would open, or part of the column it would join.
+      </description>
+    </key>
+    <key name="default-column-width" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.5</default>
+      <summary>Width of new columns as a fraction of the work area</summary>
+      <description>
+        The width a column opens with in the scrolling layout. 0 lets the
+        window choose its own initial width, at most the work area's.
+        Columns already open keep their widths when this changes.
+      </description>
+    </key>
+    <key name="focus-follows-mouse-max-scroll" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.0</default>
+      <summary>Farthest hovering may scroll the scrolling layout</summary>
+      <description>
+        With org.gnome.desktop.wm.preferences focus-mode "sloppy" or
+        "mouse", hovering a window of the scrolling layout focuses it only
+        if showing its column moves the view by at most this fraction of
+        the work area's width. 0 focuses only windows that need no scroll;
+        1 is effectively no limit. Clicks and keys are never limited, and
+        focus-mode "click" ignores this key.
+      </description>
+    </key>
+    <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
+      <default>'right'</default>
+      <summary>Where the scrolling layout opens new windows</summary>
+      <description>
+        PaperWM's open-window-position. "right" and "left" open a new
+        column beside the focused one, "start" and "end" at either end of
+        the strip, "below" and "above" stack the window into the focused
+        column. Super+Shift+W cycles the value, and the top panel shows it
+        while the scrolling layout is on.
       </description>
     </key>
     <key name="touchpad-swipe" enum="org.tuna.shell.TouchpadSwipe">
@@ -118,18 +279,44 @@
         layout too. The floating layout always uses GNOME's gestures.
       </description>
     </key>
+    <key name="strip-swipe-fingers" enum="org.tuna.shell.StripSwipeFingers">
+      <default>'three'</default>
+      <summary>Fingers that scroll the strip of columns</summary>
+      <description>
+        How many fingers a sideways touchpad swipe needs to scroll the
+        strip in the scrolling layout: "three" or "four". "disabled"
+        never scrolls it. A sideways swipe with any other number of
+        fingers keeps GNOME's gesture and switches workspaces. Up and
+        down swipes do not change. Used only while touchpad-swipe is
+        "niri".
+      </description>
+    </key>
   </schema>
-  <schema id="org.tuna.shell.mosaic" path="/org/tuna/shell/mosaic/">
+  <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
+       paths. The compositor migrates a value set here when it starts, then
+       resets it; nothing else reads them. -->
+  <schema id="org.tuna.shell.strip.deprecated" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
-      <summary>Mosaic window layout (experimental)</summary>
+      <summary>Deprecated: use org.tuna.shell.wm layout-mode</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.mosaic.deprecated" path="/org/tuna/shell/mosaic/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Deprecated: use org.tuna.shell.wm layout-mode</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.mosaic" path="/org/tuna/shell/mosaic/">
+    <key name="overflow" enum="org.tuna.shell.MosaicOverflow">
+      <default>'transient'</default>
+      <summary>What Mosaic does with a window that does not fit</summary>
       <description>
-        Arrange the windows of the active workspace automatically, without
-        overlap, at the size each window asks for, after GNOME Design's
-        Mosaic mockups. A window that does not fit floats centred above
-        the others. An experiment, off by default: GNOME Shell 51 floats
-        windows. Scrolling (org.tuna.shell.strip enabled) takes precedence
-        while it is on.
+        "transient" floats it centred above the others. "new-workspace"
+        moves it, and any window that is maximized or fullscreen, alone to
+        a new workspace next to its own, and brings it back when it is
+        restored or fits again. With a fixed number of workspaces it acts
+        as "transient".
       </description>
     </key>
   </schema>
@@ -184,9 +371,12 @@
         While blur is enabled, blur behind the shell's other pop-ups, as
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
-        the Alt+Tab switcher and the shell's dialogs. Each follows Blur my
-        Shell's own switch for it (blur-menus, blur-calendar,
-        blur-notifications, blur-osds, blur-switchers, blur-dialogs).
+        the Alt+Tab switcher, the shell's dialogs and the dimmed screen
+        behind them, IBus candidates and the on-screen keyboard. Each
+        follows Blur my Shell's own switch for it (blur-menus,
+        blur-calendar, blur-notifications, blur-osds, blur-switchers,
+        blur-dialogs, blur-behind-dialogs, blur-candidates,
+        blur-keyboard).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -228,6 +418,57 @@
         is empty.
       </description>
     </key>
+    <key name="toggle-tiled-top-left" type="as">
+      <default>[]</default>
+      <summary>Tile window to top left</summary>
+      <description>
+        Tile the focused window to the top left quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-top-right" type="as">
+      <default>[]</default>
+      <summary>Tile window to top right</summary>
+      <description>
+        Tile the focused window to the top right quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-left" type="as">
+      <default>[]</default>
+      <summary>Tile window to bottom left</summary>
+      <description>
+        Tile the focused window to the bottom left quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-right" type="as">
+      <default>[]</default>
+      <summary>Tile window to bottom right</summary>
+      <description>
+        Tile the focused window to the bottom right quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-mosaic-float" type="as">
+      <default>[]</default>
+      <summary>Float window above the mosaic</summary>
+      <description>
+        Take the focused window out of the Mosaic layout, to float above it
+        where it is placed, or put it back. Unbound by default, as GNOME 51
+        has no such shortcut; does nothing unless org.tuna.shell.wm
+        layout-mode is "mosaic", or while the window is maximized,
+        fullscreen or tiled to an edge.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->
@@ -259,11 +500,12 @@
       <summary>Blur my Shell's effect pipelines</summary>
       <description>
         Blur my Shell's pipelines, by id: each a name and a list of
-        effects. When any are set, the blur's radius and brightness come
-        from the first blur effect (dual_kawase_blur, or a gaussian) of
-        the pipeline the top bar uses, and sigma and brightness above are
-        not read, as Blur my Shell 2 and later ignore them. Other effects
-        (color, noise, luminosity, refraction, wave) are not drawn yet.
+        effects. When any are set, each part's blur radius and brightness
+        come from the first blur effect (dual_kawase_blur, or a gaussian)
+        of the pipeline that part uses, followed by its color, noise and
+        luminosity effects, and sigma and brightness above are not read,
+        as Blur my Shell 2 and later ignore them. Refraction and wave are
+        not drawn yet.
         Empty by default: Tuna's own look.
       </description>
     </key>
@@ -372,6 +614,18 @@
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
     </key>
+    <key name="blur-behind-dialogs" type="b">
+      <default>true</default>
+      <summary>Blur the dimmed screen behind the shell's modal dialogs</summary>
+    </key>
+    <key name="blur-candidates" type="b">
+      <default>true</default>
+      <summary>Blur behind IBus candidate pop-ups</summary>
+    </key>
+    <key name="blur-keyboard" type="b">
+      <default>true</default>
+      <summary>Blur behind the on-screen keyboard</summary>
+    </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">
     <key name="blur" type="b">
@@ -433,6 +687,22 @@
         no blur behind app windows (enable-all alone does not turn it on).
         Apps that ask for a blur region themselves keep theirs.
       </description>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
     </key>
     <key name="enable-all" type="b">
       <default>false</default>
@@ -1061,6 +1331,30 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.quick-settings" path="/org/tuna/shell/quick-settings/">
+    <key name="editable" type="b">
+      <default>false</default>
+      <summary>Show the Quick Settings editor</summary>
+      <description>
+        When true, Quick Settings offers an editor for adding, removing and
+        ordering toggles. False keeps GNOME 51's fixed grid.
+      </description>
+    </key>
+    <key name="layout" type="as">
+      <default>[]</default>
+      <summary>Ordered Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids in display order. Toggles not listed here, including newly
+        installed extension toggles, are appended in their default order.
+      </description>
+    </key>
+    <key name="hidden" type="as">
+      <default>[]</default>
+      <summary>Hidden Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids omitted from the Quick Settings grid while retaining their
+        availability in the editor.
+      </description>
+    </key>
     <key name="auto-brightness" type="b">
       <default>false</default>
       <summary>Automatic Screen Brightness switch in Quick Settings</summary>
@@ -1087,6 +1381,21 @@
         not passed to the application under the pointer; the new factor
         is stored in org.gnome.desktop.a11y.magnifier mag-factor. False
         is GNOME 51: the scroll reaches the application.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.workspaces" path="/org/tuna/shell/workspaces/">
+    <key name="edge-feedback" type="b">
+      <default>false</default>
+      <summary>Bump at the first and last workspace</summary>
+      <description>
+        Ahead of GNOME (gnome-shell!2537 and !2539, unmerged). When true,
+        switching past the first or last workspace with the keyboard
+        moves the workspace view a short way past the edge and springs
+        it back, and a touchpad swipe past an edge stretches the view
+        with resistance and springs back on release. Honours
+        enable-animations and Reduced Motion: with either, nothing
+        moves. False is GNOME 51: nothing happens at the edge.
       </description>
     </key>
   </schema>

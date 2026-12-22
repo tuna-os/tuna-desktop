@@ -28,6 +28,9 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
+use wayland_protocols::xdg::dialog::v1::client::{
+    xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{Anchor, Gravity, XdgPositioner},
@@ -49,6 +52,7 @@ struct Globals {
     shm: Option<WlShm>,
     xdg_base: Option<XdgWmBase>,
     layer_shell: Option<ZwlrLayerShellV1>,
+    dialogs: Option<XdgWmDialogV1>,
     synced: bool,
     /// `xdg_surface` configures acked so far.
     configures: u32,
@@ -78,6 +82,7 @@ impl Dispatch<WlRegistry, ()> for Globals {
             "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => state.xdg_base = Some(registry.bind(name, version.min(6), qh, ())),
+            "xdg_wm_dialog_v1" => state.dialogs = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => {
                 state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()))
             }
@@ -187,6 +192,8 @@ empty!(
     XdgToplevel,
     XdgPositioner,
     ZwlrLayerShellV1,
+    XdgWmDialogV1,
+    XdgDialogV1,
 );
 
 /// One client connection.
@@ -234,9 +241,14 @@ impl Peer {
 
     /// Attach and commit a `width`x`height` shm buffer of a pool of its own.
     fn draw(&mut self, surface: &WlSurface, width: i32, height: i32) {
+        self.fill(surface, width, height, [0; 4]);
+    }
+
+    /// The same, every pixel `bgra`.
+    fn fill(&mut self, surface: &WlSurface, width: i32, height: i32, bgra: [u8; 4]) {
         let stride = width * 4;
-        let file = tempfile::tempfile().unwrap();
-        file.set_len((stride * height) as u64).unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &bgra.repeat((width * height) as usize)).unwrap();
         let pool = self.globals.shm.as_ref().unwrap().create_pool(
             file.as_fd(),
             stride * height,
@@ -532,4 +544,584 @@ fn a_drag_icon_draws_its_subsurfaces_on_either_side_of_it() {
         (100.0, 100.0).into(),
     );
     assert_eq!(ids(&elements), [above, icon_id, below]);
+}
+
+/// A surfaceless GL renderer, or `None` on a machine without EGL (the
+/// test skips, as the other GL tests do).
+#[cfg(feature = "drm")]
+fn headless_renderer() -> Option<GlesRenderer> {
+    use smithay::backend::egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay};
+    let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.ok()?;
+    let context = EGLContext::new(&display).ok()?;
+    unsafe { GlesRenderer::new(context) }.ok()
+}
+
+/// Mosaic (#1722): a miniature is drawn in its slot above every window, and
+/// right below a window that covers the work area, never at full size.
+#[cfg(feature = "drm")]
+#[test]
+fn a_mosaic_miniature_is_drawn_below_a_covering_window() {
+    let Some(mut renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    s.comp.state.add_output("tuna-0", None, 1280, 800);
+    let base = s.app.globals.xdg_base.clone().unwrap();
+    let mut keep = Vec::new();
+    for count in 1..=2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        surface.commit();
+        s.pump(|s| s.app.globals.configures >= count);
+        s.app.fill(&surface, 1300, 200, [200, 160, 120, 255]);
+        s.roundtrip();
+        keep.push((surface, xdg, toplevel));
+    }
+    s.manager.set_mosaic(true);
+    s.manager.reconcile(&mut s.comp.state);
+    let summary = s.manager.mosaic_summary();
+    let front = summary["front"].as_u64().unwrap();
+    let stashed = summary["stash"][0]["id"].as_u64().unwrap();
+    // The windows drawn, topmost first, and how wide.
+    let mut drawn = |s: &Session| -> Vec<(u64, i32)> {
+        let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+        let scene = scene_elements(
+            &mut renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            View {
+                offset: (0, 0),
+                scale: 1.0,
+            },
+            true,
+            None,
+            None,
+            None,
+            Ghosts::Omitted,
+        );
+        scene
+            .elements
+            .iter()
+            .zip(&scene.owners)
+            .filter_map(|(element, owner)| Some(((*owner)?, element.geometry(1.0.into()).size.w)))
+            .collect()
+    };
+    let widths = |drawn: &[(u64, i32)]| -> Vec<(u64, bool)> {
+        drawn.iter().map(|(id, w)| (*id, *w > 256)).collect()
+    };
+    assert_eq!(widths(&drawn(&s)), [(stashed, false), (front, true)]);
+    assert!(s.manager.set_maximized(&mut s.comp.state, front, true));
+    s.manager.reconcile(&mut s.comp.state);
+    assert_eq!(widths(&drawn(&s)), [(front, true), (stashed, false)]);
+}
+
+/// Two overflowing 1300x200 windows under Mosaic on a 1280x800 output, one
+/// in front and one a miniature, drawn with a real renderer.
+#[cfg(feature = "drm")]
+struct Stash {
+    renderer: GlesRenderer,
+    s: Session,
+    front: u64,
+    stashed: u64,
+    /// Client handles by window id; dropping them does not close anything.
+    clients: Vec<(u64, WlSurface, XdgSurface, XdgToplevel)>,
+}
+
+#[cfg(feature = "drm")]
+impl Stash {
+    /// `None` without surfaceless EGL.
+    fn new() -> Option<Self> {
+        let Some(renderer) = headless_renderer() else {
+            eprintln!("no surfaceless EGL: skipped");
+            return None;
+        };
+        let mut s = Session::new();
+        s.comp.state.add_output("tuna-0", None, 1280, 800);
+        s.manager.set_mosaic(true);
+        let mut stash = Self {
+            renderer,
+            s,
+            front: 0,
+            stashed: 0,
+            clients: Vec::new(),
+        };
+        stash.open();
+        stash.open();
+        stash.follow();
+        // Their map effects are over.
+        stash.step(0);
+        stash.step(1000);
+        Some(stash)
+    }
+
+    /// Open one more window that does not fit.
+    fn open(&mut self) -> u64 {
+        let s = &mut self.s;
+        let base = s.app.globals.xdg_base.clone().unwrap();
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        toplevel.set_min_size(1300, 200);
+        toplevel.set_max_size(1300, 200);
+        surface.commit();
+        let before = s.app.globals.configures;
+        s.pump(|s| s.app.globals.configures > before);
+        s.app.fill(&surface, 1300, 200, [200, 160, 120, 255]);
+        s.roundtrip();
+        let server = s.app.server_surface(&s.comp, &surface);
+        let id = s
+            .manager
+            .window_ids()
+            .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+            .unwrap();
+        self.clients.push((id, surface, xdg, toplevel));
+        id
+    }
+
+    fn follow(&mut self) {
+        self.s.manager.reconcile(&mut self.s.comp.state);
+        let summary = self.s.manager.mosaic_summary();
+        self.front = summary["front"].as_u64().unwrap();
+        self.stashed = summary["stash"][0]["id"].as_u64().unwrap();
+    }
+
+    fn slot(&self, id: u64) -> Rectangle<i32, Logical> {
+        self.s.manager.mosaic_stash(id).expect("a stash slot").0
+    }
+
+    /// Step the window effects to `at` milliseconds.
+    fn step(&mut self, at: u64) {
+        crate::window_lifecycle::step_frame(
+            &mut self.s.manager,
+            &mut self.renderer,
+            &self.s.comp.state,
+            Duration::from_millis(at),
+            Default::default(),
+            true,
+            crate::minimize::TargetContext {
+                right_to_left: false,
+                dash_visible: false,
+            },
+        );
+    }
+
+    /// The windows drawn now, topmost first, and where.
+    fn drawn(&mut self) -> Vec<(u64, Rectangle<i32, Logical>)> {
+        let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+        let scene = scene_elements(
+            &mut self.renderer,
+            &self.s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &self.s.comp.state,
+            View {
+                offset: (0, 0),
+                scale: 1.0,
+            },
+            true,
+            None,
+            None,
+            None,
+            Ghosts::Omitted,
+        );
+        scene
+            .elements
+            .iter()
+            .zip(&scene.owners)
+            .filter_map(|(element, owner)| {
+                let rect = element.geometry(1.0.into()).to_logical(1);
+                Some(((*owner)?, rect))
+            })
+            .collect()
+    }
+
+    fn drawn_at(&mut self, id: u64) -> Rectangle<i32, Logical> {
+        let drawn = self.drawn();
+        let found = drawn.iter().find(|(other, _)| *other == id);
+        found.unwrap_or_else(|| panic!("{id} in {drawn:?}")).1
+    }
+}
+
+/// Within a pixel: a slot rounds the scaled window.
+#[cfg(feature = "drm")]
+#[track_caller]
+fn assert_at(drawn: Rectangle<i32, Logical>, slot: Rectangle<i32, Logical>) {
+    let off = [
+        drawn.loc.x - slot.loc.x,
+        drawn.loc.y - slot.loc.y,
+        drawn.size.w - slot.size.w,
+        drawn.size.h - slot.size.h,
+    ];
+    assert!(
+        off.iter().all(|d| d.abs() <= 1),
+        "{drawn:?} is not {slot:?}"
+    );
+}
+
+/// Mosaic (#1722): show-desktop takes a miniature from its slot, above the
+/// other windows, to its icon, and back into the slot when it is undone.
+#[cfg(feature = "drm")]
+#[test]
+fn a_mosaic_miniature_minimizes_from_its_slot_and_returns_to_it() {
+    let Some(mut t) = Stash::new() else { return };
+    let (front, stashed) = (t.front, t.stashed);
+    let slot = t.slot(stashed);
+    assert_at(t.drawn_at(stashed), slot);
+
+    assert!(t.s.manager.toggle_show_desktop(&mut t.s.comp.state));
+    t.s.manager.reconcile(&mut t.s.comp.state);
+    t.step(2000);
+    let order: Vec<u64> = t.drawn().iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, [stashed, front]);
+    assert_at(t.drawn_at(stashed), slot);
+    t.step(2100);
+    let away = t.drawn_at(stashed);
+    assert!(
+        away.size.w < slot.size.w && away.loc.y < slot.loc.y,
+        "{away:?}"
+    );
+    t.step(3000);
+    assert_eq!(t.drawn(), []);
+
+    assert!(t.s.manager.toggle_show_desktop(&mut t.s.comp.state));
+    t.follow();
+    let stashed = t.stashed;
+    let slot = t.slot(stashed);
+    t.step(4000);
+    t.step(4100);
+    let back = t.drawn_at(stashed);
+    assert!(
+        back.size.w < slot.size.w - 8 && back.loc.y < slot.loc.y - 8,
+        "{back:?}"
+    );
+    t.step(5000);
+    assert_at(t.drawn_at(stashed), slot);
+}
+
+/// Mosaic (#1722): under a covering window the slot outlives the minimize,
+/// and the miniature still leaves from it, below that window.
+#[cfg(feature = "drm")]
+#[test]
+fn a_covered_mosaic_miniature_minimizes_from_its_slot() {
+    let Some(mut t) = Stash::new() else { return };
+    let (front, stashed) = (t.front, t.stashed);
+    let slot = t.slot(stashed);
+    assert!(t.s.manager.set_maximized(&mut t.s.comp.state, front, true));
+    t.s.manager.reconcile(&mut t.s.comp.state);
+    t.step(2000);
+    assert!(t.s.manager.minimize(&mut t.s.comp.state, stashed));
+    t.s.manager.reconcile(&mut t.s.comp.state);
+    t.step(3000);
+    let order: Vec<u64> = t.drawn().iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, [front, stashed]);
+    assert_at(t.drawn_at(stashed), slot);
+    t.step(3100);
+    let away = t.drawn_at(stashed);
+    assert!(
+        away.size.w < slot.size.w && away.loc.y < slot.loc.y,
+        "{away:?}"
+    );
+}
+
+/// Mosaic (#1722): a miniature whose client goes away while it minimizes
+/// goes on from where it was, not from the full-size rectangle.
+#[cfg(feature = "drm")]
+#[test]
+fn a_mosaic_miniature_closed_while_minimizing_goes_on_from_its_slot() {
+    let Some(mut t) = Stash::new() else { return };
+    let stashed = t.stashed;
+    let slot = t.slot(stashed);
+    assert!(t.s.manager.minimize(&mut t.s.comp.state, stashed));
+    t.s.manager.reconcile(&mut t.s.comp.state);
+    t.step(2000);
+    let at = t.clients.iter().position(|c| c.0 == stashed).unwrap();
+    let (_, surface, xdg, toplevel) = t.clients.remove(at);
+    toplevel.destroy();
+    xdg.destroy();
+    surface.destroy();
+    t.s.roundtrip();
+    // Its last frame again: the copy takes over without a jump.
+    t.step(2000);
+    let life = t.s.manager.window_lifecycle();
+    assert_eq!(life.ghosts().count(), 1);
+    let rect = &life.to_json()["minimizing"][0]["rect"];
+    let part = |i: usize| rect[i].as_f64().unwrap().round() as i32;
+    let drawn = Rectangle::new((part(0), part(1)).into(), (part(2), part(3)).into());
+    assert_at(drawn, slot);
+}
+
+/// Mosaic (#1722): a window that opens straight into the stash has its map
+/// effect there.
+#[cfg(feature = "drm")]
+#[test]
+fn a_window_opening_into_the_mosaic_stash_grows_in_its_slot() {
+    let Some(mut t) = Stash::new() else { return };
+    let front = t.front;
+    let opened = t.open();
+    // Something else kept the focus.
+    assert!(t.s.manager.focus(&mut t.s.comp.state, Some(front)));
+    t.s.manager.reconcile(&mut t.s.comp.state);
+    let slot = t.slot(opened);
+    t.step(2000);
+    t.step(2030);
+    let growing = t.drawn_at(opened);
+    assert!(growing.size.w < slot.size.w - 8, "{growing:?}");
+    assert!(growing.loc.x > slot.loc.x && growing.loc.y > slot.loc.y);
+    t.step(3000);
+    assert_at(t.drawn_at(opened), slot);
+}
+
+/// Mosaic (#1722): a stashed client that maximizes itself grows out of its
+/// slot; the size change does not start at the full-size rectangle.
+#[cfg(feature = "drm")]
+#[test]
+fn a_mosaic_miniature_maximizes_from_its_slot() {
+    let Some(mut t) = Stash::new() else { return };
+    let stashed = t.stashed;
+    let slot = t.slot(stashed);
+    assert!(t
+        .s
+        .manager
+        .set_maximized(&mut t.s.comp.state, stashed, true));
+    t.s.manager.reconcile(&mut t.s.comp.state);
+    crate::size_change::step_frame(
+        &mut t.s.manager,
+        &mut t.renderer,
+        &t.s.comp.state,
+        Duration::from_millis(2000),
+        crate::size_change::Policy::from_motion(Default::default()),
+        true,
+    );
+    let changes = t.s.manager.size_changes().to_json();
+    assert_eq!(
+        changes["in_flight"][0]["from"],
+        serde_json::json!([slot.loc.x, slot.loc.y, slot.size.w, slot.size.h]),
+        "{changes}"
+    );
+}
+
+/// #498: GNOME's window clones (overview previews, workspace thumbnails,
+/// the switcher's thumbnails) paint the window actor with its
+/// `WindowDimmer` effect, so the parent of an attached modal dialog is
+/// dimmed in them too, and nothing else is.
+#[cfg(feature = "drm")]
+#[test]
+fn window_clones_keep_the_modal_dim_of_their_window() {
+    use smithay::backend::{
+        allocator::Fourcc,
+        renderer::{gles::GlesTexture, Bind, ExportMem, Offscreen, Renderer},
+    };
+    const BODY: [u8; 4] = [200, 160, 120, 255];
+    let Some(mut renderer) = headless_renderer() else {
+        eprintln!("no surfaceless EGL: skipped");
+        return;
+    };
+    let mut s = Session::new();
+    let globals = &s.app.globals;
+    let (base, dialogs) = (
+        globals.xdg_base.clone().unwrap(),
+        globals.dialogs.clone().unwrap(),
+    );
+    let mut windows = Vec::new();
+    for count in 1..=2 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        if let Some((_, _, parent, _)) = windows.first() {
+            toplevel.set_parent(Some(parent));
+        }
+        surface.commit();
+        s.pump(|s| s.app.globals.configures >= count);
+        // Drawn at the size the manager laid it out.
+        let server = s.app.server_surface(&s.comp, &surface);
+        let mut ids = s.manager.window_ids();
+        let id = ids
+            .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+            .unwrap();
+        drop(ids);
+        let size = s.manager.geometry(id).unwrap().size;
+        s.app.fill(&surface, size.w, size.h, BODY);
+        s.roundtrip();
+        windows.push((surface, xdg, toplevel, id));
+    }
+    let [parent, dialog] = [windows[0].3, windows[1].3];
+
+    let view = View {
+        offset: (0, 0),
+        scale: 1.0,
+    };
+    // Each window's clone in a 32x24 slot: the overview's at the top, the
+    // switcher's below.
+    let slot = |id: u64| if id == parent { 0 } else { 40 };
+    let layout = crate::overview::OverviewLayout {
+        previews: [parent, dialog]
+            .map(|id| {
+                let rect = Rectangle::new((slot(id), 0).into(), (32, 24).into());
+                crate::overview::Preview {
+                    id,
+                    rect,
+                    exact: rect.to_f64(),
+                    scale: 0.5,
+                    active: true,
+                    alpha: 1.0,
+                    clip: None,
+                }
+            })
+            .to_vec(),
+        ..Default::default()
+    };
+    let thumbnails = [parent, dialog].map(|window| tuna_shell_control::SwitcherThumbnail {
+        window,
+        x: slot(window),
+        y: 40,
+        width: 32,
+        height: 24,
+        opacity: 255,
+    });
+    // The red channel in the middle of the parent's and the dialog's
+    // clones, overview then switcher, and how many elements are dimmed.
+    let mut shown = |s: &Session| -> ([u8; 4], usize) {
+        let mut mipmaps = crate::scaled_surface::Mipmaps::default();
+        let mut scene = scene_elements(
+            &mut renderer,
+            &s.manager,
+            &mut mipmaps,
+            &Default::default(),
+            &s.comp.state,
+            view,
+            true,
+            Some(&layout),
+            None,
+            None,
+            Ghosts::Omitted,
+        );
+        scene.top = switcher_elements(
+            &mut renderer,
+            &mut mipmaps,
+            &s.comp.state,
+            &s.manager,
+            view,
+            &thumbnails,
+        );
+        let previews =
+            preview_elements(&mut renderer, &mut mipmaps, &s.manager, view, Some(&layout));
+        let output = Rectangle::from_size((80, 80).into());
+        let mut texture: GlesTexture = renderer
+            .create_buffer(Fourcc::Abgr8888, (80, 80).into())
+            .unwrap();
+        let mut target = renderer.bind(&mut texture).unwrap();
+        let mut frame = renderer
+            .render(&mut target, output.size, Transform::Normal)
+            .unwrap();
+        draw_scene(
+            &mut frame,
+            Color32F::BLACK,
+            &[],
+            &scene,
+            Target {
+                output,
+                damage: &[output],
+                scale: 1.0,
+                blank_alpha: 0.0,
+                tint: None,
+                colors: &Default::default(),
+                opaque: false,
+            },
+            &[],
+            &previews,
+        )
+        .unwrap();
+        let _ = frame.finish().unwrap();
+        let mapping = renderer
+            .copy_framebuffer(
+                &target,
+                Rectangle::from_size((80, 80).into()),
+                Fourcc::Abgr8888,
+            )
+            .unwrap();
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let red = |x: usize, y: usize| pixels[(y * 80 + x) * 4];
+        (
+            [red(16, 12), red(56, 12), red(16, 52), red(56, 52)],
+            scene.dimmed(&previews).len(),
+        )
+    };
+    let step = |s: &mut Session, enabled: bool| {
+        let policy = tuna_shell_control::motion::MotionPolicy::default();
+        s.manager
+            .step_modal_dim(Duration::ZERO, policy, false, enabled);
+    };
+
+    // A dialog that is only transient dims nothing.
+    step(&mut s, true);
+    assert_eq!(shown(&s), ([120; 4], 0));
+    let modal = dialogs.get_xdg_dialog(&windows[1].2, &s.app.qh, ());
+    modal.set_modal();
+    s.roundtrip();
+    step(&mut s, true);
+    let dimmed = (120.0 * crate::modal_dim::DIM_MULTIPLIER).round() as u8;
+    assert_eq!(shown(&s), ([dimmed, 120, dimmed, 120], 2));
+    // attach-modal-dialogs off.
+    step(&mut s, false);
+    assert_eq!(shown(&s), ([120; 4], 0));
+}
+
+/// #498: each level of a nested modal stack dims its own parent, and
+/// closing the innermost dialog restores only the one it was modal for.
+#[test]
+fn a_nested_modal_stack_dims_every_parent_and_closing_the_top_restores_one() {
+    let mut s = Session::new();
+    let globals = &s.app.globals;
+    let (base, dialogs) = (
+        globals.xdg_base.clone().unwrap(),
+        globals.dialogs.clone().unwrap(),
+    );
+    let mut stack = Vec::new();
+    for count in 1..=3 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        let modal = stack.last().map(|(_, _, parent, _, _)| {
+            toplevel.set_parent(Some(parent));
+            let modal = dialogs.get_xdg_dialog(&toplevel, &s.app.qh, ());
+            modal.set_modal();
+            modal
+        });
+        surface.commit();
+        s.pump(|s| s.app.globals.configures >= count);
+        s.app.fill(&surface, 200, 100, [200, 160, 120, 255]);
+        s.roundtrip();
+        let server = s.app.server_surface(&s.comp, &surface);
+        let id = s
+            .manager
+            .window_ids()
+            .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+            .unwrap();
+        stack.push((surface, xdg, toplevel, modal, id));
+    }
+    let ids = [stack[0].4, stack[1].4, stack[2].4];
+    let brightness = |s: &mut Session| {
+        let policy = tuna_shell_control::motion::MotionPolicy::default();
+        s.manager
+            .step_modal_dim(Duration::ZERO, policy, false, true);
+        ids.map(|id| s.manager.modal_dim().multiplier(id))
+    };
+    let dim = crate::modal_dim::DIM_MULTIPLIER;
+    // Parent P, modal A on P, modal B on A.
+    assert_eq!(brightness(&mut s), [dim, dim, 1.0]);
+
+    let (surface, xdg, toplevel, modal, top) = stack.pop().unwrap();
+    modal.unwrap().destroy();
+    toplevel.destroy();
+    xdg.destroy();
+    surface.destroy();
+    s.roundtrip();
+    assert!(!s.manager.window_ids().any(|id| id == top));
+    assert_eq!(brightness(&mut s), [dim, 1.0, 1.0]);
 }

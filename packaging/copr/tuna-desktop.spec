@@ -1,4 +1,5 @@
 # Fedora COPR spec for Tuna Desktop (#1365). Build from a release tag:
+#   git archive --prefix=tuna-desktop-1.0.0-beta.3/ -o ~/rpmbuild/SOURCES/tuna-desktop-1.0.0-beta.3.tar.gz HEAD
 #   rpmbuild -ba packaging/copr/tuna-desktop.spec --define 'tuna_semver 1.0.0-beta.3'
 # Needs the GNOME 51 libraries (Fedora 45 updates). The version is stamped
 # from the tag like packaging/arch/PKGBUILD, so every `--version` matches.
@@ -37,6 +38,7 @@ BuildRequires:  libxkbcommon-x11-devel
 BuildRequires:  pipewire-devel
 BuildRequires:  fontconfig-devel
 BuildRequires:  gtk4-devel
+BuildRequires:  gtk4-layer-shell-devel
 BuildRequires:  libadwaita-devel
 BuildRequires:  libgweather4-devel
 BuildRequires:  glib2-devel
@@ -54,6 +56,7 @@ Requires:       gnome-settings-daemon
 Requires:       colord
 Requires:       seatd
 Requires:       pipewire
+Requires:       libcanberra-gtk3
 Recommends:     geoclue2
 Recommends:     xorg-x11-server-Xwayland
 Recommends:     xdg-desktop-portal-gnome
@@ -75,16 +78,16 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-crash-agent; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -99,7 +102,31 @@ install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitd
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
 install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userunitdir}/tuna-identityd.service
 install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
+install -Dpm0644 share/systemd/user/tuna-portal-accounts.service %{buildroot}%{_userunitdir}/tuna-portal-accounts.service
+install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_userunitdir}/tuna-initial-setup.service
+install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf
+install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
+# The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
+install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
+install -Dpm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini %{buildroot}%{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
+install -Dpm0644 share/dbus-1/services/org.tuna.Extensions.service %{buildroot}%{_datadir}/dbus-1/services/org.tuna.Extensions.service
+for port in target/release/tuna-ext-*; do
+    [ -x "$port" ] && [ -f "$port" ] || continue
+    install -Dpm0755 "$port" %{buildroot}%{_libexecdir}/tuna-extensions/${port##*/}
+done
+for f in share/tuna/extensions/*.toml share/tuna/extensions/schemas/*.gschema.xml; do
+    [ -e "$f" ] || continue
+    install -Dpm0644 "$f" %{buildroot}%{_datadir}/tuna/extensions/${f#share/tuna/extensions/}
+done
+if [ -d %{buildroot}%{_datadir}/tuna/extensions/schemas ]; then
+    glib-compile-schemas --strict %{buildroot}%{_datadir}/tuna/extensions/schemas
+fi
+install -d %{buildroot}%{_datadir}/tuna/extensions/icons %{buildroot}%{_datadir}/tuna/extensions/screenshots
+cp -a share/tuna/extensions/icons/. %{buildroot}%{_datadir}/tuna/extensions/icons/
+cp -a share/tuna/extensions/screenshots/. %{buildroot}%{_datadir}/tuna/extensions/screenshots/
+install -Dpm0644 share/nautilus-python/extensions/tuna-tailscale.py %{buildroot}%{_datadir}/nautilus-python/extensions/tuna-tailscale.py
 install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
+install -Dpm0644 share/dbus-1/services/org.tunaos.portal.Accounts.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
 # The early tray watcher (P-TR-01): items started before the shell
 # activate org.kde.StatusNotifierWatcher; the shell adopts them.
@@ -116,6 +143,8 @@ install -d %{buildroot}%{_datadir}/tuna-desktop/icons
 cp -a share/tuna-desktop/icons/. %{buildroot}%{_datadir}/tuna-desktop/icons/
 install -Dpm0644 share/pam.d/tuna-lock %{buildroot}%{_sysconfdir}/pam.d/tuna-lock
 install -Dpm0644 share/pam.d/tuna-lock-fingerprint %{buildroot}%{_sysconfdir}/pam.d/tuna-lock-fingerprint
+# Smart-card unlock runs tuna-lock-smartcard (pam_sss, #366).
+install -Dpm0644 share/pam.d/tuna-lock-smartcard %{buildroot}%{_sysconfdir}/pam.d/tuna-lock-smartcard
 # tuna-rename: keep-begin
 install -Dpm0644 share/compat/pam.d/roost-lock %{buildroot}%{_sysconfdir}/pam.d/roost-lock
 # tuna-rename: keep-end
@@ -137,10 +166,20 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 # tuna-rename: keep-end
 %{_userunitdir}/tuna-session.target
 %{_userunitdir}/tuna-greeter.service
+%{_userunitdir}/tuna-initial-setup.service
+%{_datadir}/applications/org.tuna.Extensions.desktop
+%{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
+%{_datadir}/dbus-1/services/org.tuna.Extensions.service
+%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
+%{_datadir}/nautilus-python/extensions/tuna-tailscale.py
+%{_datadir}/tuna/
+%{_libexecdir}/tuna-extensions/
 %{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service
 %{_userunitdir}/tuna-identityd.service
 %{_userunitdir}/tuna-crash-agent.service
+%{_userunitdir}/tuna-portal-accounts.service
 %{_datadir}/dbus-1/services/org.tunaos.Identity1.service
+%{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
 %{_datadir}/xdg-desktop-portal/tuna-portals.conf
@@ -151,6 +190,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_libexecdir}/tuna-geoclue-agent-policy
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock
 %config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-fingerprint
+%config(noreplace) %{_sysconfdir}/pam.d/tuna-lock-smartcard
 # tuna-rename: keep-begin
 %config(noreplace) %{_sysconfdir}/pam.d/roost-lock
 # tuna-rename: keep-end

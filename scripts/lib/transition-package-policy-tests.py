@@ -479,7 +479,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
     def test_actual_arch_package_stages_regular_bridge_and_declares_exact_backup(self):
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
-        for name in (*BINS, 'tuna-extensions', 'tuna-identityd', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent'):
+        for name in (*BINS, 'tuna-extensions', 'tuna-identityd', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
+                     'tuna-portal-accounts'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'
         stage.mkdir()

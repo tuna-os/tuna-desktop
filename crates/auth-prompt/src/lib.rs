@@ -29,7 +29,11 @@
 use std::collections::VecDeque;
 
 #[cfg(feature = "gtk")]
+pub mod choice_list;
+#[cfg(feature = "gtk")]
 pub mod entry;
+#[cfg(feature = "gtk")]
+pub mod smartcard;
 
 use tuna_shell_control::{AuthEvent, AuthService};
 
@@ -46,6 +50,14 @@ pub const RESTART_BACKOFF_MS: u64 = 500;
 /// The entry's hint before any question, and GNOME's own label for PAM's
 /// `Password:` (authPrompt.js `_onAskQuestion`).
 pub const DEFAULT_QUESTION: &str = "Password";
+/// What the shut entry is named while a smart-card conversation has not
+/// asked yet (authServicesLegacy.js' mechanism name): never "Password",
+/// which is a different secret.
+pub const SMARTCARD_NAME: &str = "Smartcard";
+/// GDM 51's `get_generic_error_message` for `gdm-smartcard`: shown when the
+/// service is unavailable and the prompt goes back to the password.
+pub const SMARTCARD_FAILED: &str =
+    "Sorry, smart card authentication didn’t work. Please try again.";
 /// GNOME's wrong-password message, shown by the single-password fallback.
 pub const LEGACY_FAILED: &str = "Sorry, that didn't work. Please try again.";
 /// userVerifier.js `_reportInitError`: a conversation that could not start.
@@ -56,6 +68,10 @@ pub const INIT_ERROR: &str = "Authentication error";
 /// lock conversation (a 30 s backend phase, then a cancel of at most
 /// about 10 s), so it only catches a wait nothing else will end.
 pub const LOCK_STALL_RESET_MS: u64 = 45_000;
+/// authServicesLegacy.js `FINGERPRINT_READY_TIMEOUT_MS`: how long the
+/// reader must have been waiting before the prompt names fingerprint as a
+/// method running in the background.
+pub const FINGERPRINT_READY_TIMEOUT_MS: u64 = 500;
 
 /// userVerifier.js `MessageType`, in priority order (`NONE` is a hidden
 /// message: `None` text).
@@ -134,6 +150,12 @@ pub trait Host {
     fn unlock(&self, password: String) -> Option<u64>;
     /// `org.gnome.login-screen enable-fingerprint-authentication`.
     fn fingerprint_enabled(&self) -> bool;
+    /// Whether the smart card is a mechanism the user may choose
+    /// (`org.gnome.login-screen enable-smartcard-authentication`). The
+    /// login screen chooses among GDM's services itself and leaves it off.
+    fn smartcard_enabled(&self) -> bool {
+        false
+    }
     /// How long a wiggle runs now (0 with animations off).
     fn wiggle_ms(&self) -> u64;
     /// authServices.js `_canRetry`: whether a failed verification may
@@ -226,6 +248,11 @@ pub struct View {
     pub entry: bool,
     /// The entry's hint is a question's (`clear()` blanks it otherwise).
     pub hinted: bool,
+    /// Fingerprint runs beside the prompt (authServicesLegacy.js
+    /// `_setFingerprintReady`): the one mechanism GNOME lists as a
+    /// background method (`RoleProperties` without `selectable`) in the
+    /// unlock dialog's `AuthMenuButtonIndicator`.
+    pub background_fingerprint: bool,
 }
 
 /// One-shot work for the widgets.
@@ -286,7 +313,17 @@ fn service_name(service: AuthService) -> &'static str {
 pub struct AuthMachine {
     multiplier: f64,
     status: Status,
-    /// The current begin of each service, by request id.
+    /// The mechanism the entry answers (userVerifier.js
+    /// `selectedMechanism`): the password, or the smart card once chosen.
+    selected: AuthService,
+    /// The smart card's PIN is being checked (authServicesLegacy.js
+    /// `_smartcardInProgress`).
+    smartcard_in_progress: bool,
+    /// The smart-card service said Unavailable: its Denied goes back to
+    /// the password.
+    smartcard_unavailable: bool,
+    /// The current begin of the selected mechanism and of fingerprint, by
+    /// request id.
     password: Option<u64>,
     fingerprint: Option<u64>,
     /// A Problem arrived for the current request (its Denied is a
@@ -295,6 +332,11 @@ pub struct AuthMachine {
     fingerprint_problem: bool,
     /// Fingerprint said Unavailable: no hint, no restart until a reset.
     fingerprint_unavailable: bool,
+    /// authServicesLegacy.js `mechanism.ready`: the reader waits beside
+    /// the prompt. Soft resets keep it.
+    fingerprint_ready: bool,
+    /// The [`FINGERPRINT_READY_TIMEOUT_MS`] wait before it, by timer token.
+    fingerprint_ready_wait: Option<u64>,
     /// Password said Unavailable this lock cycle: single-password unlock.
     legacy: bool,
     legacy_pending: Option<u64>,
@@ -351,11 +393,16 @@ impl AuthMachine {
         Self {
             multiplier,
             status: Status::NotVerifying,
+            selected: AuthService::Password,
+            smartcard_in_progress: false,
+            smartcard_unavailable: false,
             password: None,
             fingerprint: None,
             password_problem: false,
             fingerprint_problem: false,
             fingerprint_unavailable: false,
+            fingerprint_ready: false,
+            fingerprint_ready_wait: None,
             legacy: false,
             legacy_pending: None,
             retiring: Vec::new(),
@@ -401,6 +448,7 @@ impl AuthMachine {
             loading: self.loading,
             entry: self.entry,
             hinted: self.hinted,
+            background_fingerprint: self.fingerprint_ready,
         }
     }
 
@@ -436,7 +484,7 @@ impl AuthMachine {
             // failed begin keeps the entry for the retry.
             self.set_sensitive(true);
         }
-        if preemptive {
+        if preemptive && self.selected == AuthService::Password {
             self.preemptive_input = true;
             self.set_sensitive(true);
         }
@@ -505,6 +553,61 @@ impl AuthMachine {
         self.flush(host);
     }
 
+    /// The mechanisms the user may choose, in GNOME's order
+    /// (authServicesLegacy.js `Mechanisms`, `selectable`): one alone needs
+    /// no menu. Without conversations there is only the password.
+    pub fn mechanisms(&self, host: &dyn Host) -> Vec<AuthService> {
+        let mut mechanisms = vec![AuthService::Password];
+        if !self.legacy && host.smartcard_enabled() {
+            mechanisms.push(AuthService::Smartcard);
+        }
+        mechanisms
+    }
+
+    /// The mechanism the entry answers.
+    pub fn selected(&self) -> AuthService {
+        self.selected
+    }
+
+    /// The user chose `service` (unlockDialog.js `_selectAuthMechanism`):
+    /// verification starts over with it. What was typed for the other
+    /// mechanism goes: a password is never offered as a PIN, nor a PIN as
+    /// a password. Returns whether the mechanism changed.
+    pub fn select(&mut self, host: &dyn Host, service: AuthService) -> bool {
+        if !self.can_select()
+            || service == self.selected
+            || !self.mechanisms(host).contains(&service)
+        {
+            return false;
+        }
+        self.use_mechanism(service);
+        self.effects.push(Effect::Trace(format!(
+            "lock auth select service={}",
+            service_name(service)
+        )));
+        if self.verifying() {
+            self.soft_restart(host);
+        }
+        self.flush(host);
+        true
+    }
+
+    /// A smart card came or went (authServicesLegacy.js
+    /// `_onSmartcardChanged`): the smart-card conversation starts over,
+    /// except on an insertion while its PIN is being checked.
+    pub fn smartcard_changed(&mut self, host: &dyn Host, inserted: bool) {
+        if self.selected != AuthService::Smartcard
+            || !self.verifying()
+            || self.succeeded()
+            || (self.smartcard_in_progress && inserted)
+        {
+            return;
+        }
+        self.use_mechanism(AuthService::Smartcard);
+        self.soft_restart(host);
+        self.flush(host);
+    }
+
     /// authPrompt.js `selectMechanism`: a mechanism may be chosen unless
     /// verification succeeded or an answer is being checked.
     pub fn can_select(&self) -> bool {
@@ -534,7 +637,9 @@ impl AuthMachine {
         if self.password != Some(request) || self.status == Status::Succeeded {
             return;
         }
-        if self.queried {
+        // `clear()`, as before a next question; and nothing typed for an
+        // entry stays behind a list, even a first one.
+        if self.queried || matches!(ask, Ask::Choices { .. }) {
             self.clear_entry();
         }
         self.queried = true;
@@ -543,7 +648,8 @@ impl AuthMachine {
         self.preemptive_answer = None;
         self.preemptive_input = false;
         self.effects.push(Effect::Trace(format!(
-            "lock auth ask service=password step={} kind={}",
+            "lock auth ask service={} step={} kind={}",
+            service_name(self.selected),
             self.step,
             ask.kind()
         )));
@@ -584,6 +690,8 @@ impl AuthMachine {
     /// conversation and everything typed go.
     pub fn stop(&mut self, host: &dyn Host) {
         self.cancel_conversations(host);
+        // The next prompt is a new one: the first mechanism again.
+        self.selected = AuthService::Password;
         self.status = Status::NotVerifying;
         self.step = 0;
         self.query = None;
@@ -592,6 +700,7 @@ impl AuthMachine {
         self.preemptive_input = false;
         self.resume_wanted = false;
         self.fingerprint_unavailable = false;
+        self.set_fingerprint_ready(false);
         self.clear_message_queue();
         self.drop_waiters();
         self.clear_entry();
@@ -615,21 +724,19 @@ impl AuthMachine {
         event: &AuthEvent,
     ) {
         let current = match service {
-            AuthService::Password => self.password,
             AuthService::Fingerprint => self.fingerprint,
-            // The lock prompt never begins the smart-card service yet (the
-            // auth-method menu, #366), so no request of it is current.
-            AuthService::Smartcard => None,
+            _ if service == self.selected => self.password,
+            _ => None,
         };
         if current != Some(request) || self.status == Status::Succeeded {
             return;
         }
         match (service, event) {
             // authServicesLegacy.js `_handleOnInfo` / `_handleOnProblem`.
-            (AuthService::Password, AuthEvent::Info { text }) => {
+            (AuthService::Password | AuthService::Smartcard, AuthEvent::Info { text }) => {
                 self.queue_message(host, service, Some(text.clone()), MessageKind::Info, false);
             }
-            (AuthService::Password, AuthEvent::Problem { text }) => {
+            (AuthService::Password | AuthService::Smartcard, AuthEvent::Problem { text }) => {
                 self.password_problem = true;
                 self.queue_priority_message(
                     host,
@@ -640,14 +747,37 @@ impl AuthMachine {
                 );
             }
             (
-                AuthService::Password,
+                AuthService::Password | AuthService::Smartcard,
                 AuthEvent::Query {
                     sequence,
                     question,
                     secret,
                 },
             ) => self.ask_question(host, *sequence, question, *secret),
+            (
+                AuthService::Password | AuthService::Smartcard,
+                AuthEvent::ChoiceQuery {
+                    sequence,
+                    prompt,
+                    choices,
+                },
+            ) => {
+                // authServicesLegacy.js `_handleOnChoiceListQuery`.
+                let choices = choices
+                    .iter()
+                    .map(|(key, label)| Choice {
+                        key: key.clone(),
+                        title: label.clone(),
+                        subtitle: None,
+                    })
+                    .collect();
+                let prompt = prompt.clone();
+                self.ask(host, request, *sequence, Ask::Choices { prompt, choices });
+            }
             (AuthService::Password, AuthEvent::Unavailable) => self.fall_back(host),
+            // Its Denied, sent once the conversation retired, goes back to
+            // the password.
+            (AuthService::Smartcard, AuthEvent::Unavailable) => self.smartcard_unavailable = true,
             (AuthService::Fingerprint, AuthEvent::Problem { text }) => {
                 self.fingerprint_problem = true;
                 self.queue_priority_message(
@@ -667,9 +797,11 @@ impl AuthMachine {
                     MessageKind::Hint,
                     false,
                 );
+                self.await_fingerprint_ready();
             }
             (AuthService::Fingerprint, AuthEvent::Unavailable) => {
                 self.fingerprint_unavailable = true;
+                self.set_fingerprint_ready(false);
                 self.filter_service_messages(host, service, MessageKind::Error);
                 if self.shown == Some((AuthService::Fingerprint, MessageKind::Hint)) {
                     self.message = None;
@@ -700,7 +832,7 @@ impl AuthMachine {
             return true;
         }
         let service = if self.password == Some(id) {
-            AuthService::Password
+            self.selected
         } else if self.fingerprint == Some(id) {
             AuthService::Fingerprint
         } else {
@@ -714,9 +846,8 @@ impl AuthMachine {
             // `_onVerificationComplete`: wait for the unlocked snapshot.
             self.status = Status::Succeeded;
             let other = match service {
-                AuthService::Password => self.fingerprint.take(),
+                AuthService::Password | AuthService::Smartcard => self.fingerprint.take(),
                 AuthService::Fingerprint => self.password.take(),
-                AuthService::Smartcard => None,
             };
             self.retiring.extend(other);
             self.password = None;
@@ -731,24 +862,43 @@ impl AuthMachine {
         // cancellation (ours, the lock's, the other service winning, or a
         // busy refusal), and after Unavailable the service is simply gone.
         let (problem, unavailable) = match service {
-            AuthService::Password => {
+            AuthService::Password | AuthService::Smartcard => {
                 self.password = None;
                 self.query = None;
                 self.deferred = None;
                 self.ready_answer = None;
+                // Whatever the PIN check found, it is over.
+                self.smartcard_in_progress = false;
                 (std::mem::take(&mut self.password_problem), self.legacy)
             }
             AuthService::Fingerprint => {
                 self.fingerprint = None;
+                self.fingerprint_ready_wait = None;
                 (
                     std::mem::take(&mut self.fingerprint_problem),
                     self.fingerprint_unavailable,
                 )
             }
-            // Unreachable: the service is derived from a request this
-            // machine began, and it begins none for the smart card.
-            AuthService::Smartcard => (false, true),
         };
+        // Only on the card's own result: fingerprint may end between the
+        // card's Unavailable and its Denied, while the card still retires.
+        if service == AuthService::Smartcard && std::mem::take(&mut self.smartcard_unavailable) {
+            // No card service here (sssd refused it, the setting went off):
+            // GNOME leaves such a prompt dead until another mechanism is
+            // chosen; take the password, which always works, and say so.
+            // The menu still offers the card.
+            self.use_mechanism(AuthService::Password);
+            self.soft_restart(host);
+            self.queue_priority_message(
+                host,
+                service,
+                Some(SMARTCARD_FAILED.to_owned()),
+                MessageKind::Error,
+                false,
+            );
+            self.flush(host);
+            return true;
+        }
         // `_onConversationStopped` filters the service's messages.
         self.filter_service_messages(host, service, MessageKind::Error);
         if problem && !unavailable {
@@ -808,6 +958,8 @@ impl AuthMachine {
             {
                 self.soft_restart(host);
             }
+        } else if self.fingerprint_ready_wait == Some(token) {
+            self.set_fingerprint_ready(true);
         } else if self.stall == Some(token) {
             self.stall = None;
             if self.stalled() {
@@ -876,6 +1028,12 @@ impl AuthMachine {
         if sensitive && self.preemptive_answer.is_some() {
             return;
         }
+        // Only the password takes input before its question (authServices.js
+        // `RoleProperties` `preemptiveInput`): nothing typed early can
+        // become a PIN.
+        if sensitive && self.selected == AuthService::Smartcard && self.query.is_none() {
+            return;
+        }
         self.sensitive = sensitive;
         if sensitive {
             self.effects.push(Effect::Focus);
@@ -918,9 +1076,26 @@ impl AuthMachine {
             self.hinted = false;
         }
         self.secret = true;
-        self.hint = DEFAULT_QUESTION.to_owned();
+        self.hint = self.idle_hint();
         self.ask = None;
         self.loading = false;
+    }
+
+    /// Verification continues with `service`: nothing typed or held for
+    /// the last conversation goes to the next one.
+    fn use_mechanism(&mut self, service: AuthService) {
+        self.selected = service;
+        self.preemptive_answer = None;
+        self.preemptive_input = false;
+    }
+
+    /// The entry's name while nothing is asked.
+    fn idle_hint(&self) -> String {
+        if self.selected == AuthService::Smartcard {
+            SMARTCARD_NAME.to_owned()
+        } else {
+            DEFAULT_QUESTION.to_owned()
+        }
     }
 
     fn soft_restart(&mut self, host: &dyn Host) {
@@ -939,7 +1114,38 @@ impl AuthMachine {
         }
         self.password_problem = false;
         self.fingerprint_problem = false;
+        self.fingerprint_ready_wait = None;
+        self.smartcard_in_progress = false;
+        self.smartcard_unavailable = false;
         self.begin_wanted = false;
+    }
+
+    /// authServicesLegacy.js `_handleOnConversationStarted`: fingerprint
+    /// counts as ready 500 ms after its conversation started. Here the
+    /// wait starts with the first scan: the compositor also begins the
+    /// service without a reader or enrolled prints and only then says it
+    /// is unavailable, where GNOME looked for a reader beforehand.
+    fn await_fingerprint_ready(&mut self) {
+        if self.fingerprint_ready || self.fingerprint_ready_wait.is_some() {
+            return;
+        }
+        let token = self.token();
+        self.fingerprint_ready_wait = Some(token);
+        self.effects.push(Effect::Timer {
+            token,
+            ms: FINGERPRINT_READY_TIMEOUT_MS,
+        });
+    }
+
+    /// authServicesLegacy.js `_setFingerprintReady`.
+    fn set_fingerprint_ready(&mut self, ready: bool) {
+        self.fingerprint_ready_wait = None;
+        if self.fingerprint_ready != ready {
+            self.fingerprint_ready = ready;
+            self.effects.push(Effect::Trace(format!(
+                "lock auth method service=fingerprint ready={ready}"
+            )));
+        }
     }
 
     /// authPrompt.js `begin`; the services start once every cancelled
@@ -965,12 +1171,12 @@ impl AuthMachine {
     fn start_services(&mut self, host: &dyn Host) {
         self.begin_wanted = false;
         if !self.legacy {
-            let Some(id) = host.begin(AuthService::Password) else {
+            let Some(id) = host.begin(self.selected) else {
                 self.init_error(host);
                 return;
             };
             self.password = Some(id);
-            self.trace_begin(AuthService::Password, id);
+            self.trace_begin(self.selected, id);
         } else if self.legacy_pending.is_none() {
             self.set_sensitive(true);
         }
@@ -979,6 +1185,8 @@ impl AuthMachine {
                 self.fingerprint = Some(id);
                 self.trace_begin(AuthService::Fingerprint, id);
             }
+        } else {
+            self.set_fingerprint_ready(false);
         }
     }
 
@@ -1015,7 +1223,8 @@ impl AuthMachine {
         self.query = Some(sequence);
         let label = question_label(question);
         self.effects.push(Effect::Trace(format!(
-            "lock auth query service=password step={} secret={secret} question={label}",
+            "lock auth query service={} step={} secret={secret} question={label}",
+            service_name(self.selected),
             self.step
         )));
         self.preemptive_input = false;
@@ -1057,12 +1266,11 @@ impl AuthMachine {
         if self.password != Some(request) {
             return;
         }
-        if host
-            .answer(AuthService::Password, sequence, answer)
-            .is_some()
-        {
+        if host.answer(self.selected, sequence, answer).is_some() {
+            self.smartcard_in_progress = self.selected == AuthService::Smartcard;
             self.effects.push(Effect::Trace(format!(
-                "lock auth answer service=password step={}",
+                "lock auth answer service={} step={}",
+                service_name(self.selected),
                 self.step
             )));
         }
@@ -1132,13 +1340,14 @@ impl AuthMachine {
     }
 
     /// authServices.js `_verificationFailed`, then authPrompt.js
-    /// `_onVerificationFailed`: clear the entry, reopen it if the host may
-    /// retry (the unlock screen always may), wiggle it if the password
-    /// service was asking, and reset once queued messages are read: soft
-    /// to begin again, or for good when the host is done trying.
+    /// `_onVerificationFailed`: clear the entry, reopen it at once for a
+    /// password the host may retry (the unlock screen always may), wiggle it
+    /// if the selected mechanism was asking, and reset once queued messages
+    /// are read: soft to begin again, or for good when the host is done
+    /// trying.
     fn verification_failed(&mut self, host: &dyn Host, service: AuthService) {
         self.filter_service_messages(host, service, MessageKind::Error);
-        let was_querying = service == AuthService::Password && self.queried;
+        let was_querying = service == self.selected && self.queried;
         if was_querying {
             self.queried = false;
         }
@@ -1147,8 +1356,11 @@ impl AuthMachine {
         self.status = Status::Verifying;
         self.loading = false;
         self.clear_entry();
-        self.preemptive_input = retry;
-        if retry {
+        // Only the password retries at once; the smart card waits for its
+        // next question.
+        let instant = retry && self.selected == AuthService::Password;
+        self.preemptive_input = instant;
+        if instant {
             self.set_sensitive(true);
         } else {
             self.sensitive = false;
@@ -1392,6 +1604,7 @@ mod tests {
         calls: RefCell<Vec<Call>>,
         next: Cell<u64>,
         fingerprint: Cell<bool>,
+        smartcard: Cell<bool>,
         sendable: Cell<bool>,
         retry: Cell<bool>,
         stall: Cell<Option<u64>>,
@@ -1403,6 +1616,7 @@ mod tests {
                 calls: RefCell::default(),
                 next: Cell::new(100),
                 fingerprint: Cell::new(true),
+                smartcard: Cell::new(false),
                 sendable: Cell::new(true),
                 retry: Cell::new(true),
                 stall: Cell::new(None),
@@ -1454,6 +1668,9 @@ mod tests {
         fn fingerprint_enabled(&self) -> bool {
             self.fingerprint.get()
         }
+        fn smartcard_enabled(&self) -> bool {
+            self.smartcard.get()
+        }
         fn wiggle_ms(&self) -> u64 {
             390
         }
@@ -1467,6 +1684,7 @@ mod tests {
 
     const PW: AuthService = AuthService::Password;
     const FP: AuthService = AuthService::Fingerprint;
+    const SC: AuthService = AuthService::Smartcard;
 
     fn query(sequence: u32, question: &str, secret: bool) -> AuthEvent {
         AuthEvent::Query {
@@ -1555,6 +1773,305 @@ mod tests {
         m.show_prompt(&host, false);
         assert_eq!(host.begins().len(), 2, "an existing conversation is kept");
         assert!(m.view().sensitive);
+    }
+
+    /// A prompt whose smart-card conversation runs beside fingerprint:
+    /// its request id.
+    fn started_smartcard(m: &mut AuthMachine, host: &Fake) -> u64 {
+        host.smartcard.set(true);
+        let (pw, fp) = started(m, host);
+        m.event(host, pw, PW, &query(1, "Password:", true));
+        assert!(m.select(host, SC), "the smart card can be chosen");
+        m.result(host, pw, false);
+        m.result(host, fp, false);
+        let begins = host.begins();
+        assert_eq!(
+            begins[begins.len() - 2..]
+                .iter()
+                .map(|b| b.0)
+                .collect::<Vec<_>>(),
+            [SC, FP],
+            "the smart card replaces the password, beside fingerprint"
+        );
+        host.take();
+        m.take_effects();
+        begins[begins.len() - 2].1
+    }
+
+    #[test]
+    fn the_smart_card_is_offered_only_when_enabled_and_never_without_conversations() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        assert_eq!(m.mechanisms(&host), [PW]);
+        let (pw, _) = started(&mut m, &host);
+        host.take();
+        assert!(!m.select(&host, SC), "a disabled mechanism is refused");
+        assert!(!m.select(&host, FP), "fingerprint is not a choice");
+        assert!(host.take().is_empty());
+        host.smartcard.set(true);
+        assert_eq!(m.mechanisms(&host), [PW, SC]);
+        assert!(!m.select(&host, PW), "already the mechanism");
+        // The single-password fallback has no smart-card service either.
+        m.event(&host, pw, PW, &AuthEvent::Unavailable);
+        assert_eq!(m.mechanisms(&host), [PW]);
+        assert!(!m.select(&host, SC));
+    }
+
+    #[test]
+    fn choosing_the_smart_card_restarts_with_it_and_carries_no_typed_password() {
+        let host = Fake::new();
+        host.smartcard.set(true);
+        let mut m = AuthMachine::new(1.0);
+        // A key lifted the curtain and more of the password was typed.
+        m.show_prompt(&host, true);
+        m.text_changed(true);
+        let (pw, fp) = (101, 102);
+        host.take();
+        m.take_effects();
+        assert!(m.select(&host, SC));
+        assert_eq!(m.selected(), SC);
+        assert_eq!(host.take(), [Call::Cancel]);
+        assert!(m.take_effects().contains(&Effect::ClearEntry));
+        // The entry stays shut, and is not named for a password, until the
+        // card's service asks.
+        let v = m.view();
+        assert_eq!((v.sensitive, v.hint.as_str()), (false, SMARTCARD_NAME));
+        m.submit(&host, "hunter2".into());
+        m.result(&host, pw, false);
+        assert!(host.take().is_empty(), "both conversations retire first");
+        m.result(&host, fp, false);
+        let sc = host.begins()[0];
+        assert_eq!(sc.0, SC);
+        host.take();
+        m.event(&host, sc.1, SC, &query(1, "Enter PIN for Card: ", true));
+        assert!(host.take().is_empty(), "no password answers the PIN");
+        let v = m.view();
+        assert_eq!(
+            (v.secret, v.hint.as_str(), v.sensitive, v.back),
+            (true, "Enter PIN for Card", true, false)
+        );
+        // An event of the ended password conversation is ignored.
+        m.event(&host, pw, PW, &query(2, "Password:", true));
+        assert_eq!(m.view().hint, "Enter PIN for Card");
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(1, "4711".into())]);
+        let t = traces(&m.take_effects());
+        assert!(t.contains(&"lock auth answer service=smartcard step=1".to_owned()));
+        assert!(t.iter().all(|t| !t.contains("4711")));
+        // While the PIN is checked no other mechanism can be chosen.
+        assert!(!m.select(&host, PW));
+        assert!(m.result(&host, sc.1, true));
+        assert!(m.succeeded());
+    }
+
+    /// GDM's choice list before the PIN: what was typed before it answers
+    /// neither the list nor the PIN, and the choice answers only the list.
+    #[test]
+    fn a_certificate_choice_never_answers_the_pin_nor_typed_text_the_list() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let card = started_smartcard(&mut m, &host);
+        host.take();
+        m.take_effects();
+        m.text_changed(true);
+        let list = AuthEvent::ChoiceQuery {
+            sequence: 1,
+            prompt: "Select a certificate".into(),
+            choices: vec![
+                ("cert-1".into(), "Login".into()),
+                ("cert-2".into(), "Signing".into()),
+            ],
+        };
+        // Another service's list, or an old request's, is not shown.
+        m.event(&host, card, AuthService::Password, &list);
+        m.event(&host, card + 100, AuthService::Smartcard, &list);
+        assert_eq!(m.view().ask, None);
+        m.event(&host, card, AuthService::Smartcard, &list);
+        let effects = m.take_effects();
+        assert!(effects.contains(&Effect::ClearEntry));
+        assert_eq!(
+            traces(&effects),
+            ["lock auth ask service=smartcard step=1 kind=choices"]
+        );
+        let Some(Ask::Choices { prompt, choices }) = m.view().ask else {
+            panic!("no list");
+        };
+        assert_eq!(prompt, "Select a certificate");
+        let shown: Vec<_> = choices.iter().map(|c| (&*c.key, &*c.title)).collect();
+        assert_eq!(shown, [("cert-1", "Login"), ("cert-2", "Signing")]);
+        m.submit(&host, "typed".into());
+        assert!(host.take().is_empty(), "the entry does not answer a list");
+        m.choose(&host, "cert-2".into());
+        m.choose(&host, "cert-1".into());
+        m.submit(&host, "early".into());
+        assert_eq!(host.take(), [Call::Answer(1, "cert-2".into())]);
+        m.event(
+            &host,
+            card,
+            AuthService::Smartcard,
+            &query(2, "PIN for Card:", true),
+        );
+        assert!(host.take().is_empty(), "nothing held answers the PIN");
+        let v = m.view();
+        assert_eq!((v.ask, v.secret, v.sensitive), (None, true, true));
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(2, "4711".into())]);
+    }
+
+    #[test]
+    fn a_wrong_pin_asks_for_a_pin_again_and_never_for_early_input() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let sc = started_smartcard(&mut m, &host);
+        m.event(&host, sc, SC, &query(1, "PIN:", true));
+        m.submit(&host, "0000".into());
+        host.take();
+        m.event(&host, sc, SC, &problem(SMARTCARD_FAILED));
+        m.result(&host, sc, false);
+        // authPrompt.js `_onVerificationFailed`: only the password allows
+        // an instant retry; the card waits for its next question.
+        assert!(!m.view().sensitive);
+        let e = m.take_effects();
+        assert!(e.contains(&Effect::WiggleEntry));
+        let wait = e.iter().rev().find_map(|e| match e {
+            Effect::Timer { token, ms } if *ms == WAIT_PENDING_MESSAGES_MS => Some(*token),
+            _ => None,
+        });
+        m.timeout(&host, wait.unwrap());
+        let fp = m.fingerprint.or(m.retiring.first().copied());
+        if let Some(fp) = fp {
+            m.result(&host, fp, false);
+        }
+        assert_eq!(host.begins()[0].0, SC, "the chosen mechanism is kept");
+        assert_eq!(m.selected(), SC);
+    }
+
+    #[test]
+    fn an_unavailable_smart_card_goes_back_to_the_password_and_does_not_loop() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let sc = started_smartcard(&mut m, &host);
+        let fp = m.fingerprint.unwrap();
+        m.event(&host, sc, SC, &AuthEvent::Unavailable);
+        m.result(&host, sc, false);
+        m.result(&host, fp, false);
+        assert_eq!(m.selected(), PW);
+        assert!(!m.legacy(), "the password conversation is unaffected");
+        assert_eq!(
+            host.begins().iter().map(|b| b.0).collect::<Vec<_>>(),
+            [PW, FP]
+        );
+        assert_eq!(
+            m.view().message,
+            Some((SMARTCARD_FAILED.to_owned(), MessageKind::Error))
+        );
+    }
+
+    #[test]
+    fn a_fingerprint_result_never_takes_the_unavailable_cards_fallback() {
+        for fingerprint_failed in [false, true] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            let sc = started_smartcard(&mut m, &host);
+            let fp = m.fingerprint.unwrap();
+            m.event(&host, sc, SC, &AuthEvent::Unavailable);
+            if fingerprint_failed {
+                m.event(&host, fp, FP, &problem("no match"));
+            }
+            // Fingerprint ends before the card's own result.
+            m.result(&host, fp, false);
+            assert_eq!(m.selected(), SC, "the card has not retired yet");
+            assert!(host.take().is_empty(), "nothing is cancelled or begun");
+            assert_ne!(
+                m.view().message.map(|(text, _)| text).as_deref(),
+                Some(SMARTCARD_FAILED)
+            );
+            // The card's result is what goes back to the password.
+            m.result(&host, sc, false);
+            assert_eq!(m.selected(), PW);
+            assert_eq!(
+                host.begins().iter().map(|b| b.0).collect::<Vec<_>>(),
+                [PW, FP]
+            );
+            assert_eq!(
+                m.view().message,
+                Some((SMARTCARD_FAILED.to_owned(), MessageKind::Error))
+            );
+        }
+    }
+
+    #[test]
+    fn an_insertion_after_a_refused_pin_starts_over() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let sc = started_smartcard(&mut m, &host);
+        let fp = m.fingerprint.unwrap();
+        m.event(&host, sc, SC, &query(1, "PIN:", true));
+        m.submit(&host, "0000".into());
+        // Fingerprint's end says nothing about the PIN.
+        m.result(&host, fp, false);
+        host.take();
+        m.smartcard_changed(&host, true);
+        assert!(host.take().is_empty(), "the PIN is still being checked");
+        m.event(&host, sc, SC, &problem(SMARTCARD_FAILED));
+        m.result(&host, sc, false);
+        assert!(host.take().is_empty(), "the failure is being read");
+        // The check is over: another card starts at once.
+        m.smartcard_changed(&host, true);
+        assert_eq!(host.begins().first().map(|b| b.0), Some(SC));
+    }
+
+    #[test]
+    fn a_card_change_restarts_only_a_chosen_smart_card() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        host.smartcard.set(true);
+        let (pw, fp) = started(&mut m, &host);
+        host.take();
+        m.smartcard_changed(&host, true);
+        assert!(host.take().is_empty(), "the password prompt is left alone");
+        m.select(&host, SC);
+        m.result(&host, pw, false);
+        m.result(&host, fp, false);
+        let sc = host.begins()[0].1;
+        host.take();
+        m.smartcard_changed(&host, true);
+        assert_eq!(host.take(), [Call::Cancel], "an insertion starts over");
+        let (sc2, fp2) = {
+            m.result(&host, sc, false);
+            m.result(&host, m.retiring[0], false);
+            let b = host.begins();
+            (b[0].1, b[1].1)
+        };
+        host.take();
+        m.event(&host, sc2, SC, &query(1, "PIN:", true));
+        m.submit(&host, "4711".into());
+        host.take();
+        m.smartcard_changed(&host, true);
+        assert!(host.take().is_empty(), "the PIN is being checked");
+        m.smartcard_changed(&host, false);
+        assert_eq!(host.take(), [Call::Cancel], "a removal ends the check");
+        // A late success of the cancelled attempt is no verification.
+        m.result(&host, sc2, true);
+        assert!(!m.succeeded());
+        m.result(&host, fp2, false);
+        assert_eq!(host.begins()[0].0, SC);
+    }
+
+    #[test]
+    fn the_clock_forgets_the_chosen_smart_card() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let sc = started_smartcard(&mut m, &host);
+        let fp = m.fingerprint.unwrap();
+        assert!(m.cancel(&host), "Escape at step 0 brings the clock");
+        assert_eq!(m.selected(), PW);
+        m.smartcard_changed(&host, true);
+        m.result(&host, sc, false);
+        m.result(&host, fp, false);
+        assert!(host.begins().is_empty(), "nothing runs behind the clock");
+        m.show_prompt(&host, false);
+        assert_eq!(host.begins()[0].0, PW);
     }
 
     #[test]
@@ -1688,6 +2205,37 @@ mod tests {
         assert!(m.view().sensitive);
         m.submit(&host, "wake-and-rest".into());
         assert_eq!(host.take(), vec![Call::Answer(1, "wake-and-rest".into())]);
+    }
+
+    /// Text typed after the wake key, not submitted, outlives the start of
+    /// the conversation: the first question keeps it, a list never does.
+    #[test]
+    fn typed_text_stays_for_a_first_question_and_goes_for_a_first_list() {
+        let list = AuthEvent::ChoiceQuery {
+            sequence: 1,
+            prompt: "Select a certificate".into(),
+            choices: vec![("cert-1".into(), "Login".into())],
+        };
+        for (first, cleared) in [(query(1, "Password:", true), false), (list, true)] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            m.show_prompt(&host, true);
+            let pw = host.begins()[0].1;
+            m.text_changed(true); // the wake character
+            m.text_changed(true); // and more, before PAM asks
+            m.take_effects();
+            host.take();
+            m.event(&host, pw, PW, &first);
+            assert_eq!(
+                m.take_effects().contains(&Effect::ClearEntry),
+                cleared,
+                "{first:?}"
+            );
+            assert!(host.take().is_empty(), "nothing typed is sent");
+            // The question after it starts empty either way.
+            m.event(&host, pw, PW, &query(2, "PIN:", true));
+            assert!(m.take_effects().contains(&Effect::ClearEntry));
+        }
     }
 
     #[test]
@@ -2259,6 +2807,79 @@ mod tests {
         );
     }
 
+    /// authServicesLegacy.js `_handleOnConversationStarted` and
+    /// `_setFingerprintReady`: the method shows once the reader has waited
+    /// 500 ms, stays over a soft reset, and goes with the service or the
+    /// prompt.
+    #[test]
+    fn background_fingerprint_shows_while_the_reader_is_ready() {
+        let scan = AuthEvent::FingerprintScan { swipe: false };
+        let ready_timer = |m: &mut AuthMachine| {
+            timers(&m.take_effects())
+                .into_iter()
+                .find(|(_, ms)| *ms == FINGERPRINT_READY_TIMEOUT_MS)
+                .map(|(token, _)| token)
+        };
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (pw, fp) = started(&mut m, &host);
+        assert!(!m.view().background_fingerprint);
+        assert_eq!(ready_timer(&mut m), None, "no reader is waiting yet");
+        m.event(&host, fp, FP, &scan);
+        assert!(!m.view().background_fingerprint, "not before 500 ms");
+        let token = ready_timer(&mut m).unwrap();
+        m.event(&host, fp, FP, &scan);
+        assert_eq!(ready_timer(&mut m), None, "one timer at a time");
+        m.timeout(&host, token);
+        assert!(m.view().background_fingerprint);
+        assert!(traces(&m.take_effects())
+            .contains(&"lock auth method service=fingerprint ready=true".to_owned()));
+
+        // A soft reset (Back, a wrong password) keeps the mechanism.
+        m.restart(&host);
+        assert!(m.view().background_fingerprint);
+        m.result(&host, pw, false);
+        m.result(&host, fp, false);
+        let fp = host.begins().last().unwrap().1;
+        host.take();
+
+        // Max tries, or no enrolled prints: the service is unavailable.
+        m.event(&host, fp, FP, &AuthEvent::Unavailable);
+        assert!(!m.view().background_fingerprint);
+        assert!(traces(&m.take_effects())
+            .contains(&"lock auth method service=fingerprint ready=false".to_owned()));
+        m.result(&host, fp, false);
+
+        // The clock takes the prompt, its methods and a pending timer.
+        for landed in [false, true] {
+            let host = Fake::new();
+            let mut m = AuthMachine::new(1.0);
+            let (_, fp) = started(&mut m, &host);
+            m.event(&host, fp, FP, &scan);
+            let token = ready_timer(&mut m).unwrap();
+            if landed {
+                m.timeout(&host, token);
+            }
+            assert!(m.cancel(&host));
+            m.timeout(&host, token);
+            assert!(!m.view().background_fingerprint);
+        }
+    }
+
+    #[test]
+    fn a_fingerprint_that_ends_before_it_is_ready_never_shows() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let (_, fp) = started(&mut m, &host);
+        m.event(&host, fp, FP, &AuthEvent::FingerprintScan { swipe: false });
+        let pending = timers(&m.take_effects());
+        m.result(&host, fp, false);
+        for (token, _) in pending {
+            m.timeout(&host, token);
+        }
+        assert!(!m.view().background_fingerprint);
+    }
+
     #[test]
     fn fingerprint_unavailable_drops_the_hint_without_restart() {
         let host = Fake::new();
@@ -2499,6 +3120,32 @@ mod ask_tests {
         );
         let v = m.view();
         assert_eq!((v.ask, v.hint.as_str(), v.back), (None, "PIN", true));
+    }
+
+    /// Only a list clears what was typed before the first step; the login
+    /// screen's other steps clear from the second step on.
+    #[test]
+    fn a_first_button_or_web_login_keeps_the_entry_and_a_first_list_clears_it() {
+        let button = || Ask::Button {
+            label: "Log In".into(),
+        };
+        let web = Ask::WebLogin {
+            message: "m".into(),
+            url: "u".into(),
+            code: None,
+        };
+        for (first, cleared) in [(button(), false), (web, false), (list(), true)] {
+            let (host, mut m) = started();
+            m.take_effects();
+            m.ask(&host, 1, 1, first.clone());
+            assert_eq!(
+                m.take_effects().contains(&Effect::ClearEntry),
+                cleared,
+                "{first:?}"
+            );
+            m.ask(&host, 1, 2, button());
+            assert!(m.take_effects().contains(&Effect::ClearEntry));
+        }
     }
 
     #[test]

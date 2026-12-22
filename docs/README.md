@@ -18,6 +18,7 @@ and plans under `.spektacular/` are historical records, not current state
 |---|---|
 | How close v1 is, with evidence per item | [v1.md](v1.md), its status section |
 | Which GNOME 51 capabilities pass, and which test proves each | [parity-ledger.md](parity-ledger.md) |
+| GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
 | Running checks locally before a pull request | [testing.md](testing.md#before-opening-a-pr) (`just check`) |
@@ -89,6 +90,8 @@ and plans under `.spektacular/` are historical records, not current state
 - [testing.md](testing.md) — every CI check run locally: `just` recipes,
   lane selection, nested proofs, the Marlin VM lane, the ledger check,
   stress and fuzzing.
+- [agent-testing.md](agent-testing.md) — drive a headless session from an
+  agent or a script: snapshots, clicks by name, screenshots, MCP, Playwright.
 - [test-strategy.md](test-strategy.md) — verification layers and required
   journeys. Read when deciding how a requirement is proved.
 - [requirements.md](requirements.md) — parent requirements R1–R16 used for
@@ -299,6 +302,10 @@ format. Architecture decisions are recorded there, not in other documents.
   capture grant lifecycle. Proposed.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
+- [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
+  the compositor's main loop. Accepted.
+- [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
+  workspaces vertically, as niri does. Proposed.
 
 Design proposals, not yet decisions:
 

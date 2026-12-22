@@ -4,7 +4,7 @@
 Usage: tuna-gdm-mock.py --address BUS --server-dir DIR --log FILE.jsonl
                         --users FILE.json --secrets FILE [--sessions ID,ID]
                         [--fallback-session ID] [--smartcard-user USER]
-                        [--smartcard-certs N]
+                        [--smartcard-certs N] [--in-session USER]
 
 Owns org.gnome.DisplayManager, org.freedesktop.Accounts and
 org.freedesktop.login1 on the private bus at BUS (never the host's system
@@ -74,6 +74,11 @@ Conversations (gdm-session-worker.c through PAM):
   started. On a re-authentication channel
   success switches to the user's session (logged as kind "switch"), the login
   screen's session turns inactive and the channel closes.
+
+With --in-session USER (scripts/tuna-lock-auth-proof) the caller is USER's
+own running session, not a login screen: GetSessionByPID names that session,
+and success on its re-authentication channel switches nothing and leaves the
+channel to its client.
 
 The login screen's system services, as the greeter's chrome reads them:
 
@@ -384,6 +389,8 @@ CONTROL_XML = f"""
     <method name="CloseGreeterChannels"/>
     <method name="ActivateGreeterSession"/>
     <method name="EndSessions"><arg name="user" direction="in" type="s"/></method>
+    <method name="SetFallbackSession"><arg name="session" direction="in" type="s"/></method>
+    <method name="SetDenyOpenSession"><arg name="deny" direction="in" type="b"/></method>
   </interface>
 </node>
 """
@@ -664,6 +671,11 @@ class Peer:
         return GLib.SOURCE_REMOVE
 
     def complete(self, service, user):
+        if self.reauth_user is not None and self.mock.in_session is not None:
+            # The user's own session asked: nothing to switch to.
+            self.emit(VERIFIER_IFACE, "VerificationComplete", "(s)", (service,))
+            self.conversations.pop(service, None)
+            return
         if self.reauth_user is not None:
             # gdm-manager.c on_reauthentication_verification_complete:
             # switch to the user's session, then close the channel.
@@ -824,7 +836,8 @@ class Logind:
                     raise Refused("org.freedesktop.login1.NoSuchSession", args[0])
                 return GLib.Variant("(o)", (self.path(args[0]),))
             if member == "GetSessionByPID":
-                return GLib.Variant("(o)", (self.path(self.greeter_id),))
+                own = self.session_of(self.mock.in_session) if self.mock.in_session else None
+                return GLib.Variant("(o)", (self.path(own or self.greeter_id),))
             # The power menu: always available, recorded, never taken.
             if member in ("CanSuspend", "CanReboot", "CanPowerOff"):
                 return GLib.Variant("(s)", ("yes",))
@@ -931,7 +944,7 @@ class SystemServices:
 
 class Mock:
     def __init__(self, bus, log, users, secrets, sessions, fallback, server_dir, card_user,
-                 card_certs, localed=("us", ""), battery=57.0):
+                 card_certs, localed=("us", ""), battery=57.0, in_session=None):
         self.bus = bus
         self.log = log
         self.users = users
@@ -941,12 +954,14 @@ class Mock:
         self.server_dir = server_dir
         self.card_user = card_user
         self.card_certs = card_certs
+        self.in_session = in_session
         self.card_inserted = False
         self.switchable = False
         self.web_login_approved = False
         self.passkey_connected = False
         self.timed_login = None
         self.autologin_user = None
+        self.deny_open_session = False
         self.peers = []
         self.reauth_servers = []
         self.localed = localed
@@ -1090,6 +1105,9 @@ class Mock:
     def manager_call(self, _c, sender, _path, iface, member, params, inv):
         def handle(_iface, member, args):
             if member == "OpenSession":
+                if self.deny_open_session:
+                    raise Refused("org.freedesktop.DBus.Error.AccessDenied",
+                                  "Can only be called before user is logged in")
                 return GLib.Variant("(s)", (self.server.get_client_address(),))
             if member == "OpenReauthenticationChannel":
                 (user,) = args
@@ -1163,6 +1181,10 @@ class Mock:
                 path = self.user_path(entry)
                 self.bus.unregister_object(self.user_objects.pop(path))
                 self.accounts_signal("UserDeleted", path)
+            elif member == "SetFallbackSession":
+                self.fallback_session = args[0]
+            elif member == "SetDenyOpenSession":
+                self.deny_open_session = bool(args[0])
             else:
                 raise Refused("org.freedesktop.DBus.Error.UnknownMethod", member)
             return None
@@ -1251,6 +1273,8 @@ def main():
                         help="the user the smartcard's certificate names")
     parser.add_argument("--smartcard-certs", type=int, default=1,
                         help="certificates on the card (2: a ChoiceList query)")
+    parser.add_argument("--in-session", default=None, metavar="USER",
+                        help="the caller is USER's own session (the lock screen)")
     parser.add_argument("--localed-layout", default="us",
                         help="localed's X11Layout (the login screen's sources)")
     parser.add_argument("--localed-variant", default="",
@@ -1283,7 +1307,7 @@ def main():
     mock = Mock(conn, log, users, secrets, set(args.sessions.split(",")),
                 args.fallback_session, args.server_dir, args.smartcard_user,
                 args.smartcard_certs, localed=(args.localed_layout, args.localed_variant),
-                battery=args.battery)
+                battery=args.battery, in_session=args.in_session)
     try:
         mock.export(session_bus)
     except RuntimeError as error:

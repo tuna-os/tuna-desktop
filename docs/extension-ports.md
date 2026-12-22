@@ -41,7 +41,7 @@ its port is written from a description of its behaviour alone.
 | GSConnect (`gsconnect@andyholmes.github.io`) | on | GPL-2.0+ | Tuna extension for **Valent** (owner decision): a Quick Settings tile and device menu over Valent's D-Bus API; Valent replaces GSConnect's daemon | Paired devices do not carry over; re-pair in Valent ([Valent](#valent-tuna-extension)) | `tuna-ext-valent` |
 | BudsLink Companion (`BudsLink-Companion@maniacx.github.com`) | on | GPL-3.0 | Tuna extension: battery indicator and controls over the BudsLink app's D-Bus API | `org.gnome.shell.extensions.BudsLink-Companion`, read in place | ported: `tuna-ext-budslink` |
 | Custom Command Menu (`custom-command-list@storageb.github.com`) | on | GPL-3.0 | Tuna extension: a top-bar menu (`tuna-ext-command-menu`) | `org.gnome.shell.extensions.custom-command-list`, read in place | done |
-| Tiling Shell (`tilingshell@ferrarodomenico.com`) | on | GPL-3.0 | Covered elsewhere: Tuna's tiling and scroll (strip) mode | Not mapped (different model) | other stream |
+| Tiling Shell (`tilingshell@ferrarodomenico.com`) | on | GPL-3.0 | Covered elsewhere: Tuna's tiling, opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`) and scroll (strip) mode | Not mapped (different model) | other stream |
 | Power Status Color (`power-status-color@projectbluefin.io`) | off | none declared | Tuna extension: a reboot-pending / long-uptime menu (`tuna-ext-power-status`) | No settings | done |
 | Audio Devices Hider (`quicksettings-audio-devices-hider@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | `org.tuna.shell.audio-devices`, same keys; one-time dconf import | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
 | Audio Devices Renamer (`quicksettings-audio-devices-renamer@marcinjahn.com`) | off | MIT | Built-in: the Sound menus | as above | [#1499](https://github.com/tuna-os/tuna-desktop/pull/1499) |
@@ -562,7 +562,10 @@ Known gap:
 - The REST check is Syncthing's unauthenticated health endpoint, so the
   extension never reads or sends the API key: whatever else listens on
   the configured port gets no secret (#1657).
-- "Sharing Settings…" opens the web UI.
+- "Sharing Settings…" opens the web UI through the desktop portal, so the
+  browser does not inherit the extension's sandbox.
+- It runs sandboxed ([extensions](extensions.md#sandbox)); a `port` other
+  than 8384 must also be allowed in the manifest's `net-connect`.
 - A failed start or stop posts "Unable to Change File Sharing".
 - Polls every 60 s, and every 2 s while a change settles.
 - Upstream's sharing controls, metered-network pause and

@@ -5,9 +5,10 @@ Drives scripts/lib/tuna-fprintd-mock.py on a private dbus-daemon with
 real D-Bus clients, scripts/lib/tuna-pam-otp.c compiled and stacked
 behind pam_matrix under pam_wrapper, and scripts/lib/tuna-pam-fprint.c
 (the pam_fprintd stand-in, #1162 F5) against the mock, through libpam's
-own pam_authenticate and pam_acct_mgmt. These prove the fixtures the
-nested proof (scripts/tuna-lock-auth-proof) relies on; they make no
-product claim.
+own pam_authenticate and pam_acct_mgmt; and scripts/lib/tuna-seat-mock.py
+(logind's seat and AccountsService, #1454) as the shell reads it. These
+prove the fixtures the nested proof (scripts/tuna-lock-auth-proof) relies
+on; they make no product claim.
 
 Run with the distro Python (python3-gi, ctypes over the system libpam):
     /usr/bin/python3 scripts/tests/test_tuna_lock_auth_fixtures.py
@@ -30,7 +31,10 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MOCK = ROOT / "scripts/lib/tuna-fprintd-mock.py"
+SEAT_MOCK = ROOT / "scripts/lib/tuna-seat-mock.py"
 OTP_SOURCE = ROOT / "scripts/lib/tuna-pam-otp.c"
+SMARTCARD_SOURCE = ROOT / "scripts/lib/tuna-pam-smartcard.c"
+SMARTCARD_MOCK = ROOT / "scripts/lib/tuna-smartcard-mock.py"
 FPRINT_SOURCE = ROOT / "scripts/lib/tuna-pam-fprint.c"
 PAM_WRAPPER = pathlib.Path("/usr/lib/x86_64-linux-gnu/libpam_wrapper.so")
 PAM_MATRIX = pathlib.Path("/usr/lib/x86_64-linux-gnu/pam_wrapper/pam_matrix.so")
@@ -387,6 +391,79 @@ class OtpPamModule(unittest.TestCase):
         self.assertEqual((outcome["auth"], outcome["messages"]), (3, []))  # PAM_SERVICE_ERR
 
 
+class SeatMock(MockBus):
+    """tuna-seat-mock.py as the shell reads it; needs no PAM."""
+
+    def setUp(self):
+        super().setUp()
+        self.seat_log = self.tmp / "seat.jsonl"
+        self.seat = subprocess.Popen(
+            [sys.executable, str(SEAT_MOCK), "--address", self.address, "--log", str(self.seat_log)],
+            stdout=subprocess.PIPE, text=True)
+        self.assertEqual(self.seat.stdout.readline().strip(), "tuna-seat-mock: ready")
+
+    def tearDown(self):
+        self.seat.terminate()
+        self.seat.wait(timeout=5)
+        self.seat.stdout.close()
+        super().tearDown()
+
+    def ask(self, conn, name, path, iface, member, args):
+        return conn.call_sync(name, path, iface, member, args, None,
+                              Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def manager(self, conn, member, args):
+        return self.ask(conn, "org.freedesktop.login1", "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager", member, args)
+
+    def get(self, conn, path, iface, name, bus="org.freedesktop.login1"):
+        return self.ask(conn, bus, path, "org.freedesktop.DBus.Properties", "Get",
+                        GLib.Variant("(ss)", (iface, name)))[0]
+
+    def test_a_seat_that_can_switch_to_gdms_login_session(self):
+        conn = self.client()
+        user, = self.manager(conn, "GetUser", GLib.Variant("(u)", (os.getuid(),)))
+        (ident, path), = self.get(conn, user, "org.freedesktop.login1.User", "Sessions")
+        self.assertEqual(ident, "c1")
+        iface = "org.freedesktop.login1.Session"
+        self.assertEqual(self.manager(conn, "GetSessionByPID", GLib.Variant("(u)", (1,))), (path,))
+        self.assertEqual([self.get(conn, path, iface, name) for name in ("Type", "State", "Class")],
+                         ["wayland", "active", "user"])
+        self.assertFalse(self.get(conn, path, iface, "Service").startswith("gdm"))
+        seat, = self.manager(conn, "GetSeat", GLib.Variant("(s)", ("seat0",)))
+        self.assertEqual(self.get(conn, path, iface, "Seat"), ("seat0", seat))
+        self.assertTrue(self.get(conn, seat, "org.freedesktop.login1.Seat", "CanMultiSession"))
+        sessions = dict(self.get(conn, seat, "org.freedesktop.login1.Seat", "Sessions"))
+        self.assertEqual([self.get(conn, sessions["c5"], iface, name) for name in ("Class", "Service")],
+                         ["greeter", "gdm-launch-environment"])
+
+    def test_a_second_user_appears_with_the_property_change_the_shell_follows(self):
+        conn = self.client()
+        accounts, path = "org.freedesktop.Accounts", "/org/freedesktop/Accounts"
+        changes = []
+        conn.signal_subscribe(accounts, "org.freedesktop.DBus.Properties", "PropertiesChanged", path,
+                              None, Gio.DBusSignalFlags.NONE,
+                              lambda *signal: changes.append(signal[5].unpack()))
+        self.assertIs(self.get(conn, path, accounts, "HasMultipleUsers", bus=accounts), False)
+        self.ask(conn, accounts, path, f"{accounts}.Test", "SetHasMultipleUsers",
+                 GLib.Variant("(b)", (True,)))
+        self.assertIs(self.get(conn, path, accounts, "HasMultipleUsers", bus=accounts), True)
+        # The signal preceded both replies, so it is queued by now.
+        while GLib.MainContext.default().iteration(False):
+            pass
+        self.assertEqual(changes, [(accounts, {"HasMultipleUsers": True}, [])])
+
+    def test_activation_is_recorded_and_only_of_the_login_session(self):
+        conn = self.client()
+        self.manager(conn, "ActivateSessionOnSeat", GLib.Variant("(ss)", ("c5", "seat0")))
+        with self.assertRaises(GLib.Error):
+            self.manager(conn, "ActivateSessionOnSeat", GLib.Variant("(ss)", ("c9", "seat0")))
+        calls = [json.loads(line) for line in self.seat_log.read_text().splitlines()]
+        self.assertEqual([(c["member"], c["args"], c["outcome"]) for c in calls],
+                         [("ActivateSessionOnSeat", ["c5", "seat0"], "ok"),
+                          ("ActivateSessionOnSeat", ["c9", "seat0"], "refused")])
+
+
 @unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),
                      "pam_wrapper/pam_matrix not installed")
 class FprintPamModule(MockBus):
@@ -462,6 +539,73 @@ class FprintPamModule(MockBus):
         outcome = self.authenticate()
         self.assertEqual((outcome["auth"], outcome["messages"]), (9, []))  # PAM_AUTHINFO_UNAVAIL
         self.assertNotIn("Claim", self.calls())
+
+
+@unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),
+                     "pam_wrapper/pam_matrix not installed")
+class SmartcardFixtures(unittest.TestCase):
+    """The emulated pam_sss and gsd-smartcard, which share one card file."""
+    QUESTION = [1, "Enter PIN for Emulated Card:"]
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="tuna-smartcard-"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.card = self.tmp / "card"
+
+    def authenticate(self, *answers):
+        module = self.tmp / "tuna-pam-smartcard.so"
+        subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-o", str(module),
+                        str(SMARTCARD_SOURCE), "-lpam"], check=True, timeout=120)
+        services = self.tmp / "services"
+        services.mkdir(exist_ok=True)
+        (services / "tuna-lock-smartcard").write_text(
+            f"auth required {module} card={self.card}\naccount required pam_permit.so\n")
+        env = dict(os.environ, LD_PRELOAD=str(PAM_WRAPPER), PAM_WRAPPER="1",
+                   PAM_WRAPPER_SERVICE_DIR=str(services))
+        run = subprocess.run([OtpPamModule.PYTHON, "-c", PAM_HARNESS, "tuna-lock-smartcard",
+                              "tuna-proof-user", *answers],
+                             capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_only_the_cards_pin_verifies_and_no_card_is_unavailable(self):
+        outcome = self.authenticate("4711")
+        self.assertEqual((outcome["auth"], outcome["messages"]), (9, []))  # PAM_AUTHINFO_UNAVAIL
+        self.card.write_text("4711")
+        outcome = self.authenticate("4711")
+        self.assertEqual((outcome["auth"], outcome["messages"]), (0, [self.QUESTION]))
+        for wrong in ("", "0000", "47110"):
+            self.assertEqual(self.authenticate(wrong)["auth"], 7, wrong)  # PAM_AUTH_ERR
+
+    def test_the_token_follows_the_card(self):
+        bus = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+                               stdout=subprocess.PIPE, text=True)
+        self.addCleanup(bus.wait)
+        self.addCleanup(bus.terminate)
+        address = bus.stdout.readline().strip()
+        mock = subprocess.Popen([sys.executable, str(SMARTCARD_MOCK), "--card", str(self.card)],
+                                stdout=subprocess.PIPE, text=True,
+                                env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address))
+        self.addCleanup(mock.wait)
+        self.addCleanup(mock.terminate)
+        self.assertEqual(mock.stdout.readline().strip(), "tuna-smartcard-mock: ready")
+        conn = Gio.DBusConnection.new_for_address_sync(
+            address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+            | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        self.addCleanup(conn.close_sync, None)
+
+        def inserted():
+            objects = conn.call_sync(
+                "org.gnome.SettingsDaemon.Smartcard", "/org/gnome/SettingsDaemon/Smartcard",
+                "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", None, None,
+                Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+            token, = objects.values()
+            return token["org.gnome.SettingsDaemon.Smartcard.Token"]["IsInserted"]
+        self.assertFalse(inserted())
+        self.card.write_text("4711")
+        self.assertTrue(wait_until(inserted))
+        self.card.unlink()
+        self.assertTrue(wait_until(lambda: not inserted()))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+set -eu
+
+ROOT="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+cat >"$TMP/podman" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+case "$1" in
+    build) exit 0 ;;
+    image) printf 'sha256:fake-image\n'; exit 0 ;;
+    run)
+        case " $* " in
+            *" rpm -q "*) printf 'fake packages\n'; exit 0 ;;
+            *"/gref/run.sh"*)
+                state="${TUNA_GREF_TEST_DIR}/attempts"
+                attempt=1
+                if [ -f "$state" ]; then
+                    attempt=$(( $(cat "$state") + 1 ))
+                fi
+                printf '%s\n' "$attempt" >"$state"
+                printf 'fake GNOME diagnostic from attempt %s\n' "$attempt"
+                if [ "$TUNA_GREF_TEST_MODE" = success ]; then
+                    printf 'GREF workspace motion done\n'
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = close-dialog ]; then
+                    printf 'script %s\nGREF close dialog done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = close-dialog-missing ]; then
+                    printf 'GREF close dialog error: fake no dialog\n'
+                    exit 0
+                fi
+                if [[ "$TUNA_GREF_TEST_MODE" = orca-* ]]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) cp "$TUNA_GREF_TEST_DIR/spoken.fixture" "${arg%:/out:Z}/spoken.log" ;;
+                        esac
+                    done
+                    printf 'GREF orca step overview overview.visible=false\nGREF orca done\n'
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = fail-twice ]; then
+                    exit 1
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = js-error ]; then
+                    printf 'GREF workspace stage switch\nJS ERROR: fake crash\nfake D-Bus noise\n'
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = sampler-error ]; then
+                    printf 'GREF workspace error: fake boom\n'
+                    # The sampler's record, in the directory mounted at /out.
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z)
+                                printf '{"stage":"switch","error":"fake boom\\n100%% broken"}\n' \
+                                    >"${arg%:/out:Z}/workspace-motion.json"
+                                ;;
+                        esac
+                    done
+                    # Noise that pushes the cause out of the log tail.
+                    for _ in $(seq 200); do printf 'fake D-Bus noise\n'; done
+                    exit 1
+                fi
+                exit 0
+                ;;
+        esac
+        ;;
+esac
+printf 'unexpected podman invocation: %s\n' "$*" >&2
+exit 2
+STUB
+chmod +x "$TMP/podman"
+
+# Usage: check_failure_log MODE EXPECTED_TAIL [CAPTURE_OPTION]
+check_failure_log() {
+    mode="$1"
+    expected_tail="$2"
+    option="${3:---workspace-motion}"
+    out="$TMP/out-$mode"
+    mkdir -p "$out"
+    mkdir -p "$TMP/$mode"
+
+    if TUNA_GREF_TEST_MODE="$mode" TUNA_GREF_TEST_DIR="$TMP/$mode" \
+        PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+            "$option" --out "$out" >"$TMP/$mode.stdout" 2>"$TMP/$mode.stderr"; then
+        echo "expected $mode capture to fail" >&2
+        exit 1
+    fi
+
+    grep -Fq '::group::gnome-shell.log tail' "$TMP/$mode.stderr"
+    grep -Fq "$expected_tail" "$TMP/$mode.stderr"
+    grep -Fq '::endgroup::' "$TMP/$mode.stderr"
+}
+
+# The failure shows as exactly one GitHub annotation, on one line.
+check_annotation() {
+    mode="$1"
+    expected="::error title=GNOME 51 reference capture::$2"
+    got="$(grep '^::error ' "$TMP/$mode.stderr" || true)"
+    if [ "$got" != "$expected" ]; then
+        printf '%s: expected annotation:\n%s\ngot:\n%s\n' "$mode" "$expected" "$got" >&2
+        exit 1
+    fi
+}
+
+check_failure_log fail-twice 'fake GNOME diagnostic from attempt 2'
+grep -Fq 'fake GNOME diagnostic from attempt 1' "$TMP/out-fail-twice/gnome-shell.1.log"
+check_annotation fail-twice 'workspace-motion.js stage=unknown: no GREF line'
+check_failure_log missing-done 'fake GNOME diagnostic from attempt 1'
+check_annotation missing-done 'workspace-motion.js stage=unknown: no GREF line'
+check_failure_log js-error 'fake GNOME diagnostic from attempt 1'
+check_annotation js-error 'workspace-motion.js stage=unknown: JS ERROR: fake crash'
+check_failure_log sampler-error 'fake D-Bus noise'
+check_annotation sampler-error 'workspace-motion.js stage=switch: fake boom 100%25 broken'
+for log in gnome-shell.1.log gnome-shell.log; do
+    grep -A 1 -F -- "----- errors in $log -----" "$TMP/sampler-error.stderr" |
+        grep -Fxq 'GREF workspace error: fake boom'
+done
+
+mkdir -p "$TMP/success" "$TMP/out-success"
+TUNA_GREF_TEST_MODE=success TUNA_GREF_TEST_DIR="$TMP/success" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --workspace-motion --out "$TMP/out-success" >"$TMP/success.stdout" 2>"$TMP/success.stderr"
+grep -Fq 'GREF workspace motion done' "$TMP/out-success/gnome-shell.log"
+grep -Fq 'GREF workspace motion done' "$TMP/out-success/gnome-shell.1.log"
+grep -Fq '0 GNOME 51 frames' "$TMP/success.stdout"
+if grep -q '^::error ' "$TMP/success.stderr"; then
+    echo 'a successful capture must not be annotated as an error' >&2
+    exit 1
+fi
+
+# --close-dialog runs its own script and needs its own marker.
+mkdir -p "$TMP/close-dialog"
+TUNA_GREF_TEST_MODE=close-dialog TUNA_GREF_TEST_DIR="$TMP/close-dialog" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --close-dialog --out "$TMP/out-close-dialog" >"$TMP/close-dialog.stdout" 2>"$TMP/close-dialog.stderr"
+grep -Fxq 'script GREF_SCRIPT=close-dialog.js' "$TMP/out-close-dialog/gnome-shell.log"
+grep -Fxq 'GREF close dialog done' "$TMP/out-close-dialog/gnome-shell.log"
+if grep -q '^::error ' "$TMP/close-dialog.stderr"; then
+    echo 'a successful close-dialog capture must not be annotated as an error' >&2
+    exit 1
+fi
+check_failure_log close-dialog-missing 'GREF close dialog error: fake no dialog' --close-dialog
+grep -Fq "capture incomplete (no 'GREF close dialog done')" "$TMP/close-dialog-missing.stderr"
+check_annotation close-dialog-missing 'close-dialog.js stage=unknown: GREF close dialog error: fake no dialog'
+
+# The pair's comparison crops to the hung window, and says when the sides differ.
+mkdir -p "$TMP/pair/gnome" "$TMP/pair/tuna"
+cat >"$TMP/fake-python" <<'STUB'
+#!/usr/bin/env bash
+shift 4
+printf 'compared %s\n' "$@"
+STUB
+chmod +x "$TMP/fake-python"
+compare_pair() {
+    printf '{"windows":[{"title":"Hung","rect":[320,206,640,420]}]}\n' >"$TMP/pair/gnome/24-close-dialog.state.json"
+    printf '{"windows":[{"app_id":"%s","rect":%s}]}\n' "$1" "$2" >"$TMP/pair/tuna/24-close-dialog.json"
+    rm -f "$TMP/pair/summary"
+    GITHUB_STEP_SUMMARY="$TMP/pair/summary" TUNA_COMPARE_PYTHON="$TMP/fake-python" \
+        "$ROOT/scripts/lib/tuna-close-dialog-compare" "$TMP/pair/gnome" "$TMP/pair/tuna" "$TMP/pair/out" \
+        >"$TMP/pair/stdout" 2>"$TMP/pair/stderr"
+}
+compare_pair tuna-test-hung '[320,206,640,420]'
+[ "$(grep '^compared ' "$TMP/pair/stdout")" = "$(printf 'compared 24-close-dialog\ncompared 24-close-dialog:320,206,640,420')" ]
+if grep -q DIFFER "$TMP/pair/stdout"; then
+    echo 'equal window rectangles reported as different' >&2
+    exit 1
+fi
+compare_pair tuna-test-hung '[320,200,640,420]'
+grep -Fq 'GNOME 51 320,206,640,420, Tuna Desktop 320,200,640,420' "$TMP/pair/stdout"
+for text in DIFFER 'compared 24-close-dialog:320,206,640,420' 'compared 24-close-dialog:320,200,640,420'; do
+    grep -Fq "$text" "$TMP/pair/stdout"
+    grep -Fq "$text" "$TMP/pair/summary"
+done
+if compare_pair other-app '[320,206,640,420]'; then
+    echo 'expected a pair without the hung window to fail' >&2
+    exit 1
+fi
+
+# An Orca recording publishes what was said, and fails when it is incomplete.
+# Usage: run_orca MODE GITHUB_ACTIONS (the log is $TMP/MODE/spoken.fixture)
+run_orca() {
+    TUNA_GREF_TEST_MODE="$1" TUNA_GREF_TEST_DIR="$TMP/$1" \
+        GITHUB_ACTIONS="$2" GITHUB_STEP_SUMMARY="$TMP/$1.summary" \
+        PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+            --orca --out "$TMP/out-$1" >"$TMP/$1.stdout" 2>"$TMP/$1.stderr"
+}
+steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-close
+    calendar calendar-tab calendar-tab-2 calendar-tab-3 calendar-tab-4 calendar-tab-5
+    calendar-day calendar-arrow calendar-close group-switcher group-switcher-overview"
+mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
+{
+    echo 'fake startup speech'
+    for step in $steps; do
+        printf '=== %s\n' "$step"
+        case "$step" in
+            dash-close) ;;
+            calendar) printf '100%% fake\n::error::fake speech\n' ;;
+            *) printf 'fake %s\n' "$step" ;;
+        esac
+    done
+} >"$TMP/orca-complete/spoken.fixture"
+cp "$TMP/orca-complete/spoken.fixture" "$TMP/orca-local/spoken.fixture"
+sed '/^=== calendar-tab$/d' "$TMP/orca-complete/spoken.fixture" >"$TMP/orca-missing/spoken.fixture"
+
+run_orca orca-complete true
+for step in $steps; do
+    grep -Fxq "=== $step" "$TMP/orca-complete.stdout"
+    grep -Fxq "=== $step" "$TMP/orca-complete.summary"
+    grep -Fxq "=== $step" "$TMP/out-orca-complete/spoken-report.txt"
+done
+for text in 'fake startup speech' 'fake overview' '(silent)' '::error::fake speech'; do
+    grep -Fxq "  | $text" "$TMP/orca-complete.stdout"
+done
+grep -Fxq 'fake packages' "$TMP/orca-complete.stdout"
+# Whether the overview was open at each step is in the job log too.
+grep -Fxq 'GREF orca step overview overview.visible=false' "$TMP/orca-complete.stdout"
+grep -Fxq 'fake packages' "$TMP/orca-complete.summary"
+# Speech never reads as a workflow command (the runner skips leading spaces).
+if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice title='; then
+    echo 'a spoken line reads as a workflow command' >&2
+    exit 1
+fi
+[ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 5 ]
+grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
+    "$TMP/orca-complete.stdout"
+# Every step reaches exactly one notice.
+for step in $steps; do
+    [ "$(grep '^::notice ' "$TMP/orca-complete.stdout" | sed 's/::=== /%0A=== /; s/%0A/\n/g' | grep -Fxc "=== $step")" = 1 ]
+done
+
+run_orca orca-local ''
+if grep -q '^::' "$TMP/orca-local.stdout"; then
+    echo 'workflow commands printed outside GitHub Actions' >&2
+    exit 1
+fi
+
+if run_orca orca-missing true; then
+    echo 'expected a recording with a missing step to fail' >&2
+    exit 1
+fi
+grep -Fq 'calendar-tab' "$TMP/orca-missing.stderr"
+grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
+grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
+grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
+
+python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
+
+echo 'tuna-gnome-reference tests: passed'

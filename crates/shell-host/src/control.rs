@@ -850,6 +850,19 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Send one shell part's blur style (0.86). Returns the request id.
+    pub fn set_blur_part_style(
+        &mut self,
+        style: tuna_shell_control::BlurPartStyle,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurPartStyle { style },
+        })?;
+        Ok(id)
+    }
+
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
     /// dimmed to `brightness_milli` behind the overview, or GNOME's flat
     /// backdrop (`None`). Returns the request id.
@@ -988,6 +1001,17 @@ impl ControlClient {
             kind: CommandKind::FocusWorkspace {
                 workspace: u64::from(workspace),
             },
+        })?;
+        Ok(id)
+    }
+
+    /// Tell the compositor a workspace key ran into the first (`-1`) or
+    /// last (`1`) workspace (0.84). Returns the request id.
+    pub fn workspace_edge(&mut self, direction: i32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::WorkspaceEdge { direction },
         })?;
         Ok(id)
     }
@@ -1523,6 +1547,8 @@ impl ControlClient {
                 sticky,
                 workspace_left,
                 workspace_right,
+                mosaic_floated,
+                mosaic_can_toggle,
             } => Ok(Handled::WindowMenu(WindowMenuRequest {
                 window,
                 x,
@@ -1532,6 +1558,8 @@ impl ControlClient {
                 sticky,
                 workspace_left,
                 workspace_right,
+                mosaic_floated,
+                mosaic_can_toggle,
             })),
             Message::PointerOutput { name } => {
                 self.pointer_output = name;
@@ -1899,6 +1927,10 @@ pub struct WindowMenuRequest {
     pub sticky: bool,
     pub workspace_left: bool,
     pub workspace_right: bool,
+    /// Floated above the Mosaic tiling; `None` outside one.
+    pub mosaic_floated: Option<bool>,
+    /// Whether it can be floated or tiled again as it is now.
+    pub mosaic_can_toggle: bool,
 }
 
 /// Where to show gnome-shell's close dialog: over the frame of a window

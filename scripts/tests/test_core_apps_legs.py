@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/tuna-native-session'))
 import core_apps
 import core_apps_legs as legs
+import vm_shell_gates
 
 _spec = importlib.util.spec_from_file_location(
     'core_apps_legs_guest', ROOT / 'packaging/marlin/vm-lane/core-apps/guest.py')
@@ -247,6 +249,72 @@ class LegRun(unittest.TestCase):
             desktop = self.desktop('basic', complete)
             with self.modules, self.assertRaisesRegex(RuntimeError, 'Core matrix incomplete'):
                 desktop.run()
+
+    def test_failed_leg_names_its_cause_and_the_applications_it_left_open(self):
+        desktop = self.desktop('data', self.own)
+        cause = 'actual readiness absolute deadline expired: normal-launch-org.gnome.TextEditor;\n last read'
+
+        def stop(current):
+            current._actors = {app: {} for app in ('org.gnome.Nautilus', 'org.gnome.TextEditor')}
+            current._results.append({'app': {'app_id': 'org.gnome.Nautilus'}})
+            raise TimeoutError(cause + ' x' * 2000)
+        with patch.object(core_apps.importlib, 'import_module', return_value=SimpleNamespace(run=stop)), \
+                self.assertRaises(RuntimeError) as raised:
+            desktop.run()
+        message = str(raised.exception)
+        self.assertIn('Core matrix incomplete: TimeoutError: actual readiness absolute deadline expired: '
+                      'normal-launch-org.gnome.TextEditor; last read', message)
+        self.assertIn('1 of 5 applications completed', message)
+        self.assertIn('opened but not completed: org.gnome.TextEditor', message)
+        # One bounded assertions.txt row.
+        self.assertNotIn('\n', message)
+        self.assertLess(len(message), 1000)
+
+    def test_leg_that_fails_before_its_assignment_says_so(self):
+        desktop = self.desktop('data', self.own)
+        desktop._observer_members = {'/usr/libexec/tuna-core-apps/guest.py': '9' * 64}
+        with self.modules, self.assertRaisesRegex(
+                RuntimeError, 'observers differ from admitted image/source.*'
+                              'before any application was assigned'):
+            desktop.run()
+
+    def test_failed_restoration_names_the_operation_and_its_cause(self):
+        for stopped in (False, True):
+            with self.subTest(consumer_failed_first=stopped):
+                desktop = self.desktop('data', (lambda domain: ()) if stopped else self.own)
+                answer = desktop.guest
+                evidence = {}
+
+                def guest_call(domain, operation, **arguments):
+                    if (domain, operation) == ('basic', 'cleanup'):
+                        raise RuntimeError('fixture still mounted:\n /run/x' + ' y' * 2000)
+                    return answer(domain, operation, **arguments)
+                desktop.guest = guest_call
+                desktop.retain = evidence.__setitem__
+                with self.modules, self.assertRaises(RuntimeError) as raised:
+                    desktop.run()
+                message = str(raised.exception)
+                self.assertIn('owned fixture restoration failed: '
+                              'basic cleanup: RuntimeError: fixture still mounted: /run/x', message)
+                self.assertEqual('Core matrix incomplete' in message, stopped)
+                self.assertNotIn('\n', message)
+                self.assertLess(len(message), 1500)
+                errors = evidence['core-apps-owned-fixture-retirement']['cleanup_errors']
+                self.assertEqual([row['operation'] for row in errors], ['cleanup'])
+                self.assertIn('fixture still mounted', errors[0]['failure_message'])
+
+    def test_leg_that_leaves_an_application_out_names_what_it_owed_and_completed(self):
+        desktop = self.desktop('system', lambda domain: self.own(domain)[:-1])
+        with self.modules, self.assertRaises(RuntimeError) as raised:
+            desktop.run()
+        owed, completed = str(raised.exception).split('; completed ')
+        self.assertIn('org.gnome.baobab', owed)
+        self.assertNotIn('org.gnome.baobab', completed)
+        self.assertIn('org.gnome.Logs', completed)
+
+    def test_one_line_is_one_bounded_line(self):
+        self.assertEqual(legs.one_line('a\n\tb  c', 5), 'a b c')
+        self.assertEqual(legs.one_line('abcdef', 5), 'abcde...')
 
     def test_desktop_requires_a_declared_leg(self):
         for leg in (None, 'everything'):
@@ -520,8 +588,11 @@ class Workflow(unittest.TestCase):
         # skips the whole consumer by its lane gate.
         selected = ("contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && "
                     "needs.select-lanes.outputs.core_apps == 'true'")
-        self.assertEqual(self.jobs['core-apps-image']['if'], selected)
-        self.assertEqual(self.jobs['core-apps-leg']['if'], selected)
+        # Each names its needs' results: the implicit success() would also
+        # need the schedule gate above select-lanes (#2105).
+        for name in ('core-apps-image', 'core-apps-leg'):
+            passed = ''.join(f"needs.{need}.result == 'success' && " for need in self.jobs[name]['needs'])
+            self.assertEqual(self.jobs[name]['if'], '${{ !cancelled() && ' + passed + selected + ' }}')
         self.assertEqual(self.jobs['native-core-apps']['if'], '${{ always() && ' + selected + ' }}')
         self.assertEqual(self.jobs['select-lanes']['outputs']['core_apps'],
                          '${{ steps.lanes.outputs.core_apps }}')
@@ -556,7 +627,15 @@ class Workflow(unittest.TestCase):
         self.assertIn("needs.native-core-apps.result == (needs.select-lanes.outputs.core_apps == 'true' "
                       "&& 'success' || 'skipped')", job['if'])
         for producer in job['needs']:
-            self.assertIn('needs.' + producer + '.result', job['if'])
+            if producer != 'package-proofs':
+                self.assertIn('needs.' + producer + '.result', job['if'])
+        # package-proofs runs several lanes (#2144): the ledger waits on the
+        # verdict of each one it cites, not on the job, which niri-parity,
+        # a lane it does not cite, can fail.
+        self.assertIn('package-proofs', job['needs'])
+        self.assertEqual(set(re.findall(r"needs\.package-proofs\.([\w.-]+) == 'success'", job['if'])),
+                         {'outputs.portal-security', 'outputs.remote-security', 'outputs.blur-parity',
+                          'outputs.session-restore-gtk'})
         check = next(step['run'] for step in job['steps'] if 'tuna-ledger check' in step.get('run', ''))
         self.assertIn('core=(--assertions ledger-in/native-core-apps/assertions.txt)', check)
         self.assertNotIn('receipt', check)
@@ -583,6 +662,86 @@ class Workflow(unittest.TestCase):
             self.assertFalse(passes('true', result), result)
         self.assertFalse(passes('true', 'success', core_apps_leg='failure'))
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
+
+    def test_sound_feedback_report_covers_every_report_only_gate(self):
+        job = self.jobs['sound-feedback-report']
+        self.assertEqual(job['name'], 'sound-feedback-report (report-only)')
+        step = self.step(job, 'Report gate result')
+        self.assertEqual(step['env'], {'REPORT': 'sound-feedback', 'GATE': 'V-SOUND-FEEDBACK'})
+        self.assertEqual((step['env']['GATE'],), vm_shell_gates.REPORT_ONLY_GATES)
+        self.assertNotIn('${{', step['run'])
+
+    def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
+        job = self.jobs['sound-feedback-report']
+        step = self.step(job, 'Report gate result')
+        fetch = next(step for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
+        # marlin-vm can fail before it uploads. The action has no input to
+        # tolerate a missing artifact and ignores unknown ones, so the step
+        # itself must let the report run and name the missing result.
+        self.assertIs(fetch.get('continue-on-error'), True)
+        download = fetch['with']
+        self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
+        report, gate = step['env']['REPORT'], step['env']['GATE']
+
+        def run_step(root):
+            summary = root / 'summary.md'
+            summary.unlink(missing_ok=True)
+            ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
+                                 env={**os.environ, **step['env'], 'GITHUB_STEP_SUMMARY': str(summary)},
+                                 capture_output=True, text=True, timeout=30)
+            return ran, summary.read_text() if summary.exists() else ''
+
+        def assert_reported(ran, summary, verdict):
+            # Release tooling needs every job of the run green, so a FAIL
+            # verdict is an annotation and a summary line, never a red job.
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            line = f'{gate} (report-only): {verdict}'
+            level = 'notice' if verdict.startswith('PASS') else 'warning'
+            lines = ran.stdout.splitlines()
+            self.assertTrue(any(out.startswith(line) for out in lines), ran.stdout)
+            annotations = [out for out in lines if out.startswith('::')]
+            self.assertEqual(len(annotations), 1, ran.stdout)
+            self.assertTrue(annotations[0].startswith(f'::{level}::{line}'), ran.stdout)
+            self.assertEqual(len(summary.splitlines()), 1, summary)
+            self.assertTrue(summary.startswith(line), summary)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # A failed download leaves no directory at all.
+            assert_reported(*run_step(Path(tmp)), 'FAIL result file missing')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gates_dir = root / download['path'] / 'download/shell-gates'
+            gates_dir.mkdir(parents=True)
+            # Another gate's passing result must never stand in for this one's.
+            (gates_dir / 'other-result.json').write_text('{"passed": true}')
+
+            def run_report(content=None, evidence=None):
+                for name, text in ((f'{report}-result.json', content), (f'{report}.json', evidence)):
+                    (gates_dir / name).unlink(missing_ok=True)
+                    if text is not None:
+                        (gates_dir / name).write_text(text)
+                return run_step(root)
+
+            cases = (
+                (json.dumps({'passed': True, 'detail': 'it worked'}), 'PASS it worked'),
+                (json.dumps({'passed': False, 'detail': 'it broke'}), 'FAIL it broke'),
+                # A detail must not start a workflow command of its own.
+                (json.dumps({'passed': False, 'detail': 'it broke\n::error::x'}), 'FAIL it broke ::error::x'),
+                (json.dumps({'passed': False, 'detail': 'lone \ud800'}), 'FAIL lone ?'),
+                ('{not json', 'FAIL could not read result:'),
+                ('[]', 'FAIL could not read result:'),
+                (None, 'FAIL result file missing'),
+            )
+            for content, verdict in cases:
+                # Evidence is only printed: absent or malformed, the verdict stands.
+                for evidence in (None, '{"peak": 4242}', '{broken evidence'):
+                    with self.subTest(content=content, evidence=evidence):
+                        ran, summary = run_report(content, evidence)
+                        assert_reported(ran, summary, verdict)
+                        self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
+                        if evidence is not None:
+                            self.assertIn(evidence, ran.stdout)
 
 
 if __name__ == '__main__':

@@ -15,12 +15,15 @@ import xml.etree.ElementTree as ET
 FRACTIONAL_DENOMINATOR = 120
 # tuna_shell_control::SCREENSHOT_NAMESPACE, the screenshot UI's layers.
 SCREENSHOT_NAMESPACE = "tuna-screenshot-ui"
+PIE_NAMESPACE = "tuna-pointer-a11y"
 # The marker client's colour (magenta, which the desktop never shows) and
 # how much of a capture it must cover: at least MARKER_MIN_SHARE of the
 # output showing it, at most MARKER_MAX_SHARE of one that does not.
 MARKER_RGB = (255, 0, 255)
 MARKER_MIN_SHARE = 0.05
 MARKER_MAX_SHARE = 0.005
+# How much of its own bounding box the marker fills (its corners may round).
+MARKER_MIN_FILL = 0.95
 
 
 def configfs_script(path, pipes):
@@ -391,6 +394,119 @@ def check_capture(label, size, marker_share, expected_size, marker_shown):
     return problems
 
 
+def color_box(pixels, width, height, rowstride, channels, rgb, tolerance=8):
+    """The bounding box [x, y, w, h] of a picture's pixels within
+    `tolerance` of `rgb` in every channel and the share of the box they
+    fill, or None without any."""
+    near = [bytes(abs(value - c) <= tolerance for value in range(256)) for c in rgb]
+    left, right, top, bottom, hits = width, -1, None, None, 0
+    for y in range(height):
+        row = pixels[y * rowstride:y * rowstride + width * channels]
+        # One byte per pixel, 1 where every channel matches.
+        mask = -1
+        for channel, table in enumerate(near):
+            mask &= int.from_bytes(row[channel::channels].translate(table), "big")
+        if not mask:
+            continue
+        matches = mask.to_bytes(width, "big")
+        left, right = min(left, matches.index(1)), max(right, matches.rindex(1))
+        top, bottom = y if top is None else top, y
+        hits += matches.count(1)
+    if top is None:
+        return None
+    box = [left, top, right - left + 1, bottom - top + 1]
+    return box, hits / (box[2] * box[3])
+
+
+# A magnifier check's `frame` is one output's place: {"offset": its global
+# logical origin, "scale", "size": its physical mode}.
+
+
+def expected_center(pointer, frame, mag):
+    """The zoom region's centre on one output with the pointer tracked
+    `centered`: the pointer in that output's own physical pixels, held
+    where the region of interest (the output over `mag`) stays inside it.
+    A pointer on another output leaves the edge nearest to it."""
+    return tuple(min(max((pointer[i] - frame["offset"][i]) * frame["scale"], frame["size"][i] / mag / 2),
+                     frame["size"][i] - frame["size"][i] / mag / 2) for i in (0, 1))
+
+
+def check_magnifier_regions(state, frames, mag, tolerance=1.0):
+    """The magnifier is on with one full-screen region per output of
+    `frames` ({connector: frame}), each over that output's own physical
+    pixels at factor `mag`, centred by `expected_center`."""
+    magnifier = state.get("magnifier") or {}
+    pointer = state.get("pointer_position")
+    if not magnifier.get("active") or not pointer:
+        return [f"the magnifier is not on: {magnifier}, pointer {pointer}"]
+    regions = magnifier.get("regions", {})
+    problems = []
+    if sorted(regions) != sorted(frames):
+        problems.append(f"zoom regions on {sorted(regions)}, not one on each of {sorted(frames)}")
+    for name in sorted(set(regions) & set(frames)):
+        region, frame = regions[name], frames[name]
+        if region["viewport"] != [0, 0, *frame["size"]]:
+            problems.append(f"{name}'s region covers {region['viewport']}, not its own {frame['size']}")
+        if abs(region["mag"] - mag) > 1e-6:
+            problems.append(f"{name} is magnified {region['mag']} times, not {mag}")
+        want = expected_center(pointer, frame, mag)
+        if any(abs(got - w) > tolerance for got, w in zip(region["center"], want)):
+            problems.append(f"{name}'s region is centred on {region['center']}, not {list(want)} "
+                            f"(pointer {pointer})")
+    return problems
+
+
+def check_magnifier_off(state):
+    magnifier = state.get("magnifier") or {}
+    if magnifier.get("active") is not False or magnifier.get("regions"):
+        return [f"the magnifier is not off: {magnifier}"]
+    return []
+
+
+def marker_rect(rect, frame, center=None, mag=1):
+    """Where a window at `rect` (global logical) shows on an output, in
+    its physical pixels [x, y, w, h] cut to the output, or None: through
+    the region centred on `center` at `mag`, else unmagnified."""
+    edges = []
+    for i in (0, 1):
+        size = frame["size"][i]
+        # ZoomView::origin (crates/compositor/src/magnifier.rs): where
+        # the output's unmagnified corner lands, a whole pixel.
+        origin = 0 if center is None else math.floor(size / 2 - center[i] * mag + 0.5)
+        start = origin + (rect[i] - frame["offset"][i]) * frame["scale"] * mag
+        end = start + rect[i + 2] * frame["scale"] * mag
+        edges.append((max(round(start), 0), min(round(end), size)))
+    (left, right), (top, bottom) = edges
+    if right <= left or bottom <= top:
+        return None
+    return [left, top, right - left, bottom - top]
+
+
+def check_marker_box(label, size, found, frame, want, tolerance=4):
+    """A capture has the output's physical size and holds the marker
+    (`found`, from `color_box`) filling `want` (from `marker_rect`), each
+    edge within `tolerance` pixels; no marker pixel when `want` is None."""
+    problems = []
+    if tuple(size) != tuple(frame["size"]):
+        problems.append(f"{label}: saved {size[0]}x{size[1]}, not the output's "
+                        f"{frame['size'][0]}x{frame['size'][1]}")
+    if want is None or found is None:
+        if want is not None:
+            problems.append(f"{label}: no marker, not one at {want}")
+        elif found is not None:
+            problems.append(f"{label}: marker pixels at {found[0]} of the other output")
+        return problems
+    box, fill = found
+
+    def edges(r):
+        return r[0], r[1], r[0] + r[2], r[1] + r[3]
+    if any(abs(got - w) > tolerance for got, w in zip(edges(box), edges(want))):
+        problems.append(f"{label}: the marker is at {box}, not {want}")
+    if fill < MARKER_MIN_FILL:
+        problems.append(f"{label}: the marker fills {fill:.0%} of {box}, under {MARKER_MIN_FILL:.0%}")
+    return problems
+
+
 # workspaceAnimation.js WORKSPACE_SPACING (crates/compositor/src/workspace_slide.rs).
 SLIDE_SPACING = 100
 
@@ -558,4 +674,120 @@ def check_popup_on(state, output, namespace="tuna-workspace-popup"):
         origin = output in outs and overlap([rect[0], rect[1], 1, 1], outs[output]["rect"]) == 1
         if where != output or not origin:
             problems.append(f"the popup at {rect} is on {where}, not {output}")
+    return problems
+
+
+def swipe_problems(state, home):
+    """Problems unless the shell holds a sideways touchpad swipe while
+    `home` is still the active workspace."""
+    swipe = state.get("touchpad_swipe") or {}
+    problems = []
+    if not swipe.get("active") or swipe.get("orientation") != "horizontal":
+        problems.append(f"no sideways swipe is held: {swipe}")
+    if state.get("active_workspace") != home:
+        problems.append(f"workspace {state.get('active_workspace')} is active mid-swipe, not {home}")
+    return problems
+
+
+def check_swipe_ignored(state, home):
+    """A held sideways swipe that no tracker takes (over a secondary
+    monitor with workspaces only on the primary, workspaceAnimation.js:
+    509-512 and workspacesView.js:961-962): the shell holds the fingers,
+    and neither the desktop's strip nor the overview's workspaces move."""
+    problems = swipe_problems(state, home)
+    flight = state.get("workspace_slide", {}).get("in_flight")
+    if flight is not None:
+        problems.append(f"the workspace strip moved: {flight}")
+    scroll = (state.get("overview_motion") or {}).get("scroll")
+    if scroll is not None:
+        problems.append(f"the overview's workspaces moved: {scroll}")
+    return problems
+
+
+def check_swipe_held(state, home, moved, still=(), rtl=False):
+    """A held swipe towards the next workspace draws the strip part way.
+    `moved` maps window ids on `home` to their output's width: each is
+    drawn shifted by the swipe's share of that width plus GNOME's
+    spacing, leftwards, or rightwards in a right-to-left session. Windows
+    in `still` stay in place."""
+    problems = swipe_problems(state, home)
+    flight = state.get("workspace_slide", {}).get("in_flight")
+    if not flight or not flight.get("following"):
+        return problems + [f"the strip does not follow the fingers: {flight}"]
+    travel = flight["position"] - flight["strip"].index(home)
+    if not 0.1 < travel < 0.9:
+        problems.append(f"the strip is {travel:.2f} workspaces towards the next one, not part way")
+    drawn = flight.get("window_dx", {})
+    for wid, width in moved.items():
+        want = travel * (width + SLIDE_SPACING) * (1 if rtl else -1)
+        got = drawn.get(str(wid))
+        if got is None or abs(got - want) > 2:
+            problems.append(f"window {wid} is drawn {got} px off, not {want:.0f}")
+    for wid in still:
+        if drawn.get(str(wid)) != 0:
+            problems.append(f"window {wid} is drawn {drawn.get(str(wid))} px off, not in place")
+    return problems
+
+
+def check_row_right_to_left(state, key, count):
+    """The overview's `key` (`workspace_cards` or `thumbnails`) shows at
+    least `count` workspaces, each left of the one before it."""
+    row = sorted((c["workspace"], c["rect"][0]) for c in state.get(key, []))
+    if len(row) < count:
+        return [f"{key} shows {len(row)} workspaces, not {count}: {row}"]
+    if any(b[1] >= a[1] for a, b in zip(row, row[1:])):
+        return [f"{key} does not run right to left: {row}"]
+    return []
+
+
+def card_x(state, workspace):
+    """Where the overview draws `workspace`'s card, or None."""
+    return next((c["rect"][0] for c in state.get("workspace_cards", []) if c["workspace"] == workspace), None)
+
+
+def check_overview_swipe_right_to_left(state, home, rest_x):
+    """A held swipe towards the next workspace in a right-to-left
+    overview: the cards run right to left and `home`'s, at `rest_x`
+    before the swipe, has moved right."""
+    problems = swipe_problems(state, home)
+    scroll = (state.get("overview_motion") or {}).get("scroll") or {}
+    if not scroll.get("held") or not 0.1 < scroll["position"] - scroll["workspaces"].index(home) < 0.9:
+        problems.append(f"the overview's workspaces are not held part way: {scroll}")
+    problems += check_row_right_to_left(state, "workspace_cards", 2)
+    problems += check_row_right_to_left(state, "thumbnails", 3)
+    x = card_x(state, home)
+    if x is None or x <= rest_x:
+        problems.append(f"workspace {home}'s card is at {x}, not right of {rest_x}")
+    return problems
+
+
+def check_pie(state, output, threshold=10):
+    """GNOME's pie timer is a layer on the pointer's output, centred on
+    where the dwell began: at most `threshold` (the dwell-threshold
+    default) from the pointer, or the dwell would have been cancelled."""
+    problems = check_popup_on(state, output, PIE_NAMESPACE)
+    pos = state.get("pointer_position")
+    if not pos:
+        return problems + ["no pointer position"]
+    for layer in state.get("layers", []):
+        if layer.get("namespace") == PIE_NAMESPACE:
+            x, y, w, h = layer["rect"]
+            # One pixel for rounding the position to the layer's margins.
+            if math.hypot(x + w / 2 - pos[0], y + h / 2 - pos[1]) > threshold + 1:
+                problems.append(f"the pie timer at {layer['rect']} is not centred on the pointer at {pos}")
+    return problems
+
+
+def check_gesture_crosshair(state, output):
+    """While hover click reads a gesture's direction on `output`, the
+    drawn cursor is the gesture's crosshair, not a client's."""
+    problems = []
+    if not ((state.get("input_aids") or {}).get("pointer") or {}).get("gesture"):
+        problems.append("no gesture is being read")
+    cursor = state.get("cursor") or {}
+    if (cursor.get("name"), cursor.get("source")) != ("crosshair", "gesture"):
+        problems.append(f"the cursor is {cursor.get('name')} from {cursor.get('source')}, not the gesture's crosshair")
+    pos = state.get("pointer_position")
+    if not pos or output_overlapping_most([pos[0], pos[1], 1, 1], state) != output:
+        problems.append(f"the pointer at {pos} is not on {output}")
     return problems

@@ -308,6 +308,7 @@ Each interface checks its caller itself. The main policies:
 | `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-gtk/src/shell_dbus.rs:27-31`, `374-378`). |
 | `org.gnome.Shell.NetworkAgent` (system bus) | GTK shell | Only NetworkManager's current unique owner ([network agent](network-agent.md)). |
 | `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED (`shell-gtk/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
+| `org.tunaos.portal.Accounts` | `tuna-portal-accounts` | Caller identified from `/proc/<pid>/root/.flatpak-info`. A Flatpak app needs a consent grant, kept in the permission store, for the person's identity; a process outside a sandbox is not asked. No reply carries a token or private key (`crates/portal-accounts/src/core.rs`). |
 | `org.freedesktop.impl.portal.Access` | shell (`org.freedesktop.impl.portal.desktop.tuna`) | Always answers "cancelled", so the requester is refused (`shell-host/src/lockdown.rs:66-83`). |
 
 Neither `UNRESTRICTED` variable is set by the packaged session
@@ -420,11 +421,12 @@ UI classification remain required for both legs.
   Ctrl, Alt or Super, or a media, function or similar key alone. A caller
   cannot grab the keys people type with (`shell_dbus.rs`,
   `caller_may_grab`).
-- **Tuna extensions are not OS-sandboxed.** v1 bounds what an extension
+- **Most Tuna extensions are not OS-sandboxed.** v1 bounds what an extension
   can do to the shell (capabilities, sizes, rates, heartbeat, restart
   budget) and strips display and control variables from its environment.
-  It does not restrict the extension's own filesystem or network access,
-  which is that of the user ([extensions](extensions.md#process-environment)).
+  Only a manifest with a `[sandbox]` table (in-tree: Power Status and
+  Syncthing) also restricts the extension's own filesystem and TCP access;
+  otherwise that is the user's ([extensions](extensions.md#sandbox)).
   Anyone who can write `~/.local/share/tuna/extensions` can already run
   code as the user; `disable-user-extensions` turns those manifests off.
 - **Legacy extension sandbox is in-process.** The Rhai engine sets an operation

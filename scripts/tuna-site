@@ -23,6 +23,7 @@ needed only when there are images to measure. See docs/site.md.
 import argparse
 import datetime
 import fnmatch
+import functools
 import html
 import json
 import math
@@ -191,20 +192,55 @@ def from_main(run, repo):
             and run.get("head_branch") == "main" and run.get("event") in MAIN_EVENTS)
 
 
-def newest_artifact(get, repo, workflow, name, runs=20):
+def listed(get, path, key):
+    """Yield the rows under KEY of every page of the listing PATH, lazily.
+
+    Ten pages of 100 are all the API serves of a filtered run listing, so a
+    caller that may need more runs splits its search (run_windows).
+    """
+    for page in range(1, 11):
+        rows = get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}").get(key, [])
+        yield from rows
+        if len(rows) < 100:
+            return
+
+
+def run_windows(today=None):
+    """The `created` filters that cover every run still holding artifacts, newest first.
+
+    Runs created over 120 days ago hold nothing: an artifact is kept 90 days
+    at most, and a run can be re-run for 30. One search serves 1000 runs, so
+    each covers seven days: main has had 70 merges in a day.
+    """
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    oldest = today - datetime.timedelta(days=120)
+    since = today - datetime.timedelta(days=6)
+    windows = [f"%3E%3D{since}"]
+    while since > oldest:
+        until = since - datetime.timedelta(days=1)
+        since = max(oldest, until - datetime.timedelta(days=6))
+        windows.append(f"{since}..{until}")
+    return windows
+
+
+def newest_artifact(get, repo, workflow, name, windows=None):
     """The newest successful main run of WORKFLOW holding unexpired NAME.
 
     GET(path) returns decoded JSON. Returns (run, artifact) or (None, None).
+    Reads as many pages of runs as it takes: light pushes and the nightlies
+    ci.yml skips succeed without artifacts, and any number of them can
+    follow the run that holds NAME. WINDOWS are the `created` filters to
+    search, newest first; by default all of run_windows().
     """
-    listing = get(f"repos/{repo}/actions/workflows/{workflow}/runs"
-                  f"?branch=main&status=success&per_page={runs}")
-    for run in listing.get("workflow_runs", []):
-        if not from_main(run, repo):
-            continue
-        artifacts = get(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100&name={name}")
-        for artifact in artifacts.get("artifacts", []):
-            if artifact.get("name") == name and not artifact.get("expired"):
-                return run, artifact
+    for created in windows or run_windows():
+        for run in listed(get, f"repos/{repo}/actions/workflows/{workflow}/runs"
+                               f"?branch=main&status=success&created={created}", "workflow_runs"):
+            if not from_main(run, repo):
+                continue
+            # Not filtered by name, so that fetch's searches share the answer.
+            for artifact in listed(get, f"repos/{repo}/actions/runs/{run['id']}/artifacts", "artifacts"):
+                if artifact.get("name") == name and not artifact.get("expired"):
+                    return run, artifact
     return None, None
 
 
@@ -251,31 +287,39 @@ def source_record(workflow, run, artifact):
     }
 
 
-def fetch(out, repo, token, get=None, fetch_zip=None):
+def fetch(out, repo, token, get=None, fetch_zip=None, today=None):
     """Fetch every artifact in ARTIFACTS into OUT; never raises for a missing one."""
-    get = get or (lambda path: api_json(path, token))
+    # Cached: each search reads the same runs, and one for a missing artifact
+    # reads them all, while GITHUB_TOKEN allows 1000 requests an hour.
+    get = functools.cache(get or (lambda path: api_json(path, token)))
     fetch_zip = fetch_zip or (lambda artifact, path: download(
         f"{API}/repos/{repo}/actions/artifacts/{artifact['id']}/zip", token, path))
     out.mkdir(parents=True, exist_ok=True)
     sources = {}
-    for key, (workflow, name, globs) in ARTIFACTS.items():
-        try:
-            run, artifact = newest_artifact(get, repo, workflow, name)
-            if run is None:
-                sources[key] = {"workflow": workflow, "artifact": name,
-                                "missing": "no successful main run still holds it"}
+    # One window at a time for every artifact, so that the search for a missing
+    # one cannot spend the requests that fetch what newer runs still hold.
+    for created in run_windows(today):
+        for key, (workflow, name, globs) in ARTIFACTS.items():
+            if key in sources:
                 continue
-            with tempfile.TemporaryDirectory() as tmp:
-                archive = Path(tmp) / "artifact.zip"
-                fetch_zip(artifact, archive)
-                dest = out / key
-                shutil.rmtree(dest, ignore_errors=True)
-                members = extract_members(archive, globs, dest)
-            record = source_record(workflow, run, artifact)
-            record["members"] = members
-            sources[key] = record
-        except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
-            sources[key] = {"workflow": workflow, "artifact": name, "missing": f"fetch failed: {error}"}
+            try:
+                run, artifact = newest_artifact(get, repo, workflow, name, [created])
+                if run is None:
+                    continue
+                with tempfile.TemporaryDirectory() as tmp:
+                    archive = Path(tmp) / "artifact.zip"
+                    fetch_zip(artifact, archive)
+                    dest = out / key
+                    shutil.rmtree(dest, ignore_errors=True)
+                    members = extract_members(archive, globs, dest)
+                record = source_record(workflow, run, artifact)
+                record["members"] = members
+                sources[key] = record
+            except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError, ValueError) as error:
+                sources[key] = {"workflow": workflow, "artifact": name, "missing": f"fetch failed: {error}"}
+    for key, (workflow, name, _) in ARTIFACTS.items():
+        sources.setdefault(key, {"workflow": workflow, "artifact": name,
+                                 "missing": "no successful main run still holds it"})
         print(f"{key}: {sources[key].get('missing') or sources[key]['run_url']}", file=sys.stderr)
     (out / "sources.json").write_text(json.dumps(sources, indent=1, sort_keys=True) + "\n")
     return sources

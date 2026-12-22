@@ -126,6 +126,7 @@ mod focus_selection;
 pub mod fprintd;
 pub mod frame_timing;
 pub mod gdm_reauth;
+pub mod gpu_reset;
 mod grid_trace;
 pub mod icc;
 pub mod idle_monitor;
@@ -237,6 +238,8 @@ pub mod x11_frames;
 mod x11_icons;
 #[cfg(feature = "xwayland")]
 pub mod x11_interop;
+#[cfg(feature = "xwayland")]
+pub(crate) mod x11_selection;
 pub mod xdg_session;
 pub mod xwayland;
 #[cfg(feature = "xwayland")]
@@ -332,6 +335,9 @@ pub struct State {
     /// Outputs a fullscreen window covers: their top bar is not drawn or
     /// hit (#1894, [`State::set_fullscreen_outputs`]).
     pub(crate) fullscreen_outputs: Vec<String>,
+    /// The top bar is to be hidden on every output while not in use
+    /// ([`State::set_top_bar_hidden`], [`State::top_bar_out_of_view`]).
+    pub(crate) top_bar_hidden: bool,
     /// Ids of `wl_surface`s whose layer-shell role was destroyed.
     /// Smithay 0.7 keeps validating them on commit against reset
     /// (unanchored, zero size) state and kills the client; see
@@ -409,6 +415,9 @@ pub struct State {
     /// `reconcile` drain (xwayland feature only).
     #[cfg(feature = "xwayland")]
     pub(crate) x11_events: Vec<crate::xwayland::X11ManagerEvent>,
+    /// The selections shared with X11 clients (xwayland feature only).
+    #[cfg(feature = "xwayland")]
+    pub(crate) x11_selections: x11_selection::X11Selections,
     /// XWayland shell global backing X11 surface association
     /// (xwayland feature only; kept alive for the global).
     #[cfg(feature = "xwayland")]
@@ -1067,8 +1076,9 @@ impl OutputHandler for State {}
 /// focus (see [`State::sync_selection_focus`]). Compositor-provided
 /// clipboard selections are a RemoteDesktop session's (SetSelection)
 /// and the clipboard manager's retained copy of a gone client's
-/// selection; [`clipboard_manager::CompositorSelection`] tells them
-/// apart. Drag-and-drop pointer grabs are not served yet.
+/// selection, and either selection may be an X11 client's
+/// (`x11_selection`); [`clipboard_manager::CompositorSelection`] tells
+/// them apart. Drag-and-drop pointer grabs are not served yet.
 impl SelectionHandler for State {
     type SelectionUserData = clipboard_manager::CompositorSelection;
 
@@ -1078,6 +1088,11 @@ impl SelectionHandler for State {
         source: Option<smithay::wayland::selection::SelectionSource>,
         _seat: Seat<Self>,
     ) {
+        // A cleared clipboard reaches X11 from `retain_clipboard`.
+        #[cfg(feature = "xwayland")]
+        if source.is_some() || ty == smithay::wayland::selection::SelectionTarget::Primary {
+            self.offer_selection_to_x11(ty, source.as_ref().map(|source| source.mime_types()));
+        }
         if ty == smithay::wayland::selection::SelectionTarget::Clipboard {
             // A cleared clipboard reaches the remote sessions from
             // `retain_clipboard`, which may take it over first.
@@ -1108,6 +1123,11 @@ impl SelectionHandler for State {
         _seat: Seat<Self>,
         user_data: &clipboard_manager::CompositorSelection,
     ) {
+        #[cfg(feature = "xwayland")]
+        if *user_data == clipboard_manager::CompositorSelection::X11 {
+            self.read_x11_selection(ty, mime_type, fd);
+            return;
+        }
         if ty != smithay::wayland::selection::SelectionTarget::Clipboard {
             return;
         }
@@ -1121,6 +1141,8 @@ impl SelectionHandler for State {
             clipboard_manager::CompositorSelection::History(id) => {
                 self.serve_clipboard_history(id, &mime_type, fd);
             }
+            // Read above; never set without the xwayland feature.
+            clipboard_manager::CompositorSelection::X11 => {}
         }
     }
 }
@@ -1296,11 +1318,8 @@ impl State {
             // Positioners are relative to the parent's window geometry,
             // which is exactly the window rect the manager tracks.
             *window_loc
-        } else if let Some((_, (x, y), _)) = crate::layer::layer_layout(self)
-            .into_iter()
-            .find(|(s, _, _)| *s == parent)
-        {
-            (x, y).into()
+        } else if let Some(origin) = crate::layer::layer_origin(self, &parent) {
+            origin.into()
         } else {
             return;
         };
@@ -1620,6 +1639,7 @@ impl State {
             clipboard_history: Default::default(),
             panel_surfaces: Vec::new(),
             fullscreen_outputs: Vec::new(),
+            top_bar_hidden: false,
             dead_layer_surfaces: std::collections::HashSet::new(),
             committed: Default::default(),
             popups: smithay::desktop::PopupManager::default(),
@@ -1646,6 +1666,8 @@ impl State {
             xwm: None,
             #[cfg(feature = "xwayland")]
             x11_events: Vec::new(),
+            #[cfg(feature = "xwayland")]
+            x11_selections: Default::default(),
             #[cfg(feature = "xwayland")]
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<State>(
                 dh,
@@ -1977,7 +1999,7 @@ impl State {
                 _ => true,
             };
         triggers.set_client_drag(client_drag);
-        triggers.feed_on_outputs(
+        let action = triggers.feed_on_outputs(
             input,
             overview_open,
             pointer,
@@ -1987,24 +2009,36 @@ impl State {
                     entry.primary,
                 )
             }),
-        )
+        );
+        // A press acts on the Activities button, which a hidden bar lacks.
+        let press = matches!(
+            input,
+            crate::windows::ManagerInput::Button { .. }
+                | crate::windows::ManagerInput::TouchDown { .. }
+        );
+        if press && self.top_bar_out_of_view() {
+            return crate::windows::TriggerAction::None;
+        }
+        action
     }
 
-    /// Whether `pointer` is on the primary output's Activities control.
+    /// Whether `pointer` is on the primary output's Activities control;
+    /// never while the top bar is hidden.
     pub fn overview_activities_at(
         &self,
         triggers: &crate::windows::TriggerState,
         pointer: smithay::utils::Point<f64, smithay::utils::Logical>,
     ) -> bool {
-        triggers.activities_at(
-            pointer,
-            self.outputs.iter().map(|entry| {
-                (
-                    smithay::utils::Rectangle::new(entry.loc.into(), entry.size),
-                    entry.primary,
-                )
-            }),
-        )
+        !self.top_bar_out_of_view()
+            && triggers.activities_at(
+                pointer,
+                self.outputs.iter().map(|entry| {
+                    (
+                        smithay::utils::Rectangle::new(entry.loc.into(), entry.size),
+                        entry.primary,
+                    )
+                }),
+            )
     }
 
     /// Bounding logical desktop dimensions, independent of the primary output.
@@ -2233,6 +2267,12 @@ impl TestCompositor {
         let shown = crate::frame_timing::drawn_roots(&self.state, manager, false);
         let inhibited = self.state.idle_inhibited(&shown);
         self.state.protocols.idle_notifier.tick(now, inhibited);
+    }
+
+    /// The cursor the compositor would draw now, from the client's request
+    /// and pointer focus, with no grab (#1895).
+    pub fn resolved_cursor(&self) -> cursor::Pointer {
+        cursor::Pointer::resolve(&self.state.cursor_image, None, self.state.pointer_focused())
     }
 
     /// Seat capability handles for native protocol fixtures.

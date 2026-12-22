@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Compare the two sides' 24-close-dialog frames (P-WM-11, #1035).
+#
+# Usage: tuna-close-dialog-compare GNOME_DIR TUNA_DIR OUT_DIR
+#
+# Runs tuna-parity-compare.py on the whole frame and on the hung window's
+# rectangle, read from each side's state JSON. When the two rectangles
+# differ it says so and compares the crop at both. The table and the
+# rectangles go to stdout, OUT_DIR/comparison.txt and, in GitHub Actions,
+# the step summary. It measures and reports; it judges no threshold.
+set -euo pipefail
+[ $# -eq 3 ] || { sed -n '4p' "$0" >&2; exit 2; }
+HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
+gnome="$1" tuna="$2" out="$3"
+state=24-close-dialog
+# rect FILE FILTER: the one window FILTER picks, as x,y,w,h.
+rect() {
+    jq -er "[.windows[] | select($2) | .rect] | if length == 1 then .[0] | map(tostring) | join(\",\") else null end" "$1" || {
+        echo "tuna-close-dialog-compare: $1 does not hold exactly one hung window" >&2
+        return 1
+    }
+}
+gnome_rect="$(rect "$gnome/$state.state.json" '.title == "Hung"')"
+tuna_rect="$(rect "$tuna/$state.json" '.app_id == "tuna-test-hung"')"
+specs=("$state" "$state:$gnome_rect")
+mkdir -p "$out"
+{
+    echo "Hung window (x,y,w,h): GNOME 51 $gnome_rect, Tuna Desktop $tuna_rect"
+    if [ "$gnome_rect" != "$tuna_rect" ]; then
+        echo "The window rectangles DIFFER: the crop is compared at both."
+        specs+=("$state:$tuna_rect")
+    fi
+    # The system Python: it has the distribution's Pillow.
+    "${TUNA_COMPARE_PYTHON:-/usr/bin/python3}" "$HERE/tuna-parity-compare.py" "$gnome" "$tuna" "$out" "${specs[@]}"
+} | tee "$out/comparison.txt"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+        echo '### "Not responding" dialog: GNOME 51 and Tuna Desktop'
+        echo '```'
+        cat "$out/comparison.txt"
+        echo '```'
+    } >>"$GITHUB_STEP_SUMMARY"
+fi

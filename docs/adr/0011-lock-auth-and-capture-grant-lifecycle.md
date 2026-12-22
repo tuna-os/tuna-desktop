@@ -237,7 +237,8 @@ active grant today; one is being built (F2, risk L13).
   call checks `owns_session` (`capture_security.rs`; `mutter.rs`,
   `session_owner`; `mutter/remote_desktop.rs`, `RemoteSession::admitted`;
   `mutter/input_capture.rs`, `CaptureSession::admitted`).
-  `PipeWireStreamAdded` is sent only to the owner.
+  `PipeWireStreamAddedV2` and `PipeWireStreamAdded` are sent only to the
+  owner.
 - `Start` is single-use for sessions and streams. A stream added after
   Start waits for its own `Stream.Start`, as in Mutter (`mutter.rs`,
   `Session::add_stream`, `start_streams`, `Stream::begin`).

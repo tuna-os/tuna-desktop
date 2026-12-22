@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// The schemas [`input_settings`] reads, in the order of its slice.
-pub const INPUT_SCHEMAS: [&str; 14] = [
+pub const INPUT_SCHEMAS: [&str; 15] = [
     "org.gnome.desktop.input-sources",
     "org.gnome.desktop.peripherals.keyboard",
     "org.gnome.desktop.peripherals.touchpad",
@@ -26,6 +26,7 @@ pub const INPUT_SCHEMAS: [&str; 14] = [
     "org.gnome.desktop.peripherals.trackball",
     "org.gnome.desktop.peripherals.pointingstick",
     TOUCHSCREEN_SCHEMA,
+    CORNER_TILING_SCHEMA,
 ];
 /// GNOME's keyboard accessibility schema.
 pub const KEYBOARD_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.keyboard";
@@ -33,6 +34,8 @@ pub const KEYBOARD_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.keyboard";
 pub const MOUSE_A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.mouse";
 /// gnome-settings-daemon's touchscreen schema (orientation lock).
 pub const TOUCHSCREEN_SCHEMA: &str = "org.gnome.settings-daemon.peripherals.touchscreen";
+/// Tuna's opt-in quarter tiling preference.
+pub const CORNER_TILING_SCHEMA: &str = "org.tuna.shell.wm";
 
 /// Tuna's colour-vision filter schema (#1643): `enabled` and `filter`.
 pub const COLOR_FILTER_SCHEMA: &str = "org.tuna.shell.color-filter";
@@ -216,6 +219,11 @@ pub fn input_settings(all: &[Option<gio::Settings>], right_to_left: bool) -> Inp
         out.cursor_theme = iface.string("cursor-theme").to_string();
         out.cursor_size = u32::try_from(iface.int("cursor-size")).unwrap_or(0);
         out.locate_pointer = iface.boolean("locate-pointer");
+    }
+    if let Some(wm) = get(14) {
+        if has(wm, "corner-tiling") {
+            out.workspace_policy.corner_tiling = wm.boolean("corner-tiling");
+        }
     }
     out.right_to_left = right_to_left;
     out.motion = motion_policy(get(4), get(5));
@@ -504,5 +512,48 @@ mod pointer_tests {
         assert_eq!(dwell_direction("none"), None);
         assert_eq!(pointer_aids(None), PointerAids::default());
         assert_eq!(keyboard_aids(None), KeyboardAids::default());
+    }
+}
+
+#[cfg(test)]
+mod corner_tiling_tests {
+    use super::*;
+
+    /// The shipped schema, compiled, reaches `WorkspacePolicy` (#1644).
+    #[test]
+    fn corner_tiling_is_read_from_org_tuna_shell_wm() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        let status = std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status()
+            .expect("glib-compile-schemas");
+        assert!(status.success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let all: Vec<Option<gio::Settings>> = INPUT_SCHEMAS
+            .iter()
+            .map(|id| {
+                let schema = source.lookup(id, false)?;
+                Some(gio::Settings::new_full(&schema, Some(&backend), None))
+            })
+            .collect();
+        let corner_tiling = || input_settings(&all, false).workspace_policy.corner_tiling;
+        assert!(!corner_tiling(), "off by default, as GNOME 51");
+
+        let at = INPUT_SCHEMAS
+            .iter()
+            .position(|id| *id == CORNER_TILING_SCHEMA)
+            .unwrap();
+        all[at]
+            .as_ref()
+            .expect("org.tuna.shell.wm ships")
+            .set_boolean("corner-tiling", true)
+            .unwrap();
+        assert!(corner_tiling());
     }
 }

@@ -102,19 +102,35 @@ After=gnome-session-manager.target
 Requisite=gnome-session-initialized.target
 PartOf=gnome-session-initialized.target
 Before=gnome-session-initialized.target
+AssertEnvironment=XDG_SESSION_TYPE=wayland
+AssertEnvironment=RUNNING_UNDER_GDM=true
 
 [Service]
 Slice=session.slice
-Type=notify
+Type=simple
 ExecStart=/usr/bin/tuna-compositor --greeter
 ExecStopPost=-systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY
 Restart=no
 TimeoutStopSec=5
+OOMScoreAdjust=-1000
 ```
 
-`Type=notify`: in greeter mode the compositor sends `READY=1` to
-`NOTIFY_SOCKET` once, when the greeter's layer first maps (`G-GREETER-READY`),
-so the settings daemon plugins start after the login screen is up.
+`AssertEnvironment=RUNNING_UNDER_GDM=true` keeps the greeter out of user
+sessions (for instance, if GDM falls back to `gnome-login` when an
+account's saved desktop was removed and `FallbackSession` was not set).
+GDM sets that variable only for its greeter and initial-setup sessions.
+A failed assertion does not trigger the service's own `OnFailure=`;
+instead, the drop-in `share/greeter/gnome-login.session.conf` makes
+`gnome-session@gnome-login.target` `Requires=tuna-greeter.service`, so
+the failure propagates to the target, whose
+`OnFailure=gnome-session-shutdown.target` ends the mistaken session at
+once. GDM does not retry the automatic login, and the user lands on the
+real greeter. `tuna-initial-setup.service` carries the same
+`AssertEnvironment` guards. `tuna-compositor --greeter` writes
+`READY=1` to `NOTIFY_SOCKET` once, when the greeter's layer first maps
+(`G-GREETER-READY`), but the unit is `Type=simple`, so systemd does not
+wait for it: units ordered after the greeter start once it is launched,
+not once the login screen is up.
 
 ### GNOME Initial Setup (#1430, #1442)
 
@@ -436,8 +452,11 @@ moved to `userVerifier.js` and the auth services):
   and per-begin re-authentication channels, calls in order),
   `conversation.rs` (`ShellUserVerifier` and the auth services as the
   machine's `Host`: mechanisms, SSSD's JSON, ChoiceList), `auth_ui.rs`
-  (choice list, button, web login dialog with QR code), `timed_login.rs`,
-  `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens),
+  (button, web login dialog with QR code, and the choice list of
+  `crates/auth-prompt/src/choice_list.rs`, shared with the lock screen),
+  `timed_login.rs`,
+  `conflict.rs`, `logind.rs`, `smartcard.rs` (gsd-smartcard tokens; in
+  `crates/auth-prompt`, shared with the lock screen),
   `accounts.rs` (AccountsService list), `sessions.rs` (libgdm's session
   enumeration), `main.rs` (layer-shell window, pages, Login Options). The
   chrome around the prompt (`chrome.rs`): `input.rs` (input settings and
@@ -452,7 +471,8 @@ moved to `userVerifier.js` and the auth services):
 - The AuthPrompt machine gained GNOME's non-entry steps (`Ask`: choice
   list, button, web login, answered through the same query sequence),
   `cancel_requested`, soft `restart`, and the entry area's visibility
-  (`clear()` hides it until a question); the lock screen ignores them.
+  (`clear()` hides it until a question); of these the lock screen uses
+  the choice list.
 - `crates/osk` (`tuna-osk`): GNOME's on-screen keyboard, shared with the
   shell; the login screen uses its `PromptKeyboard`, which edits only the
   prompt, and GNOME Initial Setup's panel its `SessionKeyboard`, the
@@ -686,7 +706,13 @@ Super+Alt+S then stops it and starts it again.
   own limits apply; text consoles remain).
 - GDM channel closed: the greeter asks for a new channel at once, then
   every second until it gets one; the begin owed a result is denied and the
-  prompt begins again on the new channel (`G-GREETER-RECONNECT`).
+  prompt begins again on the new channel (`G-GREETER-RECONNECT`). If
+  `OpenSession` fails with `AccessDenied` (a non-greeter session), the
+  greeter exits non-zero at once without retrying (`G-GREETER-ACCESS-DENIED`).
+- Unoffered default session: if `DefaultSessionNameChanged` names a
+  session not offered in Login Options (e.g. a removed desktop or
+  `gnome-greeter`), the greeter selects `tuna` (or the sole offered session)
+  via `SelectSession` (`G-GREETER-FALLBACK-SESSION`).
 - Login: `VerificationComplete` → `SessionOpened` →
   `StartSessionWhenReady`; GDM starts the user session and stops the greeter
   session (SIGTERM to its process group).
@@ -700,9 +726,9 @@ Super+Alt+S then stops it and starts it again.
 | Wrong password: GDM's problem shown, retry, `allowed-failures` back to the list | yes | yes | G-GREETER-WRONG-PASSWORD, G-GREETER-GIVE-UP, G-GREETER-POLICY; cargo: `a_host_done_trying_gives_up_once_the_problem_is_read`, `failure_then_stop_is_one_denied_result_and_counts` |
 | "Not listed?" username entry | yes | yes | G-GREETER-NOT-LISTED; cargo: `a_typed_username_is_trimmed_and_matched_to_the_list` |
 | Caps-lock warning under a secret question ("Caps lock is on") | yes | yes | G-GREETER-CAPS-LOCK; cargo: `the_caps_lock_warning_belongs_to_secret_questions` |
-| Session type in Login Options, `DefaultSessionNameChanged` | yes | yes (re-selected after GDM resets) | G-GREETER-SESSION; cargo: `sessions::tests::*` |
+| Session type in Login Options, `DefaultSessionNameChanged` | yes | yes (re-selected after GDM resets; falls back to `tuna` when announced default is unoffered) | G-GREETER-SESSION, G-GREETER-FALLBACK-SESSION; cargo: `sessions::tests::*`, `unoffered_default_session_falls_back_to_tuna` |
 | `StartSessionWhenReady` after `SessionOpened` | yes | yes (at once: GNOME's `AuthPrompt.finish` waits for queued messages first) | G-GREETER-START; cargo: `only_session_opened_starts_a_session_after_verification` |
-| GDM's channel closes: reconnect, owed results denied | yes | yes | G-GREETER-RECONNECT; cargo: `wire_failures_and_disconnects_deny_what_is_owed` |
+| GDM's channel closes: reconnect, owed results denied | yes | yes (and `AccessDenied` on the first `OpenSession` exits without retrying; a later reconnect retries) | G-GREETER-RECONNECT, G-GREETER-ACCESS-DENIED; cargo: `wire_failures_and_disconnects_deny_what_is_owed`, `a_first_connect_denied_by_gdm_gives_up_but_a_reconnect_retries` |
 | No overview, lock or panel layers; greeter supervised | yes (`gdm` mode) | yes | G-GREETER-NO-SHELL, G-GREETER-SUPERVISION; cargo: `the_login_screen_never_locks_and_has_no_overview`, `ready_is_sent_once_when_the_greeter_first_maps`, `greeter_flag_makes_a_login_screen_session`, `help_documents_greeter_mode`, `a_spent_greeter_budget_fails_the_unit` |
 | Register session/display with GDM | yes | yes (the greeter; the compositor only publishes the display) | G-GREETER-READY (mock GDM); cargo: `the_greeter_publishes_only_its_display`; V-GDM-LOGIN once packaged |
 | Banner (text and file), logo, `disable-restart-buttons` | yes | yes, read at start and followed live | G-GREETER-POLICY (at start), G-GREETER-LOGO, G-GREETER-POWER (live); cargo: `the_banner_shows_gnomes_text_or_file`, `the_logo_shows_only_when_named`, `disable_restart_buttons_hides_every_action_and_the_button` |

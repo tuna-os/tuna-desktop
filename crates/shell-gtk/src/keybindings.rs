@@ -194,6 +194,21 @@ impl Target {
     }
 }
 
+/// The edge a workspace switch ran into (#1726): -1 for Left and 1 for
+/// Right when `destination` is `active` itself (the first workspace, or the
+/// last one). The compositor bumps the strip for it when `edge-feedback`
+/// is on; any other key, or a real switch, has none.
+pub fn edge_direction(target: Target, active: u32, destination: u32) -> Option<i32> {
+    if destination != active {
+        return None;
+    }
+    match target {
+        Target::Left => Some(-1),
+        Target::Right => Some(1),
+        _ => None,
+    }
+}
+
 /// GNOME 51 windowManager.js:1824-1829: moving a window left from the first
 /// workspace prepends a new one, on dynamic workspaces only. `Target::destination`
 /// clamps to the active workspace there, so the caller needs this to know the
@@ -763,7 +778,13 @@ impl Action {
                 | W::MaximizeVertically
                 | W::MaximizeHorizontally
                 | W::MoveTo { .. }
-                | W::ToggleAbove,
+                | W::ToggleAbove
+                // Tuna's own quarter toggles (#1644), for the same reason.
+                | W::ToggleTiledTopLeft
+                | W::ToggleTiledTopRight
+                | W::ToggleTiledBottomLeft
+                | W::ToggleTiledBottomRight
+                | W::ToggleMosaicFloat,
             ) => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             _ => 0,
         }
@@ -987,6 +1008,30 @@ pub fn volume_step(media: Option<&gio::Settings>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workspace_key_at_an_edge_reports_it() {
+        let ws = [0, 1, 2];
+        let fixed = None;
+        let go = |target: Target, active| target.destination(active, &ws, &[0, 1], fixed);
+        // Left on the first workspace, Right on the last.
+        assert_eq!(
+            edge_direction(Target::Left, 0, go(Target::Left, 0)),
+            Some(-1)
+        );
+        assert_eq!(
+            edge_direction(Target::Right, 2, go(Target::Right, 2)),
+            Some(1)
+        );
+        // A real switch, or a key that is not a step, has no edge.
+        assert_eq!(edge_direction(Target::Left, 1, go(Target::Left, 1)), None);
+        assert_eq!(edge_direction(Target::Right, 0, go(Target::Right, 0)), None);
+        assert_eq!(edge_direction(Target::First, 0, go(Target::First, 0)), None);
+        assert_eq!(edge_direction(Target::Last, 2, go(Target::Last, 2)), None);
+        // A fixed count clamps Right at its last workspace too.
+        let last = Target::Right.destination(2, &[0, 1, 2], &[0, 1, 2], Some(3));
+        assert_eq!(edge_direction(Target::Right, 2, last), Some(1));
+    }
 
     #[test]
     fn prepend_popup_counts_moved_window_on_zero() {

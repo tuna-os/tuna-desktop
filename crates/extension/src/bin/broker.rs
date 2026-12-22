@@ -1,0 +1,1173 @@
+//! `tuna-extension-broker`: keep extension processes outside shell lifetime
+//! (ADR 0014). It owns extension sockets and sessions and uses only an
+//! inherited descriptor for its shell link.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::time::{Duration, Instant};
+
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::process::{pidfd_open, Pid, PidfdFlags};
+use tuna_extension::broker::{Fault, Outcome, Session};
+use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
+use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
+use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
+use tuna_extension::protocol::{write_frame, Event, FrameError, FrameReader};
+use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
+use tuna_extension::Capability;
+
+const HEARTBEAT: Duration = Duration::from_secs(5);
+/// Pause after a failed accept, which would otherwise be retried at once.
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);
+const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bytes one queue may hold, not counting a snapshot.
+const MAX_QUEUED_BYTES: usize = 1024 * 1024;
+/// With this much waiting for the shell behind any snapshot, state
+/// updates are dropped and one snapshot is sent once the queue drains.
+const RESYNC_QUEUED_BYTES: usize = 256 * 1024;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(HELLO_TIMEOUT_SECONDS);
+const RECONNECT_SOCKET_ENV: &str = "TUNA_EXTENSION_BROKER_SOCKET";
+
+struct Arguments {
+    manifests: Vec<PathBuf>,
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Arguments, String> {
+    let mut manifests = Vec::new();
+    for arg in args {
+        if arg.to_string_lossy().starts_with('-') {
+            return Err(format!("unknown option `{}`", arg.to_string_lossy()));
+        }
+        manifests.push(PathBuf::from(arg));
+    }
+    if manifests.is_empty() {
+        return Err("usage: tuna-extension-broker <manifest.toml...>".into());
+    }
+    Ok(Arguments { manifests })
+}
+
+fn read_manifest(path: &Path) -> Result<Manifest, String> {
+    let path = path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut text = String::new();
+    Read::take(&mut file, MAX_MANIFEST_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "{}: manifest exceeds {MAX_MANIFEST_BYTES} bytes",
+            path.display()
+        ));
+    }
+    Manifest::parse(&text, &path, false).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The usable manifests. One extension's bad or duplicate manifest is
+/// logged and skipped; it does not keep the others from starting.
+fn read_manifests(paths: &[PathBuf]) -> Vec<Manifest> {
+    let mut manifests: Vec<Manifest> = Vec::new();
+    for path in paths {
+        match read_manifest(path) {
+            Ok(manifest) if manifests.iter().any(|m| m.id == manifest.id) => eprintln!(
+                "tuna-extension-broker: {}: duplicate extension id `{}`",
+                path.display(),
+                manifest.id
+            ),
+            Ok(manifest) => manifests.push(manifest),
+            Err(error) => eprintln!("tuna-extension-broker: {error}"),
+        }
+    }
+    manifests
+}
+
+struct RunningExtension {
+    child: Child,
+    /// Readable once `child` exits, even if a process it left behind
+    /// still holds the socket.
+    exit: OwnedFd,
+    socket: UnixStream,
+    reader: FrameReader,
+    writer: FrameQueue,
+    next_ping: Instant,
+    hello_deadline: Instant,
+    welcomed: bool,
+}
+
+#[derive(Default)]
+struct FrameQueue {
+    frames: VecDeque<Vec<u8>>,
+    front_offset: usize,
+    queued_bytes: usize,
+    /// How much of `queued_bytes` is a snapshot, always at the front.
+    snapshot_bytes: usize,
+}
+
+impl FrameQueue {
+    /// Queue an event for an extension.
+    fn queue(&mut self, event: &Event) -> io::Result<()> {
+        let mut frame = Vec::new();
+        write_frame(&mut frame, event)?;
+        self.push(frame)
+    }
+
+    /// Queue a delta or notification for the shell.
+    fn queue_for_shell(&mut self, message: &ToShell) -> io::Result<()> {
+        let mut frame = Vec::new();
+        write_link_frame(&mut frame, message)?;
+        self.push(frame)
+    }
+
+    /// Queue a snapshot, whatever its size: it copies state the hub
+    /// already holds within each extension's own limits. The queue must
+    /// be empty, so there is never more than one.
+    fn queue_snapshot(&mut self, snapshot: &[ToShell]) -> io::Result<()> {
+        if !self.frames.is_empty() {
+            return Err(io::Error::other("snapshot queued behind other frames"));
+        }
+        for message in snapshot {
+            let mut frame = Vec::new();
+            write_link_frame(&mut frame, message)?;
+            self.queued_bytes += frame.len();
+            self.frames.push_back(frame);
+        }
+        self.snapshot_bytes = self.queued_bytes;
+        Ok(())
+    }
+
+    fn push(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        if self.backlog().saturating_add(frame.len()) > MAX_QUEUED_BYTES {
+            return Err(io::Error::other("outgoing frame queue is full"));
+        }
+        self.queued_bytes += frame.len();
+        self.frames.push_back(frame);
+        Ok(())
+    }
+
+    /// Bytes waiting, not counting a snapshot.
+    fn backlog(&self) -> usize {
+        self.queued_bytes - self.snapshot_bytes
+    }
+
+    /// What to poll this queue's socket for: always input, and output
+    /// only while frames wait for room.
+    fn interest(&self) -> PollFlags {
+        if self.frames.is_empty() {
+            PollFlags::IN
+        } else {
+            PollFlags::IN | PollFlags::OUT
+        }
+    }
+
+    fn flush(&mut self, stream: &mut impl Write) -> io::Result<()> {
+        while let Some(frame) = self.frames.front() {
+            match stream.write(&frame[self.front_offset..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "socket closed while writing frame",
+                    ))
+                }
+                Ok(written) => {
+                    self.front_offset += written;
+                    self.queued_bytes -= written;
+                    self.snapshot_bytes = self.snapshot_bytes.saturating_sub(written);
+                    if self.front_offset == frame.len() {
+                        self.frames.pop_front();
+                        self.front_offset = 0;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, other: &mut Self) -> io::Result<()> {
+        if self.backlog().saturating_add(other.queued_bytes) > MAX_QUEUED_BYTES {
+            return Err(io::Error::other("outgoing frame queue is full"));
+        }
+        self.queued_bytes += other.queued_bytes;
+        self.frames.append(&mut other.frames);
+        other.queued_bytes = 0;
+        Ok(())
+    }
+}
+
+struct Extension {
+    manifest: Manifest,
+    running: Option<RunningExtension>,
+    budget: RestartBudget,
+    restart_at: Option<Instant>,
+    disabled: bool,
+}
+
+impl Extension {
+    fn new(manifest: Manifest) -> Self {
+        Self {
+            manifest,
+            running: None,
+            budget: RestartBudget::new(),
+            restart_at: None,
+            disabled: false,
+        }
+    }
+}
+
+struct Broker {
+    link: UnixStream,
+    reconnect_listener: ReconnectListener,
+    link_reader: FrameReader,
+    link_writer: FrameQueue,
+    pending_notifications: FrameQueue,
+    link_closed: bool,
+    accept_after: Instant,
+    extensions: Vec<Extension>,
+    /// What the user revoked, by extension id, as the shell last said.
+    /// Nothing is launched while this is `None`. It outlives the link.
+    revoked: Option<BTreeMap<String, BTreeSet<Capability>>>,
+    hub: Hub,
+    snapshot_sent: bool,
+    /// State updates were dropped; the shell is owed a snapshot.
+    resync: bool,
+    startup_deadline: Instant,
+    last_extension_frame: Instant,
+}
+
+struct ReconnectListener {
+    listener: UnixListener,
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+impl ReconnectListener {
+    fn from_env() -> Result<Self, String> {
+        let path = std::env::var_os(RECONNECT_SOCKET_ENV)
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                format!("{RECONNECT_SOCKET_ENV} must name the shell reconnect socket")
+            })?;
+        if !path.is_absolute() {
+            return Err(format!("{RECONNECT_SOCKET_ENV} must be an absolute path"));
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_socket() {
+                    return Err(format!(
+                        "shell reconnect socket path {} is not a socket",
+                        path.display()
+                    ));
+                }
+                match UnixStream::connect(&path) {
+                    Ok(_) => {
+                        return Err(format!(
+                            "shell reconnect socket {} is already in use",
+                            path.display()
+                        ))
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                        let current = std::fs::symlink_metadata(&path).map_err(|error| {
+                            format!(
+                                "cannot recheck stale shell reconnect socket {}: {error}",
+                                path.display()
+                            )
+                        })?;
+                        if current.dev() != metadata.dev() || current.ino() != metadata.ino() {
+                            return Err(format!(
+                                "shell reconnect socket {} changed while checking it",
+                                path.display()
+                            ));
+                        }
+                        std::fs::remove_file(&path).map_err(|error| {
+                            format!(
+                                "cannot remove stale shell reconnect socket {}: {error}",
+                                path.display()
+                            )
+                        })?;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "cannot check existing shell reconnect socket {}: {error}",
+                            path.display()
+                        ))
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "cannot inspect shell reconnect socket {}: {error}",
+                    path.display()
+                ))
+            }
+        }
+        let listener = UnixListener::bind(&path)
+            .map_err(|e| format!("cannot bind shell reconnect socket {}: {e}", path.display()))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("cannot configure shell reconnect socket: {e}"))?;
+        let metadata = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("cannot inspect shell reconnect socket: {e}"))?;
+        Ok(Self {
+            listener,
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+}
+
+impl Drop for ReconnectListener {
+    fn drop(&mut self) {
+        if let Ok(metadata) = std::fs::symlink_metadata(&self.path) {
+            if metadata.dev() == self.device && metadata.ino() == self.inode {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
+impl Broker {
+    /// Registers the extensions, all unavailable. They are launched when
+    /// the shell says what is revoked ([`Self::set_revoked`]).
+    fn new(
+        link: UnixStream,
+        reconnect_listener: ReconnectListener,
+        manifests: Vec<Manifest>,
+    ) -> Self {
+        let now = Instant::now();
+        let mut broker = Self {
+            link,
+            reconnect_listener,
+            link_reader: FrameReader::new(),
+            link_writer: FrameQueue::default(),
+            pending_notifications: FrameQueue::default(),
+            link_closed: false,
+            accept_after: now,
+            extensions: Vec::new(),
+            revoked: None,
+            hub: Hub::new(),
+            snapshot_sent: false,
+            resync: false,
+            startup_deadline: now + INITIAL_SNAPSHOT_TIMEOUT,
+            last_extension_frame: now,
+        };
+        for manifest in manifests {
+            broker.hub.mark_down(&manifest.id);
+            broker.extensions.push(Extension::new(manifest));
+        }
+        broker
+    }
+
+    fn close_link(&mut self, reason: impl std::fmt::Display) {
+        eprintln!("tuna-extension-broker: {reason}");
+        let _ = self.link.shutdown(std::net::Shutdown::Both);
+        self.link_writer = FrameQueue::default();
+        self.pending_notifications = FrameQueue::default();
+        self.link_closed = true;
+        self.resync = false;
+    }
+
+    /// Take the shell's whole revoked setting. The first one launches the
+    /// extensions; a later one relaunches each running extension whose
+    /// set changed, which is no failure and costs no restart budget.
+    fn set_revoked(&mut self, revoked: BTreeMap<String, BTreeSet<Capability>>) {
+        let old = self.revoked.replace(revoked);
+        let mut launched = false;
+        for index in 0..self.extensions.len() {
+            let extension = &self.extensions[index];
+            let due = match &old {
+                None => !extension.disabled,
+                Some(old) => {
+                    let id = &extension.manifest.id;
+                    extension.running.is_some()
+                        && revoked_for(old, id)
+                            != self.revoked.as_ref().and_then(|new| revoked_for(new, id))
+                }
+            };
+            if !due {
+                continue;
+            }
+            self.stop_extension(index);
+            match self.launch_extension(index) {
+                Ok(()) => launched = true,
+                Err(error) => self.fail_extension(index, error, Instant::now()),
+            }
+        }
+        if launched && !self.snapshot_sent {
+            self.startup_deadline = Instant::now() + INITIAL_SNAPSHOT_TIMEOUT;
+        }
+    }
+
+    fn launch_extension(&mut self, index: usize) -> io::Result<()> {
+        let manifest = &self.extensions[index].manifest;
+        let revoked = self
+            .revoked
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the revoked capabilities are not known yet"))?
+            .get(&manifest.id)
+            .cloned()
+            .unwrap_or_default();
+        let launched = launch(manifest)?;
+        self.hub
+            .insert(Session::new(manifest, &revoked, Instant::now()));
+        self.extensions[index].running = Some(running(launched)?);
+        self.extensions[index].restart_at = None;
+        Ok(())
+    }
+
+    /// End the extension's process, if any, and tell the shell it is gone.
+    fn stop_extension(&mut self, index: usize) {
+        if let Some(mut running) = self.extensions[index].running.take() {
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+        }
+        let unavailable = self.hub.mark_down(&self.extensions[index].manifest.id);
+        self.publish(&unavailable);
+    }
+
+    fn fail_extension(&mut self, index: usize, reason: impl std::fmt::Display, now: Instant) {
+        let id = self.extensions[index].manifest.id.clone();
+        self.stop_extension(index);
+        match self.extensions[index].budget.failed(now) {
+            Decision::RestartAfter(delay) => {
+                self.extensions[index].restart_at = Some(now + delay);
+                eprintln!(
+                    "tuna-extension-broker: {id}: {reason}; restarting in {}s",
+                    delay.as_secs()
+                );
+            }
+            Decision::Disable => {
+                self.extensions[index].disabled = true;
+                self.extensions[index].restart_at = None;
+                eprintln!("tuna-extension-broker: {id}: unavailable for this session: {reason}");
+            }
+        }
+    }
+
+    fn publish(&mut self, message: &ToShell) {
+        if self.link_closed {
+            return;
+        }
+        if !self.snapshot_sent {
+            if matches!(message, ToShell::Notification { .. }) {
+                if let Err(error) = self.pending_notifications.queue_for_shell(message) {
+                    self.close_link(format!("pending notification queue failed: {error}"));
+                }
+            }
+            return;
+        }
+        // Dropping state is safe: the hub keeps the full state, and the
+        // snapshot sent once the queue drains replaces everything the
+        // shell has. Notifications are in no snapshot, so they are always
+        // queued.
+        if !matches!(message, ToShell::Notification { .. }) {
+            if self.link_writer.backlog() >= RESYNC_QUEUED_BYTES {
+                self.resync = true;
+            }
+            if self.resync {
+                return;
+            }
+        }
+        if let Err(error) = self.link_writer.queue_for_shell(message) {
+            self.close_link(format!("shell link write failed: {error}"));
+        }
+    }
+
+    /// Send the full state; the link's queue must be empty.
+    fn send_snapshot(&mut self) {
+        if self.link_closed {
+            return;
+        }
+        if let Err(error) = self.link_writer.queue_snapshot(&self.hub.snapshot()) {
+            self.close_link(format!("shell link snapshot failed: {error}"));
+        } else if let Err(error) = self.link_writer.append(&mut self.pending_notifications) {
+            self.close_link(format!("pending notification delivery failed: {error}"));
+        } else {
+            self.snapshot_sent = true;
+            self.resync = false;
+        }
+    }
+
+    fn flush_link(&mut self) {
+        if self.link_closed {
+            return;
+        }
+        if let Err(error) = self.link_writer.flush(&mut self.link) {
+            self.close_link(format!("shell link write failed: {error}"));
+        }
+    }
+
+    /// When the first snapshot on this link is due: once every extension
+    /// has started and gone quiet, or at the startup deadline.
+    fn initial_snapshot_at(&self) -> Instant {
+        let all_ready = self.extensions.iter().all(|extension| {
+            extension.disabled
+                || extension
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.welcomed)
+        });
+        if all_ready {
+            self.startup_deadline
+                .min(self.last_extension_frame + INITIAL_SNAPSHOT_QUIET)
+        } else {
+            self.startup_deadline
+        }
+    }
+
+    fn run(&mut self) -> io::Result<()> {
+        loop {
+            let now = Instant::now();
+            self.restart_due(now);
+            self.poll_extensions(now);
+            self.accept_reconnect(now);
+            self.poll_link();
+            if !self.snapshot_sent && Instant::now() >= self.initial_snapshot_at() {
+                self.send_snapshot();
+            }
+            self.flush_link();
+            if !self.link_closed && self.resync && self.link_writer.frames.is_empty() {
+                self.send_snapshot();
+                self.flush_link();
+            }
+            self.wait()?;
+        }
+    }
+
+    /// The next moment something is due without any descriptor waking us.
+    fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let extensions = self.extensions.iter().filter_map(|extension| {
+            extension.restart_at.or_else(|| {
+                extension.running.as_ref().map(|running| {
+                    if running.welcomed {
+                        running.next_ping
+                    } else {
+                        running.hello_deadline
+                    }
+                })
+            })
+        });
+        let link = if self.link_closed {
+            (now < self.accept_after).then_some(self.accept_after)
+        } else {
+            (!self.snapshot_sent).then(|| self.initial_snapshot_at())
+        };
+        extensions.chain(link).min()
+    }
+
+    /// Block until a descriptor is ready or the next deadline passes.
+    fn wait(&self) -> io::Result<()> {
+        let now = Instant::now();
+        let mut fds = Vec::with_capacity(1 + 2 * self.extensions.len());
+        if !self.link_closed {
+            fds.push(PollFd::new(&self.link, self.link_writer.interest()));
+        } else if now >= self.accept_after {
+            fds.push(PollFd::new(
+                &self.reconnect_listener.listener,
+                PollFlags::IN,
+            ));
+        }
+        for running in self.extensions.iter().filter_map(|e| e.running.as_ref()) {
+            fds.push(PollFd::new(&running.socket, running.writer.interest()));
+            fds.push(PollFd::new(&running.exit, PollFlags::IN));
+        }
+        let timeout = self
+            .next_deadline(now)
+            .map(|at| Timespec::try_from(at.saturating_duration_since(now)))
+            .transpose()
+            .map_err(io::Error::other)?;
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn accept_reconnect(&mut self, now: Instant) {
+        if !self.link_closed || now < self.accept_after {
+            return;
+        }
+        match self.reconnect_listener.listener.accept() {
+            Ok((link, _)) => {
+                if let Err(error) = link.set_nonblocking(true) {
+                    eprintln!("tuna-extension-broker: reconnect socket setup failed: {error}");
+                    return;
+                }
+                self.link = link;
+                self.link_reader = FrameReader::new();
+                self.link_writer = FrameQueue::default();
+                self.pending_notifications = FrameQueue::default();
+                self.snapshot_sent = false;
+                self.resync = false;
+                self.link_closed = false;
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => {
+                eprintln!("tuna-extension-broker: reconnect accept failed: {error}");
+                self.accept_after = now + ACCEPT_RETRY;
+            }
+        }
+    }
+
+    fn restart_due(&mut self, now: Instant) {
+        for index in 0..self.extensions.len() {
+            if self.extensions[index]
+                .restart_at
+                .is_some_and(|at| now >= at)
+            {
+                if let Err(error) = self.launch_extension(index) {
+                    self.fail_extension(index, error, now);
+                }
+            }
+        }
+    }
+
+    fn poll_extensions(&mut self, now: Instant) {
+        for index in 0..self.extensions.len() {
+            let mut failure = None;
+            let mut outputs = Vec::new();
+            let id = self.extensions[index].manifest.id.clone();
+
+            if let Some(running) = self.extensions[index].running.as_mut() {
+                if !running.welcomed && now >= running.hello_deadline {
+                    failure = Some(Fault::HelloTimeout.to_string());
+                }
+                if failure.is_none() && now >= running.next_ping && running.welcomed {
+                    match self
+                        .hub
+                        .session_mut(&id)
+                        .and_then(|session| session.ping().ok())
+                    {
+                        Some(ping) => {
+                            if let Err(error) = running.writer.queue(&ping) {
+                                failure = Some(format!("heartbeat write failed: {error}"));
+                            } else {
+                                running.next_ping = now + HEARTBEAT;
+                            }
+                        }
+                        None => failure = Some(Fault::MissedHeartbeat.to_string()),
+                    }
+                }
+
+                if failure.is_none() {
+                    loop {
+                        match running.reader.read_frame(&mut running.socket) {
+                            Ok(Some(frame)) => {
+                                let outcome = match self.hub.session_mut(&id) {
+                                    Some(session) => session.handle_frame(&frame, Instant::now()),
+                                    None => Err(Fault::Exited("session missing".into())),
+                                };
+                                match outcome {
+                                    Ok(Outcome::Welcome(event)) => {
+                                        running.welcomed = true;
+                                        running.next_ping = Instant::now() + HEARTBEAT;
+                                        outputs.push(ExtensionOutput::Send(event));
+                                        outputs.push(ExtensionOutput::Shell(ToShell::Available {
+                                            extension: id.clone(),
+                                        }));
+                                    }
+                                    Ok(Outcome::Reply(event)) => {
+                                        outputs.push(ExtensionOutput::Send(event))
+                                    }
+                                    Ok(Outcome::Upsert(key)) => {
+                                        if let Some(update) = self.hub.upsert(&id, &key) {
+                                            outputs.push(ExtensionOutput::Shell(update));
+                                        }
+                                    }
+                                    Ok(Outcome::Removed(key)) => {
+                                        outputs.push(ExtensionOutput::Shell(ToShell::Removed {
+                                            extension: id.clone(),
+                                            key,
+                                        }))
+                                    }
+                                    Ok(Outcome::Notify {
+                                        title,
+                                        body,
+                                        icon,
+                                        id: notification_id,
+                                        actions,
+                                    }) => outputs.push(ExtensionOutput::Shell(
+                                        ToShell::Notification {
+                                            extension: id.clone(),
+                                            title,
+                                            body,
+                                            icon,
+                                            id: notification_id,
+                                            actions,
+                                        },
+                                    )),
+                                    Ok(Outcome::Nothing) => {}
+                                    Err(error) => {
+                                        failure = Some(error.to_string());
+                                        break;
+                                    }
+                                }
+                                self.last_extension_frame = Instant::now();
+                            }
+                            Ok(None) => break,
+                            Err(FrameError::Closed) => {
+                                failure =
+                                    Some(Fault::Exited("connection closed".into()).to_string());
+                                break;
+                            }
+                            Err(FrameError::TooLarge(size)) => {
+                                failure = Some(Fault::FrameTooLarge.to_string());
+                                eprintln!(
+                                    "tuna-extension-broker: {} sent oversized frame ({size} bytes)",
+                                    self.extensions[index].manifest.id
+                                );
+                                break;
+                            }
+                            Err(FrameError::Io(error)) => {
+                                failure = Some(error.to_string());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            for output in outputs {
+                match output {
+                    ExtensionOutput::Send(event) => {
+                        if let Some(running) = self.extensions[index].running.as_mut() {
+                            if let Err(error) = running.writer.queue(&event) {
+                                failure = Some(format!("extension write failed: {error}"));
+                            }
+                        }
+                    }
+                    ExtensionOutput::Shell(message) => self.publish(&message),
+                }
+            }
+
+            if failure.is_none() {
+                if let Some(running) = self.extensions[index].running.as_mut() {
+                    if let Err(error) = running.writer.flush(&mut running.socket) {
+                        failure = Some(format!("extension write failed: {error}"));
+                    }
+                }
+            }
+
+            if let Some(reason) = failure {
+                self.fail_extension(index, reason, Instant::now());
+            } else if self.extensions[index].running.is_some() {
+                let wait_result = self.extensions[index]
+                    .running
+                    .as_mut()
+                    .map(|running| running.child.try_wait());
+                match wait_result {
+                    Some(Ok(Some(status))) => self.fail_extension(
+                        index,
+                        format!("process exited with {status}"),
+                        Instant::now(),
+                    ),
+                    Some(Err(error)) => {
+                        self.fail_extension(index, format!("wait failed: {error}"), Instant::now())
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn poll_link(&mut self) {
+        if self.link_closed {
+            return;
+        }
+        loop {
+            match self.link_reader.read_frame(&mut self.link) {
+                Ok(Some(frame)) => {
+                    let request = match serde_json::from_slice::<FromShell>(&frame) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            eprintln!("tuna-extension-broker: invalid shell frame: {error}");
+                            continue;
+                        }
+                    };
+                    if request == FromShell::Reconnect {
+                        // Sent once the queue is empty, so repeated
+                        // requests never stack snapshots. The first
+                        // snapshot is on its way without asking.
+                        self.resync = self.snapshot_sent;
+                    } else if let FromShell::SetRevoked { revoked } = request {
+                        self.set_revoked(revoked);
+                    } else if let Some((id, event)) = self.hub.route(&request) {
+                        if let Some(index) = self
+                            .extensions
+                            .iter()
+                            .position(|extension| extension.manifest.id == id)
+                        {
+                            let result = self.extensions[index]
+                                .running
+                                .as_mut()
+                                .map(|running| running.writer.queue(&event));
+                            if let Some(Err(error)) = result {
+                                self.fail_extension(
+                                    index,
+                                    format!("shell event write failed: {error}"),
+                                    Instant::now(),
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(FrameError::Closed) => {
+                    self.close_link("shell link closed");
+                    break;
+                }
+                Err(FrameError::TooLarge(size)) => {
+                    self.close_link(format!("shell frame too large ({size} bytes)"));
+                    break;
+                }
+                Err(FrameError::Io(error)) => {
+                    self.close_link(format!("shell link read failed: {error}"));
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// `id`'s revoked set; an empty one is the same as no entry.
+fn revoked_for<'a>(
+    revoked: &'a BTreeMap<String, BTreeSet<Capability>>,
+    id: &str,
+) -> Option<&'a BTreeSet<Capability>> {
+    revoked.get(id).filter(|set| !set.is_empty())
+}
+
+enum ExtensionOutput {
+    Send(Event),
+    Shell(ToShell),
+}
+
+fn running(mut launched: Launched) -> io::Result<RunningExtension> {
+    let exit = launched.socket.set_nonblocking(true).and_then(|()| {
+        Ok(pidfd_open(
+            Pid::from_child(&launched.child),
+            PidfdFlags::empty(),
+        )?)
+    });
+    let exit = match exit {
+        Ok(exit) => exit,
+        Err(error) => {
+            let _ = launched.child.kill();
+            let _ = launched.child.wait();
+            return Err(error);
+        }
+    };
+    Ok(RunningExtension {
+        child: launched.child,
+        exit,
+        socket: launched.socket,
+        reader: FrameReader::new(),
+        writer: FrameQueue::default(),
+        next_ping: Instant::now() + HEARTBEAT,
+        hello_deadline: Instant::now() + HELLO_TIMEOUT,
+        welcomed: false,
+    })
+}
+
+fn shell_link_from_stdin() -> Result<UnixStream, String> {
+    let owned = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|e| format!("cannot clone shell-link stdin: {e}"))?;
+    let link = UnixStream::from(owned);
+    let socket_type = rustix::net::sockopt::socket_type(&link)
+        .map_err(|e| format!("usage: shell-link stdin must be a Unix stream socket: {e}"))?;
+    if socket_type != rustix::net::SocketType::STREAM {
+        return Err("usage: shell-link stdin must be a Unix stream socket".into());
+    }
+    let socket_domain = rustix::net::sockopt::socket_domain(&link)
+        .map_err(|e| format!("usage: shell-link stdin must be a Unix stream socket: {e}"))?;
+    if socket_domain != rustix::net::AddressFamily::UNIX {
+        return Err("usage: shell-link stdin must be a Unix stream socket".into());
+    }
+    Ok(link)
+}
+
+fn run() -> Result<(), String> {
+    let args = parse_args(std::env::args_os().skip(1))?;
+
+    let manifests = read_manifests(&args.manifests);
+
+    let reconnect_listener = ReconnectListener::from_env()?;
+    let link = shell_link_from_stdin()?;
+    link.set_nonblocking(true)
+        .map_err(|e| format!("cannot configure shell-link stdin: {e}"))?;
+
+    let mut broker = Broker::new(link, reconnect_listener, manifests);
+    broker
+        .run()
+        .map_err(|e| format!("cannot wait for events: {e}"))
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("tuna-extension-broker: {error}");
+        std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::thread;
+    use tuna_extension::broker::Contribution;
+    use tuna_extension::limits::MAX_FRAME;
+    use tuna_extension::link::link_reader;
+
+    fn parse(args: &[&str]) -> Result<Arguments, String> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn arguments_require_manifests_and_reject_unknown_flags() {
+        assert_eq!(
+            parse(&[]).err().as_deref(),
+            Some("usage: tuna-extension-broker <manifest.toml...>")
+        );
+        assert_eq!(
+            parse(&["--link-fd", "3", "hello.toml"]).err().as_deref(),
+            Some("unknown option `--link-fd`")
+        );
+        assert!(parse(&["hello.toml"]).is_ok());
+    }
+
+    #[test]
+    fn reconnect_socket_recovers_after_broker_is_killed() {
+        const MODE_ENV: &str = "TUNA_EXTENSION_BROKER_RECONNECT_TEST_MODE";
+        const READY_ENV: &str = "TUNA_EXTENSION_BROKER_RECONNECT_TEST_READY";
+
+        if let Ok(mode) = std::env::var(MODE_ENV) {
+            let path = std::env::var_os(RECONNECT_SOCKET_ENV).unwrap();
+            let path = PathBuf::from(path);
+            let ready = PathBuf::from(std::env::var_os(READY_ENV).unwrap());
+            match mode.as_str() {
+                "hold" => {
+                    let _listener = UnixListener::bind(&path).unwrap();
+                    std::fs::write(&ready, b"ready").unwrap();
+                    loop {
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+                "restart" => {
+                    drop(ReconnectListener::from_env().unwrap());
+                    return;
+                }
+                _ => panic!("unknown reconnect test mode"),
+            }
+        }
+
+        let path = std::env::temp_dir().join(format!(
+            "tb-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ready = path.with_extension("ready");
+        let executable = std::env::current_exe().unwrap();
+
+        let mut broker = Command::new(&executable)
+            .args([
+                "--exact",
+                "tests::reconnect_socket_recovers_after_broker_is_killed",
+            ])
+            .env(MODE_ENV, "hold")
+            .env(READY_ENV, &ready)
+            .env(RECONNECT_SOCKET_ENV, &path)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut early_exit = None;
+        while !ready.exists() && Instant::now() < deadline {
+            if let Some(status) = broker.try_wait().unwrap() {
+                early_exit = Some(status);
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !ready.exists() {
+            if early_exit.is_none() {
+                let _ = broker.kill();
+                let _ = broker.wait();
+            }
+            panic!("broker helper did not bind in time: {early_exit:?}");
+        }
+        broker.kill().unwrap();
+        let status = broker.wait().unwrap();
+        assert!(!status.success(), "broker helper was not killed");
+        std::fs::remove_file(&ready).unwrap();
+
+        let restart = Command::new(executable)
+            .args([
+                "--exact",
+                "tests::reconnect_socket_recovers_after_broker_is_killed",
+            ])
+            .env(MODE_ENV, "restart")
+            .env(READY_ENV, &ready)
+            .env(RECONNECT_SOCKET_ENV, &path)
+            .status()
+            .unwrap();
+        assert!(
+            restart.success(),
+            "broker could not rebind its stale socket"
+        );
+        assert!(!path.exists(), "restarted broker left its socket behind");
+    }
+
+    /// A broker with no extensions whose first snapshot has been sent,
+    /// and the shell's end of its link.
+    fn connected_broker() -> (Broker, UnixStream) {
+        let (link, peer) = UnixStream::pair().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "tuna-extension-broker-test-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let metadata = std::fs::symlink_metadata(&path).unwrap();
+        let listener = ReconnectListener {
+            listener,
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        };
+        let mut broker = Broker::new(link, listener, Vec::new());
+        broker.snapshot_sent = true;
+        (broker, peer)
+    }
+
+    #[test]
+    fn state_updates_past_the_threshold_wait_for_a_snapshot() {
+        let (mut broker, _peer) = connected_broker();
+        for n in 0..40 {
+            broker.publish(&ToShell::Upsert {
+                extension: "org.example.Burst".into(),
+                key: "menu".into(),
+                contribution: Contribution::Indicator {
+                    icon: "x".into(),
+                    label: n.to_string(),
+                    tooltip: "x".repeat(28 * 1024),
+                    area: Default::default(),
+                },
+            });
+        }
+
+        assert!(!broker.link_closed);
+        assert!(broker.resync);
+        assert!(broker.link_writer.queued_bytes < MAX_QUEUED_BYTES);
+    }
+
+    #[test]
+    fn a_snapshot_over_the_queue_limit_leaves_room_for_notifications() {
+        let (mut broker, mut peer) = connected_broker();
+        let notification = ToShell::Notification {
+            extension: "org.example.Test".into(),
+            title: "Title".into(),
+            body: String::new(),
+            icon: String::new(),
+            id: String::new(),
+            actions: Vec::new(),
+        };
+        let snapshot: Vec<_> = (0..24)
+            .map(|n| ToShell::Upsert {
+                extension: "org.example.Test".into(),
+                key: n.to_string(),
+                contribution: Contribution::Indicator {
+                    icon: "x".into(),
+                    label: String::new(),
+                    tooltip: "x".repeat(MAX_FRAME),
+                    area: Default::default(),
+                },
+            })
+            .collect();
+        broker.link_writer.queue_snapshot(&snapshot).unwrap();
+        assert!(broker.link_writer.queued_bytes > MAX_QUEUED_BYTES);
+
+        // Neither closes the link nor counts as the shell falling behind.
+        broker.publish(&ToShell::Available {
+            extension: "org.example.Test".into(),
+        });
+        broker.publish(&notification);
+        assert!(!broker.link_closed);
+        assert!(!broker.resync);
+
+        let reader = thread::spawn(move || {
+            let mut frames = link_reader();
+            let mut count = 0;
+            loop {
+                let frame = frames.read_frame(&mut peer).unwrap().unwrap();
+                count += 1;
+                if serde_json::from_slice::<ToShell>(&frame).unwrap() == notification {
+                    return count;
+                }
+            }
+        });
+        while !broker.link_writer.frames.is_empty() {
+            broker.flush_link();
+        }
+        assert_eq!(reader.join().unwrap(), snapshot.len() + 2);
+        assert_eq!(broker.link_writer.queued_bytes, 0);
+        assert_eq!(broker.link_writer.backlog(), 0);
+    }
+
+    #[test]
+    fn repeated_resync_requests_queue_no_snapshots_behind_other_frames() {
+        let (mut broker, mut peer) = connected_broker();
+        broker.link.set_nonblocking(true).unwrap();
+        broker.publish(&ToShell::Available {
+            extension: "org.example.Test".into(),
+        });
+        for _ in 0..50 {
+            write_frame(&mut peer, &FromShell::Reconnect).unwrap();
+        }
+
+        broker.poll_link();
+
+        assert!(!broker.link_closed);
+        assert!(broker.resync);
+        assert_eq!(broker.link_writer.frames.len(), 1);
+    }
+
+    #[test]
+    fn publish_backpressure_closes_shell_link() {
+        let (mut broker, mut peer) = connected_broker();
+        broker.link_writer.queued_bytes = MAX_QUEUED_BYTES;
+
+        broker.publish(&ToShell::Notification {
+            extension: "org.example.Burst".into(),
+            title: "Title".into(),
+            body: String::new(),
+            icon: String::new(),
+            id: String::new(),
+            actions: Vec::new(),
+        });
+
+        assert!(broker.link_closed);
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        assert!(matches!(peer.read(&mut [0u8; 16]), Ok(0)));
+    }
+}

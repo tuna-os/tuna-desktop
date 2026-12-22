@@ -38,7 +38,7 @@ def prove(case,gate,outdir,scope):
   for variable,dirname in [('HOME','home'),('XDG_RUNTIME_DIR','runtime'),('XDG_CONFIG_HOME','config'),('XDG_DATA_HOME','data'),('XDG_CACHE_HOME','cache')]:
    directory=private/dirname;directory.mkdir(mode=0o700);env[variable]=str(directory)
   env.update(GDK_BACKEND='x11',**{gate:'1'})
-  argv=['dbus-run-session','--','xvfb-run','-a',str(binary),case,'--exact','--ignored','--test-threads=1','--nocapture']
+  argv=['dbus-run-session','--','xvfb-run','-a',str(binary),case,'--exact','--include-ignored','--test-threads=1','--nocapture']
   receipt={'source':source,'source_identity':source_identity,'run_identity':run_identity,'build_admission':admission,'cargo_artifact':rows[0],'argv':argv,'scope':scope}
   result=lifetime.bounded_command(argv,out/'output.txt',time.monotonic()+30,env=env)
   receipt['process']=result
@@ -54,3 +54,7 @@ def prove(case,gate,outdir,scope):
 prove('lock::auth_transport_ui_tests::actual_gtk_auth_send_failure_and_generation_reset','TUNA_REQUIRE_AUTH_TRANSPORT_GTK','auth-no-replay','real GTK activation/reset callbacks; host socket transport tests separate; not installed session-lock surface/physical input')
 # GNOME AuthPrompt flow (#366): two questions, messages and the Back soft reset.
 prove('lock::auth_transport_ui_tests::actual_gtk_two_question_conversation_and_back_soft_reset','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-prompt','real GTK AuthPrompt conversation callbacks; compositor relay and nested session proven separately')
+# GDM's choice list on the prompt (#366).
+prove('lock::auth_transport_ui_tests::actual_gtk_choice_list_sends_the_chosen_key_once','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-choice-list','real GTK choice list callbacks; compositor relay and nested session proven separately')
+# Login Options: the smart card chosen instead of the password (#366).
+prove('lock::auth_transport_ui_tests::actual_gtk_login_options_choose_the_smart_card','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-mechanisms','real GTK Login Options callbacks; compositor relay and nested session proven separately')

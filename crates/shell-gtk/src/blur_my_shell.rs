@@ -12,9 +12,10 @@
 //!   look Tuna can draw is the pipeline's blur: its radius and brightness
 //!   (`effects/blur/dual_kawase_params.js`), then its colour (`color`
 //!   and `blend_mode`), noise and luminosity (`saturation_multiplicator`)
-//!   effects (`SetBlurEffects`); refraction and wave are not drawn. A pipeline the part names
-//!   that does not exist is `pipeline_default`, as the extension's
-//!   settings updater repairs it (`queue_missing_pipeline_references`).
+//!   effects, sent for each part (`SetBlurPartStyle`); refraction and
+//!   wave are not drawn. A pipeline the part names that does not exist is
+//!   `pipeline_default`, as the extension's settings updater repairs it
+//!   (`queue_missing_pipeline_references`).
 //!   The root `sigma` and `brightness` are read only without pipelines,
 //!   as Blur my Shell 1 kept them; its migration made a radius of twice
 //!   sigma (`migrate_dynamic_blur_pipelines`).
@@ -39,7 +40,8 @@ pub struct PipelineBlur {
     /// What the blurred backdrop is multiplied by, 0 to 1.
     pub brightness: f64,
     /// The pipeline's colour, noise and luminosity effects, for
-    /// `SetBlurEffects`; neutral when it has none.
+    /// `SetBlurPartStyle` (the bar's also for `SetBlurEffects`); neutral
+    /// when it has none.
     pub effects: BlurEffects,
     /// The pipeline's other effects, which Tuna does not draw yet.
     pub undrawn: Vec<String>,
@@ -369,6 +371,38 @@ mod tests {
         );
     }
 
+    /// Upstream's `applications` schema has the same four pipeline keys
+    /// as the other parts, with the same defaults.
+    #[test]
+    fn the_applications_part_uses_its_own_pipeline_or_the_default_one() {
+        let fixture = fixture();
+        let root = fixture.settings("org.tuna.shell.blur-my-shell");
+        let apps = fixture.settings("org.tuna.shell.blur-my-shell.applications");
+        root.set_value("pipelines", &owner_pipelines()).unwrap();
+        let wire = |dark| part_blur(Some(&root), Some(&apps), dark).unwrap().wire();
+        // Auto mode, the default, picks by the style.
+        assert!(apps.boolean("pipeline-auto-mode"));
+        assert_eq!(apps.string("pipeline"), "pipeline_default");
+        assert_eq!(component_pipeline(Some(&apps), true), "pipeline_default");
+        assert_eq!(
+            component_pipeline(Some(&apps), false),
+            "pipeline_default_light"
+        );
+        assert_eq!((wire(true), wire(false)), ((15, 600), (15, 1000)));
+        apps.set_string("pipeline-dark", "pipeline_migrated_dynamic_blur")
+            .unwrap();
+        assert_eq!((wire(true), wire(false)), ((30, 600), (15, 1000)));
+        // Without it `pipeline` alone, in both styles.
+        apps.set_boolean("pipeline-auto-mode", false).unwrap();
+        assert_eq!((wire(true), wire(false)), ((15, 600), (15, 600)));
+        apps.set_string("pipeline", "pipeline_migrated_dynamic_blur")
+            .unwrap();
+        assert_eq!((wire(true), wire(false)), ((30, 600), (30, 600)));
+        // A pipeline that is gone is the default one.
+        apps.set_string("pipeline", "pipeline_deleted").unwrap();
+        assert_eq!((wire(true), wire(false)), ((15, 600), (15, 600)));
+    }
+
     #[test]
     fn switches_and_styles_keep_blur_my_shells_keys_and_defaults() {
         let fixture = fixture();
@@ -432,6 +466,45 @@ mod tests {
                 .as_str(),
             "a{sa{sv}}"
         );
+    }
+
+    #[test]
+    fn candidate_and_keyboard_popup_switches_match_the_extension() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        assert_eq!(
+            popup.path().unwrap().as_str(),
+            "/org/gnome/shell/extensions/blur-my-shell/popup/"
+        );
+        for key in ["blur-candidates", "blur-keyboard"] {
+            assert_eq!(
+                popup
+                    .settings_schema()
+                    .unwrap()
+                    .key(key)
+                    .value_type()
+                    .as_str(),
+                "b"
+            );
+            assert!(switch(Some(&popup), key), "{key} defaults on");
+            popup.set_boolean(key, false).unwrap();
+            assert!(!switch(Some(&popup), key), "{key} can turn off");
+            popup.set_boolean(key, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_dialog_backdrop_switch_matches_the_extension() {
+        let fixture = fixture();
+        let popup = fixture.settings("org.tuna.shell.blur-my-shell.popup");
+        let schema = popup.settings_schema().unwrap();
+        assert!(schema.has_key("blur-behind-dialogs"));
+        let key = schema.key("blur-behind-dialogs");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(true));
+        assert!(switch(Some(&popup), "blur-behind-dialogs"));
+        popup.set_boolean("blur-behind-dialogs", false).unwrap();
+        assert!(!switch(Some(&popup), "blur-behind-dialogs"));
     }
 
     #[test]

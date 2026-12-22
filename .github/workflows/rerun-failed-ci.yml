@@ -1,0 +1,69 @@
+name: Rerun failed CI once
+
+# The only automatic retry of `ci` (docs/ci-runners.md, "Reruns: classify
+# first, then once"). A sweep, because a run cannot rerun itself and a
+# workflow_run trigger would start one job per ci run, green ones included.
+on:
+  schedule:
+    - cron: '4,24,44 * * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Rerun eligible runs (otherwise dry run)
+        type: boolean
+        default: false
+      report:
+        description: Only report past reruns of runs created on these UTC dates, YYYY-MM-DD..YYYY-MM-DD (at most 14 days; ignores apply)
+        type: string
+        default: ''
+
+# One owner: two passes at once could both rerun the same run. A report reruns
+# nothing, and in this group a scheduled pass would displace a waiting one.
+concurrency:
+  group: ${{ inputs.report && 'rerun-failed-ci-report' || 'rerun-failed-ci' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  classify-then-rerun-once:
+    # Only the default branch's classifier and quarantine list hold this token.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !inputs.report
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+      issues: read # warns when a quarantined job's tracking issue is closed
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Rerun infrastructure failures and quarantined flakes once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        run: |
+          args=()
+          if [[ "$APPLY" == true ]]; then args+=(--apply); fi
+          python3 scripts/tuna-ci-rerun "${args[@]}"
+
+  report:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.report
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Report what past reruns recovered
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT: ${{ inputs.report }}
+        run: python3 scripts/tuna-ci-rerun --report="$REPORT"

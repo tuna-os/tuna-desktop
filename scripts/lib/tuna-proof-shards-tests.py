@@ -139,7 +139,16 @@ class CheckedInManifest(unittest.TestCase):
         self.assertEqual({entry[0] for entry in entries},
                          {"gtk-shell", "journey-shots", "tuna-deb-installed-proof"})
         self.assertIn(["gtk-shell", "assertions.txt", "G-SHELL-STABLE"], entries)
+        self.assertIn(["gtk-shell", "assertions.txt", "G-SCROLL-TABS"], entries)
+        self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-SCROLL-TABS"], entries)
         self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-INSTALLED-START"], entries)
+
+    def test_the_parental_limit_gate_is_required_from_source_and_installed_runs(self):
+        """gtk-shell-shard and journey-shard source the same proof parts, so
+        both runs must report the gate."""
+        entries = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
+        self.assertIn(["gtk-shell", "assertions.txt", "G-WELLBEING-PARENTAL"], entries)
+        self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-WELLBEING-PARENTAL"], entries)
 
     def test_the_aggregators_check_every_artifact_of_the_manifest(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

@@ -186,6 +186,28 @@ before decoding.
   Blur my Shell's dropdown order), noise and saturation of the bar's
   pipeline; every field is bounded (`BlurEffects::is_valid`) and
   `BlurEffects::NEUTRAL` draws nothing (#1945).
+- Workspace edge (0.84): `CommandKind::WorkspaceEdge { direction }` (peers >=84)
+  tells the compositor a workspace key ran into the first (-1) or last (1)
+  workspace, so it can bump the strip (#1726).
+- Corner tiling (0.85): appends `WorkspacePolicy::corner_tiling` (peers >=85).
+- Per-part blur (0.86): `CommandKind::SetBlurPartStyle { style: BlurPartStyle }`
+  (peers >=86) gives one shell part (`BlurPart`: panel, dash-to-dock, popup,
+  appfolder, applications) its sigma, brightness and `BlurEffects`; layer
+  surfaces are classed by namespace (`BlurPart::of_namespace`); a part never
+  sent keeps the `SetBlurStyle` look (#1945).
+- Quarter tiling keys (0.87): appends `WindowAction::ToggleTiledTopLeft`,
+  `ToggleTiledTopRight`, `ToggleTiledBottomLeft` and `ToggleTiledBottomRight`
+  (peers >=87, #1644).
+- Lock-screen choice list (0.88): `AuthEvent::ChoiceQuery { sequence, prompt,
+  choices }` (appended, peers >=88) offers (key, label) pairs in order, such
+  as the certificates of a smart card (GDM's `ChoiceList` extension);
+  `AnswerQuery` answers it with the chosen key, and the compositor drops a key
+  it did not offer. `auth_choices_valid` bounds it (`MAX_AUTH_CHOICES`,
+  `MAX_AUTH_CHOICE_LEN`, at least one choice, no key twice); decoding refuses
+  anything else (#366).
+- Mosaic float toggle (0.89): appends `WindowAction::ToggleMosaicFloat` and
+  `Message::WindowMenu`'s `mosaic_floated` and `mosaic_can_toggle`
+  (peers >=89, #2038).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

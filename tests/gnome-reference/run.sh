@@ -54,7 +54,7 @@ sleep 1
 # gnome-shell-test-tool does, so llvmpipe shows hardware-session motion.
 export GREF_SCRIPT="${GREF_SCRIPT:-capture.js}"
 GREF_FLAGS=""
-case "$GREF_SCRIPT" in motion.js | overview-motion.js) GREF_FLAGS="--force-animations" ;; esac
+case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js) GREF_FLAGS="--force-animations" ;; esac
 export GREF_FLAGS
 # orca.js records what Orca says in GNOME 51: speech-dispatcher, which Orca
 # autospawns, gets one generic module whose "synthesis" appends the
@@ -82,9 +82,10 @@ DefaultVoice "tuna"
 CONF
     printf 'pcm.!default { type null }\nctl.!default { type null }\n' >/root/.asoundrc
 fi
+status=0
 # shellcheck disable=SC2016 # expands in the inner shell
-exec dbus-run-session -- sh -c '
-  case "$GREF_SCRIPT" in motion.js | overview-motion.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
+dbus-run-session -- sh -c '
+  case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
   gsettings set org.gnome.shell welcome-dialog-last-shown-version "999"
@@ -93,4 +94,7 @@ exec dbus-run-session -- sh -c '
   gsettings set org.gnome.desktop.search-providers disable-external true
   timeout 240 gnome-shell --headless --wayland --virtual-monitor "${GREF_SIZE:-1280x800}" $GREF_FLAGS \
       --automation-script "/gref/$GREF_SCRIPT"
-'
+' || status=$?
+echo "gnome-shell session exit status: $status (124 means timeout)"
+cp /tmp/atspi.log /tmp/stubs.log /out/ 2>/dev/null || true
+exit "$status"

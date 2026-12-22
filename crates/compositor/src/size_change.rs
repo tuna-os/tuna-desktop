@@ -286,6 +286,11 @@ impl<T> Default for SizeChanges<T> {
 }
 
 impl<T> SizeChanges<T> {
+    pub fn clear(&mut self) {
+        self.requests.clear();
+        self.entries.clear();
+    }
+
     /// Whether a request or a running change still names window `id`.
     pub fn holds(&self, id: u64) -> bool {
         self.entries.contains_key(&id) || self.requests.iter().any(|r| r.id == id)
@@ -708,6 +713,9 @@ pub fn step_frame(
             Some("overview-or-swipe")
         } else if committed.is_none_or(|size| size.w <= 0 || size.h <= 0) {
             Some("no-buffer")
+        } else if manager.mosaic_stash(id).is_some() {
+            // Drawn in its slot, not at the rectangles the change names.
+            Some("mosaic-stash")
         } else {
             None
         };
@@ -724,10 +732,12 @@ pub fn step_frame(
             continue;
         };
         // The frame drawn now: mid-flight, where the live window is;
-        // otherwise the old position at the size the client last drew.
+        // in Mosaic's stash, its miniature; otherwise the old position at
+        // the size the client last drew.
         let from = manager
-            .size_changes()
-            .drawn_rect(id)
+            .window_lifecycle()
+            .drawn_miniature(id)
+            .or_else(|| manager.size_changes().drawn_rect(id))
             .unwrap_or(Rect::new(request.old.loc, committed));
         let scale = state.scale_for(from).fractional_scale();
         let Some(texture) = render_snapshot(renderer, &surface, committed, scale) else {
@@ -750,6 +760,8 @@ pub fn step_frame(
     let shown: HashMap<u64, Live> = manager
         .render_entries()
         .into_iter()
+        // One stashed meanwhile is drawn in its slot: its transition ends.
+        .filter(|(id, _, _)| manager.mosaic_stash(*id).is_none())
         .filter_map(|(id, window, mut target)| {
             let committed = committed_size(window.wl_surface()?.as_ref())?;
             // Transitions run in workspace coordinates; a switch's slide

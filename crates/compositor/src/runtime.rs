@@ -106,6 +106,17 @@ fn idle_fallback(streak: u32) -> Duration {
     }
 }
 
+/// The idle loop's fallback wake. Quiet (it backs off) only when no calloop
+/// timer is armed and the runtime dir is watched; the wallpaper slideshow is
+/// deliberately not an input, as its next step is a deadline (#1542).
+fn quiet_fallback(loop_timers: usize, blank_watched: bool, streak: u32) -> Duration {
+    if loop_timers == 0 && blank_watched {
+        idle_fallback(streak)
+    } else {
+        IDLE_WAKE
+    }
+}
+
 /// How long the loop may sleep, and what kind of sleep that is.
 #[derive(Debug, Clone, Copy)]
 struct NextWake {
@@ -951,6 +962,8 @@ pub enum RuntimeError {
     Loop(String),
     /// Client dispatch or frame production failed.
     Dispatch(String),
+    /// A typed GLES context activation error reported EGL_CONTEXT_LOST.
+    ContextLostDispatch(String),
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -960,11 +973,80 @@ impl std::fmt::Display for RuntimeError {
             Self::Socket(e) => write!(f, "nested socket failed: {e}"),
             Self::Loop(e) => write!(f, "event loop failed: {e}"),
             Self::Dispatch(e) => write!(f, "client dispatch failed: {e}"),
+            Self::ContextLostDispatch(e) => write!(f, "client dispatch failed: {e}"),
         }
     }
 }
 
 impl std::error::Error for RuntimeError {}
+
+#[cfg(test)]
+mod context_lost_error_tests {
+    use super::{runtime_error_is_context_lost, runtime_gles_error};
+    use smithay::backend::{
+        egl::{EGLError, MakeCurrentError},
+        renderer::gles::GlesError,
+    };
+
+    #[test]
+    fn context_activation_error_wrapping_egl_context_lost_triggers_recovery() {
+        let error =
+            GlesError::ContextActivationError(MakeCurrentError::from(EGLError::ContextLost));
+        assert_eq!(error.to_string(), "Failed to active egl context");
+
+        assert!(runtime_error_is_context_lost(&runtime_gles_error(error)));
+    }
+
+    #[test]
+    fn a_context_loss_below_a_dmabuf_binding_error_triggers_recovery() {
+        let error = GlesError::BindBufferEGLError(smithay::backend::egl::Error::CreationFailed(
+            EGLError::ContextLost,
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Failed to convert between dmabuf and EGLImage"
+        );
+
+        assert!(runtime_error_is_context_lost(&runtime_gles_error(error)));
+    }
+
+    #[test]
+    fn an_error_without_a_context_loss_is_not_classified_as_one() {
+        for error in [
+            GlesError::FramebufferBindingError,
+            GlesError::ContextActivationError(MakeCurrentError::from(EGLError::BadAccess)),
+        ] {
+            assert!(!runtime_error_is_context_lost(&runtime_gles_error(error)));
+        }
+    }
+}
+
+fn runtime_error_is_context_lost(error: &RuntimeError) -> bool {
+    matches!(error, RuntimeError::ContextLostDispatch(_))
+        || matches!(error, RuntimeError::Dispatch(message) if error_message_is_context_lost(message))
+}
+
+fn error_message_is_context_lost(message: &str) -> bool {
+    message.contains("ContextLost") || message.contains("power management event has occurred")
+}
+
+fn runtime_gles_error(error: smithay::backend::renderer::gles::GlesError) -> RuntimeError {
+    let message = error.to_string();
+    if crate::gpu_reset::error_is_context_lost(&error) {
+        RuntimeError::ContextLostDispatch(message)
+    } else {
+        RuntimeError::Dispatch(message)
+    }
+}
+
+fn runtime_swap_buffers_error(error: smithay::backend::SwapBuffersError) -> RuntimeError {
+    let message = error.to_string();
+    if matches!(error, smithay::backend::SwapBuffersError::ContextLost(_)) {
+        RuntimeError::ContextLostDispatch(message)
+    } else {
+        RuntimeError::Dispatch(message)
+    }
+}
 
 /// AT-SPI focus and caret for the magnifier (#349): the arrival number
 /// last taken and where it landed, global logical. Extents convert
@@ -1108,6 +1190,9 @@ pub struct Runtime {
     /// The last render left an output without the frame it needed,
     /// because that output's previous flip was still pending.
     frame_owed: bool,
+    /// Keep the first recovered frame lock-only if the reset happened
+    /// while locked, even if an unlock arrives before that frame.
+    recovery_frame_gate: crate::gpu_reset::RecoveryFrameGate,
     /// A hardware button release that would end a direct strip move or
     /// resize, held until the current dispatch finishes (see the input
     /// source in `launch`).
@@ -1200,12 +1285,16 @@ pub struct Runtime {
     wm_preferences: crate::wm_preferences::Reader,
     /// Last reported reader status, so a change logs once.
     wm_preferences_status: Option<crate::night_light_settings::CacheStatus>,
-    /// `org.tuna.shell.strip enabled` as last read or written: the mode
+    /// `org.tuna.shell.wm layout-mode` as last read or written: the layout
     /// follows the key only when the key itself changes (#1492).
-    strip_setting: Option<bool>,
-    /// A keyboard flip being written, and when: reads that still carry the
-    /// old value are stale until the write lands (bounded).
-    strip_written: Option<(bool, Instant)>,
+    layout_setting: Option<crate::windows::LayoutMode>,
+    /// A keyboard switch being written, and when: reads that still carry
+    /// the old value are stale until the write lands (bounded).
+    layout_written: Option<(crate::windows::LayoutMode, Instant)>,
+    /// `open-window-position` as last read, and the last Super+Shift+W
+    /// write with when it was made (the write's grace window).
+    position_setting: Option<crate::windows::OpenWindowPosition>,
+    position_written: Option<(crate::windows::OpenWindowPosition, Instant)>,
     /// GNOME's per-device tablet and stylus settings (owned GIO reader).
     tablet_settings: crate::tablet_settings::Reader,
     tablet_settings_status: Option<crate::night_light_settings::CacheStatus>,
@@ -1247,6 +1336,9 @@ pub struct Runtime {
     /// `org.tuna.shell.strip touchpad-swipe` is `niri` (the default):
     /// scroll mode's three-finger swipes follow niri.
     strip_swipe_niri: bool,
+    /// `org.tuna.shell.strip strip-swipe-fingers`: the sideways swipe
+    /// that scrolls the strip while `strip_swipe_niri`.
+    strip_swipe_fingers: crate::touchpad_swipe::StripSwipeFingers,
     swipe_target: SwipeTarget,
     /// The overview's animations (#499): the open/close transition,
     /// the swipe driving it, and the settled scene's own motion.
@@ -1463,7 +1555,7 @@ impl Drop for Runtime {
                 self.loop_handle.remove(token);
             }
             self.x11_sockets = None;
-            self.state.xwm = None;
+            self.state.drop_xwm(&self.loop_handle);
             self.pending_x11_client = None;
             self.active_x11_client = None;
         }
@@ -1711,7 +1803,10 @@ impl Runtime {
             state.add_output("tuna-0", Some(output), lw, lh);
             state.note_output_global("tuna-0", global);
         }
-        let manager = WindowManager::new(&mut state);
+        let mut manager = WindowManager::new(&mut state);
+        if let Some(path) = crate::windows::mosaic_order::default_store_path() {
+            manager.set_mosaic_order_store(path);
+        }
         native_keyboard_observer::enable(&state);
         let tokens = std::rc::Rc::new(TokenStore::new());
         let backend = match backend {
@@ -1829,25 +1924,28 @@ impl Runtime {
         let mut state = state;
         {
             use smithay::backend::renderer::ImportDma;
-            let (formats, main_device): (Vec<_>, _) = match &mut backend {
+            let (formats, main_device, import_check): (Vec<_>, _, _) = match &mut backend {
                 Backend::Winit(winit) => {
                     let renderer = winit.renderer();
                     (
                         renderer.dmabuf_formats().into_iter().collect(),
                         crate::protocols::renderer_main_device(renderer),
+                        crate::protocols::renderer_import_check(renderer),
                     )
                 }
                 #[cfg(feature = "drm")]
                 Backend::Drm(drm) => (
-                    drm.renderer.dmabuf_formats().into_iter().collect(),
-                    crate::protocols::renderer_main_device(&drm.renderer),
+                    drm.renderer().dmabuf_formats().into_iter().collect(),
+                    crate::protocols::renderer_main_device(drm.renderer()),
+                    crate::protocols::renderer_import_check(drm.renderer()),
                 ),
             };
+            state.set_dmabuf_import_check(import_check);
             state.enable_dmabuf(formats, main_device);
             #[cfg(feature = "drm")]
             state.enable_explicit_sync(match &mut backend {
                 Backend::Winit(winit) => crate::explicit_sync::probe(winit.renderer()),
-                Backend::Drm(drm) => crate::explicit_sync::probe(&drm.renderer),
+                Backend::Drm(drm) => crate::explicit_sync::probe(drm.renderer()),
             });
         }
         // On software GL the shell draws with cairo. Telling it here saves
@@ -1859,7 +1957,7 @@ impl Runtime {
             let gl_renderer = match &mut backend {
                 Backend::Winit(winit) => gl_renderer_name(winit.renderer()),
                 #[cfg(feature = "drm")]
-                Backend::Drm(drm) => gl_renderer_name(&mut drm.renderer),
+                Backend::Drm(drm) => gl_renderer_name(drm.renderer_mut()),
             };
             let chosen = std::env::var_os(gl::GSK_RENDERER_ENV).is_some();
             if let Some(gsk) = gl::shell_gsk_renderer(chosen, gl_renderer.as_deref()) {
@@ -2103,8 +2201,10 @@ impl Runtime {
             // Mutter reads them in-process (prefs.c); changes wake the loop.
             wm_preferences: crate::wm_preferences::Reader::new(&wake),
             wm_preferences_status: None,
-            strip_setting: None,
-            strip_written: None,
+            layout_setting: None,
+            layout_written: None,
+            position_setting: None,
+            position_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
             // Mutter's meta-input-settings.c reads them in-process.
             tablet_settings: crate::tablet_settings::Reader::new(&wake),
@@ -2127,6 +2227,7 @@ impl Runtime {
             flips,
             flip_changed: false,
             frame_owed: false,
+            recovery_frame_gate: Default::default(),
             #[cfg(feature = "drm")]
             strip_release_held: None,
             #[cfg(feature = "drm")]
@@ -2174,6 +2275,7 @@ impl Runtime {
             proof_polling: false,
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
+            strip_swipe_fingers: Default::default(),
             swipe_target: SwipeTarget::None,
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
@@ -3674,7 +3776,31 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // Tabbed columns (`Super+W`): whether the focused column shows
+            // tabs, and the windows hidden behind its active tab.
+            "focused_column_tabbed": self.manager.focused_column_tabbed(),
+            // Super+Ctrl+Shift+F: the focused column's client is told it is
+            // fullscreen.
+            "focused_windowed_fullscreen": self
+                .manager
+                .model()
+                .focused()
+                .is_some_and(|id| self.manager.is_windowed_fullscreen(id)),
+            "tab_hidden": self.manager.tab_hidden_ids(),
+            "tab_indicators": self
+                .manager
+                .tab_indicators()
+                .into_iter()
+                .map(|tab| {
+                    serde_json::json!({
+                        "window": tab.id,
+                        "rect": [tab.rect.loc.x, tab.rect.loc.y, tab.rect.size.w, tab.rect.size.h],
+                        "active": tab.active,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "strip_swipe": self.manager.strip_swiping(),
+            "strip_swipe_fingers": self.strip_swipe_fingers.count(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
             // the selection reaches 10px past it).
@@ -3772,7 +3898,7 @@ impl Runtime {
                     // popover's own surface, not the window's.
                     "popups": self.manager.surface_of(w.id).map(|s| {
                         let origin = crate::popup::surface_origin(&s, w.geometry.loc);
-                        crate::popup::placed_popups(&s, origin, true).iter().map(|p| {
+                        crate::popup::reported_popups(&s, origin, true).iter().map(|p| {
                             let size = crate::windows::buffer_size(&p.surface);
                             serde_json::json!({
                                 "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
@@ -3856,6 +3982,22 @@ impl Runtime {
                             .map(|rects| rects.iter()
                                 .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
                                 .collect::<Vec<_>>()),
+                        // Its mapped xdg popups (the date menu, menus,
+                        // popovers), bottom to top, in the global space,
+                        // each with its own committed blur region.
+                        "popups": crate::popup::reported_popups(surface, (*x, *y).into(), false)
+                            .iter()
+                            .map(|p| serde_json::json!({
+                                "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
+                                // Where its surface origin lands: its
+                                // blur region is local to that.
+                                "origin": [p.origin.x, p.origin.y],
+                                "blur_region": crate::background_effect::blur_region(&p.surface)
+                                    .map(|rects| rects.iter()
+                                        .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
+                                        .collect::<Vec<_>>()),
+                            }))
+                            .collect::<Vec<_>>(),
                     }))
                 })
                 .collect::<Vec<_>>(),
@@ -3901,6 +4043,7 @@ impl Runtime {
             "num_workspaces": policy.fixed_count,
             "workspaces_only_on_primary": policy.only_on_primary,
             "edge_tiling": policy.edge_tiling,
+            "corner_tiling": policy.corner_tiling,
             "center_new_windows": self.input_settings.center_new_windows,
             "auto_maximize": self.input_settings.auto_maximize,
             "overlay_key": self.input_settings.overlay_key,
@@ -3996,6 +4139,15 @@ impl Runtime {
                 self.input_settings.workspace_policy.only_on_primary,
             );
             flight.insert("per_output".into(), per_output.into());
+            // How far each window drawn this frame is shifted by the
+            // strip (0 for a window on every workspace).
+            let window_dx: serde_json::Map<_, _> = self
+                .manager
+                .render_entries()
+                .into_iter()
+                .map(|(id, ..)| (id.to_string(), self.manager.slide_dx(id).into()))
+                .collect();
+            flight.insert("window_dx".into(), window_dx.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
@@ -4153,6 +4305,9 @@ impl Runtime {
         if let Backend::Drm(drm) = &self.backend {
             doc["tablets"] = drm.tablets_introspect();
             doc["touchscreens"] = drm.touchscreens_introspect();
+            if let Some(planes) = drm.cursor_planes(self.is_locked()) {
+                doc["cursor_planes"] = serde_json::json!(planes);
+            }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
         publisher.publish(doc);
@@ -4302,7 +4457,7 @@ impl Runtime {
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+            Backend::Drm(drm) => drm.renderer_mut(),
         };
         crate::size_change::step_frame(
             &mut self.manager,
@@ -4328,6 +4483,23 @@ impl Runtime {
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
         slide.observe(active, &workspaces, width, policy, suspended, now);
+        // A key that ran into the first or last workspace: with
+        // `edge-feedback` on, the strip bumps. Not under the overview or
+        // the lock (they settle the strip), and a switch drawn this
+        // frame takes precedence.
+        if let Some(direction) = self.manager.take_edge_bump() {
+            if !suspended {
+                self.manager.workspace_slide_mut().bump(
+                    active,
+                    &workspaces,
+                    width,
+                    policy,
+                    direction,
+                    now,
+                );
+            }
+        }
+        let slide = self.manager.workspace_slide_mut();
         slide.step(now);
         self.publish_workspace_progress();
     }
@@ -4378,23 +4550,23 @@ impl Runtime {
         self.apply_dnd_actions(actions);
     }
 
-    /// What a client's drag is over: the Activities control, and while
-    /// the overview shows its workspace thumbnails and window previews
-    /// (shell surfaces over them, and the search results, take the
-    /// hover as they take a press).
+    /// What a client's drag is over: the Activities control, overview
+    /// previews, or a scroll-mode window under the drag.
     fn client_dnd_hover(&self) -> crate::dnd_overview::Hover {
         let pos = self.manager.client_dnd_pos(&self.state);
         let activities = self.state.overview_activities_at(&self.triggers, pos);
+        let overview_open = self.control.overview_open();
         let covered = self.overview_search
             || crate::layer::topmost_layer_at(&self.state, pos.x as i32, pos.y as i32).is_some()
             || self.manager.popup_at(&self.state, pos).is_some();
-        if !self.control.overview_open() || covered {
-            return crate::dnd_overview::Hover {
-                activities,
-                ..Default::default()
-            };
-        }
-        crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities)
+        crate::dnd_overview::client_dnd_hover(
+            activities,
+            overview_open,
+            covered,
+            self.manager.session_mode() == crate::windows::SessionMode::Scroll,
+            || crate::dnd_overview::Hover::in_overview(&self.overview_layout(), pos, activities),
+            || self.manager.window_at(pos),
+        )
     }
 
     fn is_active_dnd_motion(&self, input: &ManagerInput) -> bool {
@@ -4415,10 +4587,11 @@ impl Runtime {
             return;
         }
         let hover = self.client_dnd_hover();
-        let actions = self.dnd_overview.motion(
+        let actions = self.dnd_overview.motion_with_overview(
             hover,
             self.manager.model().active_workspace(),
             Instant::now(),
+            self.control.overview_open(),
         );
         self.apply_dnd_actions(actions);
     }
@@ -4427,6 +4600,10 @@ impl Runtime {
     /// its due timers.
     fn client_dnd_tick(&mut self) {
         self.client_dnd_sync();
+        let scrolls = !self.is_locked()
+            && self.state.client_dnd_overview_active()
+            && !self.control.overview_open();
+        self.manager.set_client_dnd_edge(&self.state, scrolls);
         if !self.dnd_overview.active() {
             return;
         }
@@ -4716,27 +4893,33 @@ impl Runtime {
     ///
     /// In scroll mode outside the overview a three-finger swipe follows
     /// niri 26.04 instead (`on_gesture_swipe_update`, #1648): horizontal
-    /// moves the strip's view, vertical switches workspaces. Four or more
-    /// fingers keep GNOME's trackers, so a four-finger vertical swipe
-    /// opens the overview as niri's does. `org.tuna.shell.strip
-    /// touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll mode too.
+    /// moves the strip's view, vertical switches workspaces. Other swipes
+    /// keep GNOME's trackers, so a four-finger vertical swipe opens the
+    /// overview as niri's does. `org.tuna.shell.strip strip-swipe-fingers`
+    /// gives the strip four-finger horizontal swipes instead, or none
+    /// (#2028); `touchpad-swipe 'gnome'` keeps GNOME's mapping in scroll
+    /// mode too.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
-        use crate::touchpad_swipe::Orientation;
-        if self.niri_swipe() {
-            self.swipe_target = match orientation {
-                Orientation::Horizontal
-                    if self.manager.strip_swipe_begin(&mut self.state, time) =>
-                {
+        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
+        match self.scroll_mode_swipe(orientation) {
+            ScrollModeSwipe::Strip => {
+                self.swipe_target = if self.manager.strip_swipe_begin(&mut self.state, time) {
                     SwipeTarget::Strip
-                }
-                Orientation::Horizontal => SwipeTarget::None,
-                Orientation::Vertical if self.swipe_over_secondary() => SwipeTarget::None,
-                Orientation::Vertical => {
+                } else {
+                    SwipeTarget::None
+                };
+                return;
+            }
+            ScrollModeSwipe::Workspaces => {
+                self.swipe_target = if self.swipe_over_secondary() {
+                    SwipeTarget::None
+                } else {
                     self.workspace_swipe_begin(time);
                     SwipeTarget::Workspaces
-                }
-            };
-            return;
+                };
+                return;
+            }
+            ScrollModeSwipe::Gnome => {}
         }
         self.swipe_target = match orientation {
             Orientation::Vertical => {
@@ -4799,13 +4982,25 @@ impl Runtime {
         }
     }
 
-    /// Whether a three-finger swipe now follows niri's scroll-mode
-    /// mapping rather than GNOME's.
-    fn niri_swipe(&self) -> bool {
-        self.strip_swipe_niri
-            && self.shell_swipe.fingers() == crate::touchpad_swipe::GESTURE_FINGER_COUNT
+    /// Whether the held swipe follows niri's scroll-mode mapping now, and
+    /// how, or GNOME's.
+    fn scroll_mode_swipe(
+        &self,
+        orientation: crate::touchpad_swipe::Orientation,
+    ) -> crate::touchpad_swipe::ScrollModeSwipe {
+        use crate::touchpad_swipe::ScrollModeSwipe;
+        if self.strip_swipe_niri
             && self.manager.session_mode() == crate::windows::SessionMode::Scroll
             && !self.control.overview_open()
+        {
+            ScrollModeSwipe::of(
+                orientation,
+                self.shell_swipe.fingers(),
+                self.strip_swipe_fingers,
+            )
+        } else {
+            ScrollModeSwipe::Gnome
+        }
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -5176,7 +5371,7 @@ impl Runtime {
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+            Backend::Drm(drm) => drm.renderer_mut(),
         };
         let color_effect = crate::wellbeing_effects::FrameColor::new(renderer, wellbeing, None);
         let colors = crate::color_render::ColorFrame::for_capture(renderer, &mut self.state);
@@ -5288,6 +5483,10 @@ impl Runtime {
                     .render_entries()
                     .into_iter()
                     .find_map(|(id, _, geo)| {
+                        let geo = self
+                            .manager
+                            .mosaic_drawn_stash(id)
+                            .map_or(geo, |(slot, _)| slot);
                         (self.manager.surface_of(id).as_ref() == Some(surface)).then_some((id, geo))
                     })?,
             )
@@ -5334,7 +5533,7 @@ impl Runtime {
         if self.is_locked() {
             return None;
         }
-        self.sync_fullscreen_outputs();
+        self.sync_top_bar();
         let hdr_requested = fourcc == crate::screencast::CaptureFormat::Hdr10.fourcc();
         #[cfg(not(feature = "drm"))]
         if hdr_requested {
@@ -5398,7 +5597,14 @@ impl Runtime {
                     offset: out.loc,
                     scale: out.scale,
                 };
-                (renderer, out.size, view, out.name.clone())
+                (
+                    renderer
+                        .as_mut()
+                        .expect("DRM renderer is unavailable during GPU recovery"),
+                    out.size,
+                    view,
+                    out.name.clone(),
+                )
             }
         };
         let color_effect = crate::wellbeing_effects::FrameColor::new(renderer, wellbeing, None);
@@ -5428,6 +5634,7 @@ impl Runtime {
         let mut elements = scene_elements(
             renderer,
             &self.manager,
+            &mut self.mipmaps,
             &self.menu_close,
             &self.state,
             view,
@@ -5443,6 +5650,9 @@ impl Runtime {
             elements.tile = tile_elements(rect, view, accent);
         }
         if overview.is_none() {
+            elements
+                .tile
+                .extend(tab_indicator_elements(&self.manager, view, accent));
             elements
                 .tile
                 .extend(focus_ring_elements(&self.manager, view, accent));
@@ -5508,6 +5718,7 @@ impl Runtime {
                     view.scale,
                     zoom_now,
                     &crate::cursor::CursorElements::default(),
+                    None,
                     |frame, damage| {
                         draw_scene(
                             frame,
@@ -5559,6 +5770,7 @@ impl Runtime {
                     plan,
                     zoom_program.as_ref(),
                     None,
+                    None,
                 )
                 .ok()?;
             } else {
@@ -5583,7 +5795,8 @@ impl Runtime {
                 )
                 .ok()?;
                 if let Some(sprite) = pointer_sprite.as_ref() {
-                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full]).ok()?;
+                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full], None)
+                        .ok()?;
                 }
             }
             let _ = frame.finish().ok()?;
@@ -5752,7 +5965,7 @@ impl Runtime {
                     return buffer.is_some();
                 }
             }
-            let buffer = match crate::screencast::HdrCapture::new(&mut drm.renderer, size) {
+            let buffer = match crate::screencast::HdrCapture::new(drm.renderer_mut(), size) {
                 Ok(buffer) => Some(buffer),
                 Err(error) => {
                     eprintln!("tuna-compositor: HDR capture unavailable on {name}: {error}");
@@ -6788,8 +7001,9 @@ impl Runtime {
     /// the shell's opt-in blur: false while no GTK bar is placed.
     /// Hide the top bar on every output a fullscreen window covers, and
     /// show it there again over the overview, as GNOME Shell's panel
-    /// tracks `in-fullscreen` but stays up in the overview (#1894).
-    fn sync_fullscreen_outputs(&mut self) {
+    /// tracks `in-fullscreen` but stays up in the overview (#1894). Scroll
+    /// mode's Super+Ctrl+B hides it everywhere, the overview excepted too.
+    fn sync_top_bar(&mut self) {
         let overview = self.control.overview_open() || self.overview_motion.progress() > 0.0;
         let outputs = if overview {
             Vec::new()
@@ -6797,6 +7011,8 @@ impl Runtime {
             self.manager.fullscreen_outputs(&self.state.output_slices())
         };
         self.state.set_fullscreen_outputs(outputs);
+        self.state
+            .set_top_bar_hidden(!overview && self.manager.top_bar_hidden());
     }
 
     fn publish_panel_proximity(&mut self) {
@@ -7063,13 +7279,9 @@ impl Runtime {
         // while locked, say) costs what the fixed loop did, never a spin.
         // The fallback lengthens while the loop stays idle, and ends
         // only where nothing else can wake it (no descriptor watch on the
-        // runtime dir, a calloop timer, a clock-driven wallpaper).
-        let quiet = self.loop_timers == 0 && self.blank_watched && !self.wallpaper.follows_clock();
-        let fallback = if quiet {
-            idle_fallback(self.idle_streak)
-        } else {
-            IDLE_WAKE
-        };
+        // runtime dir, a calloop timer). A slideshow's next step is a deadline below.
+        let quiet = self.loop_timers == 0 && self.blank_watched;
+        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, self.idle_streak);
         let mut wake = fallback;
         // Whether any of them is due by the time the fallback wake fires.
         let mut timed = false;
@@ -7107,6 +7319,8 @@ impl Runtime {
             self.state.protocols.idle_notifier.next_deadline(),
             self.orca.next_deadline(),
             self.manager.workspace_lease_deadline(),
+            // Mosaic's debounced moves between workspaces (#2177).
+            self.manager.mosaic_deadline(),
             // Mutter's 3 s from hidden to suspended (#503).
             self.manager.suspend_deadline(),
             // The wallpaper is looked at again only as it is drawn: while
@@ -7323,6 +7537,8 @@ impl Runtime {
         }
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        #[cfg(feature = "xwayland")]
+        self.state.start_x11_transfers(&self.loop_handle);
         // Entries past their age go; the shell hears of any change.
         self.state.clipboard_history.expire(Instant::now());
         if let Some((current, items)) = self.state.clipboard_history.take_update() {
@@ -7355,6 +7571,14 @@ impl Runtime {
             );
         }
         self.manager.reconcile(&mut self.state);
+        // Not under an overview drag, whose drop targets are workspaces.
+        if self.overview_drag.is_none()
+            && self
+                .manager
+                .run_mosaic_timers(&mut self.state, Instant::now())
+        {
+            self.active_at = Instant::now();
+        }
         crate::grid_trace::stage(&self.state, "reconciled");
         // mutter's startup_sequence_timeout: the busy cursor ends with
         // the last pending launch, and that frame is drawn.
@@ -7543,10 +7767,22 @@ impl Runtime {
             );
             self.state.protocols.background_effects.set_style(style);
         }
+        // A workspace key the shell owns ran into the first or last
+        // workspace: the next frame's slide step bumps the strip.
+        if let Some(direction) = outcome.workspace_edge {
+            self.manager.set_edge_bump(direction);
+        }
         if let Some(effects) = outcome.blur_effects {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
             eprintln!("tuna-compositor: blur effects: {params:?}");
             self.state.protocols.background_effects.set_effects(params);
+        }
+        for style in outcome.blur_part_styles {
+            eprintln!("tuna-compositor: blur part style: {style:?}");
+            self.state
+                .protocols
+                .background_effects
+                .set_part_style(style);
         }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
@@ -7663,6 +7899,8 @@ impl Runtime {
                     sticky: self.manager.is_sticky(window),
                     workspace_left: self.manager.workspace_left_of(window),
                     workspace_right: self.manager.workspace_right_of(window),
+                    mosaic_floated: self.manager.mosaic_floated(window),
+                    mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
                 });
         }
         if !self.control.overview_open() {
@@ -7953,7 +8191,7 @@ impl Runtime {
                 self.active_x11_client = None;
                 self.x11_failed = false;
                 self.pending_x11_client = None;
-                if self.state.xwm.take().is_some() {
+                if self.state.drop_xwm(&loop_handle) {
                     crate::session_services::x11_display_closed();
                 }
                 if let Some(ime) = &mut self.ime {
@@ -8016,7 +8254,7 @@ impl Runtime {
             self.input_settings.motion,
         );
         crate::grid_trace::stage(&self.state, "dynamic_workspaces");
-        self.sync_fullscreen_outputs();
+        self.sync_top_bar();
         self.publish_state();
         crate::grid_trace::stage(&self.state, "publish_state");
         self.publish_cast_outputs();
@@ -8476,33 +8714,80 @@ impl Runtime {
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
                         &strip.focus_indicator,
                     ));
-                self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
-                // Scroll mode follows the key (Quick Settings, gsettings,
-                // the saved choice at login) when the key changes.
-                let stale = self.strip_written.is_some_and(|(value, at)| {
-                    value != strip.enabled && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
-                });
-                if !stale {
-                    self.strip_written = None;
+                let center = strip
+                    .center_focused_column
+                    .as_deref()
+                    .map(crate::windows::CenterFocusedColumn::from_nick)
+                    .unwrap_or_default();
+                let presets = strip
+                    .preset_column_widths
+                    .clone()
+                    .unwrap_or_else(|| vec![0.3333333333, 0.5, 0.6666666667]);
+                self.manager
+                    .set_strip_default_width(strip.default_column_width.unwrap_or(0.5));
+                self.manager.set_strip_hover_max_scroll(
+                    strip.focus_follows_mouse_max_scroll.unwrap_or(0.0),
+                );
+                if self.manager.set_strip_preferences(
+                    &mut self.state,
+                    strip.gaps.unwrap_or(16),
+                    presets,
+                    center,
+                ) {
+                    self.active_at = now;
                 }
-                if !stale && self.strip_setting != Some(strip.enabled) {
-                    self.strip_setting = Some(strip.enabled);
-                    let scrolling =
-                        self.manager.session_mode() == crate::windows::SessionMode::Scroll;
-                    if scrolling != strip.enabled {
-                        self.manager.set_scroll(&mut self.state, strip.enabled);
-                        self.active_at = now;
-                        self.publish_state();
+                if self
+                    .manager
+                    .set_strip_struts(&mut self.state, strip.struts.unwrap_or_default())
+                {
+                    self.active_at = now;
+                }
+                if self
+                    .manager
+                    .set_insert_hint(strip.insert_hint.unwrap_or(true))
+                {
+                    self.active_at = now;
+                }
+                self.strip_swipe_niri = strip.touchpad_swipe.as_deref() != Some("gnome");
+                let fingers = strip
+                    .strip_swipe_fingers
+                    .as_deref()
+                    .map(crate::touchpad_swipe::StripSwipeFingers::from_nick)
+                    .unwrap_or_default();
+                if fingers != self.strip_swipe_fingers {
+                    self.strip_swipe_fingers = fingers;
+                    self.publish_state();
+                }
+                if let Some(nick) = &strip.open_window_position {
+                    let key = crate::windows::OpenWindowPosition::from_nick(nick);
+                    let (apply, written) =
+                        follow_written_key(key, self.position_setting, self.position_written, now);
+                    self.position_written = written;
+                    if apply {
+                        self.position_setting = Some(key);
+                        self.manager.set_open_window_position(key);
                     }
                 }
             }
-            // Mosaic (experiment) follows its key; scroll mode wins while on.
-            let mosaic = raw.mosaic.unwrap_or(false);
-            if mosaic != self.manager.mosaic_enabled() {
-                self.manager.set_mosaic(mosaic);
+            // The layout follows its key (Quick Settings, gsettings, the
+            // saved choice at login) when the key changes.
+            if let Some(layout) = &raw.layout {
+                self.follow_layout_mode(layout, now);
+            }
+            let overflow = raw
+                .mosaic_overflow
+                .as_deref()
+                .map(crate::windows::MosaicOverflow::from_nick)
+                .unwrap_or_default();
+            if overflow != self.manager.mosaic_overflow() {
+                self.manager.set_mosaic_overflow(overflow);
                 self.active_at = now;
                 self.publish_state();
             }
+            // Bump at the first and last workspace (#1726).
+            self.manager
+                .workspace_slide_mut()
+                .set_edge_feedback(raw.edge_feedback.unwrap_or(false));
             // Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
             self.manager.set_launcher_app_ids(
                 &mut self.state,
@@ -8513,15 +8798,57 @@ impl Runtime {
                 self.active_at = now;
             }
         }
-        // Super+Shift+T flips are written back so the choice persists.
-        for enabled in self.manager.take_mode_writes() {
-            self.strip_setting = Some(enabled);
-            self.strip_written = Some((enabled, now));
-            self.wm_preferences.write_strip_enabled(enabled);
+        // Super+Shift+T switches are written back so the choice persists.
+        for mode in self.manager.take_mode_writes() {
+            self.layout_setting = Some(mode);
+            self.layout_written = Some((mode, now));
+            if mode == crate::windows::LayoutMode::Scrolling {
+                self.wm_preferences
+                    .write_previous_layout_mode(self.manager.previous_layout_mode());
+            }
+            self.wm_preferences.write_layout_mode(mode);
+        }
+        // Super+Shift+W cycles are written back the same way.
+        for position in self.manager.take_position_writes() {
+            self.position_setting = Some(position);
+            self.position_written = Some((position, now));
+            // Greppable end-to-end signal for the CI proof.
+            eprintln!(
+                "tuna-compositor: open-window-position written {}",
+                position.nick()
+            );
+            self.wm_preferences
+                .write_open_window_position(position.nick());
         }
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
             self.manager.run_focus_timers(&mut self.state, now);
+        }
+    }
+
+    /// Apply a read `layout-mode` that changed. The compositor alone keeps
+    /// `previous-layout-mode`: read once, for a login straight into scroll
+    /// mode, and written whenever scroll mode starts.
+    fn follow_layout_mode(&mut self, raw: &crate::wm_preferences::RawLayout, now: Instant) {
+        use crate::windows::LayoutMode;
+        let (apply, written) =
+            follow_written_key(raw.mode, self.layout_setting, self.layout_written, now);
+        self.layout_written = written;
+        if !apply {
+            return;
+        }
+        let login = self.layout_setting.replace(raw.mode).is_none();
+        if raw.mode != self.manager.layout_mode() {
+            if login && raw.mode == LayoutMode::Scrolling {
+                self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
+            }
+            self.manager.set_layout_mode(&mut self.state, raw.mode);
+            self.active_at = now;
+            self.publish_state();
+        }
+        let previous = self.manager.previous_layout_mode();
+        if raw.mode == LayoutMode::Scrolling && raw.previous != previous {
+            self.wm_preferences.write_previous_layout_mode(previous);
         }
     }
 
@@ -8572,6 +8899,14 @@ impl Runtime {
     }
 
     fn render(&mut self) -> Result<(), RuntimeError> {
+        #[cfg(feature = "drm")]
+        let result = crate::gpu_reset::render_with_recovery(
+            self,
+            Self::render_frame,
+            Self::take_gpu_reset,
+            Self::recover_gpu,
+        );
+        #[cfg(not(feature = "drm"))]
         let result = self.render_frame();
         if result.is_err() {
             // A failed render cannot keep promising a working effect. In
@@ -8585,11 +8920,89 @@ impl Runtime {
         result
     }
 
+    #[cfg(feature = "drm")]
+    fn take_gpu_reset(
+        &mut self,
+        result: &Result<(), RuntimeError>,
+    ) -> Option<crate::gpu_reset::ResetStatus> {
+        match &mut self.backend {
+            Backend::Drm(drm) => {
+                drm.take_gpu_reset(result.as_ref().err().map(runtime_error_is_context_lost))
+            }
+            Backend::Winit(_) => None,
+        }
+    }
+
+    /// Replace the renderer and everything made with it. The pending flips
+    /// were discarded, so the caller repaints at once (lock-only while
+    /// locked).
+    #[cfg(feature = "drm")]
+    fn recover_gpu(&mut self, status: crate::gpu_reset::ResetStatus) -> Result<(), RuntimeError> {
+        let released = self.invalidate_gpu_resources();
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.recover_gpu(status).map_err(RuntimeError::Dispatch)?;
+            let blank =
+                crate::buffer_upload::restore_released(drm.renderer_mut(), &self.state, &released);
+            if blank > 0 {
+                eprintln!(
+                    "tuna-compositor: drm: gpu reset: {blank} surfaces stay blank until their clients draw again"
+                );
+            }
+        }
+        self.recovery_frame_gate.recovered(self.is_locked());
+        self.frame_owed = true;
+        send_frame_callbacks_with_tab_hidden(&self.state, &self.manager, &[], &[]);
+        Ok(())
+    }
+
+    #[cfg(feature = "drm")]
+    fn invalidate_gpu_resources(
+        &mut self,
+    ) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+        use crate::buffer_upload::invalidate_tree;
+        let mut released = Vec::new();
+        self.mipmaps = Default::default();
+        self.menu_close = Default::default();
+        self.zoom_targets.clear();
+        self.manager.size_changes_mut().clear();
+        self.manager.window_lifecycle_mut().invalidate_textures();
+        self.capture_hdr.clear();
+        for toplevel in self.state.toplevels() {
+            invalidate_tree(toplevel.wl_surface(), &mut released);
+        }
+        // Every one, also those the layout leaves out (the top bar under a
+        // fullscreen window): they show again without a commit.
+        for layer in self.state.layer_surfaces() {
+            invalidate_tree(layer.wl_surface(), &mut released);
+        }
+        if let Some(surface) = self.state.dnd_icon() {
+            invalidate_tree(&surface, &mut released);
+        }
+        for surface in self.state.lock_surfaces() {
+            invalidate_tree(&surface, &mut released);
+        }
+        if let smithay::input::pointer::CursorImageStatus::Surface(surface) =
+            &self.state.cursor_image
+        {
+            invalidate_tree(surface, &mut released);
+        }
+        for image in self.state.tablet_cursor_images.values() {
+            if let smithay::input::pointer::CursorImageStatus::Surface(surface) = image {
+                invalidate_tree(surface, &mut released);
+            }
+        }
+        #[cfg(feature = "xwayland")]
+        for surface in self.manager.x11_surfaces() {
+            invalidate_tree(&surface, &mut released);
+        }
+        released
+    }
+
     fn render_frame(&mut self) -> Result<(), RuntimeError> {
         crate::grid_trace::event(&self.state, "render_begin", format_args!(""));
         // Free the mipmaps of windows no longer drawn shrunk.
         self.mipmaps.trim();
-        let locked = self.is_locked();
+        let locked = self.recovery_frame_gate.is_locked(self.is_locked());
         #[cfg(feature = "drm")]
         if locked {
             self.performance_trace.cancel();
@@ -8666,14 +9079,14 @@ impl Runtime {
         self.cursor
             .shake
             .tick(self.animation_clock.now(), self.input_settings.motion);
-        // Hardware outputs take Night Light and the assigned profile's
-        // calibration as the CRTC white point (P-DS-03); the renderer
-        // tints only outputs without one.
+        // Hardware outputs take the assigned profile's calibration and, in
+        // SDR, Night Light as the CRTC white point (P-DS-03); the renderer
+        // tints BT.2100 outputs and those without a white point.
         let tint_needed = self.update_white_points(self.night_light.applied_kelvin());
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
-            Backend::Drm(drm) => &mut drm.renderer,
+            Backend::Drm(drm) => drm.renderer_mut(),
         };
         // Before anything is drawn or skipped: this tick's commits reach
         // their textures, and their shm buffers go back to the clients.
@@ -8708,6 +9121,12 @@ impl Runtime {
         let night_tint = crate::wellbeing_effects::FrameColor::new(
             renderer,
             wellbeing,
+            night_gains.filter(|_| tint_needed),
+        );
+        // On outputs without a CRTC white point, the pointer cursor and
+        // locate ripples take Night Light's gains without wellbeing effects.
+        let cursor_night_tint = crate::wellbeing_effects::FrameColor::night_light(
+            renderer,
             night_gains.filter(|_| tint_needed),
         );
         // Outputs whose CRTC carries the white point draw untinted.
@@ -8855,8 +9274,7 @@ impl Runtime {
                         "nested_bind_end",
                         format_args!("ok={}", bound.is_ok()),
                     );
-                    let (renderer, mut framebuffer) =
-                        bound.map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                    let (renderer, mut framebuffer) = bound.map_err(runtime_swap_buffers_error)?;
                     let view = View {
                         offset: (0, 0),
                         scale: self.scale,
@@ -8868,6 +9286,7 @@ impl Runtime {
                     let mut elements = scene_elements(
                         renderer,
                         &self.manager,
+                        &mut self.mipmaps,
                         &self.menu_close,
                         &self.state,
                         view,
@@ -8886,6 +9305,9 @@ impl Runtime {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
+                        elements
+                            .tile
+                            .extend(tab_indicator_elements(&self.manager, view, accent));
                         elements
                             .tile
                             .extend(focus_ring_elements(&self.manager, view, accent));
@@ -9013,7 +9435,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         effects: self
                             .night_light
                             .effect_bits()
@@ -9089,6 +9511,7 @@ impl Runtime {
                                 view.scale,
                                 cursor_now,
                                 &cursor,
+                                cursor_night_tint.as_ref(),
                                 |frame, damage| {
                                     draw_scene(
                                         frame,
@@ -9117,7 +9540,7 @@ impl Runtime {
                         // stay top-down.
                         let mut frame = renderer
                             .render(&mut framebuffer, size, Transform::Flipped180)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(runtime_gles_error)?;
                         if !admit_background_blur(
                             &mut frame,
                             &mut self.state.protocols.background_effects,
@@ -9134,8 +9557,9 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_night_tint.as_ref(),
                                 )
-                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                             _ => {
@@ -9156,8 +9580,14 @@ impl Runtime {
                                     &decor,
                                     &previews,
                                 )?;
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_night_tint.as_ref(),
+                                )
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                         };
@@ -9172,7 +9602,7 @@ impl Runtime {
                             "nested_finish_end",
                             format_args!("ok={}", finished.is_ok()),
                         );
-                        let _ = finished.map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let _ = finished.map_err(runtime_gles_error)?;
                         let content_roots = roots.len()
                             - usize::from(lock_surface.is_some())
                             - usize::from(presented_cursor.is_some());
@@ -9230,8 +9660,16 @@ impl Runtime {
                 }
                 let pointer = drm.pointer();
                 let crate::drm::DrmBackend {
-                    renderer, outputs, ..
+                    renderer,
+                    outputs,
+                    reset_monitor,
+                    reset_injection,
+                    pending_gpu_reset,
+                    ..
                 } = &mut **drm;
+                let renderer = renderer
+                    .as_mut()
+                    .expect("DRM renderer is unavailable during GPU recovery");
                 // What each output's frame draws, for presentation
                 // feedback at its page flip (#89): a surface belongs to
                 // the output under its center, else the primary.
@@ -9246,6 +9684,18 @@ impl Runtime {
                         } else {
                             Rectangle::default()
                         }
+                    })
+                    .collect();
+                // Mirrored outputs composite the pointer: one plane cannot
+                // show it on every clone (#1931).
+                let mirrored: Vec<bool> = outputs
+                    .iter()
+                    .map(|out| {
+                        out.mirror_of.is_some()
+                            || outputs.iter().any(|other| {
+                                other.enabled
+                                    && other.mirror_of.as_deref() == Some(out.name.as_str())
+                            })
                     })
                     .collect();
                 let owner = |at: &smithay::utils::Point<i32, Logical>| {
@@ -9304,10 +9754,16 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let output_tint = if out.tint_fallback {
-                        night_tint.as_ref()
+                    // BT.2100 outputs blend in gamma-2.2 extended sRGB and
+                    // apply Night Light, cursor included, in linear light
+                    // during HdrBuffer::present_with_night_light, never in
+                    // draw_scene.
+                    let (output_tint, cursor_tint) = if hdr {
+                        (plain_tint.as_ref(), None)
+                    } else if out.tint_fallback {
+                        (night_tint.as_ref(), cursor_night_tint.as_ref())
                     } else {
-                        plain_tint.as_ref()
+                        (plain_tint.as_ref(), None)
                     };
                     // Per-output scale from GNOME's monitors.xml (#59).
                     let view = View {
@@ -9327,6 +9783,7 @@ impl Runtime {
                     let mut elements = scene_elements(
                         renderer,
                         &self.manager,
+                        &mut self.mipmaps,
                         &self.menu_close,
                         &self.state,
                         view,
@@ -9345,6 +9802,9 @@ impl Runtime {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
+                        elements
+                            .tile
+                            .extend(tab_indicator_elements(&self.manager, view, accent));
                         elements
                             .tile
                             .extend(focus_ring_elements(&self.manager, view, accent));
@@ -9393,7 +9853,7 @@ impl Runtime {
                         Some(out.name.as_str()),
                         locked,
                     );
-                    let cursor = self.cursor.elements(
+                    let mut cursor = self.cursor.elements(
                         renderer,
                         &cursor_what,
                         cursor_pos_override.unwrap_or(pointer),
@@ -9414,6 +9874,36 @@ impl Runtime {
                         zoom_inputs,
                         accent,
                     );
+                    // The cursor plane shows the pointer (#1931): the frame
+                    // leaves the sprite out, so a pure move changes nothing
+                    // in it and queues no flip.
+                    let output = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+                    if let Some(plane) = &mut out.cursor_plane {
+                        let magnification = self.cursor.shake.magnification(cursor_now);
+                        let candidate = crate::drm::cursor_plane::Candidate {
+                            crtc_lit: out.last_frame.is_some(),
+                            over_output: output.contains(pointer),
+                            locked,
+                            tablet_tool: cursor_pos_override.is_some(),
+                            // Not loaded where scale already rules it out.
+                            image: (out.scale == 1.0)
+                                .then(|| self.cursor.plane_image(&cursor_what))
+                                .flatten(),
+                            magnification,
+                            magnifier: zoom_plan.is_some(),
+                            hdr,
+                            tinted: cursor_tint.is_some(),
+                            scale: out.scale,
+                            transform: out.transform,
+                            mirrored: mirrored[index],
+                        };
+                        let drawn =
+                            cursor.sprite_visible(view.scale, Rectangle::from_size(logical));
+                        if plane.present(&candidate, (pointer - output.loc).to_physical(1.0), drawn)
+                        {
+                            cursor.remove_sprite();
+                        }
+                    }
                     use crate::native_repaint::{Cover, FrameSignature, Tracked};
                     let [cursor_images, cursor_surface] =
                         crate::cursor::tracked(&cursor, view.scale, Rectangle::from_size(logical));
@@ -9463,13 +9953,16 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         // Night Light gains: a temperature step
                         // repaints, an unchanged filter sleeps.
                         effects: self
                             .night_light
                             .effect_bits()
                             .into_iter()
+                            // A calibration session suspends the
+                            // renderer's Night Light on its output alone.
+                            .chain([u32::from(out.tint_fallback)])
                             .chain(wellbeing.bits())
                             .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                             .collect(),
@@ -9494,6 +9987,10 @@ impl Runtime {
                         &signature,
                         timing_work,
                     ) {
+                        // This very image is on screen already.
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Timing-only frame (#1180): same image, callbacks or
@@ -9507,14 +10004,28 @@ impl Runtime {
                         crate::frame_timing::pending_presentation(&mine),
                     ) {
                         timing_skipped = true;
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Account for changes since this particular swapchain buffer
                     // was submitted, including intervening frames.
-                    let (mut dmabuf, age) = match out.surface.next_buffer() {
+                    let (mut dmabuf, age) = match out.surface_mut().next_buffer() {
                         Ok(buffer) => buffer,
                         Err(e) => {
                             eprintln!("tuna-compositor: drm: next_buffer {}: {e}", out.name);
+                            let mut probe = crate::gpu_reset::RendererResetProbe::new(
+                                renderer,
+                                reset_injection,
+                            );
+                            if let Some(status) = reset_monitor.after_error(
+                                crate::gpu_reset::error_is_context_lost(&e),
+                                &mut probe,
+                            ) {
+                                *pending_gpu_reset = Some(status);
+                                break;
+                            }
                             continue;
                         }
                     };
@@ -9562,6 +10073,7 @@ impl Runtime {
                             view.scale,
                             cursor_now,
                             &cursor,
+                            cursor_tint,
                             |frame, damage| {
                                 draw_scene(
                                     frame,
@@ -9591,14 +10103,14 @@ impl Runtime {
                         } else {
                             renderer.bind(&mut dmabuf)
                         }
-                        .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        .map_err(runtime_gles_error)?;
                         let mut frame = renderer
                             .render(
                                 &mut target,
                                 size,
                                 crate::orientation::render_transform(out.transform),
                             )
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(runtime_gles_error)?;
                         if !admit_background_blur(
                             &mut frame,
                             &mut self.state.protocols.background_effects,
@@ -9615,8 +10127,9 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_tint,
                                 )
-                                .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                             _ => {
@@ -9641,34 +10154,37 @@ impl Runtime {
                                 )?;
                                 // The pointer on top (no host cursor on bare
                                 // hardware); hidden while locked (#342).
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_tint,
+                                )
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                         };
                         cost = FrameCost::new(&drew, &elements.owners, &damage, size);
-                        frame
-                            .finish()
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?
+                        frame.finish().map_err(runtime_gles_error)?
                     };
                     let sync = if hdr {
                         // The whole scene, shell and cursor have blended in
                         // extended sRGB FP16. Encode once, after blending, into
                         // the negotiated ten-bit BT.2020/PQ scanout framebuffer.
-                        let mut target = renderer
-                            .bind(&mut dmabuf)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                        let mut target = renderer.bind(&mut dmabuf).map_err(runtime_gles_error)?;
                         let mut frame = renderer
                             .render(&mut target, size, Transform::Normal)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+                            .map_err(runtime_gles_error)?;
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present(&mut frame)
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
-                        frame
-                            .finish()
-                            .map_err(|e| RuntimeError::Dispatch(e.to_string()))?
+                            .present_with_night_light(
+                                &mut frame,
+                                night_gains.filter(|_| out.tint_fallback),
+                            )
+                            .map_err(runtime_gles_error)?;
+                        frame.finish().map_err(runtime_gles_error)?
                     } else {
                         sync
                     };
@@ -9693,7 +10209,7 @@ impl Runtime {
                         feedback,
                         callbacks,
                     };
-                    if let Err(e) = out.surface.queue_buffer(
+                    if let Err(e) = out.surface_mut().queue_buffer(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
                             &damage,
@@ -9706,6 +10222,14 @@ impl Runtime {
                         // Never reuse history after an unsubmitted partial update.
                         out.last_frame = None;
                         out.damage_tracker = None;
+                        let mut probe =
+                            crate::gpu_reset::RendererResetProbe::new(renderer, reset_injection);
+                        if let Some(status) = reset_monitor
+                            .after_error(crate::gpu_reset::error_is_context_lost(&e), &mut probe)
+                        {
+                            *pending_gpu_reset = Some(status);
+                            break;
+                        }
                         // A new mode the kernel tested but would not
                         // commit: back to the previous one (#340).
                         out.revert_failed_mode();
@@ -9735,10 +10259,17 @@ impl Runtime {
                     let cost = cost.with_roots(locked, lock_surface.is_some(), content_roots);
                     self.frame_costs.insert(out.name.clone(), cost);
                     queued = true;
+                    let mut probe =
+                        crate::gpu_reset::RendererResetProbe::new(renderer, reset_injection);
+                    if let Some(status) = reset_monitor.after_frame(&mut probe) {
+                        *pending_gpu_reset = Some(status);
+                        break;
+                    }
                 }
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
                     self.stats.frames += 1;
+                    self.recovery_frame_gate.submitted();
                     // A queued frame is no activity of its own (#503): its
                     // page flip, the clients' next commits and the running
                     // animations wake the loop, as Mutter's frame clock
@@ -9812,11 +10343,8 @@ impl Runtime {
     ) {
         let now = Instant::now();
         let suspended = self.manager.told_suspended_surfaces();
-        let throttled: Vec<_> = throttled
-            .iter()
-            .filter(|surface| !suspended.contains(surface))
-            .cloned()
-            .collect();
+        let tab_hidden = tab_hidden_surfaces(&self.manager);
+        let throttled = hidden_callback_candidates(throttled, &suspended, &tab_hidden);
         self.hidden_waiting = crate::frame_timing::pending_callbacks(&throttled);
         if !self.hidden_waiting
             || self.hidden_beat.is_some_and(|last| {
@@ -9894,7 +10422,9 @@ fn power_save_pending(
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) -> bool {
     let mut roots = crate::frame_timing::frame_roots(state, manager);
+    let tab_hidden = tab_hidden_surfaces(manager);
     roots.retain(|root| !throttled.contains(root));
+    roots.retain(|root| !tab_hidden.contains(root));
     crate::frame_timing::pending_callbacks(&roots)
 }
 
@@ -10018,6 +10548,8 @@ fn previews_to_elements(
             );
             smithay::utils::Rectangle::from_extremities(from, to)
         });
+        // A clone paints the window actor's own effects.
+        let brightness = manager.modal_dim().multiplier(preview.id);
         for element in
             surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, preview.alpha)
         {
@@ -10025,7 +10557,8 @@ fn previews_to_elements(
                 crate::scaled_surface::ScaledSurface::minified(
                     element, placement, renderer, mipmaps,
                 )
-                .clipped(clip),
+                .clipped(clip)
+                .dimmed(brightness),
             );
         }
     }
@@ -10263,7 +10796,7 @@ fn admit_background_blur(
     supported
 }
 
-/// How long a read that predates a keyboard flip's write is ignored.
+/// How long a read that predates a keyboard switch's write is ignored.
 const STRIP_WRITE_GRACE: Duration = Duration::from_secs(3);
 
 /// One output's surfaces, front to back, with GNOME's tile preview
@@ -10337,7 +10870,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -10345,22 +10877,27 @@ impl Scene {
             if surface.size.w <= 0 || surface.size.h <= 0 {
                 continue;
             }
+            // A window's blur goes beneath its lowest subsurface.
+            let under = crate::background_blur::back_most(
+                self.elements.iter().map(|e| e.id()),
+                &surface.tree,
+            )
+            .unwrap_or(index);
             // Logical surface pixels to frame pixels, rescaling included.
             let geometry = element.geometry(scale.into());
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = if surface.styled {
-                (style.radius, style.brightness, style.effects)
-            } else {
-                (
+            let (radius, brightness, effects) = match (surface.styled, surface.style) {
+                (true, Some(style)) => (style.radius, style.brightness, style.effects),
+                _ => (
                     crate::background_blur::BLUR_RADIUS,
                     1.0,
                     crate::background_blur::EffectParams::default(),
-                )
+                ),
             };
             let behind = crate::background_blur::Behind {
-                index,
+                index: under,
                 rects,
                 radius: (radius * sx.max(sy)) as f32,
                 alpha: element.alpha(),
@@ -10404,9 +10941,13 @@ impl Scene {
         self.elements.len().saturating_sub(self.above)
     }
 
-    /// The dimmed surfaces and snapshots, by element id, with their
+    /// The dimmed surfaces, snapshots and window clones (the overview's
+    /// `previews`, the switcher's thumbnails), by element id, with their
     /// brightness ([`crate::native_repaint::FrameSignature::dimmed`]).
-    fn dimmed(&self) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
+    fn dimmed(
+        &self,
+        previews: &[PreviewElement],
+    ) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
         use smithay::backend::renderer::element::Element;
         self.elements
             .iter()
@@ -10418,6 +10959,13 @@ impl Scene {
                     .iter()
                     .filter(|(_, _, brightness)| *brightness != 1.0)
                     .map(|(_, element, brightness)| (element.id().clone(), brightness.to_bits())),
+            )
+            .chain(
+                previews
+                    .iter()
+                    .chain(&self.top)
+                    .filter(|clone| clone.brightness() != 1.0)
+                    .map(|clone| (clone.id().clone(), clone.brightness().to_bits())),
             )
             .collect()
     }
@@ -10564,6 +11112,76 @@ fn tile_elements(
     })
 }
 
+/// Whether a read key the keyboard also writes (`open-window-position`,
+/// `layout-mode`) changes the manager's value, and the pending-write
+/// record to keep. A key still showing the pre-write value inside
+/// [`STRIP_WRITE_GRACE`] of a Super+Shift+W or Super+Shift+T write is
+/// stale and must not undo it.
+fn follow_written_key<T: Copy + PartialEq>(
+    key: T,
+    setting: Option<T>,
+    written: Option<(T, Instant)>,
+    now: Instant,
+) -> (bool, Option<(T, Instant)>) {
+    let stale = written.is_some_and(|(value, at)| {
+        value != key && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
+    });
+    if stale {
+        return (false, written);
+    }
+    (setting != Some(key), None)
+}
+
+#[cfg(test)]
+mod open_position_follow_tests {
+    use super::*;
+    use crate::windows::OpenWindowPosition as P;
+
+    #[test]
+    fn a_changed_key_sets_the_position() {
+        let now = Instant::now();
+        assert_eq!(follow_written_key(P::Left, None, None, now), (true, None));
+        assert_eq!(
+            follow_written_key(P::Left, Some(P::Right), None, now),
+            (true, None)
+        );
+        assert_eq!(
+            follow_written_key(P::Left, Some(P::Left), None, now),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn a_stale_key_does_not_undo_a_cycle() {
+        let now = Instant::now();
+        let written = Some((P::Left, now));
+        // The key still reads the old value right after the write.
+        assert_eq!(
+            follow_written_key(P::Right, Some(P::Left), written, now),
+            (false, written)
+        );
+        // The key catching up clears the record.
+        assert_eq!(
+            follow_written_key(P::Left, Some(P::Left), written, now),
+            (false, None)
+        );
+        // Past the grace window the key wins again.
+        let later = now + STRIP_WRITE_GRACE * 2;
+        assert_eq!(
+            follow_written_key(P::Right, Some(P::Left), written, later),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn nicks_round_trip() {
+        for p in [P::Right, P::Left, P::Start, P::End, P::Below, P::Above] {
+            assert_eq!(P::from_nick(p.nick()), p);
+        }
+        assert_eq!(P::from_nick("bogus"), P::Right);
+    }
+}
+
 /// The focused column's mark in scroll mode, by `org.tuna.shell.strip
 /// focus-indicator` (#1497): PaperWM's selection (the default), niri's
 /// ring, or nothing. Drawn with the tile preview, beneath the windows.
@@ -10581,6 +11199,112 @@ fn focus_ring_elements(
         }
         crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, view),
         crate::windows::FocusIndicator::None => Vec::new(),
+    }
+}
+
+/// The tab indicators of tabbed columns ([`WindowManager::tab_indicators`]),
+/// extended before the focus mark so they draw over it.
+fn tab_indicator_elements(
+    manager: &WindowManager,
+    view: View,
+    accent: [f32; 3],
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    tab_elements(&manager.tab_indicators(), view, accent)
+}
+
+/// Tabs as solids: the active one in the accent, the others in the accent
+/// dimmed. Both are opaque, so they stay apart over PaperWM's selection,
+/// which is the accent too.
+fn tab_elements(
+    tabs: &[crate::windows::TabIndicator],
+    view: View,
+    accent: [f32; 3],
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Id;
+    use smithay::backend::renderer::utils::CommitCounter;
+    const DIMMED: f32 = 0.35;
+    // Stable ids per tab index keep damage tracking quiet at rest. Switching
+    // tabs changes only colors, which damage nothing without a new commit.
+    thread_local! {
+        static SLOTS: std::cell::RefCell<Vec<(Id, CommitCounter, Color32F)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SLOTS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        tabs.iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                // Premultiplied.
+                let shade = tab.alpha * if tab.active { 1.0 } else { DIMMED };
+                let [r, g, b] = accent.map(|channel| channel * shade);
+                let color = Color32F::new(r, g, b, tab.alpha);
+                if index == slots.len() {
+                    slots.push((Id::new(), CommitCounter::default(), color));
+                }
+                let (id, commit, last) = &mut slots[index];
+                if *last != color {
+                    *last = color;
+                    commit.increment();
+                }
+                let rect = tab.rect;
+                let geometry = Rectangle::from_extremities(
+                    view.physical(f64::from(rect.loc.x), f64::from(rect.loc.y)),
+                    view.physical(
+                        f64::from(rect.loc.x + rect.size.w),
+                        f64::from(rect.loc.y + rect.size.h),
+                    ),
+                );
+                SolidColorRenderElement::new(
+                    id.clone(),
+                    geometry,
+                    *commit,
+                    color,
+                    Kind::Unspecified,
+                )
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tab_indicator_tests {
+    use super::*;
+    use smithay::backend::renderer::element::Element;
+
+    /// Switching tabs moves no segment, so only a new commit repaints them.
+    #[test]
+    fn switching_tabs_recolors_and_damages_both_segments() {
+        let view = View {
+            offset: (0, 0),
+            scale: 2.0,
+        };
+        let tab = |y, active| crate::windows::TabIndicator {
+            id: y as u64,
+            rect: Rectangle::new((7, y).into(), (4, 100).into()),
+            active,
+            alpha: 1.0,
+        };
+        let accent = [0.2, 0.4, 0.8];
+        let first = tab_elements(&[tab(0, true), tab(104, false)], view, accent);
+        let still = tab_elements(&[tab(0, true), tab(104, false)], view, accent);
+        let switched = tab_elements(&[tab(0, false), tab(104, true)], view, accent);
+        assert_eq!(
+            first[1].geometry(1.0.into()),
+            Rectangle::new((14, 208).into(), (8, 200).into())
+        );
+        assert_eq!(first[0].color(), Color32F::new(0.2, 0.4, 0.8, 1.0));
+        assert_ne!(first[0].color(), first[1].color());
+        assert_eq!(first[0].color(), switched[1].color());
+        assert_eq!(first[1].color(), switched[0].color());
+        for index in 0..2 {
+            assert_eq!(first[index].id(), switched[index].id());
+            assert_eq!(first[index].current_commit(), still[index].current_commit());
+            assert_ne!(
+                first[index].current_commit(),
+                switched[index].current_commit()
+            );
+        }
     }
 }
 
@@ -10757,10 +11481,42 @@ fn slide_clip(
     })
 }
 
+/// What a miniature drawn in `slot` is cut to: that rectangle, and the
+/// output a workspace switch slides on (`slide`, from [`slide_clip`]).
+/// `None` when nothing of it shows.
+fn stash_clip(
+    slot: Rectangle<i32, Logical>,
+    slide: Option<Rectangle<i32, smithay::utils::Physical>>,
+    view: View,
+) -> Option<Rectangle<i32, smithay::utils::Physical>> {
+    let slot = slide_clip(Some(slot), view)?;
+    match slide {
+        Some(output) => slot.intersection(output).filter(|clip| !clip.is_empty()),
+        None => Some(slot),
+    }
+}
+
+/// Stacks the window, stash and popup layers bottom to top, each a list of
+/// elements with the owner of each. While there is a stash, the popups of
+/// ordinary windows go above the miniatures, as input picks them first.
+fn stack_layers<E, O>(
+    windows: (Vec<E>, Vec<O>),
+    stash: (Vec<E>, Vec<O>),
+    popups: (Vec<E>, Vec<O>),
+) -> (Vec<E>, Vec<O>) {
+    let (mut elements, mut owners) = windows;
+    for (layer, layer_owners) in [stash, popups] {
+        elements.extend(layer);
+        owners.extend(layer_owners);
+    }
+    (elements, owners)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scene_elements(
     renderer: &mut GlesRenderer,
     manager: &WindowManager,
+    mipmaps: &mut crate::scaled_surface::Mipmaps,
     menu_close: &crate::menu_close::MenuClose,
     state: &State,
     view: View,
@@ -10816,10 +11572,22 @@ fn scene_elements(
                 ));
             }
         }
-        return Scene::flat(crate::layer::front_to_back(elements)).with_blur(state, view.scale);
+        let mut scene = Scene::flat(crate::layer::front_to_back(elements));
+        // For the previews, drawn beneath this scene.
+        scene.dim_program = dim_program(renderer, manager);
+        return scene.with_blur(state, view.scale);
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
+    let mut stashed_elements = Vec::new();
+    let mut stashed_owners = Vec::new();
+    // Ordinary windows' popups, held back only while there is a stash.
+    let mut popup_elements = Vec::new();
+    let mut popup_owners = Vec::new();
+    let has_stash = manager
+        .render_entries()
+        .iter()
+        .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -10863,6 +11631,46 @@ fn scene_elements(
             }
             let buffer_size =
                 crate::windows::buffer_size(surface.as_ref()).unwrap_or(geometry.size);
+            if let Some(miniature) =
+                crate::window_lifecycle::miniature(manager, id, &surface, buffer_size)
+            {
+                let Some(clip) = stash_clip(miniature.clip, clip, view) else {
+                    continue;
+                };
+                let buffer = miniature.buffer;
+                let origin = view.physical_f64(buffer.loc.x, buffer.loc.y);
+                let anchor = origin.to_i32_round();
+                let placement = crate::scaled_surface::Placement {
+                    anchor,
+                    origin,
+                    scale: (
+                        buffer.size.w / f64::from(buffer_size.w.max(1)),
+                        buffer.size.h / f64::from(buffer_size.h.max(1)),
+                    )
+                        .into(),
+                    output_scale: view.scale.into(),
+                };
+                let alpha = miniature.alpha * manager.render_alpha(&window);
+                // Under a window that covers it, it keeps its place in the
+                // stack instead of going above every window.
+                let (layer, layer_owners) = if miniature.on_top {
+                    (&mut stashed_elements, &mut stashed_owners)
+                } else {
+                    (&mut elements, &mut owners)
+                };
+                for element in
+                    surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, alpha)
+                {
+                    layer.push(
+                        crate::scaled_surface::ScaledSurface::minified(
+                            element, placement, renderer, mipmaps,
+                        )
+                        .clipped(Some(clip)),
+                    );
+                }
+                layer_owners.resize(layer.len(), Some(id));
+                continue;
+            }
             let buffer_geometry = Rectangle::new(
                 crate::popup::surface_origin(&surface, geometry.loc),
                 buffer_size,
@@ -10996,11 +11804,16 @@ fn scene_elements(
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
             tree(renderer, &mut elements, &surface, origin, sx, alpha, clip);
-            // Popups (#88) right above their window.
+            // Popups (#88) right above their window, or above the
+            // miniatures while there is a stash (`stack_layers`).
             for popup in crate::popup::placed_popups(&surface, origin, true) {
                 tree(
                     renderer,
-                    &mut elements,
+                    if has_stash {
+                        &mut popup_elements
+                    } else {
+                        &mut elements
+                    },
                     &popup.surface,
                     popup.origin,
                     1.0,
@@ -11009,8 +11822,14 @@ fn scene_elements(
                 );
             }
             owners.resize(elements.len(), Some(id));
+            popup_owners.resize(popup_elements.len(), Some(id));
         }
     }
+    let (mut elements, mut owners) = stack_layers(
+        (elements, owners),
+        (stashed_elements, stashed_owners),
+        (popup_elements, popup_owners),
+    );
     let rendered_ids: Vec<_> = manager.render_entries().iter().map(|e| e.0).collect();
     for ghost in manager
         .window_lifecycle()
@@ -11092,12 +11911,7 @@ fn scene_elements(
         .iter()
         .map(|id| id.map_or(1.0, |id| manager.modal_dim().multiplier(id)))
         .collect();
-    let dim_program = if brightness.iter().any(|v| *v < 1.0) || snapshots.iter().any(|s| s.2 < 1.0)
-    {
-        crate::modal_dim::program(renderer)
-    } else {
-        None
-    };
+    let dim_program = dim_program(renderer, manager);
     Scene {
         elements: crate::layer::front_to_back(elements),
         brightness: crate::layer::front_to_back(brightness),
@@ -11114,6 +11928,19 @@ fn scene_elements(
         blur_markers: Vec::new(),
     }
     .with_blur(state, view.scale)
+}
+
+/// The modal-dim program while a parent is dimmed, for its surfaces, its
+/// snapshots and its clones (previews, thumbnails).
+fn dim_program(
+    renderer: &mut GlesRenderer,
+    manager: &WindowManager,
+) -> Option<smithay::backend::renderer::gles::GlesTexProgram> {
+    manager
+        .modal_dim()
+        .dims()
+        .then(|| crate::modal_dim::program(renderer))
+        .flatten()
 }
 
 /// A window's surface tree drawn scaled by `scale` with its buffer
@@ -11259,6 +12086,41 @@ struct Target<'a> {
     opaque: bool,
 }
 
+/// Draw window clones (front to back) over their occlusion `plan`, each
+/// at its own window's brightness: runs of equal brightness share a pass.
+fn draw_clones(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    scale: f64,
+    clones: &[PreviewElement],
+    plan: &[Vec<Rectangle<i32, smithay::utils::Physical>>],
+    colors: &crate::color_render::ColorFrame,
+    effects: crate::color_render::Effects<'_>,
+    opaque: bool,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    let mut end = clones.len();
+    while end > 0 {
+        let brightness = clones[end - 1].brightness();
+        let start = clones[..end]
+            .iter()
+            .rposition(|clone| clone.brightness() != brightness)
+            .map_or(0, |other| other + 1);
+        crate::color_render::draw_planned(
+            frame,
+            scale,
+            &clones[start..end],
+            &plan[start..end],
+            colors,
+            crate::color_render::Effects {
+                brightness,
+                ..effects
+            },
+            opaque,
+        )?;
+        end = start;
+    }
+    Ok(())
+}
+
 fn draw_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     background: Color32F,
@@ -11307,8 +12169,7 @@ fn draw_scene(
             frame.override_default_tex_program(tint.program.clone(), tint.uniforms(brightness));
         }
     };
-    let error =
-        |e: smithay::backend::renderer::gles::GlesError| RuntimeError::Dispatch(e.to_string());
+    let error = runtime_gles_error;
     // Plan top to bottom (#503): each element repaints only damage that
     // no opaque element above it covers, so stacked windows and the
     // wallpaper under an opaque window are skipped.
@@ -11370,18 +12231,18 @@ fn draw_scene(
     }
     // Surfaces carry logical sizes: draw them at the output scale. The
     // wallpaper above is already sized in physical pixels.
-    let tinted = crate::color_render::Effects {
+    let effects = crate::color_render::Effects {
         tint,
         brightness: 1.0,
-        dim: None,
+        dim: scene.dim_program.as_ref(),
     };
-    crate::color_render::draw_planned(
+    draw_clones(
         frame,
         scale,
         previews,
         &previews_plan,
         colors,
-        tinted,
+        effects,
         opaque,
     )
     .map_err(error)?;
@@ -11402,8 +12263,7 @@ fn draw_scene(
         frame, output, scale, scene, &over, &over_plan, tint, colors, opaque,
     )
     .map_err(error)?;
-    crate::color_render::draw_planned(frame, scale, &scene.top, &top_plan, colors, tinted, opaque)
-        .map_err(error)?;
+    draw_clones(frame, scale, &scene.top, &top_plan, colors, effects, opaque).map_err(error)?;
     draw_planned::<GlesRenderer, _>(frame, 1.0, &fullscreen_bell, &bell_plan, opaque)
         .map_err(error)?;
     draw_planned::<GlesRenderer, _>(
@@ -11458,6 +12318,7 @@ fn zoom_passes(
     scale: f64,
     now: Duration,
     ripples: &crate::cursor::CursorElements,
+    cursor_tint: Option<&crate::wellbeing_effects::FrameColor>,
     draw: impl FnOnce(
         &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
         &[Rectangle<i32, smithay::utils::Physical>],
@@ -11470,8 +12331,7 @@ fn zoom_passes(
     ),
     RuntimeError,
 > {
-    let error =
-        |e: smithay::backend::renderer::gles::GlesError| RuntimeError::Dispatch(e.to_string());
+    let error = runtime_gles_error;
     let (mut scene, mut zoom) = targets.textures(renderer, output, plan).map_err(error)?;
     let full: Rectangle<i32, smithay::utils::Physical> =
         Rectangle::from_size((plan.output.0, plan.output.1).into());
@@ -11481,7 +12341,7 @@ fn zoom_passes(
             .render(&mut target, full.size, Transform::Normal)
             .map_err(error)?;
         let drawn = draw(&mut frame, &[full])?;
-        crate::cursor::draw_ripples(&mut frame, ripples, &[full]).map_err(error)?;
+        crate::cursor::draw_ripples(&mut frame, ripples, &[full], cursor_tint).map_err(error)?;
         let _ = frame.finish().map_err(error)?;
         drawn
     };
@@ -11499,6 +12359,7 @@ fn zoom_passes(
         &mut zoom,
         plan,
         sprite.as_ref().map(|sprite| (sprite, magnified)),
+        cursor_tint,
     )
     .map_err(error)?;
     Ok((scene, zoom, drawn))
@@ -11769,6 +12630,30 @@ fn hidden_surfaces(
         .collect()
 }
 
+/// Root surfaces of inactive tabs. Unlike obscured windows, these must
+/// never receive frame callbacks, including during pending configures.
+fn tab_hidden_surfaces(
+    manager: &WindowManager,
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    manager
+        .tab_hidden_ids()
+        .into_iter()
+        .filter_map(|id| manager.surface_of(id))
+        .collect()
+}
+
+fn hidden_callback_candidates(
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    suspended: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    tab_hidden: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    throttled
+        .iter()
+        .filter(|surface| !suspended.contains(surface) && !tab_hidden.contains(surface))
+        .cloned()
+        .collect()
+}
+
 /// Whether a toplevel has configures it has not yet acknowledged. Clients
 /// may wait on a frame callback before drawing (and acking) the new
 /// state; like Mutter's flush after a configure, they keep full rate.
@@ -11808,6 +12693,16 @@ fn send_frame_callbacks(
     manager: &WindowManager,
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) {
+    let tab_hidden = tab_hidden_surfaces(manager);
+    send_frame_callbacks_with_tab_hidden(state, manager, throttled, &tab_hidden);
+}
+
+fn send_frame_callbacks_with_tab_hidden(
+    state: &State,
+    manager: &WindowManager,
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    tab_hidden: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+) {
     // Frame callback time measures elapsed time, independently of refresh
     // rate, idle periods, or how many frames the backend has queued.
     let time = Duration::from(state.presentation_now());
@@ -11815,7 +12710,7 @@ fn send_frame_callbacks(
         return;
     };
     for surface in state.toplevels() {
-        if throttled.contains(surface.wl_surface()) {
+        if throttled.contains(surface.wl_surface()) || tab_hidden.contains(surface.wl_surface()) {
             continue;
         }
         send_frames_surface_tree(
@@ -11846,6 +12741,7 @@ fn send_frame_callbacks(
         .toplevels()
         .iter()
         .map(|t| t.wl_surface().clone())
+        .filter(|surface| !tab_hidden.contains(surface))
         .chain(
             crate::layer::layer_layout(state)
                 .into_iter()
@@ -11868,9 +12764,11 @@ fn send_frame_callbacks(
     // committing content.
     #[cfg(feature = "xwayland")]
     for surface in manager.x11_surfaces() {
-        send_frames_surface_tree(&surface, &output, time, Some(Duration::ZERO), |_, _| {
-            Some(output.clone())
-        });
+        if !tab_hidden.contains(&surface) {
+            send_frames_surface_tree(&surface, &output, time, Some(Duration::ZERO), |_, _| {
+                Some(output.clone())
+            });
+        }
     }
     #[cfg(not(feature = "xwayland"))]
     let _ = manager;
@@ -12170,6 +13068,38 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// Mosaic (#1722): open popups draw above the stash's miniatures, as
+    /// input picks them first, and each owner stays with its element.
+    #[test]
+    fn popups_draw_above_mosaic_miniatures() {
+        let windows = || (vec!["front", "tiled"], vec![Some(1), Some(2)]);
+        let stash = || (vec!["mini a", "mini b"], vec![Some(3), Some(4)]);
+        let popups = || (vec!["menu", "submenu"], vec![Some(1), Some(1)]);
+        let none = || (Vec::new(), Vec::new());
+        assert_eq!(
+            stack_layers(windows(), stash(), popups()),
+            (
+                vec!["front", "tiled", "mini a", "mini b", "menu", "submenu"],
+                vec![Some(1), Some(2), Some(3), Some(4), Some(1), Some(1)],
+            )
+        );
+        assert_eq!(
+            stack_layers(windows(), none(), popups()),
+            (
+                vec!["front", "tiled", "menu", "submenu"],
+                vec![Some(1), Some(2), Some(1), Some(1)],
+            )
+        );
+        assert_eq!(
+            stack_layers(windows(), stash(), none()),
+            (
+                vec!["front", "tiled", "mini a", "mini b"],
+                vec![Some(1), Some(2), Some(3), Some(4)],
+            )
+        );
+        assert_eq!(stack_layers(windows(), none(), none()), windows());
+    }
+
     #[test]
     fn the_lock_screen_draws_the_pointer_once_it_is_up() {
         // #1879: locked with a lock surface up, the pointer shows.
@@ -12181,6 +13111,14 @@ mod tests {
             assert!(!pointer_drawn(locked, true, 1.0, false));
             assert!(!pointer_drawn(locked, true, 0.0, true));
         }
+    }
+
+    #[test]
+    fn only_timers_and_an_unwatched_dir_keep_the_fallback_at_idle_wake() {
+        let late = IDLE_BACKOFF_STEPS + 1;
+        assert_eq!(quiet_fallback(0, true, late), FOREVER);
+        assert_eq!(quiet_fallback(1, true, late), IDLE_WAKE);
+        assert_eq!(quiet_fallback(0, false, late), IDLE_WAKE);
     }
 
     #[test]
@@ -12387,6 +13325,24 @@ mod tests {
         );
         assert_eq!(slide_clip(None, view_a), None);
 
+        // A miniature in Mosaic's stash is cut to its slot, and to its
+        // output while it slides.
+        let slot = Rectangle::new((1150, 640).into(), (256, 140).into());
+        let output_a = slide_clip(
+            Some(Rectangle::new((0, 0).into(), (1280, 800).into())),
+            view_a,
+        );
+        assert_eq!(
+            super::stash_clip(slot, None, view_a),
+            Some(Rectangle::new((1150, 640).into(), (256, 140).into()))
+        );
+        assert_eq!(
+            super::stash_clip(slot, output_a, view_a),
+            Some(Rectangle::new((1150, 640).into(), (130, 140).into()))
+        );
+        let gone = Rectangle::new((1280, 640).into(), (256, 140).into());
+        assert_eq!(super::stash_clip(gone, output_a, view_a), None);
+
         let widths = vec![("A".to_string(), 1280), ("B".to_string(), 800)];
         let primary_only = per_output_slide_distances(&widths, Some("A"), true);
         assert_eq!(primary_only.get("A").and_then(|v| v.as_i64()), Some(1380));
@@ -12404,8 +13360,8 @@ mod tests {
 #[cfg(test)]
 mod power_save_frame_tests {
     use super::{
-        hidden_surfaces, power_save_flip, power_save_pending, send_frame_callbacks, shown_ids,
-        throttled_surfaces,
+        hidden_callback_candidates, hidden_surfaces, power_save_flip, power_save_pending,
+        send_frame_callbacks, send_frame_callbacks_with_tab_hidden, shown_ids, throttled_surfaces,
     };
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
@@ -12535,7 +13491,7 @@ mod power_save_frame_tests {
     }
 
     #[test]
-    fn locked_power_save_withholds_a_hidden_windows_frames_until_unlock() {
+    fn locked_hidden_and_tabbed_frame_callbacks_obey_visibility() {
         use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
         let mut comp = crate::TestCompositor::new();
         let output = Output::new(
@@ -12652,6 +13608,37 @@ mod power_save_frame_tests {
         assert!(power_save_flip(&mut comp.state, &manager, &unlocked));
         sync(&mut comp, &conn, &mut queue, &mut app);
         assert_eq!(app.frames_done, 2);
+
+        // An empty throttled set models a pending configure, which normally
+        // keeps a hidden window at full rate. Tabs still get no callbacks.
+        frame(&queue);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        let before_tab = app.frames_done;
+        let tab_hidden = [manager
+            .surface_of(manager.window_ids().next().unwrap())
+            .unwrap()];
+        send_frame_callbacks_with_tab_hidden(&comp.state, &manager, &[], &tab_hidden);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        assert_eq!(
+            app.frames_done, before_tab,
+            "inactive tab got a frame callback"
+        );
+        assert_eq!(
+            hidden_callback_candidates(&tab_hidden, &[], &[]),
+            tab_hidden,
+            "ordinary hidden windows should remain eligible for the hidden beat"
+        );
+        assert!(
+            hidden_callback_candidates(&tab_hidden, &[], &tab_hidden).is_empty(),
+            "inactive tab remained eligible for the hidden-window beat"
+        );
+        send_frame_callbacks_with_tab_hidden(&comp.state, &manager, &[], &[]);
+        sync(&mut comp, &conn, &mut queue, &mut app);
+        assert_eq!(
+            app.frames_done,
+            before_tab + 1,
+            "active tab did not resume callbacks"
+        );
     }
 }
 

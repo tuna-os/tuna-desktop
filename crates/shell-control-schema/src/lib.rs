@@ -368,9 +368,29 @@ impl ProtocolVersion {
     /// `0.83` appends `CommandKind::SetBlurEffects`: the colour, noise and
     /// saturation effects of Blur my Shell's pipeline (#1945).
     /// Positional postcard peers must ship together.
+    /// `0.84` appends `CommandKind::WorkspaceEdge`: a workspace key the
+    /// shell resolved to the first or last workspace (#1726).
+    /// Positional postcard peers must ship together.
+    /// `0.85` appends the opt-in `corner_tiling` preference to
+    /// `WorkspacePolicy` (`org.tuna.shell.wm corner-tiling`).
+    /// Positional postcard peers must ship together.
+    /// `0.86` appends `CommandKind::SetBlurPartStyle`: one blur style per
+    /// shell part (#1945). Positional postcard peers must ship together.
+    /// `0.87` appends `ToggleTiledTopLeft`, `ToggleTiledTopRight`,
+    /// `ToggleTiledBottomLeft` and `ToggleTiledBottomRight` to
+    /// `WindowAction` (the optional quarter-tiling keys, #1644).
+    /// Positional postcard peers must ship together.
+    /// `0.88` appends `AuthEvent::ChoiceQuery`: a list a PAM module offers
+    /// through GDM (which certificate of a smart card), answered with
+    /// `AnswerQuery` carrying the chosen key (#366).
+    /// Positional postcard peers must ship together.
+    /// `0.89` appends `ToggleMosaicFloat` to `WindowAction` and
+    /// `mosaic_floated` and `mosaic_can_toggle` to `WindowMenu` (Mosaic's
+    /// float/tile toggle, #2038).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 83,
+        minor: 89,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -780,6 +800,69 @@ pub enum CommandKind {
     /// (1000 leaves colours as they are, at most 4000). Out-of-range
     /// values are rejected, see [`BlurEffects::is_valid`].
     SetBlurEffects { effects: BlurEffects },
+    /// Since 0.84: a workspace key ran into the first (`-1`) or last (`1`)
+    /// workspace. The shell owns those keys in its own session and only
+    /// sends `FocusWorkspace` for a real switch; this lets the compositor
+    /// bump the strip when `org.tuna.shell.workspaces edge-feedback` is
+    /// on. Denied for `0`; only the sign is read.
+    WorkspaceEdge { direction: i32 },
+    /// Since 0.86: the blur style of one shell part (Blur my Shell's
+    /// per-component pipeline, #1945). The compositor draws surfaces of
+    /// that part, and for [`BlurPart::Applications`] the windows blurred
+    /// behind as a whole, with it; a part never sent keeps the style of
+    /// `SetBlurStyle` and `SetBlurEffects`. `sigma` is at most 100,
+    /// `brightness_milli` at most 2000; out-of-range values are rejected,
+    /// see [`BlurPartStyle::is_valid`].
+    SetBlurPartStyle { style: BlurPartStyle },
+}
+
+/// Since 0.86: the shell parts that take a blur style of their own, as
+/// Blur my Shell's components do. The compositor classes layer surfaces by
+/// namespace: the bar is `Panel`, the dash and dock `DashToDock`, the app
+/// folder dialog `AppFolder`, every other shell surface and the pop-ups of
+/// the bar `Popup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BlurPart {
+    Panel,
+    DashToDock,
+    Popup,
+    AppFolder,
+    Applications,
+}
+
+impl BlurPart {
+    /// The part a shell layer surface of `namespace` belongs to.
+    pub fn of_namespace(namespace: &str) -> Self {
+        match namespace {
+            PANEL_NAMESPACE | GTK_PANEL_NAMESPACE => Self::Panel,
+            DOCK_NAMESPACE | DASH_NAMESPACE => Self::DashToDock,
+            FOLDER_DIALOG_NAMESPACE => Self::AppFolder,
+            _ => Self::Popup,
+        }
+    }
+}
+
+/// Since 0.86: see [`CommandKind::SetBlurPartStyle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurPartStyle {
+    pub part: BlurPart,
+    /// As `SetBlurStyle`'s sigma, at most 100.
+    pub sigma: u32,
+    /// As `SetBlurStyle`'s brightness, thousandths, at most 2000.
+    pub brightness_milli: u32,
+    pub effects: BlurEffects,
+}
+
+impl BlurPartStyle {
+    pub const MAX_SIGMA: u32 = 100;
+    pub const MAX_BRIGHTNESS_MILLI: u32 = 2000;
+
+    /// Whether every field is within its bound.
+    pub fn is_valid(&self) -> bool {
+        self.sigma <= Self::MAX_SIGMA
+            && self.brightness_milli <= Self::MAX_BRIGHTNESS_MILLI
+            && self.effects.is_valid()
+    }
 }
 
 /// Since 0.83: see [`CommandKind::SetBlurEffects`].
@@ -1134,6 +1217,24 @@ pub enum AuthService {
 /// Longest PAM prompt, message or answer text on the wire.
 pub const MAX_AUTH_TEXT_LEN: usize = 4096;
 
+/// Most choices one [`AuthEvent::ChoiceQuery`] may offer.
+pub const MAX_AUTH_CHOICES: usize = 64;
+
+/// Longest key or label of one [`AuthEvent::ChoiceQuery`] choice, bytes.
+pub const MAX_AUTH_CHOICE_LEN: usize = 1024;
+
+/// Whether a choice list may be asked: at least one choice, everything
+/// within its bound, and no key twice (a selection names one choice).
+pub fn auth_choices_valid(prompt: &str, choices: &[(String, String)]) -> bool {
+    prompt.len() <= MAX_AUTH_TEXT_LEN
+        && (1..=MAX_AUTH_CHOICES).contains(&choices.len())
+        && choices.iter().enumerate().all(|(index, (key, label))| {
+            key.len() <= MAX_AUTH_CHOICE_LEN
+                && label.len() <= MAX_AUTH_CHOICE_LEN
+                && !choices[..index].iter().any(|(other, _)| other == key)
+        })
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
 /// UserVerifier signals).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1157,6 +1258,15 @@ pub enum AuthEvent {
     /// This service cannot run for this user (GDM `ServiceUnavailable`):
     /// no reader, no enrolled print, or no conversation backend.
     Unavailable,
+    /// Since 0.88: a list to choose from (GDM's `ChoiceList.ChoiceQuery`),
+    /// as (key, label) pairs in the module's order, answered with
+    /// [`CommandKind::AnswerQuery`] carrying the chosen key. Always
+    /// [`auth_choices_valid`].
+    ChoiceQuery {
+        sequence: u32,
+        prompt: String,
+        choices: Vec<(String, String)>,
+    },
 }
 
 /// Most buttons, rings, strips or grouped pads one pad OSD message carries.
@@ -1398,6 +1508,22 @@ pub enum WindowAction {
     /// Not per window: the window id is ignored, and it applies with no
     /// window at all.
     ToggleShowDesktop,
+    /// Tile the top left quarter, or untile (Tuna's
+    /// `toggle-tiled-top-left`).
+    ToggleTiledTopLeft,
+    /// Tile the top right quarter, or untile (Tuna's
+    /// `toggle-tiled-top-right`).
+    ToggleTiledTopRight,
+    /// Tile the bottom left quarter, or untile (Tuna's
+    /// `toggle-tiled-bottom-left`).
+    ToggleTiledBottomLeft,
+    /// Tile the bottom right quarter, or untile (Tuna's
+    /// `toggle-tiled-bottom-right`).
+    ToggleTiledBottomRight,
+    /// Take the window out of the Mosaic tiling, to float above it, or put
+    /// it back (Tuna's `toggle-mosaic-float`). Does nothing while Mosaic is
+    /// not arranging windows.
+    ToggleMosaicFloat,
 }
 
 /// A direction on screen.
@@ -1650,6 +1776,12 @@ pub enum Message {
         /// Whether there is a workspace to its left, and to its right.
         workspace_left: bool,
         workspace_right: bool,
+        /// Whether the user floated it above the Mosaic tiling; `None`
+        /// when it has no part in one (Mosaic off, a dialog). Since 0.89.
+        mosaic_floated: Option<bool>,
+        /// Whether `ToggleMosaicFloat` would act on it now: not while it is
+        /// maximized, fullscreen or tiled to an edge. Since 0.89.
+        mosaic_can_toggle: bool,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -2051,6 +2183,8 @@ pub struct WorkspacePolicy {
     pub fixed_count: u32,
     pub only_on_primary: bool,
     pub edge_tiling: bool,
+    /// Tuna's opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`).
+    pub corner_tiling: bool,
 }
 
 impl Default for WorkspacePolicy {
@@ -2060,6 +2194,7 @@ impl Default for WorkspacePolicy {
             fixed_count: 4,
             only_on_primary: true,
             edge_tiling: true,
+            corner_tiling: false,
         }
     }
 }
@@ -3209,8 +3344,19 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 max: MAX_AUTH_TEXT_LEN,
             });
         }
+        Message::AuthEvent {
+            event: AuthEvent::ChoiceQuery {
+                prompt, choices, ..
+            },
+            ..
+        } if !auth_choices_valid(prompt, choices) => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
+                AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
                 AuthEvent::Query { question, .. } => question.as_str(),
                 AuthEvent::FingerprintScan { .. } | AuthEvent::Unavailable => "",
@@ -3583,12 +3729,14 @@ mod tests {
                             fixed_count,
                             only_on_primary: !enabled,
                             edge_tiling: enabled,
+                            corner_tiling: !enabled,
                         },
                         ..Default::default()
                     })),
                 });
             }
         }
+        assert!(!WorkspacePolicy::default().corner_tiling);
     }
 
     #[test]
@@ -3727,11 +3875,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_83() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 83));
-        // A 0.82 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 82).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_89() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 89));
+        // A 0.88 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 88).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 90).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -4511,6 +4659,8 @@ mod tests {
                 token: sample_token(),
             },
             CommandKind::FocusWorkspace { workspace: 2 },
+            CommandKind::WorkspaceEdge { direction: -1 },
+            CommandKind::WorkspaceEdge { direction: 1 },
             CommandKind::ToggleOverview,
             CommandKind::CloseWindow { window: 7 },
             CommandKind::MoveScreenshotPointer { x: 475, y: 399 },
@@ -5162,6 +5312,78 @@ mod auth_conversation_wire_tests {
         ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
+    }
+
+    fn choice_query(prompt: &str, choices: Vec<(String, String)>) -> Message {
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::Smartcard,
+            event: AuthEvent::ChoiceQuery {
+                sequence: 4,
+                prompt: prompt.into(),
+                choices,
+            },
+        }
+    }
+
+    #[test]
+    fn choice_queries_are_appended_keep_their_order_and_round_trip() {
+        let index = |event: &AuthEvent| {
+            let mut buffer = [0_u8; 64];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        let pair = |key: &str, label: &str| (key.to_owned(), label.to_owned());
+        // 0.88 sits after 0.44's last step.
+        assert_eq!(
+            index(&AuthEvent::ChoiceQuery {
+                sequence: 1,
+                prompt: String::new(),
+                choices: vec![pair("k", "l")],
+            }),
+            index(&AuthEvent::Unavailable) + 1
+        );
+        let message = choice_query(
+            "Select a certificate",
+            vec![
+                pair("z", "Signing"),
+                pair("a", "Authentication"),
+                pair("m", "Signing"),
+            ],
+        );
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn choice_queries_out_of_bounds_are_refused_on_decode() {
+        let list = |count: usize| -> Vec<(String, String)> {
+            (0..count).map(|i| (i.to_string(), "x".into())).collect()
+        };
+        let long = "x".repeat(MAX_AUTH_CHOICE_LEN + 1);
+        for (what, message) in [
+            ("empty", choice_query("p", Vec::new())),
+            ("too many", choice_query("p", list(MAX_AUTH_CHOICES + 1))),
+            ("key", choice_query("p", vec![(long.clone(), "l".into())])),
+            ("label", choice_query("p", vec![("k".into(), long)])),
+            (
+                "prompt",
+                choice_query(&"x".repeat(MAX_AUTH_TEXT_LEN + 1), list(1)),
+            ),
+            (
+                "key twice",
+                choice_query(
+                    "p",
+                    vec![("k".into(), "a".into()), ("k".into(), "b".into())],
+                ),
+            ),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        let exact = "x".repeat(MAX_AUTH_CHOICE_LEN - 2);
+        let full = (10..10 + MAX_AUTH_CHOICES)
+            .map(|i| (format!("{i}{exact}"), format!("{i}{exact}")))
+            .collect();
+        let fits = choice_query(&"x".repeat(MAX_AUTH_TEXT_LEN), full);
+        assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
     }
 
     #[test]
@@ -6214,5 +6436,144 @@ mod blur_effects_wire_tests {
         ] {
             assert!(!bad.is_valid(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn set_blur_part_style_appends_roundtrips_and_is_bounded() {
+        let effects = BlurEffects::NEUTRAL;
+        let style = BlurPartStyle {
+            part: BlurPart::DashToDock,
+            sigma: 15,
+            brightness_milli: 600,
+            effects,
+        };
+        let kind = CommandKind::SetBlurPartStyle { style };
+        let mut buffer = [0_u8; 64];
+        let first =
+            postcard::to_slice(&CommandKind::SetBlurEffects { effects }, &mut buffer).unwrap()[0];
+        let mut buffer = [0_u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            first + 2
+        );
+        let message = Message::Command { id: 4, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        assert!(style.is_valid());
+        assert!(BlurPartStyle {
+            sigma: 100,
+            brightness_milli: 2000,
+            ..style
+        }
+        .is_valid());
+        for bad in [
+            BlurPartStyle {
+                sigma: 101,
+                ..style
+            },
+            BlurPartStyle {
+                brightness_milli: 2001,
+                ..style
+            },
+            BlurPartStyle {
+                effects: BlurEffects {
+                    blend_mode: 32,
+                    ..effects
+                },
+                ..style
+            },
+        ] {
+            assert!(!bad.is_valid(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn layer_namespaces_fall_into_the_blur_parts() {
+        assert_eq!(BlurPart::of_namespace(PANEL_NAMESPACE), BlurPart::Panel);
+        assert_eq!(BlurPart::of_namespace(GTK_PANEL_NAMESPACE), BlurPart::Panel);
+        assert_eq!(BlurPart::of_namespace(DOCK_NAMESPACE), BlurPart::DashToDock);
+        assert_eq!(BlurPart::of_namespace(DASH_NAMESPACE), BlurPart::DashToDock);
+        assert_eq!(
+            BlurPart::of_namespace(FOLDER_DIALOG_NAMESPACE),
+            BlurPart::AppFolder
+        );
+        assert_eq!(BlurPart::of_namespace(OSD_NAMESPACE), BlurPart::Popup);
+        assert_eq!(BlurPart::of_namespace(OSK_NAMESPACE), BlurPart::Popup);
+        assert_eq!(
+            BlurPart::of_namespace(IBUS_CANDIDATES_NAMESPACE),
+            BlurPart::Popup
+        );
+        assert_eq!(BlurPart::of_namespace("anything-else"), BlurPart::Popup);
+    }
+}
+
+#[cfg(test)]
+mod workspace_edge_wire_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_edge_follows_set_blur_effects() {
+        let mut buffer = [0_u8; 64];
+        let effects = postcard::to_slice(
+            &CommandKind::SetBlurEffects {
+                effects: BlurEffects::NEUTRAL,
+            },
+            &mut buffer,
+        )
+        .unwrap()[0];
+        let edge =
+            postcard::to_slice(&CommandKind::WorkspaceEdge { direction: -1 }, &mut buffer).unwrap();
+        assert_eq!(edge[0], effects + 1);
+    }
+}
+
+#[cfg(test)]
+mod mosaic_float_wire_tests {
+    use super::*;
+
+    #[test]
+    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, tail) in [
+            (None, false, &[0, 0][..]),
+            (Some(false), true, &[1, 0, 1]),
+            (Some(true), false, &[1, 1, 0]),
+        ] {
+            let message = Message::WindowMenu {
+                window: 300,
+                x: 1,
+                y: -1,
+                maximized: true,
+                above: false,
+                sticky: true,
+                workspace_left: false,
+                workspace_right: true,
+                mosaic_floated,
+                mosaic_can_toggle,
+            };
+            let frame = encode_frame(&message);
+            // After the variant tag: the varint window id, the zigzag
+            // position and the older flags, then what 0.89 appended.
+            assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
+            assert_eq!(&frame[14..], tail);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn toggle_mosaic_float_follows_the_0_87_quarter_tiling_actions() {
+        let tag = |action: WindowAction| {
+            let mut buffer = [0_u8; 16];
+            postcard::to_slice(&action, &mut buffer).unwrap().to_vec()
+        };
+        let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
+        assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
+        let command = Message::Command {
+            id: 1,
+            kind: CommandKind::WindowAction {
+                window: 300,
+                action: WindowAction::ToggleMosaicFloat,
+            },
+        };
+        assert_eq!(decode_frame(&encode_frame(&command)).unwrap(), command);
     }
 }

@@ -398,6 +398,11 @@ fn describe_window(action: tuna_shell_control::WindowAction) -> (Category, Strin
         W::Maximize => s("Maximize window"),
         W::ToggleTiledLeft => s("View split on left"),
         W::ToggleTiledRight => s("View split on right"),
+        W::ToggleTiledTopLeft => s("Tile window to top left"),
+        W::ToggleTiledTopRight => s("Tile window to top right"),
+        W::ToggleTiledBottomLeft => s("Tile window to bottom left"),
+        W::ToggleTiledBottomRight => s("Tile window to bottom right"),
+        W::ToggleMosaicFloat => s("Float window above the mosaic"),
         W::ToggleFullscreen => s("Toggle fullscreen"),
         W::Raise => s("Raise window above other windows"),
         W::Lower => s("Lower window below other windows"),
@@ -451,7 +456,7 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -487,6 +492,7 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
         true,
     ),
     ("Move the column's bottom window out", "<Super>period", true),
+    ("Hide or show the top bar", "<Super><Control>b", true),
 ];
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
@@ -714,9 +720,24 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
 /// by default.
 pub const OPEN_AGENT_KEY: &str = "open-agent";
 
+/// [`SCHEMA`]'s toggles on the focused window, unbound by default: tile it
+/// to a quarter, or untile it (#1644; `org.tuna.shell.wm corner-tiling`
+/// governs dragging only, so these work without it), and float it above
+/// the Mosaic layout, or tile it again (#2038).
+const WINDOW_TOGGLE_KEYS: [(&str, tuna_shell_control::WindowAction); 5] = {
+    use tuna_shell_control::WindowAction as W;
+    [
+        ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
+        ("toggle-tiled-top-right", W::ToggleTiledTopRight),
+        ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
+        ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+        ("toggle-mosaic-float", W::ToggleMosaicFloat),
+    ]
+};
+
 /// Tuna's own bindings from [`SCHEMA`]: the overlay's [`KEY`] (else
-/// [`DEFAULT_ACCELERATOR`]) and [`OPEN_AGENT_KEY`] (else none) when
-/// installed.
+/// [`DEFAULT_ACCELERATOR`]), [`OPEN_AGENT_KEY`] and
+/// [`WINDOW_TOGGLE_KEYS`] (else none) when installed.
 pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
     let read = |key: &str, default: &[&str]| -> Vec<String> {
         match settings.filter(|s| {
@@ -735,6 +756,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
         (Action::OpenAgent, read(OPEN_AGENT_KEY, &[])),
     ]
     .into_iter()
+    .chain(WINDOW_TOGGLE_KEYS.map(|(key, action)| (Action::Window(action), read(key, &[]))))
     .flat_map(|(action, accels)| {
         accels
             .into_iter()
@@ -743,7 +765,7 @@ pub fn own_bindings(settings: Option<&gio::Settings>) -> Vec<Binding> {
                 action,
                 accelerator,
                 modes: MODE_NORMAL | MODE_OVERVIEW,
-                flags: 0,
+                flags: action.grab_flags(),
             })
     })
     .collect()
@@ -1308,7 +1330,7 @@ impl ShortcutsOverlay {
                     self.results.append(&title);
                     if heading == Category::Tiling {
                         let note = gtk::Label::new(Some(
-                            "Super+Shift+T switches the session between floating windows and \
+                            "Super+Shift+T switches the session between its layout and \
                              scroll mode's strip of columns; the marked shortcuts work in \
                              scroll mode.",
                         ));
@@ -1469,6 +1491,99 @@ mod tests {
     }
 
     #[test]
+    fn quarter_tiling_keys_are_unbound_by_default() {
+        use tuna_shell_control::WindowAction as W;
+        // GNOME parity: no new default chord (#1644).
+        let quarters = [
+            (
+                "toggle-tiled-top-left",
+                W::ToggleTiledTopLeft,
+                "Tile window to top left",
+            ),
+            (
+                "toggle-tiled-top-right",
+                W::ToggleTiledTopRight,
+                "Tile window to top right",
+            ),
+            (
+                "toggle-tiled-bottom-left",
+                W::ToggleTiledBottomLeft,
+                "Tile window to bottom left",
+            ),
+            (
+                "toggle-tiled-bottom-right",
+                W::ToggleTiledBottomRight,
+                "Tile window to bottom right",
+            ),
+            (
+                "toggle-mosaic-float",
+                W::ToggleMosaicFloat,
+                "Float window above the mosaic",
+            ),
+        ];
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let own_schema = xml
+            .split(r#"<schema id="org.tuna.shell.keybindings""#)
+            .nth(1)
+            .and_then(|rest| rest.split("</schema>").next())
+            .expect("org.tuna.shell.keybindings");
+        let panel =
+            include_str!("../../../share/gnome-control-center/keybindings/50-tuna-shell.xml");
+        for (key, action, title) in quarters {
+            let action = Action::Window(action);
+            assert!(own_bindings(None).iter().all(|b| b.action != action));
+            let declared = own_schema
+                .split(&format!(r#"<key name="{key}" type="as">"#))
+                .nth(1)
+                .unwrap_or_else(|| panic!("{key} in org.tuna.shell.keybindings"));
+            assert!(declared.trim_start().starts_with("<default>[]</default>"));
+            assert!(panel.contains(&format!(r#"<KeyListEntry name="{key}""#)));
+            assert_eq!(describe(action).1, title);
+        }
+    }
+
+    #[test]
+    fn bound_quarter_tiling_keys_tile_that_quarter() {
+        use tuna_shell_control::WindowAction as W;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("org.tuna.shell.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        assert!(std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status()
+            .expect("glib-compile-schemas")
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let own = gio::Settings::new_full(
+            &source.lookup(SCHEMA, false).unwrap(),
+            Some(&gio::memory_settings_backend_new()),
+            None,
+        );
+        for (key, action) in [
+            ("toggle-tiled-top-left", W::ToggleTiledTopLeft),
+            ("toggle-tiled-top-right", W::ToggleTiledTopRight),
+            ("toggle-tiled-bottom-left", W::ToggleTiledBottomLeft),
+            ("toggle-tiled-bottom-right", W::ToggleTiledBottomRight),
+            ("toggle-mosaic-float", W::ToggleMosaicFloat),
+        ] {
+            let quarter = |b: &Binding| b.action == Action::Window(action);
+            assert!(!own_bindings(Some(&own)).iter().any(quarter));
+            own.set_strv(key, ["<Super>F5"]).unwrap();
+            let bound: Vec<Binding> = own_bindings(Some(&own))
+                .into_iter()
+                .filter(quarter)
+                .collect();
+            assert_eq!(bound.len(), 1, "{key}");
+            assert_eq!(bound[0].accelerator, "<Super>F5");
+            // A toggle: holding the chord acts once.
+            assert_eq!(bound[0].flags, tuna_shell_control::GRAB_IGNORE_AUTOREPEAT);
+        }
+    }
+
+    #[test]
     fn super_question_is_free_in_gnome_51_and_dakota() {
         // Every GNOME 51 default the shell grabs, the switcher's and the
         // compositor's own chords: none is Super+? (Super+Shift+/).
@@ -1540,6 +1655,7 @@ mod tests {
         assert_eq!(find("Terminal").category, Category::Custom);
         assert!(!all.iter().any(|e| e.title == "Unbound"));
         assert!(find("Cycle the column width").scroll_mode);
+        assert!(find("Hide or show the top bar").scroll_mode);
         assert!(!find("Switch between floating and scroll mode").scroll_mode);
         assert_eq!(find("Switch applications").category, Category::Windows);
         // Category order: Popular's rows come from every category.

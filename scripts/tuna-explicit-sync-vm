@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Protocol-only native emulation profile. The normal VM lane/profile is unchanged.
+# Host llvmpipe drives real virglrenderer via egl-headless; QMP reads std VGA
+# for the display instance while a second shipped compositor binds the virtio
+# node via TUNA_DRM_DEVICE and runs the syncobj client against its socket.
+set -euo pipefail
+script_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+exec env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+    "$script_root/tuna-vm-lane" "$@" --profile explicit-sync

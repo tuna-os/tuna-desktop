@@ -76,12 +76,19 @@ done
 # Native bell and volume feedback invoke the player, dynamically load the
 # Pulse backend, and read theme assets: ldd on Tuna binaries cannot find these.
 command -v canberra-gtk-play >/dev/null || fail "event sound player missing"
-for package in gnome-session-canberra libcanberra-pulse sound-theme-freedesktop; do
+for package in gnome-session-canberra libcanberra-gtk3-module libcanberra-pulse sound-theme-freedesktop; do
     [ "$(dpkg-query -W -f "\${Status}" "$package")" = "install ok installed" ] \
         || fail "event sound package $package missing"
 done
 pulse_plugin="$(dpkg-query -L libcanberra-pulse | grep "/libcanberra-pulse\.so$" )"
 [ -n "$pulse_plugin" ] && [ -s "$pulse_plugin" ] || fail "event sound Pulse backend missing"
+# The GTK3 module plays input-feedback sounds: it must be installed and GTK
+# must load it when asked for it by name.
+gtk3_module="$(dpkg-query -L libcanberra-gtk3-module | grep "/libcanberra-gtk-module\.so$" | head -n 1)"
+[ -n "$gtk3_module" ] && [ -s "$gtk3_module" ] || fail "libcanberra GTK3 module missing"
+# GTK_MODULES=canberra-gtk-module resolves to this file: it must dlopen cleanly.
+/usr/bin/python3 -I -c "import ctypes, sys; ctypes.CDLL(sys.argv[1])" "$gtk3_module" \
+    || fail "libcanberra GTK3 module does not load (GTK_MODULES=canberra-gtk-module)"
 for event in bell audio-volume-change; do
     [ -s "/usr/share/sounds/freedesktop/stereo/$event.oga" ] || fail "event sound asset $event missing"
 done

@@ -1,15 +1,27 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
-V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-TRAY, V-XWAYLAND, V-MULTI-OUTPUT).
+V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-MOTION-POLICY, V-TRAY, V-A11Y-CLIENT,
+V-NIGHT-LIGHT, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
 """
 import ast
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
 import json
+import os
+import pwd
+import re
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -208,6 +220,221 @@ class Minimize(unittest.TestCase):
             {"window": 7, "effect": "minimize", "outcome": "started-live", "at_ms": 900}]}), 7), [])
 
 
+class MotionPolicy(unittest.TestCase):
+    # The window's frame, and its larger shadowed buffer the animation draws.
+    RECT, BUFFER = [100, 100, 300, 200], [80, 80, 340, 240]
+    MOVED = [40.0, 40.0, 170.0, 120.0]
+
+    def watch(self, level, effect="minimize", rects=(), alphas=(0.8, 0.3), outcomes=("started-live", "completed"),
+              duration=320, minimized=True, **scene_extra):
+        samples = [{"window": 7, "rect": rect, "alpha": alpha, "duration_ms": duration}
+                   for rect, alpha in zip(rects, alphas)]
+        history = [{"window": 7, "effect": effect, "outcome": outcome, "at_ms": 2000 + i, "duration_ms": duration}
+                   for i, outcome in enumerate(outcomes)]
+        return {"baseline_at_ms": 1000, "samples": samples,
+                "scene": {**scene(windows=[{"id": 7, "rect": self.RECT, "buffer_rect": self.BUFFER}],
+                                  motion_policy=level, animation_slowdown=0.8, overview_open=False,
+                                  minimized=[7] if minimized else [], window_lifecycle={"history": history}),
+                          **scene_extra}}
+
+    def full(self, **change):
+        return self.watch("full", **{"rects": (self.BUFFER, self.MOVED), **change})
+
+    def reduced(self, **change):
+        return self.watch("fade-only", **{"rects": ([float(n) for n in self.BUFFER], self.BUFFER), **change})
+
+    def off(self, **change):
+        return self.watch("off", **{"outcomes": (), **change})
+
+    def refused(self, cases, check):
+        for name, (watch, words) in cases.items():
+            with self.subTest(name):
+                self.assertIn(words, "; ".join(check(watch)))
+
+    def test_full_motion_fades_and_moves_for_the_scaled_duration(self):
+        check = lambda watch: gates.motion_minimize_problems(watch, 7, "full", self.BUFFER)
+        self.assertEqual(check(self.full()), [])
+        self.refused({
+            "never moved": (self.full(rects=(self.BUFFER, self.BUFFER)), "never moved or scaled"),
+            "wrong scaled duration": (self.full(duration=400), "not 320 ms"),
+            "policy not applied": (self.full(motion_policy="fade-only"), "motion policy is 'fade-only', not 'full'"),
+        }, check)
+
+    def test_reduced_motion_fades_in_place(self):
+        check = lambda watch: gates.motion_minimize_problems(watch, 7, "fade-only", self.BUFFER)
+        self.assertEqual(check(self.reduced()), [])
+        self.refused({
+            "moves": (self.reduced(rects=(self.BUFFER, [60, 80, 340, 240])), "moved or scaled the window"),
+            "scales": (self.reduced(rects=(self.BUFFER, [80, 80, 170, 120])), "moved or scaled the window"),
+            "at the frame, not the buffer": (self.reduced(rects=(self.RECT, self.RECT)), "moved or scaled the window"),
+            "no fade": (self.reduced(alphas=(1.0, 1.0)), "no partially faded frame"),
+            "no frame": (self.reduced(rects=()), "0 in-flight"),
+            "wrong scaled duration": (self.reduced(duration=400), "not 320 ms"),
+            "policy not applied": (self.reduced(motion_policy="full"), "motion policy is 'full', not 'fade-only'"),
+        }, check)
+
+    def test_off_minimizes_at_once(self):
+        check = lambda watch: gates.motion_minimize_problems(watch, 7, "off", self.BUFFER)
+        self.assertEqual(check(self.off()), [])
+        self.refused({
+            "started": (self.off(outcomes=("started-live",)), "animation started with the overview closed"),
+            "drawn": (self.off(rects=(self.BUFFER,)), "1 minimize frame(s) drawn"),
+            "still running": (self.off(window_lifecycle={"minimizing": [{"window": 7}]}), "still running"),
+            "still shown": (self.off(minimized=False), "not minimized afterwards"),
+            "overview open": (self.off(overview_open=True), "the overview was not closed"),
+            "policy not applied": (self.off(motion_policy="full"), "motion policy is 'full', not 'off'"),
+        }, check)
+
+    def test_reduced_motion_restores_at_once(self):
+        def back(**change):
+            return self.watch("fade-only", **{"effect": "unminimize", "outcomes": ("instant",),
+                                              "minimized": False, **change})
+        check = lambda watch: gates.instant_restore_problems(watch, 7, self.RECT)
+        self.assertEqual(check(back()), [])
+        self.refused({
+            "started": (back(outcomes=("started",)), "restore animation started"),
+            "drawn": (back(rects=(self.BUFFER,)), "1 restoring frame(s) drawn"),
+            "still running": (back(window_lifecycle={"restoring": [{"window": 7}]}), "still running"),
+            "still minimized": (back(minimized=True), "still minimized"),
+            "elsewhere": (back(windows=[{"id": 7, "rect": [0, 0, 300, 200]}]), "not [100, 100, 300, 200]"),
+            "gone": (back(windows=[]), "not [100, 100, 300, 200]"),
+        }, check)
+        # A restore that ran before this one's baseline is not this one.
+        earlier = back(outcomes=("started",))
+        earlier["baseline_at_ms"] = 2000
+        self.assertEqual(check(earlier), [])
+
+
+class MotionPolicyGate(unittest.TestCase):
+    """The gate's own sequence on a scripted desktop that follows its input."""
+    ORIGINAL = {"enable-animations": "false", "reduced-motion": "reduce"}
+
+    def run_gate(self, out, broken=None):
+        """`broken` is a policy level whose setting the desktop ignores."""
+        shapes = MotionPolicy()
+        fixture = {"app_id": "org.tuna.VmGates.nk.main"}
+        desk = {"level": "off", "minimized": False}
+        settings, watches, records = [], [], {}
+
+        def value():
+            window = {"id": 7, "app_id": fixture["app_id"], "rect": shapes.RECT, "buffer_rect": shapes.BUFFER}
+            return {"fixtures": {"main": fixture},
+                    "scene": scene(windows=[window], focused=None if desk["minimized"] else 7, stacking=[7],
+                                   motion_policy=desk["level"], overview_open=False,
+                                   minimized=[7] if desk["minimized"] else [], window_lifecycle={})}
+
+        def on_keys(names):
+            desk["minimized"] = names == ("meta_l", "h")
+
+        def motion(action, *args):
+            if action == "get":
+                return dict(self.ORIGINAL)
+            settings.append(args)
+            level = {("true", "no-preference"): "full", ("true", "reduce"): "fade-only"}.get(args, "off")
+            if level != broken:
+                desk["level"] = level
+            return dict(zip(("enable-animations", "reduced-motion"), args))
+
+        def watched(effect, target, act, seconds=6, request=None):
+            act()
+            watches.append((effect, desk["level"], seconds))
+            if effect == "unminimize":
+                return shapes.watch(desk["level"], effect=effect, outcomes=("instant",), minimized=False)
+            return {"full": shapes.full, "fade-only": shapes.reduced, "off": shapes.off}[desk["level"]]()
+        g = gates.Gates(FakeQmp(on_keys), FakeAgent({"gates-state": lambda *_: value(), "gates-motion": motion}),
+                        out, lambda name, ok, detail: records.__setitem__(name, (ok, detail)), read_ppm=None)
+        g.watched = watched
+        clock = iter(range(0, 100000, 4))  # a wait that never succeeds ends at once
+        with mock.patch.object(gates.time, "monotonic", side_effect=lambda: next(clock)), \
+                mock.patch.object(gates.time, "sleep"):
+            g.gate("V-MOTION-POLICY", g.motion)
+        return records["V-MOTION-POLICY"], settings, watches, desk
+
+    def test_full_reduced_off_and_full_again_in_one_session(self):
+        with tempfile.TemporaryDirectory() as out:
+            (ok, detail), settings, watches, desk = self.run_gate(out)
+            self.assertTrue(ok, detail)
+            saved = {path.name for path in Path(out, "desktop-gates").glob("motion-*.json")}
+        self.assertEqual(settings, [("true", "no-preference"), ("true", "reduce"), ("false", "no-preference"),
+                                    ("true", "no-preference"), ("false", "reduce")])
+        self.assertEqual([w[:2] for w in watches],
+                         [("minimize", "full"), ("minimize", "fade-only"), ("unminimize", "fade-only"),
+                          ("minimize", "off"), ("minimize", "full")])
+        # Nothing animates in these two, so they only end at their timeout.
+        self.assertTrue(all(watches[i][2] <= 3 for i in (2, 3)))
+        self.assertEqual(saved, {"motion-full.json", "motion-reduced.json", "motion-reduced-restore.json",
+                                 "motion-off.json", "motion-full-again.json"})
+        self.assertFalse(desk["minimized"])
+
+    def test_a_failed_step_still_restores_both_settings_and_the_window(self):
+        for broken, message in (("full", "never reached 'full'"), ("fade-only", "never reached 'fade-only'")):
+            with self.subTest(broken), tempfile.TemporaryDirectory() as out:
+                (ok, detail), settings, _, desk = self.run_gate(out, broken=broken)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assertEqual(settings[-1], ("false", "reduce"))
+                self.assertFalse(desk["minimized"])
+        # A check that fails with the window minimized.
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(gates, "motion_minimize_problems", return_value=["it moved"]):
+            (ok, detail), settings, _, desk = self.run_gate(out)
+            self.assertFalse(ok)
+            self.assertIn("it moved", detail)
+            self.assertEqual(settings[-1], ("false", "reduce"))
+            self.assertFalse(desk["minimized"])
+
+    def test_the_gate_runs_after_the_minimize_gate_and_the_guest_serves_it(self):
+        self.assertEqual(gates.GATES.index("V-MOTION-POLICY"), gates.GATES.index("V-MINIMIZE-ANIMATION") + 1)
+        order = []
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(gates.Gates, "gate", lambda self, name, *_: order.append(name)), \
+                mock.patch.object(gates.Gates, "buttons", lambda self: ([0, 0, 1, 1], [0, 0, 1, 1])), \
+                mock.patch.object(gates.Gates, "settle", lambda self: None), \
+                mock.patch.object(gates.Gates, "close", lambda self: order.append("close")):
+            agent = FakeAgent({"gates-settings": {"cursor-size": "24", "locate-pointer": "false"},
+                               "gates-stop": {"confirmed": True}})
+            gates.run(None, agent, out, lambda *a: None, read_ppm=None)
+        at = order.index("V-MINIMIZE-ANIMATION")
+        self.assertEqual(order[at:at + 3], ["V-MINIMIZE-ANIMATION", "V-MOTION-POLICY", "close"])
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-motion"', source)
+
+
+class GuestMotionSettings(unittest.TestCase):
+    """The guest helper against the text gsettings really prints."""
+    def run_helper(self, *args):
+        stored = {"enable-animations": "true", "reduced-motion": "'no-preference'"}
+        writes = []
+
+        def call_user(*command, timeout=15):
+            verb, schema, key = command[1:4]
+            self.assertEqual(schema, {"enable-animations": "org.gnome.desktop.interface",
+                                      "reduced-motion": "org.gnome.desktop.a11y.interface"}[key])
+            if verb == "get":
+                return stored[key]
+            writes.append((key, command[4]))
+            stored[key] = command[4] if key == "enable-animations" else f"'{command[4]}'"
+            return ""
+        scope = guest_scope("motion_settings")
+        scope["call_user"] = call_user
+        self.writes = writes
+        return scope["motion_settings"](*args)
+
+    def test_get_and_set_return_plain_values(self):
+        self.assertEqual(self.run_helper("get"), {"enable-animations": "true", "reduced-motion": "no-preference"})
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.run_helper("set", "false", "reduce"),
+                         {"enable-animations": "false", "reduced-motion": "reduce"})
+        self.assertEqual(self.writes, [("enable-animations", "false"), ("reduced-motion", "reduce")])
+
+    def test_bad_values_are_refused_before_any_write(self):
+        for args in (("set",), ("set", "true"), ("set", "1", "reduce"), ("set", "true", "'reduce'"),
+                     ("set", "true", "none"), ("get", "true", "reduce"), ("reset",)):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.run_helper(*args)
+            self.assertEqual(self.writes, [])
+
+
 class FakeQmp:
     def __init__(self, on_keys):
         self.on_keys, self.pressed = on_keys, []
@@ -283,6 +510,111 @@ class Pixels(unittest.TestCase):
         with self.assertRaises(gates.GateError):
             gates.changed_pixels(left, (4, 4, bytes(48)), [0, 0, 1, 1])
 
+    def test_installed_night_light_pixels_match_gnome_reference_for_window_and_cursor(self):
+        width, height = 12, 6
+        neutral_pixels = bytearray(bytes((204, 102, 51)) * width * height)
+        regions = [
+            {"name": "fixture-window", "kind": "window", "rect": [1, 1, 3, 3],
+             "baseline": [204, 102, 51]},
+            {"name": "rendered-cursor", "kind": "cursor", "rect": [7, 1, 2, 2],
+             "background": [204, 102, 51]},
+        ]
+        reference_colors = {
+            bytes((204, 102, 51)): bytes((204, 69, 18)),
+            bytes((224, 27, 36)): bytes((224, 18, 13)),
+        }
+        for y in range(1, 3):
+            for x in range(7, 9):
+                offset = (y * width + x) * 3
+                neutral_pixels[offset:offset + 3] = bytes((224, 27, 36))
+        neutral = (width, height, bytes(neutral_pixels))
+        warm_pixels = bytearray(neutral[2])
+        for region in regions:
+            x, y, w, h = region["rect"]
+            for row in range(y, y + h):
+                for column in range(x, x + w):
+                    offset = (row * width + column) * 3
+                    source = neutral_pixels[offset:offset + 3]
+                    warm_pixels[offset:offset + 3] = reference_colors[bytes(source)]
+        warm = (width, height, bytes(warm_pixels))
+        self.assertEqual(gates.night_light_pixel_problems(neutral, warm, regions), [])
+
+        wrong_cursor = bytearray(warm[2])
+        wrong_cursor[(1 * width + 7) * 3:(1 * width + 7) * 3 + 3] = bytes((224, 27, 36))
+        wrong = (width, height, bytes(wrong_cursor))
+        self.assertTrue(gates.night_light_pixel_problems(neutral, wrong, regions))
+        self.assertTrue(gates.night_light_pixel_problems(neutral, warm, regions[:1]))
+
+        no_cursor = (width, height, bytes((204, 102, 51)) * width * height)
+        no_cursor_warm = (width, height, bytes((204, 69, 18)) * (width * height))
+        self.assertIn("no visible cursor pixels",
+                      gates.night_light_pixel_problems(no_cursor, no_cursor_warm, regions)[0])
+
+    def test_installed_night_light_gate_is_emitted_and_served_by_the_guest(self):
+        self.assertIn("V-NIGHT-LIGHT", gates.GATES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-night-light"', source)
+
+
+class NightLightCleanup(unittest.TestCase):
+    def test_enabled_but_inactive_night_light_restores_its_live_state(self):
+        original = {"enabled": True, "temperature": 2700, "active": False,
+                    "current_temperature": 6500}
+        fixture = {"fixture": {"app_id": "org.tuna.VmGates.nl.main"}}
+        value = {"scene": scene(windows=[{"app_id": fixture["fixture"]["app_id"], "rect": [0, 0, 100, 100]}])}
+        with tempfile.TemporaryDirectory() as out:
+            gate = gates.Gates(None, None, out, lambda *args: None, read_ppm=None)
+            gate.guest = mock.Mock(side_effect=lambda action, *args, **kwargs:
+                                   original if action == "gates-night-light" and args == ("get",)
+                                   else fixture if action == "gates-start" else {})
+            gate.state = mock.Mock(return_value={"scene": {"pointer_position": [82, 50]}})
+            gate.wait_night_light = mock.Mock(side_effect=[value, {}, {}])
+            gate.frame = mock.Mock(side_effect=[(4, 4, bytes(4 * 4 * 3)), (4, 4, bytes(4 * 4 * 3))])
+            gate.move = mock.Mock()
+            gate.save = mock.Mock()
+            with mock.patch.object(gates, "night_light_pixel_problems", return_value=[]) as pixel_check:
+                gate.night_light()
+
+        self.assertEqual(gate.wait_night_light.call_args_list,
+                         [mock.call(False, 6500), mock.call(True, 2700), mock.call(False, 6500)])
+        self.assertIn(mock.call("gates-night-light", "set", "true", "2700"), gate.guest.call_args_list)
+        regions = pixel_check.call_args.args[2]
+        self.assertEqual({region["kind"] for region in regions}, {"window", "cursor"})
+        self.assertEqual(gate.move.call_args_list, [mock.call(82, 50), mock.call(1200, 780)])
+
+
+class GuestNightLightSettings(unittest.TestCase):
+    """The guest helper against the text gsettings and gdbus really print."""
+    def run_helper(self, *args):
+        calls = []
+
+        def call_user(*command, timeout=15):
+            calls.append(command)
+            if command[:2] == ("gsettings", "get"):
+                return {"night-light-enabled": "true", "night-light-temperature": "uint32 2700"}[command[-1]]
+            if command[-1] == "Temperature":
+                return "(<uint32 6500>,)"
+            if command[-1] == "NightLightActive":
+                return "(<false>,)"
+            return "()" if command[0] == "gdbus" else ""
+        scope = guest_scope("night_light_settings")
+        scope.update(call_user=call_user, re=re)
+        return scope["night_light_settings"](*args), calls
+
+    def test_typed_gsettings_temperature_is_parsed_by_every_action(self):
+        for args in (("get",), ("set", "true", "2700"), ("preview",)):
+            with self.subTest(args=args):
+                value, _ = self.run_helper(*args)
+                self.assertEqual(value, {"enabled": True, "temperature": 2700, "active": False,
+                                         "current_temperature": 6500})
+
+    def test_preview_ends_well_inside_the_30_second_cleanup_wait(self):
+        _, calls = self.run_helper("preview")
+        duration = next(int(c[-1]) for c in calls if c[-2].endswith(".NightLightPreview"))
+        # Up to 5 s easing in, then a frame; 5 s easing out after expiry.
+        self.assertGreaterEqual(duration, 15)
+        self.assertLessEqual(duration + 5, 25)
+
 
 class Tray(unittest.TestCase):
     def test_item_point_is_the_top_bar_origin_plus_window_extents(self):
@@ -323,6 +655,160 @@ class A11yClient(unittest.TestCase):
         self.assertIn('action == "gates-a11y-client"', source)
 
 
+HUNG_APP = "org.tuna.VmGates.nab.hung"
+HUNG = {"id": 7, "app_id": HUNG_APP, "rect": [280, 206, 720, 420], "buffer_rect": [266, 194, 748, 448],
+        "x11_window_id": None}
+CLOSE_LAYER = {"namespace": "tuna-close-dialog", "rect": HUNG["rect"]}
+# Origins leave out the ancestors' padding, as GTK 4.22 reports them.
+CLOSE_NODES = [
+    {"role": "alert", "name": f"\u201c{HUNG_APP}\u201d Is Not Responding", "extents": [100, 110, 520, 200]},
+    {"role": "label", "name": f"\u201c{HUNG_APP}\u201d Is Not Responding", "extents": [0, 0, 472, 40]},
+    {"role": "button", "name": "Force Quit", "extents": [0, 109, 230, 43]},
+    {"role": "label", "name": "Force Quit", "extents": [80, 120, 70, 20]},
+    {"role": "button", "name": "Wait", "extents": [242, 109, 230, 43]},
+    {"role": "label", "name": "Wait", "extents": [340, 120, 30, 20]}]
+
+
+class CloseDialog(unittest.TestCase):
+    up = scene(windows=[HUNG], layers=[BAR, CLOSE_LAYER])
+    down = scene(windows=[HUNG])
+
+    def test_the_gate_runs_last_and_the_guest_probe_serves_it(self):
+        self.assertEqual(gates.GATES[-1], "V-CLOSE-DIALOG")
+        guest = load_guest()
+        self.assertIn("hung", guest.ROLES)
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-hang"', source)
+
+    def test_a_responsive_window_gets_no_dialog_for_longer_than_the_timeout(self):
+        quiet = [{"t": t, "scene": self.down} for t in range(9)]
+        self.assertEqual(gates.responsive_problems(quiet, 7), [])
+        self.assertTrue(gates.responsive_problems([*quiet, {"t": 9, "scene": self.up}], 7))
+        self.assertTrue(gates.responsive_problems(quiet[:4], 7))  # shorter than check-alive-timeout
+        self.assertTrue(gates.responsive_problems([], 7))
+        self.assertTrue(gates.responsive_problems([*quiet, {"t": 9, "scene": scene()}], 7))
+
+    def test_the_dialog_names_the_app_and_offers_both_buttons(self):
+        self.assertEqual(gates.close_dialog_problems(CLOSE_NODES, self.up, HUNG_APP), [])
+        for name in ("Force Quit", "Wait"):
+            with self.subTest(missing=name):
+                nodes = [n for n in CLOSE_NODES if n["name"] != name or n["role"] == "label"]
+                self.assertIn(name, "; ".join(gates.close_dialog_problems(nodes, self.up, HUNG_APP)))
+        self.assertTrue(gates.close_dialog_problems(CLOSE_NODES, self.up, "org.other.App"))
+        self.assertTrue(gates.close_dialog_problems(CLOSE_NODES, self.down, HUNG_APP))
+
+    def test_buttons_are_placed_by_size_against_the_cards_edges(self):
+        # 24 px of padding on each side: 520 = 24 + 230 + 12 + 230 + 24.
+        self.assertEqual(gates.close_dialog_point(CLOSE_NODES, self.up, HUNG_APP, "Force Quit"),
+                         (280 + 100 + 24 + 115, 206 + 110 + 200 - 24 - 22))
+        self.assertEqual(gates.close_dialog_point(CLOSE_NODES, self.up, HUNG_APP, "Wait"),
+                         (280 + 100 + 24 + 242 + 115, 206 + 110 + 200 - 24 - 22))
+        # GTK 4.14 reports each content box: past the card's 24 px and the
+        # button's own 12x9 px padding. The place clicked is the same.
+        older = [{**n, "extents": [n["extents"][0] + dx, n["extents"][1] + dy, *n["extents"][2:]]}
+                 for n, (dx, dy) in zip(CLOSE_NODES, [(24, 24), (124, 134), (136, 149), (136, 149), (136, 149),
+                                                      (136, 149)])]
+        for name in ("Force Quit", "Wait"):
+            with self.subTest(gtk_4_14=name):
+                self.assertEqual(gates.close_dialog_point(older, self.up, HUNG_APP, name),
+                                 gates.close_dialog_point(CLOSE_NODES, self.up, HUNG_APP, name))
+        off = scene(layers=[{**CLOSE_LAYER, "rect": [900, 206, 720, 420]}])
+        with self.assertRaises(gates.GateError):
+            gates.close_dialog_point(CLOSE_NODES, off, HUNG_APP, "Wait")
+
+    def test_wait_hides_the_dialog_and_leaves_the_app_stopped_and_mapped(self):
+        self.assertEqual(gates.waited_problems(self.down, 7, "T"), [])
+        self.assertTrue(gates.waited_problems(self.up, 7, "T"))
+        for state in ("gone", "Z", "S"):  # Wait killed the app, or something resumed it
+            self.assertTrue(gates.waited_problems(self.down, 7, state), state)
+        self.assertTrue(gates.waited_problems(scene(), 7, "T"))
+
+    def test_force_quit_ends_the_process_its_window_and_the_dialog(self):
+        for state in ("gone", "Z"):
+            self.assertEqual(gates.force_quit_problems(scene(), 7, state), [])
+        for state in ("T", "S", "R"):  # the process outlived Force Quit
+            self.assertTrue(gates.force_quit_problems(scene(), 7, state), state)
+        self.assertTrue(gates.force_quit_problems(self.down, 7, "gone"))
+        self.assertTrue(gates.force_quit_problems(scene(layers=[CLOSE_LAYER]), 7, "gone"))
+
+
+class HungSession:
+    """The gate's guest and pointer against a scripted session and clock:
+    the dialog shows 5 s after motion over the stopped window, and again
+    5 s after Wait."""
+    def __init__(self, **faults):
+        self.faults, self.now, self.process, self.due, self.calls = faults, 0.0, "S", None, []
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def scene(self):
+        shown = self.faults.get("eager") or (self.due is not None and self.now >= self.due)
+        if self.process == "gone":
+            return scene(focused=None)
+        return scene(focused=7, windows=[HUNG], layers=[BAR, CLOSE_LAYER] if shown else [BAR])
+
+    def run(self, action, *args, timeout=40):
+        self.sleep(0.2)
+        self.calls.append((action, *args))
+        if action == "gates-start":
+            return {"fixture": {"app_id": HUNG_APP, "pid": 42}, "window": HUNG, "scene": self.scene()}
+        if action == "gates-state":
+            return {"fixtures": {}, "scene": self.scene()}
+        if action == "gates-a11y":
+            return {"nodes": self.faults.get("nodes", CLOSE_NODES), "scene": self.scene()}
+        if args[1] == "stop":
+            self.process = "T"
+        elif args[1] == "retire":
+            self.process = "gone"
+        return {"pid": 42, "state": self.process}
+
+    def cmd(self, name, **_):
+        if name == "input-send-event" and self.process == "T" and self.due is None:
+            self.due = self.now + 5
+
+    def click(self, x, _y):
+        if x > 640:  # Wait, the right-hand button
+            self.due = self.now + 5
+            if self.faults.get("wait_kills"):
+                self.process = "gone"
+        elif not self.faults.get("survives"):
+            self.process = "gone"
+
+
+class CloseDialogFlow(unittest.TestCase):
+    def play(self, **faults):
+        session, records = HungSession(**faults), {}
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(gates.time, "sleep", session.sleep), \
+                mock.patch.object(gates.time, "monotonic", lambda: session.now):
+            gate = gates.Gates(session, session, out, lambda name, ok, detail: records.update({name: (ok, detail)}),
+                               read_ppm=None)
+            gate.frame = mock.Mock()
+            gate.gate("V-CLOSE-DIALOG", gate.close_dialog)
+            saved = {path.name for path in Path(gate.evidence).iterdir()}
+            frames = [call.args[0] for call in gate.frame.call_args_list]
+        self.assertEqual(session.process, "gone")
+        self.assertIn("retire", [call[2] for call in session.calls if call[0] == "gates-hang"])
+        return (*records["V-CLOSE-DIALOG"], saved, frames)
+
+    def test_a_hung_app_is_waited_for_then_force_quit(self):
+        ok, detail, saved, frames = self.play()
+        self.assertTrue(ok, detail)
+        self.assertIn("close-dialog.json", saved)
+        self.assertEqual(frames, ["close-dialog-wait", "close-dialog-force-quit"])
+
+    def test_each_fault_fails_the_gate_and_still_retires_the_fixture(self):
+        no_wait = [n for n in CLOSE_NODES if n["name"] != "Wait"]
+        for faults, message in (({"eager": True}, "answers its pings"), ({"nodes": no_wait}, "Wait"),
+                                ({"wait_kills": True}, "Wait"), ({"survives": True}, "Force Quit")):
+            with self.subTest(faults=list(faults)):
+                ok, detail, saved, _ = self.play(**faults)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assertIn("close-dialog.json", saved)
+
+
 class MultiOutput(unittest.TestCase):
     def test_gnome_keeps_one_top_bar_on_the_primary_output(self):
         plugged = scene(outputs=[PRIMARY, SECOND])
@@ -348,7 +834,9 @@ class MultiOutput(unittest.TestCase):
         self.assertFalse(app.contains(PRIMARY["rect"], SECOND["rect"]))
 
     def test_every_app_integration_gate_is_defaulted_by_the_lane(self):
-        self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED",
+        self.assertEqual(set(app.GATES), {"V-XWAYLAND", "V-X11-RESIZE", "V-X11-DIALOG",
+                                          "V-X11-CLIPBOARD", "V-X11-CAPTURE",
+                                          "V-PICKER", "V-PICKER-LOCKED",
                                           "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
                                           "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED"})
@@ -526,6 +1014,179 @@ class GuestWatch(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             scope["watch"]("k", "minimize", 7, 3, "main")
         self.assertEqual(len(sent), 1)
+
+
+def load_guest():
+    path = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+    loader = importlib.machinery.SourceFileLoader("tuna_vm_desktop_gates_guest", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    owner = pwd.getpwuid(os.getuid())
+    with mock.patch.object(pwd, "getpwnam", return_value=owner):  # the guest's session user is VM-only
+        loader.exec_module(module)
+    return module
+
+
+# runuser's part (util-linux su-common.c): it stops itself while its child is
+# stopped, and once resumed continues the child and reaps it.
+LAUNCHER = """
+import os, signal, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", sys.argv[1], *sys.argv[2:]])
+while True:
+    _, status = os.waitpid(child.pid, os.WUNTRACED)
+    if not os.WIFSTOPPED(status):
+        break
+    os.kill(os.getpid(), signal.SIGSTOP)
+    os.kill(child.pid, signal.SIGCONT)
+"""
+CLIENT = """
+import json, os, sys, time
+fd = os.open(sys.argv[1] + ".tmp", os.O_WRONLY | os.O_CREAT, 0o600)
+os.write(fd, json.dumps({"pid": os.getpid(), "role": "hung"}).encode())
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(60)
+"""
+
+
+class GuestHang(unittest.TestCase):
+    KEY = "ab" * 16
+
+    def setUp(self):
+        self.guest = load_guest()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.guest.RUNTIME = Path(directory.name)
+        self.guest.scene = lambda: {"windows": []}
+        self.path = self.guest.state_path("hung", self.KEY)
+
+    def launch(self):
+        launcher = subprocess.Popen([sys.executable, "-c", LAUNCHER, CLIENT, str(self.path),
+                                     "--window", "hung", self.KEY])
+        reaper = threading.Thread(target=launcher.wait, daemon=True)  # as init reaps runuser
+        reaper.start()
+        self.addCleanup(reaper.join, 5)
+        self.addCleanup(launcher.kill)
+        self.guest.wait_for(self.path.exists, 10, "the client never started")
+        pid = json.loads(self.path.read_text())["pid"]
+        self.addCleanup(self.kill, pid)
+        return launcher, pid
+
+    @staticmethod
+    def kill(pid):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+    def test_stop_holds_the_fixture_and_retire_ends_it_and_its_launcher(self):
+        launcher, pid = self.launch()
+        self.assertEqual(self.guest.hang(self.KEY, "stop"), {"pid": pid, "state": "T"})
+        self.assertEqual(self.guest.hang(self.KEY, "status"), {"pid": pid, "state": "T"})
+        self.guest.wait_for(lambda: self.guest.process_state(launcher.pid) == "T", 5, "the launcher never stopped")
+        self.guest.hang(self.KEY, "retire")
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+        self.assertFalse(self.path.exists())
+        self.guest.hang(self.KEY, "retire")  # nothing left: still fine
+
+    def test_a_force_quit_fixture_is_a_zombie_until_its_stopped_launcher_is_resumed(self):
+        launcher, pid = self.launch()
+        self.guest.hang(self.KEY, "stop")
+        self.guest.wait_for(lambda: self.guest.process_state(launcher.pid) == "T", 5, "the launcher never stopped")
+        os.kill(pid, signal.SIGKILL)
+        self.guest.wait_for(lambda: self.guest.hang(self.KEY, "status")["state"] == "Z", 5, "not a zombie")
+        self.guest.hang(self.KEY, "retire")
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+
+    def test_gates_stop_retires_a_stopped_fixture(self):
+        _, pid = self.launch()
+        self.guest.hang(self.KEY, "stop")
+        for name, reply in (("tray", "stopped"), ("notify", "stopped"), ("apps", "removed")):
+            setattr(self.guest, name, lambda *_, reply=reply: {reply: []})
+        self.guest.sound_release = lambda key: {"errors": []}
+        self.guest.portal_dir = lambda key: self.guest.RUNTIME / "absent"
+        result = self.guest.stop(self.KEY)
+        self.assertEqual(result["stopped"], [pid])
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+
+    def test_only_this_nonces_live_hung_fixture_is_signalled(self):
+        with mock.patch.object(self.guest.os, "kill") as kill:
+            with self.assertRaises(RuntimeError):
+                self.guest.hang(self.KEY, "stop")  # no fixture
+            with self.assertRaises(ValueError):
+                self.guest.hang(self.KEY, "kill")
+            # A state file naming a process that is not the fixture (this one).
+            self.path.write_text(json.dumps({"pid": os.getpid()}))
+            self.path.chmod(0o600)
+            with self.assertRaises(RuntimeError):
+                self.guest.hang(self.KEY, "stop")
+            self.assertEqual(self.guest.hang(self.KEY, "status")["state"], "gone")
+            kill.assert_not_called()
+
+    def test_a_process_that_vanishes_mid_read_is_gone(self):
+        for error in (FileNotFoundError, ProcessLookupError):
+            with mock.patch.object(self.guest.pathlib.Path, "read_bytes", side_effect=error):
+                self.assertIsNone(self.guest.process_state(os.getpid()))
+
+
+class GuestPortalDispatch(unittest.TestCase):
+    def test_portal_session_is_a_standalone_command(self):
+        guest = load_guest()
+        calls = []
+        guest.portal_session = lambda op, arg=None: calls.append((op, arg)) or {"activatable": True}
+        out = io.StringIO()
+        old = sys.argv
+        sys.argv = ["gates", "--portal-session", "activatable"]
+        try:
+            with contextlib.redirect_stdout(out):
+                guest.main()  # falling through would hit the root check and raise
+        finally:
+            sys.argv = old
+        self.assertEqual(calls, [("activatable", None)])
+        self.assertEqual(json.loads(out.getvalue()), {"activatable": True})
+
+    def test_stop_leaves_portal_alone_when_the_gate_never_ran(self):
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as tmp:
+            guest.portal_dir = lambda key: Path(tmp) / f"absent-{key}"
+            seen = []
+            guest.fixtures = lambda key: {}
+            guest.tray = lambda a, k: {"stopped": []}
+            guest.notify = lambda a, k: {"stopped": []}
+            guest.apps = lambda a, k: {"removed": []}
+            guest.portal = lambda a, k: seen.append(a) or {"stopped": []}
+            guest.scene = lambda: {"windows": [{"id": 1, "app_id": guest.PORTAL_HELPER_NAME}]}
+            guest.wait_for = lambda cond, timeout, msg: self.assertTrue(cond())
+            self.assertTrue(guest.stop("abc")["confirmed"])
+            self.assertEqual(seen, [])
+
+
+class GuestPortalServer(unittest.TestCase):
+    def probe(self, address, mode):
+        import http.client
+        import threading
+        guest = load_guest()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "mode").write_text(mode)
+            srv = guest.portal_http_server(Path(tmp), address)
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                port = srv.server_address[1]
+                conn = http.client.HTTPConnection(address, port, timeout=5)
+                conn.request("GET", "/nm-check")
+                resp = conn.getresponse()
+                resp.read()
+                return guest, port, resp.status, resp.getheader("Location")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_portal_mode_redirects_to_the_bound_address(self):
+        for address in ("127.0.0.1", "127.0.0.2"):
+            guest, port, status, location = self.probe(address, "portal")
+            self.assertEqual(status, 302)
+            self.assertEqual(location, f"http://{address}:{port}/portal")
+            self.assertEqual(guest.portal_urls(address, port)[0], f"http://{address}:{port}/nm-check")
+
+    def test_online_mode_answers_200(self):
+        self.assertEqual(self.probe("127.0.0.1", "online")[2], 200)
 
 
 if __name__ == "__main__":

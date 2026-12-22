@@ -57,7 +57,7 @@ default:
     @just --list --unsorted
 
 # Format, lint and test the workspace like CI's `check` job.
-check: fmt-check crate-boundaries clippy test
+check: fmt-check crate-boundaries rerun-policy clippy test
 
 # Fail if any file needs `cargo fmt`.
 fmt-check:
@@ -74,6 +74,10 @@ doc-refs base="origin/main":
 # Check workspace crate layering (.crate-boundaries.toml), as CI's `check` job does.
 crate-boundaries:
     scripts/tuna-crate-boundaries
+
+# Test the CI rerun classifier and its quarantine list (.github/flaky-jobs.yml), as CI's `check-scripts` job does.
+rerun-policy:
+    python3 scripts/tests/test_ci_rerun.py
 
 # Clippy over every target with warnings as errors, as CI runs it.
 clippy: _disk _sccache

@@ -19,7 +19,8 @@ impl Runtime {
 
     /// Program the CRTC white points for `temperature` (Kelvin) and
     /// return whether this frame still needs the renderer's Night Light
-    /// tint (nested outputs, or a CRTC that takes neither LUT nor CTM).
+    /// tint (nested outputs, BT.2100 outputs, or a CRTC that takes
+    /// neither LUT nor CTM).
     pub(super) fn update_white_points(&mut self, temperature: u32) -> bool {
         match &mut self.backend {
             Backend::Winit(_) => true,

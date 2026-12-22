@@ -1,6 +1,7 @@
 """Harness logic of the installed shell gates (scripts/lib/vm_shell_gates.py):
 V-OVERVIEW-PICKER, V-APP-GRID, V-OVERVIEW-FOCUS, V-NOTIFY, V-NOTIFY-DND,
-V-TILING-KEYS, V-WORKSPACE-KEYS, V-WINDOW-MOVE-RESIZE and V-A11Y-TREE.
+V-CAPTIVE-PORTAL, V-SOUND-FEEDBACK, V-TILING-KEYS, V-WORKSPACE-KEYS,
+V-WINDOW-MOVE-RESIZE and V-A11Y-TREE.
 
 The observations are checked on data shaped like the first real marlin-vm
 run's (run 43788586136: GNOME_SHELL_SLOWDOWN_FACTOR 0.8, GTK's nested double
@@ -259,6 +260,93 @@ class Notifications(unittest.TestCase):
         self.assertIsNone(shell.group_node([{"name": "Tuna VM Gates", "description": "expanded"}], "Tuna VM Gates"))
 
 
+class CaptivePortal(unittest.TestCase):
+    OUTPUT = PRIMARY
+    STARTED = {"connectivity": 2, "connection_id": "Wired connection 1"}
+    SHOWN = {"nodes": [{"role": "label", "name": "Sign in to Network", "toplevel": "Notifications"},
+                       {"role": "label", "name": "Wired connection 1", "toplevel": "Notifications"}]}
+    WINDOW = {"id": 99, "app_id": "org.gnome.Shell.PortalHelper", "rect": [240, 100, 800, 600]}
+    REQUESTS = [{"method": "GET", "path": "/nm-check", "status": 302},
+                {"method": "GET", "path": "/portal", "status": 200}]
+    ONLINE = {"connectivity": 4}
+
+    def test_valid_captive_portal_flow_passes(self):
+        self.assertEqual(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, self.WINDOW, self.REQUESTS, self.ONLINE, self.OUTPUT), [])
+
+    def test_broken_captive_portal_observations_fail(self):
+        self.assertTrue(shell.captive_portal_problems(
+            {"connectivity": 4, "connection_id": "Wired connection 1"},
+            self.SHOWN, self.WINDOW, self.REQUESTS, self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, {"nodes": []}, self.WINDOW, self.REQUESTS, self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, None, self.REQUESTS, self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, self.WINDOW, self.REQUESTS[:1], self.ONLINE, self.OUTPUT))
+        self.assertTrue(shell.captive_portal_problems(
+            self.STARTED, self.SHOWN, self.WINDOW, self.REQUESTS, {"connectivity": 2}, self.OUTPUT))
+
+
+MODULE = "/usr/lib/gtk-3.0/modules/libcanberra-gtk3-module.so"
+SINK = "alsa_output.pci-0000_00_04.0.analog-stereo"
+
+
+def sound_identity(**changes):
+    return {"packages": {"libcanberra": "1:0.30+r2+gc0620e4-6", "gtk3": "1:3.24.52-1", "tuna-desktop": "1.0.0-1"},
+            "libcanberra_shipped": True,
+            "module": {"path": "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so", "realpath": MODULE,
+                       "sha256": "ab" * 32},
+            "sink": {"defaults": [SINK], "sinks": [
+                {"id": 44, "node.name": SINK, "factory.name": "api.alsa.pcm.sink",
+                 "kernel_driver": "snd_hda_intel"}]}, **changes}
+
+
+def sound_case(present=True, peak=None, **changes):
+    peak = (9000 if present else 0) if peak is None else peak
+    return {"module": "present" if present else "absent", "backend": "wayland", "sink": SINK,
+            "module_maps": [MODULE] if present else [], "shown": True, "streams": [],
+            "pcm": {"bytes": 384000, "expected_bytes": 384000, "sha256": "cd" * 32, "peak": peak, "rms": peak / 20},
+            **changes}
+
+
+class SoundFeedback(unittest.TestCase):
+    def problems(self, identity=None, positive=None, control=None):
+        return shell.sound_feedback_problems(identity or sound_identity(), positive or sound_case(),
+                                             control or sound_case(False))
+
+    def test_both_cases_good_pass(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_each_broken_observation_is_named(self):
+        sink = sound_identity()["sink"]["sinks"][0]
+        null = {**sink, "node.name": "auto_null", "factory.name": "support.null-audio-sink", "kernel_driver": None}
+        short = {**sound_case(False)["pcm"], "bytes": 1000}
+        cases = {
+            "positive silent": ({"positive": sound_case(peak=0)}, "with the module, the sink's monitor"),
+            "positive barely above silence": ({"positive": sound_case(peak=100)}, "with the module, the sink's monitor"),
+            "module not mapped": ({"positive": sound_case(module_maps=[])}, "did not map"),
+            "another file mapped": ({"positive": sound_case(module_maps=["/opt/libcanberra-gtk3-module.so"])},
+                                    "did not map"),
+            "module mapped in the control": ({"control": sound_case(False, module_maps=[MODULE])}, "still mapped"),
+            "sound in the control": ({"control": sound_case(False, peak=9000)}, "without the module"),
+            "control dialog not shown": ({"control": sound_case(False, shown=False)}, "dialog was not shown"),
+            "control capture too short": ({"control": sound_case(False, pcm=short)}, "too short"),
+            "cases on different backends": ({"control": sound_case(False, backend="x11")}, "differ"),
+            "null sink": ({"identity": sound_identity(sink={"defaults": ["auto_null"], "sinks": [null]})}, "HDA"),
+            "no default sink": ({"identity": sound_identity(sink={"defaults": [], "sinks": []})}, "default"),
+            "ambiguous sink": ({"identity": sound_identity(sink={"defaults": [SINK], "sinks": [sink, sink]})},
+                               "default"),
+            "capture of another sink": ({"positive": sound_case(sink="other")}, "not the default"),
+            "libcanberra not shipped": ({"identity": sound_identity(libcanberra_shipped=False)}, "shipped"),
+            "package missing": ({"identity": sound_identity(packages={"libcanberra": "1", "gtk3": None,
+                                                                      "tuna-desktop": "1"})}, "gtk3"),
+        }
+        for name, (changes, message) in cases.items():
+            with self.subTest(name):
+                self.assertIn(message, "; ".join(self.problems(**changes)))
+
+
 # ---- a fake session the gates drive ----------------------------------------
 
 class Clock:
@@ -306,7 +394,24 @@ class World:
         self.ui_focus, self.banner_focus = 0, False
         self.notes, self.events, self.dnd, self.next_note = [], [], False, 1
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
+        self.connectivity, self.portal_requests, self.portal_win = 4, [], None
+        self.portal_conn, self.portal_stopped = "Wired connection 1", False
         self.scale = 1.0
+        self.sound_plays, self.sound_stopped = [], False
+
+    def sound(self, sub, *args):
+        if sub == "identity":
+            return sound_identity(libcanberra_shipped="sound-not-shipped" not in self.quirks)
+        if sub == "stop":
+            self.sound_stopped = True
+            return {"errors": []}
+        assert sub == "play", sub
+        module, backend = args
+        self.sound_plays.append((module, backend))
+        silent = "sound-silent" in self.quirks or ("sound-silent-on-wayland" in self.quirks and backend == "wayland")
+        if module == "present":
+            return sound_case(peak=0 if silent else None, backend=backend)
+        return sound_case(False, peak=9000 if "sound-in-control" in self.quirks else 0, backend=backend)
 
     def logical_width(self):
         return round(1280 / self.scale)
@@ -571,7 +676,10 @@ class World:
         """Pointer targets the shell and the overview draw, screen rectangles first."""
         rows = []
         for note in self.banners():
-            if note.get("action"):
+            if note.get("title") == "Sign in to Network":
+                rows.append(([self.BANNER[0] + 10, self.BANNER[1] + 10, 200, 20],
+                             lambda n=note: self.activate_portal(n)))
+            elif note.get("action"):
                 rows.append(([self.BANNER[0] + 20, self.BANNER[1] + 60, 120, 30], lambda n=note: self.invoke(n)))
         if self.overview:
             rows.append(([self.DASH[0] + 190, self.DASH[1] + 10, 40, 40], self.show_apps))
@@ -620,8 +728,9 @@ class World:
         shown = [n for n in self.notes if n["state"] == "banner"]
         return shown
 
-    def send(self, title, urgency, action=None):
-        note = {"id": self.next_note, "title": title, "urgency": urgency, "action": action, "state": "list"}
+    def send(self, title, urgency, action=None, body=None):
+        note = {"id": self.next_note, "title": title, "body": body, "urgency": urgency,
+                "action": action, "state": "list"}
         self.next_note += 1
         self.notes.append(note)
         held = (urgency == "low" and "low-banners" not in self.quirks) or \
@@ -630,6 +739,61 @@ class World:
             note["state"] = "queued"
             self.advance()
         return note["id"]
+
+    def start_portal(self):
+        # Any leftover normal banner from an aborted earlier gate expires in 4 s.
+        for note in self.notes:
+            if note["state"] in ("banner", "queued"):
+                note["state"] = "list"
+        self.connectivity = 2
+        self.portal_requests = [{"method": "GET", "path": "/nm-check", "mode": "portal", "status": 302}]
+        self.portal_stopped = False
+        if "portal-no-banner" not in self.quirks:
+            self.send("Sign in to Network", "normal", body=self.portal_conn)
+        return {"port": 41234, "uri": "http://127.0.0.1:41234/nm-check",
+                "connection_path": "/org/freedesktop/NetworkManager/ActiveConnection/1",
+                "connection_id": self.portal_conn, "connectivity": self.connectivity,
+                "requests": list(self.portal_requests)}
+
+    def activate_portal(self, note):
+        note["state"] = "closed"
+        self.banner_focus = False
+        self.advance()
+        if "portal-no-window" not in self.quirks:
+            ident = self.next_id
+            self.next_id += 1
+            self.windows[ident] = {"id": ident, "app_id": shell.PORTAL_APP_ID,
+                                   "rect": [240, 100, 800, 600], "workspace": self.active,
+                                   "layout": "floating", "stash": None}
+            self.stack.append(ident)
+            self.portal_win = ident
+            self.focus(ident)
+        if "portal-no-redirect" not in self.quirks:
+            self.portal_requests.append({"method": "GET", "path": "/portal", "mode": "portal", "status": 200})
+
+    def online_portal(self):
+        self.connectivity = 4
+        if self.portal_win is not None and "portal-stays-open" not in self.quirks:
+            self.close_portal_window()
+        return {"connectivity": self.connectivity, "requests": list(self.portal_requests)}
+
+    def close_portal_window(self):
+        if self.portal_win is not None:
+            self.windows.pop(self.portal_win, None)
+            self.stack = [i for i in self.stack if i != self.portal_win]
+            self.mru = [i for i in self.mru if i != self.portal_win]
+            if self.focused == self.portal_win:
+                self.focused = self.mru[0] if self.mru else None
+            self.portal_win = None
+
+    def stop_portal(self):
+        self.portal_stopped = True
+        self.connectivity = 4
+        self.close_portal_window()
+        for note in self.notes:
+            if note.get("title") == "Sign in to Network":
+                note["state"] = "closed"
+        return {"stopped": [], "restored": True}
 
     def advance(self):
         if self.banners() and "two-banners" not in self.quirks:
@@ -758,7 +922,10 @@ class World:
             # messageList.js: the action bin shows only expanded, which the pointer on the banner does.
             expanded = inside(self.pointer, self.BANNER) and "no-hover-expand" not in self.quirks
             for note in self.banners():
-                add("Notifications", "label", note["title"], focused=self.banner_focus)
+                extents = (10, 10, 200, 20) if note["title"] == "Sign in to Network" else (0, 0, 20, 20)
+                add("Notifications", "label", note["title"], extents=extents, focused=self.banner_focus)
+                if note.get("body"):
+                    add("Notifications", "label", note["body"], extents=(10, 35, 200, 20))
                 if note.get("action") and expanded:
                     add("Notifications", "button", note["action"].split("=")[1], extents=(20, 60, 120, 30))
         return [n for n in nodes if not frames or n["toplevel"] in frames]
@@ -860,6 +1027,19 @@ class FakeAgent:
                 w.apps += [f"Tuna VM Gates Page {n:02d}" for n in range(1, 31)] + [w.launch_name]
                 return {"launch_name": w.launch_name, "count": 31}
             return {"removed": 31}
+        if action == "gates-portal":
+            sub = args[0]
+            if sub == "start":
+                return w.start_portal()
+            if sub == "status":
+                return {"connectivity": w.connectivity, "requests": list(w.portal_requests), "scene": w.scene()}
+            if sub == "online":
+                return w.online_portal()
+            if sub == "stop":
+                return w.stop_portal()
+        if action == "gates-sound":
+            assert args[1] and timeout >= 60
+            return w.sound(args[0], *args[2:])
         if action == "gates-stop":
             return {"confirmed": True}
         raise AssertionError(f"unexpected guest action {action}")
@@ -876,13 +1056,16 @@ def accent(image_world):
     return width, height, bytes(pixels)
 
 
-def run_world(quirks=()):
+def run_world(quirks=(), results=None):
     world, clock, records = World(quirks), Clock(), {}
     with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
             mock.patch("time.monotonic", clock.monotonic):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
+        result = Path(out, "shell-gates", "sound-feedback-result.json")
+        if results is not None and result.exists():
+            results.update(json.loads(result.read_text()))
     return records, world, steps
 
 
@@ -893,6 +1076,7 @@ class EndToEnd(unittest.TestCase):
         failed = {name: detail for name, (ok, detail) in records.items() if not ok}
         self.assertEqual(failed, {})
         self.assertFalse(world.dnd, "banners are back on at the end")
+        self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
         self.assertEqual(steps[-1]["action"], "gates-stop")
 
     def test_each_gate_catches_its_own_breakage(self):
@@ -912,15 +1096,56 @@ class EndToEnd(unittest.TestCase):
             "low-banners": ("V-NOTIFY", "low-urgency"),
             "no-hover-expand": ("V-NOTIFY", "never showed its action"),
             "focus-stays-on-empty": ("V-WORKSPACE-KEYS", "focus on None"),
+            "portal-no-banner": ("V-CAPTIVE-PORTAL", "never posted 'Sign in to Network'"),
+            "portal-no-window": ("V-CAPTIVE-PORTAL", "did not open org.gnome.Shell.PortalHelper"),
+            "portal-no-redirect": ("V-CAPTIVE-PORTAL", "/portal"),
+            "portal-stays-open": ("V-CAPTIVE-PORTAL", "did not close org.gnome.Shell.PortalHelper"),
         }
         for quirk, (gate, message) in cases.items():
             with self.subTest(quirk):
-                records, _, _ = run_world({quirk})
+                records, world, _ = run_world({quirk})
                 ok, detail = records[gate]
                 self.assertFalse(ok, detail)
                 self.assertIn(message, detail)
                 # A failed gate puts the desktop back: the others still pass.
                 self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate])
+                self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
+
+    def test_report_only_gate_survives_unexpected_exceptions(self):
+        good, _, _ = run_world()
+        for error in (IndexError("boom"), AttributeError("boom")):
+            with self.subTest(type(error).__name__):
+                result = {}
+                with mock.patch.object(shell.ShellGates, "sound_feedback", side_effect=error):
+                    records, _, _ = run_world(results=result)
+                self.assertEqual(records, good)
+                self.assertIs(result["passed"], False)
+                self.assertIn(type(error).__name__, result["detail"])
+
+    def test_sound_feedback_is_report_only(self):
+        self.assertNotIn("V-SOUND-FEEDBACK", shell.GATES)
+        self.assertEqual(shell.REPORT_ONLY_GATES, ("V-SOUND-FEEDBACK",))
+        good = {}
+        records, world, _ = run_world(results=good)
+        self.assertNotIn("V-SOUND-FEEDBACK", records)
+        self.assertEqual((good["gate"], good["report_only"], good["passed"]), ("V-SOUND-FEEDBACK", True, True))
+        self.assertEqual(world.sound_plays, [("present", "wayland"), ("absent", "wayland")])
+        self.assertTrue(world.sound_stopped)
+        for quirk, plays in {"sound-silent": 3, "sound-in-control": 2, "sound-not-shipped": 0}.items():
+            with self.subTest(quirk):
+                bad = {}
+                bad_records, bad_world, _ = run_world({quirk}, results=bad)
+                self.assertEqual(bad_records, records)
+                self.assertIs(bad["passed"], False)
+                self.assertEqual(len(bad_world.sound_plays), plays)
+                self.assertTrue(bad_world.sound_stopped)
+
+    def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
+        result = {}
+        _, world, _ = run_world({"sound-silent-on-wayland"}, results=result)
+        self.assertEqual(world.sound_plays, [("present", "wayland"), ("present", "x11"), ("absent", "x11")])
+        self.assertIs(result["passed"], True)
+        self.assertIn("x11", result["detail"])
 
     def test_a_failed_fixture_start_fails_every_gate_and_still_cleans_up(self):
         world, clock, records = World(), Clock(), {}
@@ -1025,6 +1250,88 @@ class Guest(unittest.TestCase):
         for bad in (("set", "2.0"), ("set", "1.5"), ("get", "1.0"), ("bogus",)):
             with self.subTest(bad), self.assertRaises(ValueError):
                 scope["scale"](*bad)
+
+
+class SoundGuest(unittest.TestCase):
+    """The pure parts of the guest's gates-sound action."""
+    @staticmethod
+    def node(ident, name, media, state="running", **props):
+        return {"id": ident, "type": "PipeWire:Interface:Node", "info": {
+            "state": state, "props": {"node.name": name, "media.class": media, **props},
+            "params": {"Props": [{"channelVolumes": [0.064, 0.064], "mute": False}]}}}
+
+    @staticmethod
+    def default(name):
+        return {"id": 30, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+                "metadata": [{"subject": 0, "key": "default.audio.sink", "value": {"name": name}}]}
+
+    def test_the_default_sink_is_resolved_and_ambiguity_is_refused(self):
+        scope = guest_scope("default_sinks", "one_sink")
+        real, other = self.node(44, SINK, "Audio/Sink"), self.node(45, "other", "Audio/Sink")
+        objects = [self.default(SINK), real, other, self.node(46, SINK, "Audio/Source")]
+        self.assertEqual(scope["default_sinks"](objects), ([SINK], [real]))
+        self.assertEqual(scope["one_sink"](objects), real)
+        for bad in ([real], [self.default(SINK)], [self.default(SINK), real, real],
+                    [self.default(SINK), self.default("other"), real, other]):
+            with self.subTest(len(bad)), self.assertRaises(RuntimeError):
+                scope["one_sink"](bad)
+
+    def test_only_running_output_streams_count_as_playing(self):
+        scope = guest_scope("playing_streams")
+        objects = [self.node(50, "idle", "Stream/Output/Audio", "idle"), self.node(51, "rec", "Stream/Input/Audio"),
+                   self.node(52, "play", "Stream/Output/Audio", **{"application.process.id": 7})]
+        self.assertEqual(scope["playing_streams"](objects),
+                         [{"id": 52, "node.name": "play", "application.process.id": 7}])
+
+    def test_the_recorder_counts_as_linked_only_to_the_sink(self):
+        scope = guest_scope("recorder_linked")
+        link = {"type": "PipeWire:Interface:Link", "id": 9, "info": {"input-node-id": 60, "output-node-id": 44}}
+        recorder = self.node(60, "rec", "Stream/Input/Audio")
+        self.assertTrue(scope["recorder_linked"]([recorder, link], "rec", 44))
+        self.assertFalse(scope["recorder_linked"]([recorder, link], "rec", 45))
+        self.assertFalse(scope["recorder_linked"]([recorder], "rec", 44))
+        self.assertFalse(scope["recorder_linked"]([link], "rec", 44))
+
+    def test_pcm_levels(self):
+        import hashlib
+        scope = guest_scope("pcm_levels", array=__import__("array"), hashlib=hashlib, sys=sys)
+        data = b"".join(v.to_bytes(2, "little", signed=True) for v in (0, 300, -400, 0))
+        self.assertEqual(scope["pcm_levels"](data), {"bytes": 8, "sha256": hashlib.sha256(data).hexdigest(),
+                                                     "peak": 400, "rms": 250.0})
+        self.assertEqual(scope["pcm_levels"](b"")["peak"], 0)
+        self.assertEqual(scope["pcm_levels"](bytes(4))["rms"], 0)
+
+    def test_module_maps_lists_only_the_modules_own_files(self):
+        scope = guest_scope("module_maps", pathlib=__import__("pathlib"))
+        module = {"path": "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so", "realpath": MODULE}
+        maps = (f"7f00-7f01 r--p 00000000 00:1f 12   {MODULE}\n7f01-7f02 r-xp 00001000 00:1f 12   {MODULE}\n"
+                "7f02-7f03 r--p 00000000 00:1f 13   /usr/lib/libcanberra-gtk3.so.0.1.9\n7f03-7f04 rw-p 0 00:00 0 \n")
+        self.assertEqual(scope["module_maps"](maps, module), [MODULE])
+        self.assertEqual(scope["module_maps"](maps.replace(MODULE, "/usr/lib/other.so"), module), [])
+
+    def test_the_two_cases_differ_only_by_the_private_mount(self):
+        scope = guest_scope("sound_command", pathlib=__import__("pathlib"), sys=sys, SELF="/probe",
+                            OWNER=mock.Mock(pw_name="tuna-test"), session_env=lambda: ["GDK_BACKEND=wayland"],
+                            sound_dir=lambda key: Path("/run") / key,
+                            scene=lambda: {"x11_ready": True, "x11_display": ":3"})
+        module = {"path": "/usr/lib/gtk-3.0/modules/libcanberra-gtk-module.so", "realpath": MODULE}
+        present = scope["sound_command"]("k", "present", "wayland", module)
+        absent = scope["sound_command"]("k", "absent", "wayland", module)
+        self.assertEqual(present[0], "runuser")
+        self.assertIn("GTK_MODULES=canberra-gtk-module", present)
+        self.assertEqual(absent[-len(present):], present)
+        self.assertEqual(absent[:4], ["unshare", "--mount", "--propagation", "private"])
+        self.assertIn("/usr/lib/gtk-3.0/modules", absent)
+        x11 = scope["sound_command"]("k", "present", "x11", module)
+        self.assertLess(x11.index("GDK_BACKEND=wayland"), x11.index("GDK_BACKEND=x11"))
+        self.assertIn("DISPLAY=:3", x11)
+
+    def test_the_client_never_plays_a_sound_itself(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        client = ast.get_source_segment(source, next(n for n in ast.parse(source).body
+                                                     if getattr(n, "name", None) == "sound_client"))
+        for player in ("subprocess", "canberra-gtk-play", "os.system", "GSound", "Gst", "beep"):
+            self.assertNotIn(player, client)
 
 
 def panel_frame(world):
@@ -1132,6 +1439,68 @@ class PanelLayout(unittest.TestCase):
         ok, detail = records[shell.PANEL_LAYOUT_GATE]
         self.assertFalse(ok)
         self.assertIn("scale restore failed", detail)
+
+    def test_portal_server_redirects_then_answers_online(self):
+        import http.client
+        import subprocess
+        import time
+        source = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+        address = "127.0.0.2"  # not the default loopback: the server must use the address it is given
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "address").write_text(address)
+            runner = (
+                "import ast, json, os, pathlib, signal, sys, time\n"
+                f"src = pathlib.Path({str(source)!r}).read_text()\n"
+                "tree = ast.parse(src)\n"
+                "body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('portal_urls', 'portal_http_server', 'portal_server')]\n"
+                "scope = {'json': json, 'os': os, 'signal': signal, 'time': time,\n"
+                f"         'portal_dir': lambda _k: pathlib.Path({tmp!r})}}\n"
+                "exec(compile(ast.Module(body=body, type_ignores=[]), 'probe', 'exec'), scope)\n"
+                "scope['portal_server']('0123456789abcdef')\n"
+            )
+            proc = subprocess.Popen([sys.executable, "-c", runner])
+            try:
+                ready = Path(tmp, "ready.json")
+                for _ in range(100):
+                    if ready.exists():
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), "portal_server never wrote ready.json")
+                port = json.loads(ready.read_text())["port"]
+                self.assertEqual(json.loads(ready.read_text())["address"], address)
+
+                conn = http.client.HTTPConnection(address, port, timeout=5)
+                conn.request("GET", "/nm-check")
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 302)
+                self.assertEqual(resp.getheader("Location"), f"http://{address}:{port}/portal")
+
+                conn = http.client.HTTPConnection(address, port, timeout=5)
+                conn.request("GET", "/portal")
+                resp = conn.getresponse()
+                body = resp.read().decode()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Hotspot Login", body)
+
+                Path(tmp, "mode").write_text("online")
+                conn = http.client.HTTPConnection(address, port, timeout=5)
+                conn.request("GET", "/nm-check")
+                resp = conn.getresponse()
+                body = resp.read().decode()
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("X-NetworkManager-Status"), "online")
+                self.assertEqual(body, "NetworkManager is online")
+
+                rows = [json.loads(line) for line in Path(tmp, "requests.jsonl").read_text().splitlines()]
+                self.assertEqual([(r["path"], r["status"]) for r in rows],
+                                 [("/nm-check", 302), ("/portal", 200), ("/nm-check", 200)])
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

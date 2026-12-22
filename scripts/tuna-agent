@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""tuna-agent — drive an isolated Tuna Desktop session from scripts and agents.
+
+A headless desktop with its own X server, buses, home and settings; it never
+touches yours. Read the screen as text, act on what you read, check the result:
+
+  scripts/tuna-agent start                      # ready in about 3 s
+  scripts/tuna-agent open gnome-calculator
+  scripts/tuna-agent snapshot                   # - button "7" [ref=e41] ...
+  scripts/tuna-agent click e41                  # or: click button:7, click 640,400
+  scripts/tuna-agent screenshot out.png
+  scripts/tuna-agent logs --problems            # panics, criticals, shell restarts
+  scripts/tuna-agent stop
+
+`scripts/tuna-agent mcp` serves the same actions to a coding agent.
+docs/agent-testing.md is the guide.
+"""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+try:
+    import gi  # noqa: F401
+except ImportError:
+    # A Homebrew or pyenv Python first on PATH lacks the system's PyGObject.
+    if os.path.exists("/usr/bin/python3") and "TUNA_AGENT_REEXEC" not in os.environ:
+        os.execve("/usr/bin/python3", ["/usr/bin/python3", *sys.argv],
+                  dict(os.environ, TUNA_AGENT_REEXEC="1"))
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from tuna_agent import AgentError, Desktop, Session  # noqa: E402
+from tuna_agent.session import serve  # noqa: E402
+
+
+def size(text):
+    try:
+        width, height = (int(part) for part in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected WIDTHxHEIGHT, e.g. 1280x800") from None
+    if not (320 <= width <= 7680 and 240 <= height <= 4320):
+        raise argparse.ArgumentTypeError("between 320x240 and 7680x4320")
+    return width, height
+
+
+def parser():
+    top = argparse.ArgumentParser(prog="tuna-agent", description=__doc__,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--name", default=os.environ.get("TUNA_AGENT_SESSION", "default"),
+                        help="session name (default: $TUNA_AGENT_SESSION or 'default')")
+    aim = argparse.ArgumentParser(add_help=False)
+    aim.add_argument("--app", help="only look in applications whose name contains this")
+    aim.add_argument("--timeout", type=float, default=10, help="seconds to wait for the target")
+    commands = top.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    def add(name, text, *parents):
+        return commands.add_parser(name, help=text, description=text, parents=[common, *parents])
+
+    for name, text in (("start", "start a session"), ("_serve", argparse.SUPPRESS)):
+        p = add(name, text)
+        p.add_argument("--size", type=size, default=(1280, 800))
+        p.add_argument("--scale", type=float, default=1.0)
+        p.add_argument("--bin-dir", help="directory with tuna-compositor and tuna-shell-gtk")
+        p.add_argument("--welcome", action="store_true", help="show the first-login welcome dialog")
+    add("stop", "stop a session and everything in it")
+    add("list", "list running sessions")
+    add("status", "session, focus and windows as JSON")
+    p = add("run", "run a command inside the session, e.g. run gsettings set ...")
+    p.add_argument("argv", nargs=argparse.REMAINDER)
+    p = add("open", "start an app and wait for its window")
+    p.add_argument("--no-wait", action="store_true")
+    p.add_argument("argv", nargs=argparse.REMAINDER)
+    p = add("snapshot", "the UI tree as text, with refs")
+    p.add_argument("--app")
+    p.add_argument("--all", action="store_true", help="keep unnamed containers")
+    p = add("click", "click a ref, [role:]name or x,y", aim)
+    p.add_argument("target")
+    p.add_argument("--button", choices=("left", "middle", "right"), default="left")
+    p.add_argument("--double", action="store_true")
+    p.add_argument("--pointer", action="store_true",
+                   help="fail rather than fall back to the accessibility action")
+    add("hover", "move the pointer to a target", aim).add_argument("target")
+    p = add("drag", "drag one target onto another", aim)
+    p.add_argument("source")
+    p.add_argument("target")
+    p = add("scroll", "turn the wheel over a target; positive is down", aim)
+    p.add_argument("target")
+    p.add_argument("amount", type=int)
+    p = add("fill", "replace a text field's contents, or set a slider", aim)
+    p.add_argument("target")
+    p.add_argument("text")
+    add("type", "type ASCII text at the focus").add_argument("text")
+    add("key", "press a chord, e.g. super, ctrl+l, alt+F4").add_argument("chord")
+    p = add("wait", "wait for [role:]name to appear", aim)
+    p.add_argument("target")
+    p.add_argument("--gone", action="store_true", help="wait for it to go instead")
+    p = add("screenshot", "save a PNG and print its path", aim)
+    p.add_argument("path", nargs="?")
+    p.add_argument("--target", help="crop to this node")
+    p = add("logs", "recent session log lines")
+    p.add_argument("--lines", type=int, default=60)
+    p.add_argument("--problems", action="store_true", help="only crashes, panics and criticals")
+    p.add_argument("--source", choices=("session", "apps", "keeper"), default="session")
+    add("mcp", "serve these actions over MCP on stdin/stdout")
+    return top
+
+
+def run(a):
+    if a.command == "_serve":
+        return serve(a.name, a.size, a.scale, a.bin_dir, a.welcome)
+    if a.command == "mcp":
+        from tuna_agent.mcp import main
+        return main(a.name)
+    if a.command == "start":
+        session = Session.start(a.name, a.size, a.bin_dir, a.scale, welcome=a.welcome)
+        print(f"session {a.name} is ready: {a.size[0]}x{a.size[1]}, files in {session.dir}")
+        return 0
+    if a.command == "list":
+        for session in Session.names():
+            print(f"{session.record['name']}\t{session.size[0]}x{session.size[1]}\t{session.dir}")
+        return 0
+    desktop = Desktop.attach(a.name)
+    if a.command == "stop":
+        desktop.close()
+        print(f"stopped {a.name}")
+    elif a.command == "status":
+        state = desktop.session.state()
+        print(json.dumps({
+            "session": a.name, "alive": desktop.session.alive(), "dir": str(desktop.session.dir),
+            "size": desktop.session.size, "locked": state["locked"],
+            "overview_open": state["overview_open"], "workspace": state["active_workspace"],
+            "session_mode": state["session_mode"], "windows": desktop.windows()}, indent=1))
+    elif a.command in ("run", "open"):
+        argv = a.argv[1:] if a.argv[:1] == ["--"] else a.argv
+        if not argv:
+            raise AgentError(f"{a.command} needs a command")
+        if a.command == "open":
+            print(desktop.open(*argv, wait=not a.no_wait))
+        else:
+            try:
+                os.execvpe(argv[0], argv, desktop.session.env)
+            except FileNotFoundError:
+                raise AgentError(f"{argv[0]} is not installed") from None
+    elif a.command == "snapshot":
+        print(desktop.snapshot(a.app, a.all))
+    elif a.command == "click":
+        print(desktop.click(a.target, a.button, 2 if a.double else 1, a.app, a.pointer, a.timeout))
+    elif a.command == "hover":
+        print(desktop.hover(a.target, a.app, a.timeout))
+    elif a.command == "drag":
+        print(desktop.drag(a.source, a.target, a.app, timeout=a.timeout))
+    elif a.command == "scroll":
+        print(desktop.scroll(a.target, a.amount, a.app, a.timeout))
+    elif a.command == "fill":
+        print(desktop.fill(a.target, a.text, a.app, a.timeout))
+    elif a.command == "type":
+        print(desktop.type(a.text))
+    elif a.command == "key":
+        print(desktop.key(a.chord))
+    elif a.command == "wait":
+        print(desktop.wait(a.target, a.gone, a.app, a.timeout))
+    elif a.command == "screenshot":
+        print(desktop.screenshot(a.path, a.target, a.app))
+    elif a.command == "logs":
+        print(desktop.logs(a.lines, a.problems, a.source))
+    return 0
+
+
+def main():
+    try:
+        return run(parser().parse_args())
+    except AgentError as error:
+        print(f"tuna-agent: {error}", file=sys.stderr)
+        return 1
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

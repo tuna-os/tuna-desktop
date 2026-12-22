@@ -84,7 +84,7 @@ impl Tone {
 pub const MAX_BADGE_COUNT: u8 = 99;
 
 /// A dot, or a count of one or two digits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Badge {
     Dot,
     Count(u8),

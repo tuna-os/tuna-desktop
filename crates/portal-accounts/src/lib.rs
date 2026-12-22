@@ -5,12 +5,15 @@
 //! The caller is identified from `/proc/<pid>/root/.flatpak-info` ([`caller`]);
 //! the decisions live in [`core`]; [`service`] is the bus interface.
 //! The binary serves the interface with [`host::HostBackend`], which keeps
-//! grants in the permission store and fails closed otherwise: with no
-//! consent dialog yet, an app without a grant is refused and no account is
-//! reported.
-//! Follow-ups: the shell consent dialog, the Settings → Apps revocation
-//! row, the browser OAuth device flow behind `SignIn`, and the Flatpak
-//! test-app journey. No proof lane runs the binary yet.
+//! grants in the permission store and queries `org.tunaos.Identity1`;
+//! consent asks through the desktop Access dialog, and an app without a
+//! grant is refused if no verdict can be obtained. `SignIn` opens the app's
+//! own OAuth authorization request in the browser with the person filled in;
+//! filling in the signed-in user needs the same grant as `GetIdentity`.
+//! The Arch and Fedora packages install it D-Bus activated, through
+//! `tuna-portal-accounts.service`.
+//! Follow-ups: the Settings → Apps revocation row (in tuna-os/ohio) and the
+//! Flatpak test-app proof journey.
 
 pub mod caller;
 pub mod core;

@@ -75,6 +75,16 @@ DISPLAY=":$display_num" TUNA_REQUIRE_AUTH_OWNER_RUNTIME=1 TUNA_AUTH_OWNER_ARTIFA
     "$test_executable" --exact actual_main_runtime_fingerprint_setting_enforced --nocapture 2>&1 | tee "$out/test-fingerprint-setting.log"
 grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$out/test-fingerprint-setting.log"
 grep -q '^auth owner fingerprint-setting runtime receipt: ' "$out/test-fingerprint-setting.log"
+DISPLAY=":$display_num" TUNA_REQUIRE_AUTH_OWNER_RUNTIME=1 TUNA_AUTH_OWNER_ARTIFACTS="$out/runtime-smartcard" \
+    timeout --kill-after=3s 45s \
+    "$test_executable" --exact actual_main_runtime_smartcard_through_pam --nocapture 2>&1 | tee "$out/test-smartcard.log"
+grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$out/test-smartcard.log"
+grep -q '^auth owner smartcard runtime receipt: ' "$out/test-smartcard.log"
+DISPLAY=":$display_num" TUNA_REQUIRE_AUTH_OWNER_RUNTIME=1 TUNA_AUTH_OWNER_ARTIFACTS="$out/runtime-smartcard-setting" \
+    timeout --kill-after=3s 45s \
+    "$test_executable" --exact actual_main_runtime_smartcard_setting_enforced --nocapture 2>&1 | tee "$out/test-smartcard-setting.log"
+grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$out/test-smartcard-setting.log"
+grep -q '^auth owner smartcard-setting runtime receipt: ' "$out/test-smartcard-setting.log"
 python3 - "$out" <<'PY'
 import hashlib,importlib.util,json,pathlib,sys
 sys.dont_write_bytecode=True
@@ -104,6 +114,12 @@ assert fingerprint['compositor_sha256']==r['executables'][r['compositor']],'actu
 setting=json.loads((out/'runtime-fingerprint-setting/success.json').read_text())
 assert setting['setting_off_refused_before_pam'] is True
 assert setting['compositor_sha256']==r['executables'][r['compositor']],'actual fingerprint-setting main image differs'
+smartcard=json.loads((out/'runtime-smartcard/success.json').read_text())
+for key in ['no_card_unavailable','blocked_card_unavailable','wrong_pin_denied','password_is_no_pin','expired_account_denied','cancel_denied_silently','stale_origin_stays_locked','password_answer_never_reaches_the_card','right_pin_unlocks','emulated']:assert smartcard[key] is True,key
+assert smartcard['compositor_sha256']==r['executables'][r['compositor']],'actual smartcard main image differs'
+card_setting=json.loads((out/'runtime-smartcard-setting/success.json').read_text())
+assert card_setting['setting_off_refused_before_pam'] is True
+assert card_setting['compositor_sha256']==r['executables'][r['compositor']],'actual smartcard-setting main image differs'
 pam_lines=[l.removeprefix('auth owner pam sha256: ') for l in (out/'test-pam.log').read_text().splitlines() if l.startswith('auth owner pam sha256: ')]
 assert len(pam_lines)==1 and pam_lines[0]==r['executables'][r['compositor']],'PAM source admission differs'
 
