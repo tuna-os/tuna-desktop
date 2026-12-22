@@ -495,6 +495,60 @@ pub enum SessionMode {
     Scroll,
 }
 
+/// The window layout the user chose (`org.tuna.shell.wm layout-mode`,
+/// #2039).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayoutMode {
+    /// GNOME's floating windows (the default).
+    #[default]
+    Windowed,
+    /// Mosaic, the experiment that arranges floating windows.
+    Mosaic,
+    /// Scroll mode's strip of columns.
+    Scrolling,
+}
+
+impl LayoutMode {
+    /// The GSettings nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Self::Windowed => "windowed",
+            Self::Mosaic => "mosaic",
+            Self::Scrolling => "scrolling",
+        }
+    }
+
+    /// Parse a nick; unknown values fall back to the default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "mosaic" => Self::Mosaic,
+            "scrolling" => Self::Scrolling,
+            _ => Self::Windowed,
+        }
+    }
+
+    /// The layout, and the one to go back to from scrolling, that the two
+    /// `enabled` keys `layout-mode` replaced asked for. Each is `None`
+    /// when the user never set it; with neither set there is nothing to
+    /// migrate. Scrolling took precedence over Mosaic.
+    pub fn migrate(strip: Option<bool>, mosaic: Option<bool>) -> Option<(Self, Self)> {
+        if strip.is_none() && mosaic.is_none() {
+            return None;
+        }
+        let under = if mosaic == Some(true) {
+            Self::Mosaic
+        } else {
+            Self::Windowed
+        };
+        let mode = if strip == Some(true) {
+            Self::Scrolling
+        } else {
+            under
+        };
+        Some((mode, under))
+    }
+}
+
 /// Floating window manager over one workspace.
 ///
 /// Owns the [`StateModel`] and the surface↔model index. The [`State`]
@@ -843,7 +897,7 @@ pub struct WindowManager {
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
     /// Session window-management mode (scrollable-tiling spec).
-    /// Gnome by default; Super+Shift+T flips the whole session.
+    /// Gnome by default; Super+Shift+T switches the whole session.
     mode: SessionMode,
     /// Horizontal strip view offset in logical pixels, per workspace.
     /// Each target is clamped to that workspace's strip overflow.
@@ -901,9 +955,9 @@ pub struct WindowManager {
     /// The PaperWM-style selection: the window it marks and its spring in
     /// strip coordinates (the columns' own, before the view's offset).
     selection: Option<(u64, crate::animation::ColumnSpring)>,
-    /// Session mode flips made from the keyboard, for the runtime to write
-    /// back to `org.tuna.shell.strip enabled` so the choice persists.
-    mode_writes: Vec<bool>,
+    /// Layouts chosen from the keyboard, for the runtime to write back to
+    /// `org.tuna.shell.wm layout-mode` so the choice persists.
+    mode_writes: Vec<LayoutMode>,
     /// Super+Shift+W cycles not yet written to `open-window-position`.
     position_writes: Vec<OpenWindowPosition>,
     /// Last strip column id handed out.
@@ -994,7 +1048,9 @@ pub struct WindowManager {
     suspension: crate::suspend::Suspension,
     /// Mutter's `demands-attention` and `urgent` flags.
     attention: attention::Attention,
-    /// Mosaic mode (experiment, `org.tuna.shell.mosaic`).
+    /// Mosaic mode (experiment, `org.tuna.shell.mosaic`). It stays on
+    /// underneath scroll mode, which is how leaving scroll mode finds the
+    /// previous layout.
     mosaic: mosaic::Mosaic,
     /// Verified launcher app ids (`org.tuna.shell.launcher app-ids`, #1686).
     launcher_app_ids: HashSet<String>,
@@ -9044,9 +9100,50 @@ impl WindowManager {
         self.high_contrast = on;
     }
 
-    /// Session mode flips made from the keyboard since the last call.
-    pub fn take_mode_writes(&mut self) -> Vec<bool> {
+    /// Layouts chosen from the keyboard since the last call.
+    pub fn take_mode_writes(&mut self) -> Vec<LayoutMode> {
         std::mem::take(&mut self.mode_writes)
+    }
+
+    /// The window layout in force.
+    pub fn layout_mode(&self) -> LayoutMode {
+        match self.mode {
+            SessionMode::Scroll => LayoutMode::Scrolling,
+            SessionMode::Gnome => self.previous_layout_mode(),
+        }
+    }
+
+    /// The layout leaving scroll mode goes back to; outside scroll mode,
+    /// the one in force.
+    pub fn previous_layout_mode(&self) -> LayoutMode {
+        if self.mosaic_enabled() {
+            LayoutMode::Mosaic
+        } else {
+            LayoutMode::Windowed
+        }
+    }
+
+    /// Switch to `mode`. Scrolling keeps the current layout as the one to
+    /// go back to.
+    pub fn set_layout_mode(&mut self, state: &mut State, mode: LayoutMode) {
+        let scroll = mode == LayoutMode::Scrolling;
+        if scroll != (self.mode == SessionMode::Scroll) {
+            self.set_scroll(state, scroll);
+        }
+        if !scroll {
+            self.set_mosaic(state, mode == LayoutMode::Mosaic);
+        }
+    }
+
+    /// Switch to scroll mode, or from it back to the previous layout.
+    /// Returns the layout now in force.
+    pub fn toggle_scrolling(&mut self, state: &mut State) -> LayoutMode {
+        let mode = match self.layout_mode() {
+            LayoutMode::Scrolling => self.previous_layout_mode(),
+            _ => LayoutMode::Scrolling,
+        };
+        self.set_layout_mode(state, mode);
+        mode
     }
 
     /// Open-window-position cycles made from the keyboard since the last
@@ -12558,13 +12655,13 @@ impl WindowManager {
             && keycode == T_KEYCODE
         {
             // Whole-session mode toggle (scrollable-tiling spec):
-            // Super+Shift+T flips floating/strip and re-lays out every
-            // window in place. Consumed like the other Super chords;
-            // the release still reaches clients.
-            let scroll = self.mode != SessionMode::Scroll;
-            self.set_scroll(state, scroll);
-            // Persist the choice (`org.tuna.shell.strip enabled`, #1492).
-            self.mode_writes.push(scroll);
+            // Super+Shift+T enters scroll mode, or goes back to the layout
+            // before it, and re-lays out every window in place. Consumed
+            // like the other Super chords; the release still reaches
+            // clients.
+            let mode = self.toggle_scrolling(state);
+            // Persist the choice (`layout-mode`, #1492, #2039).
+            self.mode_writes.push(mode);
         } else if pressed
             && self.modifiers.super_held()
             && self.mode == SessionMode::Scroll

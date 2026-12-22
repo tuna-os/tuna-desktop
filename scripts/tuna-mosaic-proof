@@ -5,13 +5,16 @@ Usage: scripts/tuna-mosaic-proof --bin-dir TARGET/debug --artifacts DIR [--displ
                                  [--shell tuna-shell-gtk]
 
 Runs under scripts/lib/tuna-proof-session --bus (it re-executes itself
-there). Starts a private Xvfb, settings (keyfile backend with
-org.tuna.shell.mosaic enabled=true) and runtime directory, the nested
+there). Starts a private Xvfb, settings (keyfile backend with both
+`enabled` keys that layout-mode replaced still on) and runtime directory, the nested
 compositor with its shell (tuna-shell-gtk by default), then opens libadwaita test windows of
 different sizes (scripts/lib/tuna-test-window.py) and reads the
 compositor's TUNA_COMPOSITOR_STATE.
 
 Gates (assertions.txt):
+  G-MOSAIC-MIGRATE   the two old `enabled` keys become layout-mode
+                     scrolling and are reset; Super+Shift+T goes back to
+                     Mosaic, the layout under it, and saves it (#2039)
   G-MOSAIC-SETTING   the compositor reads the key: mosaic enabled and active
   G-MOSAIC-ARRANGE   four windows of different sizes: all tiled, each at its
                      own size, none overlapping, all inside the work area
@@ -251,13 +254,40 @@ try:
     shutil.copy(root / "share/glib-2.0/schemas/org.tuna.shell.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", str(schemas)], check=True)
     env["GSETTINGS_SCHEMA_DIR"] = str(schemas)
-    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"], env=env, check=True)
+
+    def setting(schema, key):
+        return subprocess.check_output(["gsettings", "get", schema, key], env=env, text=True).strip().strip("'")
+
+    def wait_setting(schema, key, value):
+        end = time.monotonic() + 10
+        while setting(schema, key) != value:
+            assert time.monotonic() < end, f"{schema} {key} is {setting(schema, key)}, not {value}"
+            time.sleep(.1)
+
+    # A profile from before layout-mode (#2039), with both layouts on.
+    old_keys = ("org.tuna.shell.strip.deprecated", "org.tuna.shell.mosaic.deprecated")
+    for schema in old_keys:
+        subprocess.run(["gsettings", "set", schema, "enabled", "true"], env=env, check=True)
 
     spawn([str(bin_dir / "tuna-compositor"), "--socket", SOCKET,
            "--shell-bin", str(bin_dir / a.shell)], "compositor")
-    wait(lambda d: d["rendered_frames"] >= 5 and d["mosaic"]["enabled"] and d["mosaic"]["active"],
-         "ready", timeout=60)
-    results.append("G-MOSAIC-SETTING pass org.tuna.shell.mosaic enabled read; mosaic active")
+    wait(lambda d: d["rendered_frames"] >= 5 and d["session_mode"] == "scroll" and not d["mosaic"]["active"],
+         "migrated", timeout=60)
+    wait_setting("org.tuna.shell.wm", "layout-mode", "scrolling")
+    for schema in old_keys:
+        wait_setting(schema, "enabled", "false")
+    nested = subprocess.run(["xdotool", "search", "--name", "Smithay"], env=env,
+                            capture_output=True, text=True).stdout.split()[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", nested], env=env, check=False)
+    subprocess.run(["xdotool", "key", "super+shift+t"], env=env, check=True)
+    wait(lambda d: d["session_mode"] == "gnome" and d["mosaic"]["active"], "previous-layout")
+    wait_setting("org.tuna.shell.wm", "layout-mode", "mosaic")
+    results.append("G-MOSAIC-MIGRATE pass both old enabled keys became layout-mode scrolling; "
+                   "Super+Shift+T went back to mosaic and saved it")
+    for mode, active in (("windowed", False), ("mosaic", True)):
+        subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", mode], env=env, check=True)
+        wait(lambda d: d["mosaic"]["active"] == active, f"ready-{mode}")
+    results.append("G-MOSAIC-SETTING pass org.tuna.shell.wm layout-mode read live; mosaic active")
 
     # Sizes chosen to fit 1280x768 only as two rows of two (rows [2, 2]).
     sizes = {"Alpha": (560, 380), "Bravo": (360, 440), "Charlie": (480, 280), "Delta": (320, 260)}
@@ -415,7 +445,7 @@ try:
     tile = next(w["rect"] for w in shrunk["windows"] if w["app_id"] == "tuna-test-november")
     assert tile[0] + 870 > work[0] + work[2] and tile[1] + 690 > work[1] + work[3], \
         f"870x690 from tile {tile} would not cross the right and bottom edges of {work}"
-    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "false"], env=env, check=True)
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "windowed"], env=env, check=True)
 
     def restored(d):
         return (not d["mosaic"]["enabled"] and len(d["windows"]) == 2
@@ -431,7 +461,7 @@ try:
     for title in list(clients):
         stop(clients.pop(title))
     wait(lambda d: not d["windows"], "off-empty")
-    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"], env=env, check=True)
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "mosaic"], env=env, check=True)
     wait(lambda d: d["mosaic"]["active"], "on-again")
 
     # The 2023 overflow rule (#2177). Whiskey tiles beside Xray or Yankee,
