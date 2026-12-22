@@ -1003,7 +1003,7 @@ from before it does not match the files then on disk), plus two made against
 In addition to those 49 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 48 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 49 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):

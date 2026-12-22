@@ -384,7 +384,7 @@ pub(crate) mod xwayland_tests {
         input::keyboard::XkbConfig,
         output::{Mode, Output, PhysicalProperties, Subpixel},
         reexports::{
-            calloop::EventLoop,
+            calloop::{EventLoop, RegistrationToken},
             wayland_server::{backend::GlobalId, Display},
         },
         utils::SERIAL_COUNTER,
@@ -404,10 +404,11 @@ pub(crate) mod xwayland_tests {
 
     use crate::xwayland::X11ManagerEvent;
 
-    const LIMIT: Duration = Duration::from_secs(30);
+    pub(crate) const LIMIT: Duration = Duration::from_secs(30);
 
     pub(crate) struct Session {
-        // Dropped first: XWayland's drop disconnects (and so ends) the server.
+        /// The event source that owns the server and its display number.
+        xwayland: Option<RegistrationToken>,
         pub(crate) event_loop: EventLoop<'static, State>,
         pub(crate) display: Display<State>,
         pub(crate) state: State,
@@ -419,8 +420,32 @@ pub(crate) mod xwayland_tests {
         pub(crate) display_name: String,
     }
 
+    /// The window manager's sources hold the loop they are in, so dropping
+    /// the loop alone frees neither: the server would run on and keep one of
+    /// the 33 displays Smithay tries until the test process ends, and its
+    /// lock file after that.
+    impl Drop for Session {
+        fn drop(&mut self) {
+            self.state.xwm = None;
+            if let Some(xwayland) = self.xwayland.take() {
+                self.event_loop.handle().remove(xwayland);
+            }
+        }
+    }
+
+    /// The first X server of a boot makes the socket directory; in a
+    /// container that is these tests.
+    fn make_socket_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = "/tmp/.X11-unix";
+        if std::fs::create_dir(path).is_ok() {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        }
+    }
+
     impl Session {
         pub(crate) fn start() -> Self {
+            make_socket_directory();
             let display = Display::<State>::new().unwrap();
             let dh = display.handle();
             let mut state = State::new(&dh);
@@ -460,7 +485,7 @@ pub(crate) mod xwayland_tests {
             let wm_handle = handle.clone();
             let started = std::rc::Rc::new(std::cell::Cell::new(None));
             let ready = started.clone();
-            handle
+            let xwayland = handle
                 .insert_source(xwayland, move |event, _, state: &mut State| match event {
                     XWaylandEvent::Ready {
                         x11_socket,
@@ -493,6 +518,7 @@ pub(crate) mod xwayland_tests {
                 .unwrap()
                 .atom;
             Self {
+                xwayland: Some(xwayland),
                 event_loop,
                 display,
                 state,
@@ -640,6 +666,19 @@ pub(crate) mod xwayland_tests {
         state.retain_clipboard();
         state.start_x11_transfers(&event_loop.handle());
         display.flush_clients().unwrap();
+    }
+
+    /// A held file has no links once its path is removed, whoever takes the
+    /// display next.
+    #[test]
+    fn a_finished_session_gives_its_display_back() {
+        use std::os::unix::fs::MetadataExt;
+        let session = Session::start();
+        let number = &session.display_name[1..];
+        let lock = std::fs::File::open(format!("/tmp/.X{number}-lock")).unwrap();
+        assert_eq!(lock.metadata().unwrap().nlink(), 1);
+        drop(session);
+        assert_eq!(lock.metadata().unwrap().nlink(), 0, "the display leaked");
     }
 
     #[test]

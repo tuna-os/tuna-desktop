@@ -103,7 +103,10 @@ impl State {
         }
     }
 
-    /// An X11 client took the selection.
+    /// An X11 client took the selection. Setting it for the Wayland clients
+    /// does not come back as [`SelectionHandler::new_selection`], which
+    /// Smithay calls only for a client's own request, so the X11 client is
+    /// not offered its own copy and stays the owner on the X server.
     pub(crate) fn x11_selection_taken(&mut self, ty: SelectionTarget, mime_types: Vec<String>) {
         let bridged = self.x11_selections.of(ty);
         bridged.offered = None;
@@ -269,7 +272,7 @@ mod tests {
 
     use super::{SelectionTarget, BOTH};
     use crate::clipboard_history::{Settings, SENSITIVE_HINT};
-    use crate::xwayland_grab::xwayland_tests::Session;
+    use crate::xwayland_grab::xwayland_tests::{Session, LIMIT};
     use crate::ClientState;
     use tuna_shell_control::ClipKind;
 
@@ -489,6 +492,8 @@ mod tests {
         mimes: Vec<String>,
         clipboard: Option<WlDataOffer>,
         primary: Option<ZwpPrimarySelectionOfferV1>,
+        /// Its sources that were told they lost their selection.
+        cancelled: usize,
     }
 
     impl WClient {
@@ -561,8 +566,10 @@ mod tests {
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            if let wl_data_source::Event::Send { fd, .. } = event {
-                state.send(fd);
+            match event {
+                wl_data_source::Event::Send { fd, .. } => state.send(fd),
+                wl_data_source::Event::Cancelled => state.cancelled += 1,
+                _ => {}
             }
         }
     }
@@ -592,8 +599,10 @@ mod tests {
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            if let zwp_primary_selection_source_v1::Event::Send { fd, .. } = event {
-                state.send(fd);
+            match event {
+                zwp_primary_selection_source_v1::Event::Send { fd, .. } => state.send(fd),
+                zwp_primary_selection_source_v1::Event::Cancelled => state.cancelled += 1,
+                _ => {}
             }
         }
     }
@@ -680,12 +689,9 @@ mod tests {
         }
 
         fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = Instant::now() + LIMIT;
             while !done(self) {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "timed out waiting for {what}"
-                );
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
                 self.step();
             }
         }
@@ -819,6 +825,42 @@ mod tests {
         );
     }
 
+    /// Bridging a selection must not take it from the client that made it,
+    /// nor may the compositor's own copy of it.
+    #[test]
+    fn a_client_keeps_the_selection_it_took() {
+        for ty in BOTH {
+            let mut desk = Desk::start();
+            let atom = desk.atom(ty);
+            let copied = |desk: &mut Desk| {
+                ty == SelectionTarget::Primary
+                    || desk.session.state.clipboard_manager.finished().is_some()
+            };
+            desk.x.own(atom, b"mine");
+            desk.until("the X11 client's selection", |desk| {
+                desk.session.state.x11_owns_selection(ty)
+            });
+            desk.until("the compositor's copy", copied);
+            desk.settle();
+            assert_eq!(desk.x.lost, 0, "{ty:?}: the X11 client lost its own copy");
+            assert_eq!(desk.x_owner(atom), desk.x.window, "{ty:?}");
+            assert!(desk.session.state.x11_selections.of(ty).offered.is_none());
+
+            let _source = match ty {
+                SelectionTarget::Clipboard => desk.copy(b"theirs").id(),
+                SelectionTarget::Primary => desk.select(b"theirs").id(),
+            };
+            desk.until("the X11 owner's loss", |desk| desk.x.lost == 1);
+            desk.until("the compositor's copy", copied);
+            desk.settle();
+            assert_eq!(
+                desk.w.cancelled, 0,
+                "{ty:?}: the Wayland client lost its own"
+            );
+            assert!(!desk.session.state.x11_owns_selection(ty));
+        }
+    }
+
     /// Mutter's clipboard manager keeps an X11 application's copy too.
     #[test]
     fn an_x11_copy_outlives_its_application() {
@@ -941,7 +983,13 @@ mod tests {
         desk.until("the retained copy", |desk| {
             desk.session.state.clipboard_manager.finished().is_some()
         });
-        desk.settle();
+        desk.until("the history's entry", |desk| {
+            desk.session
+                .state
+                .clipboard_history
+                .current_item()
+                .is_some()
+        });
         let current = desk.session.state.clipboard_history.current_item().unwrap();
         assert_eq!(current.kind, ClipKind::Sensitive);
         assert_eq!(current.preview, "");
