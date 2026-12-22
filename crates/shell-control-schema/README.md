@@ -198,6 +198,8 @@ before decoding.
 - Quarter tiling keys (0.87): appends `WindowAction::ToggleTiledTopLeft`,
   `ToggleTiledTopRight`, `ToggleTiledBottomLeft` and `ToggleTiledBottomRight`
   (peers >=87, #1644).
+- Mosaic float toggle (0.88): appends `WindowAction::ToggleMosaicFloat` and
+  `Message::WindowMenu::mosaic_floated` (peers >=88, #2038).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

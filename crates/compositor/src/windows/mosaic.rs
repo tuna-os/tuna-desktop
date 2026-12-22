@@ -27,6 +27,10 @@
 //!   they are). Focusing a stashed window brings it
 //!   forward and stashes the previous one. The front one stays where it is
 //!   (or where the user drags it) until it is stashed or fits again.
+//! - The user can float a window above the mosaic and tile it again
+//!   (#2038, `toggle-mosaic-float` and the window menu). It keeps its own
+//!   size and the place it is given, above the tiled windows even when one
+//!   of them has the focus; `new-workspace` leaves it alone.
 //! - While a maximized or fullscreen window covers the work area Mosaic
 //!   holds the layout, and applies it once when that window is restored:
 //!   an unchanged arrangement moves nothing.
@@ -44,7 +48,7 @@
 //!   output keeps its order, so its windows return to their places when it
 //!   is plugged back in.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use smithay::utils::{IsAlive, Logical, Rectangle, Size};
@@ -120,6 +124,11 @@ pub(super) struct Mosaic {
     /// The size each window committed while maximized or fullscreen: until
     /// its client answers the restore, that is not its own size.
     covering: HashMap<u64, Size<i32, Logical>>,
+    /// The windows the user floated above the mosaic (#2038).
+    floated: BTreeSet<u64>,
+    /// The maximized and fullscreen windows when the floated ones were
+    /// last stacked.
+    covers: BTreeSet<u64>,
     /// The windows `new-workspace` moved, by id, with the way back.
     moved: BTreeMap<u64, Moved>,
     /// The workspace moves waiting out [`MOVE_DEBOUNCE`], the next first.
@@ -313,6 +322,117 @@ impl WindowManager {
         }
     }
 
+    /// Whether the user floated `id` above the mosaic; `None` for a window
+    /// that would not be tiled anyway (Mosaic not arranging, a dialog).
+    pub fn mosaic_floated(&self, id: u64) -> Option<bool> {
+        (self.mosaic_active()
+            && self.windows.contains_key(&id)
+            && !self.is_launcher(id)
+            && self.transient_parent(id).is_none())
+        .then(|| self.mosaic.floated.contains(&id))
+    }
+
+    /// Take `id` out of the tiling, floating where it is at its own size,
+    /// or put it back in its place in the order (#2038). Only a window that
+    /// is neither maximized, fullscreen nor tiled to an edge.
+    pub(super) fn toggle_mosaic_float(&mut self, state: &State, id: u64) -> bool {
+        let Some(floated) = self.mosaic_floated(id) else {
+            return false;
+        };
+        if self.windows[&id].layout != WindowLayout::Floating {
+            return false;
+        }
+        if floated {
+            self.mosaic.floated.remove(&id);
+            return true;
+        }
+        self.mosaic.floated.insert(id);
+        // Its place is where the user put it: `new-workspace` neither moves
+        // it nor brings it back.
+        self.mosaic.moved.remove(&id);
+        self.mosaic.pending.retain(|move_| move_.id != id);
+        if self.mosaic.requested.contains_key(&id) {
+            if let Some(own) = self.mosaic.own.get(&id).copied() {
+                self.mosaic_request_size(id, own);
+                self.mosaic_keep_inside(state, id);
+            }
+        }
+        true
+    }
+
+    /// Move `id`, just grown, back inside its output's work area.
+    fn mosaic_keep_inside(&mut self, state: &State, id: u64) {
+        let outputs = state.output_slices();
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        let geometry = window.geometry;
+        let Some((_, rect)) = Self::output_of(geometry, &outputs) else {
+            return;
+        };
+        let work = Self::mosaic_work_area(state, *rect);
+        let x = geometry.loc.x.min(work.x + work.w - geometry.size.w);
+        let y = geometry.loc.y.min(work.y + work.h - geometry.size.h);
+        window.geometry.loc = (x.max(work.x), y.max(work.y)).into();
+    }
+
+    /// Keep the floated windows, with their dialogs, above the mosaic on
+    /// the active workspace. A maximized or fullscreen window is not
+    /// part of it: the windows under it stay under it, and those over it
+    /// stay over it.
+    fn mosaic_stack_floated(&mut self, outputs: &Outputs) {
+        self.mosaic
+            .floated
+            .retain(|id| self.windows.contains_key(id));
+        if self.mosaic.floated.is_empty() {
+            self.mosaic.covers.clear();
+            return;
+        }
+        // Just maximized, the focused window goes over the floated ones,
+        // which it was under as a tile.
+        let covering = self.windows.iter().filter(|(_, w)| covers(w.layout));
+        let covering = covering.map(|(id, _)| *id).collect();
+        let before = std::mem::replace(&mut self.mosaic.covers, covering);
+        if let Some(id) = self.model.focused() {
+            if self.mosaic.covers.contains(&id) && !before.contains(&id) {
+                self.raise_family(id);
+            }
+        }
+        let workspace = self.model.active_workspace();
+        let parents = self.transient_parents();
+        let flagged = |flag: &dyn Fn(u64) -> bool| {
+            let own = self.windows.keys().copied().filter(|id| flag(*id));
+            crate::transient_family::inherit_flags(
+                &parents,
+                &own.collect(),
+                self.windows.keys().copied(),
+            )
+        };
+        let floated = flagged(&|id| self.mosaic.floated.contains(&id));
+        // Always on Top windows and launchers have layers of their own.
+        let on_top = flagged(&|id| self.is_above(id) || self.is_launcher(id));
+        let mut stacking = self.stacking.clone();
+        for (output, _) in outputs {
+            let slots: Vec<usize> = (0..stacking.len())
+                .filter(|slot| {
+                    let id = stacking[*slot];
+                    !on_top.contains(&id) && self.mosaic_shows(id, workspace, output, outputs)
+                })
+                .collect();
+            let mut ids: Vec<u64> = slots.iter().map(|slot| stacking[*slot]).collect();
+            for run in ids.chunk_by_mut(|_, next| !covers(self.windows[next].layout)) {
+                run.sort_by_key(|id| floated.contains(id) && !covers(self.windows[id].layout));
+            }
+            for (slot, id) in slots.into_iter().zip(ids) {
+                stacking[slot] = id;
+            }
+        }
+        if stacking != self.stacking {
+            self.stacking = stacking;
+            self.pointer_scene_dirty.set(true);
+        }
+    }
+
     /// Whether Mosaic is arranging windows now (on, and not in scroll mode).
     fn mosaic_active(&self) -> bool {
         self.mosaic.enabled && self.mode != SessionMode::Scroll
@@ -353,6 +473,7 @@ impl WindowManager {
                 serde_json::json!(self.mosaic.policy.nick()),
             ),
             ("moved", serde_json::json!(moved)),
+            ("floated", serde_json::json!(self.mosaic.floated)),
             ("own_sizes", own_sizes.into()),
             ("outputs", connected.into()),
         ] {
@@ -385,6 +506,7 @@ impl WindowManager {
             && !window.unplaced
             && !window.minimized
             && window.surface.alive()
+            && !self.mosaic.floated.contains(&id)
             && !self.is_launcher(id)
             && self.transient_parent(id).is_none()
     }
@@ -554,6 +676,7 @@ impl WindowManager {
         }
         self.mosaic_track_covering();
         self.arrange_mosaic(state);
+        self.mosaic_stack_floated(&state.output_slices());
         self.plan_mosaic_moves(state);
     }
 
@@ -592,6 +715,15 @@ impl WindowManager {
         let outputs = state.output_slices();
         self.mosaic.primary = state.primary_output_name();
         self.mosaic_track_orders(&outputs);
+        // A floated window's size is its own, for when it is tiled again.
+        for id in self.mosaic.floated.clone() {
+            let floating = |w: &super::ManagedWindow| w.layout == WindowLayout::Floating;
+            if self.windows.get(&id).is_some_and(floating) {
+                if let Some(size) = self.mosaic_size(id) {
+                    self.mosaic_track_own(id, size);
+                }
+            }
+        }
         for (output, rect) in &outputs {
             // A maximized or fullscreen window covers everything there:
             // hold the layout, and apply it once that window is restored.
@@ -892,6 +1024,7 @@ impl WindowManager {
                 self.mosaic_shows(*id, workspace, output, outputs)
                     && self.transient_parent(*id).is_none()
                     && !self.is_launcher(*id)
+                    && !self.mosaic.floated.contains(id)
                     && !self.on_all_workspaces(*id)
             })
             .collect();

@@ -10964,6 +10964,125 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     );
 }
 
+/// Mosaic (experiment, #2038): the float toggle takes a window out of the
+/// tiling, above it, where it stays; toggled again it takes its place back.
+#[test]
+fn mosaic_float_toggle_takes_a_window_out_of_the_tiling_and_back() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    // Without Mosaic there is nothing to float above.
+    assert_eq!(f.manager.mosaic_floated(f.id_a), None);
+    assert!(!f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, ToggleMosaicFloat));
+
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let work = (0, 32, 1280, 768);
+    let (tile_a, tile_b) = (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b));
+    assert_eq!(f.manager.mosaic_floated(f.id_a), Some(false));
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(f.id_a), Some(true));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_b]));
+    assert_eq!(summary["overflow"], serde_json::json!([]));
+    assert_eq!(summary["floated"], serde_json::json!([f.id_a]));
+    assert_eq!(f.manager.geometry(f.id_a), tile_a, "floated in place");
+    assert_centred(&f, f.id_b, work);
+
+    // It keeps the place and size the user gives it, whatever the tiling
+    // does, and stays above a focused tiled window.
+    let from = tile_a.unwrap().loc;
+    assert!(f.manager.move_window(f.id_a, 40 - from.x, 60 - from.y));
+    assert!(f.manager.resize_window(f.id_a, 420, 310));
+    assert!(f.manager.resize_window(f.id_b, 600, 300));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.reconcile(&mut f.comp.state);
+    let placed = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((placed.loc.x, placed.loc.y), (40, 60));
+    assert_eq!((placed.size.w, placed.size.h), (420, 310));
+    assert_centred(&f, f.id_b, work);
+    assert_eq!(f.manager.stacking_order(), [f.id_b, f.id_a]);
+
+    // A maximized window covers the floating layer too; restored, it is
+    // under it again.
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.stacking_order(), [f.id_a, f.id_b]);
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.stacking_order(), [f.id_b, f.id_a]);
+
+    // Back in the tiling, in its old place in the order.
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_floated(f.id_a), Some(false));
+    assert_eq!(f.manager.geometry(f.id_a), tile_a);
+    assert_eq!(f.manager.geometry(f.id_b), tile_b);
+}
+
+/// Mosaic (experiment, #2038): a shrunk window gets its own size back when
+/// it is floated, inside the work area, and the rest grow into its room.
+#[test]
+fn mosaic_float_restores_a_shrunk_windows_own_size() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 1000, 700));
+    assert!(f.manager.resize_window(f.id_b, 900, 700));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let size = |f: &Fixture, id| {
+        let g = f.manager.geometry(id).unwrap();
+        (g.size.w, g.size.h)
+    };
+    assert!(f.manager.mosaic_summary()["shrink"].as_u64().unwrap() < 1000);
+    assert_ne!(size(&f, f.id_b), (900, 700));
+
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(size(&f, f.id_a), (1000, 700));
+    assert_eq!(size(&f, f.id_b), (900, 700));
+    let floated = f.manager.geometry(f.id_b).unwrap();
+    assert!(
+        floated.loc.x >= 0
+            && floated.loc.y >= 32
+            && floated.loc.x + 900 <= 1280
+            && floated.loc.y + 700 <= 800,
+        "{floated:?}"
+    );
+}
+
+/// Mosaic (experiment, #2038): under `new-workspace` a floated window that
+/// would not fit stays on its workspace, as does the one tiled under it.
+#[test]
+fn mosaic_new_workspace_policy_leaves_floated_windows_alone() {
+    use tuna_shell_control::WindowAction::ToggleMosaicFloat;
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
+    assert!(f.manager.mosaic_deadline().is_some(), "beta is to move");
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_b, ToggleMosaicFloat));
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 0));
+}
+
 /// Window `id` is centred in `work` (x, y, width, height), to the pixel.
 fn assert_centred(f: &Fixture, id: u64, work: (i32, i32, i32, i32)) {
     let g = f.manager.geometry(id).unwrap();

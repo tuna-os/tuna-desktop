@@ -203,6 +203,8 @@ class Selection(unittest.TestCase):
                      "crates/compositor/src/windows/mosaic.rs",
                      "crates/compositor/tests/data_device.rs"):
             self.assertIn("desktop-proofs", pr(path), path)
+        # Its nested proof (G-MOSAIC-FLOAT and the other gates) runs there.
+        self.assertIn("gtk-shell", pr("crates/compositor/src/windows/mosaic.rs"))
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).

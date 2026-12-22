@@ -372,6 +372,16 @@
         corner-tiling, which governs dragging, is on.
       </description>
     </key>
+    <key name="toggle-mosaic-float" type="as">
+      <default>[]</default>
+      <summary>Float window above the mosaic</summary>
+      <description>
+        Take the focused window out of the Mosaic layout, to float above it
+        where it is placed, or put it back. Unbound by default, as GNOME 51
+        has no such shortcut; does nothing unless org.tuna.shell.mosaic
+        enabled is on and arranging windows.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->

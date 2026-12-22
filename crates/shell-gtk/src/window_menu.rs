@@ -2,7 +2,8 @@
 //! right click (xdg_toplevel.show_window_menu): Take Screenshot, Hide,
 //! Maximize or Restore, Move, Resize, Always on Top, Always on Visible
 //! Workspace, Move to Workspace Left/Right (not for a window on every
-//! workspace), Close. Drawn as GNOME's popup
+//! workspace), Close; and Float Above Mosaic while Tuna's Mosaic layout
+//! arranges the window. Drawn as GNOME's popup
 //! menu 7px under the click, first item focused. It opens with
 //! BoxPointer's fade alone (`menu.open({fadeOnly: true})`,
 //! `windowMenu.js:239`) and closes with its full close (fade, 6px rise,
@@ -71,6 +72,15 @@ pub fn rows(req: &WindowMenuRequest) -> Vec<Row> {
             req.sticky,
         ),
     ];
+    // Tuna's Mosaic layout (#2038); GNOME's own rows otherwise.
+    if let Some(floated) = req.mosaic_floated {
+        rows.push(row(
+            "Float Above Mosaic",
+            Item::Action(WindowAction::ToggleMosaicFloat),
+            !req.maximized,
+            floated,
+        ));
+    }
     // A window on every workspace has nowhere to move to.
     if req.workspace_left && !req.sticky {
         rows.push(row(
@@ -309,7 +319,27 @@ mod tests {
             sticky: false,
             workspace_left: left,
             workspace_right: true,
+            mosaic_floated: None,
         }
+    }
+
+    #[test]
+    fn mosaic_windows_offer_float_above_mosaic() {
+        let float = |mosaic_floated, maximized| {
+            let req = WindowMenuRequest {
+                mosaic_floated,
+                ..req(maximized, false)
+            };
+            rows(&req)
+                .into_iter()
+                .find(|r| r.item == Some(Item::Action(WindowAction::ToggleMosaicFloat)))
+        };
+        assert_eq!(float(None, false), None, "GNOME's menu without Mosaic");
+        let tiled = float(Some(false), false).unwrap();
+        assert_eq!(tiled.label, "Float Above Mosaic");
+        assert!(tiled.sensitive && !tiled.checked);
+        assert!(float(Some(true), false).unwrap().checked);
+        assert!(!float(Some(false), true).unwrap().sensitive, "maximized");
     }
 
     #[test]

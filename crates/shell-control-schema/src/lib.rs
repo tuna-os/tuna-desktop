@@ -380,9 +380,12 @@ impl ProtocolVersion {
     /// `ToggleTiledBottomLeft` and `ToggleTiledBottomRight` to
     /// `WindowAction` (the optional quarter-tiling keys, #1644).
     /// Positional postcard peers must ship together.
+    /// `0.88` appends `ToggleMosaicFloat` to `WindowAction` and
+    /// `mosaic_floated` to `WindowMenu` (Mosaic's float/tile toggle, #2038).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 87,
+        minor: 88,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1485,6 +1488,10 @@ pub enum WindowAction {
     /// Tile the bottom right quarter, or untile (Tuna's
     /// `toggle-tiled-bottom-right`).
     ToggleTiledBottomRight,
+    /// Take the window out of the Mosaic tiling, to float above it, or put
+    /// it back (Tuna's `toggle-mosaic-float`). Does nothing while Mosaic is
+    /// not arranging windows.
+    ToggleMosaicFloat,
 }
 
 /// A direction on screen.
@@ -1737,6 +1744,9 @@ pub enum Message {
         /// Whether there is a workspace to its left, and to its right.
         workspace_left: bool,
         workspace_right: bool,
+        /// Whether the user floated it above the Mosaic tiling; `None`
+        /// when it has no part in one (Mosaic off, a dialog). Since 0.88.
+        mosaic_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -3819,11 +3829,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_87() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 87));
-        // A 0.86 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 86).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 88).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_88() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 88));
+        // A 0.87 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 87).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 89).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]

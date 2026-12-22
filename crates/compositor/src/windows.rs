@@ -7778,6 +7778,7 @@ impl WindowManager {
             WindowAction::ToggleTiledBottomRight => {
                 self.toggle_tiled(state, id, TileSide::BottomRight)
             }
+            WindowAction::ToggleMosaicFloat => self.toggle_mosaic_float(state, id),
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }

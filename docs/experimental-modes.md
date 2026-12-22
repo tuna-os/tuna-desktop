@@ -52,6 +52,31 @@ Under `new-workspace`:
 - Nothing moves during a pointer grab, in the overview or behind the lock
   screen.
 
+### Floating a window
+
+A window can be taken out of the tiling, to float above it, as on the
+classic floating layer of the 2023 design. Choose *Float Above Mosaic* in
+its window menu (right click the header bar, or Alt+Space), or bind the
+key, which has no default:
+
+```sh
+gsettings set org.tuna.shell.keybindings toggle-mosaic-float "['<Super>F6']"
+```
+
+The same action tiles the window again.
+
+- A floated window gets its own size back if Mosaic had shrunk it. It then
+  stays where the user puts it, at the size the user gives it, and the
+  others are laid out as if it were not there.
+- It stays above the tiled and overflowing windows, even when one of them
+  has the focus. A window that is maximized or made fullscreen covers it.
+- Tiled again, it takes its old place in the window order.
+- `new-workspace` never moves it, and does not count it when deciding
+  whether another window is alone on its workspace.
+- A maximized, fullscreen or edge-tiled window cannot be toggled. Dialogs
+  already float.
+- The choice lasts until the window closes.
+
 ### What GNOME designed
 
 - **Rethinking Window Management** (Tobias Bernard and Allan Day,
@@ -167,7 +192,8 @@ Mosaic arranges the active workspace's windows that are:
 - placed (the first commit has arrived);
 - not minimized;
 - alive;
-- not transient for a parent.
+- not transient for a parent;
+- not [floated by the user](#floating-a-window).
 
 Maximized, tiled and fullscreen windows are left alone, and so are
 dialogs. A dialog keeps floating over its parent: when Mosaic moves the
@@ -204,9 +230,10 @@ compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
 `enabled`, `active`, `work_area`, `tiled` and `overflow`, with
-`overflow_policy` and `moved` (each window `new-workspace` moved, and the
-workspace it returns to). The layout fields there are the primary
-output's; `outputs` has the same ones for every output, by name.
+`overflow_policy`, `floated` (the windows the user floated) and `moved`
+(each window `new-workspace` moved, and the workspace it returns to). The
+layout fields there are the primary output's; `outputs` has the same ones
+for every output, by name.
 
 ### Proofs
 
@@ -225,13 +252,14 @@ output's; `outputs` has the same ones for every output, by name.
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
   fixed-size one that is too large. It drags a tiled window and the
-  overflowing one, then closes two. Then it opens the evaluation's eight
-  windows (one fixed-size), which all tile shrunk, and closes five so the
+  overflowing one, floats a window with the key and tiles it again from the
+  window menu, and closes two on the way. Then it opens the evaluation's
+  eight windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
   reverse. Last, it sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
-  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
+  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-FLOAT`, `G-MOSAIC-RELAYOUT`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
   `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
