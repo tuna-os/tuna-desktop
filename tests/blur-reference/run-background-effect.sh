@@ -16,6 +16,9 @@ umask 077
 mkdir -p "$OUT" "$HOME" "$XDG_RUNTIME_DIR"
 
 pids=()
+# Why the harness itself gave up, repeated after the logs: tuna-blur-parity
+# reports the last line as the cause.
+failure=""
 cleanup() {
     local pid
     for pid in "${pids[@]}"; do
@@ -41,6 +44,9 @@ failure_diagnostics() {
     if [[ -f "$OUT/background-effect/result.json" ]]; then
         printf '\n--- background-effect result reason ---\n' >&2
         jq -r '.reason // empty' "$OUT/background-effect/result.json" >&2 || true
+    fi
+    if [[ -n "$failure" ]]; then
+        printf '\n%s\n' "$failure" >&2
     fi
 }
 
@@ -84,29 +90,47 @@ for _ in $(seq 1 60); do
     sleep 0.2
 done
 [[ -n "$wid" ]] || {
-    tail -n 40 "$OUT/background-effect-compositor.log" >&2
-    echo "background-effect: candidate compositor window did not appear" >&2
+    failure="background-effect: candidate compositor window did not appear"
     exit 1
 }
 xdotool windowsize "$wid" 1920 1200
-xdotool mousemove 0 0
 
 wait_for() {
     for _ in $(seq 1 50); do
         jq -e "$1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 && return 0
         sleep 0.2
     done
-    echo "background-effect: compositor state never satisfied $1" >&2
+    failure="background-effect: compositor state never satisfied $1"
     return 1
 }
 wait_for '.windows | length == 0'
+
+# Park the pointer in the bottom-right corner. Its sprite starts at the
+# output's centre, over the proof's window, and the top-left corner is the
+# hot corner, which would open the overview and scale that window. A move to
+# the same place sends no motion, so alternate until the compositor has it.
+parked=""
+for try in $(seq 1 50); do
+    xdotool mousemove --window "$wid" "$((1916 - try % 2))" 1196
+    sleep 0.2
+    if jq -e '.pointer_position[0] > 1900 and .pointer_position[1] > 1180 and .overview_open == false' \
+        "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1; then
+        parked=1
+        break
+    fi
+done
+[[ -n "$parked" ]] || {
+    failure="background-effect: the pointer was not parked with the overview closed: $(
+        jq -c '{pointer_position, overview_open}' "$TUNA_COMPOSITOR_STATE" 2>&1 || true)"
+    exit 1
+}
 
 for _ in $(seq 1 50); do
     [[ -S "$XDG_RUNTIME_DIR/tuna-blur" ]] && break
     sleep 0.2
 done
 [[ -S "$XDG_RUNTIME_DIR/tuna-blur" ]] || {
-    echo "background-effect: candidate Wayland socket did not appear" >&2
+    failure="background-effect: candidate Wayland socket did not appear"
     exit 1
 }
 

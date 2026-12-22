@@ -3,6 +3,8 @@
 Assertions over independently captured real compositor output pixels; shared by
 scripts/tuna-background-effect-proof and its unit tests.
 """
+import time
+
 WIDTH, HEIGHT = 384, 256
 
 
@@ -30,6 +32,30 @@ def locate(image):
                 matches.append((x, y, x + WIDTH, y + HEIGHT))
     require(len(matches) == 1, f"expected one unscaled, unfiltered checkerboard window; found {matches}")
     return matches[0]
+
+
+def settle(capture, clock=time.monotonic, sleep=time.sleep, timeout=15, interval=.1):
+    """Capture until the window's open animation is over; return (image, rect).
+
+    The compositor scales and fades a new window in, so a baseline is only
+    usable once locate() finds the window and two consecutive captures hold
+    the same pixels inside it.
+    """
+    deadline = clock() + timeout
+    previous = None
+    while True:
+        image = capture()
+        try:
+            rect = locate(image)
+        except AssertionError as error:
+            previous, reason = None, str(error)
+        else:
+            current = (rect, image.crop(rect).tobytes())
+            if current == previous:
+                return image, rect
+            previous, reason = current, "the window's pixels never settled"
+        require(clock() < deadline, f"baseline did not settle within {timeout} s: {reason}")
+        sleep(interval)
 
 
 def inside(x, y):

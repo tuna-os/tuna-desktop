@@ -33,6 +33,9 @@ SEATD = Path('/usr/bin/seatd')
 SEATD_SOCK = Path('/run/seatd.sock')
 SHELL_BIN = Path('/usr/bin/tuna-shell-gtk')
 PROOF_SOCKET_NAME = 'tuna-syncobj-proof'
+# Below the nonce directory. Kept short: the compositor binds
+# tuna-<socket name>.control here, and a socket path holds 107 bytes.
+PROOF_RUNTIME = Path('proof/run')
 CASES = ('ordering', 'destroy', 'unmap', 'disconnect', 'surface-exists', 'invalid-timeline',
          'no-surface', 'unsupported-buffer', 'no-buffer', 'no-acquire', 'no-release', 'conflicting-points',
          'failed-dmabuf', 'invalid-dmabuf', 'invalid-dmabuf-destroy-params', 'destroy-sync-shm',
@@ -339,7 +342,10 @@ def check_proof_alive(state):
     proof = state['proof_instance']
     for role in ('compositor', 'seatd'):
         proc = proof[role]
-        fd = os.pidfd_open(proc['pid'])
+        try:
+            fd = os.pidfd_open(proc['pid'])
+        except ProcessLookupError as error:
+            raise RuntimeError(f'proof {role} exited, see its log') from error
         try:
             if select.select([fd], [], [], 0)[0] or not same_process(proc):
                 raise RuntimeError(f'proof {role} exited or changed identity')
@@ -507,12 +513,12 @@ def initialize(value):
         raise RuntimeError('seatd socket already exists before launching proof seatd')
     account = pwd.getpwuid(owner['uid'])
     group_name = grp.getgrgid(account.pw_gid).gr_name
-    proof_root = directory / 'proof-compositor'
+    proof_root = directory / PROOF_RUNTIME.parent
     proof_root.mkdir(mode=0o711)
     proof_root.chmod(0o711)
     proof_dirs = {}
     for sub in ('runtime', 'home', 'config', 'cache', 'data', 'state'):
-        subpath = proof_root / sub
+        subpath = directory / PROOF_RUNTIME if sub == 'runtime' else proof_root / sub
         subpath.mkdir(mode=0o700)
         os.chown(subpath, owner['uid'], account.pw_gid)
         proof_dirs[sub] = subpath

@@ -2229,6 +2229,7 @@ cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | 
     fail G-WS-EDGE-STRETCH "the first-workspace swipe did not stretch past the edge by less than 0.12: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
 snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-stretch.json"
 edge_stretch_position="$(jq -r '.workspace_slide.in_flight.position' "$CSTATE")"
+edge_stretch_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
 swipe_at end 0 90420 0
 cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch released" ||
     fail G-WS-EDGE-STRETCH "releasing the stretched swipe did not start a fresh spring-back toward the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
@@ -2239,6 +2240,9 @@ cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | .po
 anim_clock $((edge_release_ms + 1))
 slide_settled "$edge_swipe_home" "edge stretch settled" ||
     fail G-WS-EDGE-STRETCH "the edge stretch did not spring back to the first workspace"
+# The settled slide must be this release's own record, not an earlier one.
+cstate ".workspace_slide | .history != $edge_stretch_history and (.history[-1] | .gesture and .motion == \"slide\" and .to == $edge_swipe_home and .duration_ms > 0 and .frames > 0)" "edge stretch recorded" ||
+    fail G-WS-EDGE-STRETCH "the spring-back left no new history record: $(jq -c '.workspace_slide' "$CSTATE")"
 real_clock || fail G-WS-EDGE-STRETCH "the animation clock did not resume"
 
 tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
