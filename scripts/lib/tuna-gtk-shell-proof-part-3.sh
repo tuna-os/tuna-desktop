@@ -1666,14 +1666,16 @@ cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1
 pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
 # niri's remaining width and height binds (#1666), on three columns of the
 # gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
-# the default half, too wide to be whole beside them.
+# the default half, too wide to be whole beside them. The height preset
+# leaves P2 235px, so their lists may shrink below the usual 150px: header,
+# title and list would need about 230px, too close for another font.
 sizes_third=$(((WIDTH - 16) / 3 - 16))
 sizes_even=$(((HEIGHT - 32 - 3 * 16) / 2))
 sizes_count="$(jq '.windows | length' "$CSTATE")"
 sizes_ids=""
 SIZES_PIDS=""
 for sizes_n in 1 2 3; do
-    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Sizes $sizes_n" '#613583' >"$ARTIFACTS/scroll-sizes-$sizes_n.log" 2>&1 &
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_LIST_HEIGHT=50 "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Sizes $sizes_n" '#613583' >"$ARTIFACTS/scroll-sizes-$sizes_n.log" 2>&1 &
     SIZES_PIDS="$SIZES_PIDS $!"
     cstate "(.windows | length) == $((sizes_count + sizes_n)) and .focused != $full_column and (.focused | IN(${sizes_ids:-null}) | not)" "sizes column $sizes_n" ||
         fail G-SCROLL-SIZES "column $sizes_n of the gate did not map with focus"
@@ -1738,8 +1740,7 @@ sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset" "Supe
 xdotool key super+o
 sizes_are "\$b[0] == \$a[0] + \$a[2] + 16 and \$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "column split" "Super+O did not send P2 out again"
 # Close them and leave the strip as the gate found it.
-# shellcheck disable=SC2086 # three pids
-kill $SIZES_PIDS 2>/dev/null || true
+for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
 SIZES_PIDS=""
 cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes columns closed" ||
     fail G-SCROLL-SIZES "closing the gate's columns did not return focus to column $full_column"

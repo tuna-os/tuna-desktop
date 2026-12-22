@@ -1220,8 +1220,7 @@ cleanup() {
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
     if [ -n "$SCROLL_PROBE_PID" ]; then kill "$SCROLL_PROBE_PID" 2>/dev/null || true; fi
-    # shellcheck disable=SC2086 # three pids
-    if [ -n "$SIZES_PIDS" ]; then kill $SIZES_PIDS 2>/dev/null || true; fi
+    for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
     if [ -n "$SET_FONTS_PID" ]; then kill "$SET_FONTS_PID" 2>/dev/null || true; fi
     if [ -n "$HOT_CORNER_PID" ]; then kill "$HOT_CORNER_PID" 2>/dev/null || true; fi
     if [ -n "$A11Y_INPUT_PID" ]; then kill "$A11Y_INPUT_PID" 2>/dev/null || true; fi
