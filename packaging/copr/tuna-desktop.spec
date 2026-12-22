@@ -78,16 +78,16 @@ export TUNA_VERSION="v%{semver}"
 cargo fetch --locked
 cargo build --frozen --release \
     -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
-    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent
+    -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts
 
 %check
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts; do
     reported=$(target/release/$bin --version | awk '{print $NF}')
     test "$reported" = "%{semver}" || { echo "$bin reports $reported" >&2; exit 1; }
 done
 
 %install
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-extensions tuna-identityd tuna-mcp tuna-crash-agent tuna-portal-accounts; do
     install -Dpm0755 target/release/$bin %{buildroot}%{_bindir}/$bin
 done
 # The coding-agent MCP server's skill (#1914, docs/agent-tools.md); no
@@ -102,6 +102,7 @@ install -Dpm0644 share/systemd/user/tuna-session.target %{buildroot}%{_userunitd
 install -Dpm0644 share/systemd/user/tuna-greeter.service %{buildroot}%{_userunitdir}/tuna-greeter.service
 install -Dpm0644 share/systemd/user/tuna-identityd.service %{buildroot}%{_userunitdir}/tuna-identityd.service
 install -Dpm0644 share/systemd/user/tuna-crash-agent.service %{buildroot}%{_userunitdir}/tuna-crash-agent.service
+install -Dpm0644 share/systemd/user/tuna-portal-accounts.service %{buildroot}%{_userunitdir}/tuna-portal-accounts.service
 install -Dpm0644 share/systemd/user/tuna-initial-setup.service %{buildroot}%{_userunitdir}/tuna-initial-setup.service
 install -Dpm0644 share/initial-setup/gnome-initial-setup.conf %{buildroot}%{_datadir}/tuna-desktop/initial-setup/gnome-initial-setup.conf
 install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buildroot}%{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
@@ -125,6 +126,7 @@ cp -a share/tuna/extensions/icons/. %{buildroot}%{_datadir}/tuna/extensions/icon
 cp -a share/tuna/extensions/screenshots/. %{buildroot}%{_datadir}/tuna/extensions/screenshots/
 install -Dpm0644 share/nautilus-python/extensions/tuna-tailscale.py %{buildroot}%{_datadir}/nautilus-python/extensions/tuna-tailscale.py
 install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
+install -Dpm0644 share/dbus-1/services/org.tunaos.portal.Accounts.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
 # The early tray watcher (P-TR-01): items started before the shell
 # activate org.kde.StatusNotifierWatcher; the shell adopts them.
@@ -175,7 +177,9 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service
 %{_userunitdir}/tuna-identityd.service
 %{_userunitdir}/tuna-crash-agent.service
+%{_userunitdir}/tuna-portal-accounts.service
 %{_datadir}/dbus-1/services/org.tunaos.Identity1.service
+%{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 %{_datadir}/tuna-desktop/
 %{_datadir}/xdg-desktop-portal/portals/tuna.portal
 %{_datadir}/xdg-desktop-portal/tuna-portals.conf

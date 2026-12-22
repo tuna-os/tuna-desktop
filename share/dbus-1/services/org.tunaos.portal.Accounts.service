@@ -1,0 +1,6 @@
+# The Accounts portal (#1548): an app's first call starts it through its
+# systemd user unit.
+[D-BUS Service]
+Name=org.tunaos.portal.Accounts
+Exec=/usr/bin/tuna-portal-accounts
+SystemdService=tuna-portal-accounts.service

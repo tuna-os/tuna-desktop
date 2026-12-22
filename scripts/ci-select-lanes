@@ -121,17 +121,21 @@ NEEDS = {
 
 # marlin-vm matrix legs; ci.yml names each leg's job and artifact after
 # `artifact`. A marlin-vm run always has the primary lifecycle leg, the
+# required integration leg (the fresh-account GDM journey and the
+# app-integration boot, in parallel with the lifecycle boots; #2057), the
 # required native automatic-timezone leg, the required native DEV virgl
 # colour leg (P-DS-03), and the required explicit-sync dual-GPU virgl leg
 # (P-SY-09). The primary lifecycle leg runs the V-ORCA-* gates
 # against the image's own Arch Orca 51, and the ledger reads them from
-# `marlin-vm/assertions.txt`, as it reads V-AUTOTZ from
+# `marlin-vm/assertions.txt`, as it reads the app-integration gates from
+# `marlin-vm-integration/app-integration/assertions.txt`, V-AUTOTZ from
 # `marlin-vm-autotz/assertions.txt` and V-SYNCOBJ from
 # `native-explicit-sync/assertions.txt`. The paired GNOME/Tuna references run
 # off pull requests only (each leg rebuilds the image and boots a VM for ~30
 # hosted minutes).
 VM_PRIMARY = [
     {"profile": "lifecycle", "artifact": "marlin-vm"},
+    {"profile": "integration", "artifact": "marlin-vm-integration"},
     {"profile": "autotz", "artifact": "marlin-vm-autotz"},
     {"profile": "colour", "artifact": "native-colour"},
     {"profile": "explicit-sync", "artifact": "native-explicit-sync"},
@@ -292,13 +296,16 @@ OWNED = [
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     ("crates/extension/src/link.rs", ["gtk-shell"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
-    # GNOME 51 reference capture diagnostics, its workspace-motion script and
-    # that script's distiller are tested without the container in desktop-proofs.
+    # GNOME 51 reference capture diagnostics, its workspace-motion and
+    # close-dialog scripts and the workspace-motion distiller are tested
+    # without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
+    ("tests/gnome-reference/close-dialog.js", ["desktop-proofs"]),
+    ("scripts/lib/tuna-close-dialog-compare", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
     # It also lists the gates journey checks in its own artifacts.
     ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
@@ -505,6 +512,11 @@ OWNED = [
     # in both packages and the images; journey checks the installed layout.
     ("share/systemd/user/tuna-greeter.service", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
+    # The Accounts portal (#1548): only arch-package runs it, started from its
+    # packaged activation file.
+    ("crates/portal-accounts/*", ["arch-package"]),
+    ("share/dbus-1/services/org.tunaos.portal.Accounts.service", ["arch-package"]),
+    ("share/systemd/user/tuna-portal-accounts.service", ["arch-package"]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
     # The agent-driven session, its proof and the MCP server it drives live.
