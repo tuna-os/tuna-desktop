@@ -16,7 +16,10 @@
 //! place and crossfades over the same timeline (#523); with motion off it
 //! is instant. A swipe slides under every policy: GNOME's swipe paths
 //! never consult Reduced Motion, and with animations off only the release
-//! is instant (`animationUtils.js:23-33`). Swipe phases also publish the
+//! is instant (`animationUtils.js:23-33`). Under a right-to-left text
+//! direction the strip runs right to left, the next workspace on the left
+//! (`workspaceAnimation.js:247,287-317` at 51.0); slots keep counting in
+//! workspace order and only the drawn offsets mirror. Swipe phases also publish the
 //! strip position for the shell's Activities dots
 //! ([`WorkspaceSlide::take_progress`]).
 //! Times are animation-clock time ([`crate::animation_clock`]).
@@ -339,7 +342,8 @@ enum Phase {
 /// The workspace strip's drawn position and its motion.
 #[derive(Debug, Clone)]
 pub struct WorkspaceSlide {
-    /// Workspace ids left to right while a motion runs.
+    /// Workspace ids in order while a motion runs: drawn left to right,
+    /// or right to left under `right_to_left`.
     strip: Vec<u32>,
     /// Pixels from one workspace to the next.
     distance: f64,
@@ -361,6 +365,8 @@ pub struct WorkspaceSlide {
     progress_out: Option<(f64, f64)>,
     /// `org.tuna.shell.workspaces edge-feedback`.
     edge_feedback: bool,
+    /// The shell's text direction is right-to-left.
+    right_to_left: bool,
 }
 
 impl Default for WorkspaceSlide {
@@ -378,6 +384,7 @@ impl Default for WorkspaceSlide {
             gesture: false,
             progress_out: None,
             edge_feedback: false,
+            right_to_left: false,
         }
     }
 }
@@ -402,6 +409,17 @@ impl WorkspaceSlide {
     /// Follow `org.tuna.shell.workspaces edge-feedback`.
     pub fn set_edge_feedback(&mut self, enabled: bool) {
         self.edge_feedback = enabled;
+    }
+
+    /// Lay the strip out right to left (the shell's text direction).
+    pub fn set_right_to_left(&mut self, right_to_left: bool) {
+        self.right_to_left = right_to_left;
+    }
+
+    /// `slots` along the strip in drawn pixels, rightwards positive.
+    fn drawn_dx(&self, slots: f64, distance: f64) -> f64 {
+        let side = if self.right_to_left { -1.0 } else { 1.0 };
+        side * slots * distance
     }
 
     /// Whether the edge bump and stretch apply: the key is on and the
@@ -522,7 +540,7 @@ impl WorkspaceSlide {
                 alpha: (1.0 - d.abs()) as f32,
             },
             _ => Placement {
-                dx: (d * distance).round() as i32,
+                dx: self.drawn_dx(d, distance).round() as i32,
                 alpha: 1.0,
             },
         })
@@ -957,7 +975,7 @@ impl WorkspaceSlide {
             serde_json::json!({
                 "position": position,
                 // How far the destination still is from the screen.
-                "target_dx": ((to - position) * self.distance).round(),
+                "target_dx": self.drawn_dx(to - position, self.distance).round(),
                 "from_slot": from,
                 "to_slot": to,
                 "strip": self.strip,
@@ -967,6 +985,7 @@ impl WorkspaceSlide {
         });
         serde_json::json!({
             "edge_feedback": self.edge_feedback,
+            "right_to_left": self.right_to_left,
             "in_flight": flight,
             "history": self.finished.iter().map(SlideRecord::json).collect::<Vec<_>>(),
         })

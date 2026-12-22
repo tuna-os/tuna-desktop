@@ -9553,6 +9553,44 @@ fn primary_only_leaves_secondary_unshifted_and_every_output_slides_each_by_its_o
     assert_eq!(f.manager.slide_dx(f.id_b), 0);
 }
 
+/// Under a right-to-left text direction GNOME lays the workspaces out
+/// right to left (workspaceAnimation.js:287-317 at 51.0), so the strip
+/// slides the other way and still follows the fingers.
+#[test]
+fn right_to_left_mirrors_the_workspace_strip_under_a_held_swipe() {
+    let t0 = std::time::Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    let mut f = two_windows();
+    f.comp.state.add_output("primary", None, 1280, 800);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    let active = f.manager.model().active_workspace();
+    // A quarter of a workspace towards the next one.
+    let quarter = (0.25 * f64::from(1280 + 100)) as i32;
+    for (rtl, expected) in [(false, -quarter), (true, quarter), (false, -quarter)] {
+        f.manager.set_window_placement(false, rtl);
+        let slide = f.manager.workspace_slide_mut();
+        slide.begin_swipe(active, &[active, active + 1], 1280, on, 0, t0);
+        slide.update_swipe(-100.0, 10);
+        assert!(slide.step(t0));
+        assert_eq!(f.manager.slide_dx(f.id_a), expected, "rtl {rtl}");
+        let home = f.manager.geometry(f.id_a).unwrap();
+        let drawn = f
+            .manager
+            .render_entries()
+            .into_iter()
+            .find(|(id, ..)| *id == f.id_a)
+            .unwrap()
+            .2;
+        assert_eq!(drawn.loc.x - home.loc.x, expected, "drawn, rtl {rtl}");
+        // Settle the strip before the next swipe.
+        f.manager
+            .workspace_slide_mut()
+            .observe(active, &[active, active + 1], 1280, on, true, t0);
+    }
+}
+
 /// The lock takes the keyboard as it engages, not at the first key: an
 /// application behind the lock gets wl_keyboard.leave at once, and with
 /// no lock surface up nobody holds focus. Unlock hands the keyboard back
