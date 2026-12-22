@@ -138,12 +138,26 @@ class GnomeReferenceRecorder(unittest.TestCase):
     def test_every_step_orca_js_emits_parses_as_a_section(self):
         steps = self.steps()
         self.assertEqual(len(steps), len(set(steps)))
-        for required in ("overview", "dash-first", "app-grid", "calendar", "group-switcher"):
+        for required in ("overview", "dash-first", "app-grid", "calendar", "calendar-tab-5",
+                         "group-switcher", "group-switcher-overview"):
             self.assertIn(required, steps)
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
             self.assertEqual(m.section(log, name), [f"spoken {name}"])
+
+    def test_each_part_starts_from_the_desktop_not_gnomes_startup_overview(self):
+        # GNOME starts with the overview open: Super would close it, and Tab
+        # would then walk an empty desktop in silence.
+        source = (ROOT / "tests/gnome-reference/orca.js").read_text()
+        session = source[source.index("async function runSession()"):]
+        for before, after in (("disableHelperAutoExit()", "await startOrca()"),
+                              ("'dash-close'", "'app-grid'"),
+                              ("'app-grid-close'", "'calendar'"),
+                              ("'calendar-close'", "'group-switcher'"),
+                              ("'group-switcher'", "'group-switcher-overview'")):
+            between = session[session.index(before):session.index(after)]
+            self.assertIn("await showDesktop();", between, f"{before} to {after}")
 
     def test_the_runner_reports_exactly_the_steps_orca_js_emits(self):
         source = (ROOT / "scripts/tuna-gnome-reference").read_text()

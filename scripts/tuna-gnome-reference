@@ -181,8 +181,9 @@ PY
 # (scripts/lib/tuna-orca-speech-tests.py keeps the two lists equal).
 ORCA_STEPS=(overview dash-enter dash-first dash-second dash-close
     app-grid app-grid-close
-    calendar calendar-tab calendar-arrow calendar-close
-    group-switcher)
+    calendar calendar-tab calendar-tab-2 calendar-tab-3 calendar-tab-4 calendar-tab-5
+    calendar-arrow calendar-close
+    group-switcher group-switcher-overview)
 # One GitHub notice from stdin: `notice TITLE`.
 notice() {
     local text
@@ -214,6 +215,8 @@ publish_orca_report() {
     cat "$OUT/image.txt"
     printf '%s\n' "$shown"
     echo "===== END GNOME 51 Orca recording ====="
+    # orca.js's own step lines say whether the overview was open.
+    grep -a '^GREF orca step ' "$OUT/gnome-shell.log" || true
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         {
             echo '### GNOME 51 Orca recording'
