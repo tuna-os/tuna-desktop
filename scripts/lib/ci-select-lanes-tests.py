@@ -114,6 +114,14 @@ class Selection(unittest.TestCase):
         self.assertEqual(lanes, [])
         self.assertIn("Pipelines-as-Code", reason)
 
+    def test_the_flake_runs_the_nix_package_lane(self):
+        # #1365: the flake shipped with an attribute nixpkgs does not have
+        # and never evaluated; only nix-package builds it. No rotation: the
+        # lane is a release build from scratch.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("flake.nix", "flake.lock", run=run), ["nix-package"])
+        self.assertNotIn("nix-package", m.ROTATION)
+
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
                             "scripts/lib/ledger-tests.py", "fuzz/Cargo.toml"), [])
@@ -168,6 +176,10 @@ class Selection(unittest.TestCase):
 
     def test_owned_paths_run_their_lane_without_rotation(self):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
+        for path in ("crates/compositor/src/dnd_overview.rs",
+                     "crates/compositor/src/runtime.rs",
+                     "crates/compositor/tests/data_device.rs"):
+            self.assertIn("desktop-proofs", pr(path), path)
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).
@@ -268,6 +280,11 @@ class Selection(unittest.TestCase):
         # with V-PANEL-LAYOUT in marlin-vm (#1198, #1199).
         self.assertEqual(pr("scripts/lib/tuna-panel-dash-proof.sh"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-panel-dash-check.py"), ["gtk-shell", "arch-package", "marlin-vm"])
+        # vm_desktop_gates.py loads the Night Light pixel checker for V-NIGHT-LIGHT;
+        # only the nested proof sources the shell slice (#1204).
+        self.assertEqual(pr("scripts/lib/tuna-night-light-proof.sh"), ["journey", "gtk-shell"])
+        self.assertEqual(pr("scripts/lib/tuna-night-light-pixels.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The guest's /usr/libexec/tuna-datetime-proof (G-DATETIME-*).
         self.assertEqual(pr("scripts/lib/tuna-datetime-proof.py"),
                          ["arch-package", "marlin-image", "marlin-vm"])
@@ -879,11 +896,12 @@ jobs:
         self.assertEqual(lanes("gtk-shell-shard"), {"gtk-shell", "parity-ledger"})
         self.assertEqual(lanes("journey-shard"), {"journey", "parity-ledger", "docs-shots"})
         self.assertEqual(lanes("journey-package"), {"journey", "parity-ledger", "docs-shots"})
-        # The smoke aliases gtk-shell's apt step: editing it reruns both.
+        # The smoke and nix-package alias gtk-shell's apt step: editing it
+        # reruns all three.
         anchor = base.index("&gtk-shell-apt")
         end = base.index("\n", base.index("run:", anchor))
         self.assertEqual(m.workflow_lanes(base, base[:end] + " xterm" + base[end:]),
-                         {"gtk-shell", "gtk-shell-smoke", "parity-ledger"})
+                         {"gtk-shell", "gtk-shell-smoke", "nix-package", "parity-ledger"})
 
 
 class WorkflowSync(unittest.TestCase):
@@ -942,6 +960,28 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('test -f /usr/lib/systemd/user/tuna-greeter.service', smoke)
         self.assertIn('test -f /usr/share/tuna-desktop/greeter/gnome-login.session.conf', smoke)
         self.assertIn('test ! -e /etc/systemd/user/gnome-session@gnome-login.target.d', smoke)
+
+    def test_nix_package_runs_the_smoke_on_the_flakes_own_app(self):
+        # #1365: a package that does not start must not ship, so the lane
+        # drives `nix run .#nested`'s launcher with the nested smoke proof,
+        # on the committed lock, never on a cargo build of the checkout.
+        job = self.jobs["nix-package"]
+        self.assertEqual(self.needs(job), ["select-lanes"])
+        steps = job["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        build = next(i for i, run in enumerate(runs) if "nix build" in run)
+        self.assertIn("--no-update-lock-file", runs[build])
+        self.assertIn(".#nested", runs[build])
+        self.assertIn("ln -sfn \"$nested/bin/tuna-nested\" nix-proof-bin/tuna-compositor", runs[build])
+        self.assertTrue((ROOT / "flake.lock").is_file())
+        proof = next(i for i, run in enumerate(runs) if "scripts/tuna-gtk-shell-proof --smoke-only" in run)
+        self.assertLess(build, proof)
+        self.assertEqual(steps[proof]["env"]["TUNA_PROOF_BIN_DIR"], "${{ github.workspace }}/nix-proof-bin")
+        self.assertEqual(steps[proof]["env"]["TUNA_REQUIRE_PAM_WRAPPER"], "1")
+        self.assertFalse(any("cargo build" in run for run in runs))
+        # The Nix release is checked against a digest before it runs as root.
+        install = next(run for run in runs if "releases.nixos.org" in run)
+        self.assertLess(install.index("sha256sum -c"), install.index("--daemon"))
 
     def test_gate_waits_for_every_job(self):
         gate = self.jobs["ci-gate"]

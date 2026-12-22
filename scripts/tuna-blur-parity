@@ -17,7 +17,11 @@
 #   G-BACKGROUND-BLUR-ROUNDED-GNOME  GNOME 51 blurs the same pixels, and at
 #       scale 1 to the same grey and grain
 # each with -125 and -15 for the fractional scales, plus OUT/report.json
-# and every frame. PODMAN overrides the podman command.
+# and every frame. The candidate also runs scripts/tuna-background-effect-proof:
+#   G-BACKGROUND-EFFECT-LIFETIME  blur is absent before the commit, present
+#       while the effect object lives and gone after destroy; a capture that
+#       fails or is unsupported fails the run (OUT/background-effect-status.txt)
+# PODMAN overrides the podman command.
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 OUT="$ROOT/target/blur-parity"
@@ -27,7 +31,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --candidate) CANDIDATE="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
-        --help|-h) sed -n '2,21p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,24p' "$0"; exit 0 ;;
         *) echo "tuna-blur-parity: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -90,9 +94,9 @@ fi
 status=0
 run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}" || status=1
 run python3 /proof-lib/tuna-shell-blur.py /out || status=1
+effect_reason=""
 if [ "$effect_status" -eq 0 ]; then
-    effect_ok=0
-    PYTHONPATH="$ROOT/scripts/lib" python3 - "$OUT/background-effect/result.json" <<'PY' || effect_ok=1
+    effect_reason="$(PYTHONPATH="$ROOT/scripts/lib" python3 - "$OUT/background-effect/result.json" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -102,21 +106,20 @@ from background_effect_oracle import verify_result
 try:
     result = json.loads(Path(sys.argv[1]).read_text())
 except (OSError, json.JSONDecodeError) as error:
-    print(f"tuna-blur-parity: cannot read lifetime result: {error}", file=sys.stderr)
+    print(f"cannot read lifetime result: {error}")
     raise SystemExit(1)
 if not verify_result(result):
-    print("tuna-blur-parity: lifetime result or required assertions did not pass", file=sys.stderr)
+    print("lifetime result or required assertions did not pass")
     raise SystemExit(1)
 PY
-    if [ "${effect_ok:-0}" -ne 0 ]; then
-        effect_status=1
-    fi
+)" || effect_status=1
 fi
 if [ "$effect_status" -eq 0 ]; then
     printf 'exit_code=0\nreason=passed\n' >"$OUT/background-effect-status.txt"
     printf '%s\n' 'G-BACKGROUND-EFFECT-LIFETIME pass captured compositor output proves blur absent before commit, present while the effect object lives, and gone after destroy' >>"$OUT/assertions.txt"
 else
-    effect_reason="$(python3 - "$OUT/background-effect/result.json" "$OUT/background-effect.log" <<'PY'
+    status=1
+    [ -n "$effect_reason" ] || effect_reason="$(python3 - "$OUT/background-effect/result.json" "$OUT/background-effect.log" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -140,10 +143,12 @@ PY
     [ -n "$effect_reason" ] || effect_reason="no failure reason available"
     printf 'exit_code=%s\nreason=%s\n' "$effect_status" "$effect_reason" \
         >"$OUT/background-effect-status.txt"
+    printf 'G-BACKGROUND-EFFECT-LIFETIME fail %s\n' "$effect_reason" >>"$OUT/assertions.txt"
 fi
+# Keep this the last output: a failed CI job shows its cause there.
 if [ "$effect_status" -eq 0 ]; then
-    echo 'tuna-blur-parity: background-effect lifetime (report-only): passed' >&2
+    echo 'tuna-blur-parity: background-effect lifetime: passed' >&2
 else
-    echo "tuna-blur-parity: background-effect lifetime (report-only): failed (exit $effect_status): $effect_reason" >&2
+    echo "tuna-blur-parity: background-effect lifetime: failed (exit $effect_status): $effect_reason" >&2
 fi
 exit "$status"

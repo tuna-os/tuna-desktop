@@ -82,8 +82,9 @@ DefaultVoice "tuna"
 CONF
     printf 'pcm.!default { type null }\nctl.!default { type null }\n' >/root/.asoundrc
 fi
+status=0
 # shellcheck disable=SC2016 # expands in the inner shell
-exec dbus-run-session -- sh -c '
+dbus-run-session -- sh -c '
   case "$GREF_SCRIPT" in motion.js | overview-motion.js | workspace-motion.js) ;; *) gsettings set org.gnome.desktop.interface enable-animations false ;; esac
   gsettings set org.gnome.desktop.interface toolkit-accessibility true
   /usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
@@ -93,4 +94,7 @@ exec dbus-run-session -- sh -c '
   gsettings set org.gnome.desktop.search-providers disable-external true
   timeout 240 gnome-shell --headless --wayland --virtual-monitor "${GREF_SIZE:-1280x800}" $GREF_FLAGS \
       --automation-script "/gref/$GREF_SCRIPT"
-'
+' || status=$?
+echo "gnome-shell session exit status: $status (124 means timeout)"
+cp /tmp/atspi.log /tmp/stubs.log /out/ 2>/dev/null || true
+exit "$status"

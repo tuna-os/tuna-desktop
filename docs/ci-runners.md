@@ -88,12 +88,14 @@ run by itself, so labelling never cancels a run in progress.
 | `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
-| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
 - **arch-package** is a `container:` job; the runner needs a Docker daemon
   to start the job container, and a daemon needs a privileged pod.
+- **nix-package** installs Nix, which creates `/nix` and its build users as
+  root.
 - **drm-smoke** loads `vkms` (and may install its kernel modules) into the
   runner's kernel. On karnataka that is the shared host kernel under punjab
   and KubeVirt, a Fedora kernel the Ubuntu module install cannot target, and
@@ -326,15 +328,23 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
   (a hostPath on each node) keeps apt archives, rustup, cargo and `ci-tool`
   installs, and up to five flock'd cargo target slots (at least one per run
-  Kueue admits on that node), each wiped past 30 GB; rustc output is
-  shared through the cluster's `sccache` WebDAV cache
+  Kueue admits on that node), each wiped past 60 GB
+  (`CI_PAC_TARGET_MAX_GB`). The last `check.yaml` built with
+  `CARGO_PROFILE_{DEV,TEST}_DEBUG=line-tables-only`, which makes a slot
+  about 18 GB; full debuginfo makes it 39–43 GB. Leftovers can grow each
+  slot to the cap, so before restoring it, allow at least 300 GB per node
+  (5 × 60 GB; the size is checked only when a run starts) or lower the cap.
+  Rustc output is shared through the cluster's `sccache` WebDAV cache
   (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
   `sccache --show-stats`. Uploaded artifacts are kept only in
   the run's workspace. A job needing `github.token`, a secret or another
   job's artifacts cannot run there (the test rejects one).
 - Logs: the check's details link, or
   `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
-  `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
+  `=== [n/N]` and `--- [n/N] <outcome>`, and a failed job's output ends with
+  the failing step's name and last lines, because PaC copies only the log's
+  last 40 lines into the check. A restored `check.yaml` must print nothing
+  after them (`sccache --show-stats` goes before). Reproduce on a commit with the
   file rendered by hand (`{{ revision }}` etc.) and `kubectl create -f`.
 
 The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s

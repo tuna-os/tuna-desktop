@@ -321,10 +321,11 @@ jobs:
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
       # Relative links and repo paths in the Markdown this change edits
-      # resolve (#1219); a schedule run has no base and checks against main.
+      # resolve (#1219); a run whose event has no base, or whose base commit
+      # is gone (an ejected merge group, #2143), checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
       - env:
-          DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: scripts/tuna-doc-refs --base "$DOC_REFS_BASE"
       - run: python3 scripts/lib/tuna-soak-tests.py
       - run: python3 scripts/lib/tuna-resource-sample-tests.py
@@ -454,6 +455,7 @@ jobs:
       - run: python3 scripts/lib/test_tuna_sound_consumers_proof.py
       - run: python3 scripts/lib/tuna-wellbeing-action-proof-tests.py
       - run: python3 scripts/lib/tuna-wellbeing-probe-bind-tests.py
+      - run: python3 scripts/lib/night-light-pixels-tests.py
       - run: python3 scripts/lib/xkeycode-tap-tests.py
       - run: /usr/bin/python3 scripts/tests/test_night_light_reader_contract.py
       - name: Check benchmark export provenance and owned resource cleanup
@@ -1414,6 +1416,51 @@ jobs:
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             exit 1
           fi
+      - name: Verify opt-in corner tiling
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/corner-tiling"
+          if cargo test --locked -p tuna-compositor --test move_resize corner_tiling -- --nocapture > "$RUNNER_TEMP/corner-tiling/test.log" 2>&1; then
+            cat "$RUNNER_TEMP/corner-tiling/test.log"
+            printf '%s\n' 'G-CORNER-TILING pass Opt-in drag tiling previews and configures all four work-area quarters; disabled corner tiling keeps GNOME edge behavior' > "$RUNNER_TEMP/corner-tiling/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/corner-tiling/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: corner-tiling
+          path: ${{ runner.temp }}/corner-tiling/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Verify scroll-mode client drag-and-drop
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/scroll-client-dnd"
+          if cargo test --locked -p tuna-compositor --test data_device client_dnd_edge_scrolls_the_strip_after_the_edge_dwell -- --exact > "$RUNNER_TEMP/scroll-client-dnd/edge.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-client-dnd/edge.log"
+            printf '%s\n' 'G-SCROLL-DND-EDGE pass Client drag scrolls the strip at an output edge after the dwell' >> "$RUNNER_TEMP/scroll-client-dnd/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-client-dnd/edge.log"
+            exit 1
+          fi
+          if cargo test --locked -p tuna-compositor --test data_device a_client_drag_hovering_a_scroll_window_activates_it -- --exact > "$RUNNER_TEMP/scroll-client-dnd/hover.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-client-dnd/hover.log"
+            printf '%s\n' 'G-SCROLL-DND-HOVER pass Client drag activates a scroll-mode window on hover' >> "$RUNNER_TEMP/scroll-client-dnd/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-client-dnd/hover.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: scroll-client-dnd
+          path: ${{ runner.temp }}/scroll-client-dnd/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -2593,7 +2640,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          factory_commit=01d74f3c354fe8219ccf21acd4122273b6984588
+          factory_commit=9883240df2616f88cfc27974087a829b5eb79a43
           factory=$(mktemp -d "$RUNNER_TEMP/orca-factory.XXXXXX")
           artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
           mkdir -p "$artifacts"
@@ -2783,7 +2830,7 @@ jobs:
       # V-BACKGROUND-EFFECT: fixture tests and a real compositor capture
       # prove blur absent before commit, present while the object lives,
       # and gone after destroy.
-      - run: sudo apt-get install -y --no-install-recommends python3-pil
+      - run: sudo apt-get install -y --no-install-recommends python3-pil jq
       - run: python3 scripts/lib/background-effect-oracle-tests.py
       # G-SHELL-BLUR-OSK's judge on synthetic captures (#1946).
       - run: python3 scripts/lib/tuna-shell-blur-tests.py
@@ -2947,6 +2994,60 @@ jobs:
           name: native-protocol-xml
           path: protocol-xml/
           if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  nix-package:
+    # The Nix flake (#1365): build `nix run .#nested` from the committed
+    # lock and drive it with the nested smoke proof, so a flake that does
+    # not evaluate, build or start a session never ships. The proof's own
+    # tools and test windows are the runner's, from gtk-shell's apt steps;
+    # the compositor, its shell and their libraries come from Nix alone.
+    # Always hosted: installing Nix creates /nix and its build users.
+    runs-on: ubuntu-24.04
+    needs: [select-lanes]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'nix-package')
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        env:
+          NIX_RELEASE: nix-2.31.2-x86_64-linux
+          NIX_SHA256: d1f67c86eed016214864ba08bfb9529c307aea7e8fafb74853f96fcc3bfd8a60
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o nix.tar.xz "https://releases.nixos.org/nix/${NIX_RELEASE%-x86_64-linux}/$NIX_RELEASE.tar.xz"
+          echo "$NIX_SHA256  nix.tar.xz" | sha256sum -c -
+          tar -xJf nix.tar.xz
+          echo 'experimental-features = nix-command flakes' > nix-extra.conf
+          "$NIX_RELEASE/install" --daemon --yes --no-channel-add --nix-extra-conf-file "$PWD/nix-extra.conf"
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+      - name: Build the flake's nested app
+        run: |
+          nix build --no-update-lock-file --print-build-logs --out-link nix-package .#tuna-desktop
+          nested=$(nix build --no-update-lock-file --no-link --print-out-paths .#nested)
+          for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "nix-package/bin/$bin" --version; done
+          # The proof starts `tuna-compositor`: give it the launcher that
+          # `nix run .#nested` runs, beside the package's other binaries.
+          mkdir nix-proof-bin
+          ln -s "$PWD"/nix-package/bin/tuna-* nix-proof-bin/
+          ln -sfn "$nested/bin/tuna-nested" nix-proof-bin/tuna-compositor
+      - *gtk-ubuntu-archive
+      - *gtk-shell-apt
+      - name: Session, bar, app windows, overview, lock and unlock
+        timeout-minutes: 20
+        env:
+          TUNA_REQUIRE_PAM_WRAPPER: "1"
+          TUNA_PROOF_BIN_DIR: ${{ github.workspace }}/nix-proof-bin
+        run: scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts
+      - if: always()
+        run: scripts/ci-prepare-artifacts nix-package-artifacts
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: nix-package
+          path: nix-package-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   marlin-image:
@@ -4043,6 +4144,14 @@ jobs:
         with:
           name: scroll-layout-settings
           path: ledger-in/scroll-layout-settings
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: corner-tiling
+          path: ledger-in/corner-tiling
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: scroll-client-dnd
+          path: ledger-in/scroll-client-dnd
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4117,6 +4226,8 @@ jobs:
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
+            --assertions ledger-in/corner-tiling/assertions.txt \
+            --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
@@ -4326,7 +4437,7 @@ jobs:
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
     # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
-    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
