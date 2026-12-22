@@ -2601,7 +2601,7 @@ columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
 overview, near, on-again, parts, parts-menu, dialog, dialog-off, osk,
-osk-off, osk-disabled and off-again):
+osk-off, osk-disabled, off-again, lock, lock-pipeline and lock-off):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2633,6 +2633,14 @@ osk-off, osk-disabled and off-again):
   and then disabling the whole blur live, each remove the region and leave
   the keyboard showing, opaque. Its judge is
   unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-LOCK, last, as nothing unlocks: with the blur on and no
+  pipelines Super+L shows GNOME's lock background (`lock_blur` null in the
+  state snapshot, the stripes blurred at 0.65 of the wallpaper's mean); a
+  lockscreen pipeline of brightness 0.3 set while locked draws it at 0.3,
+  still smooth; `lockscreen blur false` brings GNOME's back. It reads the
+  side margins, clear of the clock, once pointer motion has lit off the
+  manual lock's fade to black. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp

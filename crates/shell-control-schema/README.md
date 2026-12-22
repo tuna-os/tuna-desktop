@@ -208,6 +208,10 @@ before decoding.
 - Mosaic float toggle (0.89): appends `WindowAction::ToggleMosaicFloat` and
   `Message::WindowMenu`'s `mosaic_floated` and `mosaic_can_toggle`
   (peers >=89, #2038).
+- Lock-screen blur (0.90): `CommandKind::SetLockBlur { enabled, sigma,
+  brightness_milli }` (peers >=90) draws the lock background with Blur my
+  Shell's lockscreen pipeline, never brighter than GNOME's 0.65; not enabled
+  it is GNOME 51's own look (#1946).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

@@ -631,6 +631,28 @@
       <summary>The pipeline in the dark style</summary>
     </key>
   </schema>
+  <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">
+    <key name="blur" type="b">
+      <default>true</default>
+      <summary>Draw the lock screen with its pipeline's blur</summary>
+    </key>
+    <key name="pipeline" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline this part uses</summary>
+    </key>
+    <key name="pipeline-auto-mode" type="b">
+      <default>true</default>
+      <summary>Pick the light or dark pipeline by the style</summary>
+    </key>
+    <key name="pipeline-light" type="s">
+      <default>'pipeline_default_light'</default>
+      <summary>The pipeline in the light style</summary>
+    </key>
+    <key name="pipeline-dark" type="s">
+      <default>'pipeline_default'</default>
+      <summary>The pipeline in the dark style</summary>
+    </key>
+  </schema>
   <!-- Blur my Shell's applications component, at the extension's dconf
        path with its key names and types: windows the compositor blurs
        behind as a whole. Read only while org.tuna.shell.blur is on (or
