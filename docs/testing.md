@@ -914,8 +914,9 @@ The focused private-helper proof is
 `TUNA_REQUIRE_PAM_WRAPPER=1 cargo test -p tuna-compositor --test pam_helper`.
 An authenticated reply is provisional until the helper exits, its process
 group has no live members, and its leader is reaped. The bounded `/proc`
-scan tolerates only process-disappearance errors (`ENOENT`, or `ESRCH`
-when a process is reaped between opening and reading its `stat` file);
+scan tolerates only process disappearance (`ENOENT`; `ESRCH` when a
+process is reaped between opening and reading its `stat` file; or the
+process group `-1` the kernel prints for one released during that read);
 other scan failures keep retirement quarantined. Its 500 ms cleanup budget
 is separate from the conversation deadline and is not extended on a race.
 
