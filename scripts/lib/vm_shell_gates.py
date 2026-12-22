@@ -947,7 +947,10 @@ class ShellGates(Gates):
             )
             banner = layer_rect(shown["scene"], "tuna-shell-banners")
             problems = banner_problems(banner, output)
-            point = node_point(shown["nodes"], "Sign in to Network", shown["scene"], "Notifications")
+            # The banner itself, not its title: they share the name, and while the
+            # banner slides in the title, read later, can stick out of it by a pixel.
+            point = node_point(shown["nodes"], "Sign in to Network", shown["scene"], "Notifications",
+                               roles=("alert",))
             self.qmp.click(*point)
             self.see(
                 lambda n: not has(n, "Sign in to Network", "Notifications"),
