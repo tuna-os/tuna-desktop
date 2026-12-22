@@ -1535,6 +1535,37 @@ cstate '.focused_rect[2] == 616' "Super+Shift+F restored preset" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F changed the preset width"
 cstate '.layers | any(.namespace == "tuna-panel")' "Super+Shift+F restores panel" ||
     fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the panel"
+# niri's toggle-windowed-fullscreen (#2029): GTK is told it is fullscreen
+# while the window stays the same column and the panel stays up.
+SCROLL_TOLD="$ARTIFACTS/scroll-windowed-fullscreen.txt"
+scroll_told_generation=100
+# Wait up to 5 s for the probe's GTK to say its window's fullscreen is $1.
+scroll_told() {
+    scroll_told_end=$(($(date +%s) + 5))
+    while :; do
+        scroll_told_generation=$((scroll_told_generation + 1))
+        rm -f "$SCROLL_TOLD"
+        printf '{"generation":%s,"request":"report-fullscreen","out":"%s"}\n' \
+            "$scroll_told_generation" "$SCROLL_TOLD" >"$SCROLL_REQUESTS"
+        sleep 0.3
+        [ "$(cat "$SCROLL_TOLD" 2>/dev/null)" != "$1" ] || return 0
+        [ "$(date +%s)" -lt "$scroll_told_end" ] || return 1
+    done
+}
+windowed_rect="$(jq -c .focused_rect "$CSTATE")"
+scroll_told false || fail G-SCROLL-WINDOWED-FULLSCREEN "the probe says it is fullscreen before the chord"
+xdotool key super+ctrl+shift+f
+cstate ".focused_windowed_fullscreen and .focused_rect == $windowed_rect" "windowed fullscreen" ||
+    fail G-SCROLL-WINDOWED-FULLSCREEN "Super+Ctrl+Shift+F did not keep the column in windowed fullscreen: $(jq -c '{focused_windowed_fullscreen, focused_rect}' "$CSTATE"), was $windowed_rect"
+scroll_told true || fail G-SCROLL-WINDOWED-FULLSCREEN "GTK was not told it is fullscreen"
+cstate ".focused_rect == $windowed_rect and (.layers | any(.namespace == \"tuna-panel\"))" "column and panel kept" ||
+    fail G-SCROLL-WINDOWED-FULLSCREEN "the fullscreen client moved its column or hid the panel"
+scrot "$ARTIFACTS/24k-scroll-windowed-fullscreen.png" >/dev/null
+xdotool key super+ctrl+shift+f
+cstate "(.focused_windowed_fullscreen | not) and .focused_rect == $windowed_rect" "windowed fullscreen off" ||
+    fail G-SCROLL-WINDOWED-FULLSCREEN "a second Super+Ctrl+Shift+F did not end windowed fullscreen"
+scroll_told false || fail G-SCROLL-WINDOWED-FULLSCREEN "GTK was not told it left fullscreen"
+pass G-SCROLL-WINDOWED-FULLSCREEN "Super+Ctrl+Shift+F tells the focused column's GTK client it is fullscreen and back while the column keeps its rectangle and the panel stays"
 scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
 strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
@@ -1782,7 +1813,9 @@ sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shi
 # P1's right third it toggles the full width, in its bottom third it resets
 # the height. $1, $2: jq expressions over P1's rectangle for the point.
 sizes_double_click() {
-    read -r sizes_x sizes_y < <(jq -r ".windows[] | select(.id == $sizes_p1) | .rect | \"\($1 | floor) \($2 | floor)\"" "$CSTATE")
+    read -r sizes_x sizes_y <<EOF
+$(jq -r ".windows[] | select(.id == $sizes_p1) | .rect | \"\($1 | floor) \($2 | floor)\"" "$CSTATE")
+EOF
     xdotool mousemove --window "$WID" "$sizes_x" "$sizes_y" keydown super click 2 click 2 keyup super
 }
 sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'

@@ -850,6 +850,8 @@
 #                    sideways swipes, or none, live (#2028)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
+#                    column's client it is fullscreen, in place (#2029)
 #   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
 #                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
 #                    column, Super+Ctrl+C centers the whole columns,

@@ -88,6 +88,7 @@ state records its state observation next to its stills and clips.
 | P-NT-02 | Do Not Disturb and history | stage:notifications `nested` + stage:calendar `nested` | No adequate capture | list/DND/group/expanded stills; lock-screen privacy needs Corral (P-NT-03) |
 | P-PN-03 | Quick settings grid | stage:quick-settings `nested` | No adequate capture | grid, wifi/wired/bt menus, agent dialog, mic, OSDs, power menu; absent-daemon and error variants open |
 | P-WM-01 | Alt-Tab switcher | stage:switcher `nested` + stage:transitions `clip` | Observed subset | popup + thumbnails stills + fade clip; keyboard-focus and overflow variants open |
+| P-WM-21 | Scroll-mode windowed fullscreen | `unproven` | No adequate capture | the fullscreen state and the kept column are proof-gated (G-SCROLL-WINDOWED-FULLSCREEN); no visual-capture stage collects them yet |
 | P-WM-02 | Maximize and half tiling | stage:windows `nested` + stage:transitions `clip` | Observed subset | maximized/tiled stills + size-change clip |
 | P-WM-03 | Dynamic workspaces and switching | stage:overview `nested` + stage:transitions `clip` | No adequate capture | popup + slide clip; Shift-move-window visuals open |
 | P-WM-04 | Drag-to-move and resize | stage:windows `partial` | Observed subset | tile-preview drag captured; explicit resize visuals unproven |

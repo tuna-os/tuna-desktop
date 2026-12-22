@@ -22,7 +22,9 @@ unfullscreen, maximize, unmaximize or present (gtk_window_present: a
 window already shown asks for focus through xdg-activation with a token
 GTK mints itself, from its focused surface if it has one). R is also
 alert (a modal "Save changes?" Gtk.AlertDialog) or chooser (a modal file
-chooser), each a separate toplevel transient for the window. Clipboard
+chooser), each a separate toplevel transient for the window, or
+report-fullscreen (whether GTK was told it is fullscreen, "true" or
+"false", written to the request's "out" file). Clipboard
 requests (G-CLIPBOARD-PERSIST) use the real Gdk.Clipboard: copy-text
 (field "value"), copy-image (a solid 37x23 texture), paste-text and
 paste-image (the result, "text:<value>" or "image:<w>x<h>" or "empty",
@@ -104,6 +106,10 @@ def run_request(win, loop, data, request_path):
     kind = data["request"]
     if kind in window_actions:
         window_actions[kind]()
+        ack()
+    elif kind == "report-fullscreen":
+        Path(data["out"] + ".tmp").write_text("true" if win.is_fullscreen() else "false")
+        os.replace(data["out"] + ".tmp", data["out"])
         ack()
     elif kind == "quit":
         ack()
