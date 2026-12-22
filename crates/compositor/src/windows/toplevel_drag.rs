@@ -20,7 +20,7 @@
 
 use smithay::utils::{Logical, Point};
 
-use super::{snap_target_for_outputs, Snap, WindowLayout, WindowManager};
+use super::{snap_target_for_outputs_with_corners, Snap, WindowLayout, WindowManager};
 use crate::toplevel_drag::DragEnd;
 use crate::State;
 
@@ -133,10 +133,11 @@ impl WindowManager {
             Some(DragEnd::Dropped)
                 if self.workspace_policy.edge_tiling && !self.is_launcher(drag.id) =>
             {
-                match snap_target_for_outputs(
+                match snap_target_for_outputs_with_corners(
                     self.pointer_pos,
                     &state.output_slices(),
                     state.primary_size().w,
+                    self.workspace_policy.corner_tiling,
                 ) {
                     Some(Snap::Maximize) => {
                         self.set_maximized(state, drag.id, true);
