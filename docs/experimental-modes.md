@@ -312,9 +312,9 @@ for every output, by name.
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
   fixed-size one that is too large. It drags a tiled window and the
-  overflowing one, floats a window with the key and tiles it again from the
-  window menu, and closes two on the way. It drops a tiled window on
-  another's slot and relaunches it. Then it opens the evaluation's eight
+  overflowing one, floats a window with the key, clicks a tiled window under
+  it and tiles it again from the window menu, and closes two on the way. It
+  drops a tiled window on another's slot and relaunches it. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
   reverse, and turns Mosaic off with a shrunk window open. Last, it
