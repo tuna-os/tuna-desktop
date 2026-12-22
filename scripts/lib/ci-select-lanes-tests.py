@@ -625,7 +625,8 @@ class Selection(unittest.TestCase):
 
     def test_gpu_reset_detection_always_runs_drm_smoke(self):
         for run in range(len(m.ROTATION)):
-            self.assertIn("drm-smoke", pr("crates/compositor/src/gpu_reset.rs", run=run), run)
+            for source in ("gpu_reset.rs", "buffer_upload.rs"):
+                self.assertIn("drm-smoke", pr(f"crates/compositor/src/{source}", run=run), source)
 
     def test_native_desktop_driver_runs_the_vm_lane_that_drives_it(self):
         # #1013: a shared-driver change runs the VM lane whose autotz profile

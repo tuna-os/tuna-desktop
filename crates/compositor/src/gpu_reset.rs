@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Result of `glGetGraphicsResetStatus`.
@@ -92,6 +94,20 @@ impl ResetMonitor {
         })
     }
 
+    /// A frame or buffer swap failed. A lost context does not always name
+    /// itself in the error, so a robust context is asked whatever failed.
+    pub fn after_error(
+        &mut self,
+        context_lost: bool,
+        probe: &mut impl ResetStatusProbe,
+    ) -> Option<ResetStatus> {
+        if context_lost {
+            self.context_lost(probe)
+        } else {
+            self.after_frame(probe)
+        }
+    }
+
     pub fn rearm(&mut self, robust: bool) {
         self.robust = robust;
         self.reported = false;
@@ -107,6 +123,40 @@ impl ResetMonitor {
     }
 }
 
+/// Whether a lost EGL context caused `error`. Its wrappers (a failed
+/// activation or dmabuf binding) do not repeat the cause in their text.
+pub(crate) fn error_is_context_lost(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|error| {
+        matches!(
+            error.downcast_ref(),
+            Some(smithay::backend::egl::EGLError::ContextLost)
+        )
+    })
+}
+
+/// Resets one render recovers from before its result stands. A device that
+/// keeps resetting must not hold the loop here.
+const MAX_RECOVERIES_PER_RENDER: usize = 3;
+
+/// Render, and after a reset recover and render again. The repaint can meet
+/// a reset of its own, so its result is checked like the first one.
+pub fn render_with_recovery<C, E>(
+    context: &mut C,
+    mut render: impl FnMut(&mut C) -> Result<(), E>,
+    mut take_reset: impl FnMut(&mut C, &Result<(), E>) -> Option<ResetStatus>,
+    mut recover: impl FnMut(&mut C, ResetStatus) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut result = render(context);
+    for _ in 0..MAX_RECOVERIES_PER_RENDER {
+        let Some(status) = take_reset(context, &result) else {
+            break;
+        };
+        recover(context, status)?;
+        result = render(context);
+    }
+    result
+}
+
 /// Proof-only reset injection. It is disabled unless the compositor is
 /// already publishing its private proof state file.
 #[derive(Debug)]
@@ -118,28 +168,19 @@ pub struct ProofResetInjection {
 
 impl ProofResetInjection {
     pub fn from_env() -> Result<Self, String> {
-        let proof_state = std::env::var_os("TUNA_COMPOSITOR_STATE")
-            .map(std::path::PathBuf::from)
-            .is_some_and(|path| path.is_absolute());
-        let after = if proof_state {
-            std::env::var("TUNA_PROOF_INJECT_GPU_RESET")
-                .ok()
-                .map(|value| {
-                    let seconds = value.parse::<f64>().map_err(|error| {
-                        format!("invalid TUNA_PROOF_INJECT_GPU_RESET {value:?}: {error}")
-                    })?;
-                    if !seconds.is_finite() || seconds < 0.0 {
-                        return Err(
-                            "TUNA_PROOF_INJECT_GPU_RESET must be finite and nonnegative".to_owned()
-                        );
-                    }
-                    Duration::try_from_secs_f64(seconds)
-                        .map_err(|error| format!("invalid GPU reset delay: {error}"))
-                })
-                .transpose()?
-        } else {
-            None
-        };
+        Self::from_values(
+            std::env::var_os("TUNA_COMPOSITOR_STATE").as_deref(),
+            std::env::var_os("TUNA_PROOF_INJECT_GPU_RESET").as_deref(),
+        )
+    }
+
+    /// `state` is the proof state file, `delay` the seconds to the reset.
+    fn from_values(state: Option<&OsStr>, delay: Option<&OsStr>) -> Result<Self, String> {
+        let publishes_state = state.is_some_and(|path| Path::new(path).is_absolute());
+        let after = delay
+            .filter(|_| publishes_state)
+            .map(parse_delay)
+            .transpose()?;
         Ok(Self::with_delay(after))
     }
 
@@ -162,6 +203,19 @@ impl ProofResetInjection {
         self.fired = true;
         true
     }
+}
+
+fn parse_delay(value: &OsStr) -> Result<Duration, String> {
+    let invalid = |reason: &dyn std::fmt::Display| {
+        format!("invalid TUNA_PROOF_INJECT_GPU_RESET {value:?}: {reason}")
+    };
+    let seconds = value
+        .to_str()
+        .ok_or_else(|| invalid(&"not UTF-8"))?
+        .parse::<f64>()
+        .map_err(|error| invalid(&error))?;
+    // Rejects negative, non-finite and overflowing values.
+    Duration::try_from_secs_f64(seconds).map_err(|error| invalid(&error))
 }
 
 /// The actual GL query plus the proof-only synthetic status.
@@ -201,11 +255,7 @@ impl ResetStatusProbe for RendererResetProbe<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use super::{
-        ProofResetInjection, RecoveryFrameGate, ResetMonitor, ResetStatus, ResetStatusProbe,
-    };
+    use super::*;
 
     struct FakeProbe {
         status: ResetStatus,
@@ -259,9 +309,109 @@ mod tests {
         assert_eq!(probe.calls, 0);
     }
 
+    /// What the DRM runtime wires together, with `Err("generic")` standing for
+    /// an error that does not name the lost context.
+    struct FakeSession {
+        monitor: ResetMonitor,
+        probe: FakeProbe,
+        frames: Vec<Result<(), &'static str>>,
+        recoveries: usize,
+    }
+
+    impl FakeSession {
+        /// Renders `frames` in order, then succeeds.
+        fn new(robust: bool, status: ResetStatus, frames: &[Result<(), &'static str>]) -> Self {
+            Self {
+                monitor: ResetMonitor::new(robust),
+                probe: FakeProbe { status, calls: 0 },
+                frames: frames.iter().rev().copied().collect(),
+                recoveries: 0,
+            }
+        }
+
+        fn render(&mut self) -> Result<(), &'static str> {
+            render_with_recovery(
+                self,
+                |session| session.frames.pop().unwrap_or(Ok(())),
+                |session, result| match result {
+                    Ok(()) => None,
+                    Err(_) => session.monitor.after_error(false, &mut session.probe),
+                },
+                |session, _| {
+                    session.recoveries += 1;
+                    session.monitor.rearm(true);
+                    Ok(())
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn a_generic_render_error_with_a_reset_status_recovers() {
+        let mut session = FakeSession::new(true, ResetStatus::Guilty, &[Err("generic")]);
+
+        assert_eq!(session.render(), Ok(()));
+        assert_eq!(session.recoveries, 1);
+    }
+
+    #[test]
+    fn a_reset_during_the_recovery_repaint_is_recovered_too() {
+        let mut session = FakeSession::new(
+            true,
+            ResetStatus::Innocent,
+            &[Err("generic"), Err("generic")],
+        );
+
+        assert_eq!(session.render(), Ok(()));
+        assert_eq!(session.recoveries, 2);
+    }
+
+    #[test]
+    fn a_device_that_keeps_resetting_ends_the_render_with_its_error() {
+        let mut session = FakeSession::new(true, ResetStatus::Innocent, &[Err("generic"); 10]);
+
+        assert_eq!(session.render(), Err("generic"));
+        assert_eq!(session.recoveries, MAX_RECOVERIES_PER_RENDER);
+    }
+
+    #[test]
+    fn a_render_error_without_a_reset_is_returned() {
+        let mut healthy = FakeSession::new(true, ResetStatus::None, &[Err("generic")]);
+        assert_eq!(healthy.render(), Err("generic"));
+        assert_eq!((healthy.recoveries, healthy.probe.calls), (0, 1));
+
+        // Without robustness there is no status to ask for.
+        let mut plain = FakeSession::new(false, ResetStatus::Guilty, &[Err("generic")]);
+        assert_eq!(plain.render(), Err("generic"));
+        assert_eq!((plain.recoveries, plain.probe.calls), (0, 0));
+    }
+
+    fn injection(state: Option<&str>, delay: &str) -> Result<Option<Duration>, String> {
+        ProofResetInjection::from_values(state.map(OsStr::new), Some(OsStr::new(delay)))
+            .map(|injection| injection.after)
+    }
+
     #[test]
     fn proof_injection_requires_compositor_state_publisher() {
-        assert!(ProofResetInjection::from_env().is_ok());
+        assert_eq!(injection(None, "15"), Ok(None));
+        assert_eq!(injection(Some(""), "15"), Ok(None));
+        assert_eq!(injection(Some("relative/state.json"), "15"), Ok(None));
+        assert_eq!(
+            injection(Some("/run/state.json"), "1.5"),
+            Ok(Some(Duration::from_millis(1500)))
+        );
+        let unset = ProofResetInjection::from_values(Some(OsStr::new("/run/state.json")), None);
+        assert_eq!(unset.map(|injection| injection.after), Ok(None));
+    }
+
+    #[test]
+    fn proof_injection_rejects_an_invalid_delay() {
+        for delay in ["-1", "NaN", "inf", "1e300", "soon", ""] {
+            assert!(
+                injection(Some("/run/state.json"), delay).is_err(),
+                "{delay:?}"
+            );
+        }
     }
 
     #[test]

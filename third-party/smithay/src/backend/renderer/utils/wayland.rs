@@ -27,7 +27,10 @@ use std::{
 
 use super::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, SurfaceView};
 use tracing::{error, instrument, warn};
-use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
+use wayland_server::{
+    protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
+    Resource,
+};
 
 /// Type stored in WlSurface states data_map
 ///
@@ -56,9 +59,23 @@ pub struct RendererSurfaceState {
 impl RendererSurfaceState {
     /// Drop renderer-owned textures and context bookkeeping while retaining
     /// the committed Wayland buffer for import by a replacement renderer.
-    pub fn clear_renderer_data(&mut self) {
+    ///
+    /// Returns whether that buffer is a `wl_shm` buffer already sent back by
+    /// [`RendererSurfaceState::release_imported_shm_buffer`]. Its client may be
+    /// drawing into it, so importing it again is only a best effort until the
+    /// client's next commit.
+    pub fn clear_renderer_data(&mut self) -> bool {
         self.renderer_seen.clear();
         self.textures.clear();
+        self.buffer
+            .as_ref()
+            .is_some_and(|buffer| buffer.inner.released.load(Ordering::Relaxed))
+    }
+
+    /// Forget which commits the imported textures hold, without dropping them.
+    /// The next buffer attached is then uploaded whole, not only its damage.
+    pub fn forget_uploaded_damage(&mut self) {
+        self.renderer_seen.clear();
     }
 }
 
@@ -584,6 +601,12 @@ where
         let buffer_damage = data.damage_since(last_commit.copied());
         if let Entry::Vacant(e) = data.textures.entry(context_id.clone()) {
             if let Some(buffer) = data.buffer.as_ref() {
+                // Released early and then destroyed: the client may have freed
+                // the memory, and a failed read would be posted as its error.
+                if buffer.inner.released.load(Ordering::Relaxed) && !buffer.is_alive() {
+                    return Ok(());
+                }
+
                 // There is no point in importing a single pixel buffer
                 if matches!(
                     crate::backend::renderer::buffer_type(buffer),

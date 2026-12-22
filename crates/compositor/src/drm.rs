@@ -671,7 +671,6 @@ pub struct DrmBackend {
     pub(crate) reset_monitor: crate::gpu_reset::ResetMonitor,
     pub(crate) reset_injection: crate::gpu_reset::ProofResetInjection,
     pub(crate) pending_gpu_reset: Option<crate::gpu_reset::ResetStatus>,
-    pub(crate) pending_context_lost: bool,
     keep_scanout_mapped: bool,
     /// Lit outputs, primary first.
     pub outputs: Vec<DrmOutput>,
@@ -946,20 +945,24 @@ impl DrmBackend {
             .expect("DRM renderer is unavailable during GPU recovery")
     }
 
-    pub fn take_gpu_reset(&mut self, context_lost: bool) -> Option<crate::gpu_reset::ResetStatus> {
-        let context_lost = context_lost || std::mem::take(&mut self.pending_context_lost);
+    /// The reset the last render met, if any. `error` is that render's
+    /// failure: whether it named the lost context.
+    pub fn take_gpu_reset(&mut self, error: Option<bool>) -> Option<crate::gpu_reset::ResetStatus> {
+        // Off-seat or powered off KMS cannot be reset: a reset found at a
+        // page flip waits for the first render that may submit again.
+        if error.is_none() && !self.scanout_ready() {
+            return None;
+        }
         if let Some(status) = self.pending_gpu_reset.take() {
             return Some(status);
         }
-        if !context_lost {
-            return None;
-        }
+        let context_lost = error?;
         let Some(renderer) = self.renderer.as_mut() else {
             return Some(crate::gpu_reset::ResetStatus::Unknown);
         };
         let mut probe =
             crate::gpu_reset::RendererResetProbe::new(renderer, &mut self.reset_injection);
-        self.reset_monitor.context_lost(&mut probe)
+        self.reset_monitor.after_error(context_lost, &mut probe)
     }
 
     pub fn recover_gpu(&mut self, status: crate::gpu_reset::ResetStatus) -> Result<(), String> {
@@ -967,9 +970,7 @@ impl DrmBackend {
         for attempt in 0..3 {
             self.drop_gpu_resources();
             let result = (|| {
-                self.drm
-                    .reset_state()
-                    .map_err(|error| format!("KMS reset failed: {error}"))?;
+                self.reset_kms()?;
                 let (renderer, robust) = create_renderer(&self.egl_display)?;
                 self.renderer = Some(renderer);
                 let (drm, gbm, renderer, outputs) = (
@@ -1240,7 +1241,6 @@ impl DrmBackend {
             reset_monitor: crate::gpu_reset::ResetMonitor::new(robust),
             reset_injection,
             pending_gpu_reset: None,
-            pending_context_lost: false,
             keep_scanout_mapped,
             outputs,
             libinput,
@@ -2170,19 +2170,24 @@ impl DrmBackend {
         }
         // Reset actual connector/plane state too: an active VT does not imply
         // that the kernel restored its framebuffer.
-        self.drm
-            .reset_state()
-            .map_err(|error| format!("KMS reset failed: {error}"))?;
-        // The blocking disable commit has retired previous scanout. Drain
-        // its already queued completions before the first new submission.
-        // A valid modeset event can report the last vblank before submission,
-        // so its timestamp cannot identify an abandoned pre-sleep frame.
-        let count = drain_reset_events(|| self.drm.receive_events().map(|events| events.count()))
-            .map_err(|error| format!("event drain failed: {error}"))?;
+        let count = self.reset_kms()?;
         if trace {
             eprintln!("tuna-compositor: drm: wake obsolete events drained={count}");
         }
         Ok(())
+    }
+
+    /// Turn every CRTC off and drain the completions of earlier flips.
+    /// The blocking disable commit has retired previous scanout. Drain
+    /// its already queued completions before the first new submission.
+    /// A valid modeset event can report the last vblank before submission,
+    /// so its timestamp cannot identify an abandoned frame.
+    fn reset_kms(&mut self) -> Result<usize, String> {
+        reset_and_drain(
+            &mut self.drm,
+            |drm| drm.reset_state().map_err(|error| error.to_string()),
+            |drm| drm.receive_events().map(|events| events.count()),
+        )
     }
 
     /// DisplayConfig `PowerSaveMode` left on (#355): no frame is submitted
@@ -2259,10 +2264,17 @@ impl DrmBackend {
                 let flip = match out.surface_mut().frame_submitted() {
                     Ok(flip) => flip,
                     Err(e) => {
-                        let message = e.to_string();
-                        eprintln!("tuna-compositor: drm: frame_submitted: {message}");
-                        self.pending_context_lost |= message.contains("ContextLost")
-                            || message.contains("power management event has occurred");
+                        eprintln!("tuna-compositor: drm: frame_submitted: {e}");
+                        if let Some(renderer) = self.renderer.as_mut() {
+                            let mut probe = crate::gpu_reset::RendererResetProbe::new(
+                                renderer,
+                                &mut self.reset_injection,
+                            );
+                            let lost = crate::gpu_reset::error_is_context_lost(&e);
+                            if let Some(status) = self.reset_monitor.after_error(lost, &mut probe) {
+                                self.pending_gpu_reset = Some(status);
+                            }
+                        }
                         None
                     }
                 };
@@ -2864,6 +2876,18 @@ impl DrmBackend {
     }
 }
 
+/// Reset KMS, then retire the completions of flips submitted before it:
+/// events match an output by CRTC alone, so a stale one would complete the
+/// first new frame. Returns how many were drained.
+fn reset_and_drain<D>(
+    device: &mut D,
+    reset: impl FnOnce(&mut D) -> Result<(), String>,
+    mut receive: impl FnMut(&mut D) -> std::io::Result<usize>,
+) -> Result<usize, String> {
+    reset(device).map_err(|error| format!("KMS reset failed: {error}"))?;
+    drain_reset_events(|| receive(device)).map_err(|error| format!("event drain failed: {error}"))
+}
+
 /// Bound nonblocking 1024-byte DRM event reads after the synchronous reset.
 /// No new frames are submitted until the old queue reaches WouldBlock.
 fn drain_reset_events(
@@ -2886,8 +2910,62 @@ fn drain_reset_events(
 
 #[cfg(test)]
 mod wake_event_tests {
-    use super::drain_reset_events;
+    use super::{drain_reset_events, reset_and_drain};
     use std::io::{Error, ErrorKind};
+
+    #[derive(Default)]
+    struct FakeDevice {
+        /// Completions queued before the reset, then what the reset retired.
+        queued: usize,
+        calls: Vec<&'static str>,
+    }
+
+    #[test]
+    fn a_kms_reset_retires_the_flips_submitted_before_it() {
+        let mut device = FakeDevice {
+            queued: 1,
+            ..Default::default()
+        };
+        let drained = reset_and_drain(
+            &mut device,
+            |device| {
+                device.calls.push("reset");
+                device.queued += 1;
+                Ok(())
+            },
+            |device| {
+                device.calls.push("receive");
+                match std::mem::take(&mut device.queued) {
+                    0 => Err(Error::from(ErrorKind::WouldBlock)),
+                    count => Ok(count),
+                }
+            },
+        );
+        assert_eq!(drained, Ok(2));
+        assert_eq!(device.queued, 0);
+        assert_eq!(device.calls, ["reset", "receive", "receive"]);
+    }
+
+    #[test]
+    fn a_kms_reset_or_drain_that_fails_is_a_failed_attempt() {
+        let drain = reset_and_drain(
+            &mut (),
+            |_| Ok(()),
+            |_| Err(Error::from(ErrorKind::PermissionDenied)),
+        );
+        assert!(drain.is_err_and(|error| error.starts_with("event drain failed: ")));
+        let mut received = 0;
+        let reset = reset_and_drain(
+            &mut received,
+            |_| Err("busy".to_owned()),
+            |received| {
+                *received += 1;
+                Ok(0)
+            },
+        );
+        assert_eq!(reset, Err("KMS reset failed: busy".to_owned()));
+        assert_eq!(received, 0);
+    }
 
     #[test]
     fn old_completions_are_drained_before_new_submission() {

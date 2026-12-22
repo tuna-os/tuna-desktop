@@ -996,6 +996,29 @@ mod context_lost_error_tests {
 
         assert!(runtime_error_is_context_lost(&runtime_gles_error(error)));
     }
+
+    #[test]
+    fn a_context_loss_below_a_dmabuf_binding_error_triggers_recovery() {
+        let error = GlesError::BindBufferEGLError(smithay::backend::egl::Error::CreationFailed(
+            EGLError::ContextLost,
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Failed to convert between dmabuf and EGLImage"
+        );
+
+        assert!(runtime_error_is_context_lost(&runtime_gles_error(error)));
+    }
+
+    #[test]
+    fn an_error_without_a_context_loss_is_not_classified_as_one() {
+        for error in [
+            GlesError::FramebufferBindingError,
+            GlesError::ContextActivationError(MakeCurrentError::from(EGLError::BadAccess)),
+        ] {
+            assert!(!runtime_error_is_context_lost(&runtime_gles_error(error)));
+        }
+    }
 }
 
 fn runtime_error_is_context_lost(error: &RuntimeError) -> bool {
@@ -1009,7 +1032,7 @@ fn error_message_is_context_lost(message: &str) -> bool {
 
 fn runtime_gles_error(error: smithay::backend::renderer::gles::GlesError) -> RuntimeError {
     let message = error.to_string();
-    if gles_error_is_context_lost(&error) {
+    if crate::gpu_reset::error_is_context_lost(&error) {
         RuntimeError::ContextLostDispatch(message)
     } else {
         RuntimeError::Dispatch(message)
@@ -1023,19 +1046,6 @@ fn runtime_swap_buffers_error(error: smithay::backend::SwapBuffersError) -> Runt
     } else {
         RuntimeError::Dispatch(message)
     }
-}
-
-fn gles_error_is_context_lost(error: &smithay::backend::renderer::gles::GlesError) -> bool {
-    if !matches!(
-        error,
-        smithay::backend::renderer::gles::GlesError::ContextActivationError(_)
-    ) {
-        return false;
-    }
-    let source = std::error::Error::source(error)
-        .and_then(std::error::Error::source)
-        .and_then(|error| error.downcast_ref::<smithay::backend::egl::EGLError>());
-    matches!(source, Some(smithay::backend::egl::EGLError::ContextLost))
 }
 
 /// AT-SPI focus and caret for the magnifier (#349): the arrival number
@@ -8779,31 +8789,15 @@ impl Runtime {
     }
 
     fn render(&mut self) -> Result<(), RuntimeError> {
-        let mut result = self.render_frame();
         #[cfg(feature = "drm")]
-        {
-            let context_lost = result
-                .as_ref()
-                .err()
-                .is_some_and(runtime_error_is_context_lost);
-            let reset = match &mut self.backend {
-                Backend::Drm(drm) => drm.take_gpu_reset(context_lost),
-                Backend::Winit(_) => None,
-            };
-            if let Some(status) = reset {
-                self.invalidate_gpu_resources();
-                if let Backend::Drm(drm) = &mut self.backend {
-                    drm.recover_gpu(status).map_err(RuntimeError::Dispatch)?;
-                }
-                self.recovery_frame_gate.recovered(self.is_locked());
-                self.frame_owed = true;
-                send_frame_callbacks_with_tab_hidden(&self.state, &self.manager, &[], &[]);
-                // The pending flips were discarded, so repaint at once
-                // (lock-only while locked); a second reset is handled by
-                // the next render.
-                result = self.render_frame();
-            }
-        }
+        let result = crate::gpu_reset::render_with_recovery(
+            self,
+            Self::render_frame,
+            Self::take_gpu_reset,
+            Self::recover_gpu,
+        );
+        #[cfg(not(feature = "drm"))]
+        let result = self.render_frame();
         if result.is_err() {
             // A failed render cannot keep promising a working effect. In
             // particular shader/FBO/copy failures are never a silent no-op.
@@ -8817,38 +8811,81 @@ impl Runtime {
     }
 
     #[cfg(feature = "drm")]
-    fn invalidate_gpu_resources(&mut self) {
+    fn take_gpu_reset(
+        &mut self,
+        result: &Result<(), RuntimeError>,
+    ) -> Option<crate::gpu_reset::ResetStatus> {
+        match &mut self.backend {
+            Backend::Drm(drm) => {
+                drm.take_gpu_reset(result.as_ref().err().map(runtime_error_is_context_lost))
+            }
+            Backend::Winit(_) => None,
+        }
+    }
+
+    /// Replace the renderer and everything made with it. The pending flips
+    /// were discarded, so the caller repaints at once (lock-only while
+    /// locked).
+    #[cfg(feature = "drm")]
+    fn recover_gpu(&mut self, status: crate::gpu_reset::ResetStatus) -> Result<(), RuntimeError> {
+        let released = self.invalidate_gpu_resources();
+        if let Backend::Drm(drm) = &mut self.backend {
+            drm.recover_gpu(status).map_err(RuntimeError::Dispatch)?;
+            let blank =
+                crate::buffer_upload::restore_released(drm.renderer_mut(), &self.state, &released);
+            if blank > 0 {
+                eprintln!(
+                    "tuna-compositor: drm: gpu reset: {blank} surfaces stay blank until their clients draw again"
+                );
+            }
+        }
+        self.recovery_frame_gate.recovered(self.is_locked());
+        self.frame_owed = true;
+        send_frame_callbacks_with_tab_hidden(&self.state, &self.manager, &[], &[]);
+        Ok(())
+    }
+
+    #[cfg(feature = "drm")]
+    fn invalidate_gpu_resources(
+        &mut self,
+    ) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+        use crate::buffer_upload::invalidate_tree;
+        let mut released = Vec::new();
         self.mipmaps = Default::default();
         self.menu_close = Default::default();
         self.zoom_targets.clear();
         self.manager.size_changes_mut().clear();
+        self.manager.window_lifecycle_mut().invalidate_textures();
         self.capture_hdr.clear();
         for toplevel in self.state.toplevels() {
-            invalidate_surface_renderer_state(toplevel.wl_surface());
+            invalidate_tree(toplevel.wl_surface(), &mut released);
         }
-        for (surface, _, _) in crate::layer::layer_layout(&self.state) {
-            invalidate_surface_renderer_state(&surface);
+        // Every one, also those the layout leaves out (the top bar under a
+        // fullscreen window): they show again without a commit.
+        for layer in self.state.layer_surfaces() {
+            invalidate_tree(layer.wl_surface(), &mut released);
         }
         if let Some(surface) = self.state.dnd_icon() {
-            invalidate_surface_renderer_state(&surface);
+            invalidate_tree(&surface, &mut released);
         }
         for surface in self.state.lock_surfaces() {
-            invalidate_surface_renderer_state(&surface);
+            invalidate_tree(&surface, &mut released);
         }
         if let smithay::input::pointer::CursorImageStatus::Surface(surface) =
             &self.state.cursor_image
         {
-            invalidate_surface_renderer_state(surface);
+            invalidate_tree(surface, &mut released);
         }
         for image in self.state.tablet_cursor_images.values() {
             if let smithay::input::pointer::CursorImageStatus::Surface(surface) = image {
-                invalidate_surface_renderer_state(surface);
+                invalidate_tree(surface, &mut released);
             }
         }
         #[cfg(feature = "xwayland")]
         for surface in self.manager.x11_surfaces() {
-            invalidate_surface_renderer_state(&surface);
+            invalidate_tree(&surface, &mut released);
         }
+        released
     }
 
     fn render_frame(&mut self) -> Result<(), RuntimeError> {
@@ -9517,7 +9554,6 @@ impl Runtime {
                     reset_monitor,
                     reset_injection,
                     pending_gpu_reset,
-                    pending_context_lost,
                     ..
                 } = &mut **drm;
                 let renderer = renderer
@@ -9818,8 +9854,15 @@ impl Runtime {
                         Ok(buffer) => buffer,
                         Err(e) => {
                             eprintln!("tuna-compositor: drm: next_buffer {}: {e}", out.name);
-                            if error_message_is_context_lost(&e.to_string()) {
-                                *pending_context_lost = true;
+                            let mut probe = crate::gpu_reset::RendererResetProbe::new(
+                                renderer,
+                                reset_injection,
+                            );
+                            if let Some(status) = reset_monitor.after_error(
+                                crate::gpu_reset::error_is_context_lost(&e),
+                                &mut probe,
+                            ) {
+                                *pending_gpu_reset = Some(status);
                                 break;
                             }
                             continue;
@@ -10015,15 +10058,17 @@ impl Runtime {
                         queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
-                        if error_message_is_context_lost(&e.to_string()) {
-                            *pending_context_lost = true;
-                            out.last_frame = None;
-                            out.damage_tracker = None;
-                            break;
-                        }
                         // Never reuse history after an unsubmitted partial update.
                         out.last_frame = None;
                         out.damage_tracker = None;
+                        let mut probe =
+                            crate::gpu_reset::RendererResetProbe::new(renderer, reset_injection);
+                        if let Some(status) = reset_monitor
+                            .after_error(crate::gpu_reset::error_is_context_lost(&e), &mut probe)
+                        {
+                            *pending_gpu_reset = Some(status);
+                            break;
+                        }
                         // A new mode the kernel tested but would not
                         // commit: back to the previous one (#340).
                         out.revert_failed_mode();
@@ -12307,37 +12352,6 @@ fn awaiting_configure(toplevel: &smithay::wayland::shell::xdg::ToplevelSurface) 
             .and_then(|data| data.lock().ok().map(|d| !d.pending_configures().is_empty()))
             .unwrap_or(false)
     })
-}
-
-#[cfg(feature = "drm")]
-fn invalidate_surface_renderer_state(
-    surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-) {
-    use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
-    use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
-
-    fn invalidate_tree(
-        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    ) {
-        with_surface_tree_downward(
-            surface,
-            (),
-            |_, _, _| TraversalAction::DoChildren(()),
-            |_, states, _| {
-                if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
-                    data.lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clear_renderer_data();
-                }
-            },
-            |_, _, _| true,
-        );
-        for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(surface) {
-            invalidate_tree(popup.wl_surface());
-        }
-    }
-
-    invalidate_tree(surface);
 }
 
 /// Hidden windows' root surfaces whose frame callbacks wait for the

@@ -92,25 +92,64 @@ index 8d5ec6c6f..30fe869d1 100644
      ///
      /// # Safety
 diff --git a/src/backend/renderer/utils/wayland.rs b/src/backend/renderer/utils/wayland.rs
-index 25724f0dd..b63555202 100644
+index 25724f0dd..a875401e4 100644
 --- a/src/backend/renderer/utils/wayland.rs
 +++ b/src/backend/renderer/utils/wayland.rs
-@@ -53,6 +53,15 @@ pub struct RendererSurfaceState {
+@@ -27,7 +27,10 @@ use std::{
+ 
+ use super::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, SurfaceView};
+ use tracing::{error, instrument, warn};
+-use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
++use wayland_server::{
++    protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
++    Resource,
++};
+ 
+ /// Type stored in WlSurface states data_map
+ ///
+@@ -53,6 +56,29 @@ pub struct RendererSurfaceState {
      pub(crate) opaque_regions: Vec<Rectangle<i32, Logical>>,
  }
  
 +impl RendererSurfaceState {
 +    /// Drop renderer-owned textures and context bookkeeping while retaining
 +    /// the committed Wayland buffer for import by a replacement renderer.
-+    pub fn clear_renderer_data(&mut self) {
++    ///
++    /// Returns whether that buffer is a `wl_shm` buffer already sent back by
++    /// [`RendererSurfaceState::release_imported_shm_buffer`]. Its client may be
++    /// drawing into it, so importing it again is only a best effort until the
++    /// client's next commit.
++    pub fn clear_renderer_data(&mut self) -> bool {
 +        self.renderer_seen.clear();
 +        self.textures.clear();
++        self.buffer
++            .as_ref()
++            .is_some_and(|buffer| buffer.inner.released.load(Ordering::Relaxed))
++    }
++
++    /// Forget which commits the imported textures hold, without dropping them.
++    /// The next buffer attached is then uploaded whole, not only its damage.
++    pub fn forget_uploaded_damage(&mut self) {
++        self.renderer_seen.clear();
 +    }
 +}
 +
  /// SAFETY: Only thing unsafe here is the `Box<dyn Any>`, which are the textures.
  /// Those are guarded by our Renderers handling thread-safety and the `ContextId`.
  /// Theoretically a renderer could be thread-safe, but its texture type isn't, but that is **very** theoretical.
+@@ -575,6 +601,12 @@ where
+         let buffer_damage = data.damage_since(last_commit.copied());
+         if let Entry::Vacant(e) = data.textures.entry(context_id.clone()) {
+             if let Some(buffer) = data.buffer.as_ref() {
++                // Released early and then destroyed: the client may have freed
++                // the memory, and a failed read would be posted as its error.
++                if buffer.inner.released.load(Ordering::Relaxed) && !buffer.is_alive() {
++                    return Ok(());
++                }
++
+                 // There is no point in importing a single pixel buffer
+                 if matches!(
+                     crate::backend::renderer::buffer_type(buffer),
 diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
 index 94e62a881..5f4405adb 100644
 --- a/src/backend/renderer/gles/mod.rs

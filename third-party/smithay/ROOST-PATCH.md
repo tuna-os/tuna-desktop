@@ -43,7 +43,12 @@ EGLContext::is_robust reports whether robustness was requested; displays
 without the extension retain the existing context attributes and report false.
 RendererSurfaceState's additive clear_renderer_data API drops renderer-owned
 textures and context bookkeeping while retaining the committed Wayland buffer
-for re-import. GlesRenderer::graphics_reset_status safely queries the
+for re-import, and reports whether release_imported_shm_buffer (#1084) already
+sent that buffer back, so the caller knows its client may be drawing into it.
+The additive forget_uploaded_damage makes the next attached buffer upload
+whole after such a read, and import_surface skips a buffer that was released
+early and then destroyed: its memory may be freed, and the failed read would be
+posted as that client's protocol error. GlesRenderer::graphics_reset_status safely queries the
 core/KHR/EXT reset-status entry points within its active EGL context, keeping
 the raw function-pointer boundary inside Smithay. Existing constructors are
 unchanged. The isolated source diff is retained in
