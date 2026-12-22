@@ -4610,6 +4610,9 @@ impl WindowManager {
             self.focus_parked(id);
         } else {
             self.apply_focus_raise(state, id, raise);
+            // Activating the window a strip navigation began on moves no
+            // focus, but chooses it over the selected one.
+            self.cancel_strip_preview(state);
         }
         // meta_display_maybe_update_sticky_mouse_focus: the activated window
         // survives the restack under a stationary pointer (an overview pick,
@@ -6598,6 +6601,10 @@ impl WindowManager {
                 }
                 if focused != Some(self.modal_target(id)) {
                     self.apply_focus_raise(state, Some(id), false);
+                } else {
+                    // Hovering the window a strip navigation began on
+                    // chooses it over the selected one.
+                    self.cancel_strip_preview(state);
                 }
                 if let Some(delay) = auto_raise {
                     self.auto_raise = Some((id, now + delay));

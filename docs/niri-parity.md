@@ -54,11 +54,14 @@ selection (PaperWM's navigation,
 focused-column mark and a tabbed column's shown tab follow it, but the
 keyboard stays with the window you started on. Releasing Super focuses the
 selected window, and Escape goes back to the first one. Any other Super
-chord, a click or a touch focuses the selection first, then acts. If the
-selected window is minimized or leaves the workspace meanwhile, the selection
-falls back to the one before it. While the Super+Tab switcher is open, Super's
-release and Escape are the switcher's, and a wheel step focuses at once. niri
-has no such state: it focuses on every press.
+chord, a click, a touch, or a stylus or tablet button press focuses the
+selection first, then acts. Focus moving any other way (a window being
+activated, or hovered where focus follows the pointer) ends the navigation
+there, also on the window you started on. If the selected window is minimized
+or leaves the workspace meanwhile, the selection falls back to the one before
+it. While the Super+Tab switcher is open, Super's release and Escape are the
+switcher's, and a wheel step focuses at once. niri has no such state: it
+focuses on every press.
 
 Plain wheel and two-finger touchpad scrolling reach the window under the
 pointer in scroll mode, as in niri and GNOME

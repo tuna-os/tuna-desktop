@@ -14,12 +14,15 @@
 
 use std::os::unix::net::UnixStream;
 
+use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 use smithay::desktop::WindowSurface;
 use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
+use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::windows::{
     AxisStop, CenterFocusedColumn, FocusIndicator, LayoutMode, ManagerInput, MosaicOverflow,
     OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
@@ -4006,6 +4009,129 @@ fn strip_navigation_focuses_the_selection_when_the_starting_window_goes_away() {
         f.manager.reconcile(&mut f.comp.state);
         release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
         assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    }
+}
+
+/// Beta selected from alpha, with the view drawn where it settles: the
+/// stylus and the pointer hit what is drawn.
+fn beta_selected() -> ThreeFixture {
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.window_at((200.0, 400.0).into()), Some(f.id_a));
+    f
+}
+
+/// A stylus tip going down at `pos`, or one of its other presses.
+fn stylus_events(pos: (f64, f64)) -> [TabletEvent; 3] {
+    let tablet = TabletDescriptor {
+        name: "tablet".into(),
+        usb_id: None,
+        syspath: None,
+    };
+    let tool = TabletToolDescriptor {
+        tool_type: TabletToolType::Pen,
+        hardware_serial: 1,
+        hardware_id_wacom: 0,
+        capabilities: TabletToolCapabilities::empty(),
+    };
+    [
+        TabletEvent::Tip {
+            tablet: tablet.clone(),
+            tool: tool.clone(),
+            down: true,
+            pos: pos.into(),
+            time: 5000,
+        },
+        TabletEvent::Button {
+            tablet,
+            tool,
+            button: 0x14b, // BTN_STYLUS
+            pressed: true,
+            time: 5000,
+        },
+        TabletEvent::PadButton {
+            pad: TabletPadDescriptor {
+                name: "pad".into(),
+                syspath: None,
+                buttons: 1,
+                groups: Vec::new(),
+            },
+            button: 0,
+            pressed: true,
+            mode: None,
+            time: 5000,
+        },
+    ]
+}
+
+/// A stylus or pad press ends a navigation as a click does: Super's
+/// release must not take the focus from what was tapped.
+#[test]
+fn strip_navigation_commits_on_a_stylus_or_pad_press() {
+    // The tip on the starting window keeps the focus there.
+    let mut f = beta_selected();
+    let [tip, button, pad] = stylus_events((200.0, 400.0));
+    // Under the lock only the lock surface hears the stylus.
+    let lock = f.manager.surface_of(f.id_c).unwrap();
+    f.manager
+        .tablet_input(&mut f.comp.state, tip.clone(), Some(&lock));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    f.manager.tablet_input(&mut f.comp.state, tip, None);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // The other buttons focus nothing themselves; they act with the
+    // selected window focused.
+    for event in [button, pad] {
+        let mut f = beta_selected();
+        f.manager.tablet_input(&mut f.comp.state, event, None);
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    }
+
+    // A panel menu tapped with the stylus keeps the keyboard.
+    let mut f = beta_selected();
+    let (_conn, _queue, _client, _surface, _layer) =
+        shell_layer(&mut f.comp, "tuna-panel", KeyboardInteractivity::OnDemand);
+    let [tip, ..] = stylus_events((200.0, 100.0));
+    f.manager.tablet_input(&mut f.comp.state, tip, None);
+    let keyboard = f.comp.test_seat().get_keyboard().unwrap();
+    let held = keyboard.current_focus();
+    assert!(held.is_some());
+    assert!([f.id_a, f.id_b, f.id_c]
+        .into_iter()
+        .all(|id| f.manager.surface_of(id) != held));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(keyboard.current_focus(), held);
+}
+
+/// Activating or hovering the window a navigation began on ends it there,
+/// in view, as focus moving to any other window does.
+#[test]
+fn strip_navigation_ends_when_the_starting_window_is_chosen_again() {
+    // Activated: the shell, or the application's own xdg-activation.
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+
+    // Hovered, where focus follows the pointer.
+    for mode in [FocusMode::Sloppy, FocusMode::Mouse] {
+        let mut f = beta_selected();
+        f.manager.set_focus_policy(policy(mode));
+        hover(&mut f, 200.0, 400.0);
+        assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
     }
 }
 
