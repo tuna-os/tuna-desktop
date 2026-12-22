@@ -3,7 +3,7 @@
 //! live origin/epoch before displaying a challenge or applying a retired result.
 pub use crate::auth_owner::{MethodKind, Origin};
 use crate::pam_cancel::Cancellation;
-use crate::pam_helper::{Answer, Message, Style, Supervisor};
+use crate::pam_helper::{Answer, AnswerText, Message, Style, Supervisor};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -45,6 +45,10 @@ pub struct Challenge {
     pub binding: Binding,
     pub sequence: u32,
     pub messages: Vec<Message>,
+    /// GDM's choice list: the one message is its prompt and the answer the
+    /// key of one of these (key, label) pairs. Never from the private
+    /// helper, whose PAM messages carry no list.
+    pub choices: Option<Vec<(String, String)>>,
     pub response: ResponseHandle,
 }
 impl std::fmt::Debug for Challenge {
@@ -280,6 +284,37 @@ impl Relay {
     /// Publish one batch to the runtime and wait for its fresh answers, on the
     /// creator thread that owns the backend (the private helper's or GDM's).
     pub(crate) fn ask(&mut self, sequence: u32, messages: Vec<Message>) -> io::Result<Vec<Answer>> {
+        self.publish(sequence, messages, None)
+    }
+    /// [`Self::ask`] for GDM's choice list. An answer that is none of the
+    /// offered keys is an error, as an invalid batch is.
+    pub(crate) fn ask_choice(
+        &mut self,
+        sequence: u32,
+        prompt: String,
+        choices: Vec<(String, String)>,
+    ) -> io::Result<AnswerText> {
+        let message = Message {
+            index: 0,
+            style: Style::Visible,
+            text: prompt,
+        };
+        let answer = self
+            .publish(sequence, vec![message], Some(choices.clone()))?
+            .pop()
+            .and_then(|answer| answer.text)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if !choices.iter().any(|(key, _)| key == answer.as_str()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(answer)
+    }
+    fn publish(
+        &mut self,
+        sequence: u32,
+        messages: Vec<Message>,
+        choices: Option<Vec<(String, String)>>,
+    ) -> io::Result<Vec<Answer>> {
         let styles: Vec<_> = messages.iter().map(|message| message.style).collect();
         let (read, write) = UnixStream::pair()?;
         read.set_nonblocking(true)?;
@@ -292,6 +327,7 @@ impl Relay {
                 binding: self.binding,
                 sequence,
                 messages,
+                choices,
                 response: ResponseHandle {
                     binding: self.binding,
                     sequence,
@@ -399,7 +435,6 @@ impl Relay {
 mod tests {
     use super::*;
     use crate::pam_cancel::WakeFd;
-    use crate::pam_helper::AnswerText;
 
     #[test]
     fn owned_notice_source_and_current_shared_deadline_are_not_retirement() {

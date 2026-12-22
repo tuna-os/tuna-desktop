@@ -37,8 +37,10 @@
 //!   own, once that has held for [`MOVE_DEBOUNCE`], and returns when it is
 //!   restored and fits again.
 //! - While the user moves or resizes a window Mosaic waits; when the
-//!   grab ends it arranges again, so a dragged window drops back into
-//!   its place (drag to rearrange is a later slice).
+//!   grab ends it arranges again. A tiled window dropped with the pointer
+//!   over another's slot takes that slot in the order (#2033), which is
+//!   kept across relaunches ([`super::mosaic_order`]); dropped anywhere
+//!   else it goes back into its place.
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - Each output is laid out separately (#2036): its own work area, window
 //!   order and overflow, for the windows lying mostly on it. An unplugged
@@ -46,11 +48,13 @@
 //!   is plugged back in.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use smithay::utils::{IsAlive, Logical, Rectangle, Size};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
 
+use super::mosaic_order::SavedOrder;
 use super::{committed_size, SessionMode, WindowLayout, WindowManager};
 
 /// The smallest size Mosaic shrinks a window to, whatever smaller
@@ -109,6 +113,8 @@ pub(super) struct Mosaic {
     outputs: BTreeMap<String, OutputLayout>,
     /// The primary output's name at the last arrangement.
     primary: Option<String>,
+    /// The order the user's drags gave, by app, across relaunches.
+    saved: SavedOrder,
     /// An interactive move or resize held a refresh back: arrange again
     /// once it ends.
     held: bool,
@@ -130,8 +136,9 @@ pub(super) struct Mosaic {
 /// One output's layout.
 #[derive(Debug, Default)]
 struct OutputLayout {
-    /// Every window that has taken part here, oldest first: the layout
-    /// order. A window that moves to another output leaves it.
+    /// Every window that has taken part here, in layout order: oldest
+    /// first, until the user's drags change it. A window that moves to
+    /// another output leaves it.
     order: Vec<u64>,
     /// The tiles last arranged, with their recency ranks. The ranks hold
     /// while the tiles are otherwise the same, so that focusing a window
@@ -168,7 +175,9 @@ impl OutputLayout {
             ),
             (
                 "tiled",
-                serde_json::json!(last.map_or(&[][..], |l| &l.tiled)),
+                serde_json::json!(last
+                    .map(|l| l.tiled.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+                    .unwrap_or_default()),
             ),
             (
                 "overflow",
@@ -243,7 +252,8 @@ struct Inputs {
 #[derive(Debug, Clone)]
 struct Applied {
     work: Rect,
-    tiled: Vec<u64>,
+    /// The tiled windows and their slots, in layout order.
+    tiled: Vec<(u64, Rect)>,
     overflow: Vec<u64>,
     shrink: u32,
     /// Stashed transients in open order: id, slot, scale in permille.
@@ -286,6 +296,119 @@ impl WindowManager {
         self.mosaic.policy = policy;
         self.mosaic_forget_moves();
         eprintln!("tuna-compositor: mosaic overflow {}", policy.nick());
+    }
+
+    /// Keep the order the user's drags give at `path`, and follow the one
+    /// already there for windows that open from now on.
+    pub fn set_mosaic_order_store(&mut self, path: PathBuf) {
+        self.mosaic.saved = SavedOrder::attach(path);
+    }
+
+    /// Where the newcomer `id` joins an output's layout `order`, by the
+    /// user's order of the windows arranged with it (`beside`): ahead of
+    /// the first with a later place, else right behind the last with an
+    /// earlier one, else last.
+    fn mosaic_place(
+        &mut self,
+        id: u64,
+        order: &[u64],
+        beside: impl Fn(&Self, u64) -> bool,
+    ) -> usize {
+        let beside: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|other| beside(self, *other))
+            .collect();
+        if let Some(app) = self.model.window(id).and_then(|w| w.app_id.as_deref()) {
+            self.mosaic
+                .saved
+                .take(id, app, |other| beside.contains(&other));
+        }
+        let saved = &self.mosaic.saved;
+        let Some(own) = saved.rank(id) else {
+            return order.len();
+        };
+        let rank = |other: &u64| beside.contains(other).then(|| saved.rank(*other)).flatten();
+        order
+            .iter()
+            .position(|other| rank(other).is_some_and(|r| r > own))
+            .or_else(|| {
+                let earlier = order.iter().rposition(|other| rank(other).is_some());
+                earlier.map(|at| at + 1)
+            })
+            .unwrap_or(order.len())
+    }
+
+    /// The user dropped window `id` with the pointer at `point`: over
+    /// another tiled window's slot, it takes that slot in the order. The
+    /// next refresh applies it. The layout was held during the drag, so
+    /// both must still take part in it, and be in sight.
+    pub(super) fn mosaic_drop(&mut self, state: &State, id: u64, point: Point<f64, Logical>) {
+        if !self.mosaic_active() || self.overview_open {
+            return;
+        }
+        let workspace = self.model.active_workspace();
+        let outputs = state.output_slices();
+        // The output it now lies on: dropped on another one, it is not
+        // part of the arrangement there yet, and joins it as the newest.
+        let Some((output, _)) = self
+            .windows
+            .get(&id)
+            .and_then(|window| Self::output_of(window.geometry, &outputs))
+        else {
+            return;
+        };
+        let Some(layout) = self.mosaic.outputs.get(output) else {
+            return;
+        };
+        let (Some(last), Some(applied)) = (&layout.last, &layout.applied) else {
+            return;
+        };
+        if applied.workspace != workspace || self.mosaic_covered(workspace, output, &outputs) {
+            return;
+        }
+        let over = |slot: &Rect| {
+            let slot =
+                Rectangle::<i32, Logical>::new((slot.x, slot.y).into(), (slot.w, slot.h).into());
+            slot.to_f64().contains(point)
+        };
+        let Some((target, _)) = last.tiled.iter().find(|(_, slot)| over(slot)) else {
+            return;
+        };
+        if ![id, *target]
+            .iter()
+            .all(|id| self.mosaic_member(*id, workspace, output, &outputs))
+        {
+            return;
+        }
+        let Some(arranged) = mosaic_layout::drop_order(applied.work, &applied.tiles, id, *target)
+        else {
+            return;
+        };
+        // They share out the places they had; other workspaces' windows
+        // keep theirs.
+        let target = *target;
+        let mut next = arranged.iter().copied();
+        let Some(layout) = self.mosaic.outputs.get_mut(output) else {
+            return;
+        };
+        for place in &mut layout.order {
+            if arranged.contains(place) {
+                if let Some(id) = next.next() {
+                    *place = id;
+                }
+            }
+        }
+        // The workspace's minimized and maximized windows as well: they
+        // come back to their places.
+        let windows = self.mosaic.outputs[output]
+            .order
+            .iter()
+            .filter(|id| self.mosaic_beside(**id, workspace, output, &outputs))
+            .filter_map(|id| Some((*id, self.model.window(*id)?.app_id.clone()?)))
+            .collect();
+        self.mosaic.saved.remember(windows);
+        eprintln!("tuna-compositor: mosaic window {id} dropped on the slot of {target}");
     }
 
     fn mosaic_forget_moves(&mut self) {
@@ -374,18 +497,21 @@ impl WindowManager {
             .is_some_and(|(name, _)| name == output)
     }
 
+    /// Whether window `id`, in any state, is on `workspace` and `output`.
+    fn mosaic_beside(&self, id: u64, workspace: u32, output: &str, outputs: &Outputs) -> bool {
+        self.model
+            .window(id)
+            .is_some_and(|entry| entry.workspace == workspace || entry.on_all_workspaces)
+            && self.mosaic_on_output(id, output, outputs)
+    }
+
     /// Whether `id` takes part in the arrangement of `workspace` on
     /// `output`.
     fn mosaic_member(&self, id: u64, workspace: u32, output: &str, outputs: &Outputs) -> bool {
         let Some(window) = self.windows.get(&id) else {
             return false;
         };
-        let on_workspace = self
-            .model
-            .window(id)
-            .is_some_and(|entry| entry.workspace == workspace || entry.on_all_workspaces);
-        on_workspace
-            && self.mosaic_on_output(id, output, outputs)
+        self.mosaic_beside(id, workspace, output, outputs)
             && window.layout == WindowLayout::Floating
             && !window.unplaced
             && !window.minimized
@@ -549,11 +675,7 @@ impl WindowManager {
         self.windows
             .get(&id)
             .is_some_and(|window| !window.minimized && window.surface.alive())
-            && self.mosaic_on_output(id, output, outputs)
-            && self
-                .model
-                .window(id)
-                .is_some_and(|e| e.workspace == workspace || e.on_all_workspaces)
+            && self.mosaic_beside(id, workspace, output, outputs)
     }
 
     /// Whether any window covers the work area of `workspace` on `output`.
@@ -644,8 +766,17 @@ impl WindowManager {
     /// coming and going.
     fn mosaic_track_orders(&mut self, outputs: &Outputs) {
         let mut layouts = std::mem::take(&mut self.mosaic.outputs);
+        // Windows already laid out somewhere: on another output they are
+        // the newest, whatever place the user's drags gave their app.
+        let known: Vec<u64> = layouts
+            .values()
+            .flat_map(|layout| layout.order.iter().copied())
+            .collect();
         let windows = &self.windows;
         self.mosaic.own.retain(|id, _| windows.contains_key(id));
+        self.mosaic
+            .saved
+            .retain_windows(|id| windows.contains_key(&id));
         self.mosaic
             .requested
             .retain(|id, _| windows.contains_key(id));
@@ -667,7 +798,8 @@ impl WindowManager {
             connected || !layout.order.is_empty()
         });
         // Windows from an unplugged output come in that output's order,
-        // then the others, oldest first.
+        // then the others, oldest first. One that just opened takes the
+        // place the user's drags gave its app.
         let mut ids: Vec<u64> = windows.keys().copied().collect();
         ids.sort_unstable();
         let unplugged: Vec<u64> = layouts
@@ -683,7 +815,14 @@ impl WindowManager {
                 };
                 if !layout.order.contains(id) && self.mosaic_member(*id, workspace, output, outputs)
                 {
-                    layout.order.push(*id);
+                    let at = if known.contains(id) {
+                        layout.order.len()
+                    } else {
+                        self.mosaic_place(*id, &layout.order, |wm, other| {
+                            wm.mosaic_beside(other, workspace, output, outputs)
+                        })
+                    };
+                    layout.order.insert(at, *id);
                 }
             }
         }
@@ -816,7 +955,7 @@ impl WindowManager {
         if let Some(layout) = self.mosaic.outputs.get_mut(output) {
             layout.last = Some(Applied {
                 work,
-                tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
+                tiled: arranged.placed,
                 overflow: arranged.overflow,
                 shrink: arranged.shrink,
                 stash,
