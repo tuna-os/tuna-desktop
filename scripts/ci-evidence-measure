@@ -136,12 +136,18 @@ def list_jobs(get, run_id):
 
 
 def unique_jobs(jobs):
-    """Drop the copies a partial rerun lists of jobs it did not run again."""
+    """Drop the copies a partial rerun lists of jobs it did not run again. The
+    one created first is kept, whatever the listing order: a copy can carry a
+    later created_at, even one after the job's start."""
+    def age(job):
+        created = parse_time(job.get("created_at"))
+        return created is None, created or datetime.datetime.max.replace(tzinfo=UTC), job["id"]
+
     found = {}
     for job in jobs:
         timed = job.get("started_at") and job.get("completed_at")
         key = (job["name"], job["started_at"], job["completed_at"]) if timed else job["id"]
-        found.setdefault(key, job)
+        found[key] = min(found.get(key, job), job, key=age)
     return list(found.values())
 
 
@@ -440,7 +446,7 @@ DEFINITIONS = """\
 - **Job-minutes per run**: the known job durations summed over every attempt, divided by the runs read.
 - **Jobs per run**: skipped jobs, and jobs cancelled before they got a runner, are not counted here or in any other figure.
 - **Peak concurrent job slots**: the most jobs of this workflow running at once. `≥` marks a lower bound: some runs or job times were not available.
-- **Job queue wait**: from a job's creation to its start, over the jobs of all runs read; p50 is the median. It is not the whole delay of a run: jobs wait in parallel, and time before a job is created is not in it. A job with a missing time or a negative wait is left out, not counted as zero.
+- **Job queue wait**: from a job's creation to its start, over the jobs of all runs read; p50 is the median. It is not the whole delay of a run: jobs wait in parallel, and time before a job is created is not in it. A job that a partial rerun lists again counts once, from its earliest creation. A job with a missing time or a negative wait is left out, not counted as zero.
 - **Wall critical path**: first job start to last job end of a run, over every attempt. It is elapsed run time, not a dependency-graph calculation, and includes the wait before a rerun.
 - **Failure rate**: failed, timed-out and startup-failed runs over those plus successful runs, by latest attempt. Cancelled runs are counted separately and never as failures.
 - **Upload wall time per run**: the durations of a run's executed `actions/upload-artifact` steps, summed; median and p90 are over the runs that uploaded something. Uploads of parallel jobs overlap, so this is not a delay to the run.

@@ -141,6 +141,20 @@ class Listing(unittest.TestCase):
         copied = [job("a", id=1), job("a", id=2), job("b", id=3), job("b", 20, 30, id=4)]
         self.assertEqual([item["id"] for item in tool.unique_jobs(copied)], [1, 3, 4])
 
+    def test_the_original_of_a_copied_job_is_kept_in_any_listing_order(self):
+        original = job("a", 10, 20, id=1, created_at=clock(0), steps=[step()])
+        # A copy need not agree on anything but the name and the two run times.
+        copies = {"created later": {"created_at": clock(60)}, "created before the start": {"created_at": clock(5)},
+                  "no creation time": {"created_at": None}, "same creation time": {"created_at": clock(0)}}
+        for label, fields in copies.items():
+            copy = job("a", 10, 20, id=2, labels=(), **fields)
+            for listed in ([original, copy], [copy, original]):
+                with self.subTest(label, first=listed[0]["id"]):
+                    self.assertEqual(tool.unique_jobs(listed), [original])
+                    measured = scope([run(1)], {1: listed})
+                    self.assertEqual(measured["queue_wait_seconds"], {"n": 1, "median": 600, "p90": 600})
+                    self.assertEqual(measured["upload_seconds"]["hosted"]["steps"], 1)
+
 
 class Sampling(unittest.TestCase):
     def test_even_and_deterministic(self):
