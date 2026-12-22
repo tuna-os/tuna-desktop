@@ -151,6 +151,8 @@ CODE_OWNED = [
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
+    # G-MOSAIC-OUTPUTS, G-MOSAIC-HOTPLUG (#2036): Mosaic on several outputs.
+    ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
