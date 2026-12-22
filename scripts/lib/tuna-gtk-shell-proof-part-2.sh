@@ -263,13 +263,35 @@ while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; do
 [ -s "$HISTORY_FILE" ] || fail G-WELLBEING-BEDTIME "real-clock history did not resume"
 pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching and leaving bedtime, combined with a daily limit"
 
-# Parental session limits are exposed through the live wellbeing consumer,
-# without connecting this slice to authentication or logind Unlock.
+# Parental session limits reach the live wellbeing consumer over the system
+# bus, from AccountsService and malcontent-timerd stand-ins, without
+# connecting this slice to authentication or logind Unlock.
+MALCONTENT_CALLS="$ARTIFACTS/malcontent-calls"
+: >"$MALCONTENT_CALLS"
+malcontent_stub() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.tuna.Proof.Malcontent \
+        --object-path /org/tuna/Proof/Malcontent --method "org.tuna.Proof.Malcontent.$1" "$2" >/dev/null ||
+        fail G-WELLBEING-PARENTAL "the Malcontent stub refused $1 $2"
+}
+"$PY" "$ROOT/scripts/lib/tuna-malcontent-stub.py" "$MALCONTENT_CALLS" \
+    >"$ARTIFACTS/malcontent-stub.log" 2>&1 &
+MALCONTENT_STUB_PID=$!
+for _ in $(seq 1 20); do grep -q ready "$ARTIFACTS/malcontent-stub.log" 2>/dev/null && break; sleep 0.5; done
+grep -q ready "$ARTIFACTS/malcontent-stub.log" 2>/dev/null ||
+    fail G-WELLBEING-PARENTAL "the AccountsService/Malcontent stub did not start"
+# With limits off the shell reads the policy but never asks timerd.
+for _ in $(seq 1 30); do grep -q "SessionLimits.Get LimitType" "$MALCONTENT_CALLS" && break; sleep 0.5; done
+grep -q "SessionLimits.Get LimitType" "$MALCONTENT_CALLS" ||
+    fail G-WELLBEING-PARENTAL "the shell did not read the session limits from AccountsService"
 parental_deadline=$(( $(date +%s) + 120 ))
 parental_start_mark="$(log_mark)"
-printf '%s\n' "$parental_deadline" >"$TUNA_MALCONTENT_TIMER_STUB.tmp"
-mv "$TUNA_MALCONTENT_TIMER_STUB.tmp" "$TUNA_MALCONTENT_TIMER_STUB"
 wellbeing_clock "$((parental_deadline - 61))"
+malcontent_stub SetSessionEnd "$parental_deadline"
+sleep 1
+if grep -q "GetEstimatedTimes" "$MALCONTENT_CALLS"; then
+    fail G-WELLBEING-PARENTAL "the shell asked timerd for an estimate with session limits off"
+fi
+malcontent_stub SetLimitType 1
 log_wait "$parental_start_mark" "parental state Active unlock_allowed=true" 15 ||
     fail G-WELLBEING-PARENTAL "the live shell did not consume the Malcontent estimate"
 if tail -c +"$((parental_start_mark + 1))" "$LOG" | grep -q "parental-limit notice .* Time is almost up"; then
@@ -295,17 +317,51 @@ log_wait "$parental_reach_mark" "parental state ParentalLimitReached unlock_allo
 log_wait "$parental_reach_mark" "parental-limit notice $PARENTAL_NOTICE_ID updated urgency=high: Session time limit reached" 15 ||
     fail G-WELLBEING-PARENTAL "reaching the deadline did not update the warning notice"
 
-parental_extension=$((parental_deadline + 10000000))
-parental_extend_mark="$(log_mark)"
-printf '%s\n' "$parental_extension" >"$TUNA_MALCONTENT_TIMER_STUB.tmp"
-mv "$TUNA_MALCONTENT_TIMER_STUB.tmp" "$TUNA_MALCONTENT_TIMER_STUB"
+# Losing timerd never releases the reached limit; its return with an
+# extended estimate does.
+parental_absent_mark="$(log_mark)"
+malcontent_stub TimerPresent false
+log_wait "$parental_absent_mark" "malcontent-timerd is unavailable while session limits are enabled" 15 ||
+    fail G-WELLBEING-PARENTAL "losing timerd did not log the fallback"
+parental_second_deadline=$((parental_deadline + 300))
+malcontent_stub SetSessionEnd "$parental_second_deadline"
 wellbeing_clock "$((parental_deadline + 1))"
+sleep 2
+if tail -c +"$((parental_absent_mark + 1))" "$LOG" | grep -q "parental state \|parental notice $PARENTAL_NOTICE_ID removed"; then
+    fail G-WELLBEING-PARENTAL "losing timerd released the reached limit"
+fi
+parental_return_mark="$(log_mark)"
+malcontent_stub TimerPresent true
+log_wait "$parental_return_mark" "parental state Active unlock_allowed=true" 15 ||
+    fail G-WELLBEING-PARENTAL "timerd's return with an extended estimate did not clear the hard lock"
+log_wait "$parental_return_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
+    fail G-WELLBEING-PARENTAL "timerd's return did not remove the reached notice"
+
+# The extended limit is enforced too, and EstimatedTimesChanged extends it.
+parental_reach_mark="$(log_mark)"
+wellbeing_clock "$parental_second_deadline"
+log_wait "$parental_reach_mark" "parental-limit notice [0-9]* .*urgency=high: Session time limit reached" 15 ||
+    fail G-WELLBEING-PARENTAL "the extended limit was not reached"
+PARENTAL_NOTICE_ID="$(tail -c +"$((parental_reach_mark + 1))" "$LOG" |
+    sed -n 's/.*wellbeing: parental-limit notice \([0-9]*\) .*: Session time limit reached$/\1/p' | head -n1)"
+[ -n "$PARENTAL_NOTICE_ID" ] || fail G-WELLBEING-PARENTAL "the second reached notice has no id"
+parental_extend_mark="$(log_mark)"
+malcontent_stub SetSessionEnd "$((parental_second_deadline + 10000000))"
 log_wait "$parental_extend_mark" "parental state Active unlock_allowed=true" 15 ||
     fail G-WELLBEING-PARENTAL "the estimated-time extension did not clear the hard lock"
 log_wait "$parental_extend_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
     fail G-WELLBEING-PARENTAL "the extension did not remove the reached notice"
+
+# Limits off again before the stand-ins go, so later gates see none.
+parental_off_mark="$(log_mark)"
+malcontent_stub SetLimitType 0
+log_wait "$parental_off_mark" "parental state Disabled unlock_allowed=true" 15 ||
+    fail G-WELLBEING-PARENTAL "turning session limits off did not disable the parental source"
+kill "$MALCONTENT_STUB_PID" 2>/dev/null || true
+wait "$MALCONTENT_STUB_PID" 2>/dev/null || true
+MALCONTENT_STUB_PID=""
 wellbeing_clock_real
-pass G-WELLBEING-PARENTAL "the live shell warns across 60 seconds, reaches the parental hard-lock state, and clears it on a timer extension"
+pass G-WELLBEING-PARENTAL "over D-Bus the live shell warns across 60 seconds, reaches the parental hard-lock state, keeps it without timerd, and clears it on an extension"
 
 # Break reminders with correct timing: a 10 s eyesight interval shows the
 # OSD countdown, then the due notice; an idle user takes the break (fade

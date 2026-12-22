@@ -445,9 +445,12 @@
 #   G-WELLBEING-LIMIT a spent daily limit posts its high-urgency notice
 #                  (no 10 minute warning for a 10 s limit, as GNOME) and
 #                  requests grayscale, live; limit off removes it (#354)
-#   G-WELLBEING-PARENTAL a Malcontent timer stand-in is consumed by the
-#                  live shell: crossing 60 s warns, deadline reaches the
-#                  non-authenticating hard-lock state, and an extension clears it
+#   G-WELLBEING-PARENTAL the live shell follows AccountsService's session
+#                  limits and malcontent-timerd's estimate on the system bus
+#                  (stubs): timerd is asked only while limits are on, crossing
+#                  60 s warns, the deadline reaches the non-authenticating
+#                  hard-lock state, losing timerd keeps it, and an extension
+#                  clears it (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -1225,6 +1228,7 @@ COMPOSITOR_PID=""
 STUBS_PID=""
 CUPS_STUB_PID=""
 WWANLOC_STUB_PID=""
+MALCONTENT_STUB_PID=""
 SYSBUS_PID=""
 ACCEL_PID=""
 CAL_PID=""
@@ -1295,6 +1299,7 @@ cleanup() {
     if [ -n "$STUBS_PID" ]; then kill "$STUBS_PID" 2>/dev/null || true; fi
     if [ -n "$CUPS_STUB_PID" ]; then kill "$CUPS_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$WWANLOC_STUB_PID" ]; then kill "$WWANLOC_STUB_PID" 2>/dev/null || true; fi
+    if [ -n "$MALCONTENT_STUB_PID" ]; then kill "$MALCONTENT_STUB_PID" 2>/dev/null || true; fi
     if [ -n "$PROVIDER_PID" ]; then kill "$PROVIDER_PID" 2>/dev/null || true; fi
     if [ -n "$TRAY_PID" ]; then kill "$TRAY_PID" 2>/dev/null || true; fi
     # shellcheck disable=SC2086
@@ -2331,11 +2336,6 @@ mkdir -p "$ARTIFACTS/wellbeing"
 TUNA_WELLBEING_CLOCK="$ARTIFACTS/wellbeing/clock"
 rm -f "$TUNA_WELLBEING_CLOCK"
 export TUNA_WELLBEING_CLOCK
-# The parental-limit proof feeds estimated-time changes through this
-# instrumented file stand-in; ordinary sessions never honor this variable.
-TUNA_MALCONTENT_TIMER_STUB="$ARTIFACTS/wellbeing/malcontent-limit"
-rm -f "$TUNA_MALCONTENT_TIMER_STUB"
-export TUNA_MALCONTENT_TIMER_STUB
 # Only the ordinary complete clean source build can supply current-run media
 # provenance. Comparison binaries, installed/partial proofs and inherited shell
 # overrides remain useful diagnostics but cannot qualify canonical media.
