@@ -59,6 +59,8 @@ bridge yet.
 | Super+[ / Super+] | Strip mode: a lone window joins the bottom of the column on that side; a window sharing a column leaves it for a new column on that side (niri `consume-or-expel-window-left/right`) |
 | Super+, / Super+. | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`) |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
+| Super+Ctrl+F / Super+Ctrl+C | Strip mode: widen the focused column by what the other whole columns in view leave free / center those columns as a group (niri `expand-column-to-available-width` / `center-visible-columns`) |
+| Super+Ctrl+Shift+R / Super+Ctrl+R | Strip mode, in a shared column: step the window through the height presets / give it its automatic height back (niri `switch-preset-window-height` / `reset-window-height`) |
 | Super+wheel | Strip mode, mouse wheel only: right/left (or Shift+down/up) focuses the next/previous column, down/up the next/previous workspace (niri's default wheel binds); plain scrolling always reaches the window under the pointer |
 | Three-finger swipe | Strip mode, outside the overview: sideways moves the strip with momentum, snapping to a column edge and focusing the furthest whole column; up/down switches workspace. Four fingers, and every swipe outside strip mode, keep GNOME's gestures (`org.tuna.shell.strip touchpad-swipe`) |
 | Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge. The modifier follows `mouse-button-modifier` |

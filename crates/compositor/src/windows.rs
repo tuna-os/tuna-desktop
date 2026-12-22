@@ -578,6 +578,15 @@ enum StripInsert {
     Tile { column: usize, tile: usize },
 }
 
+/// Neighbouring strip columns whole in the view together.
+struct WholeColumns {
+    /// Strip x of the first one's leading edge.
+    start: i32,
+    /// From there to the last one's trailing edge, gaps between included.
+    span: i32,
+    count: usize,
+}
+
 /// One laid-out strip column: its id, screen x (view offset applied),
 /// width, and each member's y and height.
 #[derive(Debug, Clone, PartialEq)]
@@ -12720,17 +12729,17 @@ impl WindowManager {
             T_KEYCODE if !shift && !alt => {
                 self.take_or_drop(state, ctrl);
             }
-            // Cycle width presets (Alt: backwards), Shift for heights.
-            // niri `reset-window-height` (Ctrl+R) and
-            // `switch-preset-window-height` (Ctrl+Shift+R).
-            R_KEYCODE if ctrl => {
+            // niri `reset-window-height`; with Shift
+            // `switch-preset-window-height` (Alt: backwards).
+            R_KEYCODE if ctrl && (shift || !alt) => {
                 if shift {
                     self.cycle_tile_height(state, if alt { -1 } else { 1 });
-                } else if !alt {
+                } else {
                     self.reset_tile_height(state);
                 }
             }
-            R_KEYCODE => {
+            // Cycle width presets (Alt: backwards), Shift for heights.
+            R_KEYCODE if !ctrl => {
                 let direction = if alt { -1 } else { 1 };
                 if shift {
                     self.cycle_tile_height(state, direction);
@@ -12855,90 +12864,121 @@ impl WindowManager {
         true
     }
 
-    /// niri `reset-window-height`: every window of the focused shared
-    /// column goes back to sharing the height by weight.
+    /// niri `reset-window-height`: the focused window of a shared column
+    /// goes back to an automatic height; in a tabbed column every window
+    /// does, since the one with the fixed height may be hidden.
     fn reset_tile_height(&mut self, state: &mut State) -> bool {
         self.cancel_strip_pointer(state);
-        let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
         };
-        if columns[index].1.len() < 2 {
+        let (column, members) = &columns[index];
+        if members.len() < 2 {
             return false;
         }
-        for id in &columns[index].1 {
-            self.set_strip_height(*id, TileHeight::AUTO);
+        if self.strip_tabbed.contains(column) {
+            for id in members {
+                self.set_strip_height(*id, TileHeight::AUTO);
+            }
+        } else {
+            self.set_strip_height(focused, TileHeight::AUTO);
         }
         self.relayout_strip(state);
         true
     }
 
-    /// The columns whole in the view, as (index, start, width) with
-    /// `start` the strip x of the column's leading edge.
-    fn strip_visible_columns(
+    /// The run of columns whole in the view, a gap from each edge or
+    /// more, when the focused one (at `focused` in `columns`) is among
+    /// them. niri's column actions do nothing when it is not.
+    fn strip_whole_columns(
         &self,
         columns: &[(u64, Vec<u64>)],
+        focused: usize,
         work_w: i32,
-    ) -> Vec<(usize, i32, i32)> {
-        let offset = self.strip_offset().round() as i32;
+    ) -> Option<WholeColumns> {
+        let offset = self.strip_offset();
         let mut start = 0;
-        let mut visible = Vec::new();
+        let mut whole: Option<WholeColumns> = None;
+        let mut has_focused = false;
         for (index, (_, members)) in columns.iter().enumerate() {
             let width = self.strip_column_pixels(members, work_w);
-            let left = self.strip_gap + start - offset;
-            if left >= 0 && left + width <= work_w {
-                visible.push((index, start, width));
+            // The same bounds `follow_strip_column` scrolls to.
+            let right = f64::from(start + width + 2 * self.strip_gap - work_w);
+            if f64::from(start) >= offset && right <= offset {
+                has_focused |= index == focused;
+                let run = whole.get_or_insert(WholeColumns {
+                    start,
+                    span: 0,
+                    count: 0,
+                });
+                run.span = start + width - run.start;
+                run.count += 1;
             }
             start += width + self.strip_gap;
         }
-        visible
+        whole.filter(|_| has_focused)
     }
 
     /// niri `expand-column-to-available-width`: the focused column takes
-    /// the width the other whole columns in view leave free.
+    /// the width the other whole columns leave, and the view moves to the
+    /// leftmost of them so that all stay whole. With no other whole
+    /// column, or with the focused column always centered, it becomes full
+    /// width, which Super+F undoes.
     fn expand_column_to_available_width(&mut self, state: &mut State) -> bool {
         self.cancel_strip_pointer(state);
         let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
         };
-        let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
+        if self.strip_column_width(focused).full {
+            return false;
+        }
+        if self.center_focused_column == CenterFocusedColumn::Always {
+            return self.set_strip_column_full_width(state, focused, true);
+        }
+        let work_w = Self::work_area(state).size.w;
+        let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
             return false;
         };
-        let work_w = Self::work_area(state).size.w;
-        let others: i32 = self
-            .strip_visible_columns(&columns, work_w)
-            .iter()
-            .filter(|(visible, ..)| *visible != index)
-            .map(|(_, _, width)| width + self.strip_gap)
-            .sum();
-        let next = (work_w - 2 * self.strip_gap - others).max(MIN_WINDOW_SIZE.0);
+        let available = work_w - 2 * self.strip_gap - whole.span;
+        if available <= 0 {
+            return false;
+        }
+        if whole.count == 1 {
+            return self.set_strip_column_full_width(state, focused, true);
+        }
+        let (column, members) = &columns[index];
+        let next = self.strip_column_pixels(members, work_w) + available;
         self.strip_widths.insert(
-            column,
+            *column,
             ColumnWidth {
                 preset: None,
                 fixed: Some(next),
                 full: false,
             },
         );
+        self.set_strip_offset(f64::from(whole.start));
+        // The client's maximum width can leave the strip shorter.
         self.follow_focus(state);
         self.relayout_strip(state);
         true
     }
 
     /// niri `center-visible-columns`: scroll so the columns whole in view
-    /// sit centered together, as far as the strip's ends allow. Without
-    /// any, the focused column is centered.
+    /// sit centered together, as far as the strip's ends allow. A focused
+    /// column that is always centered stays where it is.
     fn center_visible_columns(&mut self, state: &mut State) -> bool {
-        let Some((_, _, columns, ..)) = self.strip_focus_columns() else {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
             return false;
         };
+        if self.center_focused_column == CenterFocusedColumn::Always {
+            return false;
+        }
         let work_w = Self::work_area(state).size.w;
-        let visible = self.strip_visible_columns(&columns, work_w);
-        let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
-            return self.center_focused_column(state);
+        let Some(whole) = self.strip_whole_columns(&columns, index, work_w) else {
+            return false;
         };
-        self.cancel_strip_pointer(state);
-        let span = last.1 + last.2 - first.1;
-        let centered = self.center_strip_offset(first.1, span, work_w);
+        let centered = self.center_strip_offset(whole.start, whole.span, work_w);
         self.set_strip_offset(centered.clamp(0.0, self.strip_max_offset(state)));
         self.relayout_strip(state);
         true
