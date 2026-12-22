@@ -320,8 +320,11 @@ class Journey:
         while self.clock() < deadline:
             try:
                 greeter = self._run("greeter")
-                if self.greeter_ready(greeter) and (not_boot is None
-                                                    or greeter.get("boot_id") not in (None, "", not_boot)):
+                # A running tuna-greeter can be seconds from its first frame
+                # (run 51176861530: 5 s), and keys sent before it are lost.
+                shown = greeter.get("greeter_kind") != TUNA_GREETER or greeter.get("greeter_page")
+                if shown and self.greeter_ready(greeter) and (
+                        not_boot is None or greeter.get("boot_id") not in (None, "", not_boot)):
                     self._receipt(f"{step}-greeter", greeter)
                     self.greeter_kind = greeter.get("greeter_kind")
                     return greeter
