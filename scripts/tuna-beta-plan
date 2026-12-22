@@ -13,9 +13,11 @@ $GITHUB_STEP_SUMMARY). docs/release.md "Automatic betas" is the contract:
      Release. A final vX.Y.Z ends the automatic track: the next series is a
      maintainer's call.
   2. Candidate: the newest commit on main with a successful nested-stress
-     run (stress.yml, schedule or dispatch) and whose latest completed ci run
-     (push, schedule or dispatch) succeeded with ci-gate green: ADR 0008's
-     "green main CI at the tagged commit, including nested stress".
+     run (stress.yml, schedule or dispatch) and whose latest full ci run
+     (push, schedule or dispatch; parity-ledger passed) succeeded with ci-gate
+     green, with no failed ci run after it: ADR 0008's "green main CI at the
+     tagged commit, including nested stress". A light push and a skipped
+     nightly are not full runs: they prove no lane and hold no frames.
   3. A user-facing change since the last tag: crates/, share/, packaging/,
      third-party/, Cargo.toml, Cargo.lock or scripts/tuna-release, without
      Markdown, tests/ or benches/, in a first-parent commit with no
@@ -124,17 +126,18 @@ def green_ci(sha: str, repo: str) -> tuple[bool, str]:
     for latest in done:
         if latest["conclusion"] != "success":
             return False, f"ci run {latest['id']} is {latest['conclusion']}"
-        jobs = gh_json("api", f"repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100")["jobs"]
-        # A nightly skipped because an earlier run passed (ci.yml's gate job)
-        # tested nothing and has no artifacts: judge the earlier run.
-        if not (latest["event"] == "schedule"
-                and any(j["name"] == "check" and j["conclusion"] == "skipped" for j in jobs)):
-            break
-    else:
-        return False, "only skipped nightly ci runs"
-    if not any(j["name"] == "ci-gate" and j["conclusion"] == "success" for j in jobs):
-        return False, f"ci run {latest['id']} has no green ci-gate"
-    return True, str(latest["id"])
+        pages = gh_json("api", "--paginate", "--slurp",
+                        f"repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100")
+        passed = {j["name"] for page in pages for j in page["jobs"] if j["conclusion"] == "success"}
+        # A batched light push and a skipped nightly are green without the
+        # proof lanes or their artifacts: judge the full run before them, by
+        # the test ci.yml's nightly step uses.
+        if "parity-ledger" not in passed:
+            continue
+        if "ci-gate" not in passed:
+            return False, f"ci run {latest['id']} has no green ci-gate"
+        return True, str(latest["id"])
+    return False, "no ci run passed the full battery"
 
 
 def review_state(sha: str, tag: str) -> str:

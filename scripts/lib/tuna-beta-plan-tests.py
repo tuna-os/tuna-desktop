@@ -53,30 +53,55 @@ class UserFacing(unittest.TestCase):
 
 
 class GreenCi(unittest.TestCase):
+    # Jobs that succeeded in each kind of run. Skipped jobs are listed too.
+    FULL = {"check", "parity-ledger", "ci-gate"}
+    LIGHT = {"check", "ci-gate"}  # a batched push (#2062)
+    SKIPPED = {"ci-gate"}  # a nightly whose commit already passed (#2105)
+
     def green(self, *runs):
-        """runs, newest first: (id, event, conclusion, check's conclusion)."""
+        """runs, newest first: (id, event, conclusion, jobs that succeeded)."""
         listed = [{"id": i, "event": event, "status": "completed", "conclusion": conclusion,
                    "created_at": f"2026-12-22T{23 - n:02}:00:00Z"}
                   for n, (i, event, conclusion, _) in enumerate(runs)]
-        jobs = {str(i): [{"name": "check", "conclusion": check}, {"name": "ci-gate", "conclusion": "success"}]
-                for i, _, _, check in runs}
+        jobs = {str(i): [{"name": name, "conclusion": "success" if name in passed else "skipped"}
+                         for name in ("check", "ci-gate", "parity-ledger")]
+                for i, _, _, passed in runs}
 
-        def gh_json(_, path):
-            return {"workflow_runs": listed} if "/workflows/" in path else {"jobs": jobs[path.split("/")[5]]}
+        def gh_json(*args):
+            path = args[-1]
+            if "/workflows/" in path:
+                return {"workflow_runs": listed}
+            rows = jobs[path.split("/")[5]]
+            if "--slurp" in args:  # every page; without it, only the first
+                return [{"jobs": rows[:2]}, {"jobs": rows[2:]}]
+            return {"jobs": rows[:2]}
         with mock.patch.object(plan, "gh_json", gh_json):
             return plan.green_ci("a" * 40, "o/r")
 
     def test_a_skipped_nightly_yields_to_the_run_it_relied_on(self):
         # It proved nothing itself and holds no artifacts to review (#2105).
-        self.assertEqual(self.green((2, "schedule", "success", "skipped"), (1, "push", "success", "success")),
-                         (True, "1"))
-        self.assertFalse(self.green((2, "schedule", "success", "skipped"), (1, "push", "failure", "success"))[0])
-        self.assertFalse(self.green((2, "schedule", "success", "skipped"))[0])
+        nightly = (3, "schedule", "success", self.SKIPPED)
+        self.assertEqual(self.green(nightly, (1, "push", "success", self.FULL)), (True, "1"))
+        self.assertFalse(self.green(nightly, (1, "push", "failure", self.LIGHT))[0])
+        self.assertFalse(self.green(nightly)[0])
+
+    def test_a_light_push_is_never_the_run_to_review(self):
+        # Its ci-gate is green, but it ran no proof lane.
+        nightly = (3, "schedule", "success", self.SKIPPED)
+        light = (2, "push", "success", self.LIGHT)
+        full = (1, "workflow_dispatch", "success", self.FULL)
+        self.assertEqual(self.green(nightly, light, full), (True, "1"))
+        self.assertEqual(self.green(light, full), (True, "1"))
+        self.assertFalse(self.green(nightly, light)[0])
+        self.assertFalse(self.green(light)[0])
+
+    def test_a_full_run_still_needs_a_green_ci_gate(self):
+        self.assertFalse(self.green((1, "push", "success", self.FULL - {"ci-gate"}))[0])
 
     def test_a_nightly_that_ran_still_counts(self):
-        self.assertEqual(self.green((2, "schedule", "success", "success"), (1, "push", "success", "success")),
-                         (True, "2"))
-        self.assertFalse(self.green((2, "schedule", "failure", "success"), (1, "push", "success", "success"))[0])
+        push = (1, "push", "success", self.FULL)
+        self.assertEqual(self.green((2, "schedule", "success", self.FULL), push), (True, "2"))
+        self.assertFalse(self.green((2, "schedule", "failure", self.LIGHT), push)[0])
 
 
 if __name__ == "__main__":

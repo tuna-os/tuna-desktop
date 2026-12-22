@@ -1382,7 +1382,7 @@ class ScheduleGate(unittest.TestCase):
         self.workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         self.jobs = self.workflow["jobs"]
 
-    def nightly(self, gate_skip, runs="", ledger="", fail=""):
+    def nightly(self, gate_skip, runs="", ledger="", fail="", event="schedule"):
         """Run select-lanes' nightly step with a stub gh; return its skip output."""
         step = next(s for s in self.jobs["select-lanes"]["steps"] if s.get("id") == "nightly")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1396,6 +1396,7 @@ class ScheduleGate(unittest.TestCase):
             env = {"PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output),
                    "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")), "GITHUB_SHA": "a" * 40,
                    "REPO": "o/r", "GATE_SKIP": gate_skip, "CALLS": str(calls),
+                   "GITHUB_EVENT_NAME": event,
                    "RUNS": runs, "LEDGER": ledger, "FAIL": fail}
             subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, check=True,
                            capture_output=True, text=True)
@@ -1419,10 +1420,16 @@ class ScheduleGate(unittest.TestCase):
                              "${{ !cancelled() && needs.select-lanes.outputs.skip != 'true' }}", name)
 
     def test_a_run_the_gate_does_not_skip_asks_nothing(self):
-        # Every push, pull request, merge group and dispatch, and a gate
-        # that failed (no output).
+        # A nightly the gate lets run, and a gate that failed (no output).
         for value in ("false", ""):
             self.assertEqual(self.nightly(value, runs="1\n", ledger="2\n"), ("skip=false", ""))
+
+    def test_only_a_schedule_honours_the_gate(self):
+        # The gate is another repository's workflow at @main: a skip it
+        # wrongly gives any other event must not reach the jobs.
+        for event in ("push", "pull_request", "merge_group", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertEqual(self.nightly("true", runs="1\n", ledger="2\n", event=event), ("skip=false", ""))
 
     def test_only_a_passed_full_battery_skips_the_nightly(self):
         self.assertEqual(self.nightly("true", runs="1\n", ledger="2\n")[0], "skip=true")
@@ -1442,15 +1449,20 @@ class ScheduleGate(unittest.TestCase):
         gate = self.jobs["ci-gate"]
         expression = re.search(r"jq -e '([^']+)'", gate["steps"][0]["run"]).group(1)
 
-        def passes(skip, **results):
+        def passes(skip, event="schedule", **results):
             needs = {name: {"result": "success", "outputs": {}} for name in gate["needs"]}
             needs["select-lanes"]["outputs"] = {"skip": skip, "core_apps": "false"}
             for name, result in results.items():
                 needs[name.replace("_", "-")]["result"] = result
             return subprocess.run(["jq", "-e", expression], input=json.dumps(needs), text=True,
+                                  env={**os.environ, "GITHUB_EVENT_NAME": event},
                                   capture_output=True).returncode == 0
         skipped = dict(check="skipped", check_scripts="skipped", check_lint="skipped")
         self.assertTrue(passes("true", **skipped))
+        for event in ("push", "pull_request", "merge_group", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertFalse(passes("true", event, **skipped))
+                self.assertTrue(passes("false", event))
         self.assertFalse(passes("false", **skipped))
         self.assertFalse(passes("true", check="failure"))
         self.assertFalse(passes("false", gate="failure"))

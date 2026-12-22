@@ -89,7 +89,9 @@ jobs:
       # group's (the same commit main becomes) and a light push's ran only the
       # fast battery. Skip the nightly only when a main battery passed in
       # full: parity-ledger succeeds only after every lane it reads did. Any
-      # API failure runs the nightly.
+      # API failure runs the nightly. Only a schedule honours the gate, which
+      # is another repository's workflow at @main: whatever it outputs, every
+      # other event runs its jobs.
       - name: Skip a nightly whose commit already passed the full battery
         id: nightly
         env:
@@ -98,7 +100,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           SKIP=false
-          if [ "$GATE_SKIP" = true ]; then
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$GATE_SKIP" = true ]; then
             PASSED=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
               --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch") | .id') || PASSED=""
             for run in $PASSED; do
@@ -235,7 +237,8 @@ jobs:
           fi
 
   # skip=true only on a schedule whose commit already has a successful ci run;
-  # every other event, and a failed query, gives false. It runs on every event:
+  # every other event, and a failed query, gives false (select-lanes' nightly
+  # step ignores it on any other event anyway). It runs on every event:
   # a skipped need would skip every lane below it.
   gate:
     permissions:
@@ -4544,7 +4547,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and (.["select-lanes"].outputs.skip == "true" or (.check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success")) and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and ((env.GITHUB_EVENT_NAME == "schedule" and .["select-lanes"].outputs.skip == "true") or (.check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success")) and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
