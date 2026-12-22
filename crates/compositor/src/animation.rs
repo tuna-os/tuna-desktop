@@ -52,93 +52,174 @@ fn interpolate(from: Rect, to: Rect, p: f64) -> Rect {
     )
 }
 
-/// The window-movement and window-resize animations (niri's springs, 800/1/0.0001,
-/// unless set otherwise) on a strip window's position and size: columns move and widen, and
-/// windows inside a shared column move and change height.
+/// One track and the seconds it has run. Every axis has its own clock: an
+/// easing whose target did not change must not start over with the others.
+#[derive(Debug, Clone, Copy)]
+struct Axis {
+    track: Track,
+    elapsed: f64,
+}
+impl Axis {
+    fn new(animation: Animation, from: f64, to: f64, velocity: f64) -> Self {
+        Self {
+            track: Track::new(animation, from, to, velocity),
+            elapsed: 0.0,
+        }
+    }
+    fn value(&self) -> f64 {
+        self.track.value_at(self.elapsed)
+    }
+    fn velocity(&self) -> f64 {
+        self.track.velocity_at(self.elapsed)
+    }
+    fn running(&self) -> bool {
+        !self.track.done_at(self.elapsed)
+    }
+}
+
+/// A rectangle's x, y, width and height.
+fn axes(rect: Rect) -> [f64; 4] {
+    [rect.loc.x, rect.loc.y, rect.size.w, rect.size.h].map(f64::from)
+}
+
+/// The nearest drawable rectangle.
+fn rounded(axes: [f64; 4]) -> Rect {
+    let [x, y, width, height] = axes.map(f64::round);
+    Rect::new(
+        (x as i32, y as i32).into(),
+        (width.max(1.0) as i32, height.max(1.0) as i32).into(),
+    )
+}
+
+/// The animation of each axis: position moves, size resizes.
+fn animations(settings: &AnimationSettings) -> [Animation; 4] {
+    let (movement, resize) = (settings.window_movement, settings.window_resize);
+    [movement, movement, resize, resize]
+}
+
+/// The window-movement and window-resize animations (niri's springs,
+/// 800/1/0.0001, unless set otherwise) on a strip window's position and
+/// size: columns move and widen, and windows inside a shared column move
+/// and change height.
 #[derive(Debug, Clone, Copy)]
 pub struct ColumnSpring {
     pub to: Rect,
-    x: Track,
-    y: Track,
-    width: Track,
-    height: Track,
-    elapsed: f64,
-    movement: Animation,
-    resize: Animation,
+    axes: [Axis; 4],
+    animations: [Animation; 4],
 }
 impl ColumnSpring {
-    fn springs(&self) -> [&Track; 4] {
-        [&self.x, &self.y, &self.width, &self.height]
-    }
     pub(crate) fn running(&self) -> bool {
-        self.springs()
-            .iter()
-            .any(|spring| !spring.done_at(self.elapsed))
+        self.axes.iter().any(Axis::running)
     }
     pub fn new(from: Rect, to: Rect) -> Self {
         Self::with_settings(from, to, &AnimationSettings::default())
     }
     pub fn with_settings(from: Rect, to: Rect, settings: &AnimationSettings) -> Self {
-        Self::animated(from, to, settings.window_movement, settings.window_resize)
+        Self::animated(from, to, animations(settings))
     }
-    fn animated(from: Rect, to: Rect, movement: Animation, resize: Animation) -> Self {
-        let track =
-            |animation, a: i32, b: i32| Track::new(animation, f64::from(a), f64::from(b), 0.0);
+    fn animated(from: Rect, to: Rect, animations: [Animation; 4]) -> Self {
+        let (start, end) = (axes(from), axes(to));
         Self {
             to,
-            x: track(movement, from.loc.x, to.loc.x),
-            y: track(movement, from.loc.y, to.loc.y),
-            width: track(resize, from.size.w, to.size.w),
-            height: track(resize, from.size.h, to.size.h),
-            elapsed: 0.0,
-            movement,
-            resize,
+            axes: std::array::from_fn(|i| Axis::new(animations[i], start[i], end[i], 0.0)),
+            animations,
         }
     }
     /// Take new settings from the next target on.
     pub fn set_settings(&mut self, settings: &AnimationSettings) {
-        self.movement = settings.window_movement;
-        self.resize = settings.window_resize;
+        self.animations = animations(settings);
     }
+    /// Head for `to`. An axis whose target stays the same runs on.
     pub fn retarget(&mut self, to: Rect) {
-        if to == self.to {
-            return;
+        for ((axis, target), animation) in self.axes.iter_mut().zip(axes(to)).zip(self.animations) {
+            if axis.track.to() != target {
+                *axis = Axis::new(animation, axis.value(), target, axis.velocity());
+            }
         }
-        let elapsed = self.elapsed;
-        let restart = |animation, track: &Track, target: i32| {
-            Track::new(
-                animation,
-                track.value_at(elapsed),
-                f64::from(target),
-                track.velocity_at(elapsed),
-            )
-        };
-        self.x = restart(self.movement, &self.x, to.loc.x);
-        self.y = restart(self.movement, &self.y, to.loc.y);
-        self.width = restart(self.resize, &self.width, to.size.w);
-        self.height = restart(self.resize, &self.height, to.size.h);
         self.to = to;
-        self.elapsed = 0.0;
     }
     pub fn step(&mut self, dt: f64, enabled: bool) -> bool {
-        self.elapsed += dt.max(0.0);
+        for axis in &mut self.axes {
+            axis.elapsed += dt.max(0.0);
+        }
         if !enabled || !self.running() {
-            *self = Self::animated(self.to, self.to, self.movement, self.resize);
+            *self = Self::animated(self.to, self.to, self.animations);
             false
         } else {
             true
         }
     }
     pub fn value(&self) -> Rect {
-        let at = |spring: &Track| spring.value_at(self.elapsed).round();
-        Rect::new(
-            (at(&self.x) as i32, at(&self.y) as i32).into(),
-            (
-                at(&self.width).max(1.0) as i32,
-                at(&self.height).max(1.0) as i32,
+        rounded(self.axes.map(|axis| axis.value()))
+    }
+}
+
+/// The mark on the focused window. It is drawn at that window's column
+/// plus an offset that runs out, so a column that is itself moving never
+/// restarts it: it lands one animation after the focus change, and stays
+/// on the column from then on.
+#[derive(Debug, Clone, Copy)]
+pub struct FocusMark {
+    /// The window it marks.
+    pub id: u64,
+    offset: [Axis; 4],
+    /// Where it was at the last step, and how fast it moved: the start
+    /// of its way to the next window, when this one may be gone.
+    shown: [f64; 4],
+    velocity: [f64; 4],
+}
+impl FocusMark {
+    /// The mark at rest on window `id`'s `column`.
+    pub fn on(id: u64, column: &ColumnSpring) -> Self {
+        let mut mark = Self {
+            id,
+            offset: [Axis::new(Animation::Off, 0.0, 0.0, 0.0); 4],
+            shown: [0.0; 4],
+            velocity: [0.0; 4],
+        };
+        mark.step(0.0, column, true);
+        mark
+    }
+    /// Head for window `id`'s `column` from where the mark is now.
+    pub fn retarget(&mut self, id: u64, column: &ColumnSpring, settings: &AnimationSettings) {
+        if self.id == id {
+            return;
+        }
+        let animations = animations(settings);
+        self.id = id;
+        self.offset = std::array::from_fn(|i| {
+            Axis::new(
+                animations[i],
+                self.shown[i] - column.axes[i].value(),
+                0.0,
+                self.velocity[i] - column.axes[i].velocity(),
             )
-                .into(),
-        )
+        });
+    }
+    /// Advance `dt` seconds toward `column`, which has already been
+    /// stepped. True while the mark is still on its way.
+    pub fn step(&mut self, dt: f64, column: &ColumnSpring, enabled: bool) -> bool {
+        for axis in &mut self.offset {
+            axis.elapsed += dt.max(0.0);
+        }
+        let running = enabled && self.running();
+        if !running {
+            self.offset = [Axis::new(Animation::Off, 0.0, 0.0, 0.0); 4];
+        }
+        self.shown = self.at(column);
+        self.velocity =
+            std::array::from_fn(|i| column.axes[i].velocity() + self.offset[i].velocity());
+        running
+    }
+    pub(crate) fn running(&self) -> bool {
+        self.offset.iter().any(Axis::running)
+    }
+    fn at(&self, column: &ColumnSpring) -> [f64; 4] {
+        std::array::from_fn(|i| column.axes[i].value() + self.offset[i].value())
+    }
+    /// Where it was drawn at the last step.
+    pub fn value(&self) -> Rect {
+        rounded(self.shown)
     }
 }
 
@@ -232,5 +313,72 @@ mod tests {
         assert_eq!((shown.loc.x, shown.size.w), (16, 616));
         assert!(!animation.step(0.5, true));
         assert_eq!(animation.value(), below);
+    }
+
+    #[test]
+    fn a_new_size_or_position_does_not_restart_the_other_axes() {
+        use crate::animation_settings::AnimationKeys;
+        let settings = |movement: &str, resize: &str| {
+            let keys = AnimationKeys {
+                window_movement: movement.into(),
+                window_resize: resize.into(),
+                ..Default::default()
+            };
+            AnimationSettings::from_keys(&keys).0
+        };
+        let linear = "easing duration-ms=250 curve=linear";
+        let at = |x: i32, y: i32, w: i32, h: i32| Rect::new((x, y).into(), (w, h).into());
+
+        // A resize 200 ms into a move: the move still lands at 250 ms.
+        let mut animation = ColumnSpring::with_settings(
+            at(0, 0, 600, 700),
+            at(1000, 500, 600, 700),
+            &settings(linear, "off"),
+        );
+        assert!(animation.step(0.2, true));
+        animation.retarget(at(1000, 500, 900, 300));
+        assert_eq!(animation.value(), at(800, 400, 900, 300));
+        assert!(animation.step(0.025, true));
+        assert_eq!(animation.value(), at(900, 450, 900, 300));
+        assert!(!animation.step(0.025, true));
+        assert_eq!(animation.value(), at(1000, 500, 900, 300));
+
+        // A move late in a resize leaves the resize alone, and a new x
+        // leaves y alone.
+        let both = settings(linear, linear);
+        let mut animation =
+            ColumnSpring::with_settings(at(0, 0, 500, 700), at(0, 500, 1000, 200), &both);
+        assert!(animation.step(0.2, true));
+        animation.retarget(at(1000, 500, 1000, 200));
+        assert!(animation.step(0.05, true));
+        assert_eq!(animation.value(), at(200, 500, 1000, 200));
+        assert!(!animation.step(0.2, true));
+        assert_eq!(animation.value(), at(1000, 500, 1000, 200));
+    }
+
+    #[test]
+    fn a_sprung_focus_mark_keeps_its_speed_when_focus_moves_on() {
+        let settings = AnimationSettings::default();
+        let column = |x| ColumnSpring::new(rect(x, 600), rect(x, 600));
+        let mut mark = FocusMark::on(1, &column(0));
+        assert!(!mark.running());
+        mark.retarget(2, &column(1000), &settings);
+        assert_eq!(mark.value(), rect(0, 600));
+        assert!(mark.step(0.05, &column(1000), true));
+        let (shown, speed) = (mark.value(), mark.velocity[0]);
+        assert!(shown.loc.x > 0 && shown.loc.x < 1000 && speed > 0.0);
+
+        // On to a column that is itself moving: no jump in place or speed.
+        let mut moving = ColumnSpring::new(rect(3000, 600), rect(2000, 600));
+        assert!(moving.step(0.05, true));
+        mark.retarget(3, &moving, &settings);
+        assert!(mark.step(0.0, &moving, true));
+        assert_eq!(mark.value(), shown);
+        assert!((mark.velocity[0] - speed).abs() < 1e-6);
+
+        // Without motion it is on its column at once.
+        moving.step(0.0, false);
+        assert!(!mark.step(0.0, &moving, false));
+        assert_eq!(mark.value(), rect(2000, 600));
     }
 }

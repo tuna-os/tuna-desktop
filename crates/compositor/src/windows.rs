@@ -998,9 +998,9 @@ pub struct WindowManager {
     taken: Vec<u64>,
     /// `org.gnome.desktop.a11y.interface high-contrast`.
     high_contrast: bool,
-    /// The PaperWM-style selection: the window it marks and its spring in
-    /// strip coordinates (the columns' own, before the view's offset).
-    selection: Option<(u64, crate::animation::ColumnSpring)>,
+    /// The PaperWM-style selection, in strip coordinates (the columns'
+    /// own, before the view's offset).
+    selection: Option<crate::animation::FocusMark>,
     /// Layouts chosen from the keyboard, for the runtime to write back to
     /// `org.tuna.shell.wm layout-mode` so the choice persists.
     mode_writes: Vec<LayoutMode>,
@@ -2642,6 +2642,16 @@ impl WindowManager {
         (requested.0.clamp(x.0, x.1), requested.1.clamp(y.0, y.1))
     }
 
+    /// Where strip coordinate `x` of window `id` is drawn. The layout may
+    /// round the view offset another way than drawing does; at rest a
+    /// window is drawn exactly where it was laid out.
+    fn strip_drawn_x(&self, id: u64, x: i32) -> i32 {
+        let rounding = (self.strip_offset().round() as i32)
+            .saturating_sub(self.strip_column_layout_offset(id));
+        x.saturating_add(rounding)
+            .saturating_sub(self.strip_shown.round() as i32)
+    }
+
     fn strip_shifted(
         &self,
         id: u64,
@@ -2650,10 +2660,7 @@ impl WindowManager {
         if self.mode == SessionMode::Scroll && self.window_layout(id) == Some(WindowLayout::Strip) {
             if let Some(animation) = self.column_animations.get(&id) {
                 geometry = animation.value();
-                geometry.loc.x = geometry
-                    .loc
-                    .x
-                    .saturating_sub(self.strip_shown.round() as i32);
+                geometry.loc.x = self.strip_drawn_x(id, geometry.loc.x);
             } else {
                 geometry.loc.x = geometry
                     .loc
@@ -9315,7 +9322,7 @@ impl WindowManager {
     }
 
     /// Where the strip view is drawn this frame; equals
-    /// [`strip_offset`](Self::strip_offset) once the spring settles.
+    /// [`strip_offset`](Self::strip_offset) once its animation settles.
     pub fn strip_view(&self) -> f64 {
         self.strip_shown
     }
@@ -9496,57 +9503,52 @@ impl WindowManager {
         std::mem::take(&mut self.position_writes)
     }
 
-    /// The focused strip window and where its column is now, in strip
-    /// coordinates; `None` when nothing in the strip holds the focus.
-    fn selection_target(&self) -> Option<(u64, Rectangle<i32, Logical>)> {
+    /// The focused strip window and its column's motion; `None` when
+    /// nothing in the strip holds the focus.
+    fn selection_target(&self) -> Option<(u64, crate::animation::ColumnSpring)> {
         if self.mode != SessionMode::Scroll {
             return None;
         }
         let id = self.model.focused()?;
-        Some((id, self.column_animations.get(&id)?.value()))
+        Some((id, *self.column_animations.get(&id)?))
     }
 
-    /// Whether the selection still has to move: it springs between
+    /// Whether the selection still has to move: it is on its way between
     /// windows, or focus moved since the last frame stepped it.
     fn selection_moving(&self) -> bool {
         if self.focus_indicator != FocusIndicator::PaperWm {
             return false;
         }
         match (&self.selection, self.selection_target()) {
-            (Some((id, spring)), Some((target, _))) => *id != target || spring.running(),
+            (Some(mark), Some((target, _))) => mark.id != target || mark.running(),
             (None, Some(_)) => true,
             (Some(_), None) => true,
             (None, None) => false,
         }
     }
 
-    /// Step the selection toward the focused column: it appears at once,
-    /// springs (niri's window-movement spring, as the columns) to a newly
-    /// focused window, and otherwise moves with its column. Reduced
-    /// motion jumps. True while it moves.
-    fn step_selection(&mut self, dt: f64) -> bool {
-        use crate::animation::ColumnSpring;
-        let Some((id, rect)) = self.selection_target() else {
-            self.selection = None;
-            return false;
-        };
-        let animate = self.animations_enabled;
+    /// Aim the selection at the focused column, before this frame moves
+    /// either: it appears there at once, and goes to a newly focused window
+    /// with the columns' own animations.
+    fn aim_selection(&mut self) {
+        let target = self.selection_target();
         let settings = self.animation_settings;
-        match &mut self.selection {
-            Some((current, spring)) => {
-                spring.set_settings(&settings);
-                if *current != id || spring.running() {
-                    spring.retarget(rect);
-                    *current = id;
-                } else {
-                    *spring = ColumnSpring::with_settings(rect, rect, &settings);
-                }
-                spring.step(dt, animate)
+        match (&mut self.selection, target) {
+            (Some(mark), Some((id, column))) => mark.retarget(id, &column, &settings),
+            (selection, target) => {
+                *selection = target.map(|(id, column)| crate::animation::FocusMark::on(id, &column))
             }
-            None => {
-                self.selection = Some((id, ColumnSpring::with_settings(rect, rect, &settings)));
-                false
-            }
+        }
+    }
+
+    /// Step the selection along with the focused column, already stepped.
+    /// Reduced motion jumps. True while it moves between windows.
+    fn step_selection(&mut self, dt: f64) -> bool {
+        let target = self.selection_target();
+        let animate = self.animations_enabled;
+        match (&mut self.selection, target) {
+            (Some(mark), Some((_, column))) => mark.step(dt, &column, animate),
+            _ => false,
         }
     }
 
@@ -9561,9 +9563,8 @@ impl WindowManager {
         if matches!(self.grab, Some(PointerGrab::StripMove { .. })) {
             return self.render_geometry(target);
         }
-        let (_, spring) = self.selection.as_ref()?;
-        let mut rect = spring.value();
-        rect.loc.x = rect.loc.x.saturating_sub(self.strip_shown.round() as i32);
+        let mut rect = self.selection.as_ref()?.value();
+        rect.loc.x = self.strip_drawn_x(target, rect.loc.x);
         Some(rect)
     }
 
@@ -9582,6 +9583,8 @@ impl WindowManager {
             for animation in self.column_animations.values_mut() {
                 animation.step(0.0, false);
             }
+            self.aim_selection();
+            self.step_selection(0.0);
         }
     }
 
@@ -9760,19 +9763,19 @@ impl WindowManager {
         self.strip_pointer_edge_pressure() != 0.0
     }
 
-    /// Advance the drawn strip view `dt` seconds toward the target on
-    /// niri's default view-movement spring (critically damped,
-    /// stiffness 800, epsilon 0.0001). A target that moved mid-flight
-    /// restarts the spring from the drawn position with its current
-    /// velocity, as niri does. Called once per frame by the runtime;
-    /// returns whether the view is still moving (frames keep coming
-    /// only while it does).
+    /// Advance the drawn strip view `dt` seconds toward the target with
+    /// the view-movement animation: niri's default spring (critically
+    /// damped, stiffness 800, epsilon 0.0001) unless set otherwise. A
+    /// target that moved mid-flight restarts it from the drawn position,
+    /// a spring with its current velocity, as niri does. Called once per
+    /// frame by the runtime; returns whether the view is still moving
+    /// (frames keep coming only while it does).
     pub fn step_strip_view(&mut self, dt: f64) -> bool {
         self.step_strip_view_with_pointer_dt(dt, dt)
     }
 
-    /// Springs use adjusted animation time; direct pointer manipulation uses
-    /// the actual frame interval, independent of the user's slow-animation aid.
+    /// Animations use adjusted animation time; direct pointer manipulation
+    /// uses the actual frame interval, independent of the user's slow-animation aid.
     pub fn step_strip_view_with_pointer_dt(&mut self, dt: f64, pointer_dt: f64) -> bool {
         use crate::animation_settings::Track;
         let settings = self.animation_settings;
@@ -9785,13 +9788,14 @@ impl WindowManager {
             .into_iter()
             .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
             .map(|(id, _, mut rect)| {
-                rect.loc.x += self.strip_offset().round() as i32;
+                // The layout's own rounding: a view scrolled by part of a
+                // pixel must not move the target and restart an easing.
+                rect.loc.x += self.strip_column_layout_offset(id);
                 (id, rect)
             })
             .collect();
         self.column_animations
             .retain(|id, _| columns.iter().any(|(other, _)| id == other));
-        let mut columns_moving = false;
         for (id, rect) in columns {
             let animation = self
                 .column_animations
@@ -9799,6 +9803,10 @@ impl WindowManager {
                 .or_insert_with(|| crate::animation::ColumnSpring::new(rect, rect));
             animation.set_settings(&settings);
             animation.retarget(rect);
+        }
+        self.aim_selection();
+        let mut columns_moving = false;
+        for animation in self.column_animations.values_mut() {
             columns_moving |= animation.step(dt, self.animations_enabled);
         }
         columns_moving |= self.step_selection(dt);

@@ -14476,3 +14476,109 @@ fn strip_animation_settings_drive_view_and_window_motion() {
         target.loc.x
     );
 }
+
+/// Scroll mode, settled, with every strip animation a 250 ms linear easing.
+fn linear_strip() -> ThreeFixture {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    f.manager.set_animation_settings(animation_settings(|keys| {
+        let linear = "easing duration-ms=250 curve=linear";
+        keys.view_movement = linear.into();
+        keys.window_movement = linear.into();
+        keys.window_resize = linear.into();
+    }));
+    f
+}
+
+/// Super+R: the focused column takes its next preset width.
+fn cycle_column_width(f: &mut ThreeFixture) {
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, R_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+}
+
+#[test]
+fn strip_animation_settings_ease_the_focus_mark_onto_a_moving_column() {
+    // The newly focused column resizes while the mark comes to it.
+    let mut f = linear_strip();
+    let from = f.manager.selection_rect().unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    cycle_column_width(&mut f);
+    let to = f.manager.geometry(f.id_a).unwrap();
+    assert_ne!(from.size.w, to.size.w);
+    f.manager.step_strip_view(0.0);
+    for step in 1..=25 {
+        let moving = f.manager.step_strip_view(0.01);
+        assert_eq!(moving, step < 25, "at {step}0 ms");
+        let mark = f.manager.selection_rect().unwrap();
+        let part = f64::from(step) / 25.0;
+        for (from, to, shown) in [
+            (from.loc.x, to.loc.x, mark.loc.x),
+            (from.size.w, to.size.w, mark.size.w),
+        ] {
+            let due = f64::from(from) + f64::from(to - from) * part;
+            assert!(
+                (f64::from(shown) - due).abs() <= 2.0,
+                "at {step}0 ms: {shown}, not {due}"
+            );
+        }
+    }
+    assert_eq!(f.manager.selection_rect(), Some(to));
+    assert!(!f.manager.strip_animating());
+
+    // Focus reaches a column already half way through its own move: the
+    // mark closes on it steadily and lands 250 ms after the focus change.
+    cycle_column_width(&mut f);
+    f.manager.step_strip_view(0.0);
+    assert!(f.manager.step_strip_view(0.125));
+    let before = f.manager.selection_rect().unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(f.manager.selection_rect(), Some(before));
+    let apart = |f: &ThreeFixture| {
+        let window = strip_drawn_geometry(&f.manager, f.id_b).unwrap();
+        f64::from(window.loc.x - f.manager.selection_rect().unwrap().loc.x)
+    };
+    let start = apart(&f);
+    assert!(start.abs() > 100.0, "{start}");
+    for step in 1..=25 {
+        assert_eq!(f.manager.step_strip_view(0.01), step < 25, "at {step}0 ms");
+        let due = start * (1.0 - f64::from(step) / 25.0);
+        assert!((apart(&f) - due).abs() <= 2.0, "at {step}0 ms");
+    }
+    assert_eq!(
+        f.manager.selection_rect(),
+        strip_drawn_geometry(&f.manager, f.id_b)
+    );
+}
+
+#[test]
+fn strip_animation_settings_keep_time_while_the_view_scrolls_by_part_pixels() {
+    let mut f = linear_strip();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let before = f.manager.geometry(f.id_b).unwrap().loc.x;
+    cycle_column_width(&mut f);
+    let pushed = f.manager.geometry(f.id_b).unwrap().loc.x - before;
+    assert!(pushed.abs() > 100, "{pushed}");
+    f.manager.step_strip_view(0.0);
+    for step in 1..=25 {
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, 0.6));
+        f.manager.step_strip_view(0.01);
+        let drawn = strip_drawn_geometry(&f.manager, f.id_b).unwrap().loc.x;
+        let due =
+            f64::from(before) + f64::from(pushed) * f64::from(step) / 25.0 - f.manager.strip_view();
+        assert!(
+            (f64::from(drawn) - due).abs() <= 2.0,
+            "at {step}0 ms: {drawn}, not {due}"
+        );
+    }
+    // Settled, windows are drawn exactly where input finds them.
+    assert!(!f.manager.strip_animating());
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, f.id_b),
+        f.manager.geometry(f.id_b)
+    );
+}
