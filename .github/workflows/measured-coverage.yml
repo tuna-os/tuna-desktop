@@ -33,6 +33,7 @@ jobs:
         run: |
           . /etc/os-release
           echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      # Its own key: a pinned toolchain and coverage-instrumented builds.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: measured-coverage-${{ steps.cache-platform.outputs.distro }}

@@ -24,6 +24,11 @@
 #                         group (Top Bar, Windows; in the overview Dash,
 #                         Apps), and releasing Alt reads where the keyboard
 #                         went (ctrlAltTab.js)
+#   G-ORCA-SPEECH-DASH     a quick Ctrl+Alt+Tab in the overview puts the
+#                         keyboard on the first dash item, read by its
+#                         name and button role as GNOME 51's Orca reads it
+#                         ("Files button"; gnome-shell 51.2, Orca 51.2,
+#                         gnome-orca-reference run 50942676868)
 #   G-ORCA-SPEECH-SEARCH   Super opens the overview on the search entry;
 #                         typing lists both apps; Tab reaches the result
 #                         after the default and Shift+Tab the default
@@ -69,7 +74,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,43p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,51p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -384,6 +389,32 @@ cstate '.overview_open == false' "overview closed" 5 || {
 }
 said G-ORCA-SPEECH-CTRL-ALT-TAB cat-close "Beta button"
 pass G-ORCA-SPEECH-CTRL-ALT-TAB "held Ctrl+Alt+Tab: 'Top Bar'; Tab: 'Windows'; release: back to 'Beta button'; in the overview: 'Dash'; Tab: 'Apps'; release: 'App Grid', 'Speech Probe', 'button.'"
+
+# ---- G-ORCA-SPEECH-DASH: the string is from a recorded GNOME 51 Orca
+# session (scripts/tuna-gnome-reference --orca), which reads the first dash
+# item as "Files button". Orca 50 speaks the role as its own utterance. No
+# app is pinned here and no desktop file claims the probe windows, so the
+# dash holds one window-backed item each, named by app id, in the order the
+# windows opened: Alpha first. GNOME also announces the "Overview panel"
+# container on the way in; that line is not compared.
+step dash-overview super
+cstate '.overview_open == true' "overview open" ||
+    fail G-ORCA-SPEECH-DASH "Super did not open the overview"
+said G-ORCA-SPEECH-DASH dash-overview "Search" "entry" "Type to search."
+step dash-item ctrl+alt+Tab
+said G-ORCA-SPEECH-DASH dash-item "org.tuna.ProbeAlpha" "button."
+cstate '.overview_open == true' "overview still open" ||
+    fail G-ORCA-SPEECH-DASH "choosing the Dash closed the overview"
+step dash-close Escape
+cstate '.overview_open == false' "overview closed" 5 || {
+    xdotool key --clearmodifiers Escape
+    cstate '.overview_open == false' "overview closed" ||
+        fail G-ORCA-SPEECH-DASH "Escape did not close the overview"
+}
+said G-ORCA-SPEECH-DASH dash-close "Beta button"
+cstate '.focused_app_id == "org.tuna.ProbeBeta"' "Beta focused again" ||
+    fail G-ORCA-SPEECH-DASH "closing the overview did not return the keyboard to Beta"
+pass G-ORCA-SPEECH-DASH "Super then a quick Ctrl+Alt+Tab: 'org.tuna.ProbeAlpha', 'button.' (GNOME 51: 'Files button'); Escape back to 'Beta button'"
 
 # ---- G-ORCA-SPEECH-SEARCH
 step search super

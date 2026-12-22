@@ -8022,6 +8022,300 @@ fn gnome_mode_shows_the_top_bar_and_forwards_super_ctrl_b() {
     assert!(f.manager.top_bar_hidden());
 }
 
+/// niri's `reset-window-height` (Mod+Ctrl+R) and
+/// `switch-preset-window-height` (Mod+Ctrl+Shift+R) in a shared column.
+#[test]
+fn super_ctrl_r_resets_and_super_ctrl_shift_r_cycles_window_height() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let even = rects3(&f);
+    assert_eq!(even[0].size.h, even[1].size.h);
+
+    let ctrl_shift_r = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    // Work height 768, gap 16: presets 234, 360 and 485 pixels; the even
+    // split is already 360, so the first press steps past it.
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 234);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 360);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+
+    // niri resets the focused window only: B is automatic already, so A
+    // keeps its preset.
+    let ctrl_r = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, R_KEYCODE];
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &ctrl_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &ctrl_r);
+    assert_eq!(rects3(&f), even);
+
+    // In a tabbed column it works from any tab: A's preset is reset with
+    // B the shown one, as splitting the column again shows.
+    let tab = [SUPER_LEFT_KEYCODE, W_KEYCODE];
+    chord3(&mut f, &ctrl_shift_r);
+    chord3(&mut f, &tab);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &ctrl_r);
+    chord3(&mut f, &tab);
+    assert_eq!(rects3(&f), even);
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(R_KEYCODE, true)));
+}
+
+/// Super+Ctrl+Alt+R is bound to nothing, so it reaches the client.
+#[test]
+fn scroll_mode_forwards_unbound_super_ctrl_alt_r() {
+    let mut f = three_windows();
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    clear_three(&mut f);
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            ALT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    sync_three(&mut f);
+    assert!(f.client_a.keys.contains(&(R_KEYCODE, true)));
+}
+
+const EXPAND_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, F_KEYCODE];
+const CENTER_VISIBLE_CHORD: [u32; 3] = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE];
+
+/// Three 616px columns A, B, C in scroll mode, motion off. The work area
+/// is 1280px wide with 16px gaps.
+fn strip3() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f
+}
+
+/// Super+Alt+R: `id`'s column from the default half to the first preset.
+fn shrink_to_third(f: &mut ThreeFixture, id: u64) {
+    f.manager.focus(&mut f.comp.state, Some(id));
+    chord3(f, &[SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(width_of(f, id), 405);
+}
+
+fn width_of(f: &ThreeFixture, id: u64) -> i32 {
+    f.manager.geometry(id).unwrap().size.w
+}
+
+fn center_always(f: &mut ThreeFixture) {
+    f.manager.set_strip_preferences(
+        &mut f.comp.state,
+        16,
+        vec![0.3333333333, 0.5, 0.6666666667],
+        tuna_compositor::windows::CenterFocusedColumn::Always,
+    );
+}
+
+/// `strip3` with a column D between A and B, D and B at 405px: along the
+/// strip A 0, D 632, B 1053, C 1474. The view scrolls 842px at most, so
+/// the middle pair can be centered away from both ends. Keep the client.
+fn strip4() -> (ThreeFixture, u64, impl Sized) {
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let id_d = f.manager.model().focused().unwrap();
+    let id_b = f.id_b;
+    shrink_to_third(&mut f, id_b);
+    shrink_to_third(&mut f, id_d);
+    (f, id_d, (conn, queue, client))
+}
+
+/// niri's Mod+Ctrl+F `expand-column-to-available-width`: the column takes
+/// what the other whole columns leave, and they stay whole.
+#[test]
+fn super_ctrl_f_expands_and_keeps_its_whole_neighbour_in_view() {
+    // The first column of the strip.
+    let mut f = strip3();
+    let (id_a, id_b, id_c) = (f.id_a, f.id_b, f.id_c);
+    shrink_to_third(&mut f, id_a);
+    chord3(&mut f, &EXPAND_CHORD);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.size.w), (16, 616));
+    assert_eq!((b.loc.x, b.size.w), (648, 616));
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(F_KEYCODE, true)));
+
+    // A column inside the strip, with A cut off on its left and C whole
+    // on its right: the view moves B to the left edge, so C stays whole.
+    let mut f = strip3();
+    shrink_to_third(&mut f, id_c);
+    shrink_to_third(&mut f, id_b);
+    assert_eq!(f.manager.strip_offset(), 210.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    let [_, b, c] = rects3(&f);
+    assert_eq!((b.loc.x, b.size.w), (16, 827));
+    assert_eq!((c.loc.x, c.size.w), (859, 405));
+
+    // Nothing left to take: a second press changes nothing.
+    let expanded = rects3(&f);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(rects3(&f), expanded);
+
+    // The whole neighbour on the left: it keeps the left edge.
+    let mut f = strip3();
+    shrink_to_third(&mut f, id_a);
+    shrink_to_third(&mut f, id_b);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.size.w), (16, 405));
+    assert_eq!((b.loc.x, b.size.w), (437, 827));
+}
+
+/// niri does nothing when the focused column is not whole in view, a gap
+/// from each edge, or is full width already.
+#[test]
+fn super_ctrl_f_leaves_a_cut_off_or_full_width_column_alone() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    // 8px from the edge, then 160px along: cut off both times.
+    for (scroll, offset) in [(8.0, 8.0), (152.0, 160.0)] {
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, scroll));
+        let before = rects3(&f);
+        chord3(&mut f, &EXPAND_CHORD);
+        assert_eq!(f.manager.strip_offset(), offset);
+        assert_eq!(rects3(&f), before);
+    }
+
+    // Full width: Super+F still has the column's own width to give back.
+    f.manager.focus(&mut f.comp.state, None);
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_a), 1248);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_a), 1248);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_a), 616);
+}
+
+/// With no other whole column, or with the focused column always
+/// centered, niri toggles full width, which Super+F undoes.
+#[test]
+fn super_ctrl_f_alone_in_view_or_always_centered_is_full_width() {
+    let mut f = strip3();
+    let id_b = f.id_b;
+    f.manager.focus(&mut f.comp.state, Some(id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_b), 1248);
+    assert!(f.manager.is_maximized(id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_b), 616);
+
+    // B is whole beside D here, yet centering D leaves no room for both.
+    let (mut f, id_d, _client) = strip4();
+    center_always(&mut f);
+    chord3(&mut f, &EXPAND_CHORD);
+    assert_eq!(width_of(&f, id_d), 1248);
+    assert!(f.manager.is_maximized(id_d));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(width_of(&f, id_d), 405);
+}
+
+/// niri's Mod+Ctrl+C `center-visible-columns`: every whole column moves
+/// as one group.
+#[test]
+fn super_ctrl_c_centers_the_whole_columns_as_a_group() {
+    let (mut f, id_d, _client) = strip4();
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    // D and B span 405 + 16 + 405 = 826px, leaving 227px on each side.
+    assert_eq!(f.manager.strip_offset(), 421.0);
+    let (d, b) = (
+        f.manager.geometry(id_d).unwrap(),
+        f.manager.geometry(f.id_b).unwrap(),
+    );
+    assert_eq!((d.loc.x, b.loc.x + b.size.w), (227, 1280 - 227));
+    // Super+C centers D alone.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 210.5);
+
+    // One whole column is a group of one: C, widened, no longer fits.
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 316.0);
+    sync_three(&mut f);
+    assert!(!f.client_b.keys.contains(&(C_KEYCODE, true)));
+}
+
+/// niri does nothing when the focused column is cut off, or when it is
+/// always centered.
+#[test]
+fn super_ctrl_c_leaves_a_cut_off_or_always_centered_column_alone() {
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 160.0);
+
+    // D sits centered with B whole beside it: the pair would move to 421.
+    let (mut f, _, _client) = strip4();
+    center_always(&mut f);
+    assert_eq!(f.manager.strip_offset(), 210.5);
+    chord3(&mut f, &CENTER_VISIBLE_CHORD);
+    assert_eq!(f.manager.strip_offset(), 210.5);
+}
+
+#[test]
+fn gnome_mode_forwards_super_ctrl_height_and_width_chords() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let before = rects3(&f);
+    clear_three(&mut f);
+    for key in [R_KEYCODE, F_KEYCODE, C_KEYCODE] {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, key]);
+    }
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    sync_three(&mut f);
+    assert_eq!(rects3(&f), before);
+    for key in [R_KEYCODE, F_KEYCODE, C_KEYCODE] {
+        assert!(f.client_a.keys.contains(&(key, true)));
+    }
+}
+
 #[test]
 fn strip_columns_honour_client_min_and_max_sizes() {
     let mut f = three_windows();

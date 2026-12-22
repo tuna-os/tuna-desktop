@@ -138,12 +138,55 @@ class GnomeReferenceRecorder(unittest.TestCase):
     def test_every_step_orca_js_emits_parses_as_a_section(self):
         steps = self.steps()
         self.assertEqual(len(steps), len(set(steps)))
-        for required in ("overview", "dash-first", "app-grid", "calendar", "group-switcher"):
+        for required in ("overview", "dash-first", "app-grid", "calendar", "calendar-day",
+                         "calendar-arrow", "group-switcher", "group-switcher-overview"):
             self.assertIn(required, steps)
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
             self.assertEqual(m.section(log, name), [f"spoken {name}"])
+
+    def test_each_part_starts_from_the_desktop_not_gnomes_startup_overview(self):
+        # GNOME starts with the overview open: Super would close it, and Tab
+        # would then walk an empty desktop in silence.
+        source = (ROOT / "tests/gnome-reference/orca.js").read_text()
+        session = source[source.index("async function runSession()"):]
+        for before, after in (("disableHelperAutoExit()", "await startOrca()"),
+                              ("'dash-close'", "'app-grid'"),
+                              ("'app-grid-close'", "'calendar'"),
+                              ("'calendar-close'", "'group-switcher'"),
+                              ("'group-switcher'", "'group-switcher-overview'")):
+            between = session[session.index(before):session.index(after)]
+            self.assertIn("await showDesktop();", between, f"{before} to {after}")
+
+    def test_the_calendar_steps_reach_days_whatever_the_weekday(self):
+        # A model of the focus order in gnome-shell 51.2's calendar.js. Tab
+        # follows the order the actors were added in, with the headings from
+        # today's weekday on; an arrow (st-widget.c) goes by position, and
+        # finds nothing past the last column.
+        source = (ROOT / "tests/gnome-reference/orca.js").read_text()
+        keys = re.findall(
+            r"await step\('(calendar[^']*)', \(\) => chord\(\[Clutter\.KEY_(\w+)\]\)\)", source)
+        self.assertEqual(keys[-1], ("calendar-close", "Escape"))
+        header = ["Clear", "today", "Previous month", "month", "Next month"]
+        for today in range(7):
+            chain = header + [(0, (today + i) % 7) for i in range(7)]
+            chain += [(row, column) for row in range(1, 7) for column in range(7)]
+            focus, reached = "Clear", {}
+            for name, key in keys[:-1]:
+                if key == "Tab":
+                    focus = chain[chain.index(focus) + 1]
+                else:
+                    self.assertIsInstance(focus, tuple, f"{name} presses {key} in the header")
+                    down, right = {"Down": (1, 0), "Up": (-1, 0),
+                                   "Right": (0, 1), "Left": (0, -1)}[key]
+                    focus = (focus[0] + down, focus[1] + right)
+                    self.assertIn(focus, chain, f"{name} leaves the calendar (weekday {today})")
+                reached[name] = focus
+            for name in ("calendar-day", "calendar-arrow"):
+                self.assertIn(name, reached)
+                self.assertGreaterEqual(reached[name][0], 1, f"{name} is on a weekday heading")
+            self.assertNotEqual(reached["calendar-day"], reached["calendar-arrow"])
 
     def test_the_runner_reports_exactly_the_steps_orca_js_emits(self):
         source = (ROOT / "scripts/tuna-gnome-reference").read_text()
