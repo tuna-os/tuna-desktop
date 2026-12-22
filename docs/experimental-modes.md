@@ -78,8 +78,10 @@ The same action tiles the window again.
   with its dialogs as far as it must to stay in its output's work area. It
   then stays where the user puts it, at the size the user gives it, and the
   others are laid out as if it were not there.
-- It stays above the tiled and overflowing windows, even when one of them
-  has the focus. A window that is maximized or made fullscreen while it, or
+- It stays above the tiled windows and the overflowing window in front, even
+  when one of them has the focus. The small miniatures of stashed windows
+  are painted and picked above every window, floated ones included, so they
+  stay reachable. A window that is maximized or made fullscreen while it, or
   one of its dialogs, has the focus covers it.
 - Tiled again, it takes its old place in the window order.
 - `new-workspace` never moves it, and does not count it when deciding
