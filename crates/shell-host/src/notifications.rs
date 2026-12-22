@@ -150,8 +150,9 @@ pub struct Notification {
     /// Body as sent, cut to [`MAX_BODY_BYTES`].
     body: String,
     /// The body is freedesktop `body-markup`. Only a `Notify` call sets
-    /// it: the shell's own notices (which quote window titles) and
-    /// `org.gtk.Notifications` bodies are plain text.
+    /// it: notices the shell files itself (which quote window titles) and
+    /// `org.gtk.Notifications` bodies are plain text. A first-party sender
+    /// that goes through `Notify` escapes its text.
     markup: bool,
     /// Source icon: the sender's `app_icon` (icon name, path or file
     /// URI), shown when no desktop entry names the app (GNOME's

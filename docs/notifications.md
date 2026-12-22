@@ -22,8 +22,16 @@ Tag names may be in either case. In a collapsed group, links work once the
 group is expanded. The lock screen and screen readers get the same body as
 plain text, without its tags.
 
-Bodies from `org.gtk.Notifications` and the shell's own notices are plain
-text: a tag in them is always shown as typed.
+A sender whose `Notify` body is plain text (a file name, an app name) must
+escape it when `GetCapabilities` lists `body-markup`: `&` as `&amp;`, `<` as
+`&lt;` and `>` as `&gt;`, or a tag or entity in it is read as markup. The
+summary and the action labels are always plain text and are not escaped.
+Tuna's own `Notify` senders do this: the uninstall notices
+(`crates/shell-gtk/src/app_remove.rs`), `tuna-crash-agent` and the Files
+Tailscale extension.
+
+Bodies from `org.gtk.Notifications` and the notices the shell files itself
+are plain text: a tag in them is always shown as typed.
 
 ## Limits
 
