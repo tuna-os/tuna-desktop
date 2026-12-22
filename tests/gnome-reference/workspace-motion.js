@@ -171,8 +171,19 @@ async function chord(keys) {
     }
 }
 
+// Progress goes to stderr too: stdout may still be buffered when the session
+// is killed, and the failure summary reads these lines from the log.
+function progress(line) {
+    print(line);
+    printerr(line);
+}
+
 export async function run() {
-    let stage = 'fixture';
+    let stage = null;
+    const enter = name => {
+        stage = name;
+        progress(`GREF workspace stage ${name}`);
+    };
     const reference = {
         gnome_shell: Config.PACKAGE_VERSION,
         monitor: GLib.getenv('GREF_SIZE') ?? `${WIDTH}x800`,
@@ -184,6 +195,7 @@ export async function run() {
     };
     const save = () => GLib.file_set_contents(`${OUT}/workspace-motion.json`, JSON.stringify(reference, null, 1));
     try {
+        enter('fixture');
         await Scripting.disableHelperAutoExit();
         const settings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         settings.set_boolean('dynamic-workspaces', true);
@@ -211,12 +223,12 @@ export async function run() {
         const windows = global.get_window_actors()
             .filter(a => a.meta_window.get_title()?.startsWith('Lifecycle'))
             .map(a => a.meta_window.get_workspace().index());
-        print(`GREF workspace fixture: active=${active} n_workspaces=${wm.n_workspaces} window_workspaces=${windows.join(',')}`);
+        progress(`GREF workspace fixture: active=${active} n_workspaces=${wm.n_workspaces} window_workspaces=${windows.join(',')}`);
         if (active !== 0 || wm.n_workspaces < 2 || windows.length !== 2 ||
             !windows.includes(0) || !windows.includes(1))
             throw new Error(`fixture wrong (active ${active}, n ${wm.n_workspaces}, windows ${windows.join(',')})`);
 
-        stage = 'switch';
+        enter('switch');
         armed = {held: []};
         await chord([Clutter.KEY_Super_L, Clutter.KEY_Page_Down]);
         for (let i = 0; i < 40 && armed.held.length === 0; i++)
@@ -229,7 +241,7 @@ export async function run() {
             duration_ms: h.duration, mode: h.mode,
         }));
 
-        stage = 'sample';
+        enter('sample');
         for (const ms of DELAYS) {
             await seek(ms);
             const png = await screenshot(`workspace-switch-${String(ms).padStart(4, '0')}`);
@@ -239,7 +251,7 @@ export async function run() {
             reference.samples.push({t_ms: ms, png, spacing, ...rec});
         }
 
-        stage = 'settle';
+        enter('settle');
         await release();
         reference.settled = {png: await screenshot('workspace-switch-settled'), ...record()};
         save();

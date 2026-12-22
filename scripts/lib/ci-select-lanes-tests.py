@@ -168,6 +168,10 @@ class Selection(unittest.TestCase):
 
     def test_owned_paths_run_their_lane_without_rotation(self):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
+        for path in ("crates/compositor/src/dnd_overview.rs",
+                     "crates/compositor/src/runtime.rs",
+                     "crates/compositor/tests/data_device.rs"):
+            self.assertIn("desktop-proofs", pr(path), path)
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).
@@ -228,6 +232,7 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
+        self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -267,6 +272,11 @@ class Selection(unittest.TestCase):
         # with V-PANEL-LAYOUT in marlin-vm (#1198, #1199).
         self.assertEqual(pr("scripts/lib/tuna-panel-dash-proof.sh"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-panel-dash-check.py"), ["gtk-shell", "arch-package", "marlin-vm"])
+        # vm_desktop_gates.py loads the Night Light pixel checker for V-NIGHT-LIGHT;
+        # only the nested proof sources the shell slice (#1204).
+        self.assertEqual(pr("scripts/lib/tuna-night-light-proof.sh"), ["journey", "gtk-shell"])
+        self.assertEqual(pr("scripts/lib/tuna-night-light-pixels.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The guest's /usr/libexec/tuna-datetime-proof (G-DATETIME-*).
         self.assertEqual(pr("scripts/lib/tuna-datetime-proof.py"),
                          ["arch-package", "marlin-image", "marlin-vm"])

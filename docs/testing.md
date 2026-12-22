@@ -263,7 +263,7 @@ settings local builds need (`just` lists the recipes):
 | `just check` | `fmt-check`, `clippy` and `test`, like the `check` job's core |
 | `just test [cargo args]` | `cargo test --workspace`, or e.g. `just test -p tuna-compositor --lib orca::` |
 | `just clippy` / `just fmt` / `just build [args]` | the matching cargo command |
-| `just doc-refs [base]` | `scripts/tuna-doc-refs --base <base>` (default `origin/main`): relative links and backticked repository paths in the Markdown changed since `base` must resolve, as in the `check` job |
+| `just doc-refs [base]` | `scripts/tuna-doc-refs --base <base>` (default `origin/main`, also the fallback when `base` is missing): relative links and backticked repository paths in the Markdown changed since `base` must resolve, as in the `check` job |
 | `just proof <name> [args]` | `scripts/tuna-<name> --artifacts <tmp>`, e.g. `just proof gtk-shell-proof` |
 | `just ci-artifacts <run> [name]` | downloads a CI run's artifacts and prints the directory |
 | `just clean` / `just gc` | deletes this worktree's target / frees disk (below) |
@@ -2450,6 +2450,19 @@ when it and a neighbour show the stripes:
   it and the gate compares only the pixels.
 
 Each gate has `-125` and `-15` variants for the fractional scales.
+
+### Background-effect lifetime
+
+The same lane runs `scripts/tuna-background-effect-proof` against real
+candidate compositor output pixels at scale 1, checking the effect before
+commit, while its object lives and after destruction. This capture is
+report-only for now and does not fail blur-parity; #1743 tracks making it
+blocking. Run the complete gate locally with
+`scripts/tuna-blur-parity --candidate cand --out blur-artifacts` (requires
+podman); the captures and `result.json` are in
+`blur-artifacts/background-effect/`, and `background-effect-status.txt` in
+the blur-parity artifact holds the outcome. A passing capture publishes
+`G-BACKGROUND-EFFECT-LIFETIME` in `assertions.txt`.
 
 The same lane then proves Tuna's opt-in shell blur
 (`org.tuna.shell.blur`, [settings map](settings-map.md#tuna-desktop-shell-settings)):

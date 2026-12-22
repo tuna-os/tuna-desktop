@@ -21,13 +21,13 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, FocusIndicator, ManagerInput, OpenWindowPosition, Scroll, ScrollSource, SessionMode,
-    TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE,
-    ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE,
-    C_KEYCODE, DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE,
-    GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE,
-    PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE,
-    SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
+    AxisStop, CenterFocusedColumn, FocusIndicator, ManagerInput, OpenWindowPosition, Scroll,
+    ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE,
+    ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE,
+    CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE,
+    F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE,
+    MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE,
+    SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -3603,26 +3603,29 @@ fn scroll_up_down_stay_columns_in_scroll() {
     f.client_b.configure_sizes.clear();
     f.client_b.configure_states.clear();
 
-    // Forced membership: Super+Up mid-scroll joins as a same-height
-    // column instead of covering the screen.
+    let original = f.manager.geometry(f.id_b).unwrap();
+    // Super+Up makes the column full width without leaving the strip.
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     press(&mut f.manager, &mut f.comp, ARROW_UP_KEYCODE);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     let col = f.manager.geometry(f.id_b).unwrap();
-    assert_eq!((col.loc.x, col.loc.y), (648, 48));
-    assert_eq!((col.size.w, col.size.h), (616, 736));
+    assert_eq!((col.loc.x, col.loc.y), (16, 48));
+    assert_eq!((col.size.w, col.size.h), (1248, 736));
+    assert!(f.manager.is_maximized(f.id_b));
     release(&mut f.manager, &mut f.comp, ARROW_UP_KEYCODE);
-    // Super+Down afterwards keeps the column: no floating restore
-    // mid-strip.
+    // Super+Down clears maximize but does not restore floating geometry.
     press(&mut f.manager, &mut f.comp, ARROW_DOWN_KEYCODE);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
+    assert!(!f.manager.is_maximized(f.id_b));
     release(&mut f.manager, &mut f.comp, ARROW_DOWN_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
 
-    // The column size is advertised with no managed xdg state.
+    // The restored column no longer advertises the maximized state.
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
-        c.configure_sizes.last() == Some(&(616, 736))
+        c.configure_sizes.last() == Some(&(original.size.w, original.size.h))
     });
     let states = f
         .client_b
@@ -4260,6 +4263,59 @@ fn another_workspaces_strip_is_laid_out_at_its_own_view() {
 }
 
 #[test]
+fn scroll_view_offset_is_restored_per_workspace() {
+    let mut f = three_windows();
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_d, &mut queue_d, &mut client_d);
+    let id_d = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == "delta")
+        .unwrap()
+        .id;
+    let (conn_e, mut queue_e, mut client_e) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_e, &mut queue_e, &mut client_e, "epsilon");
+    f.manager.reconcile(&mut f.comp.state);
+    sync_client(&mut f.comp, &conn_e, &mut queue_e, &mut client_e);
+
+    f.manager
+        .set_strip_preferences(&mut f.comp.state, 24, vec![1.0], CenterFocusedColumn::Never);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, id_d, 1));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 128.0));
+    assert_eq!(f.manager.strip_offset(), 128.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    assert!(f
+        .manager
+        .scroll_strip_view(&mut f.comp.state, 200.0 - f.manager.strip_offset()));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    assert_eq!(f.manager.strip_offset(), 128.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+
+    // Inserting before the active workspace shifts it to 2, where it must
+    // keep the saved view it had at 1.
+    assert!(f
+        .manager
+        .insert_workspace_and_move(&mut f.comp.state, f.id_a, 1));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 2));
+    assert_eq!(f.manager.strip_offset(), 200.0);
+}
+
+#[test]
 fn leaving_scroll_raises_focus_and_reentering_keeps_columns() {
     let mut f = three_windows();
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
@@ -4287,18 +4343,27 @@ fn scroll_maximize_joins_strip_as_column() {
     f.client_b.configure_sizes.clear();
     f.client_b.configure_states.clear();
 
-    // Maximizing mid-scroll joins as a same-height column: Strip
-    // layout, full work height, 16px-gap column width — never the
-    // 1280x768 work area.
+    let original = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     let col = f.manager.geometry(f.id_b).unwrap();
-    assert_eq!((col.loc.x, col.loc.y), (648, 48));
-    assert_eq!((col.size.w, col.size.h), (616, 736));
-    // Un-maximizing mid-scroll stays a column too.
+    assert_eq!((col.loc.x, col.loc.y), (16, 48));
+    assert_eq!((col.size.w, col.size.h), (1248, 736));
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1248, 736))
+    });
+    assert!(has_state(f.client_b.configure_states.last().unwrap(), 1));
+
     assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(original.size.w, original.size.h))
+    });
+    assert!(!has_state(f.client_b.configure_states.last().unwrap(), 1));
     assert!(!f.manager.set_maximized(&mut f.comp.state, 999, true));
 
     // The column size is advertised with no Maximized state.
@@ -4470,6 +4535,7 @@ fn scroll_map_lands_directly_in_strip() {
 #[test]
 fn scroll_client_maximize_keeps_column_and_fullscreen_restores_it() {
     let mut f = layout_windows();
+    let floating = f.manager.geometry(f.id_b).unwrap();
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
@@ -4477,22 +4543,64 @@ fn scroll_client_maximize_keeps_column_and_fullscreen_restores_it() {
     f.client_b.configure_sizes.clear();
     f.client_b.configure_states.clear();
 
-    // Client maximize/unmaximize requests remain columns.
+    let original = f.manager.geometry(f.id_b).unwrap();
     f.client_b.toplevel.as_ref().unwrap().set_maximized();
     f.queue_b.flush().unwrap();
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     let col = f.manager.geometry(f.id_b).unwrap();
-    assert_eq!((col.loc.x, col.loc.y), (648, 48));
-    assert_eq!((col.size.w, col.size.h), (616, 736));
+    assert_eq!((col.loc.x, col.loc.y), (16, 48));
+    assert_eq!((col.size.w, col.size.h), (1248, 736));
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(1248, 736))
+    });
+    assert!(has_state(
+        f.client_b
+            .configure_states
+            .last()
+            .expect("client maximize request must advertise state"),
+        1
+    ));
 
     f.client_b.toplevel.as_ref().unwrap().unset_maximized();
     f.queue_b.flush().unwrap();
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
+    pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
+        c.configure_sizes.last() == Some(&(original.size.w, original.size.h))
+    });
+    assert!(
+        !has_state(
+            f.client_b
+                .configure_states
+                .last()
+                .expect("client unmaximize request must advertise state"),
+            1
+        ),
+        "restored scroll column still advertises Maximized"
+    );
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    let maximized = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Floating)
+    );
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), floating);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    assert_eq!(f.manager.geometry(f.id_b).unwrap(), maximized);
+    assert!(f.manager.is_maximized(f.id_b));
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
 
     f.client_b
         .toplevel
@@ -4522,9 +4630,11 @@ fn scroll_client_maximize_keeps_column_and_fullscreen_restores_it() {
     f.comp.pump();
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
-    assert_eq!(f.manager.geometry(f.id_b).unwrap(), col);
+    let restored = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!(restored.size, original.size);
+    assert_eq!(restored.loc.y, original.loc.y);
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| {
-        c.configure_sizes.last() == Some(&(616, 736))
+        c.configure_sizes.last() == Some(&(original.size.w, original.size.h))
     });
     assert!(
         !has_state(
@@ -7535,6 +7645,102 @@ fn gnome_mode_forwards_column_chords_untouched() {
     assert!(f.client_a.keys.contains(&(LEFT_BRACE_KEYCODE, true)));
 }
 
+/// niri's `toggle-column-tabbed-display` (Super+W): a column shows one
+/// tab at full column height, Up/Down switch tabs, the other tabs are
+/// hidden, and the display survives a Super+Shift+T round trip.
+#[test]
+fn super_w_tabs_a_column_showing_one_window_at_a_time() {
+    fn shown(f: &ThreeFixture, expected: &[u64]) {
+        let mut drawn: Vec<u64> = f
+            .manager
+            .render_entries()
+            .into_iter()
+            .map(|entry| entry.0)
+            .filter(|id| [f.id_a, f.id_b].contains(id))
+            .collect();
+        let mut expected = expected.to_vec();
+        drawn.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(drawn, expected);
+    }
+
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    // Super+I takes B into A's column, stacked below A.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    shown(&f, &[f.id_a, f.id_b]);
+
+    // Super+W tabs the column: both members get the full column height,
+    // and only the focused tab (A) is drawn.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.y, a.size.h), (48, 736));
+    assert_eq!((b.loc.x, b.loc.y, b.size.h), (a.loc.x, 48, 736));
+    shown(&f, &[f.id_a]);
+
+    // Super+Down focuses the next tab, which replaces A on screen.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    shown(&f, &[f.id_b]);
+
+    // Super+Shift+T out of scroll mode shows both windows again, and back
+    // in keeps the tabbed display.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    shown(&f, &[f.id_a, f.id_b]);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    shown(&f, &[f.id_b]);
+
+    // Super+W again splits the column back into its two heights.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.y, a.size.h), (48, 360));
+    assert_eq!((b.loc.y, b.size.h), (48 + 360 + 16, 360));
+    shown(&f, &[f.id_a, f.id_b]);
+}
+
+/// A workspace slide renders through `sliding_entries`; inactive tabs of a
+/// tabbed column must stay hidden there too.
+#[test]
+fn tabbed_column_draws_only_its_active_tab_during_a_workspace_slide() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(true);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+
+    let t0 = std::time::Duration::from_secs(10);
+    let on = tuna_shell_control::MotionPolicy::default();
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t0);
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    let active = f.manager.model().active_workspace();
+    let workspaces = f.manager.model().workspaces().to_vec();
+    f.manager
+        .workspace_slide_mut()
+        .observe(active, &workspaces, 1280, on, false, t0);
+    assert!(f
+        .manager
+        .workspace_slide_mut()
+        .step(t0 + std::time::Duration::from_millis(125)));
+
+    let mut drawn: Vec<u64> = f
+        .manager
+        .render_entries()
+        .into_iter()
+        .map(|entry| entry.0)
+        .filter(|id| [f.id_a, f.id_b].contains(id))
+        .collect();
+    drawn.sort_unstable();
+    assert_eq!(drawn, vec![f.id_a]);
+}
+
 /// niri's Mod+F `maximize-column` and Mod+C `center-column` (GNOME 51
 /// binds neither): Super+F gives the focused column the full work-area
 /// width and gives its width back on repeat; Super+C centers it as far
@@ -7550,10 +7756,24 @@ fn super_f_toggles_full_width_and_super_c_centers_like_niri() {
     let [a, b, c] = rects3(&f);
     assert_eq!((b.loc.x, b.size.w), (16, 1280 - 32));
     assert_eq!((a.size.w, c.size.w), (616, 616));
+    assert!(f.manager.is_maximized(f.id_b));
     sync_three(&mut f);
+    assert!(has_state(f.client_b.configure_states.last().unwrap(), 1));
     assert!(!f.client_b.keys.contains(&(F_KEYCODE, true)));
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
     assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 616);
+    assert!(!f.manager.is_maximized(f.id_b));
+    sync_three(&mut f);
+    assert!(!has_state(f.client_b.configure_states.last().unwrap(), 1));
+
+    // A client maximize and Super+F share the same full-width state.
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    assert!(f.manager.is_maximized(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_b).unwrap().size.w, 616);
+    assert!(!f.manager.is_maximized(f.id_b));
+    sync_three(&mut f);
+    assert!(!has_state(f.client_b.configure_states.last().unwrap(), 1));
 
     // Centered: gap + start - (work - width) / 2 = 16 + 632 - 332.
     chord3(&mut f, &[SUPER_LEFT_KEYCODE, C_KEYCODE]);

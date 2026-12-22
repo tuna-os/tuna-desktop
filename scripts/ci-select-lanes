@@ -144,7 +144,12 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
-    ("crates/compositor/src/drm.rs", ["hotplug"]),
+    # Scroll-mode client DnD's Wayland integration tests emit ledger
+    # assertions in the desktop-proofs lane.
+    ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
+    ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
@@ -176,6 +181,8 @@ CODE_OWNED = [
     # GTK 4.14 sends no ext-background-effect region).
     ("crates/compositor/src/background_blur.rs", ["blur-parity"]),
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
+    # Scene::with_blur integrates the effect into compositor rendering.
+    ("crates/compositor/src/runtime.rs", ["blur-parity"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
@@ -417,6 +424,11 @@ OWNED = [
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
+    # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
+    # sources the shell slice; vm_desktop_gates.py also loads the checker for
+    # the installed V-NIGHT-LIGHT.
+    ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
     ("scripts/tuna-release", ["journey"]),
@@ -648,6 +660,7 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
+    "captive-portal-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
