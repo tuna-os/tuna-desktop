@@ -223,6 +223,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         # MP-*, WL-*, X11-* window-motion gates and the capture they pair with.
         for path in ("scripts/tuna-motion-pairing-proof", "scripts/tuna-x11-icon-geometry-proof",
+                     "scripts/tuna-modal-dim-proof", "scripts/lib/tuna-x11-modal-client.py",
                      "scripts/lib/motion_pairing.py",
                      "tests/gnome-reference/motion-reference.json"):
             self.assertEqual(pr(path), ["gtk-shell"], path)

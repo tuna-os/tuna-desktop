@@ -570,8 +570,10 @@ gtk-shell	modal-dim/assertions.txt	MD-DIM
 gtk-shell	modal-dim/assertions.txt	MD-MOTION
 gtk-shell	modal-dim/assertions.txt	MD-NATIVE
 gtk-shell	modal-dim/assertions.txt	MD-OVERLAP
+gtk-shell	modal-dim/assertions.txt	MD-OVERVIEW
 gtk-shell	modal-dim/assertions.txt	MD-PREFERENCE
 gtk-shell	modal-dim/assertions.txt	MD-UNDIM
+gtk-shell	modal-dim/assertions.txt	MD-X11
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ARRANGE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-DRAG
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-GROW

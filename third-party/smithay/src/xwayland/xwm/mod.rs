@@ -1801,6 +1801,8 @@ where
                         surface.announce_needs_frame(&conn)?;
                     }
 
+                    surface.read_initial_modal()?;
+
                     drop(_guard);
                     state.map_window_request(xwm_id, surface);
                 }
@@ -2723,9 +2725,24 @@ where
                         .find(|x| x.is_message_target(msg.window))
                         .cloned()
                     {
-                        drop(_guard);
                         // window-x11.c handles each atom of the message on
-                        // its own: demands attention rides with anything.
+                        // its own. The modal state needs no compositor
+                        // decision; it changes the window's type.
+                        let modal = data[1..=2]
+                            .contains(&xwm.atoms._NET_WM_STATE_MODAL)
+                            .then(|| match data[0] {
+                                0 => Some(false),
+                                1 => Some(true),
+                                2 => Some(!surface.is_popup()),
+                                _ => None,
+                            })
+                            .flatten();
+                        if let Some(modal) = modal {
+                            surface.set_modal(modal)?;
+                        }
+                        let retyped = modal.map(|_| surface.clone());
+                        drop(_guard);
+                        // Demands attention rides with anything.
                         let attention = data[1..=2]
                             .contains(&xwm.atoms._NET_WM_STATE_DEMANDS_ATTENTION)
                             .then(|| match data[0] {
@@ -2782,6 +2799,9 @@ where
                         }
                         if let Some((surface, demands)) = attention {
                             state.demands_attention_request(xwm_id, surface, demands);
+                        }
+                        if let Some(surface) = retyped {
+                            state.property_notify(xwm_id, surface, WmWindowProperty::WindowType);
                         }
                     }
                 }
