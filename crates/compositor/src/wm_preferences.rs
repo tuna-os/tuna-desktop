@@ -742,15 +742,15 @@ impl NativeReader for GioReader {
                     .set_int(KEY_STRIP_GAPS, 24)
                     .expect("set the strip gaps fixture");
             }
-            if self.strip_presets {
-                strip
-                    .set_value(KEY_PRESET_COLUMN_WIDTHS, &[0.25, 0.5, 0.75].to_variant())
-                    .expect("set the strip width presets fixture");
-            }
             if self.strip_insert_hint {
                 strip
                     .set_boolean(KEY_INSERT_HINT, false)
                     .expect("set the insert-hint fixture");
+            }
+            if self.strip_presets {
+                strip
+                    .set_value(KEY_PRESET_COLUMN_WIDTHS, &[0.25, 0.5, 0.75].to_variant())
+                    .expect("set the strip width presets fixture");
             }
             if self.strip_default_width {
                 strip
