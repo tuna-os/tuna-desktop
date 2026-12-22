@@ -148,6 +148,7 @@ mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
 mod launcher_entry;
+mod layout_mode;
 mod live_apps;
 mod location;
 mod lock;
@@ -2522,7 +2523,7 @@ fn quick_settings_popover(
     let dnd_tile = qs_tile("notifications-disabled-symbolic", "Do Not Disturb", None);
     let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
     // Tuna Desktop's scrolling layout (#1497): niri's strip of columns,
-    // `org.tuna.shell.strip enabled`, which the compositor follows live.
+    // `org.tuna.shell.wm layout-mode`, which the compositor follows live.
     let scrolling = qs_tile("view-dual-symbolic", "Scrolling", None);
     // GNOME 51's Keyboard toggle (status/backlight.js): its menu sets no
     // header and holds only the brightness slider or the level buttons.
@@ -2743,24 +2744,27 @@ fn quick_settings_popover(
     }
     // The Scrolling tile follows its key whoever changes it (Super+Shift+T
     // in the compositor, gsettings), like Dark Style.
-    match settings(STRIP_SCHEMA) {
-        Some(strip) => {
-            scrolling.button.set_active(strip.boolean("enabled"));
+    let layout = layout_mode::settings();
+    strip_position::wire(
+        &icons.strip_position,
+        settings(STRIP_SCHEMA).as_ref(),
+        layout.as_ref(),
+    );
+    match layout {
+        Some(layout) => {
+            scrolling.button.set_active(layout_mode::scrolling(&layout));
             {
                 let button = scrolling.button.clone();
-                strip.connect_changed(Some("enabled"), move |s, key| {
-                    button.set_active(s.boolean(key));
+                layout.connect_changed(Some(layout_mode::KEY), move |s, _| {
+                    button.set_active(layout_mode::scrolling(s));
                 });
             }
             scrolling.button.connect_toggled(move |t| {
-                if strip.boolean("enabled") != t.is_active() {
-                    let _ = strip.set_boolean("enabled", t.is_active());
-                }
+                layout_mode::set_scrolling(&layout, t.is_active());
             });
         }
         None => scrolling.present(false),
     }
-    strip_position::wire(&icons.strip_position, settings(STRIP_SCHEMA).as_ref());
     match settings(COLOR_SCHEMA) {
         Some(color) => {
             night

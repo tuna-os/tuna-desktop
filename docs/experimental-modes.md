@@ -3,23 +3,32 @@
 Tuna Desktop has three window layouts. GNOME Shell 51 has only the
 first.
 
-| Mode | Setting | Default | Status |
-| --- | --- | --- | --- |
-| Floating (GNOME 51) | none | on | parity target |
-| Scrolling (niri, PaperWM) | `org.tuna.shell.strip enabled` | off | shipped, see [niri-parity.md](niri-parity.md) |
-| Mosaic (GNOME Design) | `org.tuna.shell.mosaic enabled` | off | experiment, first slice |
+| Mode | `org.tuna.shell.wm layout-mode` | Status |
+| --- | --- | --- |
+| Floating (GNOME 51) | `windowed` (default) | parity target |
+| Scrolling (niri, PaperWM) | `scrolling` | shipped, see [niri-parity.md](niri-parity.md) |
+| Mosaic (GNOME Design) | `mosaic` | experiment, first slice |
 
-Scrolling takes precedence. While `org.tuna.shell.strip enabled` is on,
-Mosaic does nothing. It takes over again when scrolling is turned off.
+Super+Shift+T and the Quick Settings "Scrolling" toggle switch to
+scrolling, and from it back to the layout before it. The compositor keeps
+that layout in `previous-layout-mode`, so this works after a new login too.
+
+`layout-mode` replaced two keys, `org.tuna.shell.strip enabled` and
+`org.tuna.shell.mosaic enabled` (#2039). When the compositor starts it
+moves a value the user set in either to `layout-mode`, then resets the old
+keys. If both were on the layout is `scrolling`, which took precedence,
+and Mosaic is the layout to go back to. A `layout-mode` already set wins.
+The schemas `org.tuna.shell.strip.deprecated` and
+`org.tuna.shell.mosaic.deprecated` exist only for this.
 
 ## Mosaic
 
 ```sh
-gsettings set org.tuna.shell.mosaic enabled true
+gsettings set org.tuna.shell.wm layout-mode mosaic
 ```
 
-The compositor reads the key live. Turning it off leaves every window
-where it is, floating.
+The compositor reads the key live. Going back to `windowed` leaves every
+window where it is, floating.
 
 ### Overflow policy
 
@@ -220,7 +229,8 @@ back into its place, and a resized one is laid out at its new size. The
 compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
-`enabled`, `active`, `work_area`, `tiled` and `overflow`, with
+`enabled` (also true while scrolling, if Mosaic is the layout before it),
+`active`, `work_area`, `tiled` and `overflow`, with
 `overflow_policy` and `moved` (each window `new-workspace` moved, and the
 workspace it returns to). `drawn` has the rectangle of each window still on
 its way, and `spring_frames` counts the frames drawn with one. The
@@ -252,12 +262,13 @@ for every output, by name.
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. Then it closes one of two windows with
   animations on, under Reduced Motion, and with `enable-animations` off.
-  It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`, `G-MOSAIC-OVERFLOW`,
-  `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`, `G-MOSAIC-SHRINK`,
-  `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`, `G-MOSAIC-NEW-WORKSPACE`,
-  `G-MOSAIC-COVER-WORKSPACE`, `G-MOSAIC-ANIMATE` and
-  `G-MOSAIC-MOTION-OFF` in `assertions.txt`. CI runs it in the
-  `gtk-shell` job beside the window-lifecycle proof.
+  It starts from a profile with both old `enabled` keys on. It records
+  `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
+  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
+  `G-MOSAIC-NEW-WORKSPACE`, `G-MOSAIC-COVER-WORKSPACE`,
+  `G-MOSAIC-ANIMATE` and `G-MOSAIC-MOTION-OFF` in `assertions.txt`. CI
+  runs it in the `gtk-shell` job beside the window-lifecycle proof.
 
 ### Limits of the first slice
 
@@ -289,8 +300,7 @@ for every output, by name.
    settles.
 5. **Workspaces per monitor.** Pair the per-output layouts with a
    workspace set for each output.
-6. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
-   modes into one enum key once scroll mode's own work settles.
+6. **Quick Settings toggle.** Add one beside Scrolling.
 7. **WindowManager split.** Move Mosaic onto the layout seam that #649
    creates.
 

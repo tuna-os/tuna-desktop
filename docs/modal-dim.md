@@ -65,10 +65,29 @@ Disabling it removes parent dimming immediately. Logical brightness transitions
 continue independently, matching GNOME's `_syncEnabled` gate; enabling it reveals
 the current logical brightness without restarting the fade. A missing schema uses GNOME's
 enabled default. The proof records fixture schemas when this host lacks GNOME
-51 settings; this does not qualify installed-image schema delivery. This setting
+51 settings; installed-image schema delivery is V-MODAL-DIM's, below. This setting
 controls brightness here; modal placement and focus policy remain separate.
 
+Nested modal stacks have a cargo test with a real Wayland client
+(`a_nested_modal_stack_dims_every_parent_and_closing_the_top_restores_one`): a
+modal on a modal on a parent dims both parents, and closing the top one restores
+only its own.
+
+## Installed gate
+
+V-MODAL-DIM (`scripts/lib/vm_wm_gates.py`, the marlin-vm lane) proves that the
+installed image delivers `attach-modal-dialogs`. It sets the key as the session
+user while a GTK modal dialog is open, and compares the parent's pixels in the
+VM's framebuffer: 88/127 with the key on, the original with it off, dimmed again
+with it on, and restored once the dialog closes. An image without the schema or
+key fails. The VM renders in software, so the gate does not time the fades
+([steps](vm-lifecycle.md)).
+
+## Scope
+
 The normal scene is paired with GNOME 51 captures (MP-DIALOG-DIM); X11 roles and
-previews follow its source and are not paired. Native GPU/DRM, installed
-settings delivery, color-management precision, nested modal stacks and
-performance remain unqualified. The ledger therefore remains partial.
+previews follow its source and are not paired. Color-management precision is not
+qualified. Native GPU/DRM runs and the Marlin performance measurement have not
+been made; [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) tracks
+them, and [ADR 0008](adr/0008-v1-beta-track-and-release-scope.md) item 3 waives
+the GPU performance comparison for v1.
