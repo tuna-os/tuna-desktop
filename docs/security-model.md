@@ -420,11 +420,12 @@ UI classification remain required for both legs.
   Ctrl, Alt or Super, or a media, function or similar key alone. A caller
   cannot grab the keys people type with (`shell_dbus.rs`,
   `caller_may_grab`).
-- **Tuna extensions are not OS-sandboxed.** v1 bounds what an extension
+- **Most Tuna extensions are not OS-sandboxed.** v1 bounds what an extension
   can do to the shell (capabilities, sizes, rates, heartbeat, restart
   budget) and strips display and control variables from its environment.
-  It does not restrict the extension's own filesystem or network access,
-  which is that of the user ([extensions](extensions.md#process-environment)).
+  Only a manifest with a `[sandbox]` table (in-tree: Power Status and
+  Syncthing) also restricts the extension's own filesystem and TCP access;
+  otherwise that is the user's ([extensions](extensions.md#sandbox)).
   Anyone who can write `~/.local/share/tuna/extensions` can already run
   code as the user; `disable-user-extensions` turns those manifests off.
 - **Legacy extension sandbox is in-process.** The Rhai engine sets an operation

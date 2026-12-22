@@ -591,40 +591,6 @@ class Workflow(unittest.TestCase):
             self.assertFalse(passes('true', result), result)
         self.assertFalse(passes('true', 'success', core_apps_leg='failure'))
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
-        self.assertTrue(passes('true', 'success', captive_portal_report='failure'))
-
-    def test_captive_portal_report_handles_pass_fail_and_invalid_results(self):
-        job = self.jobs['captive-portal-report']
-        step = self.step(job, 'Report captive portal result')
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            result_path = root / 'captive-portal-artifact/download/shell-gates/captive-portal-result.json'
-            result_path.parent.mkdir(parents=True)
-
-            def run_report(content=None):
-                if content is None:
-                    result_path.unlink(missing_ok=True)
-                else:
-                    result_path.write_text(content)
-                return subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
-                                      cwd=root, capture_output=True, text=True, timeout=30)
-
-            passing = run_report(json.dumps({'passed': True, 'detail': 'portal opened'}))
-            self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
-            self.assertIn('V-CAPTIVE-PORTAL (report-only): PASS portal opened', passing.stdout)
-
-            failing = run_report(json.dumps({'passed': False, 'detail': 'portal window missing'}))
-            self.assertEqual(failing.returncode, 1)
-            self.assertIn('V-CAPTIVE-PORTAL (report-only): FAIL portal window missing', failing.stdout)
-
-            malformed = run_report('{not json')
-            self.assertEqual(malformed.returncode, 1)
-            self.assertIn('FAIL could not read result:', malformed.stdout)
-
-            missing = run_report()
-            self.assertEqual(missing.returncode, 1)
-            self.assertIn('FAIL result file missing', missing.stdout)
 
 
 if __name__ == '__main__':

@@ -60,6 +60,9 @@ pub struct AuthPort {
     pub cancel: Rc<dyn Fn() -> Option<u64>>,
     /// `org.gnome.login-screen enable-fingerprint-authentication`.
     pub fingerprint_enabled: Rc<dyn Fn() -> bool>,
+    /// Whether the smart card is offered (`org.gnome.login-screen
+    /// enable-smartcard-authentication`).
+    pub smartcard_enabled: Rc<dyn Fn() -> bool>,
 }
 
 impl Host for AuthPort {
@@ -77,6 +80,9 @@ impl Host for AuthPort {
     }
     fn fingerprint_enabled(&self) -> bool {
         (self.fingerprint_enabled)()
+    }
+    fn smartcard_enabled(&self) -> bool {
+        (self.smartcard_enabled)()
     }
     fn wiggle_ms(&self) -> u64 {
         crate::lock_wiggle::duration_ms()
@@ -119,6 +125,92 @@ struct Screen {
     notifications: NotificationsBox,
     /// "Log in as another user" (unlockDialog.js `_otherUserButton`).
     other_user: gtk::Button,
+    auth_menu: AuthMenu,
+}
+
+/// authMenuButton.js: "Login Options" at the bottom right and the list of
+/// mechanisms above it. The list is part of the lock surface, not a
+/// popover: a session-lock surface has no popups.
+#[derive(Clone)]
+struct AuthMenu {
+    button: gtk::ToggleButton,
+    list: gtk::Box,
+    items: Rc<Vec<(AuthService, gtk::ToggleButton)>>,
+}
+
+impl AuthMenu {
+    /// unlockDialog.js `PRIMARY_UNLOCK_METHOD_SECTION_NAME`.
+    const SECTION: &'static str = "Unlock Options";
+    const LABEL: &'static str = "Login Options";
+
+    fn new(select: impl Fn(AuthService) + 'static) -> Self {
+        let button = gtk::ToggleButton::new();
+        button.set_icon_name("emblem-system-symbolic");
+        button.add_css_class("login-dialog-button");
+        button.add_css_class("login-dialog-auth-menu-button");
+        button.set_tooltip_text(Some(Self::LABEL));
+        button.update_property(&[gtk::accessible::Property::Label(Self::LABEL)]);
+        button.set_visible(false);
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        list.add_css_class("login-dialog-auth-menu-button-popup");
+        list.set_halign(gtk::Align::End);
+        list.set_visible(false);
+        let heading = gtk::Label::new(Some(Self::SECTION));
+        heading.add_css_class("login-dialog-auth-menu-item-section-label");
+        list.append(&heading);
+        let select = Rc::new(select);
+        // authServicesLegacy.js `Mechanisms`, in order; the one in use is
+        // the pressed one (GNOME's dot).
+        let items: Vec<_> = [
+            (AuthService::Password, "Password"),
+            (AuthService::Smartcard, tuna_auth_prompt::SMARTCARD_NAME),
+        ]
+        .into_iter()
+        .map(|(service, name)| {
+            let item = gtk::ToggleButton::with_label(name);
+            item.add_css_class("flat");
+            item.add_css_class("login-dialog-auth-menu-item");
+            let select = select.clone();
+            item.connect_clicked(move |_| select(service));
+            list.append(&item);
+            (service, item)
+        })
+        .collect();
+        {
+            let list = list.downgrade();
+            button.connect_toggled(move |button| {
+                if let Some(list) = list.upgrade() {
+                    list.set_visible(button.is_active());
+                }
+            });
+        }
+        Self {
+            button,
+            list,
+            items: Rc::new(items),
+        }
+    }
+
+    fn close(&self) {
+        self.button.set_active(false);
+    }
+
+    fn is_open(&self) -> bool {
+        self.button.is_active()
+    }
+
+    /// authMenuButton.js `updateVisibility`: a choice of one is no menu.
+    fn apply(&self, mechanisms: &[AuthService], selected: AuthService) {
+        let choice = mechanisms.len() > 1;
+        self.button.set_visible(choice);
+        if !choice {
+            self.close();
+        }
+        for (service, item) in self.items.iter() {
+            item.set_visible(mechanisms.contains(service));
+            item.set_active(*service == selected);
+        }
+    }
 }
 
 impl Screen {
@@ -636,6 +728,26 @@ impl LockUi {
         }
     }
 
+    /// A smart card came or went (gsd-smartcard).
+    pub fn smartcard_changed(self: &Rc<Self>, inserted: bool) {
+        self.drive(|auth, port| auth.smartcard_changed(port, inserted));
+    }
+
+    /// A mechanism was chosen in Login Options (`_selectAuthMechanism`):
+    /// the menu closes and the prompt goes on with it, or with the old one
+    /// when the choice was refused.
+    fn select_mechanism(self: &Rc<Self>, service: AuthService) {
+        for screen in self.screens.borrow().iter() {
+            screen.auth_menu.close();
+        }
+        self.drive(|auth, port| auth.select(port, service));
+        for screen in self.screens.borrow().iter() {
+            if screen.curtain.active() == Page::Prompt && screen.entry.current().is_sensitive() {
+                screen.entry.focus();
+            }
+        }
+    }
+
     /// Run one input through the authentication machine, then show the
     /// result on every monitor.
     fn drive<R>(self: &Rc<Self>, input: impl FnOnce(&mut AuthMachine, &AuthPort) -> R) -> R {
@@ -645,15 +757,21 @@ impl LockUi {
     }
 
     fn render(self: &Rc<Self>) {
-        let (view, effects) = {
+        let (view, effects, mechanisms, selected) = {
             let mut auth = self.auth.borrow_mut();
-            (auth.view(), auth.take_effects())
+            (
+                auth.view(),
+                auth.take_effects(),
+                auth.mechanisms(&self.port),
+                auth.selected(),
+            )
         };
         let was_applying = self.applying.replace(true);
         {
             let screens = self.screens.borrow();
             for screen in screens.iter() {
                 screen.apply(&view);
+                screen.auth_menu.apply(&mechanisms, selected);
             }
             for effect in effects {
                 match effect {
@@ -967,22 +1085,46 @@ impl LockUi {
         other_user.set_halign(gtk::Align::End);
         other_user.set_valign(gtk::Align::End);
         other_user.set_visible(self.other_user_visible());
-        other_user.set_opacity(0.0);
-        other_user.set_can_target(false);
-        other_user.set_can_focus(false);
+        let auth_menu = {
+            let weak = Rc::downgrade(self);
+            AuthMenu::new(move |service| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.select_mechanism(service);
+                }
+            })
+        };
+        // `login-dialog-bottom-button-group`: the other user, then Login
+        // Options, at one button's size from both edges.
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        buttons.set_halign(gtk::Align::End);
+        buttons.append(&other_user);
+        buttons.append(&auth_menu.button);
+        let bottom = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        bottom.set_halign(gtk::Align::End);
+        bottom.set_valign(gtk::Align::End);
+        bottom.append(&auth_menu.list);
+        bottom.append(&buttons);
+        bottom.set_opacity(0.0);
+        bottom.set_can_target(false);
+        bottom.set_can_focus(false);
         {
             let (_, natural) = other_user.preferred_size();
-            other_user.set_margin_end(natural.width());
-            other_user.set_margin_bottom(natural.height());
+            // The group's own padding, 32px, where that button is hidden.
+            bottom.set_margin_end(natural.width().max(32));
+            bottom.set_margin_bottom(natural.height().max(32));
         }
         {
-            let (button, curtain) = (other_user.downgrade(), curtain.clone());
+            let (bottom, curtain) = (bottom.downgrade(), curtain.clone());
+            let menu = auth_menu.clone();
             prompt.connect_opacity_notify(move |prompt| {
-                if let Some(button) = button.upgrade() {
+                if let Some(bottom) = bottom.upgrade() {
                     let shown = curtain.active() == Page::Prompt && prompt.opacity() > 0.0;
-                    button.set_opacity(prompt.opacity());
-                    button.set_can_target(shown);
-                    button.set_can_focus(shown);
+                    bottom.set_opacity(prompt.opacity());
+                    bottom.set_can_target(shown);
+                    bottom.set_can_focus(shown);
+                    if !shown {
+                        menu.close();
+                    }
                 }
             });
         }
@@ -994,7 +1136,7 @@ impl LockUi {
                 }
             });
         }
-        overlay.add_overlay(&other_user);
+        overlay.add_overlay(&bottom);
         // GNOME's NotificationsBox: the bottom of the column under the
         // clock and the prompt, raising them when it is taller.
         let notifications = NotificationsBox::new();
@@ -1118,7 +1260,17 @@ impl LockUi {
                 entry.clone(),
                 show_prompt.clone(),
             );
+            let menu = auth_menu.clone();
             keys.connect_key_pressed(move |controller, key, _, _| {
+                // An open Login Options takes Escape first, as GNOME's
+                // popup menu does.
+                if key == gtk::gdk::Key::Escape && menu.is_open() {
+                    menu.close();
+                    if entry.current().is_sensitive() {
+                        entry.focus();
+                    }
+                    return glib::Propagation::Stop;
+                }
                 if key == gtk::gdk::Key::Escape && curtain.active() == Page::Prompt {
                     if let Some(ui) = weak.upgrade() {
                         ui.cancel_prompt();
@@ -1509,8 +1661,15 @@ impl LockUi {
             _hint: hint_fade,
             notifications,
             other_user,
+            auth_menu,
         };
-        screen.apply(&self.auth.borrow().view());
+        {
+            let auth = self.auth.borrow();
+            screen.apply(&auth.view());
+            screen
+                .auth_menu
+                .apply(&auth.mechanisms(&self.port), auth.selected());
+        }
         self.screens.borrow_mut().push(screen);
         window
     }
@@ -1548,6 +1707,7 @@ mod auth_transport_ui_tests {
         answers: RefCell<Vec<(u32, String)>>,
         cancels: Cell<u32>,
         unlocks: Cell<u32>,
+        smartcard: Cell<bool>,
         /// The id the next `Unlock` gets, `None` = unsendable.
         unlock_next: Cell<Option<u64>>,
     }
@@ -1588,6 +1748,10 @@ mod auth_transport_ui_tests {
                 })
             },
             fingerprint_enabled: Rc::new(|| true),
+            smartcard_enabled: {
+                let calls = calls.clone();
+                Rc::new(move || calls.smartcard.get())
+            },
         }
     }
 
@@ -1911,6 +2075,81 @@ mod auth_transport_ui_tests {
             "the lock window is destroyed"
         );
         assert_eq!(entry.text.text(), "", "nothing typed survives");
+    }
+
+    /// Login Options (#366): hidden without a choice, lists the smart card
+    /// when it is offered; choosing it asks for the PIN in an empty entry
+    /// that nothing typed before it reaches.
+    ///
+    /// GTK runs on one thread of a process, so this runs only where
+    /// `scripts/tuna-auth-no-replay-gtk-proof` admits it, alone.
+    #[test]
+    fn actual_gtk_login_options_choose_the_smart_card() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("Login Options GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        let (ui, _window) = lock_ui(&calls);
+        let (menu, entry) = {
+            let s = &ui.screens.borrow()[0];
+            (s.auth_menu.clone(), s.entry.clone())
+        };
+        let item = |service| {
+            let (_, item) = menu.items.iter().find(|(s, _)| *s == service).unwrap();
+            item.clone()
+        };
+        let (password, fingerprint) = lift(&ui, &calls, Some('f'));
+        assert!(!menu.button.is_visible(), "one method is no choice");
+        calls.smartcard.set(true);
+        ui.drive(|_, _| ());
+        assert!(menu.button.is_visible());
+        assert!(!menu.list.is_visible());
+        menu.button.emit_clicked();
+        assert!(menu.list.is_visible());
+        assert!(item(AuthService::Password).is_active());
+        entry.password.set_text("typed-password");
+        item(AuthService::Smartcard).emit_clicked();
+        assert!(!menu.list.is_visible(), "choosing closes the menu");
+        assert_eq!(entry.password.text(), "", "typed text went");
+        assert!(!entry.current().is_sensitive(), "no PIN is asked yet");
+        let begun = calls.begins.borrow().len();
+        ui.command_result(password, false);
+        ui.command_result(fingerprint, false);
+        let (service, card) = calls.begins.borrow()[begun];
+        assert_eq!(service, AuthService::Smartcard);
+        ui.auth_event(
+            card,
+            AuthService::Smartcard,
+            &AuthEvent::Query {
+                sequence: 1,
+                question: "PIN for Card:".into(),
+                secret: true,
+            },
+        );
+        assert!(entry.current().is::<gtk::PasswordEntry>());
+        assert_eq!(
+            entry
+                .current()
+                .property::<Option<String>>("placeholder-text")
+                .as_deref(),
+            Some("PIN for Card")
+        );
+        assert!(calls.answers.borrow().is_empty(), "nothing was carried");
+        assert!(item(AuthService::Smartcard).is_active());
+        // Choosing the one in use changes nothing and keeps its mark.
+        let begun = calls.begins.borrow().len();
+        menu.button.emit_clicked();
+        item(AuthService::Smartcard).emit_clicked();
+        assert!(item(AuthService::Smartcard).is_active());
+        assert_eq!(calls.begins.borrow().len(), begun);
+        entry.password.set_text("4711");
+        entry.password.emit_by_name::<()>("activate", &[]);
+        assert_eq!(*calls.answers.borrow(), [(1, "4711".to_owned())]);
     }
 
     fn by_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {

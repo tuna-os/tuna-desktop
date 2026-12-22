@@ -6,7 +6,8 @@
 //! lookups query `org.tunaos.Identity1` (`WhoAmI`, `ResolveUser`,
 //! `ResolveKey`) and copy only public fields, never a token or private
 //! key. Consent is asked through the desktop Access dialog; if it is
-//! unavailable, the request fails closed. `SignIn` still fails closed.
+//! unavailable, the request fails closed. `SignIn` opens the app's own
+//! authorization request through the desktop portal's `OpenURI`.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,8 +25,12 @@ const ID_PATH: &str = "/org/tunaos/Identity1";
 const ID_IFACE: &str = "org.tunaos.Identity1";
 const ID_NO_ACCOUNT: &str = "org.tunaos.Identity1.Error.NoAccount";
 
+const DESKTOP_NAME: &str = "org.freedesktop.portal.Desktop";
+const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
+const OPEN_URI_IFACE: &str = "org.freedesktop.portal.OpenURI";
+
 const ACCESS_NAME: &str = "org.freedesktop.impl.portal.desktop.gtk";
-const ACCESS_PATH: &str = "/org/freedesktop/portal/desktop";
+const ACCESS_PATH: &str = DESKTOP_PATH;
 const ACCESS_IFACE: &str = "org.freedesktop.impl.portal.Access";
 const ACCESS_REQUEST_PATH: &str = "/org/freedesktop/portal/desktop/request";
 const ACCESS_TITLE: &str = "Allow account access?";
@@ -239,8 +244,23 @@ impl Backend for HostBackend {
             }
         })
     }
-    fn open_sign_in(&self, _hint: SignInHint) -> Fut<'_, ()> {
-        Box::pin(async { Err(PortalError::NoAccount) })
+    fn open_sign_in(&self, hint: SignInHint) -> Fut<'_, ()> {
+        Box::pin(async move {
+            let conn = self.connection().await?;
+            let proxy = zbus::Proxy::new(&conn, DESKTOP_NAME, DESKTOP_PATH, OPEN_URI_IFACE)
+                .await
+                .map_err(failed)?;
+            let options: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
+            // The reply is a request handle: the launch was accepted.
+            proxy
+                .call::<_, _, zbus::OwnedObjectPath>(
+                    "OpenURI",
+                    &("", hint.authorization_url.as_str(), options),
+                )
+                .await
+                .map_err(failed)?;
+            Ok(())
+        })
     }
 }
 
@@ -650,5 +670,94 @@ mod tests {
             decode_grant(&rows.lock().unwrap()["org.example.App"]),
             Some(false)
         );
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeOpenUri {
+        error: bool,
+        calls: Arc<Mutex<Vec<(String, String, usize)>>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.OpenURI")]
+    impl FakeOpenUri {
+        #[zbus(name = "OpenURI")]
+        async fn open_uri(
+            &self,
+            parent_window: String,
+            uri: String,
+            options: HashMap<String, OwnedValue>,
+        ) -> Result<zbus::OwnedObjectPath, AccessErr> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((parent_window, uri, options.len()));
+            if self.error {
+                return Err(AccessErr::Failed("no browser".into()));
+            }
+            Ok(
+                zbus::OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/request/1")
+                    .unwrap(),
+            )
+        }
+    }
+
+    const AUTH_URL: &str = "https://auth.example.org/authorize?client_id=app&code_challenge=c";
+
+    #[test]
+    fn sign_in_opens_the_prefilled_url_once_granted_and_replies_with_nothing() {
+        let open = FakeOpenUri::default();
+        let store = FakeStore::default();
+        let (b, server) = backend("bound", store.clone());
+        zbus::block_on(server.object_server().at(DESKTOP_PATH, open.clone())).unwrap();
+        let portal = crate::core::Portal::new(b);
+        let app = crate::caller::Caller::Flatpak("org.example.App".into());
+
+        // No grant and no dialog to ask with: the user's id goes nowhere.
+        assert_eq!(
+            zbus::block_on(portal.sign_in(&app, AUTH_URL, "")),
+            Err(PortalError::Denied)
+        );
+        assert!(open.calls.lock().unwrap().is_empty());
+
+        store
+            .rows
+            .lock()
+            .unwrap()
+            .insert("org.example.App".into(), encode_grant(true));
+        let reply: Result<(), _> = zbus::block_on(portal.sign_in(&app, AUTH_URL, ""));
+        assert_eq!(reply, Ok(()));
+        let want = (
+            String::new(),
+            format!("{AUTH_URL}&login_hint=mxid%3A%40a%3Aexample.org"),
+            0,
+        );
+        assert_eq!(*open.calls.lock().unwrap(), [want]);
+
+        let host = crate::caller::Caller::Host;
+        assert!(matches!(
+            zbus::block_on(portal.sign_in(&host, AUTH_URL, "")),
+            Err(PortalError::Failed(_))
+        ));
+        assert_eq!(open.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sign_in_fails_when_the_browser_cannot_be_opened() {
+        let app = crate::caller::Caller::Flatpak("org.example.App".into());
+        for served in [true, false] {
+            let (b, server) = backend("bound", FakeStore::default());
+            if served {
+                let open = FakeOpenUri {
+                    error: true,
+                    ..Default::default()
+                };
+                zbus::block_on(server.object_server().at(DESKTOP_PATH, open)).unwrap();
+            }
+            let portal = crate::core::Portal::new(b);
+            assert!(matches!(
+                zbus::block_on(portal.sign_in(&app, AUTH_URL, "@a:example.org")),
+                Err(PortalError::Failed(_))
+            ));
+        }
     }
 }
