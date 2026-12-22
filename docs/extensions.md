@@ -13,6 +13,10 @@ The planning record that v1 implements part of is under
 [Architecture and constraints](#architecture-and-constraints). The legacy
 in-process Rhai script host (`tuna-shell-host`) was retired in #1261.
 
+Extensions are installed by the image or by hand today. A marketplace with
+signed packages and per-extension permission prompts is a design proposal,
+not implemented: [extensions marketplace](design/extensions-marketplace.md).
+
 ## Tuna extensions (API v1)
 
 Status: experimental. The wire protocol, manifest keys and capability
