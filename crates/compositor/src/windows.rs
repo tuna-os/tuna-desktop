@@ -128,6 +128,10 @@ struct ManagedWindow {
     /// This window's height inside its strip column (niri
     /// `WindowHeight`). A single-window column is always full height.
     strip_height: TileHeight,
+    /// The last pointer press that asked to resize this strip window (its
+    /// event time and xdg edges): a second one soon after is a double
+    /// click.
+    resize_click: Option<(u32, u32)>,
     /// Not placed yet: the client picks its own size from an empty
     /// configure and is placed at that size on its first commit, as
     /// Mutter does.
@@ -635,6 +639,9 @@ const EDGE_TOP: u32 = 1;
 const EDGE_BOTTOM: u32 = 2;
 const EDGE_LEFT: u32 = 4;
 const EDGE_RIGHT: u32 = 8;
+/// Longest time between the two presses of a double click on a resize edge
+/// (niri's `DOUBLE_CLICK_TIME`), in milliseconds.
+const RESIZE_DOUBLE_CLICK_MS: u32 = 400;
 /// Smallest size an interactive resize may reach.
 pub const MIN_WINDOW_SIZE: (i32, i32) = (120, 80);
 /// niri's `dnd-edge-view-scroll` trigger width: how close to the output's
@@ -725,9 +732,24 @@ enum Chrome {
     Unmanaged,
 }
 
+/// The last pointer button press, as far as double clicks on a strip
+/// window's resize edges go.
+#[derive(Debug, Clone, Copy)]
+struct ResizePress {
+    button: u32,
+    /// Event time, milliseconds (wraps).
+    time: u32,
+    /// Whether it completed a double click, once it asked for a resize: a
+    /// client may ask twice for one press.
+    double_click: Option<bool>,
+}
+
 pub struct WindowManager {
     /// Active interactive move/resize, if any (#58).
     grab: Option<PointerGrab>,
+    /// The press a strip resize may start from; `None` once the window
+    /// menu's Resize ran, which is no click.
+    resize_press: Option<ResizePress>,
     /// Where the grab's pointer or touch point is: the pointer position,
     /// or the touch point driving a move begun from a touch.
     grab_pos: Point<f64, Logical>,
@@ -1277,6 +1299,7 @@ impl WindowManager {
             focus_awaits_surface: None,
             x11_input_focus: None,
             grab: None,
+            resize_press: None,
             grab_pos: Point::default(),
             touch_grab: None,
             touch_swallowed: Default::default(),
@@ -3019,6 +3042,7 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                resize_click: None,
                 unplaced,
                 client_size: None,
                 restore_unplaced: false,
@@ -3645,6 +3669,7 @@ impl WindowManager {
                 restore: None,
                 strip_column,
                 strip_height: TileHeight::AUTO,
+                resize_click: None,
                 unplaced: false,
                 client_size: None,
                 restore_unplaced: false,
@@ -5358,8 +5383,10 @@ impl WindowManager {
         }
     }
 
-    /// Start resizing `id` from `edges` with the pointer.
+    /// Start resizing `id` from `edges` with the pointer, for the window
+    /// menu: no press on a resize edge, so never half a double click.
     fn begin_resize(&mut self, state: &mut State, id: u64, edges: u32) {
+        self.resize_press = None;
         self.begin_resize_from(state, id, edges, self.pointer_pos);
     }
 
@@ -5389,6 +5416,9 @@ impl WindowManager {
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
+            if self.strip_resize_double_click(state, id, edges, button) {
+                return;
+            }
             let Some(edges) = self.strip_resize_edges(id, edges) else {
                 return;
             };
@@ -5429,6 +5459,56 @@ impl WindowManager {
             });
             self.note_grab_start(id);
         }
+    }
+
+    /// niri's double click on a resize edge: the second press within
+    /// [`RESIZE_DOUBLE_CLICK_MS`] that asks to resize `id` toggles its
+    /// column's full width (left or right edge) and resets its height (top
+    /// or bottom edge) instead, by the edges both presses share. Edges that
+    /// cannot be dragged count too. Whether the press was that second one,
+    /// which starts no resize.
+    fn strip_resize_double_click(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        edges: u32,
+        button: Option<u32>,
+    ) -> bool {
+        if self.strip_pointer_owner(state, id, button).is_none() {
+            return false;
+        }
+        let Some(press) = self
+            .resize_press
+            .as_mut()
+            .filter(|press| Some(press.button) == button)
+        else {
+            return false;
+        };
+        if let Some(double_click) = press.double_click {
+            return double_click;
+        }
+        let Some(window) = self.windows.get_mut(&id) else {
+            return false;
+        };
+        let shared = window
+            .resize_click
+            .filter(|(time, _)| press.time.wrapping_sub(*time) <= RESIZE_DOUBLE_CLICK_MS)
+            .map_or(0, |(_, last)| last & edges);
+        press.double_click = Some(shared != 0);
+        if shared == 0 {
+            window.resize_click = Some((press.time, edges));
+            return false;
+        }
+        // A quick third press resizes again.
+        window.resize_click = None;
+        if shared & (EDGE_LEFT | EDGE_RIGHT) != 0 {
+            let full = !self.strip_column_width(id).full;
+            self.set_strip_column_full_width(state, id, full);
+        }
+        if shared & (EDGE_TOP | EDGE_BOTTOM) != 0 {
+            self.reset_window_height(state, id);
+        }
+        true
     }
 
     /// The edges a strip resize of `id` may move (niri
@@ -5570,8 +5650,8 @@ impl WindowManager {
                 edges,
                 pointer_start,
                 width_start,
+                width_before,
                 height_start,
-                ..
             } => {
                 let mut changed = false;
                 if edges & (EDGE_LEFT | EDGE_RIGHT) != 0 {
@@ -5587,7 +5667,10 @@ impl WindowManager {
                     );
                     let column = self.windows[&owner.id].strip_column;
                     let current = self.strip_column_width(owner.id);
-                    if current.fixed != Some(width) {
+                    // A press that has not moved leaves a full or preset
+                    // width as it is, for a double click to toggle.
+                    let unmoved = delta == 0 && current == width_before;
+                    if !unmoved && current.fixed != Some(width) {
                         self.strip_widths.insert(
                             column,
                             ColumnWidth {
@@ -6430,6 +6513,13 @@ impl WindowManager {
             })
         {
             self.end_grab(state);
+        }
+        if pressed {
+            self.resize_press = Some(ResizePress {
+                button,
+                time,
+                double_click: None,
+            });
         }
         // A blocked parent click activates its modal dialog and is consumed.
         // Do this before Super+drag so the parent cannot be moved through it.
@@ -12836,12 +12926,24 @@ impl WindowManager {
         true
     }
 
-    /// niri `reset-window-height`: the focused window of a shared column
-    /// goes back to an automatic height; in a tabbed column every window
-    /// does, since the one with the fixed height may be hidden.
+    /// niri `reset-window-height` on the focused window.
     fn reset_tile_height(&mut self, state: &mut State) -> bool {
         self.cancel_strip_pointer(state);
-        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+        let Some((focused, ..)) = self.strip_focus_columns() else {
+            return false;
+        };
+        self.reset_window_height(state, focused)
+    }
+
+    /// Window `id` of a shared column goes back to an automatic height; in
+    /// a tabbed column every window does, since the one with the fixed
+    /// height may be hidden. A lone window stays full height.
+    fn reset_window_height(&mut self, state: &mut State, id: u64) -> bool {
+        let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) else {
+            return false;
+        };
+        let columns = self.strip_columns_on(workspace);
+        let Some((index, _)) = Self::strip_locate(&columns, id) else {
             return false;
         };
         let (column, members) = &columns[index];
@@ -12853,7 +12955,7 @@ impl WindowManager {
                 self.set_strip_height(*id, TileHeight::AUTO);
             }
         } else {
-            self.set_strip_height(focused, TileHeight::AUTO);
+            self.set_strip_height(id, TileHeight::AUTO);
         }
         self.relayout_strip(state);
         true

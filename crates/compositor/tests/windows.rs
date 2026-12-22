@@ -3348,6 +3348,8 @@ struct ThreeFixture {
     id_a: u64,
     id_b: u64,
     id_c: u64,
+    /// When `client_resize` last pressed.
+    press_time: u32,
 }
 
 fn three_windows() -> ThreeFixture {
@@ -3392,6 +3394,7 @@ fn three_windows() -> ThreeFixture {
         id_a,
         id_b,
         id_c,
+        press_time: 0,
     }
 }
 
@@ -7488,21 +7491,45 @@ fn client_of(f: &mut ThreeFixture, id: u64) -> &mut Client {
 }
 
 /// Press on `id`'s drawn window at `at` inside it, then ask its own client
-/// for an xdg resize from `edge` with that genuine press serial.
+/// for an xdg resize from `edge` with that genuine press serial. Each call
+/// presses a second after the last, too late for a double click.
 fn client_resize(
     f: &mut ThreeFixture,
     id: u64,
     at: (i32, i32),
     edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
 ) -> Point<f64, Logical> {
+    let time = f.press_time + 1000;
+    client_resize_at(f, id, at, edge, time)
+}
+
+/// [`client_resize`] with the press at `time`.
+fn client_resize_at(
+    f: &mut ThreeFixture,
+    id: u64,
+    at: (i32, i32),
+    edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
+    time: u32,
+) -> Point<f64, Logical> {
+    f.press_time = time;
     f.manager.set_motion_allowed(false);
     assert!(!f.manager.step_strip_view(0.0));
     let g = strip_drawn_geometry(&f.manager, id).unwrap();
     let pos: Point<f64, Logical> = (f64::from(g.loc.x + at.0), f64::from(g.loc.y + at.1)).into();
-    f.manager.pointer_motion(&mut f.comp.state, pos, 20);
+    f.manager.pointer_motion(&mut f.comp.state, pos, time);
     f.manager
-        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 21);
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, time);
     sync_three(f);
+    request_resize(f, id, edge);
+    pos
+}
+
+/// `id`'s client asks for a resize from `edge` with its last press serial.
+fn request_resize(
+    f: &mut ThreeFixture,
+    id: u64,
+    edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
+) {
     let client = client_of(f, id);
     let serial = client
         .pointer_press_serial
@@ -7514,7 +7541,6 @@ fn client_resize(
         .resize(client.seat.as_ref().unwrap(), serial, edge);
     sync_three(f);
     f.manager.reconcile(&mut f.comp.state);
-    pos
 }
 
 /// Ask `id`'s client for new xdg min/max sizes and let the strip see them.
@@ -8398,6 +8424,238 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     assert!(!f.manager.grab_active());
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 29);
+}
+
+/// A press at `time` whose client asks to resize from `edge`, and its
+/// release 20ms later. Whether the press started a resize.
+fn click_edge(
+    f: &mut ThreeFixture,
+    id: u64,
+    edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
+    time: u32,
+) -> bool {
+    client_resize_at(f, id, (100, 100), edge, time);
+    let started = f.manager.grab_active();
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
+    assert!(!f.manager.grab_active(), "the release ends any resize");
+    started
+}
+
+type Rects3 = [smithay::utils::Rectangle<i32, Logical>; 3];
+
+/// A and B sharing a column after a drag took A's bottom edge down by
+/// 80px: the even split before it, then the uneven one.
+fn uneven_column() -> (ThreeFixture, Rects3, Rects3) {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let even = rects3(&f);
+    assert_eq!((even[0].size.h, even[1].size.h), (360, 360));
+    let id_a = f.id_a;
+    let pos = client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
+    let time = f.press_time;
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x, pos.y + 80.0).into(), time + 10);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
+    let uneven = rects3(&f);
+    assert_eq!((uneven[0].size.h, uneven[1].size.h), (440, 280));
+    (f, even, uneven)
+}
+
+/// niri: a double click on a left or right resize edge toggles the
+/// column's full width.
+#[test]
+fn strip_double_click_on_a_side_edge_toggles_full_width() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    for (id, edge) in [(id_a, ResizeEdge::Right), (id_b, ResizeEdge::Left)] {
+        // The clock wraps between the presses of the second window.
+        let start: u32 = if id == id_a { 10_000 } else { u32::MAX - 100 };
+        assert_eq!(width_of(&f, id), 616);
+        assert!(click_edge(&mut f, id, edge, start));
+        assert_eq!(width_of(&f, id), 616);
+        let second = start.wrapping_add(400);
+        assert!(!click_edge(&mut f, id, edge, second), "no resize starts");
+        assert_eq!(width_of(&f, id), 1248);
+
+        // The third quick press is a first one again: it drags.
+        let pos = client_resize_at(&mut f, id, (100, 100), edge, second.wrapping_add(100));
+        assert!(f.manager.grab_active());
+        assert_eq!(width_of(&f, id), 1248);
+        f.manager
+            .pointer_motion(&mut f.comp.state, pos, second.wrapping_add(110));
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, second.wrapping_add(120));
+        // And a second double click gives the width back.
+        assert!(!click_edge(&mut f, id, edge, second.wrapping_add(200)));
+        assert_eq!(width_of(&f, id), 616);
+    }
+    // Both clients saw every press released.
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b] {
+        let pressed = client.pointer_buttons.iter().filter(|b| b.1).count();
+        assert_eq!((pressed, client.pointer_buttons.len()), (4, 8));
+    }
+}
+
+/// niri: a double click on a top or bottom resize edge resets the height,
+/// as Super+Ctrl+R; on a corner it toggles the full width too.
+#[test]
+fn strip_double_click_on_a_horizontal_edge_or_corner_resets_the_height() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    // A's top edge is the column's, which cannot be dragged.
+    for (edge, drags) in [(ResizeEdge::Bottom, true), (ResizeEdge::Top, false)] {
+        let (mut f, even, uneven) = uneven_column();
+        let id_a = f.id_a;
+        assert_eq!(click_edge(&mut f, id_a, edge, 10_000), drags);
+        assert_eq!(rects3(&f), uneven);
+        assert!(!click_edge(&mut f, id_a, edge, 10_200));
+        assert_eq!(rects3(&f), even);
+    }
+
+    let (mut f, even, _) = uneven_column();
+    let id_a = f.id_a;
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_000));
+    assert!(!click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_200));
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.size.w, b.size.w), (1248, 1248));
+    assert_eq!((a.size.h, b.size.h), (360, 360));
+
+    // Only the edge both presses share counts.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 20_000));
+    assert!(!click_edge(&mut f, id_a, ResizeEdge::Right, 20_200));
+    assert_eq!(rects3(&f), even);
+
+    // A lone window stays full height.
+    let id_c = f.id_c;
+    let c = f.manager.geometry(id_c).unwrap().size;
+    assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_000));
+    assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_200));
+    assert_eq!(f.manager.geometry(id_c).unwrap().size, c);
+}
+
+#[test]
+fn strip_presses_that_are_no_double_click_resize_normally() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let (mut f, _, uneven) = uneven_column();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    let sizes = |f: &ThreeFixture| rects3(f).map(|r| r.size);
+    let before = uneven.map(|r| r.size);
+    // Too late.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_000));
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_401));
+    assert_eq!(sizes(&f), before);
+    // Another window.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Right, 20_000));
+    assert!(click_edge(&mut f, id_b, ResizeEdge::Right, 20_100));
+    assert_eq!(sizes(&f), before);
+    // No edge in common.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Right, 30_000));
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Bottom, 30_100));
+    assert_eq!(sizes(&f), before);
+
+    // One press asking twice is one click, and a double click's second
+    // request starts nothing either.
+    client_resize_at(&mut f, id_a, (100, 100), ResizeEdge::Top, 40_000);
+    request_resize(&mut f, id_a, ResizeEdge::Top);
+    assert_eq!(sizes(&f), before);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 40_020);
+    client_resize_at(&mut f, id_a, (100, 100), ResizeEdge::TopRight, 40_100);
+    assert_eq!(f.manager.geometry(id_a).unwrap().size.h, 360);
+    request_resize(&mut f, id_a, ResizeEdge::Right);
+    assert!(!f.manager.grab_active());
+    assert_eq!(width_of(&f, id_a), 616);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 40_120);
+
+    // The window menu's Resize (from the bottom right) is no click, even
+    // with a button held.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Right, 50_000));
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 50_100);
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id_a,
+        tuna_shell_control::WindowAction::Resize
+    ));
+    assert!(f.manager.grab_active());
+    assert_eq!(width_of(&f, id_a), 616);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 50_120);
+    assert!(!f.manager.grab_active());
+}
+
+#[test]
+fn gnome_mode_double_click_on_a_resize_edge_is_two_resizes() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = three_windows();
+    let before = rects3(&f);
+    // C is on top. Its client asks from the same corner twice.
+    let g = before[2];
+    let pos: Point<f64, Logical> = (f64::from(g.loc.x + 100), f64::from(g.loc.y + 100)).into();
+    let id_c = f.id_c;
+    for time in [10_000, 10_100] {
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, true, time);
+        sync_three(&mut f);
+        request_resize(&mut f, id_c, ResizeEdge::BottomRight);
+        assert!(f.manager.grab_active());
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
+        assert!(!f.manager.grab_active());
+    }
+    assert_eq!(rects3(&f), before);
+}
+
+/// The same double click with GNOME's modifier resize, whose presses and
+/// releases never reach the client.
+#[test]
+fn strip_modifier_double_click_acts_on_the_pressed_edge() {
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+    let (mut f, even, _) = uneven_column();
+    sync_three(&mut f);
+    f.client_a.pointer_buttons.clear();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    // Whether a Super+middle click in the right or bottom third of A
+    // started a resize.
+    let click = |f: &mut ThreeFixture, right: bool, time: u32| {
+        assert!(!f.manager.step_strip_view(0.0));
+        let g = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+        let at = if right {
+            (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2)
+        } else {
+            (g.loc.x + g.size.w / 2, g.loc.y + g.size.h - 30)
+        };
+        let pos: Point<f64, Logical> = (f64::from(at.0), f64::from(at.1)).into();
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, time);
+        let started = f.manager.grab_active();
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, time + 20);
+        assert!(!f.manager.grab_active());
+        started
+    };
+    assert!(click(&mut f, true, 10_000));
+    assert!(!click(&mut f, true, 10_100));
+    assert_eq!(width_of(&f, f.id_a), 1248);
+    assert!(click(&mut f, true, 10_200), "a third press resizes");
+    assert!(!click(&mut f, true, 10_300));
+    assert_eq!(width_of(&f, f.id_a), 616);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 440);
+
+    assert!(click(&mut f, false, 20_000));
+    assert!(!click(&mut f, false, 20_100));
+    assert_eq!(rects3(&f), even);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    sync_three(&mut f);
+    assert!(f.client_a.pointer_buttons.is_empty(), "nothing leaked");
 }
 
 #[test]
