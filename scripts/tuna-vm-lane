@@ -833,9 +833,10 @@ def query_end_session_problems(observed, mark, opened, client, during, after):
     """V-QUERY-END-SESSION's verdict (gnome-session 51 gsm-manager.c): between
     the shell's request and EndSessionDialog.Open the manager sent
     QueryEndSession to the fixture client and to every client the session
-    already had; the fixture's refusal became the one inhibitor whose
-    GetClientId names it; and Cancel sent it CancelEndSession. `during` is the
-    fixture's record with the dialog up, `after` once it was cancelled."""
+    already had; the fixture's refusal is the one inhibitor given to that Open
+    whose GetClientId names it; and Cancel sent it CancelEndSession. `during`
+    is the fixture's record and those inhibitors' answers with the dialog up,
+    `after` its record once the dialog was cancelled."""
     problems = []
     manager = observed["owners"]["session_manager"]
     asked = {item["path"] for item in observed["client_signals"]
@@ -851,9 +852,11 @@ def query_end_session_problems(observed, mark, opened, client, during, after):
         problems.append("the fixture client was not asked before the dialog")
     if "query" not in [event["event"] for event in during["events"]]:
         problems.append("the fixture client never received QueryEndSession")
-    objections = [row for row in during["inhibitors"] if row["client_id"] == client["client_path"]]
+    objections = [row for row in during["inhibitors"] if row["client_id"] == client["client_path"]
+                  and row["path"] in opened["open"]["inhibitors"]]
     if len(objections) != 1 or any(objections[0][key] != value for key, value in PROOF_CLIENT.items()):
-        problems.append(f"the refusal is not one inhibitor naming the fixture client: {objections}")
+        problems.append("the refusal is not one inhibitor given to the dialog and naming the fixture client: "
+                        f"{during['inhibitors']}")
     if "cancel" not in [event["event"] for event in after["events"]]:
         problems.append("Cancel did not send the fixture client CancelEndSession")
     return problems
@@ -872,7 +875,7 @@ def query_end_session_case(qmp, agent, identity, result):
         mark = agent.run("power-button-observe")
         open_power_menu_row(qmp, agent, END_SESSION_CASES["restart"]["row"])
         observed, opened = await_end_session_dialog(agent, mark, "restart", compositor_pid)
-        during = agent.run("end-session-client-observe")
+        during = agent.run("end-session-client-observe", *opened["open"]["inhibitors"])
         result.update(opened=opened, signals=observed["client_signals"], during=during)
         qmp.keys("ret")
         cancelled = await_end_session_cancelled(agent, opened, "restart")
@@ -3699,8 +3702,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
 
     end_session_gate("V-QUERY-END-SESSION", query_end_session_case,
                      "Restart… by physical keys: every registered session client and a fixture client get "
-                     "QueryEndSession before EndSessionDialog.Open, the fixture's refusal is the inhibitor whose "
-                     "GetClientId names it, and Cancel sends it CancelEndSession", "query-end-session.json")
+                     "QueryEndSession before EndSessionDialog.Open, the fixture's refusal is the one inhibitor "
+                     "Open is given whose GetClientId names it, and Cancel sends it CancelEndSession",
+                     "query-end-session.json")
 
     menu = {}
     agent.run("power-button-start")

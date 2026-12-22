@@ -6513,14 +6513,83 @@ class ShellMenuEndSession(unittest.TestCase):
             self.assertFalse(lane.countdown_showing([title, countdown(text)], case, 60))
 
 
+def lifecycle_functions(*wanted, **scope):
+    """The guest agent's own top-level functions and constants `wanted`."""
+    source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+    body = [node for node in ast.parse(source.read_text()).body
+            if (isinstance(node, ast.FunctionDef) and node.name in wanted)
+            or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in wanted
+                                                     for target in node.targets))]
+    exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
+    return scope
+
+
+class FakeSessionBus:
+    """The compositor's session manager as Gio reaches it (session_manager.rs):
+    GetInhibitors lists the held inhibitors alone. A client's refusal is an
+    Inhibitor object only EndSessionDialog.Open names, exported while its
+    dialog is open; GetClientId is not set on a held one."""
+    MANAGER, INHIBITOR = "org.gnome.SessionManager", "/org/gnome/SessionManager/Inhibitor"
+
+    def __init__(self, held=(), refusals=()):
+        self.held, self.refusals = dict(held), dict(refusals)
+
+    def call_sync(self, name, path, interface, method, *_):
+        assert name == self.MANAGER, name
+        if method == "GetInhibitors":
+            assert (path, interface) == ("/org/gnome/SessionManager", self.MANAGER)
+            value = list(self.held)
+        else:
+            assert interface == f"{self.MANAGER}.Inhibitor", interface
+            row = {**self.held, **self.refusals}.get(path, {})
+            if method not in row:
+                raise FakeGLibError(f"{method} on {path}")
+            value = row[method]
+        return SimpleNamespace(unpack=lambda: (value,))
+
+    def observe(self, client_path, events, paths):
+        """The guest agent's end_session_client_observe, its probe included,
+        run against this bus."""
+        import contextlib
+        import io
+        import re
+        bus = self
+        gio = SimpleNamespace(BusType=SimpleNamespace(SESSION=2), DBusCallFlags=SimpleNamespace(NONE=0),
+                              bus_get_sync=lambda *_: bus)
+        glib = SimpleNamespace(Error=FakeGLibError, VariantType=SimpleNamespace(new=str))
+        repository = SimpleNamespace(Gio=gio, GLib=glib)
+
+        def call(executable, flag, script, *arguments, user=False):
+            assert (executable, flag, user) == (sys.executable, "-c", True)
+            printed = io.StringIO()
+            modules = {"gi": SimpleNamespace(repository=repository), "gi.repository": repository}
+            with patch.dict(sys.modules, modules), patch.object(sys, "argv", ["-c", *arguments]), \
+                    contextlib.redirect_stdout(printed):
+                exec(compile(script, "end-session-client-probe", "exec"), {"__name__": "__main__"})
+            return printed.getvalue()
+        with tempfile.TemporaryDirectory() as temp:
+            state, log = Path(temp) / "state.json", Path(temp) / "client.log"
+            state.write_text(json.dumps({"pid": 1, "client_path": client_path, "existing_clients": []}))
+            log.write_text("".join(json.dumps(event) + "\n" for event in events))
+            return lifecycle_functions(
+                "end_session_client_observe", "SESSION_INHIBITOR_PATH", json=json, re=re, sys=sys, call=call,
+                END_SESSION_CLIENT_STATE=state, END_SESSION_CLIENT_LOG=log)["end_session_client_observe"](*paths)
+
+
+class FakeGLibError(Exception):
+    """GLib.Error, as the probe catches it."""
+
+
 class FakeProofGuest(FakeEndSessionGuest):
     """FakeEndSessionGuest with the #1210 fixtures: a client that refuses
     QueryEndSession beside the session's own, and the AccountsService name."""
     CLIENTS = ["/org/gnome/SessionManager/Client1", "/org/gnome/SessionManager/Client2"]
     PROOF = "/org/gnome/SessionManager/Client9"
+    HELD, REFUSAL = f"{FakeSessionBus.INHIBITOR}3", f"{FakeSessionBus.INHIBITOR}4"
 
     def __init__(self, fault=None):
         super().__init__(fault)
+        self.bus = FakeSessionBus({self.HELD: {"GetAppId": "other", "GetReason": "busy", "GetFlags": 1}})
         self.names, self.events, self.client = [], [], False
 
     def ask(self, case):
@@ -6534,15 +6603,20 @@ class FakeProofGuest(FakeEndSessionGuest):
                     self.message(kind="client", type="signal", sender=self.MANAGER[0], destination=":1.30",
                                  path=path, member="QueryEndSession", args=["uint32 0"])
             self.events.append({"event": "query", "flags": 0})
+            self.bus.refusals[self.REFUSAL] = {
+                "GetAppId": "org.tuna.EndSessionProof", "GetReason": "Proof unsaved document", "GetFlags": 1,
+                "GetClientId": self.PROOF}
             self.message(kind="dialog", type="method call", sender=self.MANAGER[0],
                          destination="org.gnome.Shell", member="Open",
-                         args=[f"uint32 {self.TYPES[case]}", "uint32 0", "uint32 60"])
+                         args=[f"uint32 {self.TYPES[case]}", "uint32 0", "uint32 60"],
+                         inhibitors=[self.HELD] + ([] if fault == "refusal-not-in-open" else [self.REFUSAL]))
             self.dialog = {"case": case, "opened": self.clock, "focus": "Cancel"}
             return
         super().ask(case)
 
     def answer(self, label):
         super().answer(label)
+        self.bus.refusals.clear()
         if self.client and self.fault != "no-cancel-signal":
             self.events.append({"event": "cancel"})
 
@@ -6552,9 +6626,7 @@ class FakeProofGuest(FakeEndSessionGuest):
             return {"client_path": self.PROOF, "existing_clients": list(self.CLIENTS)}
         if action == "end-session-client-observe":
             self.clock += 0.3
-            rows = [{"client_id": self.PROOF, "app_id": "org.tuna.EndSessionProof",
-                     "reason": "Proof unsaved document"}] if self.dialog else []
-            return {"events": list(self.events), "inhibitors": rows}
+            return self.bus.observe(self.PROOF, self.events, arguments)
         if action == "end-session-client-stop":
             self.client = False
             return {"stopped": True}
@@ -6586,14 +6658,17 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
         self.assertEqual(guest.system, [], "logind never asked")
         return guest, result
 
-    def test_every_client_is_asked_and_the_refusal_is_listed_until_cancel(self):
+    def test_every_client_is_asked_and_the_dialog_is_given_the_refusal(self):
         guest, result = self.drive(lane.query_end_session_case)
+        self.assertEqual([(row["path"], row["client_id"]) for row in result["during"]["inhibitors"]],
+                         [(guest.HELD, None), (guest.REFUSAL, guest.PROOF)])
         self.assertEqual(result["problems"], [])
         self.assertEqual(guest.pressed[-1], ("ret",), "Return on the focused Cancel")
 
     def test_a_missed_client_or_cancel_fails_the_gate(self):
         self.drive(lane.query_end_session_case, "client-not-asked", "not asked before the dialog.*Client2")
         self.drive(lane.query_end_session_case, "no-cancel-signal", "CancelEndSession")
+        self.drive(lane.query_end_session_case, "refusal-not-in-open", "not one inhibitor given to the dialog")
         guest, _ = self.drive(lane.query_end_session_case, "no-restart-row", "power menu's rows")
         self.assertEqual(guest.pressed[-1], ("esc",))
 
@@ -6606,11 +6681,12 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
             record = {"observed": {"owners": {"session_manager": [":1.5", 1000]},
                                    "client_signals": [signal(own, 11), signal(proof, 12)]},
                       "mark": {"session_count": 10, "system_count": 0},
-                      "opened": {"request": {"index": 10}, "open": {"index": 13}},
+                      "opened": {"request": {"index": 10}, "open": {"index": 13, "inhibitors": ["/I3", "/I4"]}},
                       "client": {"client_path": proof, "existing_clients": [own]},
                       "during": {"events": [{"event": "query"}],
-                                 "inhibitors": [{"client_id": proof, **lane.PROOF_CLIENT},
-                                                {"client_id": "", "app_id": "other", "reason": "busy"}]},
+                                 "inhibitors": [{"path": "/I4", "client_id": proof, **lane.PROOF_CLIENT},
+                                                {"path": "/I3", "client_id": None, "app_id": "other",
+                                                 "reason": "busy"}]},
                       "after": {"events": [{"event": "query"}, {"event": "cancel"}]}}
             change(record)
             return lane.query_end_session_problems(**record)
@@ -6627,7 +6703,8 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
                 ("another signal", signals(signal(own, 11, member="Stop"), signal(proof, 12))),
                 ("no manager", lambda r: r["observed"]["owners"].update(session_manager=None)),
                 ("fixture never heard it", lambda r: r["during"].update(events=[])),
-                ("refusal not listed", lambda r: r["during"]["inhibitors"].pop(0)),
+                ("no refusal", lambda r: r["during"]["inhibitors"].pop(0)),
+                ("refusal not given to the dialog", lambda r: r["opened"]["open"].update(inhibitors=["/I3"])),
                 ("refusal without its reason", lambda r: r["during"]["inhibitors"][0].update(reason="")),
                 ("refusal listed twice", lambda r: r["during"]["inhibitors"].append(r["during"]["inhibitors"][0])),
                 ("no CancelEndSession", lambda r: r["after"]["events"].pop())):
@@ -6649,17 +6726,44 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
                 guest, _ = self.drive(lane.end_session_accounts_case, fault, message)
                 self.assertEqual(guest.names[-1], "restore")
 
-    def lifecycle_functions(self, *wanted, **scope):
-        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
-        body = [node for node in ast.parse(source.read_text()).body
-                if (isinstance(node, ast.FunctionDef) and node.name in wanted)
-                or (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in wanted
-                                                         for target in node.targets))]
-        exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
-        return scope
+    def test_the_refusal_is_read_from_opens_inhibitors_not_from_get_inhibitors(self):
+        """From dbus-monitor's text to the verdict's row by the guest agent's
+        own code: Open's multi-line array names the refusal, GetInhibitors
+        never does."""
+        guest = FakeProofGuest()
+        guest.client = True
+        guest.ask("restart")
+        listed = guest.bus.call_sync("org.gnome.SessionManager", "/org/gnome/SessionManager",
+                                     "org.gnome.SessionManager", "GetInhibitors").unpack()[0]
+        self.assertNotIn(guest.REFUSAL, listed)
+        request = ("method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
+                   "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Reboot\n")
+        lines = ("method call time=1.1 sender=:1.5 -> destination=org.gnome.Shell serial=40 "
+                 "path=/org/gnome/SessionManager/EndSessionDialog; "
+                 "interface=org.gnome.SessionManager.EndSessionDialog; member=Open\n"
+                 "   uint32 2\n   uint32 0\n   uint32 60\n   array [\n"
+                 f'      object path "{guest.HELD}"\n      object path "{guest.REFUSAL}"\n   ]\n'
+                 ).splitlines(keepends=True)
+        mark = {"session_count": 0, "system_count": 0}
+        case = lane.END_SESSION_CASES["restart"]
+        observation = ShellMenuEndSession.agent_observation
+        # dbus-monitor writes line by line: an Open still being written is
+        # not one without inhibitors.
+        for written in range(len(lines)):
+            observed = observation(self, request + "".join(lines[:written]))
+            self.assertIsNone(lane.end_session_opened(observed, mark, case, 1000), written)
+        opened = lane.end_session_opened(observation(self, request + "".join(lines)), mark, case, 1000)
+        self.assertEqual(opened["open"]["inhibitors"], [guest.HELD, guest.REFUSAL])
+        during = guest.run("end-session-client-observe", *opened["open"]["inhibitors"])
+        self.assertEqual(during["inhibitors"], [
+            {"path": guest.HELD, "app_id": "other", "reason": "busy", "flags": 1, "client_id": None},
+            {"path": guest.REFUSAL, **lane.PROOF_CLIENT, "flags": 1, "client_id": guest.PROOF}])
+        self.assertEqual(guest.run("end-session-client-observe")["inhibitors"], [], "none asked for")
+        with self.assertRaisesRegex(ValueError, "not a session inhibitor"):
+            guest.run("end-session-client-observe", "/org/gnome/SessionManager")
 
     def test_dbus_monitor_text_keeps_the_client_signals_path(self):
-        scope = self.lifecycle_functions("dbus_monitor_messages", re=__import__("re"))
+        scope = lifecycle_functions("dbus_monitor_messages", re=__import__("re"))
         messages = scope["dbus_monitor_messages"](
             "signal time=2.0 sender=:1.5 -> destination=:1.30 serial=11 "
             "path=/org/gnome/SessionManager/Client2; "
@@ -6685,7 +6789,7 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
                     return json.dumps({"type": "s", "data": service["name"]})
                 def sleep(seconds):
                     clock[0] += seconds
-                scope = self.lifecycle_functions(
+                scope = lifecycle_functions(
                     "accounts_realname", "set_real_name", "read_real_name", "ACCOUNTS_REALNAME_MODES",
                     json=json, shlex=shlex, call=call, OWNER=SimpleNamespace(pw_name="tuna-test"),
                     time=SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep),

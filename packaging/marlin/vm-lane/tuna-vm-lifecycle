@@ -1044,10 +1044,16 @@ def power_button_observe():
                    for m in session if m["type"] == "method call"
                    and m["interface"] == "org.gnome.SessionManager" and m["member"] in END_SESSION_METHODS]
     shutdowns = [request for request in end_session if request["member"] == "Shutdown"]
+    # Open(type, timestamp, seconds, inhibitors): dbus-monitor prints the array
+    # over several lines, flushed one by one, so an Open counts only once its
+    # array is closed.
     dialog = [{"index": m["index"], "type": m["type"], "sender": m["sender"], "destination": m["destination"],
-               "member": m["member"], "args": m["args"][:3]}
+               "member": m["member"], "args": m["args"][:3],
+               "inhibitors": [arg[len('object path "'):-1] for arg in m["args"][3:]
+                              if arg.startswith('object path "')]}
               for m in session if m["interface"] == "org.gnome.SessionManager.EndSessionDialog"
-              and m["type"] in ("method call", "signal")]
+              and m["type"] in ("method call", "signal")
+              and (m["member"] != "Open" or m["args"][-1:] == ["]"])]
     power_calls = [{"index": m["index"], "member": m["member"], "sender": m["sender"],
                     "sender_pid": system_bus_pid(m["sender"]), "args": m["args"][:1],
                     "reply": reply_of(system_replies, m)}
@@ -1208,6 +1214,7 @@ ACCOUNTS_REALNAME_STATE = pathlib.Path("/run/tuna-vm-accounts-realname.json")
 ACCOUNTS_REALNAME_MODES = {"proof": "Tuna Proof", "live": "Tuna Live"}
 END_SESSION_CLIENT_STATE = pathlib.Path("/run/tuna-vm-end-session-client.json")
 END_SESSION_CLIENT_LOG = pathlib.Path(RUNTIME, "tuna-vm-end-session-client.log")
+SESSION_INHIBITOR_PATH = r"/org/gnome/SessionManager/Inhibitor[0-9]+"
 
 
 def read_real_name(user_path):
@@ -1316,20 +1323,20 @@ GLib.MainLoop().run()
     return state
 
 
-def end_session_client_observe():
-    """Read client signals and current session inhibitors."""
+def end_session_client_observe(*paths):
+    """The client's signals, and what each inhibitor in `paths` answers. The
+    paths are those EndSessionDialog.Open was given: a client's refusal is
+    exported for that one dialog and GetInhibitors never lists it."""
+    if not all(re.fullmatch(SESSION_INHIBITOR_PATH, path) for path in paths):
+        raise ValueError("not a session inhibitor path")
     saved = json.loads(END_SESSION_CLIENT_STATE.read_text())
     events = [json.loads(line) for line in END_SESSION_CLIENT_LOG.read_text().splitlines() if line.strip()]
     probe = r"""
-import json
+import json, sys
 from gi.repository import Gio, GLib
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-paths = list(bus.call_sync(
-    "org.gnome.SessionManager", "/org/gnome/SessionManager",
-    "org.gnome.SessionManager", "GetInhibitors", None,
-    GLib.VariantType.new("(ao)"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0])
 rows = []
-for path in paths:
+for path in sys.argv[1:]:
     def ask(method):
         try:
             return bus.call_sync(
@@ -1342,7 +1349,7 @@ for path in paths:
                  "flags": ask("GetFlags"), "client_id": ask("GetClientId")})
 print(json.dumps(rows))
 """
-    inhibitors = json.loads(call(sys.executable, "-c", probe, user=True))
+    inhibitors = json.loads(call(sys.executable, "-c", probe, *paths, user=True))
     return {"client_path": saved["client_path"], "existing_clients": saved["existing_clients"],
             "events": events, "inhibitors": inhibitors}
 
@@ -3932,11 +3939,12 @@ print(json.dumps(result))
         if len(sys.argv) != 3:
             raise ValueError("accounts-realname requires one fixed mode")
         result = accounts_realname(sys.argv[2])
-    elif action in ("end-session-client-start", "end-session-client-observe", "end-session-client-stop"):
+    elif action == "end-session-client-observe":
+        result = end_session_client_observe(*sys.argv[2:])
+    elif action in ("end-session-client-start", "end-session-client-stop"):
         if len(sys.argv) != 2:
             raise ValueError("end-session-client action takes no arguments")
         result = {"end-session-client-start": end_session_client_start,
-                  "end-session-client-observe": end_session_client_observe,
                   "end-session-client-stop": end_session_client_stop}[action]()
     elif action == "logout":
         # The published lane's Log Out: the compositor's org.gnome.SessionManager
