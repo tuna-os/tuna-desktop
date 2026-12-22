@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 use smithay::utils::IsAlive;
 use smithay::wayland::selection::SelectionSource;
 
+use crate::clipboard_history::{is_sensitive, SENSITIVE_HINT};
 use crate::mutter::remote_clipboard::{nonblocking, ready, MAX_WRITES, TRANSFER_TIMEOUT};
 
 /// Mutter's `MAX_TEXT_SIZE`.
@@ -98,6 +99,8 @@ pub enum CompositorSelection {
     Retained(u64),
     /// A clipboard history entry the user picked again; its id (#1556).
     History(u64),
+    /// An X11 client's selection, read through Xwayland (P-SY-04).
+    X11,
 }
 
 /// A finished copy of one client selection.
@@ -106,6 +109,19 @@ pub(crate) struct Saved {
     pub(crate) generation: u64,
     pub(crate) mime_type: String,
     pub(crate) data: Arc<[u8]>,
+    /// The selection was marked as a secret; its copy stays marked.
+    pub(crate) sensitive: bool,
+}
+
+impl Saved {
+    /// What the copy offers when it is the clipboard.
+    fn mime_types(&self) -> Vec<String> {
+        let mut mime_types = vec![self.mime_type.clone()];
+        if self.sensitive {
+            mime_types.push(SENSITIVE_HINT.0.to_owned());
+        }
+        mime_types
+    }
 }
 
 /// Mutter's `display->saved_clipboard*` and `display->selection_source`.
@@ -115,8 +131,15 @@ pub(crate) struct ClipboardManager {
     owner: Option<SelectionSource>,
     /// The copy to request once smithay has stored `owner`: type and limit.
     pending: Option<(String, usize)>,
+    /// The client selection is marked as a secret.
+    sensitive: bool,
+    /// The client selection is an X11 client's.
+    from_x11: bool,
     /// The owner went away; take over on the next tick.
     owner_gone: bool,
+    /// The gone owner was an X11 client: smithay still holds its selection.
+    #[cfg(feature = "xwayland")]
+    x11_gone: bool,
     /// Bumped whenever a client or remote session takes the clipboard;
     /// a copy started under an earlier generation stops and is discarded.
     generation: Arc<AtomicU64>,
@@ -151,7 +174,13 @@ impl ClipboardManager {
         self.served = None;
         self.owner = None;
         self.pending = None;
+        self.sensitive = false;
+        self.from_x11 = false;
         self.owner_gone = false;
+        #[cfg(feature = "xwayland")]
+        {
+            self.x11_gone = false;
+        }
     }
 
     /// A client set the clipboard (`Some`) or cleared it (`None`):
@@ -160,7 +189,9 @@ impl ClipboardManager {
         match source {
             Some(source) => {
                 self.reset();
-                self.pending = best_mime_type(&source.mime_types());
+                let mime_types = source.mime_types();
+                self.pending = best_mime_type(&mime_types);
+                self.sensitive = is_sensitive(&mime_types);
                 self.owner = Some(source);
             }
             None => {
@@ -169,6 +200,39 @@ impl ClipboardManager {
                 self.owner_gone = true;
             }
         }
+    }
+
+    /// An X11 client set the clipboard: Mutter copies its selection like
+    /// any other owner's (`MetaSelectionSourceX11`).
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn x11_selection(&mut self, mime_types: &[String]) {
+        self.reset();
+        self.pending = best_mime_type(mime_types);
+        self.sensitive = is_sensitive(mime_types);
+        self.from_x11 = true;
+    }
+
+    /// The X server is going: a copy still being read from one of its
+    /// clients ends early, and must not pass for a whole one.
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn abandon_x11_copy(&mut self) {
+        if !self.from_x11 {
+            return;
+        }
+        // Under the lock the copy thread stores its result with.
+        if let Ok(saved) = self.saved.lock() {
+            if saved.is_none() {
+                self.generation.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The X11 client that owned the clipboard gave it up or went away.
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn x11_owner_gone(&mut self) {
+        self.pending = None;
+        self.owner_gone = true;
+        self.x11_gone = true;
     }
 
     /// A RemoteDesktop session took the clipboard: nothing is copied.
@@ -194,6 +258,7 @@ impl ClipboardManager {
         let current = self.generation.clone();
         let saved = self.saved.clone();
         let wake = self.wake.clone();
+        let (sensitive, from_x11) = (self.sensitive, self.from_x11);
         std::thread::Builder::new()
             .name("tuna-clip-retain".into())
             .spawn(move || {
@@ -201,6 +266,10 @@ impl ClipboardManager {
                 let Some(data) = read_copy(&reader, limit, TRANSFER_TIMEOUT, &stop) else {
                     return;
                 };
+                // An X11 owner that refuses or left reads as nothing.
+                if from_x11 && data.is_empty() {
+                    return;
+                }
                 let Ok(mut slot) = saved.lock() else {
                     return;
                 };
@@ -209,6 +278,7 @@ impl ClipboardManager {
                         generation,
                         mime_type,
                         data: data.into(),
+                        sensitive,
                     });
                     drop(slot);
                     if let Some(wake) = wake {
@@ -227,10 +297,16 @@ impl ClipboardManager {
         let Some(served) = self
             .served
             .as_ref()
-            .filter(|served| served.generation == generation && served.mime_type == mime_type)
+            .filter(|served| served.generation == generation)
         else {
             return false;
         };
+        if served.sensitive && mime_type == SENSITIVE_HINT.0 {
+            return self.serve_bytes(Arc::from(SENSITIVE_HINT.1), fd);
+        }
+        if served.mime_type != mime_type {
+            return false;
+        }
         self.serve_bytes(served.data.clone(), fd)
     }
 
@@ -325,14 +401,29 @@ pub(crate) fn write_all(dst: &OwnedFd, data: &[u8], idle: Duration) -> bool {
 }
 
 impl crate::State {
+    /// Ask the clipboard's owner, a Wayland or an X11 client, to write
+    /// `mime_type` into `writer`. False when it does not.
+    fn request_copy(&mut self, mime_type: String, writer: OwnedFd) -> bool {
+        #[cfg(feature = "xwayland")]
+        {
+            let clipboard = smithay::wayland::selection::SelectionTarget::Clipboard;
+            if self.x11_owns_selection(clipboard) {
+                return self.read_x11_selection(clipboard, mime_type, writer);
+            }
+        }
+        smithay::wayland::selection::data_device::request_data_device_client_selection(
+            &self.seat, mime_type, writer,
+        )
+        .is_ok()
+    }
+
     /// After each client dispatch: request the copy of a selection smithay
     /// has now stored, notice an owner that went away, and take the
     /// clipboard over with the finished copy (mutter's `owner_changed_cb`
     /// with no new owner, `meta_selection_source_memory_new`).
     pub(crate) fn retain_clipboard(&mut self) {
         use smithay::wayland::selection::data_device::{
-            clear_data_device_selection, request_data_device_client_selection,
-            set_data_device_selection,
+            clear_data_device_selection, set_data_device_selection,
         };
         let manager = &mut self.clipboard_manager;
         // A destroyed source or a disconnected client: smithay still
@@ -343,16 +434,16 @@ impl crate::State {
             manager.pending = None;
             manager.owner_gone = true;
         }
+        #[cfg(feature = "xwayland")]
+        let died = died | std::mem::take(&mut manager.x11_gone);
         if let Some((mime_type, limit)) = manager.pending.take() {
             match std::io::pipe() {
                 Ok((reader, writer)) => {
-                    let requested = request_data_device_client_selection(
-                        &self.seat,
-                        mime_type.clone(),
-                        writer.into(),
-                    );
-                    if requested.is_ok() {
-                        if let Err(error) = manager.spawn_copy(reader.into(), mime_type, limit) {
+                    if self.request_copy(mime_type.clone(), writer.into()) {
+                        if let Err(error) =
+                            self.clipboard_manager
+                                .spawn_copy(reader.into(), mime_type, limit)
+                        {
                             eprintln!("tuna-compositor: clipboard copy not started: {error}");
                         }
                     }
@@ -368,7 +459,7 @@ impl crate::State {
         }
         match manager.finished() {
             Some(saved) => {
-                let mime_types = vec![saved.mime_type.clone()];
+                let mime_types = saved.mime_types();
                 let generation = saved.generation;
                 manager.served = Some(saved);
                 set_data_device_selection(
@@ -377,9 +468,19 @@ impl crate::State {
                     mime_types.clone(),
                     CompositorSelection::Retained(generation),
                 );
+                #[cfg(feature = "xwayland")]
+                self.offer_selection_to_x11(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    Some(mime_types.clone()),
+                );
                 self.remote_clipboard.client_selection(Some(mime_types));
             }
             None => {
+                #[cfg(feature = "xwayland")]
+                self.offer_selection_to_x11(
+                    smithay::wayland::selection::SelectionTarget::Clipboard,
+                    None,
+                );
                 if died {
                     // Mutter unsets a destroyed owner; tell clients now.
                     clear_data_device_selection(&self.dh, &self.seat);

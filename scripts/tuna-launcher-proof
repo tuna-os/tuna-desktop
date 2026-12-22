@@ -275,7 +275,7 @@ try:
     assert default_ids in ("@as []", "[]"), f"expected empty default app-ids, got {default_ids!r}"
 
     subprocess.run(
-        ["gsettings", "set", "org.tuna.shell.mosaic", "enabled", "true"],
+        ["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "mosaic"],
         env=env,
         check=True,
     )

@@ -1052,8 +1052,9 @@ pub fn wpctl_volume_arg_with_limit(percent: f64, limit: f64) -> String {
     }
 }
 
-/// When the output slider sounds the volume-change feedback, as gnome-shell
-/// 51's `StreamSlider` does (js/ui/status/volume.js `_sliderChanged`,
+/// When a volume slider sounds the volume-change feedback, as gnome-shell
+/// 51's `StreamSlider`, the base of its output and microphone sliders, does
+/// (js/ui/status/volume.js `_sliderChanged`,
 /// `drag-begin`/`drag-end`; js/ui/slider.js `_onPanBegin` emits
 /// `drag-begin` before the press moves the handle): never during a drag,
 /// once when the drag ends whether or not it moved, and after any other
