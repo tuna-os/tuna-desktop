@@ -29,7 +29,7 @@ Gates (assertions.txt):
   G-MOSAIC-REORDER   a tiled window dropped on another's slot takes that slot
                      in the order, and again when it is relaunched
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
-                     tile, shrunk together toward their minimum (at least
+                     tile, shrunk toward their minimum (at least
                      360x240, never below the client's), the fixed one at
                      its own size, disjoint inside the work area (#1720)
   G-MOSAIC-GROW      closing five of them lets the other three grow back

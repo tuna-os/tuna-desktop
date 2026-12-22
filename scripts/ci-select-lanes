@@ -149,11 +149,15 @@ CODE_OWNED = [
     # Scroll-mode client DnD's Wayland integration tests emit ledger
     # assertions in the desktop-proofs lane.
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
-    ("crates/compositor/src/runtime.rs", ["desktop-proofs"]),
+    ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
     # G-MOSAIC-OUTPUTS, G-MOSAIC-HOTPLUG (#2036): Mosaic on several outputs.
+    # G-MOSAIC-LRU (#2037): the least recently used window shrinks first.
+    ("crates/compositor/src/mosaic_layout.rs", ["desktop-proofs"]),
     ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
+    ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
+    ("crates/compositor/src/buffer_upload.rs", ["drm-smoke"]),
     # The dock on several outputs and its pressure barrier on DRM
     # (scripts/tuna-dock-monitors-proof).
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
@@ -720,6 +724,7 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
+    "sound-feedback-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }

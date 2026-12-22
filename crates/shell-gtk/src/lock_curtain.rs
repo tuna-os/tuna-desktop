@@ -948,6 +948,9 @@ fn unsigned_zero(value: f64) -> f64 {
 /// What runs when an ease ends undisturbed.
 type Settled = Rc<dyn Fn(Page)>;
 
+/// What follows the prompt's frame.
+type Applied = Rc<dyn Fn(Frame)>;
+
 mod imp {
     use super::*;
 
@@ -964,6 +967,7 @@ mod imp {
         pub tween: Cell<Option<Tween>>,
         pub ticking: Cell<bool>,
         pub settled: RefCell<Option<Settled>>,
+        pub applied: RefCell<Option<Applied>>,
     }
 
     #[glib::object_subclass]
@@ -1102,6 +1106,15 @@ impl Curtain {
     /// (the `onComplete` of `_showClock` and `_swipeEnd`).
     pub fn connect_settled(&self, settled: impl Fn(Page) + 'static) {
         *self.imp().settled.borrow_mut() = Some(Rc::new(settled));
+    }
+
+    /// Called with the prompt's frame, now and whenever the curtain's
+    /// state is applied: `_setTransitionProgress` moves the bottom corners
+    /// with the pages.
+    pub fn connect_applied(&self, applied: impl Fn(Frame) + 'static) {
+        let applied: Applied = Rc::new(applied);
+        *self.imp().applied.borrow_mut() = Some(applied);
+        self.apply();
     }
 
     /// `_showPrompt` / `_showClock`: ease to `page` over
@@ -1365,6 +1378,10 @@ impl Curtain {
         clock.set_opacity(clock_frame.opacity.clamp(0.0, 1.0));
         prompt.set_opacity(prompt_frame.opacity.clamp(0.0, 1.0));
         self.queue_allocate();
+        let applied = imp.applied.borrow().clone();
+        if let Some(applied) = applied {
+            applied(prompt_frame);
+        }
     }
 }
 
