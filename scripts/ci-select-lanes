@@ -69,7 +69,7 @@ import re
 import subprocess
 import sys
 
-# Selectable ci.yml proof jobs, in workflow order.
+# Selectable ci.yml proof lanes, in workflow order.
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
@@ -265,6 +265,12 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
+    # The standalone extension broker's process and link: gtk-shell runs
+    # its gate, G-EXTENSION-BROKER.
+    ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
+    ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
+    ("crates/extension/src/link.rs", ["gtk-shell"]),
+    ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion script and
     # that script's distiller are tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
@@ -273,6 +279,8 @@ OWNED = [
     ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
+    # It also lists the gates journey checks in its own artifacts.
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
     ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
@@ -389,6 +397,7 @@ OWNED = [
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
     # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
     # S-CURSOR-GNOME51 (#1523).
@@ -671,9 +680,13 @@ NO_LANE = [
 
 
 WORKFLOW = ".github/workflows/ci.yml"
-# ci.yml job name -> the lane that owns it. Every other lane is its own job.
+# Lanes that share the package-proofs job, in its step order: each proves the
+# Arch package in its own podman container (#2144).
+PACKAGE_PROOFS = ["portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk"]
+# ci.yml job name -> the lane that owns it (job_lanes adds package-proofs,
+# which runs several). Every other lane is its own job.
 WORKFLOW_JOB_LANE = {
-    **{lane: lane for lane in LANES},
+    **{lane: lane for lane in LANES if lane not in PACKAGE_PROOFS},
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
@@ -691,6 +704,13 @@ WORKFLOW_JOB_LANE = {
 # Jobs that run on every pull request regardless of selection (check's
 # three parts; pr-gate is a pull request's required ci-gate).
 WORKFLOW_ALWAYS_ON_JOBS = {"check", "check-scripts", "check-lint", "ci-gate", "pr-gate"}
+
+
+def job_lanes(job):
+    """The lanes a ci.yml job runs; empty for a job that is no proof lane's."""
+    if job == "package-proofs":
+        return set(PACKAGE_PROOFS)
+    return {WORKFLOW_JOB_LANE[job]} if job in WORKFLOW_JOB_LANE else set()
 
 
 def matches(path, patterns):
@@ -780,7 +800,7 @@ def workflow_lanes(base_text, head_text):
         if name in called:
             continue
         if base_jobs.get(name) != head_jobs.get(name):
-            if name == "select-lanes" or (name not in WORKFLOW_JOB_LANE
+            if name == "select-lanes" or (not job_lanes(name)
                                           and name not in WORKFLOW_ALWAYS_ON_JOBS):
                 return None
             pending.append(name)
@@ -790,9 +810,9 @@ def workflow_lanes(base_text, head_text):
             continue
         affected.add(name)
         pending.extend(consumers.get(name, ()))
-    if any(name not in WORKFLOW_JOB_LANE and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
+    if any(not job_lanes(name) and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
         return None
-    return {WORKFLOW_JOB_LANE[name] for name in affected if name in WORKFLOW_JOB_LANE}
+    return {lane for name in affected for lane in job_lanes(name)}
 
 
 def workflow_texts(base):

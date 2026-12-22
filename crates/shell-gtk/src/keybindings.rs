@@ -778,7 +778,12 @@ impl Action {
                 | W::MaximizeVertically
                 | W::MaximizeHorizontally
                 | W::MoveTo { .. }
-                | W::ToggleAbove,
+                | W::ToggleAbove
+                // Tuna's own quarter toggles (#1644), for the same reason.
+                | W::ToggleTiledTopLeft
+                | W::ToggleTiledTopRight
+                | W::ToggleTiledBottomLeft
+                | W::ToggleTiledBottomRight,
             ) => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             _ => 0,
         }
