@@ -460,12 +460,16 @@ does in tuna-desktop. Flatpak apps reach it with
 |---|---|---|
 | `GetIdentity()` | Matrix user id, display name, avatar, homeserver URL, p2panda public key | Once per app, kept in the permission store and revocable (a Settings → Apps row is part of phase 3) |
 | `ResolveCollaborators([keys or user ids])` | for each one: user id, display name, `verified` | Same grant as `GetIdentity` |
-| `SignIn(hint)` | starts the app's **own** OAuth sign-in for its own device, with the user and homeserver prefilled (MSC4198 `login_hint` where the server supports it) | The browser's sign-in page is the consent |
+| `SignIn(authorization_url, hint)` | nothing; opens the app's **own** OAuth authorization request (its client id and PKCE, for its own device) in the browser, with the user prefilled as an MSC4198 `login_hint` where the server supports it. `hint` is a Matrix user id; empty means the signed-in user | The browser's sign-in page is the consent |
 
 It never returns a token, the identity's private key, or another app's
 data. That follows the maintainer's concern in GOA #438 and ADR 0013's
 "no token crosses". An app that needs Matrix itself, like Mandelbrot or
 `collabd`, still holds its own device. `SignIn` only removes the typing.
+It refuses an authorization URL that is not `https://`, has no host, is
+longer than 4096 bytes, has a fragment or an unencoded character, or already
+carries a `login_hint`, `access_token`, `refresh_token`, `token` or
+`password` parameter.
 
 Once it has been used in Tuna, the method set becomes a proposal to
 xdg-desktop-portal, coordinated with Modal's Contacts portal so that there
