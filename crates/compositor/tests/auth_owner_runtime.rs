@@ -14,6 +14,7 @@ const ROLE: &str = "TUNA_AUTH_OWNER_CLIENT";
 // waits this long; 5 s expired on loaded CI runners (#1951) while the
 // same proof finishes in about 1 s locally.
 const LIMIT: Duration = Duration::from_secs(30);
+#[track_caller]
 fn wait(mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + LIMIT;
     while !ready() {
@@ -24,6 +25,7 @@ fn wait(mut ready: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+#[track_caller]
 fn connect() -> ControlConn {
     let display = std::env::var_os("WAYLAND_DISPLAY").expect("supervised private display");
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap();
@@ -43,6 +45,7 @@ fn connect() -> ControlConn {
     receive(&mut conn, |m| matches!(m, Message::Snapshot { .. }));
     conn
 }
+#[track_caller]
 fn receive(conn: &mut ControlConn, wanted: impl FnMut(&Message) -> bool) -> Message {
     receive_until(conn, wanted, Instant::now() + LIMIT)
 }
@@ -51,6 +54,7 @@ thread_local! {
     /// traffic a narrower receive skipped past.
     static SEEN: std::cell::RefCell<Vec<Message>> = const { std::cell::RefCell::new(Vec::new()) };
 }
+#[track_caller]
 fn receive_until(
     conn: &mut ControlConn,
     mut wanted: impl FnMut(&Message) -> bool,
@@ -75,6 +79,7 @@ fn receive_until(
 fn send(conn: &mut ControlConn, id: u64, kind: CommandKind) {
     conn.write_frame(&Message::Command { id, kind }).unwrap();
 }
+#[track_caller]
 fn result(conn: &mut ControlConn, id: u64, success: bool) {
     let m = receive(
         conn,
@@ -630,6 +635,7 @@ fn actual_main_runtime_pam_conversation_relay() {
     );
 }
 
+#[track_caller]
 fn assert_pam_helper_image(root: &Path, attempt: u32) {
     use std::os::unix::fs::MetadataExt;
     let helper: u32 = std::fs::read_to_string(root.join(format!("started-{attempt}")))
@@ -662,6 +668,7 @@ fn assert_pam_helper_image(root: &Path, attempt: u32) {
 
 /// The attempt's private helper is gone and the outer slot is free, yet the
 /// module was never released: retirement came from cancellation alone.
+#[track_caller]
 fn assert_helper_retired_unreleased(root: &Path, attempt: u32) {
     let helper: u32 = std::fs::read_to_string(root.join(format!("started-{attempt}")))
         .unwrap()
@@ -1179,7 +1186,10 @@ fn run_parent(bin: &Path, role: &str, kind: &str) {
         root: root.path().to_owned(),
         out: std::env::var_os("TUNA_AUTH_OWNER_ARTIFACTS").map(PathBuf::from),
     };
-    let end = Instant::now() + Duration::from_secs(30);
+    // Past the driver's own LIMIT, so that a wait that never ends panics in
+    // the driver first and names itself (#2305: this deadline cannot say
+    // where the driver was). The proof script's 45 s timeout stays outside.
+    let end = Instant::now() + LIMIT + Duration::from_secs(10);
     // Role 4 is the interactive relay: the module's multi-prompt mode;
     // roles 5 and 6 add the fingerprint service, 7 and 8 the smart card;
     // every other role delays a single controlled password.
