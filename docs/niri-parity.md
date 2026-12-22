@@ -17,7 +17,17 @@ reduced motion and turns opaque under high contrast. Columns keep
 libadwaita's rounded corners and shadows, as niri's default
 configuration does (no tiled states, unlike `prefer-no-csd`).
 `org.tuna.shell.strip focus-indicator` picks `paperwm` (the default),
-`ring` (niri's 4px #7fc8ff ring) or `none` (#1497).
+`ring` (niri's focus ring) or `none` (#1497).
+
+The ring takes niri's `focus-ring` options from the same schema, live:
+`focus-ring-width` (4 logical pixels; 0 draws none) and, as `#rrggbb`,
+`focus-ring-active-color` (`#7fc8ff`), `focus-ring-inactive-color`
+(`#505050`, while a shell menu holds the keyboard) and
+`focus-ring-urgent-color` (`#9b0000`, while the focused window asks for
+attention). As in niri, the ring marks only the focused column, so other
+urgent windows get none. niri's `border` and gradients, and PaperWM's
+selection size and corner radius, have no setting yet
+([#2027](https://github.com/tuna-os/tuna-desktop/issues/2027)).
 
 In the strip:
 

@@ -57,6 +57,10 @@ const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
+const KEY_FOCUS_RING_ACTIVE_COLOR: &str = "focus-ring-active-color";
+const KEY_FOCUS_RING_INACTIVE_COLOR: &str = "focus-ring-inactive-color";
+const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`).
@@ -119,11 +123,26 @@ pub(crate) struct RawLayout {
     pub(crate) previous: LayoutMode,
 }
 
+/// `org.tuna.shell.strip focus-ring-*` as read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RawFocusRing {
+    /// `focus-ring-width`.
+    pub(crate) width: i32,
+    /// `focus-ring-active-color`, unparsed.
+    pub(crate) active: String,
+    /// `focus-ring-inactive-color`, unparsed.
+    pub(crate) inactive: String,
+    /// `focus-ring-urgent-color`, unparsed.
+    pub(crate) urgent: String,
+}
+
 /// `org.tuna.shell.strip` as read.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawStripSettings {
     /// `focus-indicator`'s nick.
     pub(crate) focus_indicator: String,
+    /// The `focus-ring-*` keys; `None` when the schema lacks them.
+    pub(crate) focus_ring: Option<RawFocusRing>,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
@@ -570,6 +589,8 @@ struct GioReader {
     layout: Option<gio::Settings>,
     /// `org.tuna.shell.strip`, when installed with `focus-indicator`.
     strip: Option<gio::Settings>,
+    /// Whether `strip` has the `focus-ring-*` keys (an integer, strings).
+    focus_ring: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
@@ -729,6 +750,18 @@ impl GioReader {
         self.strip = strip
             .filter(|schema| schema_matches(schema, &[(KEY_FOCUS_INDICATOR, "s")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        self.focus_ring = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_FOCUS_RING_WIDTH, "i"),
+                        (KEY_FOCUS_RING_ACTIVE_COLOR, "s"),
+                        (KEY_FOCUS_RING_INACTIVE_COLOR, "s"),
+                        (KEY_FOCUS_RING_URGENT_COLOR, "s"),
+                    ],
+                )
+            });
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.strip_swipe_fingers = self.strip.is_some()
@@ -796,6 +829,7 @@ impl GioReader {
             wayland,
             layout: None,
             strip: None,
+            focus_ring: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
             open_position: false,
@@ -931,6 +965,20 @@ impl NativeReader for GioReader {
                     .value(KEY_FOCUS_INDICATOR)
                     .get::<String>()
                     .ok_or_else(error)?,
+                focus_ring: if self.focus_ring {
+                    let color = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    Some(RawFocusRing {
+                        width: strip
+                            .value(KEY_FOCUS_RING_WIDTH)
+                            .get::<i32>()
+                            .ok_or_else(error)?,
+                        active: color(KEY_FOCUS_RING_ACTIVE_COLOR)?,
+                        inactive: color(KEY_FOCUS_RING_INACTIVE_COLOR)?,
+                        urgent: color(KEY_FOCUS_RING_URGENT_COLOR)?,
+                    })
+                } else {
+                    None
+                },
                 touchpad_swipe: if self.touchpad_swipe {
                     Some(
                         strip
@@ -1442,8 +1490,12 @@ mod tests {
     /// keys at once, so one the watch missed would hide behind the others.
     #[test]
     fn each_strip_key_changed_alone_is_read_live() {
-        const CHANGES: [(&str, &str); 10] = [
+        const CHANGES: [(&str, &str); 14] = [
             (KEY_FOCUS_INDICATOR, "'ring'"),
+            (KEY_FOCUS_RING_WIDTH, "8"),
+            (KEY_FOCUS_RING_ACTIVE_COLOR, "'#ff0000'"),
+            (KEY_FOCUS_RING_INACTIVE_COLOR, "'#00ff00'"),
+            (KEY_FOCUS_RING_URGENT_COLOR, "'#0000ff'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),

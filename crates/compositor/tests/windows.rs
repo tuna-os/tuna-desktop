@@ -21,9 +21,9 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, CenterFocusedColumn, FocusIndicator, LayoutMode, ManagerInput, MosaicOverflow,
-    OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
-    ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
+    AxisStop, CenterFocusedColumn, FocusIndicator, FocusRing, LayoutMode, ManagerInput,
+    MosaicOverflow, OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout,
+    WindowManager, ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
     ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE,
     END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE,
     I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE,
@@ -4252,6 +4252,52 @@ fn paperwm_selection_springs_to_the_focused_column_and_follows_it() {
     assert_eq!(FocusIndicator::from_nick("ring"), FocusIndicator::Ring);
     assert_eq!(FocusIndicator::from_nick("none"), FocusIndicator::None);
     assert_eq!(FocusIndicator::from_nick("bogus"), FocusIndicator::PaperWm);
+}
+
+/// #2027: niri's `active-color` while the column has the keyboard and
+/// `inactive-color` while a shell menu holds it, live from the settings.
+#[test]
+fn focus_ring_color_follows_the_settings_and_the_keyboard() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let ring = FocusRing::from_keys(8, "#ff0000", "#00ff00", "#0000ff");
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some(FocusRing::default().active)
+    );
+    f.manager.set_focus_ring(ring);
+    assert_eq!(f.manager.focus_ring().width, 8);
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some([1.0, 0.0, 0.0])
+    );
+
+    let (conn, mut queue, mut client, surface, layer) = shell_layer(
+        &mut f.comp,
+        "tuna-shell-quick-settings",
+        KeyboardInteractivity::Exclusive,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some([0.0, 1.0, 0.0])
+    );
+
+    set_layer_keyboard(
+        &mut f.comp,
+        &conn,
+        &mut queue,
+        &mut client,
+        (&surface, &layer),
+        KeyboardInteractivity::None,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.focus_ring_color(&f.comp.state),
+        Some([1.0, 0.0, 0.0])
+    );
 }
 
 #[test]

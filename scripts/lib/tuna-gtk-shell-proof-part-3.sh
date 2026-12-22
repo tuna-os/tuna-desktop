@@ -1444,6 +1444,25 @@ cstate '.focus_indicator == "ring"' "ring indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'ring' was not applied live"
 sleep 0.5
 scrot "$ARTIFACTS/24j-scroll-ring.png" >/dev/null
+# The ring's own keys (#2027): 8px of red reaches 6px out, where the
+# default 4px ring draws nothing.
+tuna_gsettings_set org.tuna.shell.strip focus-ring-width 8
+tuna_gsettings_set org.tuna.shell.strip focus-ring-active-color '#ff0000'
+cstate '.focus_ring == {"width": 8, "color": [255, 0, 0]}' "ring width and colour" ||
+    fail G-SCROLL-FOCUS-RING "the focus-ring keys were not applied live: $(jq -c .focus_ring "$CSTATE")"
+sleep 0.5
+scrot "$ARTIFACTS/24j-scroll-ring-red.png" >/dev/null
+ring_px="$(px "$ARTIFACTS/24j-scroll-ring-red.png" $((fx - 6)) $((fy + 200)))"
+read -r ring_r ring_g ring_b <<PIXEL
+$ring_px
+PIXEL
+{ [ "${ring_r:-0}" -ge 200 ] && [ "${ring_g:-255}" -le 60 ] && [ "${ring_b:-255}" -le 60 ]; } ||
+    fail G-SCROLL-FOCUS-RING "the 8px red ring does not show 6px left of the column (pixel $ring_px)"
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-width
+tuna_gsettings_reset org.tuna.shell.strip focus-ring-active-color
+cstate '.focus_ring == {"width": 4, "color": [127, 200, 255]}' "default ring" ||
+    fail G-SCROLL-FOCUS-RING "niri's default ring did not come back: $(jq -c .focus_ring "$CSTATE")"
+pass G-SCROLL-FOCUS-RING "focus-ring-width and focus-ring-active-color restyle the ring live"
 tuna_gsettings_set org.tuna.shell.strip focus-indicator paperwm
 cstate '.focus_indicator == "paperwm"' "paperwm indicator" ||
     fail G-SCROLL-SELECTION "focus-indicator 'paperwm' was not restored"

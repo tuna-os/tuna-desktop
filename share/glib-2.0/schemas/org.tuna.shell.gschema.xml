@@ -156,6 +156,42 @@
         "ring" draws niri's thin focus ring. "none" draws nothing.
       </description>
     </key>
+    <key name="focus-ring-width" type="i">
+      <range min="0" max="1024"/>
+      <default>4</default>
+      <summary>Width of the focus ring, in logical pixels</summary>
+      <description>
+        How far the ring reaches outside the focused column when
+        focus-indicator is "ring". 0 draws no ring. What reaches past the
+        gap lies beneath the neighbouring columns.
+      </description>
+    </key>
+    <key name="focus-ring-active-color" type="s">
+      <default>'#7fc8ff'</default>
+      <summary>Focus ring colour while the column has the keyboard</summary>
+      <description>
+        As "#rrggbb". Any other value acts as the default.
+      </description>
+    </key>
+    <key name="focus-ring-inactive-color" type="s">
+      <default>'#505050'</default>
+      <summary>Focus ring colour while the keyboard is elsewhere</summary>
+      <description>
+        Used while a part of the shell, such as an open menu, holds the
+        keyboard instead of the focused column. As "#rrggbb". Any other
+        value acts as the default.
+      </description>
+    </key>
+    <key name="focus-ring-urgent-color" type="s">
+      <default>'#9b0000'</default>
+      <summary>Focus ring colour while the window is urgent</summary>
+      <description>
+        Used while the focused window asks for attention, whoever holds
+        the keyboard. Like niri's, the ring marks only the focused
+        column, never other urgent windows. As "#rrggbb". Any other value
+        acts as the default.
+      </description>
+    </key>
     <key name="center-focused-column" enum="org.tuna.shell.CenterFocusedColumn">
       <default>'never'</default>
       <summary>How the scrolling layout centers the focused column</summary>

@@ -462,7 +462,7 @@ pub enum FocusIndicator {
     /// outside the focused window, behind it (the default).
     #[default]
     PaperWm,
-    /// niri's default focus ring: 4px of #7fc8ff around the column.
+    /// niri's focus ring around the column, styled by [`FocusRing`].
     Ring,
     /// Nothing.
     None,
@@ -475,6 +475,57 @@ impl FocusIndicator {
             "ring" => Self::Ring,
             "none" => Self::None,
             _ => Self::PaperWm,
+        }
+    }
+}
+
+/// The look of [`FocusIndicator::Ring`] (`org.tuna.shell.strip
+/// focus-ring-*`, #2027); niri's `focus-ring` by default.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FocusRing {
+    /// Logical pixels outside the column; 0 draws no ring.
+    pub width: i32,
+    /// While the column has the keyboard.
+    pub active: [f32; 3],
+    /// While something else, such as a shell menu, has the keyboard.
+    pub inactive: [f32; 3],
+    /// While the focused window is urgent.
+    pub urgent: [f32; 3],
+}
+
+impl Default for FocusRing {
+    fn default() -> Self {
+        let rgb = |channels: [u8; 3]| channels.map(|channel| f32::from(channel) / 255.0);
+        Self {
+            width: 4,
+            active: rgb([0x7f, 0xc8, 0xff]),
+            inactive: rgb([0x50, 0x50, 0x50]),
+            urgent: rgb([0x9b, 0x00, 0x00]),
+        }
+    }
+}
+
+impl FocusRing {
+    /// The keys' values; a colour that is not `#rrggbb` keeps its default.
+    pub fn from_keys(width: i32, active: &str, inactive: &str, urgent: &str) -> Self {
+        use crate::wallpaper::parse_color;
+        let default = Self::default();
+        Self {
+            width: width.clamp(0, 1024),
+            active: parse_color(active).unwrap_or(default.active),
+            inactive: parse_color(inactive).unwrap_or(default.inactive),
+            urgent: parse_color(urgent).unwrap_or(default.urgent),
+        }
+    }
+
+    /// The colour to draw, in niri's order: urgent, then active.
+    pub fn color(&self, active: bool, urgent: bool) -> [f32; 3] {
+        if urgent {
+            self.urgent
+        } else if active {
+            self.active
+        } else {
+            self.inactive
         }
     }
 }
@@ -989,6 +1040,8 @@ pub struct WindowManager {
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
     focus_indicator: FocusIndicator,
+    /// The ring's look (`org.tuna.shell.strip focus-ring-*`, #2027).
+    focus_ring: FocusRing,
     /// Where scroll mode opens new windows (PaperWM `open-window-position`).
     open_position: OpenWindowPosition,
     /// Windows picked up in take mode (PaperWM `take-window`), in the
@@ -1410,6 +1463,7 @@ impl WindowManager {
             strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
+            focus_ring: FocusRing::default(),
             open_position: OpenWindowPosition::default(),
             taken: Vec::new(),
             high_contrast: false,
@@ -9306,6 +9360,28 @@ impl WindowManager {
     /// How the focused column is marked.
     pub fn focus_indicator(&self) -> FocusIndicator {
         self.focus_indicator
+    }
+
+    /// The look of the `ring` focus indicator.
+    pub fn focus_ring(&self) -> FocusRing {
+        self.focus_ring
+    }
+
+    /// Apply `org.tuna.shell.strip focus-ring-*`.
+    pub fn set_focus_ring(&mut self, ring: FocusRing) {
+        self.focus_ring = ring;
+    }
+
+    /// The ring's colour now: inactive while another surface (a shell
+    /// menu) holds the keyboard. A seat focus of none is a change under
+    /// way or an X11 client that takes the input focus itself, so the
+    /// ring does not dim for it.
+    pub fn focus_ring_color(&self, state: &State) -> Option<[f32; 3]> {
+        let id = self.model.focused()?;
+        let keyboard = state.keyboard_focus_root();
+        let active = keyboard.is_none() || keyboard == self.surface_of(id);
+        let urgent = self.is_urgent(id) || self.demands_attention(id);
+        Some(self.focus_ring.color(active, urgent))
     }
 
     /// Where scroll mode opens new windows.
