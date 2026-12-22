@@ -103,16 +103,33 @@ pub fn switch_user_visible(allowed: bool, facts: &SeatFacts, locked: bool) -> bo
 }
 
 /// The unlock dialog's other-user button (unlockDialog.js
-/// `_otherUserButton`): its accessible name and symbolic icon.
+/// `_otherUserButton`): its accessible name; it shows [`LABEL`].
 pub const OTHER_USER_LABEL: &str = "Log in as another user";
-pub const OTHER_USER_ICON: &str = "system-users-symbolic";
 
-/// unlockDialog.js `_updateUserSwitchVisibility`: the user manager can
-/// switch, `org.gnome.desktop.screensaver user-switch-enabled` is on and
-/// `disable-user-switching` allows it (`allowed`). Unlike the power
-/// menu's row it needs neither several users nor an unlocked session.
-pub fn other_user_visible(allowed: bool, facts: &SeatFacts, user_switch_enabled: bool) -> bool {
-    allowed && can_switch(facts) && user_switch_enabled
+/// unlockDialog.js `_updateUserSwitchVisibility`, term by term. In
+/// gnome-shell 51.0 (js/ui/unlockDialog.js, SHA-256
+/// `72769ac9dc198f6e4c4671dbf50266cd5592369bf6ca0f6d7726faae72cad1b0`) the
+/// button is visible only while all five hold:
+///
+/// - line 1058: the user manager's `can_switch()`;
+/// - line 1059: the user manager's `has_multiple_users`;
+/// - line 1060: `user-switch-enabled` is on;
+/// - line 1061: `disable-user-switching` is off;
+/// - line 1062: `_promptBox` is visible.
+///
+/// <https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/unlockDialog.js#L1057-1063>
+///
+/// `allowed` is the `disable-user-switching` term. A machine with one
+/// account has no button, however able its seat, as in GNOME; the system
+/// menu's row ([`switch_user_visible`]) has the same `has_multiple_users`
+/// term (js/misc/systemActions.js:428-438).
+pub fn other_user_visible(
+    allowed: bool,
+    facts: &SeatFacts,
+    user_switch_enabled: bool,
+    prompt_shown: bool,
+) -> bool {
+    allowed && can_switch(facts) && facts.has_multiple_users && user_switch_enabled && prompt_shown
 }
 
 /// `org.gnome.desktop.screensaver` and its `user-switch-enabled` key.
@@ -713,27 +730,35 @@ mod tests {
 
     #[test]
     fn the_unlock_dialog_offers_another_user_when_the_seat_can_switch() {
-        // One user is enough, and the session is locked by definition.
+        // Each term of GNOME 51's condition hides it alone.
+        assert!(other_user_visible(true, &switchable(), true, true));
         let single_user = SeatFacts {
             has_multiple_users: false,
             ..switchable()
         };
-        assert!(other_user_visible(true, &single_user, true));
         assert!(
-            !other_user_visible(false, &single_user, true),
+            !other_user_visible(true, &single_user, true, true),
+            "one user, on a seat that can switch: `has_multiple_users`"
+        );
+        assert!(
+            !other_user_visible(false, &switchable(), true, true),
             "disable-user-switching"
         );
         assert!(
-            !other_user_visible(true, &single_user, false),
+            !other_user_visible(true, &switchable(), false, true),
             "user-switch-enabled off"
+        );
+        assert!(
+            !other_user_visible(true, &switchable(), true, false),
+            "the clock is up"
         );
         let single_session_seat = SeatFacts {
             can_multi_session: false,
             ..switchable()
         };
-        assert!(!other_user_visible(true, &single_session_seat, true));
+        assert!(!other_user_visible(true, &single_session_seat, true, true));
         assert!(
-            !other_user_visible(true, &SeatFacts::default(), true),
+            !other_user_visible(true, &SeatFacts::default(), true, true),
             "not loaded"
         );
     }
