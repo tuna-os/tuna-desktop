@@ -445,7 +445,8 @@ fn stack_rank(layer: Layer, namespace: &str) -> (u8, bool) {
 /// background-to-overlay, the top bar last in its layer
 /// ([`stack_rank`]), otherwise in creation order; callers draw windows
 /// first, then these, each with its popups. A top bar on an output a
-/// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]).
+/// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]),
+/// as is every top bar while hidden ([`State::set_top_bar_hidden`]).
 pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
     let mut placed = Vec::new();
     for (key, list) in output_requests(state) {
@@ -457,7 +458,7 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
             .as_deref()
             .is_some_and(|name| state.fullscreen_outputs.iter().any(|f| f == name));
         for ((wl, _, layer), rect) in list.iter().zip(rects) {
-            if fullscreen && is_top_bar_surface(state, wl) {
+            if (fullscreen || state.top_bar_hidden) && is_top_bar_surface(state, wl) {
                 continue;
             }
             // Skip surfaces never configured with a size yet.
@@ -674,6 +675,34 @@ impl State {
         }
         self.fullscreen_outputs = outputs;
         true
+    }
+
+    /// Hide the top bar on every output, or show it again
+    /// ([`crate::windows::WindowManager::top_bar_hidden`]): like a
+    /// fullscreen output's bar it is neither drawn nor hit, and its strip
+    /// of the work area stays, so no window moves. A bar in use stays up:
+    /// a menu opened from the keyboard (Super+S, Super+V) and Ctrl+Alt+Tab
+    /// focus would otherwise hold the keyboard unseen.
+    pub fn set_top_bar_hidden(&mut self, hidden: bool) {
+        let hidden = hidden && !self.top_bar_in_use();
+        if self.top_bar_hidden != hidden {
+            self.top_bar_hidden = hidden;
+            // What is under a still pointer changed.
+            self.pointer_scene_dirty = true;
+        }
+    }
+
+    /// Whether a top bar has a menu open or holds the keyboard.
+    fn top_bar_in_use(&self) -> bool {
+        self.panel_surfaces
+            .iter()
+            .filter(|record| is_top_bar_namespace(&record.namespace))
+            .any(|record| {
+                wants_exclusive_keyboard(&record.surface)
+                    || smithay::desktop::PopupManager::popups_for_surface(&record.surface)
+                        .next()
+                        .is_some()
+            })
     }
 
     /// Layer surfaces the server currently tracks (the slice-1 panel).

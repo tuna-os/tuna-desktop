@@ -35,6 +35,7 @@ In the strip:
 | Super+Ctrl+Up / Super+Ctrl+Down | Move the window within its column |
 | Super+Shift+F | Fullscreen |
 | Super+Backspace | Close the window |
+| Super+Ctrl+B | Hide the top bar, or show it again (PaperWM); windows keep their place, and the overview and an open top-bar menu still show it |
 | Super+Up / Super+Down | Focus the window above or below in a shared column (with Shift: move it) |
 | Super+wheel right / left, Super+Shift+wheel down / up | Focus the column to the right or left (niri's default wheel binds) |
 | Super+wheel down / up | Focus the next or previous workspace, at most once per 150 ms (niri's `cooldown-ms=150`) |

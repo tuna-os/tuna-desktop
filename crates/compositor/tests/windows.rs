@@ -24,9 +24,9 @@ use tuna_compositor::windows::{
     AxisStop, CenterFocusedColumn, FocusIndicator, ManagerInput, MosaicOverflow,
     OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
     ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
-    ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE, END_KEYCODE,
-    EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE,
-    LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE,
+    ARROW_UP_KEYCODE, B_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE,
+    END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE,
+    I_KEYCODE, LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE,
     RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
     W_KEYCODE,
 };
@@ -7961,6 +7961,65 @@ fn gnome_mode_forwards_super_f_and_super_c() {
     assert_eq!(rects3(&f), before);
     assert!(f.client_a.keys.contains(&(F_KEYCODE, true)));
     assert!(f.client_a.keys.contains(&(C_KEYCODE, true)));
+}
+
+/// Super+Ctrl+B (PaperWM `toggle-top-and-position-bar`) hides the top bar
+/// and shows it again without moving a window, the view, the focus or the
+/// workspace, and the key reaches no client.
+#[test]
+fn super_ctrl_b_toggles_the_top_bar_and_moves_nothing() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    let layout = |f: &ThreeFixture| {
+        (
+            rects3(f),
+            f.manager.strip_offset(),
+            f.manager.model().focused(),
+            f.manager.model().active_workspace(),
+        )
+    };
+    let before = layout(&f);
+    clear_three(&mut f);
+    let chord = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, B_KEYCODE];
+    assert!(!f.manager.top_bar_hidden());
+    chord3(&mut f, &chord);
+    assert!(f.manager.top_bar_hidden());
+    assert_eq!(layout(&f), before);
+    chord3(&mut f, &chord);
+    assert!(!f.manager.top_bar_hidden());
+    assert_eq!(layout(&f), before);
+    sync_three(&mut f);
+    assert!(!f.client_c.keys.contains(&(B_KEYCODE, true)));
+
+    // Other B chords are not the toggle.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, B_KEYCODE]);
+    assert!(!f.manager.top_bar_hidden());
+}
+
+/// The bar never stays hidden where the chord cannot bring it back:
+/// floating mode shows it and sends Super+Ctrl+B to the client.
+#[test]
+fn gnome_mode_shows_the_top_bar_and_forwards_super_ctrl_b() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let chord = [SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, B_KEYCODE];
+    clear_three(&mut f);
+    chord3(&mut f, &chord);
+    sync_three(&mut f);
+    assert!(f.client_a.keys.contains(&(B_KEYCODE, true)));
+    assert!(!f.manager.top_bar_hidden());
+
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(!f.manager.top_bar_hidden());
+    chord3(&mut f, &chord);
+    assert!(f.manager.top_bar_hidden());
+    f.manager.set_scroll(&mut f.comp.state, false);
+    assert!(!f.manager.top_bar_hidden());
+    // Scroll mode remembers the choice for the session.
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.top_bar_hidden());
 }
 
 #[test]

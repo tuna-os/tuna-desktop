@@ -849,6 +849,8 @@
 #                    focused window stays the shown tab, it survives
 #                    Super+Shift+T, and clicking a segment of the tab
 #                    indicator shows that tab (#1667)
+#   G-SCROLL-TOP-BAR Super+Ctrl+B hides the top bar and shows it again
+#                    without moving the strip (PaperWM, #2030)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field

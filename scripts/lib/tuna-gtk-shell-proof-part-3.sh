@@ -1716,6 +1716,26 @@ cstate ".focused == $full_column" "focus back on its column after the tabs" ||
     fail G-SCROLL-TABS "focus did not return to column $full_column after the tab click"
 strip_whole "column whole after the tabs" || fail G-SCROLL-TABS "the strip was not restored after the tab click"
 pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, the display survives Super+Shift+T, and clicking a segment of the drawn tab indicator shows that tab"
+# PaperWM's Super+Ctrl+B (#2030): the top bar goes and comes back, and no
+# window, view, focus or workspace changes with it.
+top_bar_layout() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-top-bar.json"
+    jq -c '[.active_workspace, .focused, .strip_offset, ([.windows[] | [.id, .rect]] | sort)]' "$ARTIFACTS/scroll-top-bar.json"
+}
+cstate '.layers | any(.namespace == "tuna-panel")' "top bar up before the toggle" ||
+    fail G-SCROLL-TOP-BAR "the top bar is not up in scroll mode"
+top_bar_before="$(top_bar_layout)"
+xdotool key super+ctrl+b
+cstate '.layers | any(.namespace == "tuna-panel") | not' "Super+Ctrl+B hides the top bar" ||
+    fail G-SCROLL-TOP-BAR "Super+Ctrl+B did not hide the top bar"
+[ "$(top_bar_layout)" = "$top_bar_before" ] ||
+    fail G-SCROLL-TOP-BAR "hiding the top bar moved the strip: $top_bar_before then $(top_bar_layout)"
+xdotool key super+ctrl+b
+cstate '.layers | any(.namespace == "tuna-panel")' "Super+Ctrl+B shows the top bar" ||
+    fail G-SCROLL-TOP-BAR "a second Super+Ctrl+B did not bring the top bar back"
+[ "$(top_bar_layout)" = "$top_bar_before" ] ||
+    fail G-SCROLL-TOP-BAR "showing the top bar moved the strip: $top_bar_before then $(top_bar_layout)"
+pass G-SCROLL-TOP-BAR "Super+Ctrl+B hides the top bar in scroll mode and shows it again, without moving the strip"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1

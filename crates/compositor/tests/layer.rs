@@ -349,6 +349,84 @@ fn top_bar_leaves_the_layout_on_a_fullscreen_output() {
     assert!(panel_hit(&comp));
 }
 
+/// Scroll mode's Super+Ctrl+B takes the top bar out of the layout on
+/// every output: neither drawn nor hit, and its Activities button takes
+/// no press, while its exclusive zone still arranges the other surfaces.
+/// A bar that holds the keyboard stays up.
+#[test]
+fn a_hidden_top_bar_leaves_the_layout_until_shown_or_in_use() {
+    use tuna_compositor::windows::{ManagerInput, TriggerAction, TriggerState};
+
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let (_conn, mut queue, mut client) = connect(&mut comp);
+    attach_panel(&queue, &mut client);
+    pump(&mut comp, &mut queue, &mut client, |_, c| {
+        c.configured_size.is_some_and(|(w, h)| w > 0 && h > 0)
+    });
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    let shown = |comp: &TestCompositor| {
+        let placed = tuna_compositor::layer::layer_layout(&comp.state).len() == 1;
+        let hit = tuna_compositor::layer::topmost_layer_at(&comp.state, 10, 5).is_some();
+        assert_eq!(placed, hit);
+        placed
+    };
+    let press = |comp: &TestCompositor| {
+        let input = ManagerInput::Button {
+            button: 0x110,
+            pressed: true,
+            time: 0,
+        };
+        comp.state.overview_trigger_action(
+            &mut TriggerState::default(),
+            &input,
+            false,
+            (10.0, 5.0).into(),
+        )
+    };
+    let resting = |comp: &TestCompositor| {
+        comp.state
+            .overview_activities_at(&TriggerState::default(), (30.0, 20.0).into())
+    };
+    assert!(shown(&comp));
+    assert_eq!(press(&comp), TriggerAction::Toggle);
+    assert!(resting(&comp));
+
+    comp.state.set_top_bar_hidden(true);
+    assert!(!shown(&comp));
+    assert_eq!(press(&comp), TriggerAction::None);
+    assert!(!resting(&comp));
+    assert_eq!(client.configured_size, Some((1280, PANEL_HEIGHT)));
+
+    // Ctrl+Alt+Tab gives the bar the keyboard: it shows meanwhile.
+    let interactivity = |client: &Client, value| {
+        client
+            .layer_surface
+            .as_ref()
+            .unwrap()
+            .set_keyboard_interactivity(value);
+        client.surface.as_ref().unwrap().commit();
+    };
+    interactivity(&client, ClientKeyboard::Exclusive);
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    comp.state.set_top_bar_hidden(true);
+    assert!(shown(&comp));
+    interactivity(&client, ClientKeyboard::OnDemand);
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    comp.state.set_top_bar_hidden(true);
+    assert!(!shown(&comp));
+
+    comp.state.set_top_bar_hidden(false);
+    assert!(shown(&comp));
+    assert_eq!(press(&comp), TriggerAction::Toggle);
+}
+
 #[test]
 fn panel_attaches_top_with_exclusive_zone_and_configures() {
     let mut comp = TestCompositor::new();
