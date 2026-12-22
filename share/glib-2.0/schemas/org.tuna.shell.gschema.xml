@@ -300,6 +300,46 @@
         is empty.
       </description>
     </key>
+    <key name="toggle-tiled-top-left" type="as">
+      <default>[]</default>
+      <summary>Tile window to top left</summary>
+      <description>
+        Tile the focused window to the top left quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-top-right" type="as">
+      <default>[]</default>
+      <summary>Tile window to top right</summary>
+      <description>
+        Tile the focused window to the top right quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-left" type="as">
+      <default>[]</default>
+      <summary>Tile window to bottom left</summary>
+      <description>
+        Tile the focused window to the bottom left quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-right" type="as">
+      <default>[]</default>
+      <summary>Tile window to bottom right</summary>
+      <description>
+        Tile the focused window to the bottom right quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->

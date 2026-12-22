@@ -190,6 +190,9 @@ before decoding.
   tells the compositor a workspace key ran into the first (-1) or last (1)
   workspace, so it can bump the strip (#1726).
 - Corner tiling (0.85): appends `WorkspacePolicy::corner_tiling` (peers >=85).
+- Quarter tiling keys (0.86): appends `WindowAction::ToggleTiledTopLeft`,
+  `ToggleTiledTopRight`, `ToggleTiledBottomLeft` and `ToggleTiledBottomRight`
+  (peers >=86, #1644).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,
   `ErrorKind`.
 - State types: `WindowInfo`, `WorkspaceInfo`, `OutputInfo`, `PreviewInfo`,

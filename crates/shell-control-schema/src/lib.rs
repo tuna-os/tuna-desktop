@@ -374,9 +374,13 @@ impl ProtocolVersion {
     /// `0.85` appends the opt-in `corner_tiling` preference to
     /// `WorkspacePolicy` (`org.tuna.shell.wm corner-tiling`).
     /// Positional postcard peers must ship together.
+    /// `0.86` appends `ToggleTiledTopLeft`, `ToggleTiledTopRight`,
+    /// `ToggleTiledBottomLeft` and `ToggleTiledBottomRight` to
+    /// `WindowAction` (the optional quarter-tiling keys, #1644).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 85,
+        minor: 86,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1410,6 +1414,18 @@ pub enum WindowAction {
     /// Not per window: the window id is ignored, and it applies with no
     /// window at all.
     ToggleShowDesktop,
+    /// Tile the top left quarter, or untile (Tuna's
+    /// `toggle-tiled-top-left`).
+    ToggleTiledTopLeft,
+    /// Tile the top right quarter, or untile (Tuna's
+    /// `toggle-tiled-top-right`).
+    ToggleTiledTopRight,
+    /// Tile the bottom left quarter, or untile (Tuna's
+    /// `toggle-tiled-bottom-left`).
+    ToggleTiledBottomLeft,
+    /// Tile the bottom right quarter, or untile (Tuna's
+    /// `toggle-tiled-bottom-right`).
+    ToggleTiledBottomRight,
 }
 
 /// A direction on screen.
@@ -3744,11 +3760,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_85() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 85));
-        // A 0.84 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 86).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_86() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 86));
+        // A 0.85 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 85).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 87).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
