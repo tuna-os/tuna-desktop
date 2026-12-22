@@ -730,8 +730,21 @@ pending_commit_error reading it from a surface's pending state, so Roost's
 acquire-point pre-commit hook skips commits the check refuses. Unit tests in
 crates/compositor/src/explicit_sync.rs cover every case; real socketpair
 tests in crates/compositor/tests/protocol_gaps.rs cover surface_exists,
-invalid_timeline, unsupported_buffer and no_acquire_point. The isolated
-diff is retained in DRM-SYNCOBJ-PATCH.diff; the pinned version stays 0.7.0.
+invalid_timeline, unsupported_buffer and no_acquire_point.
+
+Issue #1015 additionally changes that file and src/wayland/compositor/cache.rs
+so no committed release point is lost with its surface. Upstream's destruction
+hook signalled the pending and current release points only; a commit still held
+by its acquire point sits in CachedState's queue, and its point was never
+signalled. The crate-private CachedState::all_states reaches the queue, and the
+public pure function take_release_points takes every point once, in commit
+order; points a renderer Buffer took stay with it. The hook is installed once
+per surface and outlives the wp_linux_drm_syncobj_surface_v1, so destroying
+that object before the wl_surface loses nothing. A syncobj surface recreated on
+the same wl_surface is now recorded, where upstream kept the emptied value and
+skipped the commit checks and surface_exists for it. Tests are in the same two
+files; the V-SYNCOBJ destroy and disconnect cases run it on a real timeline. The isolated diff for all three issues is retained in
+DRM-SYNCOBJ-PATCH.diff; the pinned version stays 0.7.0.
 
 Issues #364 and #89 change src/xwayland/xwm/mod.rs and surface.rs: the XWM
 interns `_XWAYLAND_MAY_GRAB_KEYBOARD` and records a client message of that
