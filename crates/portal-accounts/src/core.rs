@@ -57,7 +57,9 @@ impl std::fmt::Display for PortalError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInHint {
     pub app_id: String,
-    pub homeserver_url: String,
+    /// The app's own OAuth authorization request, already carrying
+    /// `login_hint`: this is what the browser opens.
+    pub authorization_url: String,
     /// `mxid:@user:server`, the MSC4198 form.
     pub login_hint: String,
 }
@@ -151,32 +153,139 @@ impl<B: Backend> Portal<B> {
         Ok(out)
     }
 
-    /// Opens the browser prefilled. The browser's page is the consent, so
-    /// no grant is needed; nothing comes back.
-    pub async fn sign_in(&self, caller: &Caller, hint: &str) -> Result<(), PortalError> {
+    /// Opens the app's own OAuth authorization request in the browser with
+    /// the person filled in. The app keeps its client id and PKCE verifier;
+    /// the portal runs no OAuth, and nothing comes back.
+    ///
+    /// The app picks the host, so filling in the signed-in user tells the
+    /// app who that is: an empty `hint` needs the `GetIdentity` grant. A
+    /// user the app names itself tells it nothing, so that needs no grant,
+    /// and the identity is not consulted: an error would show whether
+    /// anyone is signed in.
+    pub async fn sign_in(
+        &self,
+        caller: &Caller,
+        authorization_url: &str,
+        hint: &str,
+    ) -> Result<(), PortalError> {
         let app_id = match caller {
             Caller::Flatpak(app) => app.clone(),
             Caller::Host => return Err(PortalError::Failed("SignIn is for sandboxed apps".into())),
         };
-        let identity = self.backend.identity().await?;
+        check_authorization_url(authorization_url)?;
         let user = if hint.is_empty() {
-            &identity.user_id
+            self.authorize(caller).await?;
+            self.backend.identity().await?.user_id
         } else {
-            hint
+            hint.to_owned()
         };
-        if !valid_user_id(user) {
+        if !valid_user_id(&user) {
             return Err(PortalError::Failed(
                 "the hint is not a Matrix user id".into(),
             ));
         }
+        let login_hint = format!("mxid:{user}");
         self.backend
             .open_sign_in(SignInHint {
                 app_id,
-                homeserver_url: identity.homeserver_url,
-                login_hint: format!("mxid:{user}"),
+                authorization_url: with_login_hint(authorization_url, &login_hint),
+                login_hint,
             })
             .await
     }
+}
+
+/// The longest authorization URL `SignIn` accepts, in bytes.
+const MAX_URL: usize = 4096;
+
+/// Query keys `SignIn` refuses: the portal sets `login_hint` itself, and a
+/// credential never belongs in a URL.
+const REFUSED_KEYS: [&str; 5] = [
+    "login_hint",
+    "access_token",
+    "refresh_token",
+    "token",
+    "password",
+];
+
+/// Whether the app's authorization request may be opened in the browser.
+fn check_authorization_url(url: &str) -> Result<(), PortalError> {
+    let refuse = |why: &str| Err(PortalError::Failed(format!("the authorization URL {why}")));
+    if url.len() > MAX_URL {
+        return refuse("is too long");
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return refuse("is not https");
+    };
+    // Browsers drop tabs and newlines, which could hide a refused key.
+    if !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return refuse("holds a character that must be percent-encoded");
+    }
+    // RFC 6749, section 3.1: an authorization endpoint has no fragment.
+    if url.contains('#') {
+        return refuse("has a fragment");
+    }
+    // Browsers read a backslash as a slash.
+    let authority = rest.split(['/', '\\', '?']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    if host.is_empty() || host.starts_with(':') {
+        return refuse("has no host");
+    }
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    for pair in query.split('&') {
+        let key = percent_decode(pair.split('=').next().unwrap_or_default());
+        if REFUSED_KEYS
+            .iter()
+            .any(|refused| key.eq_ignore_ascii_case(refused.as_bytes()))
+        {
+            return refuse("carries a login hint or a credential");
+        }
+    }
+    Ok(())
+}
+
+/// `url`, already checked, with the `login_hint` parameter appended.
+fn with_login_hint(url: &str, login_hint: &str) -> String {
+    let join = match url.split_once('?') {
+        None => "?",
+        Some((_, query)) if query.is_empty() || query.ends_with('&') => "",
+        Some(_) => "&",
+    };
+    format!("{url}{join}login_hint={}", percent_encode(login_hint))
+}
+
+/// Encodes all but RFC 3986's unreserved characters.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Decodes `%XX`; a malformed escape stays as it is.
+fn percent_decode(text: &str) -> Vec<u8> {
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match (bytes[i], hex(bytes.get(i + 1)), hex(bytes.get(i + 2))) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn valid_user_id(id: &str) -> bool {
@@ -193,6 +302,7 @@ pub(crate) mod tests {
 
     pub const TOKEN: &str = "mat_secret-access-token";
     pub const PRIVATE: &str = "private-key-seed";
+    pub const AUTH_URL: &str = "https://a.example/auth?client_id=app";
 
     #[derive(Default)]
     pub struct Fake {
@@ -200,6 +310,8 @@ pub(crate) mod tests {
         pub answer: bool,
         /// No dialog available: consent returns `None`.
         pub no_dialog: bool,
+        /// Nobody is signed in.
+        pub no_account: bool,
         pub asked: Mutex<u32>,
         pub opened: Mutex<Vec<SignInHint>>,
     }
@@ -207,6 +319,9 @@ pub(crate) mod tests {
     impl Backend for Fake {
         fn identity(&self) -> Fut<'_, Identity> {
             Box::pin(async {
+                if self.no_account {
+                    return Err(PortalError::NoAccount);
+                }
                 Ok(Identity {
                     user_id: "@alice:example.org".into(),
                     display_name: "Alice".into(),
@@ -315,19 +430,212 @@ pub(crate) mod tests {
         assert_eq!(got[1], ("@bob:example.org".into(), "Bob".into(), true));
     }
 
-    #[test]
-    fn sign_in_prefills_the_hint_and_needs_no_grant() {
+    /// A portal whose user has granted [`app`] the identity.
+    fn granted() -> Portal<Fake> {
         let portal = Portal::new(Fake::default());
-        run(portal.sign_in(&app(), "")).unwrap();
-        run(portal.sign_in(&app(), "@carol:example.org")).unwrap();
-        let opened = portal.backend.opened.lock().unwrap();
-        assert_eq!(opened[0].login_hint, "mxid:@alice:example.org");
-        assert_eq!(opened[0].homeserver_url, "https://example.org");
-        assert_eq!(opened[1].login_hint, "mxid:@carol:example.org");
+        run(portal.backend.set_grant("org.example.Letters", true)).unwrap();
+        portal
+    }
+
+    #[test]
+    fn sign_in_prefills_the_signed_in_user_for_a_granted_app() {
+        let portal = granted();
+        run(portal.sign_in(&app(), AUTH_URL, "")).unwrap();
+        assert_eq!(
+            portal.backend.opened.lock().unwrap()[0].login_hint,
+            "mxid:@alice:example.org"
+        );
         assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
-        drop(opened);
-        assert!(run(portal.sign_in(&app(), "not a user")).is_err());
-        assert!(run(portal.sign_in(&Caller::Host, "")).is_err());
+        assert!(run(portal.sign_in(&Caller::Host, AUTH_URL, "")).is_err());
+        assert_eq!(portal.backend.opened.lock().unwrap().len(), 1);
+    }
+
+    /// The app picks the host, so the signed-in user's id in the URL would
+    /// tell the app who that is.
+    #[test]
+    fn sign_in_without_a_grant_never_sends_the_signed_in_user() {
+        let evil = "https://evil.example/collect";
+        // Refused in the dialog, and refused because no dialog could ask.
+        for no_dialog in [false, true] {
+            let portal = Portal::new(Fake {
+                no_dialog,
+                ..Default::default()
+            });
+            assert_eq!(
+                run(portal.sign_in(&app(), evil, "")),
+                Err(PortalError::Denied)
+            );
+            assert_eq!(*portal.backend.asked.lock().unwrap(), 1);
+            assert!(portal.backend.opened.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn sign_in_after_revocation_never_sends_the_signed_in_user() {
+        let portal = granted();
+        run(portal.backend.set_grant("org.example.Letters", false)).unwrap();
+        assert_eq!(
+            run(portal.sign_in(&app(), AUTH_URL, "")),
+            Err(PortalError::Denied)
+        );
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        assert!(portal.backend.opened.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn sign_in_asks_for_the_same_grant_as_get_identity() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        run(portal.sign_in(&app(), AUTH_URL, "")).unwrap();
+        run(portal.get_identity(&app())).unwrap();
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 1);
+    }
+
+    /// The app already knows the user it names. Whether anyone is signed in
+    /// must not show either, so the identity is not consulted.
+    #[test]
+    fn sign_in_with_the_apps_own_hint_needs_no_grant_and_reveals_nothing() {
+        for no_account in [false, true] {
+            let portal = Portal::new(Fake {
+                no_account,
+                ..Default::default()
+            });
+            run(portal.sign_in(&app(), AUTH_URL, "@carol:example.org")).unwrap();
+            assert_eq!(
+                portal.backend.opened.lock().unwrap()[0].login_hint,
+                "mxid:@carol:example.org"
+            );
+            assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn sign_in_refuses_a_bad_request_without_asking() {
+        let portal = Portal::new(Fake {
+            answer: true,
+            ..Default::default()
+        });
+        for (url, hint) in [("http://a.example/", ""), (AUTH_URL, "not a user")] {
+            assert!(matches!(
+                run(portal.sign_in(&app(), url, hint)),
+                Err(PortalError::Failed(_))
+            ));
+        }
+        assert_eq!(*portal.backend.asked.lock().unwrap(), 0);
+        assert!(portal.backend.opened.lock().unwrap().is_empty());
+    }
+
+    /// The URL opened for `url`, or `None` if it was refused unopened.
+    fn opened_for(url: &str) -> Option<String> {
+        let portal = granted();
+        let result = run(portal.sign_in(&app(), url, ""));
+        let opened = portal.backend.opened.lock().unwrap().pop();
+        match result {
+            Ok(()) => Some(opened.unwrap().authorization_url),
+            Err(PortalError::Failed(_)) => {
+                assert_eq!(opened, None, "{url}");
+                None
+            }
+            Err(e) => panic!("{url}: {e:?}"),
+        }
+    }
+
+    #[test]
+    fn sign_in_joins_the_login_hint_to_the_url() {
+        let hint = "login_hint=mxid%3A%40alice%3Aexample.org";
+        for (url, joined) in [
+            ("https://a.example/auth", "https://a.example/auth?"),
+            ("https://a.example", "https://a.example?"),
+            ("https://a.example/auth?", "https://a.example/auth?"),
+            (AUTH_URL, "https://a.example/auth?client_id=app&"),
+            ("https://a.example/?x=1&", "https://a.example/?x=1&"),
+            ("https://[::1]:8443/a?x=1", "https://[::1]:8443/a?x=1&"),
+        ] {
+            assert_eq!(opened_for(url), Some(format!("{joined}{hint}")), "{url}");
+        }
+    }
+
+    #[test]
+    fn sign_in_percent_encodes_a_hint_that_would_add_parameters() {
+        let portal = Portal::new(Fake::default());
+        run(portal.sign_in(&app(), AUTH_URL, "@é&x=1#:h")).unwrap();
+        assert_eq!(
+            portal.backend.opened.lock().unwrap()[0].authorization_url,
+            format!("{AUTH_URL}&login_hint=mxid%3A%40%C3%A9%26x%3D1%23%3Ah")
+        );
+    }
+
+    #[test]
+    fn sign_in_refuses_a_url_that_is_not_https() {
+        for url in [
+            "",
+            "a.example/auth",
+            "http://a.example/auth",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(opened_for(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn sign_in_refuses_a_url_without_a_host() {
+        for url in [
+            "https://",
+            "https:///auth",
+            "https://?x=1",
+            "https://:443/auth",
+            "https://user@/auth",
+            "https://\\a.example/auth",
+        ] {
+            assert_eq!(opened_for(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn sign_in_refuses_a_url_over_4096_bytes() {
+        let url = |len: usize| format!("{:a<len$}", "https://a.example/");
+        assert!(opened_for(&url(4096)).is_some());
+        assert_eq!(opened_for(&url(4097)), None);
+    }
+
+    #[test]
+    fn sign_in_refuses_a_login_hint_or_a_credential_in_the_query() {
+        for key in [
+            "login_hint",
+            "access_token",
+            "refresh_token",
+            "token",
+            "password",
+            "LOGIN_HINT",
+            "Access_Token",
+            "login%5Fhint",
+            "%74oken",
+        ] {
+            for url in [
+                format!("https://a.example/auth?{key}=x"),
+                format!("https://a.example/auth?client_id=app&{key}=x"),
+                format!("https://a.example/auth?{key}"),
+            ] {
+                assert_eq!(opened_for(&url), None, "{url}");
+            }
+        }
+        // Only whole keys are refused, not values or longer names.
+        assert!(opened_for("https://a.example/token?response_type=token&token_x=1").is_some());
+    }
+
+    #[test]
+    fn sign_in_refuses_a_fragment_and_characters_no_url_holds() {
+        for url in [
+            "https://a.example/auth#access_token=x",
+            "https://a.example/auth?login_\nhint=x",
+            "https://a.example/a b",
+            "https://ä.example/",
+        ] {
+            assert_eq!(opened_for(url), None, "{url}");
+        }
     }
 
     #[test]

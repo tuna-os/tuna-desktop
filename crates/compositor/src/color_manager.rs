@@ -586,6 +586,9 @@ pub enum Programming {
 pub struct WhitePoint {
     has_white_point: bool,
     applied: Option<Programming>,
+    /// What the CRTC holds is unknown (a refused programming, another VT's
+    /// ramp): identity must be programmed too, not skipped.
+    lost: bool,
 }
 
 /// What [`WhitePoint::update`] decided.
@@ -598,6 +601,14 @@ pub enum WhitePointUpdate {
     Program(Programming),
     /// The CRTC takes neither a LUT nor a CTM: the renderer must tint.
     Unsupported,
+}
+
+/// What one output needs from the CRTC and from the renderer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputWhitePoint {
+    pub update: WhitePointUpdate,
+    /// The renderer applies Night Light to this output.
+    pub renderer_night_light: bool,
 }
 
 impl WhitePoint {
@@ -614,6 +625,9 @@ impl WhitePoint {
     ) -> WhitePointUpdate {
         if let Some(Some(lut)) = session {
             if caps.gamma_lut_size > 0 && lut.len() == caps.gamma_lut_size {
+                // Closing the session must take this ramp off the CRTC, even
+                // when what follows is identity.
+                self.has_white_point = true;
                 return self.program(Programming::GammaLut(lut.clone()));
             }
         }
@@ -623,7 +637,8 @@ impl WhitePoint {
             temperature
         };
         let identity = !has_profile && temperature == DEFAULT_TEMPERATURE_K;
-        if identity && !self.has_white_point && session.is_none() {
+        let programmable = caps.gamma_lut_size > 1 || caps.ctm;
+        if identity && !self.has_white_point && !(self.lost && programmable) && session.is_none() {
             return WhitePointUpdate::Unchanged;
         }
         if caps.gamma_lut_size > 1 {
@@ -640,18 +655,52 @@ impl WhitePoint {
         }
     }
 
+    /// [`Self::update`] for an output in its colour mode. A BT.2100 CRTC
+    /// scans out PQ code values, which a blackbody ramp would scale
+    /// nonlinearly: it keeps the profile's vcgt and calibration ramps at
+    /// the default temperature, and the renderer applies Night Light in
+    /// linear light ahead of the PQ encode. A calibration session measures
+    /// the untinted output, so it suspends that too.
+    pub fn update_output(
+        &mut self,
+        hdr: bool,
+        caps: CrtcColorCaps,
+        has_profile: bool,
+        calibration: Option<&Vcgt>,
+        session: Option<Option<&GammaLut>>,
+        temperature: u32,
+    ) -> OutputWhitePoint {
+        let crtc_temperature = if hdr {
+            DEFAULT_TEMPERATURE_K
+        } else {
+            temperature
+        };
+        let update = self.update(caps, has_profile, calibration, session, crtc_temperature);
+        OutputWhitePoint {
+            renderer_night_light: if hdr {
+                session.is_none()
+            } else {
+                update == WhitePointUpdate::Unsupported
+            },
+            update,
+        }
+    }
+
     fn program(&mut self, programming: Programming) -> WhitePointUpdate {
         if self.applied.as_ref() == Some(&programming) {
             return WhitePointUpdate::Unchanged;
         }
         self.applied = Some(programming.clone());
+        self.lost = false;
         WhitePointUpdate::Program(programming)
     }
 
-    /// The hardware lost the programming (session resume, mode change):
-    /// the next [`WhitePoint::update`] programs it again.
+    /// The hardware lost or refused the programming (session resume, mode
+    /// change, KMS error): the next [`WhitePoint::update`] programs it
+    /// again, identity included.
     pub fn invalidate(&mut self) {
         self.applied = None;
+        self.lost = true;
     }
 
     pub fn applied(&self) -> Option<&Programming> {

@@ -161,6 +161,10 @@ The native output path retains colord profile assignment, generated EDID/sRGB
 device profiles, imported ICC profiles and calibration sessions. Assigned VCGT
 curves reach the actual CRTC gamma ramp, separately from the output colour mode,
 as in Mutter 51; Night Light is not a substitute for profile/calibration support.
+That includes BT.2100 outputs: only the Night Light part of the white point leaves
+their CRTC. While a calibration session is open on an output, its ramp is programmed
+unscaled and neither the CRTC nor the renderer applies Night Light there. A ramp the
+kernel refuses, or one lost to another VT, is programmed again on the next frame.
 Connector removal/replacement revokes calibration immediately, and generation
 fences prevent an older colord operation from restoring the previous sink's
 assignment. Unchanged monitors retain their registrations.
@@ -171,7 +175,11 @@ incomplete asset-conversion path. HDR requires the intersection of checked CTA
 BT.2020 RGB/PQ/type-1 capabilities, atomic connector properties and discovered enum
 values, usable ≥10-bpc scanout, and successful FP16/ten-bit renderer probes.
 The complete scene blends in extended-range sRGB/gamma 2.2 FP16, then converts
-once to BT.2020/PQ. Output metadata, colorspace and bpc are staged with the
+once to BT.2020/PQ. On BT.2100 outputs, Night Light applies in linear light
+during that final output conversion (ahead of the BT.2020/PQ encode) rather
+than via CRTC `GAMMA_LUT`/`CTM` or gamma-2.2 blending; the CRTC keeps the
+assigned profile's VCGT at 6500 K. Screenshots and HDR/SDR screencasts remain
+untinted. Output metadata, colorspace and bpc are staged with the
 atomic framebuffer transaction; SDR clears HDR metadata. Failed admission or
 commit retains/reverts the working configuration, and persistent confirmation
 waits for an actual hardware commit. Resume restores connector signaling.
@@ -330,8 +338,8 @@ notified Shell service, without assuming an account or service-instance name.
 
 Qualification receipts must name the emulation and exact executable/source/image
 identities. `D-COLOR-HDR`, `D-COLOR-HDR-KMS`, `D-COLOR-HDR-CAPTURE`,
-`D-COLOR-HDR-RESTART`, `D-COLOR-HDR-HOTPLUG`, `D-COLOR-HDR-REJECT`,
-`D-COLOR-YUV`, `D-COLOR-YUV-CAPTURE`, `D-COLOR-CAPTURE` and
+`D-COLOR-HDR-NIGHT-LIGHT`, `D-COLOR-HDR-RESTART`,
+`D-COLOR-HDR-HOTPLUG`, `D-COLOR-HDR-REJECT`, `D-COLOR-YUV`, `D-COLOR-YUV-CAPTURE`, `D-COLOR-CAPTURE` and
 `D-COLOR-GNOME` are executable pixel/consumer gates, not passes merely because
 the scripts exist. The active-primary snapshot reports the actual XR30 or AR30
 framebuffer and RGB channel bits, independently of the XR30 kernel writeback

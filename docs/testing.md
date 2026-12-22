@@ -1497,6 +1497,11 @@ old behaviour produces:
   `handle-lid-switch` block inhibitor first (always honoured, unlike
   `LidSwitchIgnoreInhibited`'s high-level locks) and refuses to close the
   lid unless logind lists it, so the runner is never suspended.
+- `D-A11Y-DWELL-OUTPUT` (P-A11Y-07): with hover click on, resting the
+  pointer on A and then on B maps the pie timer on that output, centred on
+  the pointer, and makes one click each time; in gesture mode the cursor
+  drawn on B is the crosshair while the direction is read, and a gesture
+  that never moves clicks nothing.
 
 On a kernel without vkms configfs the leg fails with the running kernel
 named; `scripts/tuna-drm-smoke` alone still runs there.
@@ -2525,7 +2530,8 @@ its own GTK shell (the frost runs above start none, `no-shell.sh`) at
 columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
-overview, near, on-again and off-again):
+overview, near, on-again, parts, parts-menu, osk, osk-off, osk-disabled
+and off-again):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2541,6 +2547,7 @@ overview, near, on-again and off-again):
 - G-SHELL-BLUR-LIVE: disabled live, the region goes and the bar is opaque.
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
+- G-SHELL-BLUR-PART-STYLES: the panel's red pipeline and its date-menu popup's distinct green pipeline render as different colours through the shell's own tints (72% black, 80% `#36363a`), set live on an idle session; `scripts/lib/tuna-shell-blur-tests.py` holds the gate's colours to `blur.rs`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
   mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes

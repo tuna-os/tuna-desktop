@@ -326,6 +326,14 @@ class Selection(unittest.TestCase):
                         self.assertTrue(set(COLOUR_LANES) <= set(lanes))
                     else:
                         self.assertTrue(set(m.CORE + m.rotation(run, 2)) <= set(lanes))
+        # V-PORTAL52-SCREENCAST (#1636): only portal-security casts through
+        # xdg-desktop-portal-gnome 52.
+        for path in ("crates/compositor/src/mutter.rs", "crates/compositor/src/screencast.rs",
+                     "scripts/lib/tuna-portal-capture-client.py", "scripts/lib/tuna-pipewire-dump.py"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
         # Control: other compositor code reaches hotplug only by rotation.
         self.assertNotIn("hotplug", pr("crates/compositor/src/lib.rs", run=0))
         self.assertIn("hotplug", m.ROTATION)
@@ -466,8 +474,10 @@ class Selection(unittest.TestCase):
             # Hotplug-proven colour sources also run hotplug (CODE_OWNED).
             hotplug = ["hotplug"] if path in ("crates/compositor/src/drm/color.rs",
                                               "crates/compositor/src/screencast.rs") else []
+            # and a cast the GNOME 52 portal gate.
+            portal = ["portal-security"] if path == "crates/compositor/src/screencast.rs" else []
             self.assertEqual(pr(path, size=0),
-                             ["drm-smoke", *hotplug, "gtk-shell", "arch-package", "marlin-vm"], path)
+                             ["drm-smoke", *hotplug, "gtk-shell", *portal, "arch-package", "marlin-vm"], path)
         for path in ("scripts/tuna-color-gnome-reference-ci",
                      "tests/color-hdr-vkms/tuna_hdr_vkms.c",
                      "tests/color-dmabuf/r8-import.c"):
@@ -651,6 +661,18 @@ class Selection(unittest.TestCase):
         lanes = pr("crates/shell-gtk/src/screenshot_selection.rs", run=3)
         self.assertIn("gtk-shell", lanes)
         self.assertEqual(set(m.rotation(3, 2)) - set(lanes), set())
+
+    def test_pointer_aids_run_the_two_output_leg(self):
+        # D-A11Y-DWELL-OUTPUT (scripts/tuna-drm-dual, drm-smoke) proves the
+        # pie timer and crosshair on a second output; gtk-shell the clicks.
+        for path in ("crates/compositor/src/pointer_aids.rs",
+                     "crates/compositor/src/runtime/aids.rs",
+                     "crates/shell-gtk/src/pointer_a11y.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn("drm-smoke", lanes)
+                    self.assertIn("gtk-shell", lanes)
 
     def test_pull_requests_never_rotate_the_push_only_image_lane(self):
         self.assertNotIn("marlin-image", m.ROTATION)

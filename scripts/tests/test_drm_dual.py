@@ -504,6 +504,38 @@ class Slide(unittest.TestCase):
         self.assertTrue(dual.check_popup_on(straddling, "Virtual-2"))
         self.assertTrue(dual.check_popup_on(state(), "Virtual-2"))
 
+    def test_pie_timer_on_the_pointers_output(self):
+        # state(): Virtual-2 at the origin, Virtual-3 to its right.
+        def dwelling(rect, pos):
+            return state() | {"pointer_position": pos,
+                              "layers": [{"namespace": "tuna-pointer-a11y", "rect": rect}]}
+        on_b = dwelling([1536 - 60, 324, 120, 120], [1536, 384])
+        self.assertEqual(dual.check_pie(on_b, "Virtual-3"), [])
+        # Within the dwell threshold the running pie stays where it began.
+        self.assertEqual(dual.check_pie(dwelling([1482, 324, 120, 120], [1536, 384]), "Virtual-3"), [])
+        # Old behaviour: the primary's surface, at its right edge or at the
+        # pointer's local position.
+        self.assertTrue(dual.check_pie(dwelling([904, 324, 120, 120], [1536, 384]), "Virtual-3"))
+        self.assertTrue(dual.check_pie(dwelling([452, 324, 120, 120], [1536, 384]), "Virtual-3"))
+        # On the right output, away from the pointer.
+        self.assertTrue(dual.check_pie(dwelling([1100, 100, 120, 120], [1536, 384]), "Virtual-3"))
+        self.assertTrue(dual.check_pie(state() | {"pointer_position": [1536, 384]}, "Virtual-3"))
+        self.assertTrue(dual.check_pie(dwelling([1476, 324, 120, 120], None), "Virtual-3"))
+
+    def test_gesture_crosshair_on_the_pointers_output(self):
+        def reading(gesture=True, name="crosshair", source="gesture", pos=(1536, 384)):
+            return state() | {"pointer_position": list(pos), "cursor": {"name": name, "source": source},
+                              "input_aids": {"pointer": {"gesture": gesture}}}
+        self.assertEqual(dual.check_gesture_crosshair(reading(), "Virtual-3"), [])
+        # Old behaviour: the client's cursor stays while the direction is read.
+        self.assertTrue(dual.check_gesture_crosshair(reading(name="default", source="client"), "Virtual-3"))
+        # A client's own crosshair is not the gesture's.
+        self.assertTrue(dual.check_gesture_crosshair(reading(source="client"), "Virtual-3"))
+        self.assertTrue(dual.check_gesture_crosshair(reading(gesture=False), "Virtual-3"))
+        self.assertTrue(dual.check_gesture_crosshair(reading(pos=(500, 384)), "Virtual-3"))
+        # The state is null while locked.
+        self.assertTrue(dual.check_gesture_crosshair(state() | {"input_aids": None, "cursor": None}, "Virtual-3"))
+
 
 class Sampler(unittest.TestCase):
     def test_sample_is_refused_without_a_card(self):
