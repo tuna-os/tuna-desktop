@@ -3297,6 +3297,232 @@ fn strip_layout_settings_apply_live_to_gap_presets_and_centering() {
     assert_eq!(overflow_centered.loc.x + overflow_centered.size.w / 2, 640);
 }
 
+/// Three 616px columns, left to right, in scroll mode with the first
+/// focused, the view at `offset` (its end is 632) and `focus` installed.
+fn hover_strip(offset: f64, focus: FocusPolicy) -> (ThreeFixture, [u64; 3]) {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let mut columns = [f.id_a, f.id_b, f.id_c];
+    columns.sort_by_key(|id| f.manager.geometry(*id).unwrap().loc.x);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
+    hover_view(&mut f, offset);
+    f.manager.set_focus_policy(focus);
+    (f, columns)
+}
+
+/// Put the strip view at `offset` without moving focus, and draw it there:
+/// the pointer hits what is drawn.
+fn hover_view(f: &mut ThreeFixture, offset: f64) {
+    let by = offset - f.manager.strip_offset();
+    f.manager.scroll_strip_view(&mut f.comp.state, by);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_offset(), offset);
+    assert_eq!(f.manager.strip_view(), offset);
+}
+
+fn hover(f: &mut ThreeFixture, x: f64, y: f64) {
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, y).into(), 1);
+}
+
+/// Focus and view, which a hover must change together or not at all.
+fn hover_state(f: &ThreeFixture) -> (Option<u64>, f64) {
+    (f.manager.model().focused(), f.manager.strip_offset())
+}
+
+// With the view at 100 the first column shows from -84 to 532, the second
+// (548 to 1164) is whole, and the third (from 1180) needs a scroll to 632:
+// 532 of the 1280px work area, 0.415625 of its width.
+const HOVER_WHOLE: (f64, f64) = (800.0, 400.0);
+const HOVER_CUT: (f64, f64) = (1230.0, 400.0);
+/// In the gap above the columns, on no window.
+const HOVER_GAP: (f64, f64) = (800.0, 40.0);
+
+#[test]
+fn strip_hover_never_focuses_in_click_mode() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Click));
+    f.manager.set_strip_hover_max_scroll(1.0);
+    for (x, y) in [HOVER_WHOLE, HOVER_CUT, HOVER_GAP] {
+        hover(&mut f, x, y);
+        assert_eq!(hover_state(&f), (Some(columns[0]), 100.0));
+    }
+}
+
+#[test]
+fn strip_hover_at_zero_focuses_only_whole_columns() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+    hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    // A click is never limited.
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+}
+
+#[test]
+fn strip_hover_limit_applies_live_on_the_next_entry() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 100.0));
+    f.manager.set_strip_hover_max_scroll(1.0);
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    assert_eq!(
+        hover_state(&f),
+        (Some(columns[0]), 100.0),
+        "changing the limit moves nothing by itself"
+    );
+    hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+}
+
+#[test]
+fn strip_hover_limit_compares_the_scroll_with_the_work_area_width() {
+    for (limit, focuses) in [
+        (0.415, false),
+        (0.416, true),
+        (f64::NAN, false),
+        (1.5, false),
+    ] {
+        let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+        f.manager.set_strip_hover_max_scroll(limit);
+        hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+        let expected = if focuses {
+            (Some(columns[2]), 632.0)
+        } else {
+            (Some(columns[0]), 100.0)
+        };
+        assert_eq!(hover_state(&f), expected, "limit {limit}");
+    }
+}
+
+#[test]
+fn strip_hover_limit_measures_the_centering_modes_target() {
+    // The second column is whole at 100, but centering it moves the view
+    // to 316: 216 of 1280, 0.16875.
+    for (limit, focuses) in [(0.0, false), (0.168, false), (0.169, true)] {
+        let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Sloppy));
+        f.manager.set_strip_preferences(
+            &mut f.comp.state,
+            16,
+            vec![0.5],
+            tuna_compositor::windows::CenterFocusedColumn::Always,
+        );
+        hover_view(&mut f, 100.0);
+        f.manager.set_strip_hover_max_scroll(limit);
+        hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+        let expected = if focuses {
+            (Some(columns[1]), 316.0)
+        } else {
+            (Some(columns[0]), 100.0)
+        };
+        assert_eq!(hover_state(&f), expected, "limit {limit}");
+    }
+}
+
+#[test]
+fn strip_view_scrolling_under_a_still_pointer_never_focuses() {
+    let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Sloppy));
+    f.manager.set_strip_hover_max_scroll(1.0);
+    hover(&mut f, 200.0, 400.0);
+    hover_view(&mut f, 632.0);
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 632.0));
+    // A re-delivered motion that goes nowhere is no hover either.
+    hover(&mut f, 200.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 632.0));
+    // The next real motion crosses into the column now beneath.
+    hover(&mut f, 201.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 632.0));
+}
+
+#[test]
+fn strip_pointer_rest_respects_the_scroll_limit() {
+    let (mut f, columns) = hover_strip(
+        100.0,
+        FocusPolicy {
+            mode: FocusMode::Sloppy,
+            ..FocusPolicy::default()
+        },
+    );
+    let rest = |f: &mut ThreeFixture| {
+        let due = f.manager.focus_deadline().expect("a rest check is queued");
+        f.manager.run_focus_timers(&mut f.comp.state, due);
+    };
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    rest(&mut f);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 100.0));
+    // The view moved the window from under the pointer before it rested.
+    hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+    hover_view(&mut f, 632.0);
+    rest(&mut f);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 632.0));
+    hover_view(&mut f, 100.0);
+    f.manager.set_strip_hover_max_scroll(0.416);
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 100.0), "not yet rested");
+    rest(&mut f);
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+}
+
+#[test]
+fn strip_sticky_focus_release_respects_the_scroll_limit_and_the_pointer() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1 + 60.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    // An activation scrolls another column under the still pointer: letting
+    // go of sticky focus must not go back to the column entered before.
+    f.manager.set_strip_hover_max_scroll(1.0);
+    hover(&mut f, 200.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 0.0));
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[2])));
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    hover(&mut f, 200.0, 460.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 632.0));
+}
+
+#[test]
+fn strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus() {
+    let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Mouse));
+    hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
+    hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    hover(&mut f, 200.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
+}
+
+#[test]
+fn strip_hover_on_a_modal_parent_is_limited_like_its_dialog() {
+    let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Click));
+    let (dialog, _surface, _xdg, top) = map_strip_dialog(&mut f, "modal");
+    let qh = f.queue_a.handle();
+    let modal = f.client_a.dialogs.as_ref().unwrap();
+    modal.get_xdg_dialog(&top, &qh, ()).set_modal();
+    sync_three(&mut f);
+    assert!(f.manager.resize_window(dialog, 200, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    // Alpha's column cut at the left edge by 100 px, or 0.078125.
+    assert_eq!(columns[0], f.id_a);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    hover_view(&mut f, 100.0);
+    f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+    assert_eq!(f.manager.window_at((20.0, 100.0).into()), Some(f.id_a));
+    hover(&mut f, 20.0, 100.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    f.manager.set_strip_hover_max_scroll(0.08);
+    hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
+    hover(&mut f, 20.0, 100.0);
+    assert_eq!(hover_state(&f), (Some(dialog), 0.0));
+}
+
 #[test]
 fn super_t_without_shift_does_not_toggle() {
     let mut f = layout_windows();
