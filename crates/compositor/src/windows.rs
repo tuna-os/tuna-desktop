@@ -20,6 +20,7 @@ mod toplevel_drag;
 #[cfg(feature = "xwayland")]
 mod unmanaged;
 
+pub use mosaic::MosaicOverflow;
 use std::collections::{HashMap, HashSet};
 
 /// Fixed audio-key observations only; no arbitrary key or application data.
@@ -2277,6 +2278,7 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
+            self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
@@ -10747,6 +10749,16 @@ impl WindowManager {
 
     /// Create the workspace represented by an overview drop placeholder.
     pub fn insert_workspace_and_move(&mut self, state: &mut State, id: u64, at: u32) -> bool {
+        if !self.insert_workspace_with(id, at) {
+            return false;
+        }
+        self.focus_topmost(state, self.model.active_workspace());
+        true
+    }
+
+    /// Insert a workspace before `at` holding window `id`, leaving focus
+    /// to the caller.
+    fn insert_workspace_with(&mut self, id: u64, at: u32) -> bool {
         if !self.windows.contains_key(&id) {
             return false;
         }
@@ -10770,8 +10782,8 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
+        self.remap_mosaic_homes(&indices);
         self.detach_strip_column(id);
-        self.focus_topmost(state, self.model.active_workspace());
         true
     }
 

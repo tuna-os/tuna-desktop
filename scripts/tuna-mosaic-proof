@@ -31,6 +31,12 @@ Gates (assertions.txt):
                      to their own sizes
   G-MOSAIC-ORDER     the issue's four windows (one fixed-size) tile all four
                      when opened forward and in reverse (#1721)
+  G-MOSAIC-NEW-WORKSPACE  overflow set to new-workspace, live: the window that
+                     does not fit moves alone to a new workspace with the
+                     view, and returns once closing another makes room (#2177)
+  G-MOSAIC-COVER-WORKSPACE  under new-workspace a maximized, then a fullscreen
+                     window moves alone to a new workspace, and returns to
+                     its tile at its own size when restored (#2177)
 Exits nonzero on any failure. Screenshots land in the artifacts dir.
 """
 import argparse
@@ -142,11 +148,20 @@ def screenshot(name):
     subprocess.run(["scrot", "-o", str(art / f"{name}.png")], env=env, check=False)
 
 
+def request(title, kind, generation):
+    """Have the test window `title` make a window request of its own."""
+    path = art / f"requests-{title.lower()}.json"
+    staged = path.with_suffix(".tmp")
+    staged.write_text(json.dumps({"generation": generation, "request": kind}))
+    os.replace(staged, path)
+
+
 def open_window(title, size, color, fixed=False):
     return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-test-window.py"), title, color],
                  f"window-{title.lower()}",
                  {"WAYLAND_DISPLAY": SOCKET, "GDK_BACKEND": "wayland",
-                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0"})
+                  "TUNA_TEST_SIZE": f"{size[0]}x{size[1]}", "TUNA_TEST_FIXED": "1" if fixed else "0",
+                  "TUNA_TEST_REQUESTS": str(art / f"requests-{title.lower()}.json")})
 
 
 def rects(data):
@@ -374,6 +389,66 @@ try:
             stop(clients.pop(title))
         wait(lambda d: not d["windows"], f"order-{label}-empty")
     results.append("G-MOSAIC-ORDER pass the same four windows tile in forward and reverse open order")
+
+    # The 2023 overflow rule (#2177). Whiskey tiles beside Xray or Yankee,
+    # but there is no room for both fixed windows.
+    subprocess.run(["gsettings", "set", "org.tuna.shell.mosaic", "overflow", "new-workspace"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["overflow_policy"] == "new-workspace", "policy-new-workspace")
+
+    def places(d):
+        """Each test window's (id, workspace), by the title it was opened with."""
+        return {w["app_id"].removeprefix("tuna-test-"): (w["id"], w["workspace"]) for w in d["windows"]}
+
+    def together(d, *titles):
+        """Exactly `titles` are open, all tiled on the workspace shown."""
+        at = places(d)
+        return (set(at) == set(titles) and {ws for _, ws in at.values()} == {d["active_workspace"]}
+                and set(d["mosaic"]["tiled"]) == {i for i, _ in at.values()}
+                and not d["mosaic"]["moved"])
+
+    def apart(d, title):
+        """`title` is focused and shown alone; the others share one other workspace."""
+        at = places(d)
+        wid, own = at.pop(title)
+        homes = {ws for _, ws in at.values()}
+        return (d["active_workspace"] == own and d["focused"] == wid and len(homes) == 1
+                and own not in homes and [m["id"] for m in d["mosaic"]["moved"]] == [wid])
+
+    clients["Whiskey"] = open_window("Whiskey", (400, 320), colors[0])
+    wait(lambda d: together(d, "whiskey"), "ws-whiskey")
+    clients["Xray"] = open_window("Xray", (700, 500), colors[1], fixed=True)
+    wait(lambda d: together(d, "whiskey", "xray"), "ws-xray")
+    clients["Yankee"] = open_window("Yankee", (700, 500), colors[2], fixed=True)
+    away = wait(lambda d: len(places(d)) == 3 and apart(d, "yankee"), "ws-yankee-away")
+    time.sleep(1)
+    away = wait(lambda d: len(places(d)) == 3 and apart(d, "yankee"), "ws-yankee-stays", timeout=5)
+    screenshot("06-new-workspace")
+    stop(clients.pop("Xray"))
+    wait(lambda d: together(d, "whiskey", "yankee"), "ws-yankee-back")
+    time.sleep(1)
+    back = wait(lambda d: together(d, "whiskey", "yankee"), "ws-yankee-settled", timeout=5)
+    valid_arrangement(back, "ws-yankee-back")
+    results.append(f"G-MOSAIC-NEW-WORKSPACE pass overflowing window {places(away)['yankee'][0]} moved alone to "
+                   f"workspace {places(away)['yankee'][1]} and returned when it fit")
+
+    whiskey = places(back)["whiskey"][0]
+    tile = rects(back)[whiskey]
+    subprocess.run(["xdotool", "mousemove", str(tile[0] + tile[2] // 2), str(tile[1] + 20), "click", "1"],
+                   env=env, check=True)
+    wait(lambda d: d["focused"] == whiskey, "ws-whiskey-focused", timeout=10)
+    for n, (cover, restore) in enumerate((("maximize", "unmaximize"), ("fullscreen", "unfullscreen"))):
+        request("Whiskey", cover, 2 * n)
+        wait(lambda d: apart(d, "whiskey") and rects(d)[whiskey][2] == 1280, f"ws-{cover}")
+        time.sleep(1)
+        wait(lambda d: apart(d, "whiskey") and rects(d)[whiskey][2] == 1280, f"ws-{cover}-stays", timeout=5)
+        screenshot(f"07-{cover}")
+        request("Whiskey", restore, 2 * n + 1)
+        home = lambda d: together(d, "whiskey", "yankee") and rects(d)[whiskey] == tile
+        wait(home, f"ws-{restore}")
+        time.sleep(1)
+        wait(home, f"ws-{restore}-settled", timeout=5)
+    results.append(f"G-MOSAIC-COVER-WORKSPACE pass window {whiskey} maximized, then fullscreen, on a workspace "
+                   f"of its own; restored, it is back at {tile}")
 
     log = (art / "compositor.log").read_text(errors="replace")
     assert "panicked" not in log, "compositor panicked"
