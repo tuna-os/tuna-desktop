@@ -323,7 +323,11 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   a `tuna-lock-fingerprint` stack (`scripts/lib/tuna-pam-fprint.c`,
   pam_fprintd's loop, then an account stack the proof expires for
   G-LOCK-AUTH-FPRINT-EXPIRED) and an emulated fprintd on a private system
-  bus. `scripts/tests/test_tuna_lock_auth_fixtures.py` proves the fixtures.
+  bus. G-LOCK-AUTH-METHOD checks that the prompt names fingerprint as a
+  background method only while its reader waits, and G-LOCK-OTHER-USER that
+  "Log in as another user" switches to GDM's login session (a mocked logind
+  seat, `scripts/lib/tuna-seat-mock.py`) and leaves this one locked.
+  `scripts/tests/test_tuna_lock_auth_fixtures.py` proves the fixtures.
 - `scripts/tuna-vm-lane` V-SLEEP-AUTH-FAIL-CLOSED and V-AUTH-FAIL-CLOSED
   (marlin-vm, KVM, CI only): a real delayed PAM helper of an open
   conversation is cancelled and physically retired by real S3 without

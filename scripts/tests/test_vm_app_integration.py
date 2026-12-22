@@ -549,5 +549,151 @@ class ScaleMixed(unittest.TestCase):
             self.assertFalse(app.is_marker_rgb(app.ppm_pixel(w, h, data, 0, 0)))
 
 
+
+class X11Guest:
+    """One X11 and one Wayland app under a GNOME-like window manager, driven
+    by the same QMP events as the VM. `broken` names one missing behaviour."""
+    def __init__(self, broken=None):
+        self.broken, self.held, self.pointer = broken, set(), [0, 0]
+        self.apps, self.recent, self.clipboard, self.shots, self.drag = {}, [], {}, [], None
+
+    def app(self):
+        return next((a for a in self.apps.values() if a['id'] == self.recent[-1] or a['dialog_id'] == self.recent[-1]))
+
+    def scene(self):
+        windows = []
+        for a in self.apps.values():
+            windows.append({'id': a['id'], 'rect': list(a['rect']), 'x11_window_id': a['xid']})
+            if a['dialog'] is not None:
+                x, y, w, h = a['rect']
+                off = 40 if self.broken == 'uncentred dialog' else 0
+                windows.append({'id': a['dialog_id'], 'rect': [x + (w - 200) // 2 + off, y + (h - 120) // 2, 200, 120],
+                                'x11_window_id': a['dialog']['xid'],
+                                'parent_window_id': None if self.broken == 'orphan dialog' else a['id']})
+        return {'windows': windows, 'focused': self.recent[-1], 'stacking': list(self.recent),
+                'outputs': [{'name': 'Virtual-1', 'primary': True, 'rect': [0, 0, 1280, 800]}],
+                'interactive_move_window': None}
+
+    def state(self, role):
+        a = self.apps[role]
+        client = {k: copy.deepcopy(a[k]) for k in ('xid', 'size', 'keys', 'copied', 'pasted', 'dialog')}
+        window = next(w for w in self.scene()['windows'] if w['id'] == a['id'])
+        return {'client': client, 'window': window, 'scene': self.scene()}
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-x11-app-start':
+            role, x11 = args[0], args[0] == 'x11'
+            if self.broken == 'no x11 app' and x11:
+                return {'app_error': 'RuntimeError: the x11 app did not map and take focus'}
+            ident = 10 if x11 else 20
+            self.apps[role] = {'role': role, 'id': ident, 'dialog_id': ident + 1, 'rect': [400, 200, 360, 240],
+                               'xid': 0x400 if x11 else None, 'size': [360, 240], 'keys': 0, 'copied': None,
+                               'pasted': [], 'dialog': None}
+            self.recent.append(ident)
+            return self.state(role)
+        if action == 'app-x11-app-state':
+            return self.state(args[0])
+        if action == 'app-x11-app-stop' and args[0] not in self.apps:
+            return {'app_error': 'FileNotFoundError: no state file'}
+        if action == 'app-x11-app-stop':
+            self.recent.remove(self.apps.pop(args[0])['id'])
+            return {'stopped': 1}
+        if action == 'app-scene':
+            return self.scene()
+        if action == 'app-screenshots-list':
+            return {'names': list(self.shots)}
+        if action == 'app-screenshots-take':
+            self.shots.remove(args[0])
+            whole = self.broken == 'whole screen capture'
+            pixels = [[255, 0, 255, 255]] * 5
+            return {'size': [1280, 800] if whole else self.app()['rect'][2:],
+                    'pixels': [[40, 40, 40, 255], *pixels[1:]] if whole else pixels}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+    def keys(self, *names, hold_ms=80):
+        a = self.app()
+        if names == ('alt', 'tab'):
+            self.recent.insert(0, self.recent.pop())
+        elif a['dialog'] is not None:
+            a['dialog']['keys'] += 1
+            if self.broken == 'parent takes keys':
+                a['keys'] += 1
+            if names == ('esc',):
+                a['dialog'] = None
+                self.recent.remove(a['dialog_id'])
+        elif names == ('d',):
+            a['keys'] += 1
+            a['dialog'] = {'xid': 0x500, 'keys': 0}
+            self.recent.append(a['dialog_id'])
+        elif names == ('c',):
+            a['keys'] += 1
+            a['copied'] = f"{a['role']} {a['keys']}"
+            for role in self.apps:
+                if role == a['role'] or self.broken != 'no bridge':
+                    self.clipboard[role] = a['copied']
+        elif names == ('v',):
+            a['keys'] += 1
+            a['pasted'].append(self.clipboard.get(a['role']))
+
+    def frame(self, path):
+        pass
+
+    def cmd(self, command, **args):
+        if command == 'screendump':
+            x, y, w, h = self.apps['x11']['rect']
+            painted = (x, y, w - 60, h) if self.broken == 'unpainted growth' else (x, y, w, h)
+            write_ppm(args['filename'], 1280, 800, rects=[(*painted, (255, 0, 255))])
+            return
+        event = args['events'][0]
+        if event['type'] == 'abs':
+            ax, ay = (e['data']['value'] for e in args['events'])
+            self.pointer = [ax * 1280 / 32767, ay * 800 / 32767]
+        elif event['type'] == 'key':
+            name, down = event['data']['key']['data'], event['data']['down']
+            (self.held.add if down else self.held.discard)(name)
+            if name == 'print' and down and 'alt' in self.held and self.broken != 'no capture':
+                self.shots.append('Screenshot From 2026-12-22 10-00-00.png')
+        elif event['data']['button'] == 'middle' and 'meta_l' in self.held:
+            if event['data']['down']:
+                self.drag = list(self.pointer)
+            elif self.broken != 'no resize':
+                a = self.app()
+                a['rect'][2] += round(self.pointer[0] - self.drag[0])
+                a['rect'][3] += round(self.pointer[1] - self.drag[1])
+                if self.broken != 'client keeps its size':
+                    a['size'] = a['rect'][2:]
+
+
+class X11Apps(unittest.TestCase):
+    def drive(self, broken=None):
+        guest = X11Guest(broken)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_x11_apps()
+            lane.close()
+            self.assertTrue((Path(out) / 'app-integration/x11-apps.json').exists())
+        self.assertEqual(guest.apps, {})
+        self.assertEqual(set(failures), set(app.X11_APP_GATES))
+        return {gate for gate, problems in failures.items() if problems}, failures
+
+    def test_a_working_session_passes_all_four_gates(self):
+        self.assertEqual(self.drive()[0], set(), self.drive()[1])
+
+    def test_each_missing_behaviour_fails_its_own_gate_alone(self):
+        for broken, gate in (('no resize', 'V-X11-RESIZE'), ('client keeps its size', 'V-X11-RESIZE'),
+                             ('unpainted growth', 'V-X11-RESIZE'), ('orphan dialog', 'V-X11-DIALOG'),
+                             ('uncentred dialog', 'V-X11-DIALOG'), ('parent takes keys', 'V-X11-DIALOG'),
+                             ('no bridge', 'V-X11-CLIPBOARD'), ('no capture', 'V-X11-CAPTURE'),
+                             ('whole screen capture', 'V-X11-CAPTURE')):
+            with self.subTest(broken=broken):
+                self.assertEqual(self.drive(broken)[0], {gate})
+
+    def test_an_x11_app_that_never_starts_fails_every_gate(self):
+        self.assertEqual(self.drive('no x11 app')[0], set(app.X11_APP_GATES))
+
+
 if __name__ == '__main__':
     unittest.main()

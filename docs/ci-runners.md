@@ -413,9 +413,10 @@ the caller's name there. The `ci` and measured-coverage workflows deliberately d
 not cancel an in-progress `main` run: successful main CI supplies the
 performance baseline. Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
-finishing in order. A dispatched `ci` run has its own group, so pushes do not
-supersede it. Other schedule, manual and performance concurrency policies
-remain unchanged.
+finishing in order. Each scheduled or dispatched `ci` run has its own group:
+a push neither replaces it nor is cancelled by it. Pushes to `main` still
+share one running and one pending slot. The other workflows' schedule, manual
+and performance concurrency policies are their own.
 
 `ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run (superseded, or
 cancelled by hand) skips it instead of queueing it. With `if: always()` the
@@ -516,6 +517,45 @@ just rerun-policy
 GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
   python3 scripts/tuna-ci-rerun
 ```
+
+## Measuring evidence uploads
+
+[`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`
+before and after a change: job-minutes per day, jobs per run, peak concurrent
+job slots, wall critical path, failure rate and upload wall time, overall and
+by event, plus the slowest upload steps. It only reads the API. By default it
+compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
+already-compressed files stopped being compressed again
+([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). Until the
+second window ends (2026-12-29T05:22:51Z) the report is labelled `PARTIAL`.
+
+[`ci-evidence-measure.yml`](../.github/workflows/ci-evidence-measure.yml) runs
+it on demand, from the default branch only. The report goes to the run summary
+and the `ci-evidence-measure` artifact; `post=true` also comments it on #2103.
+
+```sh
+gh workflow run ci-evidence-measure.yml --ref main
+gh workflow run ci-evidence-measure.yml --ref main -f post=true
+# Or locally:
+GH_TOKEN=$(gh auth token) python3 scripts/ci-evidence-measure \
+  --repo tuna-os/tuna-desktop --out /tmp/ci-evidence
+```
+
+`GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
+here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).
+Figures from a sample are marked as estimates or lower bounds.
+
+What is uploaded today:
+
+- A passing pull request skips the bulk raw evidence of `gtk-shell`
+  (`native-minimize-proof`, `native-wellbeing-proof`, `window-motion-proofs`
+  and `gtk-shell-binaries`).
+- `scripts/ci-prepare-artifacts --detach` moves the proof executables out of
+  the `gtk-shell` evidence into the `gtk-shell-binaries` upload.
+- Push, schedule, dispatch and failed runs still upload the bulk evidence.
+
+Whether those remaining uploads need stripping, or a move to ORAS, is decided
+from the measured upload times.
 
 ## Security model
 

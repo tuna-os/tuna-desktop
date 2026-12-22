@@ -259,7 +259,7 @@ pub(crate) fn acquired(state: &mut State, surface: &Weak<WlSurface>) {
 mod tests {
     use super::SyncobjSupport;
     use smithay::reexports::wayland_protocols::wp::linux_drm_syncobj::v1::server::wp_linux_drm_syncobj_surface_v1::Error;
-    use smithay::wayland::drm_syncobj::{commit_error, CommitBuffer};
+    use smithay::wayland::drm_syncobj::{commit_error, take_release_points, CommitBuffer};
 
     fn capable() -> SyncobjSupport {
         let null = std::fs::File::open("/dev/null").unwrap();
@@ -365,5 +365,19 @@ mod tests {
             check(NoBuffer, Some((1, 1)), Some((1, 2))),
             Some(Error::NoBuffer)
         );
+    }
+
+    /// A destroyed surface gives up the release point of every commit it
+    /// still holds, those waiting on their acquire points included, oldest
+    /// first and each once. A point the renderer's buffer took is not there.
+    #[test]
+    fn a_destroyed_surface_releases_applied_held_and_pending_points_once() {
+        let (mut current, mut pending) = (Some(1), Some(4));
+        let mut queued = [Some(2), None, Some(3)];
+        assert_eq!(
+            take_release_points(&mut current, &mut queued, &mut pending),
+            [1, 2, 3, 4]
+        );
+        assert!(take_release_points(&mut current, &mut queued, &mut pending).is_empty());
     }
 }
