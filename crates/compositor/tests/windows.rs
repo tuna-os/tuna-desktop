@@ -4613,6 +4613,41 @@ fn scroll_windowed_fullscreen_tells_the_client_and_keeps_the_column() {
         .set_windowed_fullscreen(&mut f.comp.state, 999, true));
 }
 
+/// The blur behind a windowed fullscreen column has square corners, as a
+/// client told it is fullscreen draws them; an ordinary column's are
+/// rounded (#2029, #1871).
+#[test]
+fn scroll_windowed_fullscreen_squares_the_blur_behind_the_column() {
+    use tuna_compositor::background_effect::WindowBlurPolicy;
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // The policy blurs behind windows with an app id only.
+    let toplevel = f.client_b.toplevel.as_ref().unwrap();
+    toplevel.set_app_id("org.tuna.Blurred".into());
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
+    let policy = WindowBlurPolicy {
+        all: true,
+        ..WindowBlurPolicy::default()
+    };
+    // The number of rectangles in B's blur region: one when it is square.
+    let pieces = |f: &ThreeFixture| {
+        let surface = f.manager.surface_of(f.id_b).unwrap();
+        let blurred = f.manager.blurred_windows(&policy);
+        let (_, region) = blurred.iter().find(|(s, _)| *s == surface).unwrap();
+        region.len()
+    };
+    assert!(pieces(&f) > 1);
+    for (on, square) in [(true, true), (false, false)] {
+        assert!(f
+            .manager
+            .set_windowed_fullscreen(&mut f.comp.state, f.id_b, on));
+        assert_eq!(pieces(&f) == 1, square);
+    }
+}
+
 /// B as a windowed fullscreen column whose client then named A its parent;
 /// the strip has not followed the change yet.
 fn windowed_fullscreen_column_gaining_a_parent() -> ThreeFixture {
