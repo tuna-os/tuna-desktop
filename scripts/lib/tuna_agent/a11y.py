@@ -149,6 +149,9 @@ class Tree:
                 role, values, state, extents, interfaces, children = replies[index * 6:index * 6 + 6]
                 values = values[0] if values else {}
                 node.role = role[0] if role else "unknown"
+                # GTK 4.14 gives an application's windows its own role.
+                if node.role == "application" and node.depth > 1:
+                    node.role = "window"
                 node.name = values.get("Name", "") or ""
                 node.description = values.get("Description", "") or ""
                 if state and len(state[0]) == 2:

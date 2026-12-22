@@ -10,11 +10,13 @@ import re
 import time
 from pathlib import Path
 
-from .a11y import Tree
+from .a11y import MAX_PADDING, Tree
 from .errors import AgentError
 from .session import Session, tail_lines, wait_for
 
 TIMEOUT = 10.0
+# Uneven shadow margins put a correctly reported popover this far off the estimate.
+POPOVER_SLACK = 12
 # Containers that only add depth: shown when named, else replaced by their children.
 QUIET = {"generic", "group", "filler", "panel", "unknown", "section", "scroll pane", "viewport",
          "tab panel", "redundant object", "separator", "root pane", "layered pane"}
@@ -277,12 +279,14 @@ class Desktop:
         if place is None:
             return None
         spread = node.offset_range()
+        moved = self._popover_shift(node, place, state)
         at = []
         for axis in (0, 1):
             low, high = spread[axis]
             if (high - low) / 2 > node.extents[axis + 2] / 2 - 1:
                 return None
-            at.append(place[axis] + node.extents[axis] + node.extents[axis + 2] / 2 + (low + high) / 2)
+            at.append(place[axis] + node.extents[axis] + node.extents[axis + 2] / 2
+                      + (low + high) / 2 + moved[axis])
         if place[2] == "window":
             if state["overview_open"]:
                 raise AgentError(f"{self.describe(node)} is behind the overview; press Escape first")
@@ -292,6 +296,27 @@ class Desktop:
         if not (0 <= x < self.session.size[0] and 0 <= y < self.session.size[1]):
             return None
         return x, y
+
+    @staticmethod
+    def _popover_shift(node, place, state):
+        """What to add for a popover GTK reports at its button (4.14) instead of where it is.
+
+        The compositor knows where the popup is. Its rectangle leaves out the
+        shadow margin the popover's node includes.
+        """
+        kind = "windows" if place[2] == "window" else "layers"
+        owner = next((s for s in state[kind]
+                      if s["id" if kind == "windows" else "namespace"] == place[3]), None)
+        for box in node.ancestors():
+            if box is node.toplevel or not box.extents:
+                break
+            for popup in owner["popups"] if owner else ():
+                margin = [box.extents[i + 2] - popup["rect"][i + 2] for i in (0, 1)]
+                if min(popup["rect"][2:]) > 0 and all(0 <= m <= 2 * MAX_PADDING for m in margin):
+                    shift = [popup["rect"][i] - margin[i] / 2 - place[i] - box.extents[i]
+                             for i in (0, 1)]
+                    return shift if max(map(abs, shift)) > POPOVER_SLACK else (0, 0)
+        return 0, 0
 
     @staticmethod
     def _covered(window, x, y, state):

@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 from tuna_agent import AgentError, Desktop, Session, mcp  # noqa: E402
-from tuna_agent.a11y import Node  # noqa: E402
+from tuna_agent.a11y import Node, Tree  # noqa: E402
 from tuna_agent.session import process_start  # noqa: E402
 
 
@@ -144,6 +144,17 @@ class Targets(unittest.TestCase):
         self.assertIn("accessibility action", self.desktop.click("button:Save"))
         self.assertEqual(self.desktop.tree.activated, ["Save"])
 
+    def test_a_popover_reported_at_its_button_is_found_where_the_compositor_put_it(self):
+        self.desktop.session.doc["windows"][0]["popups"] = [{"rect": [200, 90, 200, 150]}]
+        for left, top in ((300, 0), (94, 34)):  # GTK 4.14's and 4.22's answers
+            popover = node(self.window, "generic", "", (left, top, 212, 162))
+            node(popover, "button", "Item", (left + 60, top + 50, 80, 40))
+            self.desktop.session.sent.clear()
+            self.desktop.click("button:Item")
+            (x, y), = self.moves()
+            self.window.children.remove(popover)
+            self.assertTrue(260 <= int(x) <= 328 and 138 <= int(y) <= 172, (left, x, y))
+
     def test_points_outside_the_screen_are_refused(self):
         with self.assertRaisesRegex(AgentError, "outside the 1280x800 screen"):
             self.desktop.click("1280,10")
@@ -162,6 +173,33 @@ class Geometry(unittest.TestCase):
         page = node(outer, "tab panel", "", (0, 12, 100, 88))
         inner = node(page, "group", "", (0, 24, 100, 88))
         self.assertEqual(node(inner, "button", "B", (0, 24, 100, 88)).offset_range()[1], (-12, -12))
+
+
+class Reading(unittest.TestCase):
+    def test_a_window_with_its_applications_role_is_read_as_a_window(self):
+        """GTK 4.14; filtering by application once dropped every window."""
+        known = {"/root": ("desktop frame", "", ["/app"]), "/app": ("application", "shell", ["/win"]),
+                 "/win": ("application", "Top Bar", ["/button"]), "/button": ("button", "System", [])}
+
+        class Variants:
+            Variant = staticmethod(lambda *_: None)
+
+        def batch(calls):
+            replies = []
+            for target, _, method, _ in calls:
+                role, name, children = known.get(target.path, known["/root"])
+                replies.append({"GetRoleName": (role,), "GetAll": ({"Name": name},),
+                                "GetState": ([1 << 25, 0],), "GetExtents": ((0, 0, 10, 10),),
+                                "GetInterfaces": ([],),
+                                "GetChildren": ([(":1.1", c) for c in children],)}[method])
+            return replies
+
+        tree = Tree.__new__(Tree)
+        tree.GLib, tree.batch = Variants, batch
+        found = {n.name: n for n in tree.read("shell").walk()}
+        self.assertEqual(found["Top Bar"].role, "window")
+        self.assertIs(found["System"].toplevel, found["Top Bar"])
+        self.assertEqual(found["System"].app.name, "shell")
 
 
 class Sessions(unittest.TestCase):
