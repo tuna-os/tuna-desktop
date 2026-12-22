@@ -197,6 +197,10 @@ A window floats centred over the work area when it starts to overflow.
 After that it stays where it is, or where the user drags it, until it
 fits again.
 
+Turned off, Mosaic gives the windows it shrank their own sizes back and
+leaves them where they are, moved only as far as needed to lie inside
+their output's work area (one larger than it goes to its top left corner).
+
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again: a tiled window dragged by hand drops
 back into its place, and a resized one is laid out at its new size. The
@@ -228,11 +232,12 @@ output's; `outputs` has the same ones for every output, by name.
   overflowing one, then closes two. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
-  reverse. Last, it sets `overflow` to `new-workspace`: a window that does
+  reverse, and turns Mosaic off with two shrunk windows open. Last, it
+  sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
+  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`, `G-MOSAIC-OFF`,
   `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.

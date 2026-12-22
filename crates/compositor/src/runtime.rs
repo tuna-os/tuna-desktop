@@ -8684,7 +8684,7 @@ impl Runtime {
                     self.manager.mosaic_overflow(),
                 )
             {
-                self.manager.set_mosaic(mosaic);
+                self.manager.set_mosaic(&self.state, mosaic);
                 self.manager.set_mosaic_overflow(overflow);
                 self.active_at = now;
                 self.publish_state();
