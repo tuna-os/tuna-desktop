@@ -149,12 +149,35 @@ showing "$ARTIFACTS/a11y-qs.json" "Dark Style" ||
 pass G-QS-OPEN "system indicators open quick settings"
 
 # Editable Quick Settings is opt-in. The real editor writes its GSettings
-# layout, and the supervised shell reads that layout after a restart.
-qs_editor_proof() {
+# layout and the open menu's grid follows it. The shell stays the original
+# one: G-TRAY below checks its identity (qs_editor_restart_proof restarts).
+qs_dump() {
+    qs_dump_out="$ARTIFACTS/$1"
+    shift
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$qs_dump_out" 20 "$@"
+}
+# A showing grid toggle named NAME; the editor's rows are check boxes.
+qs_toggle_showing() {
+    jq -e --arg n "$2" 'any(.[]; .name == $n and .showing and .role == "toggle button")' "$1" >/dev/null
+}
+# The editor's Wi-Fi row is showing and unchecked.
+qs_wifi_unchecked() {
+    jq -e 'any(.[]; .name == "Wi-Fi" and .showing and .role == "check box" and .checked == false)' \
+        "$1" >/dev/null
+}
+qs_dark_before_night() {
+    jq -e '[.[] | select(.showing and .role == "toggle button") | .name]
+        | index("Dark Style") as $dark | index("Night Light") as $night
+        | $dark != null and $night != null and $dark < $night' "$1" >/dev/null
+}
+qs_editor_reset() {
     tuna_gsettings_reset org.tuna.shell.quick-settings editable
     tuna_gsettings_reset org.tuna.shell.quick-settings layout
     tuna_gsettings_reset org.tuna.shell.quick-settings hidden
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-edit-off.json" 20 ||
+}
+qs_editor_proof() {
+    qs_editor_reset
+    qs_dump a11y-qs-edit-off.json ||
         fail G-QS-EDIT "could not inspect Quick Settings with editing disabled"
     if jq -e 'any(.[]; .name == "Edit Quick Settings" and .showing)' \
         "$ARTIFACTS/a11y-qs-edit-off.json" >/dev/null; then
@@ -162,12 +185,11 @@ qs_editor_proof() {
     fi
 
     tuna_gsettings_set org.tuna.shell.quick-settings editable true
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-edit-on.json" 20 ||
+    qs_dump a11y-qs-edit-on.json ||
         fail G-QS-EDIT "could not inspect the enabled editor button"
     showing "$ARTIFACTS/a11y-qs-edit-on.json" "Edit Quick Settings" ||
         fail G-QS-EDIT "editable true did not show the edit button"
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-editor.json" 20 \
-        --press "Edit Quick Settings" ||
+    qs_dump a11y-qs-editor.json --press "Edit Quick Settings" ||
         fail G-QS-EDIT "could not open the Quick Settings editor"
     for category in Connectivity Device Personalization Privacy Accessibility; do
         showing "$ARTIFACTS/a11y-qs-editor.json" "$category" ||
@@ -175,14 +197,11 @@ qs_editor_proof() {
     done
     showing "$ARTIFACTS/a11y-qs-editor.json" "Move Dark Style up" ||
         fail G-QS-EDIT "the editor has no accessible reorder control"
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-reordered.json" 20 \
-        --press "Move Dark Style up" ||
+    qs_dump a11y-qs-reordered.json --press "Move Dark Style up" ||
         fail G-QS-EDIT "could not reorder Dark Style"
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-hidden.json" 20 \
-        --press "Wi-Fi" ||
+    qs_dump a11y-qs-hidden.json --press "Wi-Fi" ||
         fail G-QS-EDIT "could not remove Wi-Fi from the visible layout"
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-grid.json" 20 \
-        --press "Finish editing Quick Settings" ||
+    qs_dump a11y-qs-grid.json --press "Finish editing Quick Settings" ||
         fail G-QS-EDIT "could not finish editing Quick Settings"
     [ "$(gsettings get org.tuna.shell.quick-settings hidden)" = "['wifi']" ] ||
         fail G-QS-EDIT "removing Wi-Fi did not persist its hidden id"
@@ -191,60 +210,80 @@ qs_editor_proof() {
         fail G-QS-EDIT "the reorder did not persist: $layout" ;;
     esac
 
+    if qs_toggle_showing "$ARTIFACTS/a11y-qs-grid.json" "Wi-Fi"; then
+        fail G-QS-EDIT "the grid still shows the removed Wi-Fi toggle"
+    fi
+    qs_dark_before_night "$ARTIFACTS/a11y-qs-grid.json" ||
+        fail G-QS-EDIT "the grid does not show Dark Style before Night Light"
+    qs_dump a11y-qs-editor-again.json --press "Edit Quick Settings" ||
+        fail G-QS-EDIT "could not reopen the editor"
+    qs_wifi_unchecked "$ARTIFACTS/a11y-qs-editor-again.json" ||
+        fail G-QS-EDIT "the reopened editor does not show Wi-Fi unchecked"
+    qs_dump a11y-qs-added.json --press "Wi-Fi" ||
+        fail G-QS-EDIT "could not add Wi-Fi back to the Quick Settings layout"
+    case "$(gsettings get org.tuna.shell.quick-settings hidden)" in
+        "[]" | "@as []") ;;
+        *) fail G-QS-EDIT "adding Wi-Fi back did not clear its hidden id" ;;
+    esac
+    qs_dump a11y-qs-grid-restored.json --press "Finish editing Quick Settings" ||
+        fail G-QS-EDIT "could not finish the second editor session"
+    qs_toggle_showing "$ARTIFACTS/a11y-qs-grid-restored.json" "Wi-Fi" ||
+        fail G-QS-EDIT "adding Wi-Fi back did not restore its tile"
+    qs_editor_reset
+    # The battery section reads the open menu: leave it showing the grid.
+    qs_dump a11y-qs-edit-done.json ||
+        fail G-QS-EDIT "could not inspect Quick Settings after the editor"
+    qs_toggle_showing "$ARTIFACTS/a11y-qs-edit-done.json" "Dark Style" ||
+        fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
+    pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
+}
+# The saved layout across one deliberate shell restart, which
+# shell_stable_gate admits by its log range.
+qs_editor_restart_proof() {
+    tuna_gsettings_set org.tuna.shell.quick-settings editable true
+    tuna_gsettings_set org.tuna.shell.quick-settings hidden "['wifi']"
+    tuna_gsettings_set org.tuna.shell.quick-settings layout "['dark-style', 'night-light']"
     QS_RESTART_FROM="$(wc -c <"$LOG")"
-    old_shell="$(a11y_shell_pid)" || fail G-QS-EDIT "expected exactly one owned shell"
+    old_shell="$(a11y_shell_pid)" || fail G-QS-EDIT-RESTART "expected exactly one owned shell"
     kill -TERM "$old_shell"
     end=$(($(date +%s) + 20))
     while :; do
         new_shell="$(a11y_shell_pid || true)"
         [ -n "$new_shell" ] && [ "$new_shell" != "$old_shell" ] && break
-        [ "$(date +%s)" -le "$end" ] || fail G-QS-EDIT "the supervisor did not restart the shell"
+        [ "$(date +%s)" -le "$end" ] || fail G-QS-EDIT-RESTART "the supervisor did not restart the shell"
         sleep 0.2
     done
+    cstate '.layers | any(.namespace == "tuna-panel")' "panel after the Quick Settings restart" 20 ||
+        fail G-QS-EDIT-RESTART "the restarted shell did not map its panel"
     QS_RESTART_TO="$(wc -c <"$LOG")"
-    cstate '.layers | any(.namespace == "tuna-panel")' "Quick Settings panel after restart" 20 ||
-        fail G-QS-EDIT "the restarted shell did not map its panel"
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
-    sleep 2
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-after-restart.json" 20 ||
-        fail G-QS-EDIT "could not inspect Quick Settings after the shell restart"
-    if jq -e 'any(.[]; .name == "Wi-Fi" and .showing and .role == "toggle button")' \
-        "$ARTIFACTS/a11y-qs-after-restart.json" >/dev/null; then
-        fail G-QS-EDIT "the hidden Wi-Fi toggle returned after the shell restart"
+    # Wired showing means the network tiles have loaded: only then does a
+    # missing Wi-Fi toggle mean it is hidden.
+    end=$(($(date +%s) + 20))
+    while :; do
+        if qs_dump a11y-qs-after-restart.json &&
+            qs_toggle_showing "$ARTIFACTS/a11y-qs-after-restart.json" "Wired"; then
+            break
+        fi
+        [ "$(date +%s)" -le "$end" ] ||
+            fail G-QS-EDIT-RESTART "the restarted shell's Quick Settings never showed Wired"
+        sleep 0.5
+    done
+    if qs_toggle_showing "$ARTIFACTS/a11y-qs-after-restart.json" "Wi-Fi"; then
+        fail G-QS-EDIT-RESTART "the hidden Wi-Fi toggle returned after the shell restart"
     fi
-    dark_index="$(jq -r '[.[] | select(.showing and .role == "toggle button") | .name] | index("Dark Style")' \
-        "$ARTIFACTS/a11y-qs-after-restart.json")"
-    night_index="$(jq -r '[.[] | select(.showing and .role == "toggle button") | .name] | index("Night Light")' \
-        "$ARTIFACTS/a11y-qs-after-restart.json")"
-    if [ "$dark_index" = null ] || [ "$night_index" = null ] ||
-        [ "$dark_index" -ge "$night_index" ]; then
-        fail G-QS-EDIT "the reordered layout did not return after the shell restart"
-    fi
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-editor-after-restart.json" 20 \
-        --press "Edit Quick Settings" ||
-        fail G-QS-EDIT "could not reopen the editor after the shell restart"
-    jq -e 'any(.[]; .name == "Wi-Fi" and .showing and .checked == false)' \
-        "$ARTIFACTS/a11y-qs-editor-after-restart.json" >/dev/null ||
-        fail G-QS-EDIT "the editor did not retain the hidden Wi-Fi toggle after the restart"
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-added.json" 20 \
-        --press "Wi-Fi" ||
-        fail G-QS-EDIT "could not add Wi-Fi back to the Quick Settings layout"
-    [ "$(gsettings get org.tuna.shell.quick-settings hidden)" = "[]" ] ||
-        fail G-QS-EDIT "adding Wi-Fi back did not clear its hidden id"
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-grid-restored.json" 20 \
-        --press "Finish editing Quick Settings" ||
-        fail G-QS-EDIT "could not finish the second editor session"
-    showing "$ARTIFACTS/a11y-qs-grid-restored.json" "Wi-Fi" ||
-        fail G-QS-EDIT "adding Wi-Fi back did not restore its tile"
-    tuna_gsettings_reset org.tuna.shell.quick-settings editable
-    tuna_gsettings_reset org.tuna.shell.quick-settings layout
-    tuna_gsettings_reset org.tuna.shell.quick-settings hidden
-    # The battery section reads the open menu: leave it showing the grid.
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-edit-done.json" 20 ||
-        fail G-QS-EDIT "could not inspect Quick Settings after the editor"
-    showing "$ARTIFACTS/a11y-qs-edit-done.json" "Dark Style" ||
-        fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
-    pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove and reorder toggles, and the saved layout survives a shell restart"
+    qs_dark_before_night "$ARTIFACTS/a11y-qs-after-restart.json" ||
+        fail G-QS-EDIT-RESTART "the reordered layout did not return after the shell restart"
+    qs_dump a11y-qs-editor-after-restart.json --press "Edit Quick Settings" ||
+        fail G-QS-EDIT-RESTART "could not open the editor after the shell restart"
+    qs_wifi_unchecked "$ARTIFACTS/a11y-qs-editor-after-restart.json" ||
+        fail G-QS-EDIT-RESTART "the editor did not keep Wi-Fi unchecked after the restart"
+    qs_dump a11y-qs-restart-done.json --press "Finish editing Quick Settings" ||
+        fail G-QS-EDIT-RESTART "could not finish editing after the restart"
+    qs_editor_reset
+    xdotool key Escape
+    sleep 1
+    pass G-QS-EDIT-RESTART "the saved Quick Settings order and hidden toggle survive a shell restart, in the grid and the editor"
 }
 if [ "$GRID_CANCEL_ONLY" != 1 ]; then
     qs_editor_proof
@@ -394,6 +433,10 @@ sleep 1
 
 extensions_gate
 extension_crash_guard_gate
+# The installed run keeps its original shell for G-INSTALLED-STABLE.
+if [ "$INSTALLED_PACKAGE" = 0 ] && [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    qs_editor_restart_proof
+fi
 valent_gate
 command_menu_gate
 tailscale_gate

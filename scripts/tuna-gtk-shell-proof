@@ -175,6 +175,12 @@
 #   G-QS-DIM-ALL an open toggle menu dims every quick-settings toggle,
 #               the Printers tile included (quickSettings.js _setDimmed)
 #   G-QS-OPEN   clicking the system indicators opens quick settings
+#   G-QS-EDIT   the opt-in Quick Settings editor (#1645) is absent by
+#               default; it hides, restores and reorders toggles, and the
+#               grid follows the saved layout
+#   G-QS-EDIT-RESTART the saved order and hidden toggle survive a shell
+#               restart (source builds only: the installed run keeps its
+#               original shell)
 #   A11Y-QS     quick-settings toggles and the volume slider are exposed
 #   G-WINDOWS   three libadwaita app windows map
 #   G-OV-OPEN   Super opens the overview with a preview per window (#54)

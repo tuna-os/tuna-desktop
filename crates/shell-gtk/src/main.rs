@@ -1474,6 +1474,40 @@ enum QsMove {
     Down,
 }
 
+/// The full stored order after moving toggle `id` one place within its
+/// editor group: it trades places with the nearest registered toggle of
+/// its own category, and every other id keeps its position, including
+/// stored ids not registered now (an extension's while it is off). `None`
+/// when `id` is already first or last in its group.
+fn quick_settings_move(
+    registered: &[(String, &str)],
+    stored: &[String],
+    id: &str,
+    direction: QsMove,
+) -> Option<Vec<String>> {
+    let category = |id: &str| {
+        registered
+            .iter()
+            .find(|(other, _)| other == id)
+            .map(|(_, category)| *category)
+    };
+    let moved = category(id)?;
+    let mut order: Vec<String> = Vec::with_capacity(stored.len() + registered.len());
+    for id in stored.iter().chain(registered.iter().map(|(id, _)| id)) {
+        if !order.contains(id) {
+            order.push(id.clone());
+        }
+    }
+    let index = order.iter().position(|other| other == id)?;
+    let same_group = |other: &usize| category(&order[*other]) == Some(moved);
+    let neighbour = match direction {
+        QsMove::Up => (0..index).rev().find(same_group),
+        QsMove::Down => (index + 1..order.len()).find(same_group),
+    }?;
+    order.swap(index, neighbour);
+    Some(order)
+}
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
 /// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
@@ -1673,8 +1707,11 @@ impl QsGrid {
             .iter()
             .map(|item| item.id.clone())
             .collect();
-        let configured: Vec<String> = self
-            .settings
+        quick_settings_order(&registered, &self.stored_layout(), &[])
+    }
+
+    fn stored_layout(&self) -> Vec<String> {
+        self.settings
             .as_ref()
             .map(|settings| {
                 settings
@@ -1683,8 +1720,18 @@ impl QsGrid {
                     .map(ToString::to_string)
                     .collect()
             })
-            .unwrap_or_default();
-        quick_settings_order(&registered, &configured, &[])
+            .unwrap_or_default()
+    }
+
+    /// The layout to save for one press of a toggle's reorder button.
+    fn moved_layout(&self, id: &str, direction: QsMove) -> Option<Vec<String>> {
+        let registered: Vec<_> = self
+            .items
+            .borrow()
+            .iter()
+            .map(|item| (item.id.clone(), item.category))
+            .collect();
+        quick_settings_move(&registered, &self.stored_layout(), id, direction)
     }
 
     fn editor(self: &Rc<Self>) -> gtk::Box {
@@ -1766,14 +1813,10 @@ impl QsGrid {
                     editor.clone(),
                 );
                 up.connect_clicked(move |_| {
-                    let mut order = grid.ordered_ids();
-                    if let Some(index) = order.iter().position(|candidate| candidate == &id) {
-                        if index > 0 {
-                            order.swap(index, index - 1);
-                            save_qs_layout(&up_settings, &order);
-                            grid.relayout();
-                            grid.populate_editor(&up_editor, Some((&id, QsMove::Up)));
-                        }
+                    if let Some(order) = grid.moved_layout(&id, QsMove::Up) {
+                        save_qs_layout(&up_settings, &order);
+                        grid.relayout();
+                        grid.populate_editor(&up_editor, Some((&id, QsMove::Up)));
                     }
                 });
                 row.append(&up);
@@ -1789,14 +1832,10 @@ impl QsGrid {
                     editor.clone(),
                 );
                 down.connect_clicked(move |_| {
-                    let mut order = grid.ordered_ids();
-                    if let Some(index) = order.iter().position(|candidate| candidate == &id) {
-                        if index + 1 < order.len() {
-                            order.swap(index, index + 1);
-                            save_qs_layout(&down_settings, &order);
-                            grid.relayout();
-                            grid.populate_editor(&down_editor, Some((&id, QsMove::Down)));
-                        }
+                    if let Some(order) = grid.moved_layout(&id, QsMove::Down) {
+                        save_qs_layout(&down_settings, &order);
+                        grid.relayout();
+                        grid.populate_editor(&down_editor, Some((&id, QsMove::Down)));
                     }
                 });
                 row.append(&down);
@@ -6219,6 +6258,63 @@ mod qs_grid_tests {
             ],
             "unlisted toggles append, and both of one extension's survive"
         );
+    }
+
+    /// Toggles whose categories interleave, as the shipped ones do.
+    fn interleaved() -> Vec<(String, &'static str)> {
+        [
+            ("wifi", "Connectivity"),
+            ("bluetooth", "Connectivity"),
+            ("printers", "Device"),
+            ("mobile-network", "Connectivity"),
+            ("ext", "Personalization"),
+        ]
+        .map(|(id, category)| (id.to_owned(), category))
+        .to_vec()
+    }
+
+    #[test]
+    fn a_move_steps_over_other_categories() {
+        let toggles = interleaved();
+        let down = quick_settings_move(&toggles, &[], "bluetooth", QsMove::Down).unwrap();
+        assert_eq!(
+            down,
+            ["wifi", "mobile-network", "printers", "bluetooth", "ext"]
+        );
+        let up = quick_settings_move(&toggles, &down, "bluetooth", QsMove::Up).unwrap();
+        assert_eq!(
+            up,
+            ["wifi", "bluetooth", "printers", "mobile-network", "ext"]
+        );
+    }
+
+    #[test]
+    fn a_move_keeps_an_absent_toggles_place() {
+        let mut toggles = interleaved();
+        let ext = toggles.pop().unwrap();
+        let stored = ["ext", "wifi", "bluetooth", "printers", "mobile-network"].map(str::to_owned);
+        let saved = quick_settings_move(&toggles, &stored, "bluetooth", QsMove::Up).unwrap();
+        assert_eq!(
+            saved,
+            ["ext", "bluetooth", "wifi", "printers", "mobile-network"]
+        );
+        toggles.push(ext);
+        let registered: Vec<_> = toggles.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(quick_settings_order(&registered, &saved, &[]), saved);
+    }
+
+    #[test]
+    fn a_move_past_the_end_of_a_category_changes_nothing() {
+        let toggles = interleaved();
+        for (id, direction) in [
+            ("wifi", QsMove::Up),
+            ("mobile-network", QsMove::Down),
+            ("printers", QsMove::Up),
+            ("printers", QsMove::Down),
+            ("absent", QsMove::Down),
+        ] {
+            assert_eq!(quick_settings_move(&toggles, &[], id, direction), None);
+        }
     }
 
     /// Moving a toggle rebuilds the editor; the keyboard focus stays on
