@@ -104,8 +104,8 @@ and the windows, in order, with the size each one wants and its recency
 rank. The result
 depends on those inputs alone.
 
-1. **Order.** Windows are laid out in a fixed order. For now this is open
-   order. Later, the user's drags will set it.
+1. **Order.** Windows are laid out in a fixed order: open order, until
+   the user's [drags](#drag-to-rearrange) change it.
 2. **Candidates.** Each candidate cuts that order into consecutive
    *shelves*. Shelves can run as rows (stacked top to bottom) or as
    columns (side by side).
@@ -137,16 +137,17 @@ depends on those inputs alone.
    Fixed-size windows (xdg minimum equal to maximum) never shrink. When a
    window closes, the layout starts again from own sizes, so the rest
    grow back.
-7. **Reorder before overflowing** (#1721). Windows join in open order,
-   oldest first. When a joining window does not fit in that order, the
+7. **Reorder before overflowing** (#1721). Windows join in the order of
+   step 1. When a joining window does not fit in that order, the
    windows already in are tried in other orders: every permutation up to
    five windows, else the area-descending and height-descending orders.
    The fewest shrink steps win, then the arrangement that moves the fewest
-   current rectangles, then the least total movement; the open order
+   current rectangles, then the least total movement; the order of step 1
    breaks remaining ties.
 8. **Overflow.** A window that still does not fit, even with everyone at
    their minimum and in any tried order, overflows, and the next one is
-   tried. So the newest window overflows first, and one large window never
+   tried. So the last window in the order overflows first (the newest,
+   unless the user rearranged them), and one large window never
    pushes out a newer, smaller one that fits.
    - The windows that stay do not move when a window overflows.
    - A single window larger than the work area also overflows.
@@ -227,10 +228,41 @@ and in the overview the keys are not taken, and a binding the user gives
 the same keys in the shell wins.
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
-When the grab ends it arranges again: a tiled window dragged by hand drops
-back into its place, and a resized one is laid out at its new size. The
-compositor
-logs each layout as `tuna-compositor: mosaic layout ...`. Under
+When the grab ends it arranges again, and a resized window is laid out at
+its new size.
+
+#### Drag to rearrange
+
+A tiled window dropped with the pointer over another tiled window's slot
+takes that slot in the order; the windows between the two move up to close
+the gap (#2033). Dropped anywhere else, it goes back into its place. So it
+does when the new order would make a tiled window overflow. A drop on a
+screen edge still tiles or maximizes the window.
+
+Only letting go of a pointer or touch move over a slot in sight counts as a
+drop. These leave the order alone:
+
+- a snapping (Shift) move, whose release is ignored as it is at a screen
+  edge;
+- a click that ends a keyboard move (Alt+F7), and a touch the device cancels;
+- a slot whose window closed or was minimized during the drag, or that a
+  maximized or fullscreen window covers;
+- a launcher (`org.tuna.shell.launcher app-ids`), which is never tiled.
+
+`org.gnome.mutter edge-tiling` is about screen edges: with it off, drops on a
+slot still reorder.
+
+The order is kept by app id, one entry per window, in
+`$XDG_STATE_HOME/tuna/mosaic-order.json` (at most 64 entries). When a
+window of a remembered app opens, in this session or a later one, it takes
+a free place of that app in the order: one whose window closed, or that has
+not reopened yet. A minimized or maximized window keeps its place. Windows on
+other workspaces and outputs do not use up the places here. Every other window
+joins at the end. Nothing is stored until the user drops a window on a slot.
+
+#### Logs and state
+
+The compositor logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
 `enabled` (also true while scrolling, if Mosaic is the layout before it),
 `active`, `work_area`, `tiled` and `overflow`, with
@@ -242,7 +274,8 @@ output's; `outputs` has the same ones for every output, by name.
 
 - **Unit tests.**
   - `cargo test -p tuna-compositor --lib mosaic_layout`: the
-    algorithm, shrinking by recency, overflow, re-layout and determinism.
+    algorithm, shrinking by recency, overflow, re-layout, drops and
+    determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
@@ -251,30 +284,44 @@ output's; `outputs` has the same ones for every output, by name.
     `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`, and the one for shrinking
     the least recently used window first as `G-MOSAIC-LRU`. Both
     overflow policies are covered, with the 200 ms debounce, the way back
-    and renumbered workspaces, and so are the keyboard chords.
+    and renumbered workspaces. A tiled window dropped on another's slot
+    takes it, and the order survives a relaunch.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
-  opens four libadwaita windows of different sizes, moves focus and swaps
-  two of them from the keyboard, then opens a fifth, fixed-size one that is
-  too large. It drags a tiled window and the overflowing one, then closes
-  two. Then it opens the evaluation's eight
+  opens four libadwaita windows of different sizes, then a fifth,
+  fixed-size one that is too large. It drags a tiled window and the
+  overflowing one, then closes two. It drops a tiled window on another's
+  slot and relaunches it. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
   rest grow back, then opens the four windows of #1721 forward and in
   reverse. Last, it sets `overflow` to `new-workspace`: a window that does
   not fit, then a maximized and a fullscreen one, each go to their own
   workspace and come back. It starts from a profile with both old
   `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
-  `G-MOSAIC-KEYS`, `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
+  `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
+  `G-MOSAIC-REORDER`,
   `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
   `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
+- **Keyboard chords** (#2034). The nested proof moves focus and swaps two
+  windows from the keyboard (`G-MOSAIC-KEYS`), and both cargo commands above
+  cover the chords.
 
 ### Limits of the first slice
 
-- There is no drag to rearrange.
+- Dropping a tiled window on a transient window, or into free space, does
+  not rearrange anything, and nothing shows where a drop will land.
+- When the windows tile only in an order other than theirs (step 7 above),
+  the slots do not follow the order, so a drop may not land where it was
+  aimed.
+- The keyboard cannot move windows within the mosaic.
+  Exception: Super+Ctrl+Shift+arrows swap a window with its neighbour
+  (#2034). A swap is not saved by app id as a drop is, so a relaunched
+  window does not come back to its swapped place.
 - Windows snap to their new positions with no animation.
-- A tiled window the user drags by hand drops back into its place.
+- Dropping a tiled window on a slot of another output does not take that
+  slot: the window joins that output's layout as the newest.
 - Several outputs are proven on synthetic outputs only, not yet in a live
   session.
 - No transient stash at the screen edge, and no rule that only one
@@ -288,8 +335,9 @@ output's; `outputs` has the same ones for every output, by name.
 
 ### Next slices
 
-1. **Drag to rearrange.** Dropping a window on a slot reorders it. Dropping
-   it on a transient window swaps them, as in the 2026-12 mockup.
+1. **More drops.** Dropping a window on a transient window swaps them, as
+   in the 2026-12 mockup. Dropping it into free space tiles it there. Show
+   where the drop will land.
 2. **Transient stash.** Overflowing windows scale down to a screen edge
    and come forward on click. Only one is in the foreground.
 3. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)

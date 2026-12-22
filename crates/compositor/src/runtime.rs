@@ -1803,7 +1803,10 @@ impl Runtime {
             state.add_output("tuna-0", Some(output), lw, lh);
             state.note_output_global("tuna-0", global);
         }
-        let manager = WindowManager::new(&mut state);
+        let mut manager = WindowManager::new(&mut state);
+        if let Some(path) = crate::windows::mosaic_order::default_store_path() {
+            manager.set_mosaic_order_store(path);
+        }
         native_keyboard_observer::enable(&state);
         let tokens = std::rc::Rc::new(TokenStore::new());
         let backend = match backend {
@@ -5516,7 +5519,7 @@ impl Runtime {
         if self.is_locked() {
             return None;
         }
-        self.sync_fullscreen_outputs();
+        self.sync_top_bar();
         let hdr_requested = fourcc == crate::screencast::CaptureFormat::Hdr10.fourcc();
         #[cfg(not(feature = "drm"))]
         if hdr_requested {
@@ -6983,8 +6986,9 @@ impl Runtime {
     /// the shell's opt-in blur: false while no GTK bar is placed.
     /// Hide the top bar on every output a fullscreen window covers, and
     /// show it there again over the overview, as GNOME Shell's panel
-    /// tracks `in-fullscreen` but stays up in the overview (#1894).
-    fn sync_fullscreen_outputs(&mut self) {
+    /// tracks `in-fullscreen` but stays up in the overview (#1894). Scroll
+    /// mode's Super+Ctrl+B hides it everywhere, the overview excepted too.
+    fn sync_top_bar(&mut self) {
         let overview = self.control.overview_open() || self.overview_motion.progress() > 0.0;
         let outputs = if overview {
             Vec::new()
@@ -6992,6 +6996,8 @@ impl Runtime {
             self.manager.fullscreen_outputs(&self.state.output_slices())
         };
         self.state.set_fullscreen_outputs(outputs);
+        self.state
+            .set_top_bar_hidden(!overview && self.manager.top_bar_hidden());
     }
 
     fn publish_panel_proximity(&mut self) {
@@ -8231,7 +8237,7 @@ impl Runtime {
             self.input_settings.motion,
         );
         crate::grid_trace::stage(&self.state, "dynamic_workspaces");
-        self.sync_fullscreen_outputs();
+        self.sync_top_bar();
         self.publish_state();
         crate::grid_trace::stage(&self.state, "publish_state");
         self.publish_cast_outputs();

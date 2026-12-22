@@ -109,32 +109,6 @@ impl Category {
     }
 }
 
-/// The window mode a compositor chord needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Scroll mode (the strip chords).
-    Scroll,
-    /// The Mosaic experiment (`org.tuna.shell.wm layout-mode` = `mosaic`).
-    Mosaic,
-}
-
-impl Mode {
-    /// The row's tag.
-    fn title(self) -> &'static str {
-        match self {
-            Mode::Scroll => "Scroll mode",
-            Mode::Mosaic => "Mosaic",
-        }
-    }
-
-    fn spoken(self) -> &'static str {
-        match self {
-            Mode::Scroll => " (scroll mode)",
-            Mode::Mosaic => " (Mosaic)",
-        }
-    }
-}
-
 /// One shortcut row: an action, every chord bound to it and its touch
 /// gestures.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,8 +118,10 @@ pub struct Entry {
     /// Mutter accelerator strings, as bound.
     pub accels: Vec<String>,
     pub gestures: Vec<&'static str>,
-    /// Only in this window mode (the compositor's own chords).
-    pub mode: Option<Mode>,
+    /// Only in scroll mode (the compositor's strip chords).
+    pub scroll_mode: bool,
+    /// Only in the Mosaic layout (`org.tuna.shell.wm layout-mode` = `mosaic`).
+    pub mosaic: bool,
     /// Also listed under [`Category::Popular`].
     pub popular: bool,
 }
@@ -157,7 +133,8 @@ impl Entry {
             title: title.into(),
             accels: Vec::new(),
             gestures: Vec::new(),
-            mode: None,
+            scroll_mode: false,
+            mosaic: false,
             popular: false,
         }
     }
@@ -212,8 +189,11 @@ impl Entry {
             out.push_str("gesture: ");
             out.push_str(gesture);
         }
-        if let Some(mode) = self.mode {
-            out.push_str(mode.spoken());
+        if self.scroll_mode {
+            out.push_str(" (scroll mode)");
+        }
+        if self.mosaic {
+            out.push_str(" (Mosaic)");
         }
         out
     }
@@ -481,7 +461,7 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -517,32 +497,7 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
         true,
     ),
     ("Move the column's bottom window out", "<Super>period", true),
-];
-
-/// The compositor's Mosaic chords (`crates/compositor/src/windows.rs`
-/// `mosaic_key`): fixed keys, active only while `org.tuna.shell.wm
-/// layout-mode` is `mosaic`.
-const MOSAIC_CHORDS: [(&str, &str); 8] = [
-    ("Focus the window on the left", "<Super><Control>Left"),
-    ("Focus the window on the right", "<Super><Control>Right"),
-    ("Focus the window above", "<Super><Control>Up"),
-    ("Focus the window below", "<Super><Control>Down"),
-    (
-        "Swap the window with the one on the left",
-        "<Super><Control><Shift>Left",
-    ),
-    (
-        "Swap the window with the one on the right",
-        "<Super><Control><Shift>Right",
-    ),
-    (
-        "Swap the window with the one above",
-        "<Super><Control><Shift>Up",
-    ),
-    (
-        "Swap the window with the one below",
-        "<Super><Control><Shift>Down",
-    ),
+    ("Hide or show the top bar", "<Super><Control>b", true),
 ];
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
@@ -568,6 +523,32 @@ const GESTURES: [(Category, &str, &str); 4] = [
         Category::System,
         "Show the on-screen keyboard",
         "Swipe up from the bottom edge of a touchscreen",
+    ),
+];
+
+/// The compositor's Mosaic chords (`crates/compositor/src/windows.rs`
+/// `mosaic_key`): fixed keys, active only while `org.tuna.shell.wm
+/// layout-mode` is `mosaic`.
+const MOSAIC_CHORDS: [(&str, &str); 8] = [
+    ("Focus the window on the left", "<Super><Control>Left"),
+    ("Focus the window on the right", "<Super><Control>Right"),
+    ("Focus the window above", "<Super><Control>Up"),
+    ("Focus the window below", "<Super><Control>Down"),
+    (
+        "Swap the window with the one on the left",
+        "<Super><Control><Shift>Left",
+    ),
+    (
+        "Swap the window with the one on the right",
+        "<Super><Control><Shift>Right",
+    ),
+    (
+        "Swap the window with the one above",
+        "<Super><Control><Shift>Up",
+    ),
+    (
+        "Swap the window with the one below",
+        "<Super><Control><Shift>Down",
     ),
 ];
 
@@ -693,9 +674,8 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
                 }
             }
             existing.popular |= entry.popular;
-            if existing.mode != entry.mode {
-                existing.mode = None;
-            }
+            existing.scroll_mode &= entry.scroll_mode;
+            existing.mosaic &= entry.mosaic;
         } else {
             out.push(entry);
         }
@@ -723,13 +703,13 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
     for (title, accel, scroll) in SCROLL_CHORDS {
         let mut entry = Entry::new(Category::Tiling, title);
         entry.accels.push(accel.to_owned());
-        entry.mode = scroll.then_some(Mode::Scroll);
+        entry.scroll_mode = scroll;
         add(entry);
     }
     for (title, accel) in MOSAIC_CHORDS {
         let mut entry = Entry::new(Category::Tiling, title);
         entry.accels.push(accel.to_owned());
-        entry.mode = Some(Mode::Mosaic);
+        entry.mosaic = true;
         add(entry);
     }
     for (category, title, gesture) in GESTURES {
@@ -1409,8 +1389,9 @@ impl ShortcutsOverlay {
                 .title(gtk::glib::markup_escape_text(&entry.title).as_str())
                 .build();
             row.add_css_class("tuna-shortcut-row");
-            if let Some(mode) = entry.mode {
-                let tag = gtk::Label::new(Some(mode.title()));
+            let tags = [(entry.scroll_mode, "Scroll mode"), (entry.mosaic, "Mosaic")];
+            for (_, title) in tags.into_iter().filter(|(only, _)| *only) {
+                let tag = gtk::Label::new(Some(title));
                 tag.add_css_class("tuna-scroll-tag");
                 tag.set_valign(gtk::Align::Center);
                 row.add_suffix(&tag);
@@ -1729,12 +1710,13 @@ mod tests {
         assert!(overview.popular);
         assert_eq!(find("Terminal").category, Category::Custom);
         assert!(!all.iter().any(|e| e.title == "Unbound"));
-        assert_eq!(find("Cycle the column width").mode, Some(Mode::Scroll));
-        assert_eq!(find("Switch between floating and scroll mode").mode, None);
+        assert!(find("Cycle the column width").scroll_mode);
+        assert!(find("Hide or show the top bar").scroll_mode);
+        assert!(!find("Switch between floating and scroll mode").scroll_mode);
         // Mosaic's chords (#2034), marked as working only there.
         let focus = find("Focus the window on the left");
         assert_eq!(focus.accels, ["<Super><Control>Left"]);
-        assert_eq!(focus.mode, Some(Mode::Mosaic));
+        assert!(focus.mosaic && !focus.scroll_mode);
         assert_eq!(focus.spoken(), "Super+Ctrl+← (Mosaic)");
         let swap = find("Swap the window with the one below");
         assert_eq!(swap.accels, ["<Super><Control><Shift>Down"]);
