@@ -203,6 +203,7 @@ class Selection(unittest.TestCase):
                      "crates/compositor/tests/windows.rs",
                      "crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
+                     "crates/compositor/src/mosaic_layout.rs",
                      "crates/compositor/src/windows/mosaic.rs",
                      "crates/compositor/tests/data_device.rs"):
             self.assertIn("desktop-proofs", pr(path), path)
@@ -666,6 +667,12 @@ class Selection(unittest.TestCase):
                 lanes = pr(f"crates/compositor/src/{tracker}.rs", run=run)
                 self.assertIn("drm-smoke", lanes, (tracker, run))
                 self.assertTrue(set(m.CORE) <= set(lanes), (tracker, run))
+
+    def test_gpu_reset_detection_always_runs_drm_smoke(self):
+        for run in range(len(m.ROTATION)):
+            for source in ("gpu_reset.rs", "buffer_upload.rs"):
+                self.assertIn("drm-smoke", pr(f"crates/compositor/src/{source}", run=run), source)
+
     def test_native_desktop_driver_runs_the_vm_lane_that_drives_it(self):
         # #1013: a shared-driver change runs the VM lane whose autotz profile
         # drives it, not whatever slice the rotation picks.
@@ -1079,7 +1086,8 @@ class WorkflowSync(unittest.TestCase):
         # Every run but a cancelled (superseded) one: failed and skipped jobs
         # still reach the gate.
         self.assertEqual(gate.get("if"), "${{ !cancelled() }}")
-        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate"})
+        # sound-feedback-report is report-only and never fails, so the gate does not wait for it.
+        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate", "sound-feedback-report"})
 
     def test_no_lane_scripts_are_not_run_by_a_lane(self):
         # NO_LANE promises that editing a listed tool cannot change a lane's

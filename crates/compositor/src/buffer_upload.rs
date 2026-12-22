@@ -31,7 +31,7 @@ use smithay::{
         ImportAll, Renderer, Texture,
     },
     reexports::wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface, Resource},
-    wayland::compositor::{with_surface_tree_downward, TraversalAction},
+    wayland::compositor::{get_parent, with_states, with_surface_tree_downward, TraversalAction},
 };
 
 use crate::State;
@@ -88,4 +88,98 @@ where
             |_, _, _| true,
         );
     }
+}
+
+/// The session's renderer is being replaced (a GPU reset): drop its textures
+/// of `surface`'s tree and popups, keeping the committed buffers for the new
+/// renderer. Surfaces whose `wl_shm` buffer already went back to the client
+/// are added to `released`, for [`restore_released`].
+pub fn invalidate_tree(surface: &WlSurface, released: &mut Vec<WlSurface>) {
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, _| TraversalAction::DoChildren(()),
+        |surface, states, _| {
+            if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
+                let was_released = data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear_renderer_data();
+                if was_released && !released.contains(surface) {
+                    released.push(surface.clone());
+                }
+            }
+        },
+        |_, _, _| true,
+    );
+    for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(surface) {
+        invalidate_tree(popup.wl_surface(), released);
+    }
+}
+
+/// Bring back the surfaces whose only valid pixels died with the old
+/// renderer: their `wl_shm` buffers belong to the clients again (see the
+/// module documentation), and no copy is kept, as it would cost every commit.
+///
+/// The buffer is read once more, which is right for the common idle client
+/// and otherwise shows what the client was drawing. Each client is then asked
+/// to draw again, and its next buffer is uploaded whole, so a stale or torn
+/// read lasts until that commit at most. A buffer the client has destroyed is
+/// not read, as its memory may be gone. Returns how many surfaces stay blank
+/// until then.
+pub fn restore_released<R>(renderer: &mut R, state: &State, released: &[WlSurface]) -> usize
+where
+    R: Renderer + ImportAll,
+    R::TextureId: Texture + 'static,
+{
+    let context = renderer.context_id();
+    let mut blank = 0;
+    for surface in released {
+        with_states(surface, |states| {
+            // Smithay logs why an import failed.
+            let _ = import_surface(renderer, states);
+            if let Some(data) = states.data_map.get::<RendererSurfaceStateUserData>() {
+                let mut data = data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                data.forget_uploaded_damage();
+                blank += usize::from(data.texture(context.clone()).is_none());
+            }
+        });
+    }
+    request_redraw(state, released);
+    blank
+}
+
+/// Ask the clients of `surfaces` to draw by configuring their windows,
+/// popups, layer and lock surfaces again, unchanged. A popup that is not
+/// reactive takes no second configure, and cursors, drag icons and X11
+/// windows have none: those draw on their frame callbacks or next change.
+fn request_redraw(state: &State, surfaces: &[WlSurface]) {
+    let mut roots: Vec<WlSurface> = Vec::new();
+    for surface in surfaces {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    for toplevel in state.toplevels() {
+        if roots.contains(toplevel.wl_surface()) {
+            toplevel.send_configure();
+        }
+    }
+    for popup in state.xdg_shell_state.popup_surfaces() {
+        if roots.contains(popup.wl_surface()) {
+            let _ = popup.send_configure();
+        }
+    }
+    for layer in state.layer_shell_state.layer_surfaces() {
+        if roots.contains(layer.wl_surface()) {
+            layer.send_configure();
+        }
+    }
+    state.reconfigure_lock_surfaces(&roots);
 }
