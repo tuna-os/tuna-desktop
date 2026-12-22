@@ -529,6 +529,15 @@
 #   G-END-SESSION-REALNAME Log Out… names the user by their
 #                  AccountsService real name ("Log Out Proof Person");
 #                  without AccountsService the plain strings stay
+#   G-END-SESSION-ACCOUNT-LIVE a new AccountsService real name and avatar
+#                  reach the open Restart… dialog's session row, and a new
+#                  real name the open Log Out… dialog's title and
+#                  countdown, without reopening (#1210)
+#   G-END-SESSION-CLIENTS two clients registered with
+#                  org.gnome.SessionManager are sent QueryEndSession before
+#                  Restart…'s dialog, which lists only the one that
+#                  objects; Cancel sends both CancelEndSession; once it
+#                  agrees the dialog lists neither (#1210)
 #   G-END-SESSION-BATTERY with gnome-software's offline update prepared
 #                  and UPower's display device discharging below 30 %,
 #                  "Install pending software updates" starts unchecked
@@ -838,8 +847,10 @@
 #   G-SWITCHER  Alt+Tab shows the switcher with every app (GNOME's
 #               switch-applications; the three test windows are three apps), and
 #               releasing Alt focuses the highlighted one
-#   G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
-#               bells, input-feedback-sounds and slider feedback (#353);
+#   G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK,
+#   G-SOUND-ALERT-THEME
+#               bells, input-feedback-sounds, slider feedback and the alert
+#               sound chosen in GNOME Settings (#353, #1733);
 #               see scripts/lib/tuna-sound-alerts-proof.sh, which
 #               --sound-alerts-only runs alone
 # Frames and accessibility dumps land in the artifacts dir; assertions in

@@ -218,7 +218,9 @@ publish() {
         (($from | fabs) / 0.002 * 3) as $ms
         | (if $phase == "easing" and $t < $ms then $from * (1 - $t / $ms | . * . * .) else $from end) as $at
         | {active_workspace: 0, motion_policy: "full", animation_clock_manual: $manual,
-           workspace_slide: {edge_feedback: $feedback, history: [{to: 0}],
+           workspace_slide: {edge_feedback: $feedback,
+             history: ([{to: 0}] + if $phase == "easing" and $t >= $ms then
+               [{gesture: true, motion: "slide", to: 0, duration_ms: ($ms | round), frames: 1}] else [] end),
              in_flight: (if $phase == "idle" or ($phase == "easing" and $t >= $ms) then null else
                {following: ($phase == "following"), position: $at, strip: [0, 1], to_slot: 0,
                 from_slot: (if $phase == "following" then 0 else $from end),
