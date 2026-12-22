@@ -198,6 +198,13 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
+        # The extension broker's gate (G-EXTENSION-BROKER) needs no other lane.
+        for path in ("crates/extension/src/bin/broker.rs", "crates/extension/src/bin/hello.rs",
+                     "crates/extension/src/link.rs", "crates/extension/tests/broker.rs"):
+            with self.subTest(path=path):
+                self.assertEqual(pr(path), ["gtk-shell"])
+        # The shard manifest also lists the gates journey checks.
+        self.assertEqual(pr("scripts/lib/tuna-proof-shards.manifest"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/tuna-greeter-proof"), ["journey", "gtk-shell", "orca-speech"])
         self.assertEqual(pr("scripts/lib/tuna-gdm-mock.py"), ["journey", "gtk-shell", "orca-speech"])
         self.assertEqual(pr("scripts/lib/org.gnome.login-screen.gschema.xml"),
@@ -231,6 +238,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         # MP-*, WL-*, X11-* window-motion gates and the capture they pair with.
         for path in ("scripts/tuna-motion-pairing-proof", "scripts/tuna-x11-icon-geometry-proof",
+                     "scripts/tuna-modal-dim-proof", "scripts/lib/tuna-x11-modal-client.py",
                      "scripts/lib/motion_pairing.py",
                      "tests/gnome-reference/motion-reference.json"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
@@ -770,6 +778,10 @@ class CoreApps(unittest.TestCase):
         self.assertEqual((json.loads(pushed['lanes']), pushed['core_apps']), (battery, 'false'))
 
 
+# The lanes ci.yml's package-proofs job runs, in order.
+PACKAGE_LANES = ["portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk"]
+
+
 class WorkflowEdits(unittest.TestCase):
     """An edit to ci.yml selects the lanes whose job changed, not every lane."""
 
@@ -829,7 +841,7 @@ jobs:
     runs-on: x
     needs: [select-lanes, check]
     steps: [{run: a}, {uses: actions/upload-artifact@v1, with: {name: tuna-arch}}]
-  portal-security:
+  marlin-image:
     runs-on: x
     needs: [select-lanes, arch-package]
     steps: [{uses: actions/download-artifact@v1, with: {name: tuna-arch}}]
@@ -868,11 +880,11 @@ jobs:
 
     def test_producer_edit_selects_the_jobs_that_download_its_artifacts(self):
         self.assertEqual(m.artifact_consumers(yaml.safe_load(self.ARTIFACTS)["jobs"])["arch-package"],
-                         {"portal-security", "marlin-vm"})
-        # arch-package -> portal-security and marlin-vm -> (matrix upload) parity-ledger.
+                         {"marlin-image", "marlin-vm"})
+        # arch-package -> marlin-image and marlin-vm -> (matrix upload) parity-ledger.
         self.assertEqual(self.artifact_lanes("arch-package"),
-                         {"arch-package", "portal-security", "marlin-vm", "parity-ledger"})
-        self.assertEqual(self.artifact_lanes("portal-security"), {"portal-security"})
+                         {"arch-package", "marlin-image", "marlin-vm", "parity-ledger"})
+        self.assertEqual(self.artifact_lanes("marlin-image"), {"marlin-image"})
 
     def test_check_edit_selects_the_consumer_of_its_test_list(self):
         self.assertEqual(self.artifact_lanes("check"), {"parity-ledger"})
@@ -907,7 +919,7 @@ jobs:
         self.assertEqual(self.artifact_lanes("journey"), {"journey"})
         text = self.ARTIFACTS.replace("needs: [select-lanes, arch-package]\n    steps:\n      - uses",
                                       "needs: [select-lanes]\n    steps:\n      - uses", 1)
-        self.assertEqual(m.artifact_consumers(yaml.safe_load(text)["jobs"])["arch-package"], {"portal-security"})
+        self.assertEqual(m.artifact_consumers(yaml.safe_load(text)["jobs"])["arch-package"], {"marlin-image"})
 
     def test_real_workflow_boundaries(self):
         base = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -920,6 +932,8 @@ jobs:
                          {"arch-package", "portal-security", "remote-security", "niri-parity",
                           "blur-parity", "session-restore-gtk", "marlin-image", "marlin-vm",
                           "parity-ledger"})
+        # One job runs five lanes: its edit selects them all and their ledger.
+        self.assertEqual(lanes("package-proofs"), {*PACKAGE_LANES, "parity-ledger"})
         self.assertEqual(lanes("check"), {"parity-ledger"})
         self.assertEqual(lanes("ci-gate"), set())
         # The journey no longer waits for check, yet its shots still feed the ledger and docs.
@@ -1073,15 +1087,16 @@ class WorkflowSync(unittest.TestCase):
                                  capture_output=True, text=True).stdout.split()
         self.assertTrue(tracked)
         for name, job in self.jobs.items():
-            lane = m.WORKFLOW_JOB_LANE.get(name)
-            if lane is None:
-                continue
-            text = json.dumps(job)
-            for path in tracked:
-                stem = Path(path).stem
-                if path.endswith(".py") and any(n in text for n in (path, stem, stem.replace("_", "-"))):
-                    with self.subTest(job=name, test=path):
-                        self.assertIn(lane, pr(path, size=0))
+            lanes = m.job_lanes(name)
+            # A job of several lanes names each lane's step after it.
+            texts = ([(lane, json.dumps(job)) for lane in lanes] if len(lanes) == 1 else
+                     [(step["id"], json.dumps(step)) for step in job.get("steps", []) if step.get("id") in lanes])
+            for lane, text in texts:
+                for path in tracked:
+                    stem = Path(path).stem
+                    if path.endswith(".py") and any(n in text for n in (path, stem, stem.replace("_", "-"))):
+                        with self.subTest(job=name, lane=lane, test=path):
+                            self.assertIn(lane, pr(path, size=0))
 
     def test_native_reference_artifacts_exist_only_off_pull_requests(self):
         # A pull request builds no paired reference leg (vm_matrix); the two
@@ -1164,7 +1179,7 @@ class WorkflowSync(unittest.TestCase):
         # Reusable workflows called with `uses` are routed by
         # ci-select-workflows, not owned by a lane (main's merge queue).
         lane_jobs = {name for name, job in self.jobs.items() if "uses" not in job}
-        self.assertEqual(set(m.WORKFLOW_JOB_LANE),
+        self.assertEqual({name for name in lane_jobs if m.job_lanes(name)},
                          lane_jobs - m.WORKFLOW_ALWAYS_ON_JOBS - {"select-lanes"})
         selector = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")["run"]
         # Every case, a draft pull request included, takes core_apps from the
@@ -1326,6 +1341,42 @@ class WorkflowSync(unittest.TestCase):
         # The comparison admits only the job it runs in.
         contract = (ROOT / "scripts/lib/grid_cancel_comparison.py").read_text()
         self.assertIn('\nJOB = "desktop-proofs"\n', contract)
+
+    def test_package_proofs_run_each_lane_alone(self):
+        # #2144: five lanes on the Arch package share one job. Each keeps its
+        # selection, time limit, artifact and verdict, and runs when an
+        # earlier lane failed.
+        self.assertFalse(set(PACKAGE_LANES) & set(self.jobs))
+        job = self.jobs["package-proofs"]
+        self.assertEqual(m.job_lanes("package-proofs"), set(PACKAGE_LANES))
+        self.assertEqual(set(self.needs(job)), {"select-lanes", "arch-package"})
+
+        def selected(lane):
+            return f"contains(fromJSON(needs.select-lanes.outputs.lanes), '{lane}')"
+        self.assertEqual(job["if"].split(" || "), [selected(lane) for lane in PACKAGE_LANES])
+        steps = job["steps"]
+        proofs = {step["id"]: step for step in steps if step.get("id") in PACKAGE_LANES}
+        self.assertEqual(list(proofs), PACKAGE_LANES)
+        self.assertGreater(job["timeout-minutes"], sum(step["timeout-minutes"] for step in proofs.values()))
+        ledger = self.jobs["parity-ledger"]
+        self.assertIn("package-proofs", self.needs(ledger))
+        commands = ("tuna-portal-security", "tuna-remote-security", "tuna-niri-compare",
+                    "tuna-blur-parity", "tuna-session-restore-gtk-proof")
+        for lane, command in zip(PACKAGE_LANES, commands):
+            with self.subTest(lane=lane):
+                step = proofs[lane]
+                self.assertEqual(step["if"], "${{ !cancelled() && steps.candidate.outcome == 'success' && "
+                                             + selected(lane) + " }}")
+                self.assertIn(f"scripts/{command} --candidate", step["run"])
+                self.assertNotIn("continue-on-error", step)
+                upload = next(s for s in steps if s.get("with", {}).get("name") == lane)
+                self.assertGreater(steps.index(upload), steps.index(step))
+                self.assertEqual(upload["if"], "${{ always() && " + selected(lane) + " }}")
+                self.assertEqual(job["outputs"][lane], "${{ steps." + lane + ".outcome }}")
+                # The ledger waits on the lanes it cites, not on niri's.
+                self.assertEqual(f"needs.package-proofs.outputs.{lane} == 'success'" in ledger["if"],
+                                 lane in m.NEEDS["parity-ledger"])
+        self.assertNotIn("needs.package-proofs.result", ledger["if"])
 
 
 class FastRequiredGate(unittest.TestCase):
