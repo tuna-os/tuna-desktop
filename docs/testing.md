@@ -2444,9 +2444,13 @@ a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
 turned on through `screen-reader-enabled` and driven by
 `tests/gnome-reference/orca.js`. It first hides the overview GNOME opens at
 login, and returns to the desktop before each part: the dash (Super, a quick
-Ctrl+Alt+Tab onto its first item, Right twice), the app grid, the calendar
-(Super+V, Tab past the today button and the month's header to a day, one arrow)
-and a held Ctrl+Alt+Tab, on the desktop and again with the overview open.
+Ctrl+Alt+Tab onto its first item, Right twice), the app grid (opened and
+closed; no app tile is focused), the calendar and a held Ctrl+Alt+Tab, on the
+desktop and again with the overview open. In the calendar, Super+V focuses the
+message list's Clear button; five Tabs go to the today button, Previous month,
+the month, Next month and today's weekday heading, the first of seven headings
+that come before the days. Down then moves to the first day under that heading
+(`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
 The job log says whether the overview was open as each step started.
 `target/gnome-reference-orca/spoken.log` holds what it
 said, one `=== <step>` mark per step, and `image.txt` the package versions. The

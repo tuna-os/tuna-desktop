@@ -182,7 +182,7 @@ PY
 ORCA_STEPS=(overview dash-enter dash-first dash-second dash-close
     app-grid app-grid-close
     calendar calendar-tab calendar-tab-2 calendar-tab-3 calendar-tab-4 calendar-tab-5
-    calendar-arrow calendar-close
+    calendar-day calendar-arrow calendar-close
     group-switcher group-switcher-overview)
 # One GitHub notice from stdin: `notice TITLE`.
 notice() {

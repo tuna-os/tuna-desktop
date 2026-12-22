@@ -133,7 +133,7 @@ run_orca() {
 }
 steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-close
     calendar calendar-tab calendar-tab-2 calendar-tab-3 calendar-tab-4 calendar-tab-5
-    calendar-arrow calendar-close group-switcher group-switcher-overview"
+    calendar-day calendar-arrow calendar-close group-switcher group-switcher-overview"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -168,7 +168,7 @@ if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice ti
     exit 1
 fi
 [ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 5 ]
-grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
+grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
 # Every step reaches exactly one notice.
 for step in $steps; do
