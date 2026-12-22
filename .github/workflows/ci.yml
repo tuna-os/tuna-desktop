@@ -33,7 +33,8 @@ concurrency:
   # main run ever completed, which also starved performance-baseline.yml (it
   # needs a successful main run).
   # Deliberately not a literal `false`, by the ruling on #2105: scheduled runs
-  # are always on main, where this is already false.
+  # are always on main, where this is already false. The run ID above is
+  # deliberate too: without it a push replaces a pending nightly.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Least privilege by default: jobs that need more declare their own
