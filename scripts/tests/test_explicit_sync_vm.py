@@ -119,7 +119,7 @@ def make_guest_state(nonce, image, owner, proof_pid=234, seatd_pid=233):
             'backend': 'drm',
             'drm_device_env': '/dev/dri/card1',
             'socket_name': 'tuna-syncobj-proof',
-            'runtime_dir': '/run/tuna-explicit-sync-proof/nonce/proof-compositor/runtime',
+            'runtime_dir': '/run/tuna-explicit-sync-proof/nonce/proof/run',
             'shell_bin': '/usr/bin/tuna-shell-gtk',
             'gpu': {
                 'card': '/dev/dri/card1',
@@ -132,7 +132,7 @@ def make_guest_state(nonce, image, owner, proof_pid=234, seatd_pid=233):
             'kms_state': [{'connector': 'card1-Virtual-1', 'status': 'connected', 'enabled': 'enabled'}],
             'drm_output_log': 'tuna-compositor: drm: output Virtual-1 1280x800 at 0,0 scale 1 transform Normal',
             'explicit_sync_log': 'tuna-compositor: explicit sync (linux-drm-syncobj v1) on /dev/dri/renderD128',
-            'socket': {'path': '/run/tuna-explicit-sync-proof/nonce/proof-compositor/runtime/tuna-syncobj-proof',
+            'socket': {'path': '/run/tuna-explicit-sync-proof/nonce/proof/run/tuna-syncobj-proof',
                        'inode': 22, 'uid': 1000},
             'ready': True,
         },
@@ -858,6 +858,19 @@ class FailureMessageTests(unittest.TestCase):
             self.assertEqual(data['counts'], 'x')
             self.assertIn('virtio_kernel_log', data)
             self.assertIn('explicit-sync-drm-inventory.json', guest.PROOF_LOGS)
+
+
+class ProofRuntimeTests(unittest.TestCase):
+    def test_every_socket_path_fits_a_unix_socket_address(self):
+        runtime = guest.ROOT / ('a' * 32) / guest.PROOF_RUNTIME
+        for name in (guest.PROOF_SOCKET_NAME, f'tuna-{guest.PROOF_SOCKET_NAME}.control'):
+            self.assertLessEqual(len(str(runtime / name)), 107, name)
+
+    def test_a_proof_process_that_is_gone_is_named(self):
+        process = subprocess.Popen(['true'])
+        process.wait()
+        with self.assertRaisesRegex(RuntimeError, 'proof compositor exited'):
+            guest.check_proof_alive({'proof_instance': {'compositor': {'pid': process.pid}}})
 
 
 if __name__ == '__main__':
