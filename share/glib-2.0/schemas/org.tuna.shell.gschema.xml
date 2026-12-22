@@ -320,11 +320,12 @@
       <summary>Blur my Shell's effect pipelines</summary>
       <description>
         Blur my Shell's pipelines, by id: each a name and a list of
-        effects. When any are set, the blur's radius and brightness come
-        from the first blur effect (dual_kawase_blur, or a gaussian) of
-        the pipeline the top bar uses, and sigma and brightness above are
-        not read, as Blur my Shell 2 and later ignore them. Other effects
-        (color, noise, luminosity, refraction, wave) are not drawn yet.
+        effects. When any are set, each part's blur radius and brightness
+        come from the first blur effect (dual_kawase_blur, or a gaussian)
+        of the pipeline that part uses, followed by its color, noise and
+        luminosity effects, and sigma and brightness above are not read,
+        as Blur my Shell 2 and later ignore them. Refraction and wave are
+        not drawn yet.
         Empty by default: Tuna's own look.
       </description>
     </key>
