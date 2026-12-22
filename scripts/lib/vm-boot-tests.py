@@ -6469,18 +6469,27 @@ class EndSessionClientsAndAccounts(unittest.TestCase):
 class FakePowerGuest(FakeEndSessionGuest):
     """The guest as V-LOCKDOWN leaves it: tuna-test still logged in, in a
     session whose power menu offers Suspend alone. It reboots, shows the
-    greeter only when nobody is logged in, and powers off. It is also QEMU."""
+    greeter only when nobody is logged in, and powers off. It is also QEMU.
+    `receipt` turns logind's method into the serial records that log it."""
+    COMPOSITOR_PID, SHELL_PID = 600, 601
 
-    def __init__(self, serial, fault=None):
+    def __init__(self, serial, fault=None, receipt=None):
         super().__init__(fault, logout_name=None)
         self.serial, self.boot, self.down_until = serial, 1, 0.0
+        self.receipt = receipt or self.whole_receipt
         self.logged_in = self.locked_down = True
         self.prompt = self.typed = self.monitored = False
         self.exit_code = None
 
-    def log(self, line):
+    @classmethod
+    def whole_receipt(cls, method):
+        return [(cls.COMPOSITOR_PID, f"tuna-compositor: session manager: logind {method} sent")]
+
+    def log(self, *records):
+        """Session stderr as the serial console shows it."""
         with open(self.serial, "a") as stream:
-            stream.write(line + "\n")
+            for pid, text in records:
+                stream.write(f"[{self.clock:12.6f}] gdm-wayland-session[{pid}]: {text}\n")
 
     def reboot(self):
         self.boot += 1
@@ -6505,7 +6514,9 @@ class FakePowerGuest(FakeEndSessionGuest):
                 self.prompt = self.typed = False
             elif names == ("ret",) and self.typed:
                 self.logged_in = True
-                self.log("tuna-shell-gtk: keybindings: ready")
+                # Sheared as in run 38102898073: the bare prefix comes first.
+                self.log((self.SHELL_PID, "tuna-shell-gtk: keybindings:"), (self.SHELL_PID, "82"),
+                         (self.SHELL_PID, " grabs, maximize on"))
             elif names == ("ret",):
                 self.prompt = True
             return
@@ -6528,7 +6539,7 @@ class FakePowerGuest(FakeEndSessionGuest):
         if self.fault == "logind-refused":
             return
         method = "Reboot" if label == "Restart" else "PowerOff"
-        self.log(f"tuna-compositor: session manager: logind {method} sent")
+        self.log(*self.receipt(method))
         if self.fault == "stays-up":
             return
         if label == "Restart":
@@ -6576,12 +6587,12 @@ class FakePowerGuest(FakeEndSessionGuest):
 class ConfirmedPowerGates(unittest.TestCase):
     """#1210: V-RESTART and V-POWER-OFF, from the state V-LOCKDOWN leaves."""
 
-    def drive(self, fault=None):
+    def drive(self, fault=None, receipt=None):
         with tempfile.TemporaryDirectory() as out:
             os.mkdir(os.path.join(out, "lifecycle"))
             serial = os.path.join(out, "serial.log")
             Path(serial).write_text("")
-            guest, recorded = FakePowerGuest(serial, fault), {}
+            guest, recorded = FakePowerGuest(serial, fault, receipt), {}
             guest.frame = lambda path: None
             def record(gate, ok, detail):
                 self.assertNotIn(gate, recorded, "one verdict per gate")
@@ -6600,6 +6611,33 @@ class ConfirmedPowerGates(unittest.TestCase):
         self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
         self.assertEqual(evidence, {"lane_boot": "boot-1", "before_restart": "boot-2",
                                     "after_restart": "boot-3", "qemu_exit": 0})
+
+    def test_a_logind_receipt_split_across_serial_records_still_counts(self):
+        """One eprintln! can reach the serial console in pieces, with the
+        shell's between them; journald drops a piece's trailing space."""
+        compositor, shell = FakePowerGuest.COMPOSITOR_PID, FakePowerGuest.SHELL_PID
+        for prefix in ("tuna-compositor: session manager: logind", "tuna-compositor: session manager: logind "):
+            with self.subTest(prefix=prefix):
+                _, recorded, _ = self.drive(receipt=lambda method: [
+                    (compositor, prefix), (shell, "tuna-shell-gtk: end session: confirmed"),
+                    (compositor, method), (shell, "tuna-shell-gtk: quick settings: closed"),
+                    (compositor, " sent")])
+                self.assertTrue(recorded["V-RESTART"][0], recorded)
+                self.assertTrue(recorded["V-POWER-OFF"][0], recorded)
+
+    def test_only_the_session_managers_receipt_for_the_method_counts(self):
+        compositor, shell = FakePowerGuest.COMPOSITOR_PID, FakePowerGuest.SHELL_PID
+        receipt = "tuna-compositor: session manager: logind Reboot sent"
+        for why, records in (
+                ("another method", [(compositor, receipt.replace("Reboot", "PowerOff"))]),
+                ("unfinished", [(compositor, "tuna-compositor: session manager: logind"), (compositor, "Reboot")]),
+                ("pieces of two processes", [(compositor, "tuna-compositor: session manager: logind"),
+                                             (shell, "Reboot sent")]),
+                ("quoted by another record", [(shell, f"tuna-shell-gtk: saw {receipt}")])):
+            with self.subTest(why):
+                _, recorded, _ = self.drive("stays-up", receipt=lambda _method, records=records: records)
+                self.assertFalse(recorded["V-RESTART"][0])
+                self.assertIn("never reached logind's Reboot", recorded["V-RESTART"][1])
 
     def test_a_restart_that_logind_refuses_or_ignores_fails_both(self):
         for fault, message in (("logind-refused", "never reached logind's Reboot"),

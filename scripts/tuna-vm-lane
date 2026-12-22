@@ -4154,6 +4154,15 @@ def log_in_again(qmp, agent, out, serial_path, label):
     time.sleep(2)
 
 
+def logind_request_logged(trace, method):
+    """Whether the compositor's session manager logged that logind took
+    `method`. Sheared records are reassembled first; journald drops the
+    trailing space of a record split just before the method's name (as the
+    bare keybindings prefix of run 38102898073 lost its own)."""
+    receipt = re.compile(rf"tuna-compositor: session manager: logind ?{re.escape(method)} sent")
+    return any(receipt.match(record) for record in session_records(trace))
+
+
 def confirm_end_session(qmp, agent, serial_path, name, button, method):
     """Choose `name` from the power menu and confirm it on `button`, all by
     physical keys; returns once the compositor's session manager logs that
@@ -4177,7 +4186,7 @@ def confirm_end_session(qmp, agent, serial_path, name, button, method):
         if not confirmed:
             qmp.keys("esc")
     deadline = time.monotonic() + 20
-    while f"tuna-compositor: session manager: logind {method} sent" not in read_text(serial_path)[offset:]:
+    while not logind_request_logged(read_text(serial_path)[offset:], method):
         if time.monotonic() >= deadline:
             raise RuntimeError(f"confirming {button} never reached logind's {method}")
         time.sleep(0.2)
