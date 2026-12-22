@@ -1076,7 +1076,8 @@ class WorkflowSync(unittest.TestCase):
         # Every run but a cancelled (superseded) one: failed and skipped jobs
         # still reach the gate.
         self.assertEqual(gate.get("if"), "${{ !cancelled() }}")
-        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate"})
+        # sound-feedback-report is report-only and never fails, so the gate does not wait for it.
+        self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate", "sound-feedback-report"})
 
     def test_no_lane_scripts_are_not_run_by_a_lane(self):
         # NO_LANE promises that editing a listed tool cannot change a lane's
@@ -1243,6 +1244,24 @@ class WorkflowSync(unittest.TestCase):
                     selected = pr(path, run=run, size=0)
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
+
+    def test_only_full_runs_get_their_own_concurrency_group(self):
+        # GitHub keeps one pending run per group and replaces the older one,
+        # so a push to main cancelled a waiting nightly or dispatched run
+        # that shared main's group (#2140, #2174).
+        concurrency = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["concurrency"]
+        group = concurrency["group"]
+        shared = "${{ github.workflow }}-${{ github.ref }}"
+        self.assertTrue(group.startswith(shared), group)
+        own = re.fullmatch(r"\$\{\{ (.+) && format\('-\{0\}', github\.run_id\) \|\| '' \}\}",
+                           group.removeprefix(shared))
+        self.assertIsNotNone(own, group)
+        for event, expected in (("schedule", True), ("workflow_dispatch", True), ("push", False),
+                                ("pull_request", False), ("merge_group", False)):
+            with self.subTest(event=event):
+                self.assertEqual(evaluate(own[1], event), expected)
+        # A push to main must not cancel the main run in progress either.
+        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
 
     def test_the_merge_queue_gets_its_required_check(self):
         # A repository rule requiring ci-gate from the merge queue holds

@@ -5,7 +5,7 @@ This candidate connects the installed GNOME preferences to the live Tuna session
 - `org.gnome.mutter`: `dynamic-workspaces`, `workspaces-only-on-primary`, `edge-tiling`, `center-new-windows` (protocol 0.41), `attach-modal-dialogs`.
 - `org.gnome.desktop.interface`: `enable-hot-corners` (proofs G-SETTINGS-INPUT, G-HOT-CORNER).
 - `org.gnome.desktop.wm.preferences`: `num-workspaces` (1 through 36).
-- `org.tuna.shell.wm`: Tuna-only `corner-tiling` (default false) enables work-area quarter tiling.
+- `org.tuna.shell.wm`: Tuna-only `corner-tiling` (default false) enables work-area quarter tiling; `layout-mode` (default `windowed`) picks the window layout ([experimental-modes.md](../experimental-modes.md)).
 - `org.gnome.shell.app-switcher` and `org.gnome.shell.window-switcher`: independent `current-workspace-only`.
 
 Fixed workspaces retain empty slots. Shrinking the count moves windows into the last valid slot without replacing their identities, titles, or focus. Out-of-range moves and workspace switches fail without partial updates. A topology change forces a full control snapshot so peers receive removed as well as added slots. Fixed mode suppresses trailing empty overview slots and new-workspace drag placeholders.

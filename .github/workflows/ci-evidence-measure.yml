@@ -1,0 +1,73 @@
+name: Measure CI evidence uploads
+
+# Read-only comparison of ci before and after a change (#2103). Run by hand:
+# docs/ci-runners.md, "Measuring evidence uploads".
+on:
+  workflow_dispatch:
+    inputs:
+      split:
+        description: Time of the change, RFC 3339
+        type: string
+        default: '2026-12-22T05:22:51Z'
+      days:
+        description: Days in each window
+        type: string
+        default: '7'
+      post:
+        description: Comment the report on issue 2103
+        type: boolean
+        default: false
+
+# Two passes at once would share one hourly API request budget.
+concurrency:
+  group: ci-evidence-measure
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  measure:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Compare the windows before and after the split
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPLIT: ${{ inputs.split }}
+          DAYS: ${{ inputs.days }}
+        run: |
+          python3 scripts/ci-evidence-measure --split="$SPLIT" --days="$DAYS" --out "$RUNNER_TEMP/ci-evidence-measure"
+          cat "$RUNNER_TEMP/ci-evidence-measure/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ci-evidence-measure
+          path: ${{ runner.temp }}/ci-evidence-measure/
+          if-no-files-found: error
+          retention-days: 90
+
+  # The only job that can write, and it checks out and runs no repository code.
+  # Downloading an artifact of the same run needs no permission.
+  post:
+    needs: [measure]
+    if: inputs.post && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: ci-evidence-measure
+          path: ${{ runner.temp }}/ci-evidence-measure
+      - name: Comment the report on issue 2103
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue comment 2103 --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/ci-evidence-measure/report.md"

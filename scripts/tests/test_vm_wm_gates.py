@@ -1,11 +1,11 @@
 """Harness logic of the installed window-manager gates (V-WINDOW-MENU,
-V-X11-INPUT-FOCUS, V-X11-ICONIC, V-X11-RESTART, V-X11-CLEANUP;
-scripts/lib/vm_wm_gates.py).
+V-X11-INPUT-FOCUS, V-X11-ICONIC, V-X11-RESTART, V-WORKSPACES-FIXED,
+V-MODAL-DIM, V-X11-CLEANUP; scripts/lib/vm_wm_gates.py).
 
 The checkers are tested against observations of the behaviour each gate
 proves and of the behaviour before it existed (X input focus left at
 PointerRoot, WM_STATE never set to IconicState, no Xwayland restart, no
-window menu, X socket and lock left behind). The four lifecycle gates then
+window menu, X socket and lock left behind). The lifecycle gates then
 run end to end against a simulated session, once as Tuna Desktop behaves
 and once per old behaviour: each old behaviour fails its own gate and
 leaves the others passing (the window menu also serves V-X11-ICONIC's Hide
@@ -13,6 +13,8 @@ step). The guest's Xlib client and reader run against a real X server
 (Xvfb) when one is installed.
 """
 import contextlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
@@ -219,6 +221,8 @@ class Session:
         self.settings = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "false"}
         self.slots = [0]
         self.active = 0
+        self.attach_modal = "false"  # the user's own value, not GNOME's default
+        self.dialog_open = False
         # The main fixture's first listing: drawn at once, or first at the
         # compositor's provisional 800x600 with no buffer, then placed at
         # its own size ("late buffer", run 46216730804), or never drawn.
@@ -237,7 +241,26 @@ class Session:
                 "previews": previews, "x11_ready": self.ready, "x11_display": ":0", "locked": False,
                 "workspaces": self.slots, "active_workspace": self.active,
                 "multitasking": {"dynamic_workspaces": self.settings["dynamic-workspaces"] == "true",
-                                 "num_workspaces": int(self.settings["num-workspaces"])}}
+                                 "num_workspaces": int(self.settings["num-workspaces"])},
+                "modal_dim": {"enabled": self.dim_enabled(), "running": False,
+                              "parents": [{"parent": 14, "dimmed": True}] if self.dialog_open else []}}
+
+    def dim_enabled(self):
+        return self.attach_modal == "true" or self.old == "ignores attach-modal-dialogs"
+
+    def read_ppm(self, _path):
+        """The framebuffer: the modal-parent fixture's body, dimmed as GNOME
+        dims it, on black. `old` "draws no dim" only claims it in the state."""
+        width, height = LAYER[2:]
+        pixels = bytearray(width * height * 3)
+        for window in self.windows:
+            if window["id"] == 14:
+                dim = self.dialog_open and self.dim_enabled() and self.old != "draws no dim"
+                color = bytes(round(c * 88 / 127) if dim else c for c in wm.MODAL_PARENT_COLOR)
+                x, y, w, h = window["rect"]
+                for row in range(y, y + h):
+                    pixels[(row * width + x) * 3:(row * width + x + w) * 3] = color * w
+        return width, height, bytes(pixels)
 
     def window(self, ident):
         return next(w for w in self.windows if w["id"] == ident)
@@ -388,8 +411,11 @@ class Agent:
         self.calls.append((action, args))
         s = self.s
         if action == "gates-start":
-            s.gtk_alive = True
             app_id = f"org.tuna.VmGates.n{args[1]}.{args[0]}"
+            if args[0] == "modal-parent":
+                s.map(14, app_id=app_id, rect=[320, 206, 640, 420])
+                return {"fixture": {"app_id": app_id}, "window": wm.window_of(s.scene(), 14), "scene": s.scene()}
+            s.gtk_alive = True
             if args[0] == "bystander":
                 s.map(12, app_id=app_id, rect=[100, 100, 400, 300])
                 return {"fixture": {"app_id": app_id}, "window": wm.window_of(s.scene(), 12), "scene": s.scene()}
@@ -409,9 +435,22 @@ class Agent:
             s.settings[args[1]] = args[2]
             s.apply_settings()
             return {args[1]: args[2]}
+        if action == "wm-attach-modal":
+            if args[0] == "set":
+                s.attach_modal = args[1]
+            return {"attach-modal-dialogs": s.attach_modal}
+        if action == "wm-modal":
+            s.dialog_open = not s.dialog_open
+            if s.dialog_open:
+                s.map(15, app_id="dialog", rect=[520, 356, 240, 120])
+            else:
+                s.windows = [w for w in s.windows if w["id"] != 15]
+                s.mru.remove(15)
+                s.focus(s.mru[0])
+            return {"dialog_open": s.dialog_open}
         if action == "gates-stop":
-            s.windows = [w for w in s.windows if w["id"] != 12]
-            s.mru = [i for i in s.mru if i != 12]
+            s.windows = [w for w in s.windows if w["id"] not in (12, 14, 15)]
+            s.mru = [i for i in s.mru if i not in (12, 14, 15)]
         if action in ("gates-stop", "wm-stop"):
             return {"confirmed": True}
         if action == "wm-state":
@@ -469,7 +508,12 @@ class Qmp:
     def keys(self, *names):
         self.s.keys(*names)
 
+    def frame(self, path):
+        Path(path).touch()
+
     def cmd(self, command, **arguments):
+        if command == "screendump":
+            Path(arguments["filename"]).touch()
         if command == "input-send-event":
             axes = {e["data"]["axis"]: e["data"]["value"] for e in arguments["events"] if e["type"] == "abs"}
             if axes:
@@ -504,7 +548,7 @@ class Run(unittest.TestCase):
         records = {}
         with tempfile.TemporaryDirectory() as out, simulated_time():
             wm.run(Qmp(session), Agent(session), out, lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
-                   read_ppm=None)
+                   read_ppm=session.read_ppm)
             steps = json.loads(Path(out, "wm-gates", "steps.json").read_text())
         return records, session, steps
 
@@ -518,6 +562,7 @@ class Run(unittest.TestCase):
         # The user's own Multitasking values return after the gate.
         self.assertEqual(session.settings, {"num-workspaces": "4", "dynamic-workspaces": "true",
                                             "workspaces-only-on-primary": "false"})
+        self.assertEqual(session.attach_modal, "false")
         self.assertTrue(steps)
         self.assertIn(("alt", "spc"), session.keys_sent)
 
@@ -531,13 +576,18 @@ class Run(unittest.TestCase):
             "no restart": {"V-X11-RESTART"},
             # Multitasking keys never reach the compositor (before #654).
             "ignores settings": {"V-WORKSPACES-FIXED"},
+            # attach-modal-dialogs never reaches the compositor.
+            "ignores attach-modal-dialogs": {"V-MODAL-DIM"},
+            # The state says dimmed, the parent's pixels never change.
+            "draws no dim": {"V-MODAL-DIM"},
             # No window menu: V-X11-ICONIC's Hide step uses it too.
             "no window menu": {"V-WINDOW-MENU", "V-X11-ICONIC"},
         }
         for old, failing in expected.items():
             with self.subTest(old):
-                records, _, _ = self.run_gates(old)
+                records, session, _ = self.run_gates(old)
                 self.assertEqual(set(records), set(wm.GATES))
+                self.assertEqual(session.attach_modal, "false")
                 self.assertEqual({name for name, (ok, _) in records.items() if not ok}, failing, records)
 
     def run_with_start(self, start):
@@ -545,7 +595,7 @@ class Run(unittest.TestCase):
         session.start = start
         records = {}
         with tempfile.TemporaryDirectory() as out, simulated_time():
-            wm.run(Qmp(session), Agent(session), out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=None)
+            wm.run(Qmp(session), Agent(session), out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=session.read_ppm)
         return records
 
     def test_the_window_menu_baseline_is_the_drawn_window(self):
@@ -574,9 +624,26 @@ class Run(unittest.TestCase):
         agent.run = run
         records = {}
         with tempfile.TemporaryDirectory() as out, simulated_time():
-            wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=None)
+            wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=session.read_ppm)
         for name, (ok, detail) in records.items():
             self.assertTrue(ok, f"{name}: {detail}")
+
+    def test_an_image_without_the_key_fails_the_modal_dim_gate(self):
+        session = Session()
+        agent = Agent(session)
+        original = agent.run
+
+        def run(action, *args, timeout=30):
+            if action == "wm-attach-modal":
+                return {"gates_error": "CalledProcessError: gsettings get returned 1"}
+            return original(action, *args, timeout=timeout)
+        agent.run = run
+        records = {}
+        with tempfile.TemporaryDirectory() as out, simulated_time():
+            wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)),
+                   read_ppm=session.read_ppm)
+        self.assertEqual({name for name, (ok, _) in records.items() if not ok}, {"V-MODAL-DIM"})
+        self.assertIn("gsettings", records["V-MODAL-DIM"][1])
 
     def test_unconfirmed_cleanup_raises_after_recording(self):
         session = Session()
@@ -591,13 +658,62 @@ class Run(unittest.TestCase):
         records = {}
         with tempfile.TemporaryDirectory() as out, simulated_time():
             with self.assertRaises(RuntimeError) as raised:
-                wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=None)
+                wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)), read_ppm=session.read_ppm)
         self.assertIn("windows remain", str(raised.exception))
         self.assertEqual(set(records), set(wm.GATES))
         self.assertEqual(agent.calls[-1][0], "gates-stop")
 
 
+class ModalProbe(unittest.TestCase):
+    """The guest probe's two V-MODAL-DIM actions."""
+    KEY = "0123456789abcdef"
+
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_wm_gates_guest", str(GUEST))
+        self.guest = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.guest)
+
+    def test_only_attach_modal_dialogs_true_or_false_is_written(self):
+        base = mock.Mock()
+        base.call_user.return_value = "true"
+        self.assertEqual(self.guest.attach_modal(base, "get"), {"attach-modal-dialogs": "true"})
+        base.call_user.assert_called_once_with("gsettings", "get", "org.gnome.mutter", "attach-modal-dialogs")
+        self.guest.attach_modal(base, "set", "false")
+        base.call_user.assert_any_call("gsettings", "set", "org.gnome.mutter", "attach-modal-dialogs", "false")
+        base.reset_mock()
+        for args in (("set",), ("set", "1"), ("set", "true\n"), ("set", "edge-tiling", "false"),
+                     ("set", "attach-modal-dialogs", "true"), ("get", "edge-tiling"), ("reset",)):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.guest.attach_modal(base, *args)
+        base.call_user.assert_not_called()
+        # V-WORKSPACES-FIXED restores every key its own table lists.
+        with self.assertRaises(ValueError):
+            self.guest.multitasking(base, "set", "attach-modal-dialogs", "false")
+        self.assertNotIn("attach-modal-dialogs", self.guest.MULTITASKING)
+
+    def test_only_the_live_modal_parent_is_signalled(self):
+        base = mock.Mock()
+        base.wait_for.side_effect = lambda predicate, _timeout, _message: predicate()
+        closed = {"pid": 77, "alive": True, "dialog_open": False}
+        base.fixtures.side_effect = [{"modal-parent": closed}, {"modal-parent": {**closed, "dialog_open": True}}]
+        with mock.patch.object(self.guest.os, "kill") as kill:
+            self.assertEqual(self.guest.modal(base, self.KEY), {"dialog_open": True})
+            kill.assert_called_once_with(77, self.guest.signal.SIGUSR1)
+            kill.reset_mock()
+            for running in ({}, {"main": closed}, {"modal-parent": {**closed, "alive": False}}):
+                base.fixtures.side_effect = [running]
+                with self.subTest(running), self.assertRaises(RuntimeError):
+                    self.guest.modal(base, self.KEY)
+            kill.assert_not_called()
+
+
 class Wiring(unittest.TestCase):
+    def test_the_modal_parent_fixture_is_the_colour_the_gate_samples(self):
+        source = (GUEST.parent / "tuna-vm-desktop-gates").read_text()
+        self.assertRegex(source, r'(?m)^ROLES = .*"modal-parent"')
+        self.assertIn("set_source_rgb({} / 255, {} / 255, {} / 255)".format(*wm.MODAL_PARENT_COLOR), source)
+        self.assertIn('"modal_dim"', GUEST.read_text())
+
     def test_the_lane_lifecycle_and_images_carry_the_gates(self):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
         self.assertIn('on_tablet("wm-gates"', lane)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND and V-SWITCH-MONITOR (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT, V-XWAYLAND, V-X11-* and V-SWITCH-MONITOR (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -436,6 +436,207 @@ def scale_client(action, role, key):
     raise ValueError("unknown scale action")
 
 
+# ---- V-X11-RESIZE / DIALOG / CLIPBOARD / CAPTURE ---------------------------
+
+SCREENSHOT = re.compile(r"Screenshot From [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9-]{8}(-[0-9]+)?\.png")
+
+
+def x11_app_path(role, key):
+    return RUNTIME / f"tuna-vm-x11-app-{role}-{key}.json"
+
+
+def x11_app_worker(role, key):
+    """A GTK 4 application on X11 or Wayland that acts on real keys only:
+    `c` copies a text of its own, `v` pastes the clipboard, `d` opens its
+    dialog, which Escape closes. The window is solid magenta and the dialog
+    solid green, so the framebuffer and a screenshot show which is where."""
+    if role not in ("wayland", "x11"):
+        raise ValueError("unknown X11 app role")
+    nonce(key)
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
+    if role == "x11":
+        gi.require_version("GdkX11", "4.0")
+        from gi.repository import GdkX11
+
+    signal.alarm(300)
+    path = x11_app_path(role, key)
+    app_id = f"org.tuna.VmX11App.n{key}.{role}"
+    state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(), "app_id": app_id,
+             "mapped": False, "xid": None, "size": [0, 0], "keys": 0, "clicks": 0,
+             "copied": None, "pasted": [], "dialog": None}
+
+    def publish():
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    def xid(window):
+        return int(GdkX11.X11Surface.get_xid(window.get_surface())) if role == "x11" else None
+
+    def solid(window, red, green, blue):
+        window.set_decorated(False)
+        area = Gtk.DrawingArea()
+        area.set_draw_func(lambda _area, cr, *_: (cr.set_source_rgb(red, green, blue), cr.paint()))
+        window.set_child(area)
+
+    def on_keys(window, handler):
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, value, *_: bool(handler(Gdk.keyval_name(value))))
+        window.add_controller(keys)
+
+    def paste(clipboard):
+        def done(source, result):
+            try:
+                text = source.read_text_finish(result)
+            except GLib.Error as error:
+                text = f"error: {error.message}"
+            state["pasted"].append(text)
+            publish()
+        clipboard.read_text_async(None, done)
+
+    def open_dialog(parent):
+        dialog = Gtk.Window(transient_for=parent, modal=True, title="Tuna VM X11 dialog")
+        dialog.set_default_size(200, 120)
+        solid(dialog, 0.0, 1.0, 0.0)
+
+        def pressed(name):
+            state["dialog"]["keys"] += 1
+            if name == "Escape":
+                state["dialog"] = None
+                dialog.destroy()
+            publish()
+            return True
+        on_keys(dialog, pressed)
+
+        def mapped(*_):
+            state["dialog"] = {"xid": xid(dialog), "keys": 0}
+            publish()
+        dialog.connect("map", mapped)
+        dialog.present()
+
+    def activate(app):
+        window = Gtk.ApplicationWindow(application=app, title=f"Tuna VM X11 app {role}")
+        window.set_default_size(360, 240)
+        solid(window, 1.0, 0.0, 1.0)
+
+        def pressed(name):
+            state["keys"] += 1
+            clipboard = window.get_clipboard()
+            if name == "c":
+                state["copied"] = f"tuna-vm {role} {key} {state['keys']}"
+                clipboard.set_content(Gdk.ContentProvider.new_for_value(state["copied"]))
+            elif name == "v":
+                paste(clipboard)
+            elif name == "d" and state["dialog"] is None:
+                open_dialog(window)
+            publish()
+            return True
+        on_keys(window, pressed)
+
+        def clicked(*_):
+            state["clicks"] += 1
+            publish()
+        clicks = Gtk.GestureClick()
+        clicks.connect("released", clicked)
+        window.add_controller(clicks)
+
+        def sync():
+            current = {"mapped": bool(window.get_mapped()), "size": [window.get_width(), window.get_height()],
+                       "xid": xid(window) if window.get_mapped() else None}
+            if any(state[k] != v for k, v in current.items()):
+                state.update(current)
+                publish()
+            return GLib.SOURCE_CONTINUE
+        GLib.timeout_add(50, sync)
+        window.present()
+
+    publish()
+    application = Gtk.Application(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
+    application.connect("activate", activate)
+    application.run([])
+
+
+def x11_app(action, role, key):
+    if role not in ("wayland", "x11"):
+        raise ValueError("unknown X11 app role")
+    path = x11_app_path(role, nonce(key))
+    if action == "start":
+        if path.exists():
+            raise RuntimeError("X11 app fixture already exists")
+        spawn_user(sys.executable, __file__, "--x11-app", role, key, extra=(f"GDK_BACKEND={role}",))
+
+        def ready():
+            if not path.exists():
+                return None
+            client, current = owned_json(path), scene()
+            window = scale_client_window(client, current)
+            if window is None or client["size"] == [0, 0] or current["focused"] != window["id"]:
+                return None
+            return {"client": client, "window": window, "scene": current}
+        return wait_for(ready, 40, f"the {role} app did not map and take focus")
+    client = owned_json(path)
+    if action == "state":
+        client_pid(client["pid"], "tuna-vm-app-integration")
+        current = scene()
+        return {"client": client, "window": scale_client_window(client, current), "scene": current}
+    if action == "stop":
+        if pathlib.Path(f"/proc/{client['pid']}").exists():
+            os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "the X11 app did not exit")
+        path.unlink()
+        return {"stopped": client["pid"]}
+    raise ValueError("unknown X11 app action")
+
+
+def screenshots_dir():
+    out = as_user("xdg-user-dir", "PICTURES", check=False).stdout.strip()
+    pictures = pathlib.Path(out) if pathlib.Path(out).is_absolute() else pathlib.Path(OWNER.pw_dir, "Pictures")
+    return pictures / "Screenshots"
+
+
+def screenshots(action, name=None):
+    """The session user's saved screenshots: their names, or one picture's
+    size and pixels at its centre and just inside its corners, which is then
+    removed."""
+    directory = screenshots_dir()
+    if action == "list":
+        return {"names": sorted(p.name for p in directory.glob("Screenshot From *.png"))}
+    if action != "take" or not SCREENSHOT.fullmatch(name or ""):
+        raise ValueError("unknown screenshot request")
+    path = directory / name
+    info = path.lstat()
+    if info.st_uid != OWNER.pw_uid or path.is_symlink():
+        raise RuntimeError("the screenshot is not the session user's own file")
+    result = json.loads(as_user(sys.executable, __file__, "--picture", str(path)).stdout)
+    path.unlink()
+    return result
+
+
+def picture(path):
+    """Size and sample pixels of a PNG, read by GTK's own loader."""
+    import gi
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk
+    texture = Gdk.Texture.new_from_filename(path)
+    width, height = texture.get_width(), texture.get_height()
+    downloader = Gdk.TextureDownloader.new(texture)
+    downloader.set_format(Gdk.MemoryFormat.R8G8B8A8)
+    data, stride = downloader.download_bytes()
+    pixels = data.get_data()
+
+    def pixel(x, y):
+        return list(pixels[y * stride + x * 4:y * stride + x * 4 + 4])
+    inset = 20
+    points = [(width // 2, height // 2), (inset, inset), (width - 1 - inset, inset),
+              (inset, height - 1 - inset), (width - 1 - inset, height - 1 - inset)]
+    return {"size": [width, height], "pixels": [pixel(x, y) for x, y in points]}
+
+
 def monitors_xml(action):
     path = pathlib.Path(OWNER.pw_dir) / ".config" / "tuna" / "monitors.xml"
     if action == "read":
@@ -543,6 +744,12 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--scale-client":
         scale_client_worker(sys.argv[2], sys.argv[3])
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "--x11-app":
+        x11_app_worker(sys.argv[2], sys.argv[3])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--picture":
+        print(json.dumps(picture(sys.argv[2])))
+        return
     if len(sys.argv) >= 2 and sys.argv[1] == "user-rotate":
         print(json.dumps(user_rotate(sys.argv[2], int(sys.argv[3]))))
         return
@@ -565,6 +772,10 @@ def main():
         result = introspect(action.removeprefix("app-introspect-"), sys.argv[2])
     elif action.startswith("app-scale-"):
         result = scale_client(action.removeprefix("app-scale-"), sys.argv[2], sys.argv[3])
+    elif action.startswith("app-x11-app-"):
+        result = x11_app(action.removeprefix("app-x11-app-"), sys.argv[2], sys.argv[3])
+    elif action.startswith("app-screenshots-"):
+        result = screenshots(action.removeprefix("app-screenshots-"), *sys.argv[2:3])
     elif action == "app-rotate":
         connector, transform = sys.argv[2], int(sys.argv[3])
         if not re.fullmatch(r"[A-Za-z0-9-]{1,32}", connector) or transform not in range(8):
