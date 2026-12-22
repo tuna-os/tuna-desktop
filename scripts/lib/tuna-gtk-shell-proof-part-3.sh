@@ -1828,9 +1828,6 @@ sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $size
     "a second Super+middle double click did not give the column its width back"
 xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
-# The state names the new height before the windows draw it: a click at the
-# new bottom edge would still land on the window below.
-sleep 1
 sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
 sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
     "a Super+middle double click on the bottom did not reset the window's height"
@@ -1970,20 +1967,6 @@ dialog_centered() {
         (\$d[1] - ([32, \$p[1] + (\$p[3] - \$d[3]) / 2] | max) | fabs) <= 1 and
         \$d[3] < \$p[3]" "$1" 10
 }
-# Alt+Tab above follows recent focus, so it may have left another column
-# focused and this one off screen; opening a dialog there rightly scrolls
-# to it. Start from the parent focused and whole.
-for scroll_direction in Left Right; do
-    for _ in 1 2 3 4 5 6; do
-        snapshot_state "$CSTATE" "$ARTIFACTS/scroll-dialog-parent.json"
-        [ "$(jq .focused "$ARTIFACTS/scroll-dialog-parent.json")" != "$scroll_parent" ] || break 2
-        xdotool key "super+$scroll_direction"
-        sleep 0.5
-    done
-done
-cstate ".focused == $scroll_parent" "dialog parent focused" ||
-    fail G-SCROLL-DIALOG "the dialogs' parent column did not take focus"
-strip_whole "dialog parent whole" || fail G-SCROLL-DIALOG "the dialogs' parent column is not whole"
 scroll_dialog_generation=4
 for scroll_dialog in alert chooser; do
     scroll_columns="$(columns_now)"

@@ -36,7 +36,7 @@ def observations(before):
         state = value['inventory']['state']
         state.update(strip_offset=float(offset), strip_view=float(offset), strip_animating=live,
                      pointer_position=[1279.0, 65.0], rendered_frames=21 + min(index, 3),
-                     tile_preview={'window': 1, 'rect': [1130, 48, 300, 160]})
+                     tile_preview={'window': 1, 'rect': [1252, 48, 8, 160]})
         value['fixture']['sequence'] += index + 1
         value['fixture']['windows']['alpha']['move_requests'] = 1
         for item in state['windows']:

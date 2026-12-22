@@ -18,7 +18,6 @@ mod attention;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
-pub use mosaic::stash_buffer;
 mod switcher;
 mod tablet_input;
 mod toplevel_drag;
@@ -977,9 +976,6 @@ pub struct WindowManager {
     /// niri's live scrolling-layout options.
     strip_gap: i32,
     strip_presets: Vec<f64>,
-    /// Whether a strip move shows where it would drop
-    /// (`org.tuna.shell.strip insert-hint`).
-    insert_hint: bool,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
     /// Farthest pointer focus may scroll the view, as a fraction of the
@@ -1405,7 +1401,6 @@ impl WindowManager {
             strip_tabbed: HashSet::new(),
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
-            insert_hint: true,
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
             strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
@@ -1630,14 +1625,12 @@ impl WindowManager {
     /// overview (#54). Excludes verified launcher windows (#1686).
     pub fn overview_windows(&self) -> Vec<crate::overview::OverviewWindow> {
         let parents = self.transient_parents();
-        let depths = self.mosaic_paint_order(&parents);
         self.stacking
             .iter()
             .filter(|id| !self.is_launcher_family(**id, &parents))
             .filter_map(|id| {
                 let entry = self.model.window(*id)?;
                 let window = self.windows.get(id)?;
-                let (drawn, shown) = self.mosaic_desktop_place(*id, &parents)?;
                 Some(crate::overview::OverviewWindow {
                     id: *id,
                     // A sticky window sits on whichever workspace shows.
@@ -1647,9 +1640,6 @@ impl WindowManager {
                         entry.workspace
                     },
                     geometry: window.geometry,
-                    drawn,
-                    shown,
-                    depth: depths.iter().position(|other| other == id)?,
                 })
             })
             .collect()
@@ -2162,10 +2152,7 @@ impl WindowManager {
         if self.workspace_slide.running() {
             return self.sliding_entries();
         }
-        let mut visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
-        for id in self.mosaic_hidden_dialogs() {
-            visible.remove(&id);
-        }
+        let visible: HashSet<_> = self.visible_entries().into_iter().map(|e| e.0).collect();
         let active = self.model.active_workspace();
         self.presentation_order()
             .into_iter()
@@ -2357,7 +2344,6 @@ impl WindowManager {
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let mut hidden = self.hidden_by_minimize();
         hidden.extend(self.hidden_by_tabs());
-        hidden.extend(self.mosaic_hidden_dialogs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -2407,7 +2393,6 @@ impl WindowManager {
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
             self.remap_strip_offsets(&indices);
-            self.remap_mosaic(&indices);
             self.remap_mosaic_homes(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
@@ -2678,10 +2663,9 @@ impl WindowManager {
     /// transient of a fullscreen window (a dialog over a fullscreen
     /// video keeps the bar hidden). Any other window above it on that
     /// output brings the bar back, as does un-fullscreening, minimizing
-    /// or leaving the workspace. A window in the Mosaic stash counts at its
-    /// slot, and its hidden dialogs do not count.
+    /// or leaving the workspace.
     pub fn fullscreen_outputs(&self, outputs: &[(String, Rectangle<i32, Logical>)]) -> Vec<String> {
-        let entries = self.presented_entries();
+        let entries = self.visible_entries();
         let mut decided: Vec<&str> = Vec::new();
         let mut fullscreen = Vec::new();
         for (id, _, geometry) in entries.iter().rev() {
@@ -2729,7 +2713,7 @@ impl WindowManager {
     /// `has_window_near_panel`, `window_proximity.js`): see
     /// [`reaches_panel`]. Minimized and hidden windows never do.
     pub fn window_near_panel(&self, panel: Rectangle<i32, Logical>) -> bool {
-        self.presented_entries().iter().any(|(id, _, frame)| {
+        self.visible_entries().iter().any(|(id, _, frame)| {
             !self.is_launcher(*id)
                 && self.lifecycle_kind(*id).is_some()
                 && reaches_panel(panel, *frame)
@@ -2794,7 +2778,7 @@ impl WindowManager {
         let focused = self.model.focused();
         let focused_app = focused.map(|id| (id, app_of(id)));
         let mut overlap = crate::control::DockOverlap::default();
-        for (id, _, frame) in self.presented_entries() {
+        for (id, _, frame) in self.visible_entries() {
             if self.is_launcher(id) || self.lifecycle_kind(id).is_none() {
                 continue;
             }
@@ -4532,10 +4516,9 @@ impl WindowManager {
                     // Relative to the surface (Mutter adds it to the
                     // buffer origin), not the window geometry: GTK's
                     // shadow margin is part of it.
-                    let local = Point::from((f64::from(x), f64::from(y)));
-                    if let Some(at) = self.surface_point(id, &wl, local) {
-                        let at = at.to_i32_round();
-                        self.menu_requests.push((id, at.x, at.y));
+                    if let Some(window) = self.windows.get(&id) {
+                        let loc = crate::popup::surface_origin(&wl, window.geometry.loc);
+                        self.menu_requests.push((id, loc.x + x, loc.y + y));
                     }
                 }
             }
@@ -5120,7 +5103,6 @@ impl WindowManager {
             });
         } else {
             order.sort_by_key(|id| self.is_launcher_family(*id, &parents));
-            self.mosaic_stack_covered(&mut order);
         }
         order
     }
@@ -5189,69 +5171,6 @@ impl WindowManager {
                 .map(|(_, tile)| StripInsert::Tile { column, tile })
         });
         (remaining, into.unwrap_or(StripInsert::Column(slot)))
-    }
-
-    /// Where a strip move would drop, as niri draws it
-    /// (`insert_hint_area`): 300px across the gap a new column would
-    /// take, or beside the first or last column, at least half of it on
-    /// screen; or the column's width at the boundary between two of its
-    /// windows, 150px to each side.
-    fn strip_insert_hint(
-        &self,
-        state: &State,
-        owner: StripPointer,
-    ) -> Option<Rectangle<i32, Logical>> {
-        const SIZE: i32 = 300;
-        let gap = self.strip_gap;
-        let (columns, insert) = self.strip_insert_target(owner.id);
-        let drawn = |id: &u64| self.geometry(*id).map(|g| self.shifted(*id, g));
-        match insert {
-            StripInsert::Tile { column, tile } => {
-                let (column, members) = columns.get(column)?;
-                let first = drawn(members.first()?)?;
-                let last = drawn(members.last()?)?;
-                let bottom = last.loc.y.saturating_add(last.size.h);
-                let (y, h) = if tile == 0 {
-                    (first.loc.y, SIZE / 2)
-                } else if tile >= members.len() || self.strip_tabbed.contains(column) {
-                    // Tabs share one slot: only its top and bottom exist.
-                    (bottom.saturating_sub(SIZE / 2), SIZE / 2)
-                } else {
-                    let top = drawn(&members[tile])?.loc.y;
-                    (top.saturating_sub(gap / 2 + SIZE / 2), SIZE)
-                };
-                Some(Rectangle::new(
-                    (first.loc.x, y).into(),
-                    (first.size.w, h).into(),
-                ))
-            }
-            StripInsert::Column(slot) => {
-                let edge = |index: usize| {
-                    let (_, members) = columns.get(index)?;
-                    drawn(members.first()?)
-                };
-                let x = if columns.is_empty() {
-                    // The only column starts at the strip's start.
-                    owner.work.loc.x.saturating_add(gap)
-                } else if slot == 0 {
-                    edge(0)?.loc.x.saturating_sub(gap + SIZE)
-                } else if let Some(next) = edge(slot) {
-                    next.loc.x.saturating_sub(gap / 2 + SIZE / 2)
-                } else {
-                    let last = edge(columns.len() - 1)?;
-                    last.loc.x.saturating_add(last.size.w).saturating_add(gap)
-                };
-                let view = state.primary_size().w;
-                Some(Rectangle::new(
-                    (
-                        x.min(view - SIZE / 2).max(-SIZE / 2),
-                        owner.work.loc.y.saturating_add(gap),
-                    )
-                        .into(),
-                    (SIZE, (owner.work.size.h - 2 * gap).max(1)).into(),
-                ))
-            }
-        }
     }
 
     /// Drop the dragged window where [`strip_insert_target`] points: as
@@ -5352,11 +5271,6 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
-        // A miniature only comes forward (the press focused it): its frame
-        // is not under the pointer, and a grab would hold the swap back.
-        if self.mosaic_stash(id).is_some() {
-            return;
-        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
@@ -5426,7 +5340,7 @@ impl WindowManager {
             })
             .collect();
         let windows: Vec<Rectangle<i32, Logical>> = self
-            .presented_entries()
+            .visible_entries()
             .into_iter()
             .filter(|(other, _, _)| *other != id)
             .map(|(other, _, geometry)| self.shifted(other, geometry))
@@ -5583,11 +5497,6 @@ impl WindowManager {
         pointer: Point<f64, Logical>,
         button: Option<u32>,
     ) {
-        // A miniature only comes forward (the press focused it): its frame
-        // is not under the pointer, and a grab would hold the swap back.
-        if self.mosaic_stash(id).is_some() {
-            return;
-        }
         self.settle(id);
         self.let_go_osk_slide(id);
         if self.mode == SessionMode::Scroll {
@@ -5777,16 +5686,6 @@ impl WindowManager {
     /// Whether an interactive move/resize is in progress.
     pub fn grab_active(&self) -> bool {
         self.grab.is_some()
-    }
-
-    /// The window an interactive move or resize holds.
-    fn grab_window(&self) -> Option<u64> {
-        match self.grab? {
-            PointerGrab::Move { id, .. } | PointerGrab::Resize { id, .. } => Some(id),
-            PointerGrab::StripMove { owner, .. } | PointerGrab::StripResize { owner, .. } => {
-                Some(owner.id)
-            }
-        }
     }
 
     /// The window owning a native move, not a pending client request or resize.
@@ -6018,17 +5917,70 @@ impl WindowManager {
 
     /// GNOME's tile preview while a moved window is over a snap edge:
     /// the dragged window and the area it would fill on release (the
-    /// work area, or one half of it). A strip move shows niri's insert
-    /// hint instead ([`strip_insert_hint`](Self::strip_insert_hint)),
-    /// unless `org.tuna.shell.strip insert-hint` is off.
+    /// work area, or one half of it). A strip move shows a narrow bar
+    /// instead: upright in the gap a new column would take, or across a
+    /// column where the window would join it.
     pub fn tile_preview(&self, state: &State) -> Option<(u64, Rectangle<i32, Logical>)> {
-        if let Some(PointerGrab::StripMove { owner, .. }) = self.grab {
-            if !self.insert_hint || !self.strip_pointer_valid(state, owner) {
+        if let Some(PointerGrab::StripMove {
+            owner,
+            geometry_start,
+            ..
+        }) = self.grab
+        {
+            if !self.strip_pointer_valid(state, owner) {
                 return None;
             }
-            return self
-                .strip_insert_hint(state, owner)
-                .map(|hint| (owner.id, hint));
+            let (remaining, insert) = self.strip_insert_target(owner.id);
+            let drawn = |id: u64| self.geometry(id).map(|g| self.shifted(id, g));
+            let first = |column: &(u64, Vec<u64>)| column.1.first().and_then(|id| drawn(*id));
+            if let StripInsert::Tile { column, tile } = insert {
+                let members = &remaining[column].1;
+                let column_rect = first(&remaining[column])?;
+                let y = match members.get(tile) {
+                    Some(id) => drawn(*id)?.loc.y,
+                    None => {
+                        let last = drawn(*members.last()?)?;
+                        last.loc
+                            .y
+                            .saturating_add(last.size.h)
+                            .saturating_add(self.strip_gap)
+                    }
+                };
+                return Some((
+                    owner.id,
+                    Rectangle::new(
+                        (column_rect.loc.x, y.saturating_sub(self.strip_gap / 2 + 4)).into(),
+                        (column_rect.size.w, 8).into(),
+                    ),
+                ));
+            }
+            let StripInsert::Column(slot) = insert else {
+                return None;
+            };
+            let x = remaining
+                .get(slot)
+                .and_then(|column| first(column).map(|g| g.loc.x))
+                .or_else(|| {
+                    remaining.last().and_then(first).map(|g| {
+                        g.loc
+                            .x
+                            .saturating_add(g.size.w)
+                            .saturating_add(self.strip_gap)
+                    })
+                })
+                .unwrap_or(geometry_start.loc.x);
+            // A narrow insertion bar, never the half-screen snapping area.
+            return Some((
+                owner.id,
+                Rectangle::new(
+                    (
+                        x.saturating_sub(4),
+                        owner.work.loc.y.saturating_add(self.strip_gap),
+                    )
+                        .into(),
+                    (8, (owner.work.size.h - 2 * self.strip_gap).max(1)).into(),
+                ),
+            ));
         }
         if !self.workspace_policy.edge_tiling {
             return None;
@@ -6064,11 +6016,7 @@ impl WindowManager {
     /// layers they hang off paint above windows).
     pub fn placed_popups(&self, state: &State) -> Vec<crate::popup::PlacedPopup> {
         let mut out = Vec::new();
-        for (id, window, geometry) in self.presented_entries() {
-            // A miniature is drawn without its popups.
-            if self.mosaic_stash(id).is_some() {
-                continue;
-            }
+        for (id, window, geometry) in self.visible_entries() {
             let geometry = self.shifted(id, geometry);
             if let Some(surface) = window.wl_surface() {
                 let origin = crate::popup::surface_origin(&surface, geometry.loc);
@@ -6113,64 +6061,19 @@ impl WindowManager {
     /// non-reactive so the drag finds the target beneath).
     pub fn window_at(&self, pos: Point<f64, Logical>) -> Option<u64> {
         let active = self.model.active_workspace();
-        let order = self.presentation_order();
-        let hidden = self.mosaic_hidden_dialogs();
-        let eligible = |id: &u64| {
+        self.presentation_order().into_iter().rev().find(|id| {
             !self.toplevel_dragged(*id)
-                && !hidden.contains(id)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
-                        && self.windows.get(id).is_some_and(|w| !w.minimized)
-                })
-        };
-        order
-            .iter()
-            .rev()
-            .find(|id| {
-                eligible(id)
-                    && !self.mosaic_stash_covered(**id)
-                    && self
-                        .mosaic_stash(**id)
-                        .is_some_and(|(rect, _)| contains(self.shifted(**id, rect), pos))
-            })
-            .copied()
-            .or_else(|| {
-                order.into_iter().rev().find(|id| {
-                    eligible(id)
                         && self.windows.get(id).is_some_and(|w| {
-                            // A stashed window is not drawn at its geometry.
-                            if let Some((slot, _)) = self.mosaic_stash(*id) {
-                                return contains(self.shifted(*id, slot), pos);
+                            if w.minimized {
+                                return false;
                             }
                             let frame = self.shifted(*id, w.geometry);
                             contains(frame, pos) || Self::border_takes_input(w, frame, pos)
                         })
                 })
-            })
-    }
-
-    /// The origin to report for window `id`'s `surface` with an input
-    /// event at `pos`, so that `pos` minus it is the point of the surface
-    /// under the pointer, touch point or tablet tool. That is where the
-    /// surface is: its window rect is the xdg geometry, and the surface
-    /// starts up-left of it by the client-side shadow. A window drawn
-    /// scaled in a Mosaic stash slot undoes the scale instead.
-    pub fn input_origin(
-        &self,
-        id: u64,
-        surface: &WlSurface,
-        pos: Point<f64, Logical>,
-    ) -> Point<f64, Logical> {
-        if let Some((slot, scale)) = self.mosaic_stash(id) {
-            let slot = self.shifted(id, slot).loc.to_f64();
-            let geometry = crate::popup::window_geometry_loc(surface).to_f64();
-            return pos - ((pos - slot).upscale(1.0 / scale) + geometry);
-        }
-        self.windows
-            .get(&id)
-            .map(|window| crate::popup::surface_origin(surface, window.geometry.loc))
-            .unwrap_or_default()
-            .to_f64()
+        })
     }
 
     /// Whether `pos`, outside the rectangle `frame` of `window`, is on
@@ -6336,10 +6239,12 @@ impl WindowManager {
             // An attached modal dialog blocks pointer input to its parent,
             // even where the parent's content is exposed beside the dialog.
             .filter(|id| self.modal_target(*id) == *id)
-            .and_then(|id| self.windows.get(&id).map(|window| (id, window)))
-            .and_then(|(id, window)| {
+            .and_then(|id| self.windows.get(&id))
+            .and_then(|window| {
                 let surface = window.surface.wl_surface()?.into_owned();
-                let origin = self.input_origin(id, &surface, pos);
+                // The window rect is its xdg geometry; the surface origin
+                // sits up-left of it by the client-side shadow.
+                let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
                 // A mapped subsurface whose input region holds the point
                 // takes it, as Mutter picks the topmost surface of the
                 // tree: GTK 4 draws Connections' address popover in a
@@ -6349,15 +6254,15 @@ impl WindowManager {
                 // offload) leave the point to the window as before.
                 if let Some((sub, at)) = smithay::desktop::utils::under_from_surface_tree(
                     &surface,
-                    pos - origin,
-                    (0, 0),
+                    pos,
+                    origin,
                     smithay::desktop::WindowSurfaceType::SUBSURFACE,
                 )
                 .filter(|(under, _)| *under != surface)
                 {
-                    return Some((sub, origin + at.to_f64()));
+                    return Some((sub, at.to_f64()));
                 }
-                Some((surface, origin))
+                Some((surface, (origin.x as f64, origin.y as f64).into()))
             });
         (target, Some(under))
     }
@@ -6562,12 +6467,6 @@ impl WindowManager {
         target: Option<u64>,
         now: std::time::Instant,
     ) {
-        // Focus brings a miniature forward and puts another in the slot
-        // under the pointer, which would be focused next, without end. It
-        // takes a press.
-        if target.is_some_and(|id| self.mosaic_stash(id).is_some()) {
-            return;
-        }
         let focused = self.model.focused();
         match self.focus_policy.focus_mouse_mode(target, focused) {
             crate::focus_policy::Enter::Focus { id, auto_raise } => {
@@ -6997,8 +6896,8 @@ impl WindowManager {
             .filter(|id| self.modal_target(*id) == *id)?;
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
-        let origin = self.input_origin(id, &surface, pos);
-        Some((surface, origin))
+        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+        Some((surface, origin.to_f64()))
     }
 
     /// A touch begin is a primary press for focus
@@ -8106,7 +8005,6 @@ impl WindowManager {
             WindowAction::ToggleTiledBottomRight => {
                 self.toggle_tiled(state, id, TileSide::BottomRight)
             }
-            WindowAction::ToggleMosaicFloat => self.toggle_mosaic_float(state, id),
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }
@@ -9359,12 +9257,6 @@ impl WindowManager {
             self.relayout_strip(state);
         }
         true
-    }
-
-    /// Apply `org.tuna.shell.strip insert-hint` (niri's `insert-hint`
-    /// `off`). Returns whether it changed.
-    pub fn set_insert_hint(&mut self, on: bool) -> bool {
-        std::mem::replace(&mut self.insert_hint, on) != on
     }
 
     /// Apply `org.tuna.shell.strip default-column-width`: the work-area
@@ -11146,7 +11038,6 @@ impl WindowManager {
             .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
             .collect();
         self.remap_strip_offsets(&indices);
-        self.remap_mosaic(&indices);
         self.remap_mosaic_homes(&indices);
         self.detach_strip_column(id);
         true
@@ -12751,21 +12642,21 @@ impl WindowManager {
             {
                 continue;
             }
-            let window = self
+            let origin = self
                 .windows
-                .iter()
-                .find(|(_, w)| w.surface.wl_surface().is_some_and(|s| *s == surface))
-                .map(|(id, _)| *id);
-            let pos = match window {
-                Some(id) => self.surface_point(id, &surface, local),
-                None => crate::layer::layer_layout(state)
-                    .into_iter()
-                    .find(|(s, _, _)| *s == surface)
-                    .map(|(_, (x, y), _)| Point::from((f64::from(x), f64::from(y))) + local),
-            };
-            let Some(pos) = pos else {
+                .values()
+                .find(|w| w.surface.wl_surface().is_some_and(|s| *s == surface))
+                .map(|w| crate::popup::surface_origin(&surface, w.geometry.loc))
+                .or_else(|| {
+                    crate::layer::layer_layout(state)
+                        .into_iter()
+                        .find(|(s, _, _)| *s == surface)
+                        .map(|(_, (x, y), _)| Point::from((x, y)))
+                });
+            let Some(origin) = origin else {
                 continue;
             };
+            let pos = origin.to_f64() + local;
             let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
             self.pointer_motion(state, pos, time);
         }
@@ -12837,16 +12728,7 @@ impl WindowManager {
             })
     }
 
-    /// The origin of `surface` for an event at the pointer's position.
     fn surface_origin_of(&self, state: &State, surface: &WlSurface) -> Point<f64, Logical> {
-        if self.mosaic_stashed_surface(surface) {
-            // Scaled in its slot: the origin the last pick reported.
-            if let (Some((picked, origin)), _) = self.pointer_pick(state, self.pointer_pos) {
-                if picked == *surface {
-                    return origin;
-                }
-            }
-        }
         self.constrained_surface_geometry(state, surface)
             .map(|(origin, _)| origin)
             .unwrap_or_default()
@@ -12896,7 +12778,6 @@ impl WindowManager {
     /// Active constraints and eligible pending constraints own the next
     /// motion before native barriers. Ineligible persistent registrations
     /// can later reactivate; they do not permanently swallow corner input.
-    /// A miniature in Mosaic's stash holds none (see `constrain`).
     pub fn pointer_constraint_owns_motion(&self, state: &State) -> bool {
         use smithay::wayland::pointer_constraints::with_pointer_constraint;
         let Some(pointer) = self.pointer.as_ref() else {
@@ -12905,9 +12786,7 @@ impl WindowManager {
         let Some(surface) = pointer.current_focus() else {
             return false;
         };
-        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some())
-            || self.mosaic_stashed_surface(&surface)
-        {
+        if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
             return false;
         }
         let mut owns_motion = false;
@@ -12936,17 +12815,6 @@ impl WindowManager {
             return Some(pos);
         };
         if !with_pointer_constraint(&surface, pointer, |constraint| constraint.is_some()) {
-            return Some(pos);
-        }
-        // Mutter gives a constraint to the focused window alone, which is
-        // never in Mosaic's stash; the regions are full size there, and
-        // would hold the pointer somewhere the miniature is not.
-        if self.mosaic_stashed_surface(&surface) {
-            with_pointer_constraint(&surface, pointer, |constraint| {
-                if let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) {
-                    constraint.deactivate();
-                }
-            });
             return Some(pos);
         }
         let mut position = Some(pos);

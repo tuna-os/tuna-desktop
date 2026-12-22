@@ -248,8 +248,6 @@ def gap_after_move(gap, step):
 
 
 STRIP_GAP = 16
-INSERT_HINT = 300
-OUTPUT_WIDTH = 1280
 
 
 def column_stack(found, top, bottom, *, width, full, y):
@@ -317,18 +315,6 @@ def strip_insert(columns, x, y, *, gap=STRIP_GAP):
         if inside is not None and nearest[0] > inside[0]:
             return ('tile', over, inside[1])
     return ('column', nearest[1])
-
-
-def insert_hint_x(columns, slot, *, gap=STRIP_GAP):
-    """niri 26.04 `insert_hint_area` for a new column at `slot`: beside the
-    first or last column, else over the gap, at least half on the output."""
-    if slot == 0:
-        x = columns[0][0][0] - gap - INSERT_HINT
-    elif slot == len(columns):
-        x = columns[-1][0][0] + columns[-1][0][2] + gap
-    else:
-        x = columns[slot][0][0] - gap // 2 - INSERT_HINT // 2
-    return max(-INSERT_HINT // 2, min(x, OUTPUT_WIDTH - INSERT_HINT // 2))
 
 
 def colored_frame(image, rect, color):
@@ -1032,10 +1018,9 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         def after_beta(sample, found):
             preview = sample['inventory']['state']['tile_preview'] or {}
             bar = preview.get('rect', [])
-            hint = insert_hint_x(remaining_columns(sample, found, 'alpha'),
-                                 drop_slot(sample, found, 'alpha', 'beta') + 1)
+            beta_now = found['beta']['rect']
             return (preview.get('window') == found['alpha']['id'] and len(bar) == 4
-                    and bar[2] == INSERT_HINT and bar[0] == hint)
+                    and bar[2] == 8 and bar[0] == beta_now[0] + beta_now[2] + STRIP_GAP - 4)
         ready('scroll', extra=after_beta)
         # A real second button must not replace the initiating owner.
         button(True, 'right')
@@ -1067,10 +1052,8 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
         def before_beta(sample, found):
             preview = sample['inventory']['state']['tile_preview'] or {}
             bar = preview.get('rect', [])
-            hint = insert_hint_x(remaining_columns(sample, found, 'alpha'),
-                                 drop_slot(sample, found, 'alpha', 'beta'))
             return (preview.get('window') == found['alpha']['id'] and len(bar) == 4
-                    and bar[2] == INSERT_HINT and bar[0] == hint)
+                    and bar[2] == 8 and bar[0] == found['beta']['rect'][0] - 4)
         held = ready('scroll', extra=before_beta)
         # This observed insertion would change [Beta, A, ...] on release.
         # Cancellation must instead preserve every original canonical rectangle.
@@ -1270,9 +1253,8 @@ def prove_installed_strip(qmp, agent, reconnect, out, image, read_ppm, record, *
             capture(label, terminal, 'delta')
             final = windows(terminal, original, edge=True)
             bar = terminal['inventory']['state']['tile_preview']['rect']
-            columns = remaining_columns(terminal, final, 'alpha')
-            after = drop_slot(terminal, final, 'alpha', 'delta') + 1
-            if after != len(columns) or bar[0] != insert_hint_x(columns, after):
+            delta_rect = final['delta']['rect']
+            if bar[0] != delta_rect[0] + delta_rect[2] + 16 - 4:
                 raise RuntimeError('actual stationary insertion is not after Delta')
             button(False)
             returned = ready('scroll', terminal, extra=lambda sample, found:

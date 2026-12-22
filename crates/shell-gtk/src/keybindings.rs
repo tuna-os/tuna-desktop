@@ -783,8 +783,7 @@ impl Action {
                 | W::ToggleTiledTopLeft
                 | W::ToggleTiledTopRight
                 | W::ToggleTiledBottomLeft
-                | W::ToggleTiledBottomRight
-                | W::ToggleMosaicFloat,
+                | W::ToggleTiledBottomRight,
             ) => tuna_shell_control::GRAB_IGNORE_AUTOREPEAT,
             _ => 0,
         }

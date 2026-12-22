@@ -92,8 +92,8 @@ impl WindowManager {
         }
         let window = self.windows.get(&id)?;
         let surface = window.surface.wl_surface()?.into_owned();
-        let origin = self.input_origin(id, &surface, pos);
-        Some((surface, origin))
+        let origin = crate::popup::surface_origin(&surface, window.geometry.loc);
+        Some((surface, origin.to_f64()))
     }
 
     /// A tip press: what a primary click at `pos` does to focus. Returns

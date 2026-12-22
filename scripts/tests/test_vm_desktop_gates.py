@@ -659,7 +659,7 @@ HUNG_APP = "org.tuna.VmGates.nab.hung"
 HUNG = {"id": 7, "app_id": HUNG_APP, "rect": [280, 206, 720, 420], "buffer_rect": [266, 194, 748, 448],
         "x11_window_id": None}
 CLOSE_LAYER = {"namespace": "tuna-close-dialog", "rect": HUNG["rect"]}
-# Origins leave out the ancestors' padding, as GTK 4.22 reports them.
+# The card's reported origin leaves out its 24 px padding, as GTK reports it.
 CLOSE_NODES = [
     {"role": "alert", "name": f"\u201c{HUNG_APP}\u201d Is Not Responding", "extents": [100, 110, 520, 200]},
     {"role": "label", "name": f"\u201c{HUNG_APP}\u201d Is Not Responding", "extents": [0, 0, 472, 40]},
@@ -703,15 +703,6 @@ class CloseDialog(unittest.TestCase):
                          (280 + 100 + 24 + 115, 206 + 110 + 200 - 24 - 22))
         self.assertEqual(gates.close_dialog_point(CLOSE_NODES, self.up, HUNG_APP, "Wait"),
                          (280 + 100 + 24 + 242 + 115, 206 + 110 + 200 - 24 - 22))
-        # GTK 4.14 reports each content box: past the card's 24 px and the
-        # button's own 12x9 px padding. The place clicked is the same.
-        older = [{**n, "extents": [n["extents"][0] + dx, n["extents"][1] + dy, *n["extents"][2:]]}
-                 for n, (dx, dy) in zip(CLOSE_NODES, [(24, 24), (124, 134), (136, 149), (136, 149), (136, 149),
-                                                      (136, 149)])]
-        for name in ("Force Quit", "Wait"):
-            with self.subTest(gtk_4_14=name):
-                self.assertEqual(gates.close_dialog_point(older, self.up, HUNG_APP, name),
-                                 gates.close_dialog_point(CLOSE_NODES, self.up, HUNG_APP, name))
         off = scene(layers=[{**CLOSE_LAYER, "rect": [900, 206, 720, 420]}])
         with self.assertRaises(gates.GateError):
             gates.close_dialog_point(CLOSE_NODES, off, HUNG_APP, "Wait")

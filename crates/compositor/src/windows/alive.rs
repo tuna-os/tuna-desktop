@@ -307,10 +307,9 @@ impl WindowManager {
     }
 
     /// Where `id`'s dialog belongs: over its frame on the output it
-    /// overlaps most, or nowhere while the window is off screen or only a
-    /// miniature in Mosaic's stash.
+    /// overlaps most, or nowhere while the window is off screen.
     fn close_dialog_placement(&self, state: &State, id: u64) -> Option<Placement> {
-        if self.overview_open || self.mosaic_stash(id).is_some() {
+        if self.overview_open {
             return None;
         }
         let (_, _, geometry) = self

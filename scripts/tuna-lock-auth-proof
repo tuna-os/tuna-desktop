@@ -1265,10 +1265,9 @@ xdotool key Return
 twait "$m" "answer service=smartcard step=1" 10 >/dev/null || fail L-CHOICE-LIST "the certificate was not sent"
 twait "$m" "query service=smartcard step=2 secret=true question=PIN for PIV_II" 20 >/dev/null ||
     fail L-CHOICE-LIST "the PIN was not asked for after the certificate"
-if [ "$(gdm_calls '.member == "SelectChoice"')" != 1 ] ||
-    [ "$(gdm_calls '.member == "SelectChoice" and .args == ["gdm-smartcard", "cert-2"] and .outcome == "ok" and .detail.choice == "cert-2"')" != 1 ]; then
+[ "$(gdm_calls '.member == "SelectChoice"')" = 1 ] &&
+    [ "$(gdm_calls '.member == "SelectChoice" and .args == ["gdm-smartcard", "cert-2"] and .outcome == "ok" and .detail.choice == "cert-2"')" = 1 ] ||
     fail L-CHOICE-LIST "GDM did not get SelectChoice(gdm-smartcard, cert-2) exactly once"
-fi
 still_locked 0.5 || fail L-CHOICE-LIST "choosing a certificate unlocked the session"
 dump L-4-pin
 shot L-4-pin

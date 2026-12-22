@@ -522,10 +522,9 @@ GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
 ## Measuring evidence uploads
 
 [`scripts/ci-evidence-measure`](../scripts/ci-evidence-measure) compares `ci`
-before and after a change: job-minutes per day and per run, jobs per run, peak
-concurrent job slots, job queue wait (p50 and p90, from a job's creation to its
-start), wall critical path, failure rate and upload wall time, overall and by
-event, plus the slowest upload steps. It only reads the API. By default it
+before and after a change: job-minutes per day, jobs per run, peak concurrent
+job slots, wall critical path, failure rate and upload wall time, overall and
+by event, plus the slowest upload steps. It only reads the API. By default it
 compares the 7 days on each side of 2026-12-22T05:22:51Z, when uploads of
 already-compressed files stopped being compressed again
 ([#2103](https://github.com/tuna-os/tuna-desktop/issues/2103)). Until the
@@ -533,23 +532,15 @@ second window ends (2026-12-29T05:22:51Z) the report is labelled `PARTIAL`.
 
 [`ci-evidence-measure.yml`](../.github/workflows/ci-evidence-measure.yml) runs
 it on demand, from the default branch only. The report goes to the run summary
-and the `ci-evidence-measure` artifact; `post=true` also comments it on #2103,
-or on [#2144](https://github.com/tuna-os/tuna-desktop/issues/2144) with
-`issue=2144`.
+and the `ci-evidence-measure` artifact; `post=true` also comments it on #2103.
 
 ```sh
 gh workflow run ci-evidence-measure.yml --ref main
 gh workflow run ci-evidence-measure.yml --ref main -f post=true
-# The job folding of #2144:
-gh workflow run ci-evidence-measure.yml --ref main -f split=2026-12-22T06:22:24Z -f issue=2144 -f post=true
 # Or locally:
 GH_TOKEN=$(gh auth token) python3 scripts/ci-evidence-measure \
   --repo tuna-os/tuna-desktop --out /tmp/ci-evidence
 ```
-
-The #2144 split is the merge of PR
-[#2236](https://github.com/tuna-os/tuna-desktop/pull/2236). Its 7-day window
-ends 2026-12-29T06:22:24Z; a report from before then is `PARTIAL`.
 
 `GITHUB_TOKEN` has a limited hourly request budget, shared by every workflow
 here, so the jobs of at most 200 runs per window are read (`--max-job-runs`).

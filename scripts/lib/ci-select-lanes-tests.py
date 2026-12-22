@@ -206,17 +206,12 @@ class Selection(unittest.TestCase):
 
     def test_owned_paths_run_their_lane_without_rotation(self):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
-        for path in ("crates/compositor/src/windows.rs",
-                     "crates/compositor/src/wm_preferences.rs",
-                     "crates/compositor/tests/windows.rs",
-                     "crates/compositor/src/dnd_overview.rs",
+        for path in ("crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
                      "crates/compositor/src/mosaic_layout.rs",
                      "crates/compositor/src/windows/mosaic.rs",
                      "crates/compositor/tests/data_device.rs"):
             self.assertIn("desktop-proofs", pr(path), path)
-        # Its nested proof (G-MOSAIC-FLOAT and the other gates) runs there.
-        self.assertIn("gtk-shell", pr("crates/compositor/src/windows/mosaic.rs"))
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).

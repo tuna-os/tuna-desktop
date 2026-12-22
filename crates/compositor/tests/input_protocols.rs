@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use smithay::input::keyboard::xkb;
 
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
-use smithay::utils::{Logical, Point, Rectangle};
+use smithay::utils::{Logical, Point};
 use tuna_compositor::motion_coalesce::MotionCoalescer;
 use tuna_compositor::windows::{ManagerInput, WindowManager};
 use tuna_compositor::TestCompositor;
@@ -31,7 +31,6 @@ use wayland_protocols::wp::{
         zwp_locked_pointer_v1::{self, ZwpLockedPointerV1},
         zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
     },
-    pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
     relative_pointer::zv1::client::{
         zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
         zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
@@ -100,8 +99,6 @@ struct Client {
     ime_rectangles: Vec<(i32, i32, i32, i32)>,
     /// Relative motion received (dx, dy).
     relative: Vec<(f64, f64)>,
-    warp: Option<WpPointerWarpV1>,
-    pointer_enter_serial: u32,
     pointer_entered: bool,
     pointer_local: Option<(f64, f64)>,
     layer_shell: Option<ZwlrLayerShellV1>,
@@ -148,7 +145,6 @@ impl Dispatch<WlRegistry, ()> for Client {
                 "zwp_pointer_constraints_v1" => {
                     state.constraints = Some(registry.bind(name, 1, qh, ()))
                 }
-                "wp_pointer_warp_v1" => state.warp = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -209,12 +205,10 @@ impl Dispatch<WlPointer, ()> for Client {
     ) {
         match event {
             wl_pointer::Event::Enter {
-                serial,
                 surface_x,
                 surface_y,
                 ..
             } => {
-                state.pointer_enter_serial = serial;
                 state.pointer_entered = true;
                 state.pointer_local = Some((surface_x, surface_y));
             }
@@ -413,7 +407,6 @@ wayland_client::delegate_noop!(Client: ignore ZwpVirtualKeyboardManagerV1);
 wayland_client::delegate_noop!(Client: ignore ZwpVirtualKeyboardV1);
 wayland_client::delegate_noop!(Client: ignore ZwpRelativePointerManagerV1);
 wayland_client::delegate_noop!(Client: ignore ZwpPointerConstraintsV1);
-wayland_client::delegate_noop!(Client: ignore WpPointerWarpV1);
 wayland_client::delegate_noop!(Client: ignore WlRegion);
 wayland_client::delegate_noop!(Client: ignore ZwlrLayerShellV1);
 impl Dispatch<ZwpLockedPointerV1, ()> for Client {
@@ -681,17 +674,6 @@ fn popover_caret_reaches_the_bridge_globally(scale: f64) {
         ime.client.ime_rectangles.last().copied(),
         Some((origin.x + 5, origin.y + 6, 1, 15)),
         "the caret is the popover's origin plus its surface-local rectangle"
-    );
-    // The bridge's candidate popup is tracked there too but shows nothing:
-    // the state report lists only the popover.
-    let (toplevel, _) = manager.visible_windows().remove(0);
-    let root = toplevel.toplevel().unwrap().wl_surface().clone();
-    let placed = tuna_compositor::popup::placed_popups(&root, window, true);
-    assert!(placed.iter().any(|p| p.rect.is_empty()));
-    let reported = tuna_compositor::popup::reported_popups(&root, window, true);
-    assert_eq!(
-        reported.iter().map(|p| p.rect).collect::<Vec<_>>(),
-        [Rectangle::new(origin, (100, 50).into())]
     );
 }
 
@@ -1048,154 +1030,6 @@ fn focused_real_constraints_own_motion_before_native_pressure_accumulates() {
             .1
             .is_some());
     }
-}
-
-/// Two fixed 1300x700 windows of one client on a 1280x800 output with
-/// Mosaic on: `(front, stashed)`, each its id and surface.
-#[allow(clippy::type_complexity)]
-fn mosaic_pair(
-    comp: &mut TestCompositor,
-    manager: &mut WindowManager,
-    app: &mut Peer,
-) -> ((u64, WlSurface), (u64, WlSurface)) {
-    let mut windows = Vec::new();
-    for _ in 0..2 {
-        let qh = app.queue.handle();
-        let compositor = app.client.compositor.as_ref().unwrap();
-        let surface = compositor.create_surface(&qh, ());
-        let wm = app.client.wm.as_ref().unwrap();
-        let xdg = wm.get_xdg_surface(&surface, &qh, ());
-        let toplevel = xdg.get_toplevel(&qh, ());
-        toplevel.set_min_size(1300, 700);
-        toplevel.set_max_size(1300, 700);
-        surface.commit();
-        std::mem::forget((xdg, toplevel));
-        pump(comp, manager, &mut [app]);
-        let id = manager.model().focused().expect("a new window has focus");
-        assert!(manager.resize_window(id, 1300, 700));
-        windows.push((id, surface));
-    }
-    manager.set_mosaic(true);
-    pump(comp, manager, &mut [app]);
-    let front = windows.pop().unwrap();
-    let stashed = windows.pop().unwrap();
-    assert!(manager.mosaic_stash(front.0).is_none());
-    assert!(manager.mosaic_stash(stashed.0).is_some());
-    (front, stashed)
-}
-
-/// Mosaic (#1722): a miniature in the stash cannot lock or confine the
-/// pointer, a constraint held in front ends when its window is stashed,
-/// and relative motion leaves the pointer's place in the client alone.
-#[test]
-fn mosaic_miniatures_hold_no_pointer_constraint() {
-    for locked in [true, false] {
-        let mut comp = TestCompositor::new();
-        comp.state.set_output_size(1280, 800);
-        let mut manager = comp.window_manager();
-        let mut app = connect(&mut comp);
-        pump(&mut comp, &mut manager, &mut [&mut app]);
-        let ((front, _), (stashed, surface)) = mosaic_pair(&mut comp, &mut manager, &mut app);
-        let qh = app.queue.handle();
-        let pointer = app.client.pointer.clone().unwrap();
-        let constraints = app.client.constraints.clone().unwrap();
-        let _lock = locked.then(|| {
-            constraints.lock_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ())
-        });
-        let _confinement = (!locked).then(|| {
-            constraints.confine_pointer(&surface, &pointer, None, Lifetime::Persistent, &qh, ())
-        });
-        let _relative = app
-            .client
-            .relative_manager
-            .as_ref()
-            .unwrap()
-            .get_relative_pointer(&pointer, &qh, ());
-        surface.commit();
-        let (slot, scale) = manager.mosaic_stash(stashed).unwrap();
-        let at = slot.loc.to_f64() + Point::from((100.0, 60.0));
-        let motion = |comp: &mut TestCompositor, manager: &mut WindowManager, pos, time| {
-            manager.on_input(&mut comp.state, ManagerInput::Motion { pos, time });
-        };
-        motion(&mut comp, &mut manager, at, 1);
-        pump(&mut comp, &mut manager, &mut [&mut app]);
-        let local = app.client.pointer_local.expect("the miniature is entered");
-        assert!((local.0 - 100.0 / scale).abs() < 0.01, "{local:?}");
-        assert!((local.1 - 60.0 / scale).abs() < 0.01, "{local:?}");
-        assert!(!manager.pointer_constraint_owns_motion(&comp.state));
-
-        let next = at + Point::from((10.0, 0.0));
-        motion(&mut comp, &mut manager, next, 2);
-        manager.on_input(
-            &mut comp.state,
-            ManagerInput::RelativeMotion {
-                delta: (10.0, 0.0).into(),
-                delta_unaccel: (10.0, 0.0).into(),
-                utime: 2000,
-            },
-        );
-        pump(&mut comp, &mut manager, &mut [&mut app]);
-        assert_eq!(manager.pointer_pos(), next, "nothing holds the pointer");
-        assert_eq!(app.client.locked_events + app.client.confined_events, 0);
-        assert_eq!(app.client.relative, [(10.0, 0.0)]);
-        let local = app.client.pointer_local.unwrap();
-        assert!((local.0 - 110.0 / scale).abs() < 0.01, "{local:?}");
-
-        // In front the same constraint works; stashed again it ends.
-        assert!(manager.focus(&mut comp.state, Some(stashed)));
-        manager.reconcile(&mut comp.state);
-        manager.repick_pointer_window(&mut comp.state);
-        pump(&mut comp, &mut manager, &mut [&mut app]);
-        let middle: Point<f64, Logical> = (640.0, 300.0).into();
-        for time in 3..6 {
-            motion(&mut comp, &mut manager, middle, time);
-        }
-        pump(&mut comp, &mut manager, &mut [&mut app]);
-        assert_eq!(app.client.locked_events + app.client.confined_events, 1);
-        assert!(manager.pointer_constraint_owns_motion(&comp.state));
-        assert!(manager.focus(&mut comp.state, Some(front)));
-        manager.reconcile(&mut comp.state);
-        assert!(manager.mosaic_stash(stashed).is_some());
-        assert!(!manager.pointer_constraint_owns_motion(&comp.state));
-        let away = middle + Point::from((50.0, 50.0));
-        motion(&mut comp, &mut manager, away, 7);
-        pump(&mut comp, &mut manager, &mut [&mut app]);
-        assert_eq!(manager.pointer_pos(), away);
-        assert!(app.client.unlocked_events + app.client.unconfined_events > 0);
-    }
-}
-
-/// Mosaic (#1722): a pointer warp names a point of the client's surface;
-/// for a miniature that is the matching point of its slot.
-#[test]
-fn mosaic_pointer_warp_lands_on_the_miniature() {
-    let mut comp = TestCompositor::new();
-    comp.state.set_output_size(1280, 800);
-    let mut manager = comp.window_manager();
-    let mut app = connect(&mut comp);
-    pump(&mut comp, &mut manager, &mut [&mut app]);
-    let (_, (stashed, surface)) = mosaic_pair(&mut comp, &mut manager, &mut app);
-    let (slot, scale) = manager.mosaic_stash(stashed).unwrap();
-    let pos = slot.loc.to_f64() + Point::from((20.0, 20.0));
-    manager.on_input(&mut comp.state, ManagerInput::Motion { pos, time: 1 });
-    pump(&mut comp, &mut manager, &mut [&mut app]);
-    assert!(app.client.pointer_entered);
-
-    let pointer = app.client.pointer.clone().unwrap();
-    app.client.warp.as_ref().unwrap().warp_pointer(
-        &surface,
-        &pointer,
-        650.0,
-        350.0,
-        app.client.pointer_enter_serial,
-    );
-    pump(&mut comp, &mut manager, &mut [&mut app]);
-    let at = manager.pointer_pos() - slot.loc.to_f64();
-    assert!((at.x - 650.0 * scale).abs() < 0.01, "{at:?}");
-    assert!((at.y - 350.0 * scale).abs() < 0.01, "{at:?}");
-    let local = app.client.pointer_local.unwrap();
-    assert!((local.0 - 650.0).abs() < 0.01, "{local:?}");
-    assert!((local.1 - 350.0).abs() < 0.01, "{local:?}");
 }
 
 /// Real layer protocol, nonzero global origin, committed constraint

@@ -147,19 +147,15 @@ VM_REFERENCES = [
 # surfaces on new outputs, colord devices, monitor and area casts,
 # DisplayConfig) is proven only on vkms by the hotplug lane (#203).
 CODE_OWNED = [
-    # Scroll-mode layout and client DnD's Wayland integration tests emit
-    # ledger assertions in the desktop-proofs lane.
-    ("crates/compositor/src/windows.rs", ["desktop-proofs"]),
-    ("crates/compositor/src/wm_preferences.rs", ["desktop-proofs"]),
-    ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
+    # Scroll-mode client DnD's Wayland integration tests emit ledger
+    # assertions in the desktop-proofs lane.
     ("crates/compositor/src/dnd_overview.rs", ["desktop-proofs"]),
     ("crates/compositor/src/runtime.rs", ["desktop-proofs", "drm-smoke"]),
     ("crates/compositor/tests/data_device.rs", ["desktop-proofs"]),
     # G-MOSAIC-OUTPUTS, G-MOSAIC-HOTPLUG (#2036): Mosaic on several outputs.
     # G-MOSAIC-LRU (#2037): the least recently used window shrinks first.
-    # scripts/tuna-mosaic-proof's gates (G-MOSAIC-FLOAT, #2038) in gtk-shell.
     ("crates/compositor/src/mosaic_layout.rs", ["desktop-proofs"]),
-    ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs", "gtk-shell"]),
+    ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
     ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
     ("crates/compositor/src/buffer_upload.rs", ["drm-smoke"]),
