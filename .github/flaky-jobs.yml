@@ -12,6 +12,9 @@
 #
 # The first entries are the candidates of tuna-os/ci's rerun audit (run
 # 50565464170, 7 days to 2026-12-20).
+#
+# #2112 tracks all four of them and stays open until each is gone from this
+# list or names an issue of its own.
 
 # Recovered by rerun 10 times. It only reads other jobs' results, so this
 # entry counts only when it fails with none of them red.
