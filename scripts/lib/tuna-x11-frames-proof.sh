@@ -209,6 +209,12 @@ for x11f_tool in Xwayland xclock xeyes xev xprop xwininfo; do
 done
 cstate '.x11_display != null' "xwayland" 30 || fail G-X11-FRAME "XWayland never came up"
 X11F_DISPLAY="$(jq -r '.x11_display' "$CSTATE")"
+# The display may only be reserved: its first client starts Xwayland, and
+# the window manager holds the XSETTINGS selection for a moment while it
+# comes up. gsd-xsettings, started below, exits when it finds an owner, so
+# another client brings the display up first.
+DISPLAY="$X11F_DISPLAY" timeout 30 xprop -root >/dev/null 2>&1 || true
+cstate '.x11_ready' "X11 window manager" 30 || fail G-X11-FRAME "the X11 window manager never started"
 x11f_mark="$(wc -c <"$LOG")"
 # The header bars read button-layout and the title-bar click actions as
 # XSETTINGS (Gtk/DecorationLayout, Gtk/Titlebar*Click). Like Mutter, the
@@ -745,6 +751,8 @@ cstate ".focused_windowed_fullscreen and .focused_rect == $x11f_column" "X11 win
 xdotool key super+ctrl+shift+f
 x11f_until 5 x11f_state_lacks "$x11f_frame" _NET_WM_STATE_FULLSCREEN ||
     fail G-SCROLL-X11 "a second Super+Ctrl+Shift+F left the X11 column _NET_WM_STATE_FULLSCREEN"
+cstate "(.focused_windowed_fullscreen | not) and .focused == $x11f_xev and .focused_rect == $x11f_column" "X11 windowed fullscreen off" 5 ||
+    fail G-SCROLL-X11 "leaving windowed fullscreen did not keep the X11 column at $x11f_column: $(jq -c '{focused_windowed_fullscreen, focused, focused_rect}' "$CSTATE")"
 xdotool key super+shift+t
 cstate ".session_mode == \"gnome\" and (.windows[] | select(.id == $x11f_xev) | .rect == [$x11f_xev_rect])" "X11 window floating again" 10 ||
     fail G-SCROLL-X11 "Super+Shift+T did not return the X11 window to its floating rectangle"
