@@ -1612,12 +1612,14 @@ impl WindowManager {
     /// overview (#54). Excludes verified launcher windows (#1686).
     pub fn overview_windows(&self) -> Vec<crate::overview::OverviewWindow> {
         let parents = self.transient_parents();
+        let depths = self.mosaic_paint_order(&parents);
         self.stacking
             .iter()
             .filter(|id| !self.is_launcher_family(**id, &parents))
             .filter_map(|id| {
                 let entry = self.model.window(*id)?;
                 let window = self.windows.get(id)?;
+                let (drawn, shown) = self.mosaic_desktop_place(*id, &parents)?;
                 Some(crate::overview::OverviewWindow {
                     id: *id,
                     // A sticky window sits on whichever workspace shows.
@@ -1627,6 +1629,9 @@ impl WindowManager {
                         entry.workspace
                     },
                     geometry: window.geometry,
+                    drawn,
+                    shown,
+                    depth: depths.iter().position(|other| other == id)?,
                 })
             })
             .collect()

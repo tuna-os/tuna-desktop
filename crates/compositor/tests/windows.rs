@@ -12060,6 +12060,76 @@ fn mosaic_dialog_waits_with_its_stashed_parent_and_brings_it_forward() {
     assert_eq!(f.manager.window_at(center.into()), Some(dialog));
 }
 
+/// Mosaic (#1722): the overview opens from and closes to what the desktop
+/// shows. A miniature glides between its slot and its preview, stacked where
+/// the desktop paints it, and its hidden dialog fades in over it.
+#[test]
+fn mosaic_overview_glides_miniatures_between_their_slot_and_preview() {
+    use tuna_compositor::overview::{layout, stack_active_previews, transition};
+    let output = smithay::utils::Rectangle::new((0, 0).into(), (1280, 800).into());
+    let (mut f, _, _) = mosaic_two_overflowing((1300, 200), (1300, 200));
+    let (front, stashed) = (f.id_a, f.id_b);
+    let (dialog, _keep) = map_dialog_of(&mut f, stashed, false);
+    assert!(f.manager.focus(&mut f.comp.state, Some(front)));
+    f.manager.reconcile(&mut f.comp.state);
+    let slot = f.manager.mosaic_stash(stashed).unwrap().0;
+    let real = f.manager.geometry(stashed).unwrap();
+
+    let windows = f.manager.overview_windows();
+    // The resting overview, the thumbnails and screenshots use the real size.
+    let listed = windows.iter().find(|w| w.id == stashed).unwrap();
+    assert_eq!(listed.geometry, real);
+    let open = layout(output, 32, &[0], 0, &windows);
+    let frame = |p: f64| {
+        let mut frame = transition(&open, p, output, 32, &windows);
+        stack_active_previews(&mut frame, &windows);
+        frame.previews.retain(|preview| preview.active);
+        frame.previews
+    };
+    let order = |p: f64| {
+        frame(p)
+            .iter()
+            .map(|preview| preview.id)
+            .collect::<Vec<_>>()
+    };
+    let find = |p: f64, id: u64| frame(p).into_iter().find(|preview| preview.id == id);
+
+    // The first frame is the desktop: the miniature above the front window,
+    // in its slot, without its dialog.
+    assert_eq!(order(0.0), [front, stashed]);
+    let start = find(0.0, stashed).unwrap();
+    assert_eq!(start.rect, slot);
+    assert_eq!(start.exact, slot.to_f64());
+    assert_eq!(start.alpha, 1.0);
+    let scale = f64::from(slot.size.w) / f64::from(real.size.w);
+    assert!((start.scale - scale).abs() < 1e-9, "{}", start.scale);
+    let ahead = find(0.0, front).unwrap();
+    assert_eq!(ahead.rect, f.manager.geometry(front).unwrap());
+
+    // On the way the dialog fades in, from over the miniature.
+    assert_eq!(order(0.01), [front, stashed, dialog]);
+    let fading = find(0.01, dialog).unwrap();
+    assert!((fading.alpha - 0.01).abs() < 1e-6, "{}", fading.alpha);
+    assert!(fading.rect.size.w < f.manager.geometry(dialog).unwrap().size.w / 2);
+    assert!(fading.rect.loc.y > 700, "{:?}", fading.rect);
+    assert_eq!(transition(&open, 1.0, output, 32, &windows), open);
+
+    // Under a maximized window the miniature starts below it.
+    assert!(f.manager.set_maximized(&mut f.comp.state, front, true));
+    f.manager.reconcile(&mut f.comp.state);
+    let windows = f.manager.overview_windows();
+    let open = layout(output, 32, &[0], 0, &windows);
+    let mut start = transition(&open, 0.0, output, 32, &windows);
+    stack_active_previews(&mut start, &windows);
+    let start: Vec<_> = start
+        .previews
+        .iter()
+        .map(|preview| (preview.id, preview.rect))
+        .collect();
+    assert_eq!(start[0], (stashed, slot));
+    assert_eq!(start[1].0, front);
+}
+
 /// Mosaic (#1722): clicking the miniature of a window blocked by a modal
 /// dialog focuses the dialog and brings both forward.
 #[test]

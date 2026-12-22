@@ -430,7 +430,7 @@ impl WindowManager {
     /// The floating dialogs (at any depth) of stashed windows. They wait
     /// with their parent, neither drawn nor taking input: a full-size
     /// dialog over a miniature would belong to nothing on screen.
-    pub(super) fn mosaic_hidden_dialogs(&self) -> HashSet<u64> {
+    pub(crate) fn mosaic_hidden_dialogs(&self) -> HashSet<u64> {
         let stashed: HashSet<u64> = self
             .mosaic
             .outputs
@@ -452,6 +452,59 @@ impl WindowManager {
         );
         hidden.retain(|id| !stashed.contains(id));
         hidden
+    }
+
+    /// The stashed window dialog `id` waits hidden with, if it does.
+    fn mosaic_waits_for(&self, id: u64, parents: &HashMap<u64, u64>) -> Option<u64> {
+        if self.mosaic_stash(id).is_some() || self.window_layout(id) != Some(WindowLayout::Floating)
+        {
+            return None;
+        }
+        crate::transient_family::ancestors(id, parents)
+            .into_iter()
+            .find(|parent| self.mosaic_stash(*parent).is_some())
+            .filter(|_| self.mosaic_hidden_dialogs().contains(&id))
+    }
+
+    /// Where the desktop has window `id`, and whether it shows there: at
+    /// its geometry, in its stash slot, or, for the hidden dialog of a
+    /// stashed window, at its place over that window's miniature.
+    pub(super) fn mosaic_desktop_place(
+        &self,
+        id: u64,
+        parents: &HashMap<u64, u64>,
+    ) -> Option<(Rectangle<i32, Logical>, bool)> {
+        let window = self.windows.get(&id)?;
+        // A slot held under a covering window outlives minimizing.
+        if window.minimized {
+            return Some((window.geometry, true));
+        }
+        let parent = self.mosaic_waits_for(id, parents).unwrap_or(id);
+        let place = self.mosaic_stash(parent).and_then(|(slot, scale)| {
+            // Scaled from the geometry, as the overview draws from it.
+            let offset = window.geometry.loc - self.windows.get(&parent)?.geometry.loc;
+            let place = Rectangle::new(
+                slot.loc.to_f64() + offset.to_f64().upscale(scale),
+                window.geometry.size.to_f64().upscale(scale),
+            );
+            Some((place.to_i32_round(), parent == id))
+        });
+        Some(place.unwrap_or((window.geometry, true)))
+    }
+
+    /// Every window in the order the desktop paints them, bottom to top:
+    /// as stacked, but miniatures (with their hidden dialogs) on top, or
+    /// right below the window covering them.
+    pub(super) fn mosaic_paint_order(&self, parents: &HashMap<u64, u64>) -> Vec<u64> {
+        let mut order = self.stacking.clone();
+        if self.mosaic_active() {
+            self.mosaic_stack_covered(&mut order);
+            order.sort_by_key(|id| {
+                let miniature = self.mosaic_waits_for(*id, parents).unwrap_or(*id);
+                self.mosaic_stash(miniature).is_some() && !self.mosaic_stash_covered(miniature)
+            });
+        }
+        order
     }
 
     /// The active workspace's windows bottom to top with the rectangle

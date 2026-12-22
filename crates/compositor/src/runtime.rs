@@ -11457,7 +11457,7 @@ fn slide_clip(
     })
 }
 
-/// What a miniature in the stash slot `slot` is cut to: the slot, and the
+/// What a miniature drawn in `slot` is cut to: that rectangle, and the
 /// output a workspace switch slides on (`slide`, from [`slide_clip`]).
 /// `None` when nothing of it shows.
 fn stash_clip(
@@ -11560,9 +11560,10 @@ fn scene_elements(
     // Ordinary windows' popups, held back only while there is a stash.
     let mut popup_elements = Vec::new();
     let mut popup_owners = Vec::new();
-    let has_stash = manager.render_entries().iter().any(|(id, _, _)| {
-        manager.mosaic_drawn_stash(*id).is_some() && !manager.mosaic_stash_covered(*id)
-    });
+    let has_stash = manager
+        .render_entries()
+        .iter()
+        .any(|(id, _, _)| crate::window_lifecycle::miniature_on_top(manager, *id));
     // Bottom-to-top index where the dragged window starts.
     let mut split_from = None;
     let tree = |renderer: &mut GlesRenderer,
@@ -11604,33 +11605,34 @@ fn scene_elements(
             if split_from.is_none() && split.is_some_and(|s| *s == *surface) {
                 split_from = Some(elements.len());
             }
-            if let Some((slot, scale)) = manager.mosaic_drawn_stash(id) {
-                let Some(clip) = stash_clip(slot, clip, view) else {
+            let buffer_size =
+                crate::windows::buffer_size(surface.as_ref()).unwrap_or(geometry.size);
+            if let Some(miniature) =
+                crate::window_lifecycle::miniature(manager, id, &surface, buffer_size)
+            {
+                let Some(clip) = stash_clip(miniature.clip, clip, view) else {
                     continue;
                 };
-                // Only where it lies matters here: the elements carry
-                // their own sizes.
-                let buffer = crate::windows::stash_buffer(
-                    slot,
-                    scale,
-                    crate::popup::window_geometry_loc(&surface),
-                    geometry.size,
-                );
+                let buffer = miniature.buffer;
                 let origin = view.physical_f64(buffer.loc.x, buffer.loc.y);
                 let anchor = origin.to_i32_round();
                 let placement = crate::scaled_surface::Placement {
                     anchor,
                     origin,
-                    scale: (scale, scale).into(),
+                    scale: (
+                        buffer.size.w / f64::from(buffer_size.w.max(1)),
+                        buffer.size.h / f64::from(buffer_size.h.max(1)),
+                    )
+                        .into(),
                     output_scale: view.scale.into(),
                 };
-                let alpha = manager.render_alpha(&window);
+                let alpha = miniature.alpha * manager.render_alpha(&window);
                 // Under a window that covers it, it keeps its place in the
                 // stack instead of going above every window.
-                let (layer, layer_owners) = if manager.mosaic_stash_covered(id) {
-                    (&mut elements, &mut owners)
-                } else {
+                let (layer, layer_owners) = if miniature.on_top {
                     (&mut stashed_elements, &mut stashed_owners)
+                } else {
+                    (&mut elements, &mut owners)
                 };
                 for element in
                     surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, alpha)
@@ -11645,8 +11647,6 @@ fn scene_elements(
                 layer_owners.resize(layer.len(), Some(id));
                 continue;
             }
-            let buffer_size =
-                crate::windows::buffer_size(surface.as_ref()).unwrap_or(geometry.size);
             let buffer_geometry = Rectangle::new(
                 crate::popup::surface_origin(&surface, geometry.loc),
                 buffer_size,

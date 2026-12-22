@@ -237,6 +237,12 @@ A miniature only comes forward:
 - It cannot lock or confine the pointer; a constraint its window held ends.
   A pointer warp lands on the matching point of the slot.
 
+Animations start and end at the slot, never at the hidden full-size
+rectangle: opening and closing the overview, minimizing (show desktop
+included) and restoring, opening straight into the stash, closing, and
+maximizing. In the overview itself a stashed window is previewed like any
+other, and its hidden dialogs fade in with the overview.
+
 Each workspace keeps its own arrangement. A workspace switch slides the
 miniatures of both workspaces in their slots, and an overflowing window the
 user moved is still there on the way back.
@@ -307,7 +313,11 @@ output's; `outputs` has the same ones for every output, by name.
     overflow policies are covered, with the 200 ms debounce, the way back
     and renumbered workspaces. Stashed windows keep their normal geometry
     and take input only in their slot. A tiled window dropped on another's
-    slot takes it, and the order survives a relaunch.
+    slot takes it, and the order survives a relaunch. The overview glides
+    miniatures between their slot and preview.
+  - `cargo test -p tuna-compositor --lib mosaic_`: drawn frames, where
+    surfaceless EGL is available: a miniature minimizes, restores, opens,
+    closes and maximizes from its slot.
   - `cargo test -p tuna-compositor --test input_protocols mosaic`: a
     miniature holds no pointer constraint, and a pointer warp lands on the
     matching point of its slot.
