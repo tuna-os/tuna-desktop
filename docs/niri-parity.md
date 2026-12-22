@@ -84,6 +84,13 @@ gestures unchanged. `gsettings set org.tuna.shell.strip touchpad-swipe gnome`
 keeps them in scroll mode too. niri itself has no option for its touchpad
 swipes.
 
+`org.tuna.shell.strip strip-swipe-fingers` sets how many fingers scroll the
+strip, as PaperWM's horizontal swipe setting does: `three` (the default),
+`four` or `disabled`
+([#2028](https://github.com/tuna-os/tuna-desktop/issues/2028)). A sideways
+swipe with any other number of fingers switches workspaces, GNOME's gesture.
+Up and down swipes do not change.
+
 Differences: while the fingers are down the view stops at the strip's ends,
 where niri lets it run past and snaps back. A swipe that fits the
 strip on screen snaps to its start only. Workspaces still slide sideways and

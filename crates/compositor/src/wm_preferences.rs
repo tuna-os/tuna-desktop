@@ -62,6 +62,9 @@ const KEY_EDGE_FEEDBACK: &str = "edge-feedback";
 /// Scroll mode's three-finger swipes: `niri` or `gnome` (#1648). Read
 /// only when the installed schema has it.
 const KEY_TOUCHPAD_SWIPE: &str = "touchpad-swipe";
+/// The fingers that scroll the strip sideways: `three`, `four` or
+/// `disabled` (#2028). Read only when the installed schema has it.
+const KEY_STRIP_SWIPE_FINGERS: &str = "strip-swipe-fingers";
 /// GNOME's high-contrast switch, which the selection honours.
 const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 const KEY_HIGH_CONTRAST: &str = "high-contrast";
@@ -106,6 +109,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) focus_indicator: String,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
+    /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
+    pub(crate) strip_swipe_fingers: Option<String>,
     /// `open-window-position`'s nick; `None` when the schema lacks the key.
     pub(crate) open_window_position: Option<String>,
     /// `center-focused-column`'s nick; `None` when the schema lacks it.
@@ -508,6 +513,7 @@ fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerI
             || key == KEY_FOCUS_INDICATOR
             || key == KEY_OPEN_WINDOW_POSITION
             || key == KEY_TOUCHPAD_SWIPE
+            || key == KEY_STRIP_SWIPE_FINGERS
             || key == KEY_CENTER_FOCUSED_COLUMN
             || key == KEY_STRIP_GAPS
             || key == KEY_PRESET_COLUMN_WIDTHS
@@ -538,6 +544,8 @@ struct GioReader {
     strip: Option<gio::Settings>,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
+    /// Whether `strip` has `strip-swipe-fingers` (an enum).
+    strip_swipe_fingers: bool,
     /// Whether `strip` has `open-window-position` (an enum, read as its nick).
     open_position: bool,
     /// Whether `strip` has `center-focused-column` (an enum).
@@ -659,6 +667,9 @@ impl GioReader {
             .map(|schema| gio::Settings::new_full(schema, backend, None));
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
+        self.strip_swipe_fingers = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
         self.open_position = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_WINDOW_POSITION, "s")]));
@@ -715,6 +726,7 @@ impl GioReader {
             wayland,
             strip: None,
             touchpad_swipe: false,
+            strip_swipe_fingers: false,
             open_position: false,
             strip_centering: false,
             strip_gaps: false,
@@ -750,6 +762,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_value(KEY_PRESET_COLUMN_WIDTHS, &[0.25, 0.5, 0.75].to_variant())
                     .expect("set the strip width presets fixture");
+            }
+            if self.strip_swipe_fingers {
+                strip
+                    .set_string(KEY_STRIP_SWIPE_FINGERS, "four")
+                    .expect("set the strip-swipe-fingers fixture");
             }
             if self.strip_default_width {
                 strip
@@ -832,6 +849,16 @@ impl NativeReader for GioReader {
                     Some(
                         strip
                             .value(KEY_TOUCHPAD_SWIPE)
+                            .get::<String>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                strip_swipe_fingers: if self.strip_swipe_fingers {
+                    Some(
+                        strip
+                            .value(KEY_STRIP_SWIPE_FINGERS)
                             .get::<String>()
                             .ok_or_else(error)?,
                     )
@@ -1058,7 +1085,11 @@ mod tests {
         </enum><enum id='org.tuna.shell.CenterFocusedColumn'>\
         <value nick='never' value='0'/><value nick='always' value='1'/>\
         <value nick='on-overflow' value='2'/>\
+        </enum><enum id='org.tuna.shell.StripSwipeFingers'>\
+        <value nick='three' value='0'/><value nick='four' value='1'/>\
+        <value nick='disabled' value='2'/>\
         </enum><schema id='org.tuna.shell.strip' path='/tuna/strip-proof/'>\
+        <key name='strip-swipe-fingers' enum='org.tuna.shell.StripSwipeFingers'><default>'three'</default></key>\
         <key name='enabled' type='b'><default>false</default></key>\
         <key name='focus-indicator' type='s'><default>'follow'</default></key>\
         <key name='open-window-position' enum='org.tuna.shell.OpenWindowPosition'><default>'right'</default></key>\
@@ -1210,6 +1241,11 @@ mod tests {
                 .and_then(|strip| strip.default_column_width),
             Some(0.5)
         );
+        let fingers = |read: &RawWmPreferences| {
+            let strip = read.strip.as_ref()?;
+            strip.strip_swipe_fingers.clone()
+        };
+        assert_eq!(fingers(&first).as_deref(), Some("three"));
 
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-open-position-watch-proof"),
@@ -1262,6 +1298,7 @@ mod tests {
                 .and_then(|strip| strip.default_column_width),
             Some(0.0)
         );
+        assert_eq!(fingers(&changed).as_deref(), Some("four"));
         retire(&reader);
     }
 
@@ -1533,6 +1570,24 @@ mod tests {
             assert_eq!(MosaicOverflow::from_nick(policy.nick()), policy);
         }
         assert!(settings.set_string(KEY_MOSAIC_OVERFLOW, "other").is_err());
+    }
+
+    #[test]
+    fn ship_schema_scrolls_the_strip_with_three_fingers_by_default() {
+        use crate::touchpad_swipe::StripSwipeFingers;
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        compile(dir.path(), xml);
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = schemas.lookup(STRIP_SCHEMA, false).unwrap();
+        assert!(schema_matches(&schema, &[(KEY_STRIP_SWIPE_FINGERS, "s")]));
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        assert_eq!(settings.string(KEY_STRIP_SWIPE_FINGERS), "three");
+        for (nick, count) in [("three", Some(3)), ("four", Some(4)), ("disabled", None)] {
+            settings.set_string(KEY_STRIP_SWIPE_FINGERS, nick).unwrap();
+            assert_eq!(StripSwipeFingers::from_nick(nick).count(), count);
+        }
     }
 
     #[test]

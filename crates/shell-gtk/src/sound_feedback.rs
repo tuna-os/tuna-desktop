@@ -11,6 +11,7 @@ use tuna_shell_host::notifications::Sound;
 
 thread_local! {
     static RUNNING: Cell<Option<bool>> = const { Cell::new(None) };
+    static SOURCE_RUNNING: Cell<Option<bool>> = const { Cell::new(None) };
     static OWN_PLAYING: Cell<bool> = const { Cell::new(false) };
     static PLAYER: RefCell<Option<gio::Subprocess>> = const { RefCell::new(None) };
     static PENDING: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
@@ -38,6 +39,10 @@ pub fn set_sink_running(running: Option<bool>) {
     RUNNING.set(running);
 }
 
+pub fn set_source_running(running: Option<bool>) {
+    SOURCE_RUNNING.set(running);
+}
+
 pub fn feedback_process_id() -> Option<u32> {
     PLAYER.with_borrow(|player| player.as_ref()?.identifier()?.parse().ok())
 }
@@ -62,23 +67,44 @@ fn allowed(
         && (running == Some(false) || own_playing)
 }
 
+/// The stream whose volume changed. As in gnome-shell 51's
+/// `_notifyVolumeChange`, only that stream's own state gates the sound.
+#[derive(Clone, Copy, Debug)]
+pub enum Stream {
+    /// The default sink, with its mute state after the change.
+    Sink { muted: bool },
+    /// The default source: silent while an app records from it. The sink
+    /// and the source's mute do not matter.
+    Source,
+}
+
+impl Stream {
+    /// Whether a change may sound now, from the live playback state.
+    fn allows(self, enabled: bool, quiet: bool, changed: bool) -> bool {
+        match self {
+            Self::Sink { muted } => allowed(
+                enabled,
+                quiet,
+                changed,
+                muted,
+                RUNNING.get(),
+                OWN_PLAYING.get(),
+            ),
+            Self::Source => enabled && !quiet && changed && SOURCE_RUNNING.get() == Some(false),
+        }
+    }
+}
+
 /// Debounce repeated slider/key input, replacing the previous feedback rather
 /// than accumulating players. Unknown/missing PipeWire state is conservative.
-pub fn volume(quiet: bool, changed: bool, muted: bool) {
+pub fn volume(stream: Stream, quiet: bool, changed: bool) {
     PENDING.with_borrow_mut(|pending| {
         if let Some(id) = pending.take() {
             id.remove();
         }
     });
     let enabled = SETTINGS.with(|s| s.as_ref().is_some_and(|s| s.boolean("event-sounds")));
-    if !allowed(
-        enabled,
-        quiet,
-        changed,
-        muted,
-        RUNNING.get(),
-        OWN_PLAYING.get(),
-    ) {
+    if !stream.allows(enabled, quiet, changed) {
         return;
     }
     PENDING.with_borrow_mut(|pending| {
@@ -90,14 +116,7 @@ pub fn volume(quiet: bool, changed: bool, muted: bool) {
                     return;
                 };
                 // Recheck live policy/playback after the debounce interval.
-                if !allowed(
-                    settings.boolean("event-sounds"),
-                    quiet,
-                    changed,
-                    muted,
-                    RUNNING.get(),
-                    OWN_PLAYING.get(),
-                ) {
+                if !stream.allows(settings.boolean("event-sounds"), quiet, changed) {
                     return;
                 }
                 PLAYER.with_borrow_mut(|old| {
@@ -230,6 +249,30 @@ mod tests {
         assert!(!allowed(true, true, true, false, Some(true), true));
         assert!(!allowed(true, false, true, false, Some(true), false));
         assert!(!allowed(true, false, true, false, None, false));
+    }
+
+    #[test]
+    fn microphone_feedback_follows_only_the_source() {
+        // An idle source sounds whatever the sink does.
+        SOURCE_RUNNING.set(Some(false));
+        for sink in [Some(true), Some(false), None] {
+            RUNNING.set(sink);
+            assert!(Stream::Source.allows(true, false, true), "{sink:?}");
+        }
+        assert!(!Stream::Source.allows(false, false, true));
+        assert!(!Stream::Source.allows(true, true, true));
+        assert!(!Stream::Source.allows(true, false, false));
+        // A recording or unknown source is silent, even over an idle sink
+        // or the shell's own player.
+        RUNNING.set(Some(false));
+        OWN_PLAYING.set(true);
+        for source in [Some(true), None] {
+            SOURCE_RUNNING.set(source);
+            assert!(!Stream::Source.allows(true, false, true), "{source:?}");
+        }
+        // The output slider does not look at the source.
+        assert!(Stream::Sink { muted: false }.allows(true, false, true));
+        assert!(!Stream::Sink { muted: true }.allows(true, false, true));
     }
 
     #[test]

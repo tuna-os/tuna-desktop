@@ -314,9 +314,9 @@ impl MediaKeys {
                                 (this.0.osd)(percent, muted, microphone);
                                 if !microphone {
                                     crate::sound_feedback::volume(
+                                        crate::sound_feedback::Stream::Sink { muted },
                                         quiet,
                                         before != (percent, muted),
-                                        muted,
                                     );
                                 }
                             }

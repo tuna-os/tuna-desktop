@@ -81,6 +81,11 @@
     <value nick="niri" value="0"/>
     <value nick="gnome" value="1"/>
   </enum>
+  <enum id="org.tuna.shell.StripSwipeFingers">
+    <value nick="three" value="0"/>
+    <value nick="four" value="1"/>
+    <value nick="disabled" value="2"/>
+  </enum>
   <enum id="org.tuna.shell.CenterFocusedColumn">
     <value nick="never" value="0"/>
     <value nick="always" value="1"/>
@@ -191,6 +196,18 @@
         swipes keep GNOME's gestures, so up opens the Activities overview.
         "gnome" keeps GNOME's three-finger gestures in the scrolling
         layout too. The floating layout always uses GNOME's gestures.
+      </description>
+    </key>
+    <key name="strip-swipe-fingers" enum="org.tuna.shell.StripSwipeFingers">
+      <default>'three'</default>
+      <summary>Fingers that scroll the strip of columns</summary>
+      <description>
+        How many fingers a sideways touchpad swipe needs to scroll the
+        strip in the scrolling layout: "three" or "four". "disabled"
+        never scrolls it. A sideways swipe with any other number of
+        fingers keeps GNOME's gesture and switches workspaces. Up and
+        down swipes do not change. Used only while touchpad-swipe is
+        "niri".
       </description>
     </key>
   </schema>
