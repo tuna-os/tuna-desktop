@@ -1797,6 +1797,9 @@ sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $size
     "a second Super+middle double click did not give the column its width back"
 xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
+# The state names the new height before the windows draw it: a click at the
+# new bottom edge would still land on the window below.
+sleep 1
 sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
 sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
     "a Super+middle double click on the bottom did not reset the window's height"
