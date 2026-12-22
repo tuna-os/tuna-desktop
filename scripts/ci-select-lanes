@@ -258,10 +258,12 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
-    # GNOME 51 reference capture diagnostics and its workspace-motion script
-    # are tested without the container in desktop-proofs.
+    # GNOME 51 reference capture diagnostics, its workspace-motion script and
+    # that script's distiller are tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
+    ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into

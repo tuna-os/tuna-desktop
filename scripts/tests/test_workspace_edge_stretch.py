@@ -28,11 +28,13 @@ publish() {
         --argjson following "$following" --argjson at "$position" --argjson manual "$([ -n "$base" ] && echo true || echo false)" '
         (if $start == null then null else ($now - $start) / 121.6 end) as $t |
         {active_workspace: 0, motion_policy: "full", animation_clock_manual: $manual,
-         workspace_slide: {edge_feedback: $feedback, history: [{to: 0}],
+         workspace_slide: {edge_feedback: $feedback,
+          history: ([{to: 0}] + (if $t != null and $t >= 1 then
+            [{gesture: true, motion: "slide", to: 0, duration_ms: 121.6, frames: 8}] else [] end)),
           in_flight: (if $following or ($t != null and $t < 1) then
             {following: $following, from_slot: (if $following then 0 else $at end), to_slot: 0, strip: [0, 1],
              position: (if $following then $at else $at * (1 - $t) * (1 - $t) * (1 - $t) end),
-             record: {gesture: true, motion: "slide", to: 0}} else null end)}}' >"$CSTATE"
+             record: {gesture: true, motion: "slide", to: 0, duration_ms: 121.6}} else null end)}}' >"$CSTATE"
 }
 cstate() {
     for _ in 1 2 3 4; do

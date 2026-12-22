@@ -16,6 +16,13 @@
 //     progress for 250 ms with EASE_OUT_CUBIC.
 //   windowManager.js:555-569,1665-1677: the binding is
 //     switch-to-workspace-down and a workspace switch calls animateSwitch.
+//   windowManager.js:1137-1140,1665-1669: _shouldAnimate() is false while the
+//     overview is open, and _switchWorkspace then completes without calling
+//     animateSwitch. GNOME opens the overview at startup, so close it first.
+//   windowManager.js:1869-1880: the switcher popup only shows while the
+//     overview is hidden.
+//   workspaceSwitcherPopup.js:93-121: display() arms a 600 ms hold timer
+//     whose _onTimeout() fades the popup out and destroys it.
 //   scripting.js:38-45,154-157: sleep() and disableHelperAutoExit().
 //   environment.js:342-358: ease_property() is installed on Actor.
 //   The swipe's held-finger input is not exercised by this keyboard capture.
@@ -42,6 +49,8 @@ const MODES = Object.fromEntries(Object.entries(Clutter.AnimationMode)
 let armed = null;
 
 function hold(target, names) {
+    if (armed.closed)
+        return;
     for (const name of names) {
         const transition = target.get_transition(name);
         if (!transition || armed.held.some(h => h.transition === transition))
@@ -197,6 +206,8 @@ export async function run() {
     try {
         enter('fixture');
         await Scripting.disableHelperAutoExit();
+        Main.overview.hide();
+        await Scripting.sleep(2000);
         const settings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         settings.set_boolean('dynamic-workspaces', true);
         settings.set_boolean('workspaces-only-on-primary', true);
@@ -223,23 +234,35 @@ export async function run() {
         const windows = global.get_window_actors()
             .filter(a => a.meta_window.get_title()?.startsWith('Lifecycle'))
             .map(a => a.meta_window.get_workspace().index());
-        progress(`GREF workspace fixture: active=${active} n_workspaces=${wm.n_workspaces} window_workspaces=${windows.join(',')}`);
+        progress(`GREF workspace fixture: active=${active} n_workspaces=${wm.n_workspaces} window_workspaces=${windows.join(',')} overview_visible=${Main.overview.visible}`);
         if (active !== 0 || wm.n_workspaces < 2 || windows.length !== 2 ||
             !windows.includes(0) || !windows.includes(1))
             throw new Error(`fixture wrong (active ${active}, n ${wm.n_workspaces}, windows ${windows.join(',')})`);
+        if (Main.overview.visible)
+            throw new Error('the overview is still open, so GNOME would skip the workspace slide');
 
         enter('switch');
-        armed = {held: []};
+        armed = {held: [], closed: false};
         await chord([Clutter.KEY_Super_L, Clutter.KEY_Page_Down]);
         for (let i = 0; i < 40 && armed.held.length === 0; i++)
             await Scripting.sleep(50);
         if (armed.held.length === 0)
             throw new Error('GNOME started no transition for Super+Page_Down');
+        // Stop the popup's hold timer: the screenshots can outlast it, and its
+        // fade-out would be held and sampled as if it were the fade-in.
+        const popup = Main.wm._workspaceSwitcherPopup;
+        if (!popup)
+            throw new Error('GNOME showed no workspace switcher popup for Super+Page_Down');
+        if (!popup._timeoutId)
+            throw new Error('the workspace switcher popup began to fade out before it could be sampled');
+        GLib.source_remove(popup._timeoutId);
+        popup._timeoutId = 0;
         await Scripting.sleep(150); // companions GNOME issues a moment later
         reference.transitions = armed.held.map(h => ({
             target: h.target.constructor.$gtype.name, property: h.name,
             duration_ms: h.duration, mode: h.mode,
         }));
+        armed.closed = true; // sample only the recorded transitions
 
         enter('sample');
         for (const ms of DELAYS) {
@@ -253,6 +276,8 @@ export async function run() {
 
         enter('settle');
         await release();
+        popup._onTimeout(); // the hold timer's own fade-out and destroy
+        await Scripting.sleep(500);
         reference.settled = {png: await screenshot('workspace-switch-settled'), ...record()};
         save();
         print('GREF workspace motion done');

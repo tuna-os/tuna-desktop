@@ -88,6 +88,8 @@ class Selection(unittest.TestCase):
     def test_gnome_reference_capture_tooling_runs_desktop_proofs(self):
         for path in ("scripts/tuna-gnome-reference",
                      "scripts/lib/tuna-gnome-reference-tests.sh",
+                     "scripts/tuna-workspace-motion-reference",
+                     "scripts/lib/tuna-workspace-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
@@ -213,7 +215,8 @@ class Selection(unittest.TestCase):
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
-        # (#353) are sourced into it, with their pixel reader.
+        # (#353) and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
+        # their pixel reader.
         for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py"):
             self.assertEqual(pr(path), ["journey", "gtk-shell"], path)
         # G-OSK-* live in the OSK proof the gtk-shell job runs.

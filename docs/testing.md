@@ -1196,9 +1196,15 @@ every case; `bell-window-system` only with `audible-bell` and
 `event-sounds`), G-X11-BELL (an X11 client's `XkbBell` through Xwayland, the
 same policy, Mutter's 100 ms repeat drop), G-XSETTINGS-SOUNDS (the
 distribution gsd-xsettings owns XSETTINGS and publishes
-`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`) and
+`input-feedback-sounds` as `Net/EnableInputFeedbackSounds`),
 G-QS-VOLUME-FEEDBACK (a real drag of the quick-settings volume slider sounds
-once at its end, a scroll once, a playing sink or `event-sounds` off never).
+once at its end, a scroll once, a playing sink or `event-sounds` off never)
+and G-SOUND-ALERT-THEME (the `__custom` sound theme GNOME Settings writes for
+a chosen alert is what the next bell and the shell's own player ask for,
+nothing plays with `audible-bell` off, and a reset returns to `freedesktop`).
+Only this focused run restarts the shell in G-SOUND-ALERT-THEME, to show the
+choice persists: the full proof's G-SHELL-STABLE and the installed run's
+G-INSTALLED-STABLE do not admit that restart.
 The feedback gate first makes the built-in sink, the one the fixture can
 idle, the default again: the full proof's G-QS-SOUND-MENU leaves the HDMI
 output selected. Its scroll is one wheel notch through the compositor's proof
@@ -2042,6 +2048,10 @@ Proof `G-ANIMATION-CLOCK` samples the overview this way at 125 and 250 ms
 in both directions. `G-ANIMATIONS-OFF` and `G-INTROSPECT-MOTION` check the
 live motion policy: animations off snaps everything, Reduced Motion
 (fade-only) snaps overview and strip motion but keeps the idle-shield fade.
+`scripts/tuna-motion-pairing-proof` compares every window effect with the
+GNOME 51 capture at its fixed delays (`MP-*`). With `--slowdown 2` it runs the
+session at that factor and expects the same values at twice each delay
+(`MP-SLOWDOWN`).
 A held touchpad swipe is not an animation. As in GNOME 51 (overview.js:359-380,
 animationUtils.js:23-33), the overview follows the fingers under every
 policy, across the desktop, the window picker and the app grid, and so do
