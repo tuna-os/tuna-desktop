@@ -1774,8 +1774,12 @@ cstate '.focused as $f | (.tab_hidden | length) == 1 and (.tab_indicators | leng
 strip_whole "tabbed column whole" || fail G-SCROLL-TABS "the tabbed column is not whole"
 sleep 1
 tab_id="$(jq -r '.tab_hidden[0]' "$CSTATE")"
-read -r tab_x tab_y < <(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
-read -r shown_x shown_y < <(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+read -r tab_x tab_y <<EOF
+$(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+EOF
+read -r shown_x shown_y <<EOF
+$(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+EOF
 tabs_png="$ARTIFACTS/24l-scroll-tabs.png"
 scrot -o "$tabs_png" >/dev/null
 tab_contrast="$(px_delta "$tabs_png" "$tabs_png" "$shown_x" "$shown_y" "$tab_x" "$tab_y")"

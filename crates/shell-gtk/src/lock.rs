@@ -1584,7 +1584,9 @@ impl LockUi {
                 if key == gtk::gdk::Key::Escape && menu.is_open() {
                     menu.close();
                     if entry.current().is_sensitive() {
-                        entry.focus();
+                        if let Some(ui) = weak.upgrade() {
+                            ui.focus_entry(&entry);
+                        }
                     }
                     return glib::Propagation::Stop;
                 }
