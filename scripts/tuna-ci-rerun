@@ -6,9 +6,13 @@ in .github/flaky-jobs.yml. One unexplained red job leaves the whole run
 alone: a deterministic failure needs a new commit, not a rerun. A commit gets
 at most one automatic rerun. Read-only unless --apply is supplied.
 
+--report FIRST..LAST instead lists what past reruns, automatic or not,
+recovered. It never reruns anything.
+
 Policy: tuna-os/ci docs/rerun-policy.md; docs/ci-runners.md describes this sweep.
 """
 import argparse
+import collections
 import datetime
 import os
 from pathlib import Path
@@ -27,6 +31,7 @@ RUNS = "actions/workflows/ci.yml/runs"
 EVENTS = ("pull_request", "push", "schedule")
 # Longer than the schedule's usual delay, short enough to list few runs.
 WINDOW = datetime.timedelta(hours=3)
+REPORT_DAYS = 14
 BAD = ("failure", "timed_out", "cancelled")
 # Steps that run before any code of this repository does.
 INFRA_STEP = re.compile(r"Set up job$|Set up runner$|Initialize containers$|Run actions/checkout@"
@@ -211,6 +216,77 @@ def sweep(get, post, flaky, now, repo, apply=False):
             post(run_id)
 
 
+def date_range(text):
+    """(first, last) of `YYYY-MM-DD..YYYY-MM-DD`, both days included."""
+    found = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})\.\.([0-9]{4}-[0-9]{2}-[0-9]{2})", text)
+    try:
+        first, last = map(datetime.date.fromisoformat, found.groups() if found else ())
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DD..YYYY-MM-DD") from None
+    if first > last:
+        raise argparse.ArgumentTypeError("the range ends before it starts")
+    if (last - first).days >= REPORT_DAYS:
+        raise argparse.ArgumentTypeError(f"the range is longer than {REPORT_DAYS} days")
+    return first, last
+
+
+def outcome(name, jobs):
+    """What became of a bad job in the next attempt; None: jobs not readable."""
+    if jobs is None:
+        return "other (unreadable)"
+    job = next((job for job in jobs if job["name"] == name), None)
+    if job is None:
+        return "other (absent)"
+    result = job.get("conclusion") or job["status"]
+    # A cancelled rerun proves nothing about the job.
+    return {"success": "recovered", "failure": "failed again",
+            "timed_out": "failed again"}.get(result, f"other ({result})")
+
+
+def report(get, first, last):
+    """Print every rerun of the `ci` runs created from first to last (UTC
+    dates), and return the totals."""
+    runs = {}
+    # A day at a time: GitHub returns at most 1000 runs of a filtered listing.
+    for offset in range((last - first).days + 1):
+        day = first + datetime.timedelta(days=offset)
+        for run in listing(get, f"{RUNS}?created={day}T00:00:00Z..{day}T23:59:59Z", "workflow_runs"):
+            runs[run["id"]] = run
+    reran = [run for _, run in sorted(runs.items()) if run["run_attempt"] > 1]
+    counts, gates, unreadable = collections.defaultdict(collections.Counter), [], 0
+    for run in reran:
+        print(f"Run {run['id']}: {run['event']} {run['head_sha']}, {run['run_attempt']} attempts, "
+              f"{run['conclusion'] or run['status']}", flush=True)
+        attempts = []
+        for number in range(1, run["run_attempt"] + 1):
+            try:
+                attempts.append(listing(get, f"actions/runs/{run['id']}/attempts/{number}/jobs", "jobs"))
+            except (OSError, ValueError) as error:
+                attempts.append(None)
+                unreadable += 1
+                print(f"  attempt {number}: unreadable ({error})")
+        for number, (jobs, following) in enumerate(zip(attempts, attempts[1:]), 1):
+            bad = [job for job in jobs or [] if job.get("conclusion") in BAD]
+            causes = [repr(job["name"]) for job in bad if job["name"] not in GATES]
+            for job in bad:
+                name, step = job["name"], bad_step(job)
+                result = outcome(name, following)
+                counts[name][result.split(" (")[0]] += 1
+                note = " (consequence)" if name in GATES and causes else ""
+                print(f"  attempt {number}: {name!r} {job['conclusion']} in "
+                      f"{repr(step) if step else 'no failed step'}: {result}{note}")
+                if name == "ci-gate" and result == "recovered":
+                    gates.append(f"  run {run['id']} attempt {number}: {', '.join(causes) or 'none red'}")
+    totals = [f"ci runs created {first}..{last}: {len(runs)} runs, {len(reran)} rerun, "
+              f"{sum(run['run_attempt'] - 1 for run in reran)} additional attempts, "
+              f"{unreadable} unreadable attempts",
+              "Bad jobs by outcome in the next attempt:"]
+    for name, count in sorted(counts.items(), key=lambda item: (-item[1]["recovered"], item[0])):
+        other = f", other {count['other']}" if count["other"] else ""
+        totals.append(f"  {name!r}: recovered {count['recovered']}, failed again {count['failed again']}{other}")
+    return "\n".join([*totals, f"Recovered ci-gate: {len(gates)}", *gates]) + "\n"
+
+
 def rerun_failed_jobs(repo, run_id):
     headers = github_api.headers()
     request = urllib.request.Request(
@@ -226,11 +302,21 @@ def rerun_failed_jobs(repo, run_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--apply", action="store_true", help="rerun eligible runs (default: dry run)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="rerun eligible runs (default: dry run)")
+    mode.add_argument("--report", type=date_range, metavar="YYYY-MM-DD..YYYY-MM-DD",
+                      help="only report the reruns of the runs created on these UTC dates")
     args = parser.parse_args()
     repo = os.environ["GITHUB_REPOSITORY"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("Invalid GITHUB_REPOSITORY")
+    if args.report:
+        totals = report(lambda path: github_api.repo_json(repo, path, tries=3), *args.report)
+        print(totals, end="", flush=True)
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as file:
+                file.write(f"```text\n{totals}```\n")
+        return 0
     now = datetime.datetime.now(datetime.timezone.utc)
     entries = parse(FLAKY_JOBS.read_text(encoding="utf-8"))
     flaky = active(entries, now.date())

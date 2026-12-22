@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Offline tests for the classify-then-rerun-once sweep (no API calls)."""
+import contextlib
 import copy
 import datetime
 import importlib.machinery
 import importlib.util
+import io
+import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 from urllib.parse import parse_qs, urlsplit
 
@@ -246,6 +252,161 @@ class Admission(unittest.TestCase):
     def test_jobs_beyond_the_first_page_count(self):
         many = [job(f"lane-{n}") for n in range(100)]
         self.assertEqual(one(job("colour-native", "failure"), *many, job("check", "failure")).sweep(), [])
+
+
+class History(API):
+    """Runs with every attempt's jobs: {run id: [attempt 1's jobs, ...]}. An
+    attempt given as an exception cannot be read."""
+
+    def get(self, path):
+        url = urlsplit(path)
+        query = {key: value[0] for key, value in parse_qs(url.query).items()}
+        if url.path == "actions/workflows/ci.yml/runs":
+            start, end = query["created"].split("..")
+            return self.page("workflow_runs", [item for item in self.runs.values()
+                                               if start <= item["created_at"] <= end], query)
+        found = re.fullmatch(r"actions/runs/(\d+)/attempts/(\d+)/jobs", url.path)
+        if not found:
+            raise AssertionError(f"unexpected read {path}")
+        jobs = self.jobs[int(found[1])][int(found[2]) - 1]
+        if isinstance(jobs, Exception):
+            raise jobs
+        return self.page("jobs", jobs, query)
+
+
+class Report(unittest.TestCase):
+    RANGE = "2026-12-13..2026-12-20"
+
+    def main(self, api, *args):
+        """(exit status, stdout, step summary) of the command itself, with
+        only the network replaced. Anything but a GET fails the test."""
+        def urlopen(request, timeout):
+            self.assertEqual(request.get_method(), "GET")
+            prefix = f"https://api.github.com/repos/{REPO}/"
+            self.assertTrue(request.full_url.startswith(prefix), request.full_url)
+            response = mock.MagicMock()
+            response.__enter__.return_value.read.return_value = json.dumps(
+                api.get(request.full_url.removeprefix(prefix))).encode()
+            return response
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary.md"
+            summary.touch()
+            env = {"GITHUB_REPOSITORY": REPO, "GH_TOKEN": "x", "GITHUB_STEP_SUMMARY": str(summary)}
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", urlopen), \
+                    mock.patch.object(sys, "argv", ["tuna-ci-rerun", *args]), \
+                    mock.patch.object(rerun, "rerun_failed_jobs", side_effect=AssertionError("posted")), \
+                    contextlib.redirect_stdout(out):
+                status = rerun.main()
+            return status, out.getvalue(), summary.read_text()
+
+    def report(self, *attempts, **fields):
+        """The report's output for one run with these attempts' jobs."""
+        fields = {"created_at": "2026-12-14T10:00:00Z", "conclusion": "success",
+                  "run_attempt": len(attempts), **fields}
+        status, out, _ = self.main(History([run(**fields)], {1: list(attempts)}), "--report", self.RANGE)
+        self.assertEqual(status, 0)
+        return out
+
+    def test_a_recovered_job(self):
+        out = self.report([job("check"), job("journey", "failure")], [job("check"), job("journey")])
+        self.assertIn(f"Run 1: pull_request {SHA}, 2 attempts, success\n", out)
+        self.assertIn("attempt 1: 'journey' failure in 'Run the proof': recovered\n", out)
+        self.assertNotIn("'check'", out)
+        self.assertIn("'journey': recovered 1, failed again 0\n", out)
+
+    def test_a_job_that_failed_again(self):
+        lost = dict(job("check", "failure"), steps=[])
+        out = self.report([lost], [job("check", "failure")], [job("check")], event="merge_group")
+        self.assertIn("attempt 1: 'check' failure in no failed step: failed again\n", out)
+        self.assertIn("attempt 2: 'check' failure in 'Run the proof': recovered\n", out)
+        self.assertIn("'check': recovered 1, failed again 1\n", out)
+        self.assertIn("1 runs, 1 rerun, 2 additional attempts", out)
+
+    def test_other_outcomes_are_not_failures(self):
+        pending = dict(job("check"), status="in_progress", conclusion=None)
+        for after, what in (([job("check", "cancelled")], "cancelled"), ([pending], "in_progress"),
+                            ([], "absent")):
+            with self.subTest(what=what):
+                out = self.report([job("check", "failure")], after, conclusion=None, status="in_progress")
+                self.assertIn(f"other ({what})\n", out)
+                self.assertIn("2 attempts, in_progress\n", out)
+                self.assertIn("'check': recovered 0, failed again 0, other 1\n", out)
+
+    def test_a_recovered_gate_names_its_upstream_job(self):
+        out = self.report([job("colour-native", "failure"), job("ci-gate", "failure"), GATE],
+                          [job("colour-native"), job("ci-gate"), job("proof-lanes")])
+        self.assertIn("'ci-gate' failure in 'Run the proof': recovered (consequence)\n", out)
+        self.assertIn("'proof-lanes' failure in 'Run the proof': recovered (consequence)\n", out)
+        self.assertNotRegex(out, "'colour-native' .*consequence")
+        self.assertTrue(out.endswith("Recovered ci-gate: 1\n  run 1 attempt 1: 'colour-native'\n"), out)
+
+    def test_a_recovered_gate_with_none_red(self):
+        out = self.report([job("check"), job("ci-gate", "failure")], [job("check"), job("ci-gate")])
+        self.assertNotIn("consequence", out)
+        self.assertTrue(out.endswith("Recovered ci-gate: 1\n  run 1 attempt 1: none red\n"), out)
+
+    def test_an_unreadable_attempt_is_counted(self):
+        gone = urllib.error.HTTPError("", 404, "Not Found", None, None)
+        out = self.report([job("check", "failure")], gone, [job("check")])
+        self.assertIn("attempt 2: unreadable (HTTP Error 404: Not Found)\n", out)
+        self.assertIn("other (unreadable)\n", out)
+        self.assertIn("2 additional attempts, 1 unreadable attempts", out)
+
+    def test_a_range_of_several_days(self):
+        def at(run_id, created, **fields):
+            return run(run_id, created_at=created, **{"run_attempt": 2, **fields})
+        runs = [at(1, "2026-12-12T23:59:59Z"), at(2, "2026-12-13T00:00:00Z"),
+                at(3, "2026-12-16T12:00:00Z", event="workflow_dispatch"),
+                at(4, "2026-12-20T23:59:59Z", conclusion="success"), at(5, "2026-12-21T00:00:00Z"),
+                at(6, "2026-12-16T12:00:00Z", run_attempt=1)]
+        api = History(runs, {n: [[job("check", "failure")], [job("check")]] for n in range(1, 6)})
+        reads, get = [], api.get
+
+        def twice(path):
+            # A run can show up in two listings; it still counts once.
+            reads.append(path)
+            page = get(path)
+            if "created=2026-12-17" in path:
+                page = {"total_count": 1, "workflow_runs": [copy.deepcopy(api.runs[3])]}
+            return page
+        api.get = twice
+        _, out, summary = self.main(api, "--report", self.RANGE)
+        self.assertEqual(re.findall(r"^Run (\d+)", out, re.M), ["2", "3", "4"])
+        self.assertEqual(sum("created=" in path for path in reads), 8)
+        self.assertIn("4 runs, 3 rerun, 3 additional attempts, 0 unreadable attempts", out)
+        # The totals come last, and are what the step summary holds.
+        totals = summary.split("```")[1].removeprefix("text\n")
+        self.assertIn("'check': recovered 3, failed again 0", totals)
+        self.assertTrue(out.endswith(totals))
+        self.assertNotIn("Run 2", totals)
+
+    def refused(self, *args):
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as stopped:
+            self.main(History([], {}), *args)
+        self.assertEqual(stopped.exception.code, 2)
+        return error.getvalue()
+
+    def test_invalid_ranges_are_refused(self):
+        for text in ("", "2026-12-13", "2026-12-13..", "2026-12-13...2026-12-20", "2026-12-32..2026-12-33",
+                     "20261213..20261220", "2026-12-20..2026-12-13", "2026-12-01..2026-12-15",
+                     "2026-12-13..2026-12-20&x=1", "2026-12-13..2026-12-20\n"):
+            with self.subTest(text=text):
+                self.assertIn("argument --report", self.refused(f"--report={text}"))
+        self.assertEqual(self.main(History([], {}), "--report=2026-12-01..2026-12-14")[0], 0)
+
+    def test_report_with_apply_is_refused(self):
+        for args in (("--apply", "--report", self.RANGE), ("--report", self.RANGE, "--apply")):
+            self.assertIn("not allowed with", self.refused(*args))
+
+    def test_report_never_posts(self):
+        # A run the sweep would rerun; main() also refuses any non-GET above.
+        api = History([run(created_at="2026-12-14T10:00:00Z", run_attempt=2)],
+                      {1: [[job("colour-native", "failure"), GATE]] * 2})
+        with mock.patch.object(rerun, "sweep", side_effect=AssertionError("swept")):
+            self.assertEqual(self.main(api, "--report", self.RANGE)[0], 0)
+        self.assertEqual(api.posted, [])
 
 
 ENTRY = ("- job: colour-native\n  issue: https://github.com/tuna-os/tuna-desktop/issues/2112\n"

@@ -2779,24 +2779,21 @@ lane's flake was also counted against it. The audit's other candidates,
 at most 7 of the 10. This follows from the workflow's definition and history.
 
 Still open in #2112: which job failed in each of the 10 runs. At least 3 of
-them are unexplained. This lists every failed job of the first attempt of each
-run that a rerun turned green, with its first failed step (`runner lost?` when
-there is none):
+them are unexplained. The report mode of
+[`scripts/tuna-ci-rerun`](../scripts/tuna-ci-rerun) lists, for every rerun of
+the `ci` runs created on the given UTC dates (both included, at most 14 days),
+each job that was red, its first failed step and whether the next attempt
+recovered it. Its totals come last and name, for every recovered `ci-gate`,
+the other jobs that were red in the same attempt, or `none red`. It only
+reads. Run it from the workflow, whose run summary holds the totals, or
+locally:
 
 ```sh
-api=repos/tuna-os/tuna-desktop/actions
-gh api --paginate "$api/workflows/ci.yml/runs?status=success&created=2026-12-13..2026-12-20" \
-  --jq '.workflow_runs[] | select(.run_attempt > 1) | .id' |
-while read -r run; do
-  gh api --paginate "$api/runs/$run/attempts/1/jobs" --jq '
-    def bad: IN("failure", "timed_out", "cancelled");
-    .jobs[] | select(.conclusion | bad) | [.run_id, .name, .conclusion,
-      (first(.steps[] | select(.conclusion | bad) | .name) // "runner lost?")] | @tsv'
-done
+gh workflow run rerun-failed-ci.yml --ref main -f report=2026-12-13..2026-12-20
+# Or locally:
+GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=tuna-os/tuna-desktop \
+  python3 scripts/tuna-ci-rerun --report 2026-12-13..2026-12-20
 ```
-
-A run that is red overall can still hold a recovered `ci-gate`; for those, use
-the run IDs in the audit's report.
 
 Since then a pull request's `ci-gate` needs only `select-lanes` and the three
 `check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no
