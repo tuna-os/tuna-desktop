@@ -242,6 +242,11 @@ fn verify(
                     )
                         .to_variant(),
                 );
+            } else if service == "gdm-smartcard" {
+                emit(
+                    "SecretInfoQuery",
+                    (service.as_str(), "Smartcard PIN: ").to_variant(),
+                );
             } else {
                 emit("Info", (service.as_str(), "Welcome").to_variant());
                 emit(
@@ -435,6 +440,61 @@ fn gdm_reauthentication_relays_the_conversation_and_unlocks_only_on_completion()
         user()
     )));
     assert!(gdm.logged("AnswerQuery(gdm-password)"));
+    assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
+    backend.shutdown();
+}
+
+/// The smart card runs on GDM's `gdm-smartcard`, never on `gdm-password`:
+/// the PIN goes to its own service, and the right password is no PIN.
+#[test]
+fn a_smart_card_verifies_on_gdms_smartcard_service() {
+    let gdm = FakeGdm::start(
+        false,
+        Arc::new(|service, _, answer| {
+            (service == "gdm-smartcard" && answer == "4711")
+                || (service == "gdm-password" && answer == "right")
+        }),
+    );
+    let helpers = Arc::new(AtomicUsize::new(0));
+    let backend = backend(
+        Reauth::smartcard(Source::with_manager(&gdm.manager, true)),
+        &helpers,
+    );
+    for (request, answer, authenticated) in [(1, "right", false), (2, "4711", true)] {
+        let mut ticket = conversation(&backend, request);
+        let query = challenge(&ticket);
+        assert_eq!(query.messages[0].style, Style::Secret);
+        assert_eq!(query.messages[0].text, "Smartcard PIN: ");
+        let sequence = query.sequence;
+        query
+            .response
+            .submit(
+                binding(request),
+                sequence,
+                vec![Answer {
+                    index: 0,
+                    text: Some(AnswerText::new(answer.into())),
+                }],
+            )
+            .unwrap();
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired { authenticated }
+        );
+    }
+    assert!(gdm.logged(&format!(
+        "BeginVerificationForUser(gdm-smartcard, {})",
+        user()
+    )));
+    assert!(gdm.logged("AnswerQuery(gdm-smartcard)"));
+    assert!(
+        !gdm.log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.contains("gdm-password")),
+        "the password service ran for a card"
+    );
     assert_eq!(helpers.load(Ordering::SeqCst), 0, "the private helper ran");
     backend.shutdown();
 }

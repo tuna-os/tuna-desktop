@@ -54,3 +54,5 @@ def prove(case,gate,outdir,scope):
 prove('lock::auth_transport_ui_tests::actual_gtk_auth_send_failure_and_generation_reset','TUNA_REQUIRE_AUTH_TRANSPORT_GTK','auth-no-replay','real GTK activation/reset callbacks; host socket transport tests separate; not installed session-lock surface/physical input')
 # GNOME AuthPrompt flow (#366): two questions, messages and the Back soft reset.
 prove('lock::auth_transport_ui_tests::actual_gtk_two_question_conversation_and_back_soft_reset','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-prompt','real GTK AuthPrompt conversation callbacks; compositor relay and nested session proven separately')
+# Login Options: the smart card chosen instead of the password (#366).
+prove('lock::auth_transport_ui_tests::actual_gtk_login_options_choose_the_smart_card','TUNA_REQUIRE_AUTH_PROMPT_GTK','auth-mechanisms','real GTK Login Options callbacks; compositor relay and nested session proven separately')

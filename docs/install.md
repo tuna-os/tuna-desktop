@@ -128,8 +128,11 @@ it; it needs sssd's smart-card support (`pam_cert_auth = True` and
 `pam_p11_allowed_services = +tuna-lock-smartcard` in `sssd.conf`; without
 the second line sssd does not offer the card to this service, and because
 the service sets `require_cert_auth` it is refused rather than asking for a
-password). The compositor serves the service from protocol 0.66, but the lock
-prompt does not begin it yet (no auth-method menu). Install it by hand like the others:
+password). In a session GDM started, the lock screen verifies on GDM's own
+`gdm-smartcard` instead. Where GDM's `org.gnome.login-screen
+enable-smartcard-authentication` is on, the lock screen's **Login Options**
+button (bottom right) offers **Smartcard**; when the service is not there,
+the prompt says so and goes back to the password. Install it by hand like the others:
 
 ```sh
 install -Dm0644 share/pam.d/tuna-lock-smartcard /etc/pam.d/tuna-lock-smartcard

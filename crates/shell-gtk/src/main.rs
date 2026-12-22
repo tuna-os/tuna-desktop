@@ -2972,6 +2972,12 @@ fn build(app: &adw::Application) {
             s.settings_schema()
                 .is_some_and(|schema| schema.has_key("enable-fingerprint-authentication"))
         });
+        // The smart card is offered only where GDM's settings exist to
+        // offer it (its default is on there, as GNOME's).
+        let smartcard = settings("org.gnome.login-screen").filter(|s| {
+            s.settings_schema()
+                .is_some_and(|schema| schema.has_key("enable-smartcard-authentication"))
+        });
         let port = lock::AuthPort {
             unlock: {
                 let shell = shell.clone();
@@ -3018,6 +3024,11 @@ fn build(app: &adw::Application) {
                     .as_ref()
                     .is_none_or(|s| s.boolean("enable-fingerprint-authentication"))
             }),
+            smartcard_enabled: Rc::new(move || {
+                smartcard
+                    .as_ref()
+                    .is_some_and(|s| s.boolean("enable-smartcard-authentication"))
+            }),
         };
         lock::LockUi::new(
             app.upcast_ref(),
@@ -3030,6 +3041,23 @@ fn build(app: &adw::Application) {
             }),
         )
     };
+    // gsd-smartcard's tokens: a card that comes or goes restarts a
+    // smart-card prompt (authServicesLegacy.js `_onSmartcardChanged`).
+    {
+        let lock_ui = Rc::downgrade(&lock_ui);
+        glib::spawn_future_local(async move {
+            let Ok(session) = gio::bus_get_future(gio::BusType::Session).await else {
+                return;
+            };
+            let watch = tuna_auth_prompt::smartcard::watch(&session, move |_, any| {
+                if let Some(lock_ui) = lock_ui.upgrade() {
+                    lock_ui.smartcard_changed(any);
+                }
+            });
+            // As long as the shell runs.
+            std::mem::forget(watch);
+        });
+    }
     // GNOME's lock screen lists unseen notifications by their policy
     // (unlockDialog.js NotificationsBox, #348), live while locked.
     {

@@ -3,7 +3,7 @@
 //! `Gdm.Client.open_reauthentication_channel`, then the channel's
 //! `UserVerifier`). When GDM started the session, the lock screen's PAM
 //! conversations run in GDM's session worker on GDM's own services
-//! (`gdm-password`, `gdm-fingerprint`), so the system's PAM policy applies
+//! (`gdm-password`, `gdm-fingerprint`, `gdm-smartcard`), so the system's PAM policy applies
 //! to an unlock exactly as it applies to a login. Without GDM the private
 //! helper ([`crate::pam_backend`]) runs the `tuna-lock` services as before.
 //!
@@ -47,6 +47,8 @@ use crate::pam_helper::{Message, Refusal, Style};
 pub const PASSWORD_SERVICE: &str = "gdm-password";
 /// GDM's fingerprint service, which the lock's fingerprint conversation runs.
 pub const FINGERPRINT_SERVICE: &str = "gdm-fingerprint";
+/// GDM's smart-card service, which the lock's smart-card conversation runs.
+pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
 /// Bound on each D-Bus step: opening the channel, beginning, answering,
 /// cancelling.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -133,8 +135,16 @@ impl Mapper {
     }
 
     fn generic(text: &str) -> bool {
-        use crate::runtime::auth::{ACCOUNT_EXPIRED, FINGERPRINT_FAILED, PASSWORD_FAILED};
-        [PASSWORD_FAILED, FINGERPRINT_FAILED, ACCOUNT_EXPIRED].contains(&text)
+        use crate::runtime::auth::{
+            ACCOUNT_EXPIRED, FINGERPRINT_FAILED, PASSWORD_FAILED, SMARTCARD_FAILED,
+        };
+        [
+            PASSWORD_FAILED,
+            FINGERPRINT_FAILED,
+            SMARTCARD_FAILED,
+            ACCOUNT_EXPIRED,
+        ]
+        .contains(&text)
     }
 
     fn message(style: Style, text: String) -> Step {
@@ -656,6 +666,14 @@ impl Reauth {
         }
     }
 
+    /// The smart-card conversation's reauthentication (`gdm-smartcard`).
+    pub fn smartcard(source: Arc<Source>) -> Self {
+        Self {
+            service: SMARTCARD_SERVICE,
+            source,
+        }
+    }
+
     /// Open (or share) the channel and begin this service's verification of
     /// `user`, or choose the private helper or a refusal ([`select`]).
     pub(crate) fn start(&self, user: &str) -> Start {
@@ -976,6 +994,23 @@ mod tests {
                 message: "No reader".into()
             })),
             vec![Step::Finish(Finish::Refused(Refusal::Unavailable))]
+        );
+    }
+
+    #[test]
+    fn a_refused_card_is_worded_once_by_the_runtime() {
+        use crate::runtime::auth::SMARTCARD_FAILED;
+        let service = || "gdm-smartcard".to_owned();
+        let mut mapper = Mapper::new(service());
+        assert!(mapper
+            .map(signal(Signal::Problem {
+                service: service(),
+                text: SMARTCARD_FAILED.into()
+            }))
+            .is_empty());
+        assert_eq!(
+            mapper.map(signal(Signal::VerificationFailed { service: service() })),
+            vec![Step::Finish(Finish::Refused(Refusal::Failed))]
         );
     }
 
