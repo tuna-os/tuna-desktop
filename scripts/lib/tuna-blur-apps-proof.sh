@@ -26,6 +26,10 @@
 #                     win over the root sigma: the top bar's dark
 #                     pipeline, dual Kawase radius 30 at brightness 0.6,
 #                     still smooth
+#   G-BLUR-APPS-PIPELINE  the applications part's own pipeline, set live:
+#                     a half-red tint shows behind the Blueshell window
+#                     while the bar keeps pipeline_default; a pipeline
+#                     that does not exist is pipeline_default again
 #   G-BLUR-OVERVIEW   the overview's backdrop is the wallpaper blurred
 #                     with the overview's pipeline (sigma 15, brightness
 #                     0.6); Blur my Shell's overview switch or Tuna's
@@ -63,6 +67,41 @@ values = [image.getpixel((px, py)) for py in range(y + inset, y + h - inset, 4)
           for px in range(x + inset, x + w - inset, 4)]
 print(round(sum(values) / len(values), 1))
 PY
+}
+
+# A pipeline for application windows alone: BLUR_PIPELINES and one that
+# tints the blurred backdrop half red (blend mode 0, Normal).
+BLUR_PIPELINES_RED="${BLUR_PIPELINES%\}}, 'pipeline_apps_red': {'name': <'Red'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_apps_red_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.6>}>}>, <{'type': <'color'>, 'id': <'effect_apps_red_color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 0.5)>, 'blend_mode': <0>}>}>]>}}"
+
+# blur_apps_redness STEP: how far the mean red inside the translucent
+# window is over its mean green, in the frame blur_apps_steps saved for
+# STEP: 0 for the grey stripes, about 108 under the half-red tint (which
+# the window's 15% white thins).
+blur_apps_redness() {
+    "$PY" - "$ARTIFACTS/blur-apps-$1.png" "$(jq -c "[$BLUR_APP | .rect] | first" "$ARTIFACTS/blur-apps-$1.json")" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+x, y, w, h = json.loads(sys.argv[2])
+inset = 40
+values = [image.getpixel((px, py)) for py in range(y + inset, y + h - inset, 4)
+          for px in range(x + inset, x + w - inset, 4)]
+print(round(sum(r - g for r, g, _ in values) / len(values), 1))
+PY
+}
+
+# blur_apps_tint STEP red|grey: the blurred window's colour in a new frame
+# STEP. The state file has no per-part style, so the frame alone tells;
+# it is taken again for a few seconds while the live change lands.
+blur_apps_tint() {
+    for _ in 1 2 3 4 5; do
+        blur_apps_expect G-BLUR-APPS-PIPELINE "$1" blurred
+        blur_apps_red="$(blur_apps_redness "$1")" ||
+            fail G-BLUR-APPS-PIPELINE "could not sample the $1 frame's colour"
+        "$PY" -c 'import sys; red = float(sys.argv[1]); sys.exit(0 if (red > 60 if sys.argv[2] == "red" else abs(red) < 10) else 1)' \
+            "$blur_apps_red" "$2" && return 0
+    done
+    return 1
 }
 
 BLUR_APP='.windows[] | select(.app_id == "org.tunaos.blueshell")'
@@ -203,6 +242,25 @@ blur_apps_gates() {
     cstate "$BLUR_APP | .blur_style.radius == 30" "auto mode again" ||
         fail G-BLUR-PIPELINE "auto mode did not bring the dark pipeline back"
     pass G-BLUR-PIPELINE "Blur my Shell's pipelines win over the root sigma: the bar's dark pipeline (pipeline_default) blurs with radius 30 at brightness 0.6, its own pipeline without auto mode with radius 60 ($blur_apps_last)"
+
+    # Application windows' own pipeline, while the bar keeps its default.
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$BLUR_PIPELINES_RED"
+    blur_apps_tint apps-default grey ||
+        fail G-BLUR-APPS-PIPELINE "red is $blur_apps_red over green behind the window before its pipeline was chosen (want about 0)"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline-auto-mode false
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_apps_red
+    blur_apps_tint apps-red red ||
+        fail G-BLUR-APPS-PIPELINE "red is only $blur_apps_red over green behind the window with pipeline_apps_red (want > 60)"
+    blur_apps_red_seen=$blur_apps_red
+    cstate "$BLUR_APP | .blur_style.radius == 30 and (.blur_style.brightness * 1000 | round) == 600" "the bar still on pipeline_default" ||
+        fail G-BLUR-APPS-PIPELINE "the applications pipeline changed the top bar's style"
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_missing
+    blur_apps_tint apps-missing grey ||
+        fail G-BLUR-APPS-PIPELINE "red is $blur_apps_red over green behind the window with a pipeline that does not exist (want pipeline_default's grey)"
+    for key in pipeline pipeline-auto-mode; do
+        tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
+    done
+    pass G-BLUR-APPS-PIPELINE "the applications part's own pipeline, set live, tints the backdrop behind the Blueshell window (red $blur_apps_red_seen over green, still blurred) with the bar on pipeline_default; a pipeline that does not exist draws pipeline_default's grey ($blur_apps_red)"
 
     cstate '.overview_blur.sigma == 15 and (.overview_blur.brightness * 1000 | round) == 600' "overview blur from its pipeline" ||
         fail G-BLUR-OVERVIEW "the overview's backdrop did not take the overview pipeline's sigma 15 and brightness 0.6"
