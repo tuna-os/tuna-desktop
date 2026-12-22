@@ -49,7 +49,7 @@ const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
-/// `enabled` key shares the strip's name, so the watch filter covers it.
+/// `enabled` key shares the strip's name.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
 /// Where a window Mosaic has no room for goes (#2177). Read only when the
 /// installed schema has it.
@@ -154,6 +154,11 @@ trait NativeReader {
     fn write_open_window_position(&mut self, _nick: &'static str) {}
     #[cfg(test)]
     fn change(&self) {
+        panic!("not a native watch fixture");
+    }
+    /// Change one `org.tuna.shell.strip` key to `value`, in GVariant text.
+    #[cfg(test)]
+    fn set_strip_key(&self, _key: &str, _value: &str) {
         panic!("not a native watch fixture");
     }
 }
@@ -506,29 +511,14 @@ fn schema_matches(schema: &gio::SettingsSchema, keys: &[(&str, &str)]) -> bool {
     })
 }
 
-/// Watch `settings` on the owned context; only the keys read here re-read.
+/// Watch `settings` on the owned context. Any change re-reads, with no
+/// list of key names to keep in step with [`GioReader::read`]: a key left
+/// off one would silently stop being live (#1671). A change to a key not
+/// read here only repeats a cheap, idempotent read.
 fn watch(settings: &gio::Settings, shared: Weak<Shared>) -> glib::SignalHandlerId {
-    settings.connect_changed(None, move |_, key| {
-        if key == KEY_POINTER_REST
-            || key == KEY_CHECK_ALIVE_TIMEOUT
-            || key == KEY_XWAYLAND_GRAB_ACCESS_RULES
-            || key == KEY_STRIP_ENABLED
-            || key == KEY_FOCUS_INDICATOR
-            || key == KEY_OPEN_WINDOW_POSITION
-            || key == KEY_TOUCHPAD_SWIPE
-            || key == KEY_STRIP_SWIPE_FINGERS
-            || key == KEY_CENTER_FOCUSED_COLUMN
-            || key == KEY_STRIP_GAPS
-            || key == KEY_PRESET_COLUMN_WIDTHS
-            || key == KEY_HIGH_CONTRAST
-            || key == KEY_LAUNCHER_APP_IDS
-            || key == KEY_EDGE_FEEDBACK
-            || key == KEY_MOSAIC_OVERFLOW
-            || WM_KEYS.iter().any(|(known, _)| *known == key)
-        {
-            if let Some(shared) = shared.upgrade() {
-                shared.request(Instant::now());
-            }
+    settings.connect_changed(None, move |_, _| {
+        if let Some(shared) = shared.upgrade() {
+            shared.request(Instant::now());
         }
     })
 }
@@ -811,6 +801,12 @@ impl NativeReader for GioReader {
                 .set_boolean(KEY_EDGE_FEEDBACK, true)
                 .expect("set the edge-feedback fixture");
         }
+    }
+    #[cfg(test)]
+    fn set_strip_key(&self, key: &str, value: &str) {
+        let value = glib::Variant::parse(None, value).unwrap();
+        let strip = self.strip.as_ref().unwrap();
+        strip.set_value(key, &value).unwrap();
     }
     fn read(&mut self) -> Result<RawWmPreferences, ReadError> {
         // Watches connected BEFORE these reads; GSettings emits `changed`
@@ -1339,6 +1335,71 @@ mod tests {
             Some(0.25)
         );
         assert_eq!(fingers(&changed).as_deref(), Some("four"));
+        retire(&reader);
+    }
+
+    /// Each key alone must cause the re-read. The test above changes many
+    /// keys at once, so one the watch missed would hide behind the others.
+    #[test]
+    fn each_strip_key_changed_alone_is_read_live() {
+        const CHANGES: [(&str, &str); 10] = [
+            (KEY_STRIP_ENABLED, "true"),
+            (KEY_FOCUS_INDICATOR, "'ring'"),
+            (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
+            (KEY_STRIP_GAPS, "24"),
+            (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
+            (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
+            (KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "0.25"),
+            (KEY_OPEN_WINDOW_POSITION, "'left'"),
+            (KEY_TOUCHPAD_SWIPE, "'gnome'"),
+            (KEY_STRIP_SWIPE_FINGERS, "'four'"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ship.gschema.xml"),
+            include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"),
+        )
+        .unwrap();
+        compile(
+            dir.path(),
+            &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+        );
+        // A key added to the shipped schema must be added here too.
+        let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let mut shipped: Vec<String> = schemas
+            .lookup(STRIP_SCHEMA, false)
+            .unwrap()
+            .list_keys()
+            .iter()
+            .map(|key| key.to_string())
+            .collect();
+        shipped.sort();
+        let mut covered = CHANGES.map(|(key, _)| key);
+        covered.sort();
+        assert_eq!(shipped, covered);
+
+        let (wake, mut loop_) = wake_loop();
+        // A frozen poll clock: only the `changed` callback may re-read.
+        let poll_at = Instant::now();
+        let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+        let mut before = completed(&reader, &mut loop_, poll_at).strip;
+        assert!(before.is_some());
+        for (key, value) in CHANGES {
+            // Names the key if the wait below fails.
+            eprintln!("changing only {key}");
+            let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                LOCAL.with(|local| {
+                    let local = local.borrow();
+                    let native = local.as_ref().unwrap().native.as_ref().unwrap();
+                    native.set_strip_key(key, value);
+                });
+                glib::ControlFlow::Break
+            });
+            source.attach(Some(&reader.shared.context));
+            let after = completed(&reader, &mut loop_, poll_at).strip;
+            assert_ne!(after, before, "{key} was re-read but not picked up");
+            before = after;
+        }
         retire(&reader);
     }
 
