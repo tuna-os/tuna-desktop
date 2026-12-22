@@ -2,6 +2,7 @@
 """Self-test for scripts/tuna-site (docs/site.md): artifact selection and
 extraction, the data each section reads, and a build that degrades to
 "No current capture" for every missing artifact instead of failing."""
+import datetime
 import importlib.machinery
 import importlib.util
 import json
@@ -9,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/tuna-site"
@@ -106,10 +108,16 @@ class Fetch(unittest.TestCase):
 
         def get(path):
             calls.append(path)
+            query = parse_qs(urlsplit(path).query)
+            size, page = int(query["per_page"][0]), int(query.get("page", ["1"])[0])
+            self.assertLessEqual(size, 100, "the API's largest page")
+
+            def one_page(rows):
+                return rows[(page - 1) * size:page * size]
             if "/workflows/" in path:
-                return {"workflow_runs": runs[:int(path.rsplit("per_page=", 1)[1])]}
+                return {"workflow_runs": one_page(runs)}
             run_id = int(path.split("/runs/")[1].split("/")[0])
-            return {"artifacts": artifacts.get(run_id, [])}
+            return {"artifacts": one_page(artifacts.get(run_id, []))}
         return get, calls
 
     def test_newest_run_with_an_unexpired_artifact_wins(self):
@@ -122,12 +130,49 @@ class Fetch(unittest.TestCase):
         self.assertIn("branch=main&status=success", calls[0])
 
     def test_skipped_nightlies_do_not_hide_a_retained_artifact(self):
-        # A nightly that ci.yml skips succeeds without artifacts, once a day;
-        # overview-demo is kept 90 days.
-        runs = [main_run(n, "schedule") for n in range(91, 1, -1)] + [main_run(1)]
-        get, _ = self.fake_api(runs, {1: [{"id": 10, "name": "overview-demo", "expired": False}]})
-        run, _ = S.newest_artifact(get, "o/r", "ci.yml", "overview-demo")
-        self.assertEqual(run and run["id"], 1)
+        # A nightly that ci.yml skips, and a light push, succeed without
+        # artifacts; overview-demo is kept 90 days, so the run holding it may
+        # be behind more than one page of them.
+        for newer in (90, 99, 100, 250):
+            with self.subTest(newer=newer):
+                runs = [main_run(n, "schedule" if n % 9 == 0 else "push") for n in range(newer + 1, 0, -1)]
+                get, _ = self.fake_api(runs, {1: [{"id": 10, "name": "overview-demo", "expired": False}]})
+                run, _ = S.newest_artifact(get, "o/r", "ci.yml", "overview-demo")
+                self.assertEqual(run and run["id"], 1)
+
+    def test_the_search_stops_at_the_artifact_and_at_the_end_of_history(self):
+        runs = [main_run(n) for n in range(250, 0, -1)]
+        get, calls = self.fake_api(runs, {250: [{"id": 10, "name": "gtk-shell", "expired": False}]})
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[0]["id"], 250)
+        self.assertEqual(len(calls), 2, "the newest run holds it: one page of runs, one of artifacts")
+        get, calls = self.fake_api(runs, {})
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
+        self.assertEqual(sum("/workflows/" in c for c in calls), 3)
+        # The API lists at most 1000 runs of a filtered query.
+        get, calls = self.fake_api([{"id": n} for n in range(1500)], {})
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell"), (None, None))
+        self.assertEqual(len(calls), 10)
+
+    def test_only_runs_that_can_still_hold_an_artifact_are_listed(self):
+        # 90 days of retention, counted from a re-run up to 30 days later.
+        get, calls = self.fake_api([], {})
+        S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell", today=datetime.date(2026, 12, 22))
+        self.assertEqual(parse_qs(urlsplit(calls[0]).query)["created"], [">=2026-08-24"])
+
+    def test_an_artifact_behind_a_page_of_the_runs_others_is_found(self):
+        listed = [{"id": n, "name": f"other-{n}", "expired": False} for n in range(100)]
+        get, _ = self.fake_api([main_run(1)], {1: listed + [{"id": 200, "name": "gtk-shell", "expired": False}]})
+        self.assertEqual(S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")[1]["id"], 200)
+
+    def test_missing_artifacts_do_not_list_the_same_runs_again(self):
+        # GITHUB_TOKEN allows 1000 requests an hour; a search for a missing
+        # artifact reads every retained run.
+        get, calls = self.fake_api([main_run(n) for n in range(150, 0, -1)], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            S.fetch(Path(tmp), "o/r", None, get=get)
+        self.assertEqual(len(calls), len(set(calls)))
+        workflows = {workflow for workflow, _, _ in S.ARTIFACTS.values()}
+        self.assertEqual(len(calls), 150 + 2 * len(workflows))
 
     def test_no_run_holds_it(self):
         get, _ = self.fake_api([main_run(1)], {1: [{"id": 5, "name": "other", "expired": False}]})

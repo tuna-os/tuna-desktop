@@ -23,6 +23,7 @@ needed only when there are images to measure. See docs/site.md.
 import argparse
 import datetime
 import fnmatch
+import functools
 import html
 import json
 import math
@@ -191,21 +192,36 @@ def from_main(run, repo):
             and run.get("head_branch") == "main" and run.get("event") in MAIN_EVENTS)
 
 
-def newest_artifact(get, repo, workflow, name, runs=100):
+def listed(get, path, key):
+    """Yield the rows under KEY of every page of the listing PATH, lazily.
+
+    Ten pages of 100 are all the API serves of a filtered run listing.
+    """
+    for page in range(1, 11):
+        rows = get(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}").get(key, [])
+        yield from rows
+        if len(rows) < 100:
+            return
+
+
+def newest_artifact(get, repo, workflow, name, today=None):
     """The newest successful main run of WORKFLOW holding unexpired NAME.
 
     GET(path) returns decoded JSON. Returns (run, artifact) or (None, None).
-    RUNS is the API's largest page: a nightly that ci.yml skips succeeds
-    without artifacts, and an unchanged main adds one a day for the 90 days
-    an artifact is kept at most.
+    Reads as many pages of runs as it takes: light pushes and the nightlies
+    ci.yml skips succeed without artifacts, and any number of them can
+    follow the run that holds NAME. Runs created over 120 days ago hold
+    nothing: an artifact is kept 90 days at most, and a run can be re-run
+    for 30.
     """
-    listing = get(f"repos/{repo}/actions/workflows/{workflow}/runs"
-                  f"?branch=main&status=success&per_page={runs}")
-    for run in listing.get("workflow_runs", []):
+    today = today or datetime.datetime.now(datetime.timezone.utc).date()
+    since = today - datetime.timedelta(days=120)
+    for run in listed(get, f"repos/{repo}/actions/workflows/{workflow}/runs"
+                           f"?branch=main&status=success&created=%3E%3D{since}", "workflow_runs"):
         if not from_main(run, repo):
             continue
-        artifacts = get(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100&name={name}")
-        for artifact in artifacts.get("artifacts", []):
+        # Not filtered by name, so that fetch's searches share the answer.
+        for artifact in listed(get, f"repos/{repo}/actions/runs/{run['id']}/artifacts", "artifacts"):
             if artifact.get("name") == name and not artifact.get("expired"):
                 return run, artifact
     return None, None
@@ -256,7 +272,9 @@ def source_record(workflow, run, artifact):
 
 def fetch(out, repo, token, get=None, fetch_zip=None):
     """Fetch every artifact in ARTIFACTS into OUT; never raises for a missing one."""
-    get = get or (lambda path: api_json(path, token))
+    # Cached: each search reads the same runs, and one for a missing artifact
+    # reads them all, while GITHUB_TOKEN allows 1000 requests an hour.
+    get = functools.cache(get or (lambda path: api_json(path, token)))
     fetch_zip = fetch_zip or (lambda artifact, path: download(
         f"{API}/repos/{repo}/actions/artifacts/{artifact['id']}/zip", token, path))
     out.mkdir(parents=True, exist_ok=True)

@@ -13,8 +13,10 @@ committed document or the recording record it came from.
 [`scripts/tuna-site`](../scripts/tuna-site) has two steps.
 
 `fetch` finds, for each artifact below, the newest successful run on `main`
-of the workflow that produces it and still holds the artifact (artifacts
-expire after 14 days). It downloads the artifact through the REST API and
+of the workflow that produces it and still holds the artifact (kept 14 to
+90 days). It reads every page of the runs created in the last 120 days if it
+has to, since light pushes and [skipped nightlies](testing.md#which-lanes-a-pull-request-runs)
+succeed without artifacts. It downloads the artifact through the REST API and
 keeps only the files the site reads. `sources.json` records the run behind
 each artifact, or why none was found.
 
