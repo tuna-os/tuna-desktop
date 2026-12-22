@@ -100,7 +100,8 @@ the window to a new workspace, is a [setting](#overflow-policy).
 
 The layout is a pure function,
 `crates/compositor/src/mosaic_layout.rs`. Its inputs are the work area
-and the windows, in order, with the size each one wants. The result
+and the windows, in order, with the size each one wants and its recency
+rank. The result
 depends on those inputs alone.
 
 1. **Order.** Windows are laid out in a fixed order. For now this is open
@@ -124,20 +125,23 @@ depends on those inputs alone.
    density score. On a tie, the first candidate found wins: rows come
    before columns, and fewer shelves before more.
 6. **Shrink before overflowing** (#1720). When a joining window does not
-   fit at everyone's own size, all windows shrink together toward their
-   minimum. Each size is `min + (own - min) × shrink / 1000`, and the
-   largest `shrink` in steps of 50 that fits wins (a binary search:
-   fitting only gets easier as windows shrink). The minimum is the
+   fit at everyone's own size, windows shrink toward their minimum, the
+   least recently used first (#2037). Each window has a recency rank; a
+   rank starts to shrink only when every less recent one is at its
+   minimum, and windows of equal rank shrink together. Each size is
+   `min + (own - min) × shrink / 1000`, with `shrink` in steps of 50, and
+   the fewest steps that fit win (a binary search: fitting only gets
+   easier as windows shrink). The minimum is the
    client's, but at least 360×240 (GNOME's HIG treats 360 px as the
    narrowest useful width) and never above the window's own size.
    Fixed-size windows (xdg minimum equal to maximum) never shrink. When a
-   window closes, the layout starts again from 1000, so the rest grow
-   back.
+   window closes, the layout starts again from own sizes, so the rest
+   grow back.
 7. **Reorder before overflowing** (#1721). Windows join in open order,
    oldest first. When a joining window does not fit in that order, the
    windows already in are tried in other orders: every permutation up to
    five windows, else the area-descending and height-descending orders.
-   The largest shrink wins, then the arrangement that moves the fewest
+   The fewest shrink steps win, then the arrangement that moves the fewest
    current rectangles, then the least total movement; the open order
    breaks remaining ties.
 8. **Overflow.** A window that still does not fit, even with everyone at
@@ -202,6 +206,11 @@ The layout reruns when any of these changes:
 - the active workspace;
 - the output's work area.
 
+Recency is the focus history; using a dialog counts as using its parent,
+and windows never focused come last. Focus alone does not resize anything,
+so a click never resizes a window under the pointer: the ranks are read
+again when the set of windows, their order or one of their sizes changes.
+
 A window floats centred over the work area when it starts to overflow.
 After that it stays where it is, or where the user drags it, until it
 fits again.
@@ -232,15 +241,16 @@ output's; `outputs` has the same ones for every output, by name.
 ### Proofs
 
 - **Unit tests.**
-  - `cargo test -p tuna-compositor --lib mosaic_layout`: 27 tests,
-    covering the algorithm, overflow, re-layout, keyboard neighbours and
-    swaps, and determinism.
+  - `cargo test -p tuna-compositor --lib mosaic_layout`: the
+    algorithm, shrinking by recency, overflow, re-layout, keyboard
+    neighbours and swaps, and determinism.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
     their parent. Two outputs are laid out separately, through hotplug and
     a change of primary; CI's `desktop-proofs` job records those tests as
-    `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`. Both
+    `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`, and the one for shrinking
+    the least recently used window first as `G-MOSAIC-LRU`. Both
     overflow policies are covered, with the 200 ms debounce, the way back
     and renumbered workspaces, and so are the keyboard chords.
 - **Nested proof.**
@@ -274,9 +284,8 @@ output's; `outputs` has the same ones for every output, by name.
 - Reordering is a search over at most 120 orders (five windows) or two
   heuristic orders (more), so a tiling that needs an order outside it
   still overflows.
-- Shrinking is uniform: every window moves the same fraction toward its
-  minimum. MosaicWM shrinks the least recently used windows first;
-  that, and mutter!5520's preferred widths, are later refinements.
+- Shrinking knows only a window's minimum, not the width range its app
+  prefers (mutter!5520).
 
 ### Next slices
 
@@ -288,8 +297,8 @@ output's; `outputs` has the same ones for every output, by name.
    for the moves.
 4. **Lone oversized windows.** Maximize a window that is too large for a
    workspace of its own.
-5. **Smarter shrinking.** Shrink the least recently used windows first,
-   and use the app's preferred width range (mutter!5520) once it
+5. **Smarter shrinking.** The least recently used windows already shrink
+   first. Use the app's preferred width range (mutter!5520) too, once it
    settles.
 6. **Workspaces per monitor.** Pair the per-output layouts with a
    workspace set for each output.

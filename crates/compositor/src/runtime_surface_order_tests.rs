@@ -720,3 +720,57 @@ fn window_clones_keep_the_modal_dim_of_their_window() {
     step(&mut s, false);
     assert_eq!(shown(&s), ([120; 4], 0));
 }
+
+/// #498: each level of a nested modal stack dims its own parent, and
+/// closing the innermost dialog restores only the one it was modal for.
+#[test]
+fn a_nested_modal_stack_dims_every_parent_and_closing_the_top_restores_one() {
+    let mut s = Session::new();
+    let globals = &s.app.globals;
+    let (base, dialogs) = (
+        globals.xdg_base.clone().unwrap(),
+        globals.dialogs.clone().unwrap(),
+    );
+    let mut stack = Vec::new();
+    for count in 1..=3 {
+        let surface = s.app.surface();
+        let xdg = base.get_xdg_surface(&surface, &s.app.qh, ());
+        let toplevel = xdg.get_toplevel(&s.app.qh, ());
+        let modal = stack.last().map(|(_, _, parent, _, _)| {
+            toplevel.set_parent(Some(parent));
+            let modal = dialogs.get_xdg_dialog(&toplevel, &s.app.qh, ());
+            modal.set_modal();
+            modal
+        });
+        surface.commit();
+        s.pump(|s| s.app.globals.configures >= count);
+        s.app.fill(&surface, 200, 100, [200, 160, 120, 255]);
+        s.roundtrip();
+        let server = s.app.server_surface(&s.comp, &surface);
+        let id = s
+            .manager
+            .window_ids()
+            .find(|id| s.manager.surface_of(*id).as_ref() == Some(&server))
+            .unwrap();
+        stack.push((surface, xdg, toplevel, modal, id));
+    }
+    let ids = [stack[0].4, stack[1].4, stack[2].4];
+    let brightness = |s: &mut Session| {
+        let policy = tuna_shell_control::motion::MotionPolicy::default();
+        s.manager
+            .step_modal_dim(Duration::ZERO, policy, false, true);
+        ids.map(|id| s.manager.modal_dim().multiplier(id))
+    };
+    let dim = crate::modal_dim::DIM_MULTIPLIER;
+    // Parent P, modal A on P, modal B on A.
+    assert_eq!(brightness(&mut s), [dim, dim, 1.0]);
+
+    let (surface, xdg, toplevel, modal, top) = stack.pop().unwrap();
+    modal.unwrap().destroy();
+    toplevel.destroy();
+    xdg.destroy();
+    surface.destroy();
+    s.roundtrip();
+    assert!(!s.manager.window_ids().any(|id| id == top));
+    assert_eq!(brightness(&mut s), [dim, 1.0, 1.0]);
+}

@@ -29,14 +29,17 @@
 //!   fractions (MosaicWM's density score). Ties keep the first found:
 //!   rows before columns, fewer shelves first.
 //! - Windows join in order, oldest first. When a window does not fit
-//!   with the ones already in at their sizes, every window shrinks
-//!   together toward its minimum ("Shrink before overflowing", #1720):
-//!   each size is `min + (own - min) * shrink / 1000`, and the largest
-//!   [`SHRINK_STEP`] multiple of `shrink` that fits wins. Fixed-size
-//!   windows (minimum equals own size) never shrink.
+//!   with the ones already in at their sizes, windows shrink toward
+//!   their minimum ("Shrink before overflowing", #1720), the least
+//!   recently used first (#2037): each window carries a recency rank, and
+//!   a rank shrinks only once every less recent one is at its minimum.
+//!   Windows of equal rank shrink together. Each size is
+//!   `min + (own - min) * shrink / 1000`, and the fewest steps of
+//!   [`SHRINK_STEP`] that fit win. Fixed-size windows (minimum equals own
+//!   size) never shrink.
 //! - Before a window overflows, the windows already in are tried in other
 //!   orders (#1721): every permutation up to [`PERMUTATION_LIMIT`] windows,
-//!   else the area- and height-descending orders. The largest shrink wins,
+//!   else the area- and height-descending orders. The fewest steps win,
 //!   then the arrangement that moves the fewest of the current rectangles,
 //!   then the least total movement, then the given order. A window the
 //!   open order would overflow can still tile when another order fits.
@@ -45,6 +48,8 @@
 //!   pushes out a newer, smaller one. So the newest window overflows first,
 //!   and a single window larger than the work area overflows too. Windows
 //!   that overflow leave the others where they are.
+
+use std::cmp::Ordering;
 
 use tuna_shell_control::Direction;
 
@@ -105,9 +110,9 @@ impl Rect {
     }
 }
 
-/// One window to arrange: its id, the size it wants and the smallest
-/// size Mosaic may shrink it to (equal to the size it wants: never
-/// shrunk).
+/// One window to arrange: its id, the size it wants, the smallest size
+/// Mosaic may shrink it to (equal to the size it wants: never shrunk) and
+/// how recently it was used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tile {
     pub id: u64,
@@ -115,6 +120,9 @@ pub struct Tile {
     pub h: i32,
     pub min_w: i32,
     pub min_h: i32,
+    /// Recency rank: 0 is the most recently used. Higher ranks shrink
+    /// first, equal ranks together; only the order of ranks matters.
+    pub recency: u32,
 }
 
 impl Tile {
@@ -126,6 +134,7 @@ impl Tile {
             h,
             min_w: w,
             min_h: h,
+            recency: 0,
         }
     }
 
@@ -137,7 +146,13 @@ impl Tile {
             h,
             min_w: min_w.clamp(1, w.max(1)),
             min_h: min_h.clamp(1, h.max(1)),
+            recency: 0,
         }
+    }
+
+    /// The same window at recency rank `recency`.
+    pub const fn with_recency(self, recency: u32) -> Self {
+        Self { recency, ..self }
     }
 
     /// The tile at `shrink` thousandths of the way from its minimum to
@@ -150,6 +165,17 @@ impl Tile {
             w: lerp(self.min_w, self.w),
             h: lerp(self.min_h, self.h),
             ..self
+        }
+    }
+
+    /// The tile's size while windows of rank `shrinking` are at `shrink`:
+    /// less recently used ones are at their minimum, others at their own
+    /// size.
+    fn shrunk(self, shrinking: u32, shrink: u32) -> Self {
+        match self.recency.cmp(&shrinking) {
+            Ordering::Greater => self.at(0),
+            Ordering::Equal => self.at(shrink),
+            Ordering::Less => self,
         }
     }
 }
@@ -167,7 +193,7 @@ pub enum Orientation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     /// Where each tiled window goes, in the input order. Every rectangle
-    /// has the window's size at `shrink`.
+    /// has the window's size at `shrinking` and `shrink`.
     pub placed: Vec<(u64, Rect)>,
     /// Windows that did not fit, in the input order.
     pub overflow: Vec<u64>,
@@ -175,8 +201,13 @@ pub struct Layout {
     pub orientation: Option<Orientation>,
     /// Windows per shelf, in shelf order.
     pub shelves: Vec<usize>,
-    /// How far the tiled windows sit from their minimum toward their own
-    /// size, in thousandths: [`NATURAL`] when nothing shrank.
+    /// The recency rank `shrink` applies to: windows of higher ranks (less
+    /// recently used) are at their minimum, those of lower ranks at their
+    /// own size.
+    pub shrinking: u32,
+    /// How far the windows of rank `shrinking` sit from their minimum
+    /// toward their own size, in thousandths: [`NATURAL`] only when no
+    /// window shrank.
     pub shrink: u32,
 }
 
@@ -187,6 +218,7 @@ impl Default for Layout {
             overflow: Vec::new(),
             orientation: None,
             shelves: Vec::new(),
+            shrinking: u32::MAX,
             shrink: NATURAL,
         }
     }
@@ -297,21 +329,22 @@ pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
         work.w - 2 * GAP,
         work.h - 2 * GAP,
     );
-    // The windows in so far, how far they shrank, and the best
+    let ranks = shrink_order(tiles);
+    // The windows in so far, how many steps they shrank, and the best
     // arrangement of exactly them at that.
     let mut kept: Vec<Tile> = Vec::with_capacity(tiles.len());
-    let mut shrink = NATURAL;
+    let mut level = 0;
     let mut found: Option<Candidate> = None;
     let mut overflow = Vec::new();
     for tile in tiles {
         kept.push(*tile);
         let prev: &[(u64, Rect)] = found.as_ref().map_or(&[], |f| &f.placed);
-        let attempt =
-            fit(inner, &kept, shrink).or_else(|| fit_reordered(inner, &kept, shrink, prev));
+        let attempt = fit(inner, &kept, &ranks, level)
+            .or_else(|| fit_reordered(inner, &kept, &ranks, level, prev));
         match attempt {
             Some((candidate, fitted)) => {
                 found = Some(candidate);
-                shrink = fitted;
+                level = fitted;
             }
             None => {
                 kept.pop();
@@ -319,12 +352,14 @@ pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
             }
         }
     }
+    let (shrinking, shrink) = stage(&ranks, level);
     match found {
         Some(found) => Layout {
             placed: found.placed,
             overflow,
             orientation: Some(found.orientation),
             shelves: found.shelves,
+            shrinking,
             shrink,
         },
         None => Layout {
@@ -347,50 +382,77 @@ fn permute(items: &mut Vec<usize>, from: usize, out: &mut Vec<Vec<usize>>) {
     }
 }
 
-/// `tiles` at `shrink`.
-fn scaled(tiles: &[Tile], shrink: u32) -> Vec<Tile> {
-    tiles.iter().map(|t| t.at(shrink)).collect()
+/// Steps from a window's own size to its minimum.
+const STEPS: u32 = NATURAL / SHRINK_STEP;
+
+/// The recency ranks among `tiles`, least recently used first: the order
+/// they shrink in.
+fn shrink_order(tiles: &[Tile]) -> Vec<u32> {
+    let mut ranks: Vec<u32> = tiles.iter().map(|t| t.recency).collect();
+    ranks.sort_unstable_by(|a, b| b.cmp(a));
+    ranks.dedup();
+    ranks
 }
 
-/// The best arrangement of `tiles` at the largest `shrink` up to `from`
-/// (a [`SHRINK_STEP`] multiple) that fits, or `None` when they do not
-/// fit even at their minimum sizes. Fitting only gets easier as windows
-/// shrink, so a binary search over the steps finds it.
-fn fit(inner: Rect, tiles: &[Tile], from: u32) -> Option<(Candidate, u32)> {
-    if let Some(found) = best(inner, &scaled(tiles, from)) {
+/// Where `level` steps of shrinking leave the windows: the rank of `ranks`
+/// that is shrinking, and its `shrink`. Each rank takes [`STEPS`] steps to
+/// its minimum before the next one starts.
+fn stage(ranks: &[u32], level: u32) -> (u32, u32) {
+    if level == 0 {
+        return (u32::MAX, NATURAL);
+    }
+    let taken = level - 1;
+    (
+        ranks[(taken / STEPS) as usize],
+        NATURAL - (taken % STEPS + 1) * SHRINK_STEP,
+    )
+}
+
+/// `tiles` after `level` steps of shrinking in the order of `ranks`.
+fn shrunk(tiles: &[Tile], ranks: &[u32], level: u32) -> Vec<Tile> {
+    let (shrinking, shrink) = stage(ranks, level);
+    tiles.iter().map(|t| t.shrunk(shrinking, shrink)).collect()
+}
+
+/// The best arrangement of `tiles` at the fewest shrink steps, `from` or
+/// more, that fit, or `None` when they do not fit even at their minimum
+/// sizes. Fitting only gets easier as windows shrink, so a binary search
+/// over the steps finds it.
+fn fit(inner: Rect, tiles: &[Tile], ranks: &[u32], from: u32) -> Option<(Candidate, u32)> {
+    if let Some(found) = best(inner, &shrunk(tiles, ranks, from)) {
         return Some((found, from));
     }
-    let at_min = best(inner, &scaled(tiles, 0))?;
-    // Steps: `lo` fits, `hi` does not.
-    let (mut lo, mut hi) = (0, from / SHRINK_STEP);
-    let mut found = at_min;
+    // Levels: `lo` does not fit, `hi` does.
+    let (mut lo, mut hi) = (from, ranks.len() as u32 * STEPS);
+    let mut found = best(inner, &shrunk(tiles, ranks, hi))?;
     while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
-        match best(inner, &scaled(tiles, mid * SHRINK_STEP)) {
+        let mid = lo + (hi - lo) / 2;
+        match best(inner, &shrunk(tiles, ranks, mid)) {
             Some(candidate) => {
-                lo = mid;
+                hi = mid;
                 found = candidate;
             }
-            None => hi = mid,
+            None => lo = mid,
         }
     }
-    Some((found, lo * SHRINK_STEP))
+    Some((found, hi))
 }
 
 /// Fit `kept` in another order, when it does not fit in its given order.
-/// The largest shrink wins; then the arrangement that moves the fewest of
+/// The fewest shrink steps win; then the arrangement that moves the fewest of
 /// `prev`'s rectangles, then the least total movement; then the order
 /// tried first. The result lists windows in `kept`'s order.
 fn fit_reordered(
     inner: Rect,
     kept: &[Tile],
+    ranks: &[u32],
     from: u32,
     prev: &[(u64, Rect)],
 ) -> Option<(Candidate, u32)> {
     let mut winner: Option<(Candidate, u32, (usize, i64))> = None;
     for order in other_orders(kept) {
         let tiles: Vec<Tile> = order.iter().map(|&i| kept[i]).collect();
-        let Some((mut candidate, fitted)) = fit(inner, &tiles, from) else {
+        let Some((mut candidate, fitted)) = fit(inner, &tiles, ranks, from) else {
             continue;
         };
         candidate
@@ -399,7 +461,7 @@ fn fit_reordered(
         let cost = movement(&candidate.placed, prev);
         let better = winner
             .as_ref()
-            .is_none_or(|(_, f, c)| fitted > *f || (fitted == *f && cost < *c));
+            .is_none_or(|(_, f, c)| fitted < *f || (fitted == *f && cost < *c));
         if better {
             winner = Some((candidate, fitted, cost));
         }
@@ -449,8 +511,8 @@ fn movement(placed: &[(u64, Rect)], prev: &[(u64, Rect)]) -> (usize, i64) {
 }
 
 /// Whether `layout` is a valid arrangement of `tiles` in `work`: every
-/// placed window has its size at `layout.shrink` (between its minimum and
-/// its own size), lies inside the work area and overlaps no other, and every window is either placed or overflows. The proofs and
+/// placed window has its size at `layout.shrinking` and `shrink` (between
+/// its minimum and its own size), lies inside the work area and overlaps no other, and every window is either placed or overflows. The proofs and
 /// the tests both hold layouts to this.
 pub fn validate(work: Rect, tiles: &[Tile], layout: &Layout) -> Result<(), String> {
     let mut seen: Vec<u64> = layout.placed.iter().map(|(id, _)| *id).collect();
@@ -463,7 +525,7 @@ pub fn validate(work: Rect, tiles: &[Tile], layout: &Layout) -> Result<(), Strin
     }
     for (i, (id, rect)) in layout.placed.iter().enumerate() {
         let tile = tiles.iter().find(|t| t.id == *id).expect("checked above");
-        let shrunk = tile.at(layout.shrink);
+        let shrunk = tile.shrunk(layout.shrinking, layout.shrink);
         if (rect.w, rect.h) != (shrunk.w, shrunk.h) {
             return Err(format!("window {id} sized {rect:?}, not {shrunk:?}"));
         }
@@ -652,6 +714,11 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             lo + ((self.0 >> 33) % (hi - lo + 1) as u64) as i32
         }
+    }
+
+    /// `tiles`, all at `shrink`.
+    fn scaled(tiles: &[Tile], shrink: u32) -> Vec<Tile> {
+        tiles.iter().map(|t| t.at(shrink)).collect()
     }
 
     #[test]
@@ -940,6 +1007,87 @@ mod tests {
         }
     }
 
+    fn size_of(out: &Layout, id: u64) -> (i32, i32) {
+        let rect = out.placed.iter().find(|(i, _)| *i == id).unwrap().1;
+        (rect.w, rect.h)
+    }
+
+    #[test]
+    fn the_least_recently_used_window_shrinks_first() {
+        // Side by side, 1600 px of windows in 1256: one has to give way.
+        let soft = |id, recency| Tile::shrinkable(id, 800, 600, 360, 240).with_recency(recency);
+        let out = checked(WORK, &[soft(1, 0), soft(2, 1)]);
+        assert_eq!(size_of(&out, 1), (800, 600));
+        assert_eq!(size_of(&out, 2), (448, 312));
+        assert_eq!((out.shrinking, out.shrink), (1, 200));
+        // The rank decides, not the open order.
+        let out = checked(WORK, &[soft(1, 1), soft(2, 0)]);
+        assert_eq!(size_of(&out, 1), (448, 312));
+        assert_eq!(size_of(&out, 2), (800, 600));
+    }
+
+    #[test]
+    fn a_more_recent_window_shrinks_only_after_the_less_recent_are_at_their_minimum() {
+        // Too tall to stack: 1248 px of width for the three of them, so 348
+        // for the middle one.
+        let soft = |id, recency| Tile::shrinkable(id, 600, 700, 300, 700).with_recency(recency);
+        let out = checked(WORK, &[soft(1, 2), soft(2, 0), soft(3, 1)]);
+        assert_eq!(size_of(&out, 1), (300, 700));
+        assert_eq!(size_of(&out, 3), (345, 700));
+        assert_eq!(size_of(&out, 2), (600, 700));
+        // A fixed-size window has nothing to give: the next rank shrinks.
+        let fixed = Tile::fixed(1, 300, 700).with_recency(2);
+        let out = checked(WORK, &[fixed, soft(2, 0), soft(3, 1)]);
+        assert_eq!(size_of(&out, 3), (345, 700));
+        assert_eq!(size_of(&out, 2), (600, 700));
+    }
+
+    #[test]
+    fn equal_ranks_shrink_together_and_deterministically() {
+        let tiles = eight();
+        let first = checked(WORK, &tiles);
+        assert!(first.shrink < NATURAL);
+        for recency in [0, 1, 7, u32::MAX] {
+            let ranked: Vec<Tile> = tiles.iter().map(|t| t.with_recency(recency)).collect();
+            let out = checked(WORK, &ranked);
+            assert_eq!((&out.placed, out.shrink), (&first.placed, first.shrink));
+            assert_eq!(layout(WORK, &ranked), out);
+        }
+    }
+
+    #[test]
+    fn random_recency_ranks_always_validate() {
+        let mut rng = Lcg(53);
+        for round in 0..200 {
+            let n = rng.next(1, 8) as usize;
+            let tiles: Vec<Tile> = (0..n)
+                .map(|i| {
+                    let (w, h) = (rng.next(160, 1100), rng.next(120, 720));
+                    let (mw, mh) = (rng.next(100, w), rng.next(80, h));
+                    Tile::shrinkable(i as u64 + 1, w, h, mw, mh).with_recency(rng.next(0, 4) as u32)
+                })
+                .collect();
+            let out = checked(WORK, &tiles);
+            assert_eq!(layout(WORK, &tiles), out, "round {round}");
+            // Only the order of the ranks counts.
+            let spread: Vec<Tile> = tiles
+                .iter()
+                .map(|t| t.with_recency(t.recency * 10 + 3))
+                .collect();
+            assert_eq!(layout(WORK, &spread).placed, out.placed, "round {round}");
+            // Ranks decide who shrinks, never who overflows.
+            let flat: Vec<Tile> = tiles.iter().map(|t| t.with_recency(0)).collect();
+            assert_eq!(layout(WORK, &flat).overflow, out.overflow, "round {round}");
+            // An overflowing window's rank shrinks nobody else.
+            let kept: Vec<Tile> = tiles
+                .iter()
+                .copied()
+                .filter(|t| !out.overflow.contains(&t.id))
+                .collect();
+            assert_eq!(layout(WORK, &kept).placed, out.placed, "round {round}");
+        }
+    }
+
     /// The four windows of #1721's evaluation (B, E and two others).
     fn four() -> Vec<Tile> {
         vec![
@@ -1085,7 +1233,7 @@ mod tests {
             let tiles: Vec<Tile> = (1..=rng.next(2, 7) as u64)
                 .map(|id| {
                     let (w, h) = (rng.next(200, 800), rng.next(150, 600));
-                    Tile::shrinkable(id, w, h, 360, 240)
+                    Tile::shrinkable(id, w, h, 360, 240).with_recency(rng.next(0, 4) as u32)
                 })
                 .collect();
             let before = checked(WORK, &tiles);

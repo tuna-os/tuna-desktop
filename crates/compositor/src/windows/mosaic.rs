@@ -6,11 +6,12 @@
 //! First slice, deliberately narrow, beside scroll mode rather than inside
 //! it:
 //! - Windows open at the size they chose. When they do not all fit,
-//!   Mosaic shrinks them together toward their minimum (the client's,
-//!   at least [`MIN_TILE`]) before any overflows, and lets them grow back
-//!   when room frees up (#1720). Fixed-size windows are never resized. A
-//!   size the client or the user picks (one Mosaic did not ask for)
-//!   becomes the window's own size and re-lays out.
+//!   Mosaic shrinks them toward their minimum (the client's, at least
+//!   [`MIN_TILE`]), the least recently focused first (#2037), before any
+//!   overflows, and lets them grow back when room frees up (#1720). Focus
+//!   alone resizes nothing: the next layout follows it. Fixed-size
+//!   windows are never resized. A size the client or the user picks (one
+//!   Mosaic did not ask for) becomes the window's own size and re-lays out.
 //! - Maximized, tiled and fullscreen windows, minimized windows and
 //!   transient windows (dialogs with a parent) stay out of the
 //!   arrangement; transients keep floating over their parent, moving
@@ -136,6 +137,10 @@ struct OutputLayout {
     /// first until the user swaps windows. A window that moves to another
     /// output leaves it.
     order: Vec<u64>,
+    /// The tiles last arranged, with their recency ranks. The ranks hold
+    /// while the tiles are otherwise the same, so that focusing a window
+    /// does not resize it under the pointer.
+    ranked: Vec<Tile>,
     /// The inputs of the arrangement last applied.
     applied: Option<Inputs>,
     /// What that arrangement was; `None` while unplugged.
@@ -464,6 +469,36 @@ impl WindowManager {
         ))
     }
 
+    /// `tiles` with recency ranks for `output`'s layout: from the focus
+    /// history (a dialog's use is its parent's; never focused is last), or
+    /// those of the last layout if nothing else about the tiles changed.
+    fn mosaic_ranked(&self, output: &str, tiles: Vec<Tile>) -> Vec<Tile> {
+        let last = self
+            .mosaic
+            .outputs
+            .get(output)
+            .map_or(&[][..], |layout| &layout.ranked);
+        if last
+            .iter()
+            .map(|t| t.with_recency(0))
+            .eq(tiles.iter().copied())
+        {
+            return last.to_vec();
+        }
+        let used: Vec<u64> = self
+            .focus_history
+            .iter()
+            .filter_map(|id| self.application_window(*id))
+            .collect();
+        tiles
+            .into_iter()
+            .map(|tile| {
+                let rank = used.iter().position(|id| *id == tile.id);
+                tile.with_recency(rank.unwrap_or(used.len()) as u32)
+            })
+            .collect()
+    }
+
     /// Ask `id` for `size`, unless it has it or was already asked.
     fn mosaic_request_size(&mut self, id: u64, size: (i32, i32)) {
         let committed = self.mosaic_size(id).map(|s| (s.w, s.h));
@@ -552,6 +587,9 @@ impl WindowManager {
     pub(super) fn refresh_mosaic(&mut self, state: &mut State) {
         if !self.mosaic_active() {
             self.mosaic_forget_applied();
+            for layout in self.mosaic.outputs.values_mut() {
+                layout.ranked.clear();
+            }
             self.mosaic.held = false;
             self.mosaic_forget_moves();
             self.mosaic.covering.clear();
@@ -687,6 +725,7 @@ impl WindowManager {
             .iter()
             .filter_map(|id| self.mosaic_tile(*id))
             .collect();
+        let tiles = self.mosaic_ranked(output, tiles);
         let inputs = Inputs {
             workspace,
             work,
@@ -789,6 +828,7 @@ impl WindowManager {
                 stash,
             });
             layout.front = front;
+            layout.ranked.clone_from(&inputs.tiles);
             layout.applied = Some(inputs);
         }
     }
@@ -845,13 +885,20 @@ impl WindowManager {
             else {
                 return true;
             };
-            // Only this workspace's windows trade their places in the order.
-            let mut order_iter = order.iter().copied();
-            let slots = self.mosaic.outputs.get_mut(output);
-            for slot in slots.into_iter().flat_map(|layout| &mut layout.order) {
-                if order.contains(slot) {
-                    *slot = order_iter.next().unwrap_or(*slot);
+            if let Some(layout) = self.mosaic.outputs.get_mut(output) {
+                // Only this workspace's windows trade their places in the
+                // order.
+                let mut order_iter = order.iter().copied();
+                for slot in &mut layout.order {
+                    if order.contains(slot) {
+                        *slot = order_iter.next().unwrap_or(*slot);
+                    }
                 }
+                // The same tiles in the new order keep their recency ranks:
+                // the layout applied is the one `swapped` checked.
+                layout
+                    .ranked
+                    .sort_by_key(|tile| order.iter().position(|id| *id == tile.id));
             }
             self.arrange_mosaic(state);
         } else {
