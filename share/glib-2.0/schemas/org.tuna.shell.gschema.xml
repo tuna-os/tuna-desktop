@@ -56,6 +56,10 @@
     <value nick="ring" value="1"/>
     <value nick="none" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.MosaicOverflow">
+    <value nick="transient" value="0"/>
+    <value nick="new-workspace" value="1"/>
+  </enum>
   <enum id="org.tuna.shell.OpenWindowPosition">
     <value nick="right" value="0"/>
     <value nick="left" value="1"/>
@@ -197,10 +201,21 @@
       <description>
         Arrange the windows of the active workspace automatically, without
         overlap, at the size each window asks for, after GNOME Design's
-        Mosaic mockups. A window that does not fit floats centred above
-        the others. An experiment, off by default: GNOME Shell 51 floats
+        Mosaic mockups. The overflow key says what happens to a window that
+        does not fit. An experiment, off by default: GNOME Shell 51 floats
         windows. Scrolling (org.tuna.shell.strip enabled) takes precedence
         while it is on.
+      </description>
+    </key>
+    <key name="overflow" enum="org.tuna.shell.MosaicOverflow">
+      <default>'transient'</default>
+      <summary>What Mosaic does with a window that does not fit</summary>
+      <description>
+        "transient" floats it centred above the others. "new-workspace"
+        moves it, and any window that is maximized or fullscreen, alone to
+        a new workspace next to its own, and brings it back when it is
+        restored or fits again. With a fixed number of workspaces it acts
+        as "transient".
       </description>
     </key>
   </schema>
@@ -300,6 +315,46 @@
         is empty.
       </description>
     </key>
+    <key name="toggle-tiled-top-left" type="as">
+      <default>[]</default>
+      <summary>Tile window to top left</summary>
+      <description>
+        Tile the focused window to the top left quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-top-right" type="as">
+      <default>[]</default>
+      <summary>Tile window to top right</summary>
+      <description>
+        Tile the focused window to the top right quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-left" type="as">
+      <default>[]</default>
+      <summary>Tile window to bottom left</summary>
+      <description>
+        Tile the focused window to the bottom left quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
+    <key name="toggle-tiled-bottom-right" type="as">
+      <default>[]</default>
+      <summary>Tile window to bottom right</summary>
+      <description>
+        Tile the focused window to the bottom right quarter of the work area,
+        or restore it when already there. Unbound by default, as GNOME 51
+        has no such shortcut; works whether or not org.tuna.shell.wm
+        corner-tiling, which governs dragging, is on.
+      </description>
+    </key>
   </schema>
   <!-- Blur my Shell's root keys, at the extension's dconf path with its
        key names and types: how the shell blur looks. -->
@@ -331,11 +386,12 @@
       <summary>Blur my Shell's effect pipelines</summary>
       <description>
         Blur my Shell's pipelines, by id: each a name and a list of
-        effects. When any are set, the blur's radius and brightness come
-        from the first blur effect (dual_kawase_blur, or a gaussian) of
-        the pipeline the top bar uses, and sigma and brightness above are
-        not read, as Blur my Shell 2 and later ignore them. Other effects
-        (color, noise, luminosity, refraction, wave) are not drawn yet.
+        effects. When any are set, each part's blur radius and brightness
+        come from the first blur effect (dual_kawase_blur, or a gaussian)
+        of the pipeline that part uses, followed by its color, noise and
+        luminosity effects, and sigma and brightness above are not read,
+        as Blur my Shell 2 and later ignore them. Refraction and wave are
+        not drawn yet.
         Empty by default: Tuna's own look.
       </description>
     </key>
@@ -1141,6 +1197,30 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.quick-settings" path="/org/tuna/shell/quick-settings/">
+    <key name="editable" type="b">
+      <default>false</default>
+      <summary>Show the Quick Settings editor</summary>
+      <description>
+        When true, Quick Settings offers an editor for adding, removing and
+        ordering toggles. False keeps GNOME 51's fixed grid.
+      </description>
+    </key>
+    <key name="layout" type="as">
+      <default>[]</default>
+      <summary>Ordered Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids in display order. Toggles not listed here, including newly
+        installed extension toggles, are appended in their default order.
+      </description>
+    </key>
+    <key name="hidden" type="as">
+      <default>[]</default>
+      <summary>Hidden Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids omitted from the Quick Settings grid while retaining their
+        availability in the editor.
+      </description>
+    </key>
     <key name="auto-brightness" type="b">
       <default>false</default>
       <summary>Automatic Screen Brightness switch in Quick Settings</summary>

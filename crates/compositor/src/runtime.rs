@@ -3695,6 +3695,18 @@ impl Runtime {
             // tabs, and the windows hidden behind its active tab.
             "focused_column_tabbed": self.manager.focused_column_tabbed(),
             "tab_hidden": self.manager.tab_hidden_ids(),
+            "tab_indicators": self
+                .manager
+                .tab_indicators()
+                .into_iter()
+                .map(|tab| {
+                    serde_json::json!({
+                        "window": tab.id,
+                        "rect": [tab.rect.loc.x, tab.rect.loc.y, tab.rect.size.w, tab.rect.size.h],
+                        "active": tab.active,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "strip_swipe": self.manager.strip_swiping(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
@@ -5505,6 +5517,9 @@ impl Runtime {
         if overview.is_none() {
             elements
                 .tile
+                .extend(tab_indicator_elements(&self.manager, view, accent));
+            elements
+                .tile
                 .extend(focus_ring_elements(&self.manager, view, accent));
         }
         elements.top = switcher_elements(
@@ -7166,6 +7181,8 @@ impl Runtime {
             self.state.protocols.idle_notifier.next_deadline(),
             self.orca.next_deadline(),
             self.manager.workspace_lease_deadline(),
+            // Mosaic's debounced moves between workspaces (#2177).
+            self.manager.mosaic_deadline(),
             // Mutter's 3 s from hidden to suspended (#503).
             self.manager.suspend_deadline(),
             // The wallpaper is looked at again only as it is drawn: while
@@ -7416,6 +7433,14 @@ impl Runtime {
             );
         }
         self.manager.reconcile(&mut self.state);
+        // Not under an overview drag, whose drop targets are workspaces.
+        if self.overview_drag.is_none()
+            && self
+                .manager
+                .run_mosaic_timers(&mut self.state, Instant::now())
+        {
+            self.active_at = Instant::now();
+        }
         crate::grid_trace::stage(&self.state, "reconciled");
         // mutter's startup_sequence_timeout: the busy cursor ends with
         // the last pending launch, and that frame is drawn.
@@ -7613,6 +7638,13 @@ impl Runtime {
             let params = crate::background_blur::EffectParams::from_wire(&effects);
             eprintln!("tuna-compositor: blur effects: {params:?}");
             self.state.protocols.background_effects.set_effects(params);
+        }
+        for style in outcome.blur_part_styles {
+            eprintln!("tuna-compositor: blur part style: {style:?}");
+            self.state
+                .protocols
+                .background_effects
+                .set_part_style(style);
         }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
@@ -8597,8 +8629,19 @@ impl Runtime {
             }
             // Mosaic (experiment) follows its key; scroll mode wins while on.
             let mosaic = raw.mosaic.unwrap_or(false);
-            if mosaic != self.manager.mosaic_enabled() {
+            let overflow = raw
+                .mosaic_overflow
+                .as_deref()
+                .map(crate::windows::MosaicOverflow::from_nick)
+                .unwrap_or_default();
+            if (mosaic, overflow)
+                != (
+                    self.manager.mosaic_enabled(),
+                    self.manager.mosaic_overflow(),
+                )
+            {
                 self.manager.set_mosaic(mosaic);
+                self.manager.set_mosaic_overflow(overflow);
                 self.active_at = now;
                 self.publish_state();
             }
@@ -8781,9 +8824,9 @@ impl Runtime {
         self.cursor
             .shake
             .tick(self.animation_clock.now(), self.input_settings.motion);
-        // Hardware outputs take Night Light and the assigned profile's
-        // calibration as the CRTC white point (P-DS-03); the renderer
-        // tints only outputs without one.
+        // Hardware outputs take the assigned profile's calibration and, in
+        // SDR, Night Light as the CRTC white point (P-DS-03); the renderer
+        // tints BT.2100 outputs and those without a white point.
         let tint_needed = self.update_white_points(self.night_light.applied_kelvin());
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
@@ -9009,6 +9052,9 @@ impl Runtime {
                     if overview.is_none() && show_content {
                         elements
                             .tile
+                            .extend(tab_indicator_elements(&self.manager, view, accent));
+                        elements
+                            .tile
                             .extend(focus_ring_elements(&self.manager, view, accent));
                     }
                     elements.top = switcher_elements(
@@ -9134,7 +9180,7 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         effects: self
                             .night_light
                             .effect_bits()
@@ -9433,6 +9479,10 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
+                    // BT.2100 outputs blend in gamma-2.2 extended sRGB and
+                    // apply Night Light, cursor included, in linear light
+                    // during HdrBuffer::present_with_night_light, never in
+                    // draw_scene.
                     let (output_tint, cursor_tint) = if hdr {
                         (plain_tint.as_ref(), None)
                     } else if out.tint_fallback {
@@ -9476,6 +9526,9 @@ impl Runtime {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
+                        elements
+                            .tile
+                            .extend(tab_indicator_elements(&self.manager, view, accent));
                         elements
                             .tile
                             .extend(focus_ring_elements(&self.manager, view, accent));
@@ -9594,13 +9647,16 @@ impl Runtime {
                         accent,
                         decor: decor.clone(),
                         under_tile: elements.under_tile(),
-                        dimmed: elements.dimmed(),
+                        dimmed: elements.dimmed(&previews),
                         // Night Light gains: a temperature step
                         // repaints, an unchanged filter sleeps.
                         effects: self
                             .night_light
                             .effect_bits()
                             .into_iter()
+                            // A calibration session suspends the
+                            // renderer's Night Light on its output alone.
+                            .chain([u32::from(out.tint_fallback)])
                             .chain(wellbeing.bits())
                             .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                             .collect(),
@@ -9803,7 +9859,10 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present_with_night_light(&mut frame, night_gains)
+                            .present_with_night_light(
+                                &mut frame,
+                                night_gains.filter(|_| out.tint_fallback),
+                            )
                             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
                         frame
                             .finish()
@@ -10156,6 +10215,8 @@ fn previews_to_elements(
             );
             smithay::utils::Rectangle::from_extremities(from, to)
         });
+        // A clone paints the window actor's own effects.
+        let brightness = manager.modal_dim().multiplier(preview.id);
         for element in
             surface_tree_bottom_to_top(renderer, &surface, anchor, view.scale, preview.alpha)
         {
@@ -10163,7 +10224,8 @@ fn previews_to_elements(
                 crate::scaled_surface::ScaledSurface::minified(
                     element, placement, renderer, mipmaps,
                 )
-                .clipped(clip),
+                .clipped(clip)
+                .dimmed(brightness),
             );
         }
     }
@@ -10475,7 +10537,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -10494,14 +10555,13 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = if surface.styled {
-                (style.radius, style.brightness, style.effects)
-            } else {
-                (
+            let (radius, brightness, effects) = match (surface.styled, surface.style) {
+                (true, Some(style)) => (style.radius, style.brightness, style.effects),
+                _ => (
                     crate::background_blur::BLUR_RADIUS,
                     1.0,
                     crate::background_blur::EffectParams::default(),
-                )
+                ),
             };
             let behind = crate::background_blur::Behind {
                 index: under,
@@ -10548,9 +10608,13 @@ impl Scene {
         self.elements.len().saturating_sub(self.above)
     }
 
-    /// The dimmed surfaces and snapshots, by element id, with their
+    /// The dimmed surfaces, snapshots and window clones (the overview's
+    /// `previews`, the switcher's thumbnails), by element id, with their
     /// brightness ([`crate::native_repaint::FrameSignature::dimmed`]).
-    fn dimmed(&self) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
+    fn dimmed(
+        &self,
+        previews: &[PreviewElement],
+    ) -> Vec<(smithay::backend::renderer::element::Id, u32)> {
         use smithay::backend::renderer::element::Element;
         self.elements
             .iter()
@@ -10562,6 +10626,13 @@ impl Scene {
                     .iter()
                     .filter(|(_, _, brightness)| *brightness != 1.0)
                     .map(|(_, element, brightness)| (element.id().clone(), brightness.to_bits())),
+            )
+            .chain(
+                previews
+                    .iter()
+                    .chain(&self.top)
+                    .filter(|clone| clone.brightness() != 1.0)
+                    .map(|clone| (clone.id().clone(), clone.brightness().to_bits())),
             )
             .collect()
     }
@@ -10797,6 +10868,112 @@ fn focus_ring_elements(
     }
 }
 
+/// The tab indicators of tabbed columns ([`WindowManager::tab_indicators`]),
+/// extended before the focus mark so they draw over it.
+fn tab_indicator_elements(
+    manager: &WindowManager,
+    view: View,
+    accent: [f32; 3],
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    tab_elements(&manager.tab_indicators(), view, accent)
+}
+
+/// Tabs as solids: the active one in the accent, the others in the accent
+/// dimmed. Both are opaque, so they stay apart over PaperWM's selection,
+/// which is the accent too.
+fn tab_elements(
+    tabs: &[crate::windows::TabIndicator],
+    view: View,
+    accent: [f32; 3],
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Id;
+    use smithay::backend::renderer::utils::CommitCounter;
+    const DIMMED: f32 = 0.35;
+    // Stable ids per tab index keep damage tracking quiet at rest. Switching
+    // tabs changes only colors, which damage nothing without a new commit.
+    thread_local! {
+        static SLOTS: std::cell::RefCell<Vec<(Id, CommitCounter, Color32F)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SLOTS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        tabs.iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                // Premultiplied.
+                let shade = tab.alpha * if tab.active { 1.0 } else { DIMMED };
+                let [r, g, b] = accent.map(|channel| channel * shade);
+                let color = Color32F::new(r, g, b, tab.alpha);
+                if index == slots.len() {
+                    slots.push((Id::new(), CommitCounter::default(), color));
+                }
+                let (id, commit, last) = &mut slots[index];
+                if *last != color {
+                    *last = color;
+                    commit.increment();
+                }
+                let rect = tab.rect;
+                let geometry = Rectangle::from_extremities(
+                    view.physical(f64::from(rect.loc.x), f64::from(rect.loc.y)),
+                    view.physical(
+                        f64::from(rect.loc.x + rect.size.w),
+                        f64::from(rect.loc.y + rect.size.h),
+                    ),
+                );
+                SolidColorRenderElement::new(
+                    id.clone(),
+                    geometry,
+                    *commit,
+                    color,
+                    Kind::Unspecified,
+                )
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tab_indicator_tests {
+    use super::*;
+    use smithay::backend::renderer::element::Element;
+
+    /// Switching tabs moves no segment, so only a new commit repaints them.
+    #[test]
+    fn switching_tabs_recolors_and_damages_both_segments() {
+        let view = View {
+            offset: (0, 0),
+            scale: 2.0,
+        };
+        let tab = |y, active| crate::windows::TabIndicator {
+            id: y as u64,
+            rect: Rectangle::new((7, y).into(), (4, 100).into()),
+            active,
+            alpha: 1.0,
+        };
+        let accent = [0.2, 0.4, 0.8];
+        let first = tab_elements(&[tab(0, true), tab(104, false)], view, accent);
+        let still = tab_elements(&[tab(0, true), tab(104, false)], view, accent);
+        let switched = tab_elements(&[tab(0, false), tab(104, true)], view, accent);
+        assert_eq!(
+            first[1].geometry(1.0.into()),
+            Rectangle::new((14, 208).into(), (8, 200).into())
+        );
+        assert_eq!(first[0].color(), Color32F::new(0.2, 0.4, 0.8, 1.0));
+        assert_ne!(first[0].color(), first[1].color());
+        assert_eq!(first[0].color(), switched[1].color());
+        assert_eq!(first[1].color(), switched[0].color());
+        for index in 0..2 {
+            assert_eq!(first[index].id(), switched[index].id());
+            assert_eq!(first[index].current_commit(), still[index].current_commit());
+            assert_ne!(
+                first[index].current_commit(),
+                switched[index].current_commit()
+            );
+        }
+    }
+}
+
 /// PaperWM's selection ([`crate::focus_selection`]): the accent, half
 /// opaque with a soft edge (opaque with a plain edge in high contrast),
 /// as a rounded rectangle 10px outside the focused window, concentric
@@ -11029,7 +11206,10 @@ fn scene_elements(
                 ));
             }
         }
-        return Scene::flat(crate::layer::front_to_back(elements)).with_blur(state, view.scale);
+        let mut scene = Scene::flat(crate::layer::front_to_back(elements));
+        // For the previews, drawn beneath this scene.
+        scene.dim_program = dim_program(renderer, manager);
+        return scene.with_blur(state, view.scale);
     }
     let mut elements: Vec<PreviewElement> = Vec::new();
     let mut owners: Vec<Option<u64>> = Vec::new();
@@ -11305,12 +11485,7 @@ fn scene_elements(
         .iter()
         .map(|id| id.map_or(1.0, |id| manager.modal_dim().multiplier(id)))
         .collect();
-    let dim_program = if brightness.iter().any(|v| *v < 1.0) || snapshots.iter().any(|s| s.2 < 1.0)
-    {
-        crate::modal_dim::program(renderer)
-    } else {
-        None
-    };
+    let dim_program = dim_program(renderer, manager);
     Scene {
         elements: crate::layer::front_to_back(elements),
         brightness: crate::layer::front_to_back(brightness),
@@ -11327,6 +11502,19 @@ fn scene_elements(
         blur_markers: Vec::new(),
     }
     .with_blur(state, view.scale)
+}
+
+/// The modal-dim program while a parent is dimmed, for its surfaces, its
+/// snapshots and its clones (previews, thumbnails).
+fn dim_program(
+    renderer: &mut GlesRenderer,
+    manager: &WindowManager,
+) -> Option<smithay::backend::renderer::gles::GlesTexProgram> {
+    manager
+        .modal_dim()
+        .dims()
+        .then(|| crate::modal_dim::program(renderer))
+        .flatten()
 }
 
 /// A window's surface tree drawn scaled by `scale` with its buffer
@@ -11472,6 +11660,41 @@ struct Target<'a> {
     opaque: bool,
 }
 
+/// Draw window clones (front to back) over their occlusion `plan`, each
+/// at its own window's brightness: runs of equal brightness share a pass.
+fn draw_clones(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    scale: f64,
+    clones: &[PreviewElement],
+    plan: &[Vec<Rectangle<i32, smithay::utils::Physical>>],
+    colors: &crate::color_render::ColorFrame,
+    effects: crate::color_render::Effects<'_>,
+    opaque: bool,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    let mut end = clones.len();
+    while end > 0 {
+        let brightness = clones[end - 1].brightness();
+        let start = clones[..end]
+            .iter()
+            .rposition(|clone| clone.brightness() != brightness)
+            .map_or(0, |other| other + 1);
+        crate::color_render::draw_planned(
+            frame,
+            scale,
+            &clones[start..end],
+            &plan[start..end],
+            colors,
+            crate::color_render::Effects {
+                brightness,
+                ..effects
+            },
+            opaque,
+        )?;
+        end = start;
+    }
+    Ok(())
+}
+
 fn draw_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     background: Color32F,
@@ -11583,18 +11806,18 @@ fn draw_scene(
     }
     // Surfaces carry logical sizes: draw them at the output scale. The
     // wallpaper above is already sized in physical pixels.
-    let tinted = crate::color_render::Effects {
+    let effects = crate::color_render::Effects {
         tint,
         brightness: 1.0,
-        dim: None,
+        dim: scene.dim_program.as_ref(),
     };
-    crate::color_render::draw_planned(
+    draw_clones(
         frame,
         scale,
         previews,
         &previews_plan,
         colors,
-        tinted,
+        effects,
         opaque,
     )
     .map_err(error)?;
@@ -11615,8 +11838,7 @@ fn draw_scene(
         frame, output, scale, scene, &over, &over_plan, tint, colors, opaque,
     )
     .map_err(error)?;
-    crate::color_render::draw_planned(frame, scale, &scene.top, &top_plan, colors, tinted, opaque)
-        .map_err(error)?;
+    draw_clones(frame, scale, &scene.top, &top_plan, colors, effects, opaque).map_err(error)?;
     draw_planned::<GlesRenderer, _>(frame, 1.0, &fullscreen_bell, &bell_plan, opaque)
         .map_err(error)?;
     draw_planned::<GlesRenderer, _>(

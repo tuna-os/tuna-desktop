@@ -187,4 +187,6 @@ grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
 
+python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
+
 echo 'tuna-gnome-reference tests: passed'

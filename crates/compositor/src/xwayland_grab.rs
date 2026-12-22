@@ -411,8 +411,8 @@ pub(crate) mod xwayland_tests {
         pub(crate) event_loop: EventLoop<'static, State>,
         pub(crate) display: Display<State>,
         pub(crate) state: State,
-        x: RustConnection,
-        root: u32,
+        pub(crate) x: RustConnection,
+        pub(crate) root: u32,
         may_grab: u32,
         _output: GlobalId,
         /// `:N`, for a test's own X11 clients.

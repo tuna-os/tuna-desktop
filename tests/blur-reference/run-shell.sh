@@ -15,6 +15,8 @@
 #   datemenu      the date menu open (a popup of the bar's layer surface)
 #   banner        a notification's banner showing
 #   banner-off    the banner still showing, blur-notifications false
+#   parts         the bar blurred with its red panel pipeline
+#   parts-menu    the date menu blurred with its distinct green popup pipeline
 #   osk           the on-screen keyboard showing
 #   osk-off       the keyboard still showing, blur-keyboard false
 #   osk-disabled  the keyboard still showing, the whole blur disabled live
@@ -181,6 +183,29 @@ gdbus call --session --dest org.freedesktop.Notifications \
     --object-path /org/freedesktop/Notifications \
     --method org.freedesktop.Notifications.CloseNotification "$notification" >/dev/null
 wait_for "[$BANNERS | select(.blur_region != null)] | length == 0" "banner closed"
+# Give the panel and popup deliberately different pipelines. The captured
+# pixels prove each shell surface uses its own style through the wire and
+# the compositor's blur composite.
+PART_PIPELINES="{'pipeline_part_panel': {'name': <'Proof red panel'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_part_panel_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <1.0>}>}>, <{'type': <'color'>, 'id': <'effect_part_panel_color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 1.0)>, 'blend_mode': <0>}>}>]>}, 'pipeline_part_popup': {'name': <'Proof green popup'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_part_popup_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <1.0>}>}>, <{'type': <'color'>, 'id': <'effect_part_popup_color'>, 'params': <{'color': <(0.0, 1.0, 0.0, 1.0)>, 'blend_mode': <0>}>}>]>}}"
+gsettings set org.tuna.shell.blur-my-shell pipelines "$PART_PIPELINES"
+gsettings set org.tuna.shell.blur-my-shell.panel pipeline-auto-mode false
+gsettings set org.tuna.shell.blur-my-shell.panel pipeline pipeline_part_panel
+gsettings set org.tuna.shell.blur-my-shell.popup pipeline-auto-mode false
+gsettings set org.tuna.shell.blur-my-shell.popup pipeline pipeline_part_popup
+wait_for "$PANEL | .blur_region != null" "part styles: panel blur region"
+capture parts
+click_x="$(jq -r "$PANEL | .rect[0] + (.rect[2] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+click_y="$(jq -r "$PANEL | .rect[1] + (.rect[3] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
+xdotool windowfocus --sync "$wid"
+xdotool mousemove --window "$wid" "$click_x" "$click_y" click 1
+wait_for "$POPUPS | any(.blur_region != null)" "part styles: popup blur region"
+capture parts-menu
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers Escape
+wait_for "$POPUPS | length == 0" "part styles: date menu closed"
+for schema in blur-my-shell.panel blur-my-shell.popup blur-my-shell; do
+    gsettings reset-recursively "org.tuna.shell.$schema"
+done
 # The on-screen keyboard: as in GNOME, the setting only lets it open; a
 # tap into a focused text field asks for it. GTK 4.24 asks only for touch
 # (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so

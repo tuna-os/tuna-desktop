@@ -13,6 +13,9 @@
 #   keyboard and X11 tray gates only.
 #   --x11-iconic-only runs panel readiness and G-X11-ICONIC (a minimized
 #   X11 window is IconicState with _NET_WM_STATE_HIDDEN, #1078) only.
+#   --close-dialog-only runs panel readiness and G-CLOSE-DIALOG (a hung
+#   Wayland app's "not responding" dialog, its Wait and Force Quit, #1035)
+#   only.
 #   --protocols-only runs panel readiness, G-WAYLAND-INFO and the Mutter 51
 #   protocol gates driven by a real client (G-XDG-WM-BASE-7,
 #   G-XDG-FOREIGN-V1, G-WL-FIXES, G-BACKGROUND-BLUR, G-SYNCOBJ,
@@ -175,6 +178,12 @@
 #   G-QS-DIM-ALL an open toggle menu dims every quick-settings toggle,
 #               the Printers tile included (quickSettings.js _setDimmed)
 #   G-QS-OPEN   clicking the system indicators opens quick settings
+#   G-QS-EDIT   the opt-in Quick Settings editor (#1645) is absent by
+#               default; it hides, restores and reorders toggles, and the
+#               grid follows the saved layout
+#   G-QS-EDIT-RESTART the saved order and hidden toggle survive a shell
+#               restart (source builds only: the installed run keeps its
+#               original shell)
 #   A11Y-QS     quick-settings toggles and the volume slider are exposed
 #   G-WINDOWS   three libadwaita app windows map
 #   G-OV-OPEN   Super opens the overview with a preview per window (#54)
@@ -357,6 +366,10 @@
 #                  motion: answering it shows no close dialog; held with
 #                  SIGSTOP past check-alive-timeout it gets GNOME's "not
 #                  responding" dialog, which goes once it answers again
+#   G-CLOSE-DIALOG a Wayland window that answers its pings gets no close
+#                  dialog; held with SIGSTOP it gets GNOME's "not responding"
+#                  dialog. Wait hides it and leaves the app running, it comes
+#                  back while the app stays hung, and Force Quit kills the app
 #   G-SUBSURFACE-STACKING a subsurface placed above its window shows over
 #                  it and one placed below shows under it, on the desktop,
 #                  in the overview's preview and in the window's screenshot
@@ -410,6 +423,9 @@
 #                  physical px at the scaled hotspot
 #   G-A11Y-DWELL   hover click: a resting pointer clicks once with GNOME's
 #                  pie timer; gesture mode picks the click by direction
+#                  while the cursor is GNOME's crosshair
+#   G-A11Y-DWELL-CHOOSER real clicks open the top bar's click-type chooser
+#                  and pick Secondary Click for the next dwell alone
 #   G-A11Y-SECONDARY a held primary button makes a secondary click
 #   G-SETTINGS-IDLE GNOME's idle-delay and lock-enabled keys set the
 #                  compositor's idle lock live (#63)
@@ -526,6 +542,15 @@
 #   G-END-SESSION-REALNAME Log Out… names the user by their
 #                  AccountsService real name ("Log Out Proof Person");
 #                  without AccountsService the plain strings stay
+#   G-END-SESSION-ACCOUNT-LIVE a new AccountsService real name and avatar
+#                  reach the open Restart… dialog's session row, and a new
+#                  real name the open Log Out… dialog's title and
+#                  countdown, without reopening (#1210)
+#   G-END-SESSION-CLIENTS two clients registered with
+#                  org.gnome.SessionManager are sent QueryEndSession before
+#                  Restart…'s dialog, which lists only the one that
+#                  objects; Cancel sends both CancelEndSession; once it
+#                  agrees the dialog lists neither (#1210)
 #   G-END-SESSION-BATTERY with gnome-software's offline update prepared
 #                  and UPower's display device discharging below 30 %,
 #                  "Install pending software updates" starts unchecked
@@ -789,6 +814,7 @@
 #               it from the inbox and posts a notification with a Show in
 #               Files button (#1908, #1909)
 #   G-EXTENSIONS the shell notices live manifest and executable changes,
+#                shows and removes an extension's Quick Settings toggle,
 #               restarting only the affected extension without resetting
 #               its crash budget. Its indicator reacts to a press and
 #               supersedes a tray item only while it runs. The dev CLI
@@ -819,9 +845,15 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
+#                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
+#                    column, Super+Ctrl+C centers the whole columns,
+#                    Super+Ctrl+Shift+R and Super+Ctrl+R step and reset
+#                    the height
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
-#                    focused window stays the shown tab, and it survives
-#                    Super+Shift+T (#1667)
+#                    focused window stays the shown tab, it survives
+#                    Super+Shift+T, and clicking a segment of the tab
+#                    indicator shows that tab (#1667)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -835,8 +867,10 @@
 #   G-SWITCHER  Alt+Tab shows the switcher with every app (GNOME's
 #               switch-applications; the three test windows are three apps), and
 #               releasing Alt focuses the highlighted one
-#   G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
-#               bells, input-feedback-sounds and slider feedback (#353);
+#   G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK,
+#   G-SOUND-ALERT-THEME
+#               bells, input-feedback-sounds, slider feedback and the alert
+#               sound chosen in GNOME Settings (#353, #1733);
 #               see scripts/lib/tuna-sound-alerts-proof.sh, which
 #               --sound-alerts-only runs alone
 # Frames and accessibility dumps land in the artifacts dir; assertions in
@@ -879,6 +913,7 @@ A11Y_FOCUS_ONLY=0
 NOTIFY_LOCK_ONLY=0
 TRAY_ONLY=0
 X11_ICONIC_ONLY=0
+CLOSE_DIALOG_ONLY=0
 PROTOCOLS_ONLY=0
 SUBSURFACE_ONLY=0
 GRID_HOVER_ONLY=0
@@ -978,6 +1013,7 @@ while [ $# -gt 0 ]; do
         --inhibit-portal-only) INHIBIT_PORTAL_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --preview-close-only) PREVIEW_CLOSE_ONLY=1; only_mode "$1" no-media-source no-examples; shift ;;
         --x11-iconic-only) X11_ICONIC_ONLY=1; only_mode "$1"; shift ;;
+        --close-dialog-only) CLOSE_DIALOG_ONLY=1; only_mode "$1" no-media-source no-examples no-camera-policy; shift ;;
         --protocols-only) PROTOCOLS_ONLY=1; only_mode "$1" no-media-source no-camera-policy; shift ;;
         --sound-alerts-only) SOUND_ALERTS_ONLY=1; only_mode "$1"; shift ;;
         --remote-access-only) REMOTE_ACCESS_ONLY=1; only_mode "$1"; shift ;;
@@ -1185,10 +1221,12 @@ CAL_PID=""
 SCREENSAVER_PID=""
 ICON_PID=""
 HINTS_PID=""
+HUNG_PID=""
 PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
+SIZES_PIDS=""
 SET_FONTS_PID=""
 HOT_CORNER_PID=""
 OCCLUSION_PIDS=""
@@ -1207,6 +1245,8 @@ GSD_XSETTINGS_PID=""
 cleanup() {
     if [ -n "$ICON_PID" ]; then kill "$ICON_PID" 2>/dev/null || true; fi
     if [ -n "$HINTS_PID" ]; then kill "$HINTS_PID" 2>/dev/null || true; fi
+    # Held with SIGSTOP, which leaves TERM pending.
+    if [ -n "$HUNG_PID" ]; then kill -KILL "$HUNG_PID" 2>/dev/null || true; fi
     if [ -n "$INHIBITOR_PID" ]; then kill "$INHIBITOR_PID" 2>/dev/null || true; fi
     if [ -n "$PERMISSIONS_PID" ]; then kill "$PERMISSIONS_PID" 2>/dev/null || true; fi
     if [ -n "$DATEMENU_STUB_PID" ]; then kill "$DATEMENU_STUB_PID" 2>/dev/null || true; fi
@@ -1214,6 +1254,7 @@ cleanup() {
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
     if [ -n "$SCROLL_PROBE_PID" ]; then kill "$SCROLL_PROBE_PID" 2>/dev/null || true; fi
+    for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
     if [ -n "$SET_FONTS_PID" ]; then kill "$SET_FONTS_PID" 2>/dev/null || true; fi
     if [ -n "$HOT_CORNER_PID" ]; then kill "$HOT_CORNER_PID" 2>/dev/null || true; fi
     if [ -n "$A11Y_INPUT_PID" ]; then kill "$A11Y_INPUT_PID" 2>/dev/null || true; fi
@@ -1364,6 +1405,12 @@ fail() {
     echo "tuna-gtk-shell-proof: $1 FAIL: $2" >&2
     tail -30 "$LOG" >&2 || true
     exit 1
+}
+
+extension_broker_gate() {
+    cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --test broker -- --test-threads=1 ||
+        fail G-EXTENSION-BROKER "the standalone broker lifecycle or notification-link integration test failed"
+    pass G-EXTENSION-BROKER "the standalone broker restarts pre-Hello extensions and routes notifications and their actions"
 }
 
 showing() {
@@ -2711,7 +2758,7 @@ x11_iconic_gate() {
 # answers from its main loop. Pointer motion over a window pings it; past
 # check-alive-timeout (GNOME's 5 s) without an answer the shell's close
 # dialog (layer tuna-close-dialog) covers it, and an answer hides it.
-x11_ping_move() {
+ping_move() {
     ping_xy="$(jq -r ".windows[] | select(.id == $ping_id) | .rect | \"\(.[0] + .[2] / 2 + $1 | floor) \(.[1] + .[3] / 2 | floor)\"" "$CSTATE")"
     xdotool mousemove --window "$WID" "${ping_xy% *}" "${ping_xy#* }"
 }
@@ -2728,28 +2775,115 @@ x11_ping_gate() {
     # Responsive: motion over it for longer than the timeout; every ping
     # is answered and no dialog shows.
     for step in 0 1 2 3 4 5 6 7; do
-        x11_ping_move "$((step * 3))"
+        ping_move "$((step * 3))"
         sleep 1
     done
     jq -e 'all(.layers[]; .namespace != "tuna-close-dialog")' "$CSTATE" >/dev/null ||
         fail G-X11-PING "a close dialog showed for an X11 window that answers its pings"
     # Hung: SIGSTOP holds the client, so the next ping goes unanswered.
     kill -STOP "$PING_PID"
-    x11_ping_move 5
+    ping_move 5
     sleep 1
-    x11_ping_move 9
+    ping_move 9
     if ! cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "close dialog for the hung X11 window" 20; then
         kill -CONT "$PING_PID" 2>/dev/null || true
         fail G-X11-PING "no close dialog for an X11 window that stopped answering _NET_WM_PING"
     fi
     kill -CONT "$PING_PID"
-    x11_ping_move 2
+    ping_move 2
     cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "the X11 window answered again" 20 ||
         fail G-X11-PING "the close dialog stayed after the X11 window answered its ping"
     kill "$PING_PID" 2>/dev/null || true
     cstate "all(.windows[]; .id != $ping_id)" "the ping probe closed" ||
         fail G-X11-PING "the X11 ping probe did not close"
     pass G-X11-PING "an X11 window listing _NET_WM_PING answered every motion ping for 8 s with no dialog; held with SIGSTOP it got the close dialog, which went once it answered again"
+}
+
+# G-CLOSE-DIALOG (#1035, P-WM-11): the same alive check for a native
+# Wayland window (xdg_wm_base.ping), and the dialog's two answers clicked
+# with the pointer. GTK answers pings from its main loop, so SIGSTOP hangs
+# the window. Wait (meta_window_ensure_close_dialog_timeout) hides the
+# dialog, which comes back check-alive-timeout later while the app is
+# still hung; Force Quit (meta_window_kill) sends its process SIGKILL.
+close_dialog_shown() {
+    cstate 'any(.layers[]; .namespace == "tuna-close-dialog")' "$1" 20
+}
+close_dialog_hidden() {
+    cstate 'all(.layers[]; .namespace != "tuna-close-dialog")' "$1" "${2:-20}"
+}
+# close_dialog_click BUTTON STEP: click BUTTON of the shown dialog, whose
+# tree is kept as a11y-close-dialog-STEP.json.
+close_dialog_click() {
+    # Let the new layer surface take its allocation.
+    sleep 1
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-close-dialog-$2.json" 20 || return 1
+    for close_label in '“tuna-test-hung” Is Not Responding' "Force Quit" "Wait"; do
+        showing "$ARTIFACTS/a11y-close-dialog-$2.json" "$close_label" || return 1
+    done
+    scrot -o "$ARTIFACTS/close-dialog-$2.png" >/dev/null
+    # GTK's bounds leave out the card's padding, so place the button by its
+    # size against the card's edges, not by its reported origin.
+    grid_origin tuna-close-dialog
+    close_xy="$(jq -er --arg name "$1" --argjson ox "$grid_origin_x" --argjson oy "$grid_origin_y" '
+        def box($n): [.[] | select(.showing and .role != "label" and .name == $n and (.bounds[2] // 0) > 0)][0].bounds;
+        box("“tuna-test-hung” Is Not Responding") as $card | box($name) as $button
+        | [box("Force Quit"), box("Wait")] as $row
+        | ([$row[][0]] | min) as $left
+        | (($card[2] - ([$row[] | .[0] + .[2]] | max) + $left) / 2) as $pad
+        | "\($ox + $card[0] + $pad + $button[0] - $left + $button[2] / 2 | floor) \($oy + $card[1] + $card[3] - $pad - $button[3] / 2 | floor)"
+        ' "$ARTIFACTS/a11y-close-dialog-$2.json")" || return 1
+    xdotool mousemove --window "$WID" "${close_xy% *}" "${close_xy#* }" click 1
+}
+close_dialog_gate() {
+    ping_before="$(jq -c '[.windows[] | .id]' "$CSTATE")"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Hung "#1a5fb4" \
+        >"$ARTIFACTS/window-Hung.log" 2>&1 &
+    HUNG_PID=$!
+    cstate ".focused_app_id == \"tuna-test-hung\" and (.focused as \$f | $ping_before | index(\$f) == null)" "hung probe focused" ||
+        fail G-CLOSE-DIALOG "the Wayland probe never took focus"
+    ping_id="$(jq -r .focused "$CSTATE")"
+    jq -e ".windows[] | select(.id == $ping_id) | .x11_window_id == null" "$CSTATE" >/dev/null ||
+        fail G-CLOSE-DIALOG "the probe is an X11 window, not a Wayland one"
+    # Responsive: motion over it for longer than the timeout.
+    for step in 0 1 2 3 4 5 6 7; do
+        ping_move "$((step * 3))"
+        sleep 1
+    done
+    close_dialog_hidden "no dialog for a responsive window" 0 ||
+        fail G-CLOSE-DIALOG "a close dialog showed for a Wayland window that answers its pings"
+    kill -STOP "$HUNG_PID"
+    ping_move 5
+    sleep 1
+    ping_move 9
+    close_dialog_shown "close dialog for the hung Wayland window" ||
+        fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
+    close_dialog_click Wait wait ||
+        fail G-CLOSE-DIALOG "the dialog does not offer Force Quit and Wait for the hung app"
+    close_dialog_hidden "Wait hid the dialog" 4 ||
+        fail G-CLOSE-DIALOG "Wait left the close dialog up"
+    # Still stopped (T), not killed, and still mapped.
+    if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
+        ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
+        fail G-CLOSE-DIALOG "Wait did not leave the hung app running"
+    fi
+    close_dialog_shown "the dialog came back after Wait" ||
+        fail G-CLOSE-DIALOG "the dialog did not come back for an app still hung after Wait"
+    close_dialog_click "Force Quit" force-quit ||
+        fail G-CLOSE-DIALOG "the dialog shown again does not offer Force Quit and Wait"
+    cstate "all(.windows[]; .id != $ping_id)" "Force Quit closed the hung window" ||
+        fail G-CLOSE-DIALOG "the hung window stayed after Force Quit"
+    close_dialog_hidden "the dialog went with its window" ||
+        fail G-CLOSE-DIALOG "the close dialog stayed after Force Quit"
+    # A stopped process would never be reaped: require its end first.
+    if grep -q '^State:[[:space:]]*[^ZX[:space:]]' "/proc/$HUNG_PID/status" 2>/dev/null; then
+        fail G-CLOSE-DIALOG "Force Quit left the hung app's process running"
+    fi
+    hung_status=0
+    wait "$HUNG_PID" || hung_status=$?
+    HUNG_PID=""
+    [ "$hung_status" = 137 ] ||
+        fail G-CLOSE-DIALOG "the hung app ended with status $hung_status, not Force Quit's SIGKILL"
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog, Wait hid it and left the app running, it came back, and Force Quit killed the app"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this
@@ -3385,6 +3519,15 @@ if [ "$X11_ICONIC_ONLY" = 1 ]; then
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     exit 0
 fi
+if [ "$CLOSE_DIALOG_ONLY" = 1 ]; then
+    cstate '.active_workspace != null and .locked == false' "close dialog desktop ready" ||
+        fail G-CLOSE-DIALOG "desktop never became ready"
+    # Let the startup cover settle before the first window.
+    sleep 3
+    close_dialog_gate
+    grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
+    exit 0
+fi
 if [ "$PROTOCOLS_ONLY" = 1 ]; then
     cstate '.active_workspace != null and .locked == false' "protocols desktop ready" ||
         fail G-WAYLAND-INFO "desktop never became ready"
@@ -3711,6 +3854,18 @@ extensions_gate() {
     ext_shows() {
         ext_dump && "$1" "$ARTIFACTS/a11y-ext.json" "$2"
     }
+    ext_qs_toggle_visible() {
+        ext_dump &&
+            jq -e --arg title "$1" \
+                'any(.[]; .showing and .role == "toggle button" and .name == $title)' \
+                "$ARTIFACTS/a11y-ext.json" >/dev/null
+    }
+    ext_qs_toggle_absent() {
+        ext_dump &&
+            jq -e --arg title "$1" \
+                'all(.[]; .role != "toggle button" or .name != $title or ( .showing | not))' \
+                "$ARTIFACTS/a11y-ext.json" >/dev/null
+    }
     # Decode the List reply before looking up a particular ID. A call
     # failure must not pass an absence assertion.
     ext_list() {
@@ -3867,6 +4022,10 @@ EXT
     mv -f "$EXT_MANIFEST.new" "$EXT_MANIFEST"
     ext_retry ext_field "$EXT_ID" state running || ext_fail "the pre-enabled sample did not start on install"
     ext_retry ext_shows showing "Hello" || ext_fail "the extension's indicator never showed"
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    ext_retry ext_qs_toggle_visible "Hello" ||
+        ext_fail "the extension's Quick Settings toggle did not appear"
+    xdotool key Escape
     ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
         ext_fail "the superseded tray item stayed while the extension ran"
     ext_dump --press "Hello" || ext_fail "could not press the indicator"
@@ -3925,9 +4084,13 @@ EXT
     ext_retry ext_shows hidden "Tuna Desktop Tray Probe" ||
         ext_fail "the restarted extension did not supersede the tray item again"
     # Remove a running manifest without changing settings or calling Reload.
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     rm -f "$EXT_MANIFEST"
     ext_retry ext_absent "$EXT_ID" || ext_fail "List kept the removed manifest"
     ext_retry ext_shows hidden "Hello" || ext_fail "the removed extension's indicator stayed"
+    ext_retry ext_qs_toggle_absent "Hello" ||
+        ext_fail "the removed extension's Quick Settings toggle stayed"
+    xdotool key Escape
     ext_retry ext_shows showing "Tuna Desktop Tray Probe" ||
         ext_fail "the tray item did not come back when the manifest was removed"
     [ "$(wc -l <"$EXT_OTHER_STARTS")" = 1 ] &&
@@ -3984,7 +4147,7 @@ EXT
             ext_fail "dev changed extension settings"
         EXT_DEV_EVIDENCE="; dev streamed raw stderr across a rebuild and removed its extension on exit"
     fi
-    pass G-EXTENSIONS "live install, edit and removal; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
+    pass G-EXTENSIONS "live install, edit and removal includes adding and removing its Quick Settings toggle; one affected process rebuilt without changing its crash budget; indicator input, tray superseding, a crash loop turned off with a banner offering Restart and Details; Restart from the banner and disable worked$EXT_DEV_EVIDENCE"
 }
 
 # Shell crash recovery (#1900, docs/extensions.md "Shell crash recovery and
@@ -5335,6 +5498,11 @@ shard_leave() {
     exit 0
 }
 if shard_runs 1; then
+    # --grid-cancel-only also reaches part 1, with pre-admitted binaries and
+    # an empty HOME that has no Rust toolchain.
+    if [ "$INSTALLED_PACKAGE" = 0 ] && [ "$GRID_CANCEL_ONLY" = 0 ]; then
+        extension_broker_gate
+    fi
     # shellcheck source=scripts/lib/tuna-gtk-shell-proof-part-1.sh
     . "$ROOT/scripts/lib/tuna-gtk-shell-proof-part-1.sh"
 fi

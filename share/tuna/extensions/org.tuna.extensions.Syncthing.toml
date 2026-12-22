@@ -30,6 +30,14 @@ key = "icon-name"
 title = "Icon"
 subtitle = "An icon name; empty uses the default"
 
+# The OS sandbox (docs/extensions.md, "Sandbox"): dconf for the settings
+# above (its reader opens the runtime file read-write) and the health check.
+[sandbox]
+fs-read = ["~/.config/dconf"]
+fs-write = ["$XDG_RUNTIME_DIR/dconf"]
+# Changing the `port` setting away from 8384 needs that port allowed here too.
+net-connect = ["127.0.0.1:8384"]
+
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]
 file = "org.tuna.extensions.Syncthing/tile.png"

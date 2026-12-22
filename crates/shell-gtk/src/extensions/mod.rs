@@ -88,8 +88,14 @@ fn details_argv(id: &str) -> Vec<std::ffi::OsString> {
     vec!["tuna-extensions".into(), "--show".into(), id.into()]
 }
 
+/// The Quick Settings layout id of an extension's toggle: contributions
+/// are keyed, so one extension can hold several toggles.
+pub fn toggle_id(id: &str, key: &str) -> String {
+    format!("extension:{id}:{key}")
+}
+
 /// Adds a toggle and its optional menu to the Quick Settings grid.
-pub type AddTile = dyn Fn(&services::Tile, Option<&crate::QsMenu>);
+pub type AddTile = dyn Fn(&str, &str, &services::Tile, Option<&crate::QsMenu>);
 
 /// Quick Settings hooks: add a tile (with its menu) to the grid, and
 /// take one out again.
@@ -1321,7 +1327,7 @@ impl Host {
                         host.press(&owner, &k, active);
                     }
                 });
-                (hooks.add)(&tile, menu.as_ref());
+                (hooks.add)(&toggle_id(id, key), &title, &tile, menu.as_ref());
                 Some(Drawn::Toggle {
                     tile,
                     menu,
@@ -2345,7 +2351,10 @@ mod tests {
         host.attach_quick_settings(QsHooks {
             add: {
                 let added = added.clone();
-                Rc::new(move |tile, _menu| added.borrow_mut().push(tile.clone()))
+                Rc::new(move |id, _, tile, _menu| {
+                    assert_eq!(id, "extension:org.fuzz.All:t");
+                    added.borrow_mut().push(tile.clone())
+                })
             },
             remove: {
                 let removed = removed.clone();
@@ -2448,7 +2457,7 @@ mod tests {
         host.attach_quick_settings(QsHooks {
             add: {
                 let added = added.clone();
-                Rc::new(move |_, _| added.set(added.get() + 1))
+                Rc::new(move |_, _, _, _| added.set(added.get() + 1))
             },
             remove: Rc::new(|_| {}),
         });

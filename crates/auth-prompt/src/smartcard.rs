@@ -5,11 +5,14 @@
 //! `org.gnome.SettingsDaemon.Smartcard.Token` objects carry
 //! `IsInserted`). Each insertion or removal is reported with whether any
 //! token is still inserted (`hasInsertedTokens`); the `login_token`
-//! alias is skipped, as GNOME skips it.
+//! alias is skipped, as GNOME skips it. The login screen and the lock
+//! screen both watch them.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+use gtk4::{gio, glib};
 
 pub const NAME: &str = "org.gnome.SettingsDaemon.Smartcard";
 pub const PATH: &str = "/org/gnome/SettingsDaemon/Smartcard";
@@ -210,7 +213,7 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glib::prelude::*;
+    use gtk4::glib::prelude::*;
 
     #[test]
     fn managed_objects_name_their_token_state() {

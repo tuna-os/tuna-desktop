@@ -276,7 +276,7 @@ jobs:
       # the GTK shell needs GTK4/libadwaita dev files; the Xwayland
       # keyboard grab test spawns a real Xwayland.
       - &check-apt
-        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil xwayland
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev pkg-config libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam-wrapper libpam0g-dev zstd libglib2.0-dev libglib2.0-bin libglib2.0-dev-bin python3-yaml dbus gsettings-desktop-schemas libegl1 libgl1-mesa-dri libgbm1 libxkbcommon-x11-dev xvfb xdotool ffmpeg python3-pil xwayland
       # The GTK shell (ADR 0006) links gtk4-layer-shell, which Ubuntu
       # 24.04 does not package.
       - &check-apt-meson
@@ -413,6 +413,7 @@ jobs:
       - run: python3 scripts/lib/vm-boot-tests.py
       - run: python3 scripts/lib/try-tuna-desktop-tests.py
       - run: python3 scripts/lib/ci-runner-guard-tests.py
+      - run: python3 scripts/lib/ci-artifact-compression-tests.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
@@ -515,6 +516,7 @@ jobs:
       - run: python3 scripts/tests/test_remote_security_failure_report.py
       - run: python3 scripts/lib/pam-helper-source-tests.py
       - run: python3 scripts/lib/minimize-body-pixel-tests.py
+      - run: python3 scripts/lib/motion-pairing-tests.py
       - run: python3 scripts/lib/media-causal-trace-tests.py
       - run: /usr/bin/python3 scripts/lib/media-completion-barrier-tests.py
       - run: /usr/bin/python3 scripts/lib/media-completion-proof-tests.py
@@ -748,12 +750,14 @@ jobs:
         with:
           name: legacy-upgrade-mechanisms
           path: upgrade-artifacts/legacy-upgrade-results.tar.gz
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tuna-deb
           path: package-artifacts/
+          compression-level: 0
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # The installed proof's companion fixtures, built once beside the
       # package and installed by every journey shard.
@@ -1033,7 +1037,7 @@ jobs:
       - run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity --assertions drm-smoke-artifacts/assertions.txt
       # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
       # D-WORKSPACE-SLIDE-MULTI, D-SCALE-MIXED, D-SCREENSHOT-KEYS-MULTI,
-      # D-LID-DOCKED:
+      # D-LID-DOCKED, D-A11Y-DWELL-OUTPUT:
       # two connectors of a vkms configfs device; the lines join drm-smoke's
       # assertions.txt, the parity ledger's input.
       - run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt
@@ -1695,12 +1699,14 @@ jobs:
         if: matrix.shard == 5
         run: |
           dbus-run-session -- /usr/bin/python3 scripts/tuna-motion-pairing-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/motion-pairing" --display :112 --require-clean
+          # The same families at slow-down factor 2: GNOME's values, twice as late.
+          dbus-run-session -- /usr/bin/python3 scripts/tuna-motion-pairing-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/motion-pairing-slow" --display :113 --slowdown 2 --require-clean
           dbus-run-session -- /usr/bin/python3 scripts/tuna-modal-dim-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/modal-dim" --display :114
           dbus-run-session -- /usr/bin/python3 scripts/tuna-window-lifecycle-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/window-lifecycle" --display :115
           dbus-run-session -- /usr/bin/python3 scripts/tuna-x11-icon-geometry-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/x11-icon-geometry" --display :116
           # Mosaic (experiment): GTK windows of different sizes tile disjoint.
           /usr/bin/python3 scripts/tuna-mosaic-proof --bin-dir "$RUNNER_TEMP/native-minimize/frozen" --artifacts "$RUNNER_TEMP/mosaic" --display :117
-          for proof in motion-pairing modal-dim window-lifecycle x11-icon-geometry mosaic; do
+          for proof in motion-pairing motion-pairing-slow modal-dim window-lifecycle x11-icon-geometry mosaic; do
             mkdir -p "gtk-shell-artifacts/$proof"
             cp "$RUNNER_TEMP/$proof/assertions.txt" "$RUNNER_TEMP/$proof/manifest.json" "gtk-shell-artifacts/$proof/"
           done
@@ -1711,6 +1717,7 @@ jobs:
           name: window-motion-proofs
           path: |
             ${{ runner.temp }}/motion-pairing/
+            ${{ runner.temp }}/motion-pairing-slow/
             ${{ runner.temp }}/modal-dim/
             ${{ runner.temp }}/window-lifecycle/
             ${{ runner.temp }}/x11-icon-geometry/
@@ -1836,12 +1843,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
-      # Multi-step and fingerprint lock authentication (#366, P-LK-02): the
-      # nested session with a pam_wrapper password + OTP stack and a mock
-      # fprintd on a private system bus, driven through real X11 input.
+      # Multi-step, fingerprint and smart-card lock authentication (#366,
+      # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
+      # a mock fprintd on a private system bus and an emulated pam_sss and
+      # card (ADR 0008), driven through real X11 input.
       # Uploaded with gtk-shell-artifacts; the parity ledger reads its
       # assertions.txt.
-      - name: Prove multi-step and fingerprint lock authentication
+      - name: Prove multi-step, fingerprint and smart-card lock authentication
         if: matrix.shard == 2
         run: |
           shellcheck -x scripts/tuna-lock-auth-proof
@@ -2478,7 +2486,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), remote access indicator (#1162 F2) and quick-settings dimming (#1615)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), remote access indicator (#1162 F2), quick-settings dimming (#1615) and the end-session dialog's other users (#1210)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -2499,6 +2507,7 @@ jobs:
               ('grid-tick-trace', 'TUNA_REQUIRE_GRID_ZOOM=1', 'grid_animation::gtk_zoom_tests::actual_gtk_page_tick_trace_records_real_clock_and_thread_scheduler', 'GRID-TICK-TRACE pass ', 'actual GTK frame-clock ticks log monotonic and populated, monotonic Linux main-thread CPU/runqueue/timeslice counters; scheduling attribution uses nested traces'),
               ('lock-idle-frames', 'TUNA_REQUIRE_LOCK_IDLE_FRAMES=1', 'lock::auth_transport_ui_tests::actual_gtk_settled_lock_screen_requests_no_frames', 'LOCK-IDLE-FRAMES pass ', 'actual GTK lock window, frame clock and layout under private X11; the session-lock surface and compositor-side frame callbacks are measured on the vkms replica (#1122)'),
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
+              ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
           ]
@@ -2751,11 +2760,25 @@ jobs:
           path: orca-speech-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  portal-security:
-    needs: [select-lanes, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security')
+  package-proofs:
+    # Five lanes that prove the Arch package in podman containers, one after
+    # another on one runner (#2144): each used to be a job that queued, ran
+    # apt and unpacked the package for itself. A lane's step runs when the
+    # lane is selected, whether or not an earlier lane passed, under the
+    # time limit its own job had, and uploads its own artifact. `outputs`
+    # carries each lane's verdict to parity-ledger, so a lane the ledger does
+    # not cite (niri-parity) cannot hold it. Each step removes its container
+    # images, so the lanes' GNOME images never share the runner's disk.
     runs-on: *runner-26
-    timeout-minutes: 25
+    needs: [select-lanes, arch-package]
+    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+    timeout-minutes: 150
+    outputs:
+      portal-security: ${{ steps.portal-security.outcome }}
+      remote-security: ${{ steps.remote-security.outcome }}
+      niri-parity: ${{ steps.niri-parity.outcome }}
+      blur-parity: ${{ steps.blur-parity.outcome }}
+      session-restore-gtk: ${{ steps.session-restore-gtk.outcome }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -2763,179 +2786,142 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: tuna-arch
-          path: ${{ runner.temp }}/portal-package
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
-      - run: shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh
-      - run: python3 scripts/lib/tuna-portal-artifact-tests.py
-      - run: python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
-      - run: python3 scripts/lib/tuna-svg-resource-tests.py
-      - run: python3 scripts/lib/tuna-nautilus-readiness-tests.py
-      - name: Test packaged compositor with actual GNOME 51 portal consent
+          path: ${{ runner.temp }}/arch-package
+      # python3-pil: niri-parity and blur-parity; jq: blur-parity.
+      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck python3-pil jq
+      # The proofs mount it read-only.
+      - name: Unpack the packaged candidate
+        id: candidate
         run: |
-          mkdir -p "$RUNNER_TEMP/portal-candidate"
-          package=$(find "$RUNNER_TEMP/portal-package" -name '*.pkg.tar.zst' -print -quit)
+          mkdir -p "$RUNNER_TEMP/candidate"
+          package=$(find "$RUNNER_TEMP/arch-package" -name 'tuna-desktop-*.pkg.tar.zst' -print -quit)
           test -n "$package"
-          tar --zstd -xf "$package" -C "$RUNNER_TEMP/portal-candidate"
+          tar --zstd -xf "$package" -C "$RUNNER_TEMP/candidate"
+
+      - name: Test packaged compositor with actual GNOME 51 portal consent
+        id: portal-security
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
+        timeout-minutes: 25
+        run: |
+          trap 'podman rmi --force localhost/tuna-portal52-reference localhost/tuna-portal-reference || true' EXIT
+          shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/gnome52-screencast-run.sh
+          python3 scripts/lib/tuna-portal-artifact-tests.py
+          python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
+          python3 scripts/lib/tuna-svg-resource-tests.py
+          python3 scripts/lib/tuna-nautilus-readiness-tests.py
           mkdir -p "$RUNNER_TEMP/portal-security"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/portal-security/candidate-commit.txt"
-          scripts/tuna-portal-security --candidate "$RUNNER_TEMP/portal-candidate" --out "$RUNNER_TEMP/portal-security"
+          scripts/tuna-portal-security --candidate "$RUNNER_TEMP/candidate" --out "$RUNNER_TEMP/portal-security"
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') }}
         with:
           name: portal-security
           path: ${{ runner.temp }}/portal-security
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
-  remote-security:
-    needs: [select-lanes, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security')
-    runs-on: *runner-26
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: tuna-arch
-          path: ${{ runner.temp }}/remote-package
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
-      - run: shellcheck scripts/tuna-remote-security tests/remote-desktop-reference/run.sh
-      - run: python3 scripts/tests/test_remote_security_failure_report.py
       - name: Test packaged compositor with actual GNOME 51 RemoteDesktop consent and libei input
+        id: remote-security
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security') }}
+        timeout-minutes: 25
         run: |
-          mkdir -p "$RUNNER_TEMP/remote-candidate"
-          package=$(find "$RUNNER_TEMP/remote-package" -name '*.pkg.tar.zst' -print -quit)
-          test -n "$package"
-          tar --zstd -xf "$package" -C "$RUNNER_TEMP/remote-candidate"
+          trap 'podman rmi --force localhost/tuna-remote-reference || true' EXIT
+          shellcheck scripts/tuna-remote-security tests/remote-desktop-reference/run.sh
+          python3 scripts/tests/test_remote_security_failure_report.py
           mkdir -p "$RUNNER_TEMP/remote-security"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/remote-security/candidate-commit.txt"
-          scripts/tuna-remote-security --candidate "$RUNNER_TEMP/remote-candidate" --out "$RUNNER_TEMP/remote-security"
+          scripts/tuna-remote-security --candidate "$RUNNER_TEMP/candidate" --out "$RUNNER_TEMP/remote-security"
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security') }}
         with:
           name: remote-security
           path: ${{ runner.temp }}/remote-security
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
-  niri-parity:
-    runs-on: *runner-26
-    needs: [select-lanes, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity')
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: tuna-arch
-          path: niri-package
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y podman python3-pil zstd shellcheck
-      - run: shellcheck scripts/tuna-niri-reference scripts/tuna-niri-compare tests/niri-reference/run.sh tests/niri-reference/run-tuna.sh
-      - run: python3 tests/niri-reference/check-runtime-tests.py
-      - run: |
-          mkdir -p niri-candidate
-          tar --zstd -xf niri-package/tuna-desktop-*.pkg.tar.zst -C niri-candidate
-          scripts/tuna-niri-compare --candidate niri-candidate --out niri-parity-artifacts
+      - name: Compare scroll mode with niri
+        id: niri-parity
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') }}
+        timeout-minutes: 30
+        run: |
+          trap 'podman rmi --force localhost/tuna-niri-reference || true' EXIT
+          shellcheck scripts/tuna-niri-reference scripts/tuna-niri-compare tests/niri-reference/run.sh tests/niri-reference/run-tuna.sh
+          python3 tests/niri-reference/check-runtime-tests.py
+          scripts/tuna-niri-compare --candidate "$RUNNER_TEMP/candidate" --out niri-parity-artifacts
           printf '%s\n' "$GITHUB_SHA" >niri-parity-artifacts/candidate-revision.txt
-      - if: always()
+      - if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') }}
         run: scripts/ci-prepare-artifacts niri-parity-artifacts
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') }}
         with:
           name: niri-parity
           path: niri-parity-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
-  # GNOME 51's rounded background blur (P-SY-09): GNOME Shell 51 headless
-  # and the packaged compositor nested on Xvfb, in one Fedora 45 container,
-  # each blur behind the same GTK 4.24 client's CSS backdrop-filter box
-  # with border-radius at 100%, 125% and 150%: the rounded region GTK
-  # sends, exactly the pixels Mutter's quads cover, and GNOME's own pixels
-  # (G-BACKGROUND-BLUR-ROUNDED*). The gtk-shell lane's GTK 4.14 sends no
-  # ext-background-effect region.
-  blur-parity:
-    runs-on: *runner-26
-    needs: [select-lanes, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity')
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: tuna-arch
-          path: blur-package
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
+      # GNOME 51's rounded background blur (P-SY-09): GNOME Shell 51 headless
+      # and the packaged compositor nested on Xvfb, in one Fedora 45 container,
+      # each blur behind the same GTK 4.24 client's CSS backdrop-filter box
+      # with border-radius at 100%, 125% and 150%: the rounded region GTK
+      # sends, exactly the pixels Mutter's quads cover, and GNOME's own pixels
+      # (G-BACKGROUND-BLUR-ROUNDED*). The gtk-shell lane's GTK 4.14 sends no
+      # ext-background-effect region.
       # V-BACKGROUND-EFFECT: fixture tests and a real compositor capture
       # prove blur absent before commit, present while the object lives,
-      # and gone after destroy.
-      - run: sudo apt-get install -y --no-install-recommends python3-pil jq
-      - run: python3 scripts/lib/background-effect-oracle-tests.py
+      # and gone after destroy. tuna-shell-blur-tests.py is
       # G-SHELL-BLUR-OSK's judge on synthetic captures (#1946).
-      - run: python3 scripts/lib/tuna-shell-blur-tests.py
-      - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
-      - run: |
-          mkdir -p blur-candidate
-          tar --zstd -xf blur-package/tuna-desktop-*.pkg.tar.zst -C blur-candidate
-          scripts/tuna-blur-parity --candidate blur-candidate --out blur-parity-artifacts
+      - name: Compare background blur with GNOME 51
+        id: blur-parity
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
+        timeout-minutes: 30
+        run: |
+          trap 'podman rmi --force localhost/tuna-blur-reference || true' EXIT
+          python3 scripts/lib/background-effect-oracle-tests.py
+          python3 scripts/lib/tuna-shell-blur-tests.py
+          shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
+          scripts/tuna-blur-parity --candidate "$RUNNER_TEMP/candidate" --out blur-parity-artifacts
           printf '%s\n' "$GITHUB_SHA" >blur-parity-artifacts/candidate-revision.txt
-      - if: always()
+      - if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
         run: scripts/ci-prepare-artifacts blur-parity-artifacts
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
         with:
           name: blur-parity
           path: blur-parity-artifacts/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
 
-  # Window session restore with a real GTK app (P-SY-08, #1631). GNOME
-  # 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped the
-  # public API until GTK 4.26), so the gate builds GTK 4.23.2, pinned by
-  # tag commit and tarball SHA-256 (tests/session-restore-gtk/build-gtk.sh),
-  # in a Fedora 45 container, about 3 to 8 minutes cold. The build is
-  # cached under the hash of its script and image recipe; only main saves
-  # the cache, as the ci-tool action does, so a pull request never seeds
-  # it. The candidate package's compositor then restores a GTK 4.23.2
-  # app's windows after a SIGTERM and after the app quits, and places the
-  # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
-  # (G-SESSION-RESTORE-GTK*).
-  session-restore-gtk:
-    runs-on: *runner-26
-    needs: [select-lanes, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: tuna-arch
-          path: session-restore-package
-      - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
-      - run: shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
+      # Window session restore with a real GTK app (P-SY-08, #1631). GNOME
+      # 51's GTK 4.24 cannot opt in to session save (GTK 4.23.3 dropped the
+      # public API until GTK 4.26), so the gate builds GTK 4.23.2, pinned by
+      # tag commit and tarball SHA-256 (tests/session-restore-gtk/build-gtk.sh),
+      # in a Fedora 45 container, about 3 to 8 minutes cold. The build is
+      # cached under the hash of its script and image recipe; only main saves
+      # the cache, as the ci-tool action does, so a pull request never seeds
+      # it. The candidate package's compositor then restores a GTK 4.23.2
+      # app's windows after a SIGTERM and after the app quits, and places the
+      # same app built against Fedora's GTK 4.24 (GNOME 51) as usual
+      # (G-SESSION-RESTORE-GTK*).
       - uses: actions/cache/restore@v6.1.0
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
         with:
           path: ${{ runner.temp }}/tuna-gtk-4.23.2
           key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
-      - run: |
-          mkdir -p session-restore-candidate
-          tar --zstd -xf session-restore-package/tuna-desktop-*.pkg.tar.zst -C session-restore-candidate
-          scripts/tuna-session-restore-gtk-proof --candidate session-restore-candidate \
+      - name: Restore a real GTK app's window session
+        id: session-restore-gtk
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
+        timeout-minutes: 30
+        run: |
+          trap 'podman rmi --force localhost/tuna-session-restore-gtk || true' EXIT
+          shellcheck scripts/tuna-session-restore-gtk-proof tests/session-restore-gtk/build-gtk.sh
+          scripts/tuna-session-restore-gtk-proof --candidate "$RUNNER_TEMP/candidate" \
             --gtk-cache "$RUNNER_TEMP/tuna-gtk-4.23.2" --artifacts session-restore-gtk-artifacts
           printf '%s\n' "$GITHUB_SHA" >session-restore-gtk-artifacts/candidate-revision.txt
       - uses: actions/cache/save@v6.1.0
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: ${{ !cancelled() && steps.session-restore-gtk.outcome == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
         with:
           path: ${{ runner.temp }}/tuna-gtk-4.23.2
           key: session-restore-gtk-4.23.2-${{ hashFiles('tests/session-restore-gtk/build-gtk.sh', 'tests/session-restore-gtk/Containerfile') }}
-      - if: always()
+      - if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
         run: scripts/ci-prepare-artifacts session-restore-gtk-artifacts
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk') }}
         with:
           name: session-restore-gtk
           path: session-restore-gtk-artifacts/
@@ -3007,6 +2993,7 @@ jobs:
         with:
           name: tuna-arch
           path: arch-artifacts/
+          compression-level: 0
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Artifact zips drop file modes; the colour image admits the overlay's
       # executables as built (test -x), so carry the makepkg output as a tar.
@@ -3856,53 +3843,6 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  captive-portal-report:
-    name: captive-portal-report (report-only)
-    needs: [select-lanes, marlin-vm]
-    if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
-    runs-on: *runner-light
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: marlin-vm
-          path: captive-portal-artifact
-          if-no-artifact-found: ignore
-      - name: Report captive portal result
-        run: |
-          mkdir -p captive-portal-artifact
-          result_file=$(find captive-portal-artifact -type f -path '*/shell-gates/captive-portal-result.json' -print -quit)
-          if [ -z "$result_file" ]; then
-            echo "V-CAPTIVE-PORTAL (report-only): FAIL result file missing; downloaded files:"
-            find captive-portal-artifact -type f -print
-            exit 1
-          fi
-
-          cat "$result_file"
-          python3 - "$result_file" <<'PY'
-          import json
-          import sys
-
-          path = sys.argv[1]
-          try:
-              with open(path, encoding="utf-8") as result_file:
-                  result = json.load(result_file)
-              if not isinstance(result, dict):
-                  raise ValueError("result must be a JSON object")
-              passed = result.get("passed") is True
-              detail = result.get("detail", "")
-              if not isinstance(detail, str):
-                  detail = str(detail)
-              status = "PASS" if passed else "FAIL"
-              print(f"V-CAPTIVE-PORTAL (report-only): {status} {detail}")
-              sys.exit(0 if passed else 1)
-          except (OSError, ValueError) as error:
-              print(f"V-CAPTIVE-PORTAL (report-only): FAIL could not read result: {error}")
-              sys.exit(1)
-          PY
-
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
   # image job, one parallel boot per leg (scripts/lib/core_apps_legs.py) and
@@ -4153,7 +4093,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, journey, desktop-proofs, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, portal-security, blur-parity, session-restore-gtk, native-core-apps]
+    needs: [select-lanes, check, journey, desktop-proofs, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -4166,9 +4106,11 @@ jobs:
       && needs.gtk-shell.result == 'success'
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
       && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
-      && needs.marlin-vm.result == 'success' && needs.remote-security.result == 'success'
-      && needs.portal-security.result == 'success'
-      && needs.blur-parity.result == 'success' && needs.session-restore-gtk.result == 'success'
+      && needs.marlin-vm.result == 'success'
+      && needs.package-proofs.outputs.remote-security == 'success'
+      && needs.package-proofs.outputs.portal-security == 'success'
+      && needs.package-proofs.outputs.blur-parity == 'success'
+      && needs.package-proofs.outputs.session-restore-gtk == 'success'
       && needs.native-core-apps.result == (needs.select-lanes.outputs.core_apps == 'true' && 'success' || 'skipped')
       && contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger') }}
     steps:
@@ -4279,12 +4221,14 @@ jobs:
             --assertions ledger-in/gtk-shell/magnifier-scroll/assertions.txt \
             --assertions ledger-in/gtk-shell/session-restore/assertions.txt \
             --assertions ledger-in/gtk-shell/motion-pairing/assertions.txt \
+            --assertions ledger-in/gtk-shell/motion-pairing-slow/assertions.txt \
             --assertions ledger-in/gtk-shell/modal-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/window-lifecycle/assertions.txt \
             --assertions ledger-in/gtk-shell/initial-setup/assertions.txt \
             --assertions ledger-in/gtk-shell/x11-icon-geometry/assertions.txt \
             --assertions ledger-in/gtk-shell/mosaic/assertions.txt \
             --assertions ledger-in/gtk-shell/osk/assertions.txt \
+            --assertions ledger-in/gtk-shell/end-session-users/assertions.txt \
             --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
             --assertions ledger-in/gtk-shell/subsurface/assertions.txt \
@@ -4331,6 +4275,7 @@ jobs:
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
+            --assertions ledger-in/portal-security/gnome52-screencast/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"
@@ -4479,15 +4424,14 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
-    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset

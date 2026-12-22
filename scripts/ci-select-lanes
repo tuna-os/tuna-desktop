@@ -69,7 +69,7 @@ import re
 import subprocess
 import sys
 
-# Selectable ci.yml proof jobs, in workflow order.
+# Selectable ci.yml proof lanes, in workflow order.
 LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
@@ -162,7 +162,11 @@ CODE_OWNED = [
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
     ("crates/compositor/src/session_lock.rs", ["hotplug"]),
     ("crates/compositor/src/screencast.rs", ["hotplug"]),
-    ("crates/compositor/src/mutter.rs", ["hotplug"]),
+    # V-PORTAL52-SCREENCAST: a cast through xdg-desktop-portal-gnome 52,
+    # which only portal-security runs (#1636).
+    ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
+    ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
+    ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -178,6 +182,11 @@ CODE_OWNED = [
     ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/orientation.rs", ["drm-smoke"]),
+    # Hover click's pie timer and gesture crosshair on a second output:
+    # D-A11Y-DWELL-OUTPUT in the same leg; gtk-shell proves the clicks.
+    ("crates/compositor/src/pointer_aids.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/compositor/src/runtime/aids.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/shell-gtk/src/pointer_a11y.rs", ["drm-smoke", "gtk-shell"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).
@@ -256,15 +265,26 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
-    # GNOME 51 reference capture diagnostics and its workspace-motion script
-    # are tested without the container in desktop-proofs.
+    # The standalone extension broker's process and link: gtk-shell runs
+    # its gate, G-EXTENSION-BROKER.
+    ("crates/extension/src/bin/broker.rs", ["gtk-shell"]),
+    ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
+    ("crates/extension/src/link.rs", ["gtk-shell"]),
+    ("crates/extension/tests/broker.rs", ["gtk-shell"]),
+    # GNOME 51 reference capture diagnostics, its workspace-motion script and
+    # that script's distiller are tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
+    ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
+    # It also lists the gates journey checks in its own artifacts.
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
     ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
     # Sourced by it (journey's installed run included): the sound-alert
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
@@ -305,6 +325,12 @@ OWNED = [
     # auto-capitalisation and word-wise delete, #1201) and their helpers.
     ("scripts/tuna-osk-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-osk-pro*.py", ["gtk-shell"]),
+    # M-* (#349, #1201): the magnifier proof, its GTK 4 and GTK 3 clients
+    # and its pixel reader.
+    ("scripts/tuna-magnifier-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-magnifier-pro*.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-magnifier-pixels.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-caret-probe.py", ["gtk-shell"]),
     # The login screen (#1164): tuna-compositor --greeter and tuna-greeter
     # against a GDM 51 and AccountsService mock, with GDM's own
     # org.gnome.login-screen schema, from the source build (gtk-shell) and
@@ -371,6 +397,7 @@ OWNED = [
     ("scripts/lib/motion_pairing.py", ["gtk-shell"]),
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
     # GNOME 51's cursor sprites and their capture script: tuna-scale-proof's
     # S-CURSOR-GNOME51 (#1523).
@@ -479,7 +506,8 @@ OWNED = [
     ("crates/compositor/src/color_manager/*", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
     ("crates/compositor/src/color_*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
-    ("crates/compositor/src/screencast.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/screencast.rs",
+     ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug", "portal-security"]),
     ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
@@ -652,9 +680,13 @@ NO_LANE = [
 
 
 WORKFLOW = ".github/workflows/ci.yml"
-# ci.yml job name -> the lane that owns it. Every other lane is its own job.
+# Lanes that share the package-proofs job, in its step order: each proves the
+# Arch package in its own podman container (#2144).
+PACKAGE_PROOFS = ["portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk"]
+# ci.yml job name -> the lane that owns it (job_lanes adds package-proofs,
+# which runs several). Every other lane is its own job.
 WORKFLOW_JOB_LANE = {
-    **{lane: lane for lane in LANES},
+    **{lane: lane for lane in LANES if lane not in PACKAGE_PROOFS},
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
@@ -665,13 +697,19 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
-    "captive-portal-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
 # Jobs that run on every pull request regardless of selection (check's
 # three parts; pr-gate is a pull request's required ci-gate).
 WORKFLOW_ALWAYS_ON_JOBS = {"check", "check-scripts", "check-lint", "ci-gate", "pr-gate"}
+
+
+def job_lanes(job):
+    """The lanes a ci.yml job runs; empty for a job that is no proof lane's."""
+    if job == "package-proofs":
+        return set(PACKAGE_PROOFS)
+    return {WORKFLOW_JOB_LANE[job]} if job in WORKFLOW_JOB_LANE else set()
 
 
 def matches(path, patterns):
@@ -761,7 +799,7 @@ def workflow_lanes(base_text, head_text):
         if name in called:
             continue
         if base_jobs.get(name) != head_jobs.get(name):
-            if name == "select-lanes" or (name not in WORKFLOW_JOB_LANE
+            if name == "select-lanes" or (not job_lanes(name)
                                           and name not in WORKFLOW_ALWAYS_ON_JOBS):
                 return None
             pending.append(name)
@@ -771,9 +809,9 @@ def workflow_lanes(base_text, head_text):
             continue
         affected.add(name)
         pending.extend(consumers.get(name, ()))
-    if any(name not in WORKFLOW_JOB_LANE and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
+    if any(not job_lanes(name) and name not in WORKFLOW_ALWAYS_ON_JOBS for name in affected):
         return None
-    return {WORKFLOW_JOB_LANE[name] for name in affected if name in WORKFLOW_JOB_LANE}
+    return {lane for name in affected for lane in job_lanes(name)}
 
 
 def workflow_texts(base):
