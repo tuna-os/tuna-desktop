@@ -85,8 +85,8 @@ where niri lets it run past and snaps back. A swipe that fits the
 strip on screen snaps to its start only. Workspaces still slide sideways and
 use GNOME's 400 units per workspace where niri uses 300
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669));
-[ADR 0015](adr/0015-scroll-mode-vertical-workspaces.md) decides on niri's
-vertical slide and 300 units, not implemented yet. In the
+[ADR 0015](adr/0015-scroll-mode-vertical-workspaces.md) proposes niri's
+vertical slide and 300 units; the owner decision is pending. In the
 overview a three-finger sideways swipe moves GNOME's workspaces, where niri
 scrolls the hovered workspace's columns.
 
@@ -279,7 +279,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down or a click on the indicator switch tabs; no `default-column-display` or `tab-indicator` options | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
 | Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
-| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view; primary output only, GNOME's horizontal slide; vertical workspaces decided in [ADR 0015](adr/0015-scroll-mode-vertical-workspaces.md) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
+| Workspaces | per-workspace view, per-output layout, vertical | per-workspace view (ledger row P-WM-17); primary output only, GNOME's horizontal slide; vertical workspaces proposed in [ADR 0015](adr/0015-scroll-mode-vertical-workspaces.md) | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 8px bars, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag does not scroll and floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |
 

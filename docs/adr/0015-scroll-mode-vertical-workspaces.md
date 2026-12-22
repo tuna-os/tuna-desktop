@@ -1,10 +1,10 @@
 # ADR 0015: Scroll mode stacks workspaces vertically
 
-- Status: Decided (#1669); not implemented yet
-- Decision date: 2026-12-21
-- Owner: project
+- Status: Proposed (#1669); owner decision pending
+- Date: 2026-12-21
+- Owner: project (decision pending)
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows P-WM-07
-  and P-WM-16 in [the parity ledger](../parity-ledger.md), #1648 (touchpad
+  and P-WM-17 in [the parity ledger](../parity-ledger.md), #1648 (touchpad
   swipes), #1652 (Super+wheel), #2183 (per-workspace view offsets)
 
 ## Context
@@ -122,8 +122,9 @@ unplug. Until then the vertical stack is one shared list. GNOME's
 
 ## Implementation slices
 
-In order, one pull request each, tracked in #1669. Test and assertion names
-are proposals. Each slice cites its own in row P-WM-16 when it lands.
+Once the decision is accepted: in order, one pull request each, tracked in
+#1669. Test and assertion names are proposals. Each slice cites its own in
+row P-WM-17 when it lands.
 
 1. **Vertical slide drawing.**
    - Acceptance test: a `workspace_slide.rs` unit test finds the next
