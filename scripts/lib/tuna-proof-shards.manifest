@@ -727,6 +727,7 @@ gtk-shell	shake/assertions.txt	G-SHAKE-OFF
 gtk-shell	shake/assertions.txt	G-SHAKE-REDUCED
 gtk-shell	shake/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shake/assertions.txt	G-SHELL-STABLE
+gtk-shell	shortcuts-layout/assertions.txt	SHORTCUTS-LAYOUT
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL
