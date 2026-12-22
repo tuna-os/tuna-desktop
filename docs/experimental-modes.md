@@ -253,6 +253,10 @@ right below the covering window: they are there while it grows, shrinks or
 is dragged off maximize. One focused over the covering window shows there
 at full size until that window is on top again.
 
+Turned off, Mosaic gives the windows it shrank their own sizes back and
+leaves them where they are, moved only as far as needed to lie inside
+their output's work area (one larger than it goes to its top left corner).
+
 While the user moves or resizes a window with the pointer, Mosaic waits.
 When the grab ends it arranges again, and a resized window is laid out at
 its new size.
@@ -324,23 +328,9 @@ output's; `outputs` has the same ones for every output, by name.
   - `cargo test -p tuna-compositor --test touch_events mosaic`: a touch on
     a stashed window's miniature lands at the matching client point.
 - **Nested proof.**
-  `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
-  opens four libadwaita windows of different sizes, maximizes and restores
-  one, then opens a fifth, fixed-size one that is too large. It drags a
-  tiled window and the overflowing one, then closes two. It drops a tiled
-  window on another's slot and relaunches it. Two windows too wide to tile
-  check the scaled stash rendering and click-to-front. Then it opens the
-  evaluation's eight windows (one fixed-size), which all tile shrunk, and
-  closes five so the rest grow back, then opens the four windows of #1721
-  forward and in reverse. Last, it sets `overflow` to `new-workspace`: a
-  window that does not fit, then a maximized and a fullscreen one, each go
-  to their own workspace and come back. It starts from a profile with both
-  old `enabled` keys on. It records `G-MOSAIC-MIGRATE`, `G-MOSAIC-SETTING`,
-  `G-MOSAIC-ARRANGE`, `G-MOSAIC-FREEZE`, `G-MOSAIC-OVERFLOW`,
-  `G-MOSAIC-STASH`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-REORDER`, `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
-  `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
-  `assertions.txt`. CI runs it in the `gtk-shell` job beside the
+  `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. The
+  header docstring of the script lists and explains every gate. Results go
+  to `assertions.txt`, and CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
 
 ### Limits of the first slice
