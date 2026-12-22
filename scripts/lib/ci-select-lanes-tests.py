@@ -1290,8 +1290,7 @@ class WorkflowSync(unittest.TestCase):
                 self.assertIn(step, gtk)
         cache = next(s for s in job["steps"] if "rust-cache" in str(s.get("uses", "")))
         gtk_cache = next(s for s in gtk if "rust-cache" in str(s.get("uses", "")))
-        # rust-cache keys a job's cache `<key>-<job id>`: restore the one the
-        # gtk-shell shards share (and the single gtk-shell job kept).
+        # Restore the cache the gtk-shell shards share.
         self.assertEqual(cache["with"]["shared-key"], gtk_cache["with"]["shared-key"])
         self.assertTrue(cache["with"]["shared-key"].endswith("-gtk-shell"))
         self.assertEqual(cache["with"]["save-if"], "false")
@@ -1388,6 +1387,57 @@ class FastRequiredGate(unittest.TestCase):
             for name in ("select-lanes", "check", "check-scripts", "check-lint"):
                 for result in ("failure", "cancelled", "skipped"):
                     self.assertFalse(passes(**{name: result}), f"{gate} passes with {name} {result}")
+
+class RustCaches(unittest.TestCase):
+    """Rust caches are keyed per toolchain and target set, not per job (#2099)."""
+    MAIN = "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'"
+    STABLE = "rust-stable-${{ steps.cache-platform.outputs.distro }}"
+
+    def setUp(self):
+        self.caches = {}
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for name, job in yaml.safe_load(path.read_text())["jobs"].items():
+                steps = job.get("steps", [])
+                for step in steps:
+                    if str(step.get("uses", "")).startswith("Swatinem/rust-cache@"):
+                        self.caches[f"{path.stem}/{name}"] = (job, steps, step["with"])
+
+    def test_every_cache_names_a_shared_key(self):
+        self.assertIn("ci/check", self.caches)
+        for name, (_, _, with_) in self.caches.items():
+            self.assertIn("shared-key", with_, name)
+            # rust-cache ignores `key` beside a shared key.
+            self.assertNotIn("key", with_, name)
+
+    def test_only_main_saves(self):
+        allowed = {"false", "${{ %s }}" % self.MAIN, "${{ matrix.shard == 1 && %s }}" % self.MAIN}
+        for name, (_, _, with_) in self.caches.items():
+            self.assertIn(with_.get("save-if"), allowed, name)
+
+    def test_the_debug_builds_share_one_key(self):
+        sharing = {name for name, (_, _, with_) in self.caches.items() if with_["shared-key"] == self.STABLE}
+        self.assertEqual(sharing, {"ci/check", "ci/drm-smoke", "ci/hotplug", "ci/orca-speech",
+                                   "stress/churn", "stress/hotplug", "visual-capture/build"})
+        # A four-crate build that saved first would leave check without the
+        # rest of the workspace's dependencies.
+        self.assertEqual(self.caches["visual-capture/build"][2]["save-if"], "false")
+
+    def test_jobs_sharing_a_key_can_restore_each_others_entry(self):
+        # The entry also depends on the cached paths, the toolchain and the
+        # CARGO*/RUST* environment: a difference splits the key again.
+        groups = {}
+        for name, (job, steps, with_) in self.caches.items():
+            paths = {key: value for key, value in with_.items() if key not in ("shared-key", "save-if")}
+            env = {key: value for key, value in job.get("env", {}).items()
+                   if key.startswith(("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"))}
+            toolchain = [step["with"]["toolchain"] for step in steps
+                         if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")]
+            groups.setdefault(with_["shared-key"], {})[name] = (paths, env, toolchain)
+        for key, jobs in groups.items():
+            first = next(iter(jobs.values()))
+            for name, inputs in jobs.items():
+                self.assertEqual(inputs, first, f"{name} cannot share {key}")
+
 
 if __name__ == "__main__":
     unittest.main()

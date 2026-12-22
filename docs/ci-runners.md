@@ -885,6 +885,13 @@ the cache keys (`ubuntu-24.04`, `ubuntu-26.04` from `/etc/os-release`) match
 the hosted runners', so both share entries. As before, only trusted `main`
 runs save Rust caches; pull requests restore.
 
+Jobs that build the same target set (the workspace's debug profile into
+`target/`) share one Rust cache per toolchain and distro through
+`shared-key: rust-stable-<distro>`. A job with another profile, toolchain,
+target directory or crate set names its own `shared-key` beside a comment
+giving the reason. `RustCaches` in `scripts/lib/ci-select-lanes-tests.py`
+checks the keys and that jobs sharing one can restore each other's entry.
+
 A shared sccache volume or bucket was considered and not deployed. Jobs run
 as root in their pod, so any job that could write a shared compiler cache
 could plant objects that later `main` builds (and published images) link,
