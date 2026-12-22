@@ -1864,6 +1864,7 @@ impl QsGrid {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let shown = gtk::CheckButton::with_label(title);
         shown.set_hexpand(true);
+        crate::ibus_property_menu::expose_toggle_action(&shown);
         row.append(&shown);
         {
             let (grid, id) = (Rc::downgrade(self), id.to_owned());
@@ -6700,6 +6701,26 @@ mod qs_grid_tests {
         window.destroy();
     }
 
+    /// Assistive technology operates a row's check box through its
+    /// exposed action, which hides the toggle and shows it again.
+    fn editor_check_boxes_toggle_through_their_accessible_action() {
+        let fixture = EditorFixture::new(&[("a", "A"), ("b", "B")]);
+        fixture.grid.open_editor();
+        let window = gtk::Window::builder().child(&fixture.grid.editor).build();
+        window.present();
+        let row = fixture.button("B", "Move up").parent().unwrap();
+        let check = row.first_child().and_downcast::<gtk::CheckButton>();
+        let check = check.unwrap();
+        for (shown, hidden) in [(false, "b"), (true, "")] {
+            check
+                .activate_action("property.toggle", None)
+                .expect("the check box exposes no toggle action");
+            assert_eq!(check.is_active(), shown);
+            assert_eq!(fixture.settings.strv("hidden").join(Some(",")), hidden);
+        }
+        window.destroy();
+    }
+
     /// Closing the panel leaves the editor: it opens on the toggles.
     fn closing_the_panel_leaves_the_editor() {
         let fixture = EditorFixture::new(&[("a", "A")]);
@@ -6735,6 +6756,7 @@ mod qs_grid_tests {
         editor_opens_with_every_menu_closed();
         a_toggle_leaving_the_grid_closes_its_menu();
         open_editor_follows_toggles_and_settings();
+        editor_check_boxes_toggle_through_their_accessible_action();
         closing_the_panel_leaves_the_editor();
         let panel = gtk::Popover::new();
         let grid = QsGrid::new(&panel, None);

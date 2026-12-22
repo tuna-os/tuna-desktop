@@ -792,11 +792,11 @@ POWER_BUTTON_LOG_BOUND = 64 << 20
 MEDIA_KEYS = "org.gnome.SettingsDaemon.MediaKeys"
 # gsd-media-keys' GrabAccelerators/AcceleratorActivated exchange with the
 # org.gnome.Shell key grabber, gnome-session's Shutdown entry point (and the
-# power menu's Reboot and Logout, GNOME Shell 51 systemActions.js) and the
-# shell's EndSessionDialog. Method returns are matched to their calls by
+# power menu's Suspend, Reboot and Logout, GNOME Shell 51 systemActions.js)
+# and the shell's EndSessionDialog. Method returns are matched to their calls by
 # (destination, reply_serial) because the replier's unique name is not
 # known when the monitor starts.
-END_SESSION_METHODS = ("Reboot", "Shutdown", "Logout")
+END_SESSION_METHODS = ("Suspend", "Reboot", "Shutdown", "Logout")
 POWER_BUTTON_SESSION_RULES = (
     "type='method_call',interface='org.gnome.Shell',member='GrabAccelerators'",
     "type='method_return'",

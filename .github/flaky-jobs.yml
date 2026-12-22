@@ -1,0 +1,38 @@
+# Quarantined flaky jobs of the `ci` workflow. When every failure of a run is
+# listed here or is an infrastructure failure, scripts/tuna-ci-rerun reruns
+# its failed jobs once (docs/ci-runners.md, "Reruns: classify first, then
+# once"). A quarantined job still runs, still reports and still fails its gate.
+#
+# job:     the job's name as the run shows it, one matrix leg per entry
+# issue:   where the flake is tracked. It stays open while an entry names it,
+#          so a pull request that leaves the entry here must not close it. The
+#          sweep warns about a closed one.
+# expires: last day the entry counts. Then fix the flake, or renew the entry
+#          with the evidence that it still flakes.
+#
+# The first entries are the candidates of tuna-os/ci's rerun audit (run
+# 50565464170, 7 days to 2026-12-20).
+#
+# #2112 tracks all four of them and stays open until each is gone from this
+# list or names an issue of its own.
+
+# Recovered by rerun 10 times. It only reads other jobs' results, so this
+# entry counts only when it fails with none of them red.
+- job: ci-gate
+  issue: https://github.com/tuna-os/tuna-desktop/issues/2112
+  expires: 2027-01-19
+
+# Recovered 3 times.
+- job: colour-native
+  issue: https://github.com/tuna-os/tuna-desktop/issues/2112
+  expires: 2027-01-19
+
+# Recovered twice. Its shards (journey-shard) are not covered.
+- job: journey
+  issue: https://github.com/tuna-os/tuna-desktop/issues/2112
+  expires: 2027-01-19
+
+# Recovered twice.
+- job: gtk-shell-shard (3)
+  issue: https://github.com/tuna-os/tuna-desktop/issues/2112
+  expires: 2027-01-19

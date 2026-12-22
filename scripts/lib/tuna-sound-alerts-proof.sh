@@ -20,6 +20,10 @@
 #   G-QS-VOLUME-FEEDBACK dragging the output slider plays no feedback
 #                   until the drag ends, then exactly one; a scroll plays
 #                   one; a playing sink or event-sounds off plays none
+#   G-QS-MIC-FEEDBACK the microphone slider does the same while its own
+#                   source is idle, even over a playing sink; a recorded
+#                   source or event-sounds off plays none; zero mutes the
+#                   source and raising it unmutes
 #   G-SOUND-ALERT-THEME the alert chosen in GNOME Settings, a __custom sound
 #                   theme named by theme-name, is what the next bell and
 #                   the shell's own player ask for, live; audible-bell off
@@ -39,6 +43,59 @@ sound_alerts_wait_feedback() {
         sleep 0.2
     done
     sleep 1
+}
+
+# Find the quick-settings slider at 100% (the others are low) in a
+# screenshot: GATE NAME. Its accent fill spans its whole trough, the longest
+# accent run. Sets trough_x0, trough_x1 and trough_y, window-relative.
+sound_alerts_trough() {
+    scrot -o "$ARTIFACTS/bell/$2.png" >/dev/null
+    trough_found="$("$PY" - "$ARTIFACTS/bell/$2.png" "$SOUND_ALERTS_ORIGIN" <<'TROUGH'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert('RGB')
+ox, oy = (int(v) for v in sys.argv[2].split(','))
+best = None
+for y in range(image.height):
+    run = start = 0
+    for x in range(image.width):
+        r, g, b = image.getpixel((x, y))
+        if b > 150 and b > r + 60 and b > g + 20:
+            if not run:
+                start = x
+            run += 1
+            if best is None or run > best[0]:
+                best = (run, start, x, y)
+        else:
+            run = 0
+run, x0, x1, y = best
+print(x0 - ox, x1 - ox, y - oy)
+TROUGH
+)" || fail "$1" "no accent slider fill in quick settings"
+    read -r trough_x0 trough_x1 trough_y <<TROUGH_XY
+$trough_found
+TROUGH_XY
+    [ $((trough_x1 - trough_x0)) -gt 100 ] ||
+        fail "$1" "the slider trough found is only $((trough_x1 - trough_x0)) px wide"
+}
+
+# Drag the slider sound_alerts_trough found from its right end by $2
+# percent of its width. Before the release, drag_level is the level in file $1 and
+# drag_sounds the feedback count; $before is the count before the drag.
+sound_alerts_drag() {
+    xdotool mousemove --window "$WID" "$trough_x1" "$trough_y"
+    sleep 0.3
+    xdotool mousedown 1
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        xdotool mousemove --window "$WID" $((trough_x1 - (trough_x1 - trough_x0) * i * $2 / 1000)) "$trough_y"
+        sleep 0.08
+    done
+    # Still held: the drag has written levels but sounded nothing.
+    sleep 0.8
+    drag_level="$(cat "$1")"
+    drag_sounds="$(sound_alerts_feedback audio-volume-change)"
+    xdotool mouseup 1
+    sound_alerts_wait_feedback $((before + 1)) 8
 }
 
 # Wait for the compositor to hold the policy the shell just published.
@@ -184,6 +241,94 @@ sound_alerts_theme_proof() {
     pass G-SOUND-ALERT-THEME "GNOME Settings' __custom alert theme reaches the next bell and the shell's own player live$theme_restarted, plays nothing with audible-bell off, and a reset returns to freedesktop"
 }
 
+# Set the default source's state: running (an app records from it) or idle.
+sound_alerts_set_source() {
+    echo "$1" >"$ARTIFACTS/source-state"
+    "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+    sleep 1
+}
+
+# Set quick-settings slider $1 to $2 through AT-SPI.
+sound_alerts_mic_set() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-mic-feedback.json" 20 \
+        --set "$1" "$2" || fail G-QS-MIC-FEEDBACK "could not set $1 to $2"
+}
+
+# Wait for the microphone slider to have written mute state $1.
+sound_alerts_mic_muted() {
+    for i in $(seq 1 25); do
+        [ "$(cat "$MIC_MUTED_FILE")" = "$1" ] && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+# GNOME's StreamSlider feedback on the microphone slider: it is silent only
+# while its own stream, the default source, runs. The slider shows because an
+# app records (from another source while the default one is idle).
+sound_alerts_mic_proof() {
+    mic_saved="$ARTIFACTS/mic-feedback-saved"
+    mkdir -p "$mic_saved"
+    for mic_file in "$MIC_FILE" "$MIC_MUTED_FILE" "$SOURCE_FILE" "$VOLUME_FILE" "$VOLUME_MUTED_FILE"; do
+        cp "$mic_file" "$mic_saved/"
+    done
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds true
+    echo 49 >"$SOURCE_FILE"
+    echo 0 >"$MIC_MUTED_FILE"
+    touch "$RECORDING_FILE"
+    # The sink plays throughout: it must not gate this slider.
+    feedback_set_sink running
+    sound_alerts_set_source running
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    sleep 2
+    sound_alerts_mic_set Volume 20
+    sound_alerts_mic_set Brightness 20
+    sound_alerts_mic_set Microphone 100
+    sleep 1
+    sound_alerts_trough G-QS-MIC-FEEDBACK qs-microphone
+    sound_alerts_set_source idle
+    mic_from="$(cat "$MIC_FILE")"
+    before="$(sound_alerts_feedback audio-volume-change)"
+    sound_alerts_drag "$MIC_FILE" 60
+    [ "$drag_level" != "$mic_from" ] || fail G-QS-MIC-FEEDBACK "the drag never moved the source volume from $mic_from"
+    [ "$drag_sounds" = "$before" ] ||
+        fail G-QS-MIC-FEEDBACK "the slider sounded $((drag_sounds - before)) times during the drag"
+    [ "$(sound_alerts_feedback audio-volume-change)" = $((before + 1)) ] ||
+        fail G-QS-MIC-FEEDBACK "drag end sounded $(($(sound_alerts_feedback audio-volume-change) - before)) times, not once"
+    # Negative controls: an app records from the default source; event-sounds off.
+    sound_alerts_set_source running
+    mic_from="$(cat "$MIC_FILE")"
+    before="$(sound_alerts_feedback audio-volume-change)"
+    sound_alerts_drag "$MIC_FILE" 40
+    [ "$drag_level" != "$mic_from" ] || fail G-QS-MIC-FEEDBACK "the recorded-source drag never moved the source volume"
+    [ "$(sound_alerts_feedback audio-volume-change)" = "$before" ] ||
+        fail G-QS-MIC-FEEDBACK "the slider sounded while an app records from the default source"
+    sound_alerts_set_source idle
+    tuna_gsettings_set org.gnome.desktop.sound event-sounds false
+    mic_from="$(cat "$MIC_FILE")"
+    before="$(sound_alerts_feedback audio-volume-change)"
+    sound_alerts_drag "$MIC_FILE" 70
+    [ "$drag_level" != "$mic_from" ] || fail G-QS-MIC-FEEDBACK "the event-sounds-off drag never moved the source volume"
+    [ "$(sound_alerts_feedback audio-volume-change)" = "$before" ] ||
+        fail G-QS-MIC-FEEDBACK "the slider sounded with event-sounds off"
+    # _sliderChanged: zero mutes the source, raising it unmutes.
+    [ "$(cat "$MIC_MUTED_FILE")" = 0 ] || fail G-QS-MIC-FEEDBACK "the source was muted above zero"
+    sound_alerts_mic_set Microphone 0
+    sound_alerts_mic_muted 1 || fail G-QS-MIC-FEEDBACK "the slider at zero did not mute the source"
+    sound_alerts_mic_set Microphone 60
+    sound_alerts_mic_muted 0 || fail G-QS-MIC-FEEDBACK "raising the slider did not unmute the source"
+    [ "$(cat "$MIC_FILE")" = 0.60 ] || fail G-QS-MIC-FEEDBACK "the raised source volume is $(cat "$MIC_FILE"), not 0.60"
+    xdotool key Escape
+    sleep 1
+    tuna_gsettings_reset org.gnome.desktop.sound event-sounds
+    cp "$mic_saved"/* "$ARTIFACTS/"
+    rm -r "$mic_saved"
+    rm -f "$RECORDING_FILE" "$ARTIFACTS/source-state" "$ARTIFACTS/sink-state"
+    "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+    sleep 1
+    pass G-QS-MIC-FEEDBACK "the real microphone slider sounds audio-volume-change once when a drag ends over an idle source, even with the sink playing, never mid-drag, while an app records from that source or with event-sounds off; zero mutes the source and raising it unmutes"
+}
+
 sound_alerts_proof() {
     touch "$ARTIFACTS/canberra-calls"
     mkdir -p "$ARTIFACTS/bell"
@@ -326,50 +471,7 @@ sound_alerts_proof() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-feedback-brightness.json" 20 \
         --set Brightness 20 || fail G-QS-VOLUME-FEEDBACK "could not set Brightness"
     sleep 1
-    scrot -o "$ARTIFACTS/bell/qs-volume.png" >/dev/null
-    # The slider whose accent fill spans its whole trough is Volume at 100%.
-    volume_trough="$("$PY" - "$ARTIFACTS/bell/qs-volume.png" "$SOUND_ALERTS_ORIGIN" <<'TROUGH'
-import sys
-from PIL import Image
-image = Image.open(sys.argv[1]).convert('RGB')
-ox, oy = (int(v) for v in sys.argv[2].split(','))
-best = None
-for y in range(image.height):
-    run = start = 0
-    for x in range(image.width):
-        r, g, b = image.getpixel((x, y))
-        if b > 150 and b > r + 60 and b > g + 20:
-            if not run:
-                start = x
-            run += 1
-            if best is None or run > best[0]:
-                best = (run, start, x, y)
-        else:
-            run = 0
-run, x0, x1, y = best
-print(x0 - ox, x1 - ox, y - oy)
-TROUGH
-)" || fail G-QS-VOLUME-FEEDBACK "no accent slider fill in quick settings"
-    read -r trough_x0 trough_x1 trough_y <<TROUGH_XY
-$volume_trough
-TROUGH_XY
-    [ $((trough_x1 - trough_x0)) -gt 100 ] ||
-        fail G-QS-VOLUME-FEEDBACK "the volume trough found is only $((trough_x1 - trough_x0)) px wide"
-    volume_drag() {
-        xdotool mousemove --window "$WID" "$trough_x1" "$trough_y"
-        sleep 0.3
-        xdotool mousedown 1
-        for i in 1 2 3 4 5 6 7 8 9 10; do
-            xdotool mousemove --window "$WID" $((trough_x1 - (trough_x1 - trough_x0) * i * $1 / 1000)) "$trough_y"
-            sleep 0.08
-        done
-        # Still held: the drag has written levels but sounded nothing.
-        sleep 0.8
-        drag_volume="$(cat "$VOLUME_FILE")"
-        drag_sounds="$(sound_alerts_feedback audio-volume-change)"
-        xdotool mouseup 1
-        sound_alerts_wait_feedback $((before + 1)) 8
-    }
+    sound_alerts_trough G-QS-VOLUME-FEEDBACK qs-volume
     feedback_set_sink() {
         echo "$1" >"$ARTIFACTS/sink-state"
         "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
@@ -378,8 +480,8 @@ TROUGH_XY
     tuna_gsettings_set org.gnome.desktop.sound event-sounds true
     feedback_set_sink idle
     before="$(sound_alerts_feedback audio-volume-change)"
-    volume_drag 6
-    [ "$drag_volume" != 1.00 ] || fail G-QS-VOLUME-FEEDBACK "the drag never moved the sink volume"
+    sound_alerts_drag "$VOLUME_FILE" 6
+    [ "$drag_level" != 1.00 ] || fail G-QS-VOLUME-FEEDBACK "the drag never moved the sink volume"
     [ "$drag_sounds" = "$before" ] ||
         fail G-QS-VOLUME-FEEDBACK "the slider sounded $((drag_sounds - before)) times during the drag"
     [ "$(sound_alerts_feedback audio-volume-change)" = $((before + 1)) ] ||
@@ -407,14 +509,14 @@ TROUGH_XY
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-qs-feedback-reset.json" 20 \
         --set Volume 100 || fail G-QS-VOLUME-FEEDBACK "could not reset Volume"
     sleep 1
-    volume_drag 5
+    sound_alerts_drag "$VOLUME_FILE" 5
     [ "$(sound_alerts_feedback audio-volume-change)" = "$before" ] ||
         fail G-QS-VOLUME-FEEDBACK "the slider sounded over a playing sink"
     feedback_set_sink idle
     tuna_gsettings_set org.gnome.desktop.sound event-sounds false
     before="$(sound_alerts_feedback audio-volume-change)"
-    volume_drag 4
-    [ "$drag_volume" != 1.00 ] || fail G-QS-VOLUME-FEEDBACK "the negative-control drag never moved the volume"
+    sound_alerts_drag "$VOLUME_FILE" 4
+    [ "$drag_level" != 1.00 ] || fail G-QS-VOLUME-FEEDBACK "the negative-control drag never moved the volume"
     [ "$(sound_alerts_feedback audio-volume-change)" = "$before" ] ||
         fail G-QS-VOLUME-FEEDBACK "the slider sounded with event-sounds off"
     grep -q -- "--id audio-volume-change --description Volume changed --property canberra.xdg-theme.name=freedesktop" \
@@ -424,6 +526,9 @@ TROUGH_XY
     "$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
     xdotool key Escape
     pass G-QS-VOLUME-FEEDBACK "the real output slider sounds audio-volume-change once when a drag ends and once per scroll, never mid-drag, over a playing sink or with event-sounds off"
+
+    # --- G-QS-MIC-FEEDBACK: the microphone slider, gated on its own stream.
+    sound_alerts_mic_proof
 
     # --- G-SOUND-ALERT-THEME, last: its focused run restarts the shell.
     sound_alerts_theme_proof

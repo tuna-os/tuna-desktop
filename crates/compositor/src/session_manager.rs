@@ -1423,6 +1423,28 @@ pub fn logind_session_is_ours() -> bool {
 /// `SD_LOGIND_SKIP_INHIBITORS`, gnome-session's suspend flag.
 const SD_LOGIND_SKIP_INHIBITORS: u64 = 1 << 4;
 
+/// The system-bus connection `perform`'s logind calls share, kept open as
+/// gnome-session keeps its own, so the caller logind saw stays on the bus
+/// as this process after the call.
+static LOGIND_BUS: Mutex<Option<zbus::Connection>> = Mutex::new(None);
+
+/// The connection kept in `slot`, or a new one from `connect` when there
+/// is none or the bus closed it.
+fn kept_connection(
+    slot: &Mutex<Option<zbus::Connection>>,
+    connect: impl FnOnce() -> zbus::Result<zbus::Connection>,
+) -> zbus::Result<zbus::Connection> {
+    let mut kept = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(connection) = kept.as_ref().filter(|c| !c.is_closed()) {
+        return Ok(connection.clone());
+    }
+    let connection = connect()?;
+    *kept = Some(connection.clone());
+    Ok(connection)
+}
+
 /// Carry `act` out: `gsm-systemd.c` powers off and reboots through
 /// logind interactively and suspends with `SuspendWithFlags`. A logout
 /// ends this compositor, the session leader, as gnome-session's exit
@@ -1452,8 +1474,9 @@ fn perform(act: Act) {
         Act::End(EndSession::Reboot) => ("Reboot", None),
         Act::Suspend => ("SuspendWithFlags", Some(SD_LOGIND_SKIP_INHIBITORS)),
     };
+    let system = kept_connection(&LOGIND_BUS, || zbus::block_on(zbus::Connection::system()));
     let result = zbus::block_on(async {
-        let system = zbus::Connection::system().await?;
+        let system = system?;
         let logind = zbus::Proxy::new(
             &system,
             "org.freedesktop.login1",
@@ -2752,6 +2775,39 @@ mod tests {
         answer(&shell, "ConfirmedLogout");
         wait_until("the logout", || performed.lock().unwrap().len() == 4);
         assert_eq!(performed.lock().unwrap()[3], Act::End(EndSession::Logout));
+    }
+
+    /// V-SUSPEND-MENU names logind's caller by its bus connection after
+    /// the wake, so the connection must outlive the call.
+    #[test]
+    fn logind_calls_share_one_connection_until_it_closes() {
+        let slot = Mutex::new(None);
+        let mut peers = Vec::new();
+        let mut connect = || {
+            let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+            let guid = zbus::Guid::generate();
+            zbus::block_on(async {
+                let (ours, theirs) = futures_lite::future::try_zip(
+                    zbus::connection::Builder::unix_stream(ours).p2p().build(),
+                    zbus::connection::Builder::unix_stream(theirs)
+                        .server(guid)
+                        .p2p()
+                        .build(),
+                )
+                .await?;
+                peers.push(theirs);
+                zbus::Result::Ok(ours)
+            })
+        };
+        let first = kept_connection(&slot, &mut connect).unwrap();
+        drop(first);
+        let kept = kept_connection(&slot, &mut connect).unwrap();
+        assert!(!kept.is_closed());
+        zbus::block_on(kept.close()).unwrap();
+        // A lost bus is not kept: the next request connects again.
+        let again = kept_connection(&slot, &mut connect).unwrap();
+        assert!(!again.is_closed());
+        assert_eq!(peers.len(), 2, "one connection, and one after it closed");
     }
 
     #[test]
