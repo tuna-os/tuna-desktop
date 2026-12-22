@@ -40,6 +40,10 @@ Gates (assertions.txt):
                      to their own sizes
   G-MOSAIC-ORDER     the issue's four windows (one fixed-size) tile all four
                      when opened forward and in reverse (#1721)
+  G-MOSAIC-OFF       turned off, live: a window shrunk beside a fixed-size one
+                     gets its own size back and lies inside the work area,
+                     though from its tile that size would cross the right
+                     and bottom edges (#2246)
   G-MOSAIC-NEW-WORKSPACE  overflow set to new-workspace, live: the window that
                      does not fit moves alone to a new workspace with the
                      view, and returns once closing another makes room (#2177)
@@ -506,6 +510,48 @@ try:
             stop(clients.pop(title))
         wait(lambda d: not d["windows"], f"order-{label}-empty")
     results.append("G-MOSAIC-ORDER pass the same four windows tile in forward and reverse open order")
+
+    # Turned off (#2246): own sizes again, every window still on screen.
+    # Mike cannot shrink, so November, the newest and in use, has to.
+    own = {"tuna-test-mike": (700, 520), "tuna-test-november": (870, 690)}
+    for n, (title, app) in enumerate((("Mike", "tuna-test-mike"), ("November", "tuna-test-november")), 1):
+        clients[title] = open_window(title, own[app], colors[n], fixed=title == "Mike")
+        wait(settled(n), f"off-{title.lower()}")
+
+    def off_shrunk(d):
+        if not settled(2)(d) or d["mosaic"]["overflow"] or d["mosaic"]["shrink"] >= 1000:
+            return False
+        try:
+            valid_arrangement(d, "off")
+        except AssertionError:
+            return False
+        return True
+
+    wait(off_shrunk, "off-shrunk")
+    time.sleep(1)
+    shrunk = wait(off_shrunk, "off-shrunk", timeout=10)
+    work = shrunk["mosaic"]["work_area"]
+    tile = next(w["rect"] for w in shrunk["windows"] if w["app_id"] == "tuna-test-november")
+    assert tile[0] + 870 > work[0] + work[2] and tile[1] + 690 > work[1] + work[3], \
+        f"870x690 from tile {tile} would not cross the right and bottom edges of {work}"
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "windowed"], env=env, check=True)
+
+    def restored(d):
+        return (not d["mosaic"]["enabled"] and len(d["windows"]) == 2
+                and all(abs(w["rect"][2] - own[w["app_id"]][0]) <= 4 and abs(w["rect"][3] - own[w["app_id"]][1]) <= 4
+                        and inside(w["rect"], work) for w in d["windows"]))
+
+    wait(restored, "off-restored")
+    time.sleep(1)
+    off = wait(restored, "off-settled", timeout=5)
+    screenshot("05b-off")
+    results.append(f"G-MOSAIC-OFF pass turned off, windows {sorted(rects(off).values())} have their own sizes "
+                   f"inside work area {work}")
+    for title in list(clients):
+        stop(clients.pop(title))
+    wait(lambda d: not d["windows"], "off-empty")
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "layout-mode", "mosaic"], env=env, check=True)
+    wait(lambda d: d["mosaic"]["active"], "on-again")
 
     # The 2023 overflow rule (#2177). Whiskey tiles beside Xray or Yankee,
     # but there is no room for both fixed windows.
