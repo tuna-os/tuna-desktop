@@ -29,6 +29,8 @@
 use std::collections::VecDeque;
 
 #[cfg(feature = "gtk")]
+pub mod choice_list;
+#[cfg(feature = "gtk")]
 pub mod entry;
 #[cfg(feature = "gtk")]
 pub mod smartcard;
@@ -618,16 +620,16 @@ impl AuthMachine {
         if self.password != Some(request) || self.status == Status::Succeeded {
             return;
         }
-        if self.queried {
-            self.clear_entry();
-        }
+        // Nothing typed for an entry outlives this step.
+        self.clear_entry();
         self.queried = true;
         self.step += 1;
         self.query = Some(sequence);
         self.preemptive_answer = None;
         self.preemptive_input = false;
         self.effects.push(Effect::Trace(format!(
-            "lock auth ask service=password step={} kind={}",
+            "lock auth ask service={} step={} kind={}",
+            service_name(self.selected),
             self.step,
             ask.kind()
         )));
@@ -731,6 +733,26 @@ impl AuthMachine {
                     secret,
                 },
             ) => self.ask_question(host, *sequence, question, *secret),
+            (
+                AuthService::Password | AuthService::Smartcard,
+                AuthEvent::ChoiceQuery {
+                    sequence,
+                    prompt,
+                    choices,
+                },
+            ) => {
+                // authServicesLegacy.js `_handleOnChoiceListQuery`.
+                let choices = choices
+                    .iter()
+                    .map(|(key, label)| Choice {
+                        key: key.clone(),
+                        title: label.clone(),
+                        subtitle: None,
+                    })
+                    .collect();
+                let prompt = prompt.clone();
+                self.ask(host, request, *sequence, Ask::Choices { prompt, choices });
+            }
             (AuthService::Password, AuthEvent::Unavailable) => self.fall_back(host),
             // Its Denied, sent once the conversation retired, goes back to
             // the password.
@@ -1783,6 +1805,60 @@ mod tests {
         assert!(!m.select(&host, PW));
         assert!(m.result(&host, sc.1, true));
         assert!(m.succeeded());
+    }
+
+    /// GDM's choice list before the PIN: what was typed before it answers
+    /// neither the list nor the PIN, and the choice answers only the list.
+    #[test]
+    fn a_certificate_choice_never_answers_the_pin_nor_typed_text_the_list() {
+        let host = Fake::new();
+        let mut m = AuthMachine::new(1.0);
+        let card = started_smartcard(&mut m, &host);
+        host.take();
+        m.take_effects();
+        m.text_changed(true);
+        let list = AuthEvent::ChoiceQuery {
+            sequence: 1,
+            prompt: "Select a certificate".into(),
+            choices: vec![
+                ("cert-1".into(), "Login".into()),
+                ("cert-2".into(), "Signing".into()),
+            ],
+        };
+        // Another service's list, or an old request's, is not shown.
+        m.event(&host, card, AuthService::Password, &list);
+        m.event(&host, card + 100, AuthService::Smartcard, &list);
+        assert_eq!(m.view().ask, None);
+        m.event(&host, card, AuthService::Smartcard, &list);
+        let effects = m.take_effects();
+        assert!(effects.contains(&Effect::ClearEntry));
+        assert_eq!(
+            traces(&effects),
+            ["lock auth ask service=smartcard step=1 kind=choices"]
+        );
+        let Some(Ask::Choices { prompt, choices }) = m.view().ask else {
+            panic!("no list");
+        };
+        assert_eq!(prompt, "Select a certificate");
+        let shown: Vec<_> = choices.iter().map(|c| (&*c.key, &*c.title)).collect();
+        assert_eq!(shown, [("cert-1", "Login"), ("cert-2", "Signing")]);
+        m.submit(&host, "typed".into());
+        assert!(host.take().is_empty(), "the entry does not answer a list");
+        m.choose(&host, "cert-2".into());
+        m.choose(&host, "cert-1".into());
+        m.submit(&host, "early".into());
+        assert_eq!(host.take(), [Call::Answer(1, "cert-2".into())]);
+        m.event(
+            &host,
+            card,
+            AuthService::Smartcard,
+            &query(2, "PIN for Card:", true),
+        );
+        assert!(host.take().is_empty(), "nothing held answers the PIN");
+        let v = m.view();
+        assert_eq!((v.ask, v.secret, v.sensitive), (None, true, true));
+        m.submit(&host, "4711".into());
+        assert_eq!(host.take(), [Call::Answer(2, "4711".into())]);
     }
 
     #[test]

@@ -546,6 +546,7 @@ gtk-shell	launcher/assertions.txt	G-LAUNCHER-FOCUS-RETURN
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-HOST-REFUSED
 gtk-shell	launcher/assertions.txt	G-LAUNCHER-OFF
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-CANCEL
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-CHOICE-LIST
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-EXPIRED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-MAXTRIES

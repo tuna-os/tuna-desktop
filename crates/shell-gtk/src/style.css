@@ -1556,6 +1556,32 @@ window.tuna-lock button.login-dialog-auth-menu-item {
 window.tuna-lock button.login-dialog-auth-menu-item:checked {
   background-color: rgba(250, 250, 251, 0.15);
 }
+/* GDM's choice list (authList.js) in the entry's place. */
+window.tuna-lock .login-dialog-auth-list-view {
+  margin: 7px 20px;
+}
+window.tuna-lock .login-dialog-auth-list-title-label {
+  font-weight: bold;
+  padding-bottom: 6px;
+}
+window.tuna-lock list.login-dialog-auth-list {
+  background: none;
+  color: #fafafb;
+}
+window.tuna-lock list.login-dialog-auth-list > row {
+  margin-bottom: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  background-color: rgba(250, 250, 251, 0.1);
+  color: #fafafb;
+}
+window.tuna-lock list.login-dialog-auth-list > row:hover {
+  background-color: rgba(250, 250, 251, 0.15);
+}
+window.tuna-lock list.login-dialog-auth-list > row:focus {
+  background-color: rgba(250, 250, 251, 0.2);
+  outline: none;
+}
 window.tuna-lock .button-box-spacer {
   min-width: 40px;
 }

@@ -351,7 +351,7 @@ impl Greeter {
         let channel = self.attach(connection);
         // libgdm enables the extensions when it makes the channel's
         // UserVerifier proxy.
-        let (interface, method, args) = Call::EnableExtensions.wire();
+        let (interface, method, args) = Call::EnableExtensions(&gdm::EXTENSIONS).wire();
         if let Err(error) = channel
             .connection
             .call_future(

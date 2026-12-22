@@ -23,6 +23,7 @@ use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4_session_lock as session_lock;
+use tuna_auth_prompt::choice_list::ChoiceList;
 use tuna_auth_prompt::entry::PromptEntry;
 use tuna_auth_prompt::{AuthMachine, Effect, Host, MessageKind, View};
 use tuna_shell_control::{AuthEvent, AuthService};
@@ -98,6 +99,35 @@ fn trace(line: &str) {
     }
 }
 
+/// Tallest a choice list grows before it scrolls (authList.js keeps its
+/// items in a scroll view), pixels.
+const CHOICES_MAX_HEIGHT: i32 = 320;
+
+/// What takes the prompt's keys: the entry, or the choice list shown in
+/// its place.
+#[derive(Clone)]
+struct PromptInput {
+    entry: Rc<PromptEntry>,
+    choices: Rc<ChoiceList>,
+}
+
+impl PromptInput {
+    fn focus(&self) {
+        if self.choices.is_shown() {
+            self.choices.focus();
+        } else {
+            self.entry.focus();
+        }
+    }
+
+    /// Give the focus back to whichever takes input now, if either does.
+    fn refocus(&self) {
+        if self.choices.is_shown() || self.entry.current().is_sensitive() {
+            self.focus();
+        }
+    }
+}
+
 /// One monitor's lock window.
 struct Screen {
     /// Destroyed after the screen (see [`LockUi::release_screens`]): the
@@ -111,6 +141,7 @@ struct Screen {
     clock: gtk::Label,
     date: gtk::Label,
     entry: Rc<PromptEntry>,
+    input: PromptInput,
     entry_wiggle: Wiggle,
     cancel: gtk::Button,
     next: gtk::Button,
@@ -218,14 +249,20 @@ impl Screen {
     fn apply(&self, view: &View) {
         self.entry.set_secret(view.secret);
         self.entry.set_hint(&view.hint);
-        if !view.sensitive && self.entry.has_focus() {
+        // authPrompt.js `_onShowChoiceList`: the list takes the entry's
+        // place, and the entry takes nothing while it is up.
+        let entry_open = view.sensitive && view.ask.is_none();
+        if !entry_open && self.entry.has_focus() {
             // `updateSensitivity(false)` gives the focus to the prompt.
             if let Some(root) = self.entry.current().root() {
                 root.set_focus(gtk::Widget::NONE);
             }
         }
-        self.entry.set_sensitive(view.sensitive);
-        self.next.set_can_target(view.sensitive);
+        self.entry.set_sensitive(entry_open);
+        self.next.set_can_target(entry_open);
+        self.input.choices.render(view);
+        let listed = self.input.choices.is_shown();
+        self.entry_wiggle.set_visible(!listed);
         // authPrompt.js `_updateCancelButton`: Back keeps its room (its
         // spacer-sized well) but is shown, and reachable, only from a
         // second step on. Unmapped, it is also hidden from assistive
@@ -233,7 +270,8 @@ impl Screen {
         // clears the accessible Hidden state on every map).
         self.cancel.set_visible(view.back);
         // `updateEntry`: the caps-lock warning belongs to hidden input.
-        self.caps.set_visible(view.secret && caps_locked());
+        self.caps
+            .set_visible(view.secret && !listed && caps_locked());
         let (text, kind) = view
             .message
             .as_ref()
@@ -742,8 +780,8 @@ impl LockUi {
         }
         self.drive(|auth, port| auth.select(port, service));
         for screen in self.screens.borrow().iter() {
-            if screen.curtain.active() == Page::Prompt && screen.entry.current().is_sensitive() {
-                screen.entry.focus();
+            if screen.curtain.active() == Page::Prompt {
+                screen.input.refocus();
             }
         }
     }
@@ -794,7 +832,7 @@ impl LockUi {
                     Effect::Focus => {
                         for screen in screens.iter() {
                             if view.sensitive && screen.curtain.active() == Page::Prompt {
-                                screen.entry.focus();
+                                screen.input.focus();
                             }
                         }
                     }
@@ -880,14 +918,15 @@ impl LockUi {
     /// The prompt page comes up on one monitor (unlockDialog.js
     /// `_showPrompt`), a printable key that lifted it starting the
     /// answer (`startPreemptiveInput`).
-    fn lift(self: &Rc<Self>, curtain: &Curtain, entry: &PromptEntry, preemptive: Option<char>) {
+    fn lift(self: &Rc<Self>, curtain: &Curtain, input: &PromptInput, preemptive: Option<char>) {
         curtain.show_page(Page::Prompt);
         self.drive(|auth, port| auth.show_prompt(port, preemptive.is_some()));
-        entry.focus();
-        if let Some(c) = preemptive {
+        input.focus();
+        // A list still up takes no text.
+        if let Some(c) = preemptive.filter(|_| !input.choices.is_shown()) {
             // `startPreemptiveInput(unichar)`: inserted after the reset, at
             // the end of whatever the reset kept.
-            let editable = entry.editable();
+            let editable = input.entry.editable();
             let mut position = editable.text().chars().count() as i32;
             editable.insert_text(&c.to_string(), &mut position);
             editable.set_position(position);
@@ -1033,6 +1072,33 @@ impl LockUi {
         button_box.add_css_class("login-dialog-button-box");
         button_box.append(&cancel_room);
         button_box.append(&entry_wiggle);
+        // The choice list, in the entry's place between Back and the
+        // spacer; a long one scrolls.
+        let choices = ChoiceList::new();
+        {
+            let weak = Rc::downgrade(self);
+            choices.connect(move |key| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.drive(|auth, port| auth.choose(port, key));
+                }
+            });
+        }
+        let choices_scroller = gtk::ScrolledWindow::new();
+        choices_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        choices_scroller.set_propagate_natural_height(true);
+        choices_scroller.set_max_content_height(CHOICES_MAX_HEIGHT);
+        choices_scroller.set_hexpand(true);
+        choices_scroller.set_child(Some(&choices.root));
+        choices
+            .root
+            .bind_property("visible", &choices_scroller, "visible")
+            .sync_create()
+            .build();
+        button_box.append(&choices_scroller);
+        let input = PromptInput {
+            entry: entry.clone(),
+            choices,
+        };
         button_box.append(&spacer);
         let caps = gtk::Label::new(None);
         caps.add_css_class("caps-lock-warning-label");
@@ -1244,10 +1310,10 @@ impl LockUi {
         // delivers as the primary button), a three-finger touchpad swipe
         // or a two-finger touchpad scroll moves the curtain.
         let show_prompt = {
-            let (weak, curtain, entry) = (Rc::downgrade(self), curtain.clone(), entry.clone());
+            let (weak, curtain, input) = (Rc::downgrade(self), curtain.clone(), input.clone());
             move |preemptive: Option<char>| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.lift(&curtain, &entry, preemptive);
+                    ui.lift(&curtain, &input, preemptive);
                 }
             }
         };
@@ -1261,14 +1327,13 @@ impl LockUi {
                 show_prompt.clone(),
             );
             let menu = auth_menu.clone();
+            let input = input.clone();
             keys.connect_key_pressed(move |controller, key, _, _| {
                 // An open Login Options takes Escape first, as GNOME's
                 // popup menu does.
                 if key == gtk::gdk::Key::Escape && menu.is_open() {
                     menu.close();
-                    if entry.current().is_sensitive() {
-                        entry.focus();
-                    }
+                    input.refocus();
                     return glib::Propagation::Stop;
                 }
                 if key == gtk::gdk::Key::Escape && curtain.active() == Page::Prompt {
@@ -1415,12 +1480,12 @@ impl LockUi {
                 });
             }
             {
-                let (pan, distance, dragging, curtain, entry) = (
+                let (pan, distance, dragging, curtain, input) = (
                     pan.clone(),
                     distance.clone(),
                     dragging.clone(),
                     curtain.clone(),
-                    entry.clone(),
+                    input.clone(),
                 );
                 drag.connect_drag_end(move |gesture, _, _| {
                     let time = gesture.current_event_time();
@@ -1432,7 +1497,7 @@ impl LockUi {
                     }
                     let velocity = -pan.velocity(time);
                     if curtain.swipe_end(velocity, distance.get(), false) == Some(Page::Prompt) {
-                        entry.focus();
+                        input.focus();
                     }
                 });
             }
@@ -1451,7 +1516,7 @@ impl LockUi {
         // (`_ensureAuthPrompt`) and an end settles on the touchpad
         // projection.
         let touchpad_step = {
-            let (weak, curtain, entry) = (Rc::downgrade(self), curtain.clone(), entry.clone());
+            let (weak, curtain, input) = (Rc::downgrade(self), curtain.clone(), input.clone());
             move |source: Source, step: lock_curtain::Step| {
                 let begin = || {
                     if let Some(ui) = weak.upgrade() {
@@ -1459,7 +1524,7 @@ impl LockUi {
                     }
                 };
                 if curtain.touchpad(source, step, begin) == Some(Page::Prompt) {
-                    entry.focus();
+                    input.focus();
                 }
             }
         };
@@ -1558,19 +1623,18 @@ impl LockUi {
             // (`_maybeDestroyAuthPrompt`): nothing typed outlives it, and
             // the conversation ends once no monitor shows the prompt.
             let (weak, entry) = (Rc::downgrade(self), Rc::downgrade(&entry));
+            let choices = Rc::downgrade(&input.choices);
             let lock_keyboard = keyboard.as_ref().map(Rc::downgrade);
             curtain.connect_settled(move |page| {
                 if page != Page::Clock {
                     // The prompt arrived without a user lift
-                    // (auth-driven show): a sensitive entry takes the
-                    // focus, as on every lift path, so keyboard users
+                    // (auth-driven show): a sensitive entry, or the list in
+                    // its place, takes the focus, as on every lift path, so keyboard users
                     // can type immediately. Already-focused entries
                     // are unaffected.
                     if page == Page::Prompt {
-                        if let Some(entry) = entry.upgrade() {
-                            if entry.current().is_sensitive() {
-                                entry.focus();
-                            }
+                        if let (Some(entry), Some(choices)) = (entry.upgrade(), choices.upgrade()) {
+                            PromptInput { entry, choices }.refocus();
                         }
                     }
                     return;
@@ -1651,6 +1715,7 @@ impl LockUi {
             clock,
             date,
             entry,
+            input,
             entry_wiggle,
             cancel,
             next,
@@ -1770,11 +1835,11 @@ mod auth_transport_ui_tests {
 
     /// Lift the curtain as a click does and return (password, fingerprint).
     fn lift(ui: &Rc<LockUi>, calls: &Calls, key: Option<char>) -> (u64, u64) {
-        let (curtain, entry) = {
+        let (curtain, input) = {
             let screens = ui.screens.borrow();
-            (screens[0].curtain.clone(), screens[0].entry.clone())
+            (screens[0].curtain.clone(), screens[0].input.clone())
         };
-        ui.lift(&curtain, &entry, key);
+        ui.lift(&curtain, &input, key);
         let begins = calls.begins.borrow();
         let n = begins.len();
         assert!(n >= 2);
@@ -2150,6 +2215,111 @@ mod auth_transport_ui_tests {
         entry.password.set_text("4711");
         entry.password.emit_by_name::<()>("activate", &[]);
         assert_eq!(*calls.answers.borrow(), [(1, "4711".to_owned())]);
+    }
+
+    /// GDM's choice list (#366) in the entry's place: named rows, the first
+    /// focused, the chosen key sent once, and nothing typed or chosen
+    /// reaches the PIN question after it.
+    ///
+    /// Admitted like the Login Options test above.
+    #[test]
+    fn actual_gtk_choice_list_sends_the_chosen_key_once() {
+        if std::env::var_os("TUNA_REQUIRE_AUTH_PROMPT_GTK").is_none() {
+            eprintln!("choice list GTK test: not admitted, skipped");
+            return;
+        }
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            false, false, 1.0,
+        ));
+        let calls = Rc::new(Calls::default());
+        let (ui, window) = lock_ui(&calls);
+        let (password, _) = lift(&ui, &calls, Some('f'));
+        let (entry, wiggle, choices) = {
+            let s = &ui.screens.borrow()[0];
+            (
+                s.entry.clone(),
+                s.entry_wiggle.clone(),
+                s.input.choices.clone(),
+            )
+        };
+        assert_eq!(entry.password.text(), "f");
+        let list = |sequence| AuthEvent::ChoiceQuery {
+            sequence,
+            prompt: "Select a certificate".into(),
+            choices: vec![
+                ("cert-1".into(), "Ada (Authentication)".into()),
+                ("cert-2".into(), "Ada (Signing)".into()),
+            ],
+        };
+        ui.auth_event(password, AuthService::Password, &list(1));
+        assert!(choices.is_shown() && choices.root.is_visible());
+        assert!(!wiggle.is_visible(), "the list replaces the entry");
+        assert!(!entry.current().is_sensitive());
+        assert_eq!(entry.password.text(), "", "typed text went");
+        let title = by_class(
+            choices.root.upcast_ref(),
+            "login-dialog-auth-list-title-label",
+        )
+        .and_downcast::<gtk::Label>()
+        .unwrap();
+        assert_eq!(title.label(), "Select a certificate");
+        let rows = by_class(choices.root.upcast_ref(), "login-dialog-auth-list")
+            .and_downcast::<gtk::ListBox>()
+            .unwrap();
+        let row = |index| rows.row_at_index(index).unwrap();
+        for (index, label) in [(0, "Ada (Authentication)"), (1, "Ada (Signing)")] {
+            assert!(gtk::test_accessible_has_property(
+                &row(index),
+                gtk::AccessibleProperty::Label
+            ));
+            let shown = by_class(row(index).upcast_ref(), "login-dialog-auth-list-label")
+                .and_downcast::<gtk::Label>()
+                .unwrap();
+            assert_eq!(shown.label(), label);
+        }
+        assert!(rows.row_at_index(2).is_none());
+        let focused = |row: &gtk::ListBoxRow| {
+            gtk::prelude::GtkWindowExt::focus(&window).as_ref() == Some(row.upcast_ref())
+        };
+        assert!(pump_until(Duration::from_secs(5), || focused(&row(0))));
+        // The keys GTK binds on the list: Down, then Return.
+        rows.emit_by_name::<()>(
+            "move-cursor",
+            &[&gtk::MovementStep::DisplayLines, &1i32, &false, &false],
+        );
+        assert!(focused(&row(1)));
+        // A re-render keeps the row that has the focus.
+        ui.drive(|_, _| ());
+        ui.screens.borrow()[0].input.focus();
+        assert!(focused(&row(1)));
+        let chosen = row(1);
+        rows.emit_by_name::<()>("activate-cursor-row", &[]);
+        assert_eq!(*calls.answers.borrow(), [(1, "cert-2".to_owned())]);
+        // The list is gone; activating its old row sends nothing.
+        assert!(!choices.is_shown() && !choices.root.is_visible());
+        rows.emit_by_name::<()>("row-activated", &[&chosen]);
+        assert_eq!(calls.answers.borrow().len(), 1, "sent once");
+        ui.auth_event(
+            password,
+            AuthService::Password,
+            &AuthEvent::Query {
+                sequence: 2,
+                question: "PIN:".into(),
+                secret: true,
+            },
+        );
+        assert!(wiggle.is_visible() && entry.current().is_sensitive());
+        assert_eq!(entry.password.text(), "");
+        assert_eq!(calls.answers.borrow().len(), 1, "nothing answered the PIN");
+        // Escape (`cancel`) with a list up drops it unanswered.
+        ui.auth_event(password, AuthService::Password, &list(3));
+        assert!(choices.is_shown());
+        let cancels = calls.cancels.get();
+        ui.cancel_prompt();
+        assert!(!choices.is_shown());
+        assert_eq!(calls.cancels.get(), cancels + 1);
+        assert_eq!(calls.answers.borrow().len(), 1);
     }
 
     fn by_class(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {

@@ -1932,7 +1932,8 @@ jobs:
       # Multi-step, fingerprint and smart-card lock authentication (#366,
       # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
       # a mock fprintd on a private system bus and an emulated pam_sss and
-      # card (ADR 0008), driven through real X11 input.
+      # card (ADR 0008), then a second session whose emulated GDM offers a
+      # card's certificates as a list, driven through real X11 input.
       # Uploaded with gtk-shell-artifacts; the parity ledger reads its
       # assertions.txt.
       - name: Prove multi-step, fingerprint and smart-card lock authentication
