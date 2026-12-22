@@ -16,7 +16,7 @@ use std::os::unix::net::UnixStream;
 
 use smithay::desktop::WindowSurface;
 use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{IsAlive, Logical, Point};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
@@ -4461,6 +4461,119 @@ fn scroll_super_shift_f_toggles_fullscreen_and_restores_column() {
     assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
     assert_eq!(f.manager.geometry(f.id_b).unwrap(), column);
     assert!(!f.manager.is_fullscreen(f.id_b));
+}
+
+/// niri's `toggle-windowed-fullscreen` (#2029): Super+Ctrl+Shift+F tells
+/// the client it is fullscreen while its window stays the same column.
+#[test]
+fn scroll_windowed_fullscreen_tells_the_client_and_keeps_the_column() {
+    const CHORD: [u32; 4] = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        F_KEYCODE,
+    ];
+    /// Whether B's last configure said Fullscreen, once B is synced.
+    fn told(f: &mut ThreeFixture) -> bool {
+        sync_three(f);
+        has_state(f.client_b.configure_states.last().unwrap(), 2)
+    }
+    /// B is an ordinary column, whatever its client was told.
+    fn assert_column(f: &ThreeFixture, rects: [Rectangle<i32, Logical>; 3]) {
+        assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+        assert_eq!(rects3(f), rects);
+        assert!(!f.manager.is_fullscreen(f.id_b));
+        assert!(f
+            .manager
+            .fullscreen_outputs(&f.comp.state.output_slices())
+            .is_empty());
+    }
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    let floating = rects3(&f);
+
+    // Floating windows have no windowed fullscreen: the keys are theirs.
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    clear_three(&mut f);
+    chord3(&mut f, &CHORD);
+    sync_three(&mut f);
+    assert!(f.client_b.keys.contains(&(F_KEYCODE, true)));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    let columns = rects3(&f);
+    assert!(!told(&mut f));
+    clear_three(&mut f);
+
+    // On: Fullscreen at the column's own size, and only for B.
+    chord3(&mut f, &CHORD);
+    assert!(told(&mut f));
+    assert!(f.manager.is_windowed_fullscreen(f.id_b));
+    assert_column(&f, columns);
+    assert_eq!(
+        f.client_b.configure_sizes.last(),
+        Some(&(columns[1].size.w, columns[1].size.h))
+    );
+    assert!(!f.client_b.keys.contains(&(F_KEYCODE, true)));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_a));
+
+    // Losing focus and re-laying out the strip keep it.
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    assert!(told(&mut f));
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert!(told(&mut f));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert!(told(&mut f));
+    assert_column(&f, columns);
+
+    // Off again.
+    chord3(&mut f, &CHORD);
+    assert!(!told(&mut f));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+    assert_column(&f, columns);
+
+    // The client's own unfullscreen request clears it.
+    chord3(&mut f, &CHORD);
+    assert!(told(&mut f));
+    f.client_b.toplevel.as_ref().unwrap().unset_fullscreen();
+    f.queue_b.flush().unwrap();
+    f.comp.pump();
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!told(&mut f));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+    assert_column(&f, columns);
+
+    // Real fullscreen replaces it, and leaves an ordinary column; from
+    // real fullscreen the chord goes straight to the windowed one.
+    chord3(&mut f, &CHORD);
+    for _ in 0..2 {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE]);
+        assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+    }
+    assert!(!told(&mut f));
+    assert_column(&f, columns);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE]);
+    assert!(f.manager.is_fullscreen(f.id_b));
+    chord3(&mut f, &CHORD);
+    assert!(told(&mut f));
+    assert!(f.manager.is_windowed_fullscreen(f.id_b));
+    assert_column(&f, columns);
+
+    // Leaving scroll mode clears it for good.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(!told(&mut f));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+    assert_eq!(rects3(&f), floating);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(!told(&mut f));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+
+    // Unknown windows have none.
+    assert!(!f
+        .manager
+        .set_windowed_fullscreen(&mut f.comp.state, 999, true));
 }
 
 #[test]

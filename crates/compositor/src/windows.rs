@@ -145,6 +145,10 @@ struct ManagedWindow {
     /// Hidden (GNOME's minimize): off the screen and out of focus, still
     /// in the overview and Alt+Tab; activating it brings it back.
     minimized: bool,
+    /// niri's windowed fullscreen: the client is told it is fullscreen
+    /// while the window stays a [`WindowLayout::Strip`] column. Only ever
+    /// set on such a column.
+    windowed_fullscreen: bool,
     /// Always on Top: stacked above every window without it.
     above: bool,
     /// Always on Visible Workspace: shown on every workspace.
@@ -2117,6 +2121,15 @@ impl WindowManager {
             )
         })
     }
+
+    /// Whether `id` is a scroll-mode column whose client is told it is
+    /// fullscreen ([`Self::set_windowed_fullscreen`]).
+    pub fn is_windowed_fullscreen(&self, id: u64) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|window| window.windowed_fullscreen)
+    }
+
     /// Shell-published dash icon bounds for `id`.
     pub fn icon_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
         self.icon_geometries.get(&id).copied()
@@ -2656,6 +2669,8 @@ impl WindowManager {
                 let loc = window.geometry.loc - origin;
                 let frame = Rectangle::new(loc, window.geometry.size);
                 let radius = match window.layout {
+                    // Told it is fullscreen, the client draws no corners.
+                    WindowLayout::Strip if window.windowed_fullscreen => 0,
                     WindowLayout::Floating | WindowLayout::Strip => {
                         crate::background_effect::WINDOW_CORNER_RADIUS
                     }
@@ -3046,6 +3061,7 @@ impl WindowManager {
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
+                windowed_fullscreen: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -3672,6 +3688,7 @@ impl WindowManager {
                 restore_unplaced: false,
                 awaits_own_size: false,
                 minimized: false,
+                windowed_fullscreen: false,
                 above: false,
                 sticky: false,
                 x11_parent: None,
@@ -4818,6 +4835,11 @@ impl WindowManager {
         let layout = window.layout;
         let maximized = layout == WindowLayout::Maximized
             || (layout == WindowLayout::Strip && self.strip_column_width(id).full);
+        let fullscreen = window.windowed_fullscreen
+            || matches!(
+                layout,
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+            );
         match window.surface.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 // An unplaced floating window gets no size: the client
@@ -4837,6 +4859,7 @@ impl WindowManager {
                     size,
                     activated,
                     maximized,
+                    fullscreen,
                     only_changes,
                 );
             }
@@ -4846,7 +4869,7 @@ impl WindowManager {
                 // window carrying the surface is larger by the invisible
                 // borders, and the window manager places the client
                 // inside it (meta_window_x11_move_resize_internal).
-                // _NET_WM_STATE follows the layout, on the client and its
+                // _NET_WM_STATE follows the state told, on the client and its
                 // frame (meta_window_x11_set_net_wm_state): GTK draws a
                 // maximized frame without shadow and a fullscreen one
                 // without title bar, and the frame's extents follow. So
@@ -4857,11 +4880,7 @@ impl WindowManager {
                 if only_changes
                     && surface.is_activated() == activated
                     && surface.is_maximized() == maximized
-                    && surface.is_fullscreen()
-                        == matches!(
-                            layout,
-                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
-                        )
+                    && surface.is_fullscreen() == fullscreen
                     && surface.edge_constraints() == Some(edges)
                     && surface.geometry() == buffer
                 {
@@ -4869,12 +4888,7 @@ impl WindowManager {
                 }
                 if surface.set_activated(activated).is_err()
                     || surface.set_maximized(maximized).is_err()
-                    || surface
-                        .set_fullscreen(matches!(
-                            layout,
-                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
-                        ))
-                        .is_err()
+                    || surface.set_fullscreen(fullscreen).is_err()
                     || surface.set_edge_constraints(edges).is_err()
                     || surface.configure(Some(buffer)).is_err()
                 {
@@ -4893,6 +4907,7 @@ impl WindowManager {
         size: Option<Size<i32, Logical>>,
         activated: bool,
         maximized: bool,
+        fullscreen: bool,
         only_changes: bool,
     ) {
         surface.with_pending_state(|pending| {
@@ -4902,9 +4917,9 @@ impl WindowManager {
             } else {
                 pending.states.unset(xdg_toplevel::State::Activated);
             }
-            // Exactly one presentation state: managed layouts advertise
-            // theirs, floating advertises none. Edge states follow
-            // after it (see `edge_states`).
+            // Managed layouts advertise their presentation state (a strip
+            // column may be told both), floating advertises none. Edge
+            // states follow after it (see `edge_states`).
             for state in [
                 xdg_toplevel::State::Maximized,
                 xdg_toplevel::State::Fullscreen,
@@ -4915,14 +4930,8 @@ impl WindowManager {
             {
                 pending.states.unset(state);
             }
-            match layout {
-                WindowLayout::Fullscreen | WindowLayout::StripFullscreen => {
-                    pending.states.set(xdg_toplevel::State::Fullscreen);
-                }
-                WindowLayout::Floating
-                | WindowLayout::Maximized
-                | WindowLayout::Strip
-                | WindowLayout::Tiled(_) => {}
+            if fullscreen {
+                pending.states.set(xdg_toplevel::State::Fullscreen);
             }
             if maximized {
                 pending.states.set(xdg_toplevel::State::Maximized);
@@ -8356,6 +8365,7 @@ impl WindowManager {
             }
             window.layout = WindowLayout::Floating;
             window.restore = None;
+            window.windowed_fullscreen = false;
             // Never placed floating (opened in scroll mode before its
             // first commit): a Wayland client picks its own
             // size from an empty configure and is placed at it, instead
@@ -10365,6 +10375,11 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
+        // Real fullscreen replaces the windowed one, and a client leaving
+        // fullscreen leaves whichever it was told.
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.windowed_fullscreen = false;
+        }
         // A scroll column keeps its identity and width while fullscreen;
         // only its presented geometry changes.
         let scroll_column = self.mode == SessionMode::Scroll
@@ -10390,6 +10405,25 @@ impl WindowManager {
         } else {
             self.restore_window(id)
         }
+    }
+
+    /// niri's windowed fullscreen: tell `id`'s client it is fullscreen
+    /// (or no longer) while the window stays the scroll-mode column it is,
+    /// for sharing a presentation or video in a window. A column covering
+    /// its output returns to the strip first. Leaving scroll mode, real
+    /// fullscreen and the client's own unfullscreen request end it. False
+    /// for a window that is no strip column.
+    pub fn set_windowed_fullscreen(&mut self, state: &mut State, id: u64, on: bool) -> bool {
+        let Some(window) = self.windows.get_mut(&id).filter(|window| {
+            matches!(
+                window.layout,
+                WindowLayout::Strip | WindowLayout::StripFullscreen
+            )
+        }) else {
+            return false;
+        };
+        window.windowed_fullscreen = on;
+        self.apply_layout(state, id, WindowLayout::Strip)
     }
 
     /// Fullscreen a window on the output `xdg_toplevel.set_fullscreen`
@@ -12828,6 +12862,13 @@ impl WindowManager {
                 } else if let Some(id) = self.model.focused() {
                     let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
+                }
+            }
+            // niri's `toggle-windowed-fullscreen`.
+            F_KEYCODE if shift && ctrl && !alt => {
+                if let Some(id) = self.model.focused() {
+                    let on = !self.is_windowed_fullscreen(id);
+                    self.set_windowed_fullscreen(state, id, on);
                 }
             }
             C_KEYCODE if !shift && !ctrl && !alt => {

@@ -845,6 +845,8 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-WINDOWED-FULLSCREEN Super+Ctrl+Shift+F tells the focused
+#                    column's client it is fullscreen, in place (#2029)
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
 #                    focused window stays the shown tab, it survives
 #                    Super+Shift+T, and clicking a segment of the tab

@@ -734,6 +734,17 @@ xdotool mousemove --window "$WID" \
     "$(jq -r '.focused_rect | .[1] + .[3] / 2 | floor' "$CSTATE")"
 x11f_wait_ring ||
     fail G-SCROLL-X11 "no PaperWM selection around the framed X11 column (deltas $x11f_ring_px)"
+# Windowed fullscreen (#2029) reaches an X11 column as _NET_WM_STATE, on
+# the frame as well, without moving it.
+x11f_column="$(jq -c .focused_rect "$CSTATE")"
+xdotool key super+ctrl+shift+f
+x11f_until 5 x11f_state_has "$x11f_frame" _NET_WM_STATE_FULLSCREEN ||
+    fail G-SCROLL-X11 "Super+Ctrl+Shift+F did not mark the X11 column _NET_WM_STATE_FULLSCREEN"
+cstate ".focused_windowed_fullscreen and .focused_rect == $x11f_column" "X11 windowed fullscreen" 5 ||
+    fail G-SCROLL-X11 "windowed fullscreen moved the X11 column from $x11f_column to $(jq -c .focused_rect "$CSTATE")"
+xdotool key super+ctrl+shift+f
+x11f_until 5 x11f_state_lacks "$x11f_frame" _NET_WM_STATE_FULLSCREEN ||
+    fail G-SCROLL-X11 "a second Super+Ctrl+Shift+F left the X11 column _NET_WM_STATE_FULLSCREEN"
 xdotool key super+shift+t
 cstate ".session_mode == \"gnome\" and (.windows[] | select(.id == $x11f_xev) | .rect == [$x11f_xev_rect])" "X11 window floating again" 10 ||
     fail G-SCROLL-X11 "Super+Shift+T did not return the X11 window to its floating rectangle"
@@ -741,7 +752,7 @@ cstate ".session_mode == \"gnome\" and (.windows[] | select(.id == $x11f_xev) | 
 xdotool mousemove --window "$WID" "$x11f_click_x" "$x11f_click_y"
 x11f_wait_edges "$x11f_frame" 170 ||
     fail G-SCROLL-X11 "the floating window's frame kept _GTK_EDGE_CONSTRAINTS '$(x11f_edges "$x11f_frame")'"
-pass G-SCROLL-X11 "a framed X11 window in the strip keeps every edge free (_GTK_EDGE_CONSTRAINTS 170 on its frame, rounded with its shadow) and PaperWM's selection shows around it; floating again it is 170"
+pass G-SCROLL-X11 "a framed X11 window in the strip keeps every edge free (_GTK_EDGE_CONSTRAINTS 170 on its frame, rounded with its shadow) and PaperWM's selection shows around it; Super+Ctrl+Shift+F marks it _NET_WM_STATE_FULLSCREEN and back in place; floating again it is 170"
 
 # Leave the session as it was found.
 kill "$x11f_xev_pid" "$x11f_other_pid" 2>/dev/null || true
