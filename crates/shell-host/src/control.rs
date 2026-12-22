@@ -850,7 +850,7 @@ impl ControlClient {
         Ok(id)
     }
 
-    /// Send one shell part's blur style (0.84). Returns the request id.
+    /// Send one shell part's blur style (0.86). Returns the request id.
     pub fn set_blur_part_style(
         &mut self,
         style: tuna_shell_control::BlurPartStyle,

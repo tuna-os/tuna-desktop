@@ -369,12 +369,16 @@ impl ProtocolVersion {
     /// saturation effects of Blur my Shell's pipeline (#1945).
     /// Positional postcard peers must ship together.
     /// `0.84` appends `CommandKind::WorkspaceEdge`: a workspace key the
-    /// shell resolved to the first or last workspace (#1726), and
-    /// `CommandKind::SetBlurPartStyle`: one blur style per shell part
-    /// (#1945). Positional postcard peers must ship together.
+    /// shell resolved to the first or last workspace (#1726).
+    /// Positional postcard peers must ship together.
+    /// `0.85` appends the opt-in `corner_tiling` preference to
+    /// `WorkspacePolicy` (`org.tuna.shell.wm corner-tiling`).
+    /// Positional postcard peers must ship together.
+    /// `0.86` appends `CommandKind::SetBlurPartStyle`: one blur style per
+    /// shell part (#1945). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 84,
+        minor: 86,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -790,7 +794,7 @@ pub enum CommandKind {
     /// bump the strip when `org.tuna.shell.workspaces edge-feedback` is
     /// on. Denied for `0`; only the sign is read.
     WorkspaceEdge { direction: i32 },
-    /// Since 0.84: the blur style of one shell part (Blur my Shell's
+    /// Since 0.86: the blur style of one shell part (Blur my Shell's
     /// per-component pipeline, #1945). The compositor draws surfaces of
     /// that part, and for [`BlurPart::Applications`] the windows blurred
     /// behind as a whole, with it; a part never sent keeps the style of
@@ -800,7 +804,7 @@ pub enum CommandKind {
     SetBlurPartStyle { style: BlurPartStyle },
 }
 
-/// Since 0.84: the shell parts that take a blur style of their own, as
+/// Since 0.86: the shell parts that take a blur style of their own, as
 /// Blur my Shell's components do. The compositor classes layer surfaces by
 /// namespace: the bar is `Panel`, the dash and dock `DashToDock`, the app
 /// folder dialog `AppFolder`, every other shell surface and the pop-ups of
@@ -826,7 +830,7 @@ impl BlurPart {
     }
 }
 
-/// Since 0.84: see [`CommandKind::SetBlurPartStyle`].
+/// Since 0.86: see [`CommandKind::SetBlurPartStyle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlurPartStyle {
     pub part: BlurPart,
@@ -3794,11 +3798,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_84() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 84));
-        // A 0.83 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 83).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 85).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_86() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 86));
+        // A 0.85 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 85).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 87).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
