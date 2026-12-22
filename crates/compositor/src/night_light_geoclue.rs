@@ -12,7 +12,7 @@
 //!
 //! The feed runs while the location master switch
 //! (`org.gnome.system.location` `enabled`) is on: turning it off stops
-//! the client, turning it on starts a new one. A session GeoClue refuses,
+//! and deletes the client, turning it on starts a new one. A session GeoClue refuses,
 //! or one that ends because the service went away, is retried after a
 //! doubling delay. No fix means no write: the stored value is left alone.
 use crate::night_light::{COLOR_SCHEMA, KEY_LAST_COORDINATES};
@@ -231,8 +231,10 @@ async fn follow(switch: &LocationSwitch, tx: mpsc::Sender<(f64, f64)>) -> zbus::
 enum Event {
     /// The master switch flipped.
     Flipped,
-    /// The session failed, or GeoClue lost its bus name.
+    /// GeoClue refused the session, or the retry delay is over.
     Failed,
+    /// GeoClue lost its bus name, and its clients with it.
+    Lost,
     /// The bus is gone, or nobody reads the fixes any more.
     Over,
 }
@@ -250,6 +252,13 @@ async fn follow_on(
         .await?
         .receive_name_owner_changed_with_args(&[(0, GEOCLUE)])
         .await?;
+    let manager = zbus::Proxy::new(
+        connection,
+        GEOCLUE,
+        MANAGER_PATH,
+        "org.freedesktop.GeoClue2.Manager",
+    )
+    .await?;
     let mut delay = retry.first;
     loop {
         let (enabled, seen) = switch.read();
@@ -265,24 +274,48 @@ async fn follow_on(
             }
             continue;
         }
-        let mut client = None;
-        let session = async {
-            match run_session(connection, &tx, &mut client, || delay = retry.first).await {
-                Ok(()) => Event::Over,
-                Err(_) => Event::Failed,
+        // Not cut short by a flip: GeoClue would keep a client whose path
+        // never got here to be deleted. Nothing is started yet, so a flip
+        // can wait for the reply.
+        let lost = async { Err(service_lost(&mut owners).await) };
+        let created = async {
+            create_client(connection, &manager)
+                .await
+                .map_err(|_| Event::Failed)
+        };
+        let (client, event) = match future::or(lost, created).await {
+            Err(event) => (None, event),
+            Ok(client) => {
+                let session = async {
+                    match run_session(connection, &client, &tx, || delay = retry.first).await {
+                        Ok(()) => Event::Over,
+                        Err(_) => Event::Failed,
+                    }
+                };
+                let event =
+                    future::or(flipped, future::or(service_lost(&mut owners), session)).await;
+                (Some(client), event)
             }
         };
-        let event = future::or(flipped, future::or(service_lost(&mut owners), session)).await;
         match event {
+            // The connection goes, and GeoClue drops its clients.
             Event::Over => return Ok(()),
             Event::Flipped => {
                 delay = retry.first;
                 if let Some(client) = client {
-                    stop(&client).await;
+                    send(&client, "Stop", &()).await;
+                    send(&manager, "DeleteClient", client.path()).await;
                 }
                 continue;
             }
-            Event::Failed => {}
+            // Without this the refused client would stay in GeoClue, and
+            // the next `GetClient` would return it again.
+            Event::Failed => {
+                if let Some(client) = client {
+                    send(&manager, "DeleteClient", client.path()).await;
+                }
+            }
+            Event::Lost => {}
         }
         let wait = delay;
         delay = retry.after(delay);
@@ -297,7 +330,7 @@ async fn follow_on(
         match future::or(flipped, future::or(bus_lost(&mut owners), elapsed)).await {
             Event::Over => return Ok(()),
             Event::Flipped => delay = retry.first,
-            Event::Failed => {}
+            Event::Failed | Event::Lost => {}
         }
     }
 }
@@ -307,7 +340,7 @@ async fn follow_on(
 async fn service_lost(owners: &mut NameOwnerChangedStream) -> Event {
     while let Some(change) = owners.next().await {
         if change.args().is_ok_and(|args| args.old_owner().is_some()) {
-            return Event::Failed;
+            return Event::Lost;
         }
     }
     Event::Over
@@ -319,39 +352,33 @@ async fn bus_lost(owners: &mut NameOwnerChangedStream) -> Event {
     Event::Over
 }
 
-/// Stop `client` without waiting for the reply, which a hung service
+/// Call `method` without waiting for the reply, which a hung service
 /// would never send, and without activating a service that has gone.
-async fn stop(client: &zbus::Proxy<'_>) {
+async fn send<B>(proxy: &zbus::Proxy<'_>, method: &str, body: &B)
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
     let flags = MethodFlags::NO_REPLY_EXPECTED | MethodFlags::NO_AUTO_START;
-    let _ = client.call_with_flags::<_, _, ()>("Stop", flags, &()).await;
+    let _ = proxy.call_with_flags::<_, _, ()>(method, flags, body).await;
 }
 
-/// Run one GeoClue client, left in `running` for the caller to stop, and
-/// call `started` once GeoClue accepts it. Returns when a fix finds the
-/// receiver dropped.
+/// This connection's GeoClue client, for the caller to delete.
+async fn create_client(
+    connection: &zbus::Connection,
+    manager: &zbus::Proxy<'_>,
+) -> zbus::Result<zbus::Proxy<'static>> {
+    let path: zbus::OwnedObjectPath = manager.call("GetClient", &()).await?;
+    zbus::Proxy::new(connection, GEOCLUE, path, "org.freedesktop.GeoClue2.Client").await
+}
+
+/// Set up and start `client`, call `started` once GeoClue accepts it, and
+/// send its fixes. Returns when a fix finds the receiver dropped.
 async fn run_session(
     connection: &zbus::Connection,
+    client: &zbus::Proxy<'_>,
     tx: &mpsc::Sender<(f64, f64)>,
-    running: &mut Option<zbus::Proxy<'static>>,
     started: impl FnOnce(),
 ) -> zbus::Result<()> {
-    let manager = zbus::Proxy::new(
-        connection,
-        GEOCLUE,
-        MANAGER_PATH,
-        "org.freedesktop.GeoClue2.Manager",
-    )
-    .await?;
-    let client_path: zbus::OwnedObjectPath = manager.call("GetClient", &()).await?;
-    let client = running.insert(
-        zbus::Proxy::new(
-            connection,
-            GEOCLUE,
-            client_path,
-            "org.freedesktop.GeoClue2.Client",
-        )
-        .await?,
-    );
     client.set_property("DesktopId", DESKTOP_ID).await?;
     client
         .set_property("RequestedAccuracyLevel", ACCURACY_CITY)
@@ -543,34 +570,88 @@ mod tests {
         }
     }
 
-    const CLIENT_PATH: &str = "/org/freedesktop/GeoClue2/Client/1";
-
     fn path(path: &str) -> zbus::OwnedObjectPath {
         zbus::OwnedObjectPath::try_from(path).expect("stub path valid")
     }
 
     fn location_path(id: usize) -> zbus::OwnedObjectPath {
-        path(&format!("{CLIENT_PATH}/Location/{id}"))
+        path(&format!("/org/freedesktop/GeoClue2/Location/{id}"))
     }
 
-    struct StubManager;
+    /// The n-th client object the stub made, counted from 1.
+    fn client_path(id: usize) -> zbus::OwnedObjectPath {
+        path(&format!("/org/freedesktop/GeoClue2/Client/{id}"))
+    }
+
+    /// GeoClue's client bookkeeping: `GetClient` returns the caller's
+    /// client, made on first use, until `DeleteClient` drops it.
+    struct StubManager {
+        live: Option<zbus::OwnedObjectPath>,
+        made: usize,
+        /// `GetClient` replies only while the test does not hold this.
+        gate: Arc<Mutex<()>>,
+        asks: mpsc::Sender<()>,
+        deletes: mpsc::Sender<zbus::OwnedObjectPath>,
+        starts: mpsc::Sender<Request>,
+        stops: mpsc::Sender<()>,
+        tally: Arc<Mutex<Tally>>,
+    }
 
     #[zbus::interface(name = "org.freedesktop.GeoClue2.Manager")]
     impl StubManager {
-        fn get_client(&self) -> zbus::OwnedObjectPath {
-            path(CLIENT_PATH)
+        async fn get_client(
+            &mut self,
+            #[zbus(object_server)] server: &zbus::ObjectServer,
+        ) -> zbus::fdo::Result<zbus::OwnedObjectPath> {
+            let _ = self.asks.send(());
+            drop(self.gate.lock());
+            if let Some(live) = &self.live {
+                return Ok(live.clone());
+            }
+            self.made += 1;
+            let made = client_path(self.made);
+            let client = StubClient {
+                request: Request::default(),
+                held: None,
+                tally: self.tally.clone(),
+                starts: self.starts.clone(),
+                stops: self.stops.clone(),
+            };
+            server.at(&made, client).await?;
+            self.live = Some(made.clone());
+            Ok(made)
+        }
+
+        async fn delete_client(
+            &mut self,
+            client: zbus::OwnedObjectPath,
+            #[zbus(object_server)] server: &zbus::ObjectServer,
+        ) -> zbus::fdo::Result<()> {
+            if self.live.as_ref() == Some(&client) {
+                self.live = None;
+                server.remove::<StubClient, _>(&client).await?;
+            }
+            let _ = self.deletes.send(client);
+            Ok(())
         }
     }
 
     /// What the client had asked for when it called `Start`.
     type Request = (String, u32, u32);
 
+    /// `Start` calls across all of the stub's clients.
+    struct Tally {
+        /// Calls still to be refused.
+        refusals: usize,
+        /// Accepted calls; each one holds the next location.
+        accepted: usize,
+    }
+
     struct StubClient {
         request: Request,
-        /// `Start` calls still to be refused.
-        refusals: usize,
-        /// Accepted `Start` calls; each one holds the next location.
-        accepted: usize,
+        /// The location held since `Start`.
+        held: Option<usize>,
+        tally: Arc<Mutex<Tally>>,
         starts: mpsc::Sender<Request>,
         stops: mpsc::Sender<()>,
     }
@@ -610,21 +691,20 @@ mod tests {
         /// `/` until started, as GeoClue reports "no location yet".
         #[zbus(property)]
         fn location(&self) -> zbus::OwnedObjectPath {
-            match self.accepted {
-                0 => path("/"),
-                starts => location_path(starts - 1),
-            }
+            self.held.map_or_else(|| path("/"), location_path)
         }
 
         /// Every call is reported; a refused one fails as GeoClue does
         /// for a client its agent does not authorize.
         fn start(&mut self) -> zbus::fdo::Result<()> {
             let _ = self.starts.send(self.request.clone());
-            if self.refusals > 0 {
-                self.refusals -= 1;
+            let mut tally = self.tally.lock().unwrap();
+            if tally.refusals > 0 {
+                tally.refusals -= 1;
                 return Err(zbus::fdo::Error::AccessDenied("refused".into()));
             }
-            self.accepted += 1;
+            self.held = Some(tally.accepted);
+            tally.accepted += 1;
             Ok(())
         }
 
@@ -660,6 +740,9 @@ mod tests {
         bus: TestBus,
         service: zbus::Connection,
         switch: Arc<LocationSwitch>,
+        gate: Arc<Mutex<()>>,
+        asks: mpsc::Receiver<()>,
+        deletes: mpsc::Receiver<zbus::OwnedObjectPath>,
         starts: mpsc::Receiver<Request>,
         stops: mpsc::Receiver<()>,
         fixes: mpsc::Receiver<(f64, f64)>,
@@ -672,19 +755,27 @@ mod tests {
         /// holds the n-th.
         fn new(enabled: bool, refusals: usize, retry: Retry, locations: &[(f64, f64)]) -> Self {
             let bus = TestBus::spawn();
+            let gate = Arc::new(Mutex::new(()));
+            let (asks_tx, asks) = mpsc::channel();
+            let (deletes_tx, deletes) = mpsc::channel();
             let (starts_tx, starts) = mpsc::channel();
             let (stops_tx, stops) = mpsc::channel();
             let mut service = bus
                 .peer()
-                .serve_at(MANAGER_PATH, StubManager)
                 .serve_at(
-                    CLIENT_PATH,
-                    StubClient {
-                        request: Request::default(),
-                        refusals,
-                        accepted: 0,
+                    MANAGER_PATH,
+                    StubManager {
+                        live: None,
+                        made: 0,
+                        gate: gate.clone(),
+                        asks: asks_tx,
+                        deletes: deletes_tx,
                         starts: starts_tx,
                         stops: stops_tx,
+                        tally: Arc::new(Mutex::new(Tally {
+                            refusals,
+                            accepted: 0,
+                        })),
                     },
                 )
                 .name(GEOCLUE);
@@ -707,6 +798,9 @@ mod tests {
                 bus,
                 service,
                 switch,
+                gate,
+                asks,
+                deletes,
                 starts,
                 stops,
                 fixes,
@@ -715,9 +809,10 @@ mod tests {
             }
         }
 
+        /// Announce a new location from the first client.
         fn update(&self, old: usize, new: usize) {
             let emitter =
-                zbus::object_server::SignalEmitter::new(&self.service, CLIENT_PATH).unwrap();
+                zbus::object_server::SignalEmitter::new(&self.service, client_path(1)).unwrap();
             zbus::block_on(StubClient::location_updated(
                 &emitter,
                 location_path(old),
@@ -734,6 +829,28 @@ mod tests {
 
         fn fix(&self) -> (f64, f64) {
             self.fixes.recv_timeout(WAIT).expect("a fix arrives")
+        }
+
+        /// The next client the follower deletes.
+        fn deleted(&self) -> zbus::OwnedObjectPath {
+            self.deletes
+                .recv_timeout(WAIT)
+                .expect("the client is deleted")
+        }
+
+        /// GeoClue exits, forgetting its clients, and comes back.
+        fn restart_service(&self) {
+            zbus::block_on(async {
+                assert!(self.service.release_name(GEOCLUE).await.unwrap());
+                let manager = self
+                    .service
+                    .object_server()
+                    .interface::<_, StubManager>(MANAGER_PATH)
+                    .await
+                    .unwrap();
+                manager.get_mut().await.live = None;
+                self.service.request_name(GEOCLUE).await.unwrap();
+            });
         }
 
         /// Losing the bus ends the follower.
@@ -790,6 +907,35 @@ mod tests {
     }
 
     #[test]
+    fn night_light_geoclue_deletes_a_refused_client() {
+        let feed = Feed::new(true, 2, QUICK, &[AMSTERDAM]);
+        assert_eq!(feed.deleted(), client_path(1));
+        assert_eq!(feed.deleted(), client_path(2));
+        assert_eq!(feed.fix(), AMSTERDAM);
+        assert!(
+            feed.deletes.try_recv().is_err(),
+            "the accepted client is kept"
+        );
+        feed.end();
+    }
+
+    #[test]
+    fn night_light_geoclue_deletes_a_client_switched_off_before_it_arrives() {
+        let feed = Feed::new(false, 0, QUICK, &[AMSTERDAM]);
+        let held = feed.gate.lock().unwrap();
+        feed.switch.set(true);
+        feed.asks.recv_timeout(WAIT).expect("a client is asked for");
+        feed.switch.set(false);
+        drop(held);
+        assert_eq!(feed.deleted(), client_path(1));
+        assert!(feed.starts.try_recv().is_err(), "it is never started");
+
+        feed.switch.set(true);
+        assert_eq!(feed.fix(), AMSTERDAM);
+        feed.end();
+    }
+
+    #[test]
     fn night_light_geoclue_waits_for_location_services() {
         let feed = Feed::new(false, 0, QUICK, &[AMSTERDAM]);
         assert!(
@@ -815,6 +961,7 @@ mod tests {
         feed.stops
             .recv_timeout(WAIT)
             .expect("the client is stopped");
+        assert_eq!(feed.deleted(), client_path(1));
         feed.update(0, 2);
 
         feed.switch.set(true);
@@ -830,10 +977,13 @@ mod tests {
         feed.started();
         assert_eq!(feed.fix(), AMSTERDAM);
 
-        assert!(zbus::block_on(feed.service.release_name(GEOCLUE)).expect("name released"));
-        zbus::block_on(feed.service.request_name(GEOCLUE)).expect("name taken again");
+        feed.restart_service();
         feed.started();
         assert_eq!(feed.fix(), PARIS);
+        assert!(
+            feed.deletes.try_recv().is_err(),
+            "the lost client died with its service"
+        );
         feed.end();
     }
 
