@@ -313,7 +313,7 @@ fn jsonrpc_handshake_list_and_call_round_trip_over_a_pipe() {
         send(
             json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
             "name": "set_setting",
-            "arguments": {"schema": "org.tuna.shell.strip", "key": "enabled", "value": "true"}}}),
+            "arguments": {"schema": "org.tuna.shell.wm", "key": "corner-tiling", "value": "true"}}}),
         );
         let call = next();
         send(

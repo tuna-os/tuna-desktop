@@ -1933,29 +1933,29 @@ pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus,
 sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
-# flip in org.tuna.shell.strip enabled; the key moves the session live,
+# switch in org.tuna.shell.wm layout-mode; the key moves the session live,
 # and Quick Settings' "Scrolling" toggle shows it and sets it.
-strip_key() {
+layout_key() {
     end=$(($(date +%s) + 5))
-    until [ "$(gsettings get org.tuna.shell.strip enabled)" = "$1" ]; do
+    until [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "'$1'" ]; do
         [ "$(date +%s)" -lt "$end" ] || return 1
         sleep 0.2
     done
 }
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
-tuna_gsettings_set org.tuna.shell.strip enabled true
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.wm layout-mode)"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 cstate '.session_mode == "scroll"' "scroll from the key" ||
-    fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
-tuna_gsettings_set org.tuna.shell.strip enabled false
+    fail G-SCROLL-SETTING "layout-mode scrolling did not enter scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate '.session_mode == "gnome"' "floating from the key" ||
-    fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
+    fail G-SCROLL-SETTING "layout-mode windowed did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
     fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
 cstate '.session_mode == "scroll"' "scroll from quick settings" ||
     fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
-strip_key true || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+layout_key scrolling || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
 sleep 1
 scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
 xdotool key Escape
@@ -1963,8 +1963,8 @@ sleep 0.5
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
-pass G-SCROLL-SETTING "org.tuna.shell.strip enabled moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
+pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge
