@@ -300,15 +300,35 @@ fn commit_hook<D: DrmSyncobjHandler>(_data: &mut D, _dh: &DisplayHandle, surface
     });
 }
 
+/// Takes the release points a surface still owns, for its destruction to
+/// signal: of the applied (`current`) state, of the commits `queued` behind an
+/// acquire point (oldest first), and of the `pending` state.
+///
+/// In commit order, so points on one timeline signal in order. Taking them
+/// means none is signalled twice; a point a renderer's
+/// [`Buffer`][crate::backend::renderer::utils::Buffer] already took is no
+/// longer here, and is signalled when that buffer is dropped.
+pub fn take_release_points<'a, T: 'a>(
+    current: &'a mut Option<T>,
+    queued: impl IntoIterator<Item = &'a mut Option<T>>,
+    pending: &'a mut Option<T>,
+) -> Vec<T> {
+    std::iter::once(current)
+        .chain(queued)
+        .chain(std::iter::once(pending))
+        .filter_map(Option::take)
+        .collect()
+}
+
 fn destruction_hook<D: DrmSyncobjHandler>(_data: &mut D, surface: &WlSurface) {
     compositor::with_states(surface, |states| {
         let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
-        if let Some(release_point) = &cached.pending().release_point {
-            if let Err(err) = release_point.signal() {
-                tracing::error!("Failed to signal syncobj release point: {}", err);
-            }
-        }
-        if let Some(release_point) = &cached.current().release_point {
+        let (current, queued, pending) = cached.all_states();
+        for release_point in take_release_points(
+            &mut current.release_point,
+            queued.map(|state| &mut state.release_point),
+            &mut pending.release_point,
+        ) {
             if let Err(err) = release_point.signal() {
                 tracing::error!("Failed to signal syncobj release point: {}", err);
             }
@@ -333,12 +353,16 @@ where
     ) {
         match request {
             wp_linux_drm_syncobj_manager_v1::Request::GetSurface { id, surface } => {
-                let already_exists = with_states(&surface, |states| {
-                    states
+                let (first, already_exists) = with_states(&surface, |states| {
+                    let first = states
+                        .data_map
+                        .insert_if_missing(|| RefCell::new(None::<WpLinuxDrmSyncobjSurfaceV1>));
+                    let object = states
                         .data_map
                         .get::<RefCell<Option<WpLinuxDrmSyncobjSurfaceV1>>>()
-                        .map(|v| v.borrow().is_some())
-                        .unwrap_or(false)
+                        .unwrap();
+                    let already_exists = object.borrow().is_some();
+                    (first, already_exists)
                 });
                 if already_exists {
                     resource.post_error(
@@ -348,20 +372,24 @@ where
                     return;
                 }
                 let commit_hook_id = compositor::add_pre_commit_hook::<D, _>(&surface, commit_hook);
-                let destruction_hook_id =
+                // Once per surface, and never removed: committed points outlive the
+                // syncobj_surface object, and are still released with the surface.
+                if first {
                     compositor::add_destruction_hook::<D, _>(&surface, destruction_hook);
+                }
                 let syncobj_surface = data_init.init::<_, _>(
                     id,
                     DrmSyncobjSurfaceData {
                         surface: surface.downgrade(),
                         commit_hook_id,
-                        destruction_hook_id,
                     },
                 );
                 with_states(&surface, |states| {
-                    states
+                    *states
                         .data_map
-                        .insert_if_missing(|| RefCell::new(Some(syncobj_surface)))
+                        .get::<RefCell<Option<WpLinuxDrmSyncobjSurfaceV1>>>()
+                        .unwrap()
+                        .borrow_mut() = Some(syncobj_surface);
                 });
             }
             wp_linux_drm_syncobj_manager_v1::Request::ImportTimeline { id, fd } => {
@@ -396,7 +424,6 @@ where
 pub struct DrmSyncobjSurfaceData {
     surface: WlWeak<WlSurface>,
     commit_hook_id: HookId,
-    destruction_hook_id: HookId,
 }
 
 impl<D> Dispatch<WpLinuxDrmSyncobjSurfaceV1, DrmSyncobjSurfaceData, D> for DrmSyncobjState
@@ -416,15 +443,14 @@ where
             wp_linux_drm_syncobj_surface_v1::Request::Destroy => {
                 if let Ok(surface) = data.surface.upgrade() {
                     compositor::remove_pre_commit_hook(&surface, data.commit_hook_id.clone());
-                    compositor::remove_destruction_hook(&surface, data.destruction_hook_id.clone());
                     with_states(&surface, |states| {
                         *states
                             .data_map
                             .get::<RefCell<Option<WpLinuxDrmSyncobjSurfaceV1>>>()
                             .unwrap()
                             .borrow_mut() = None;
-                        // Committed sync points should still be used, but pending points can
-                        // be cleared.
+                        // Committed sync points should still be used (the destruction hook
+                        // stays for them), but pending points can be cleared.
                         let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
                         cached.pending().acquire_point = None;
                         if let Some(release_point) = cached.pending().release_point.take() {

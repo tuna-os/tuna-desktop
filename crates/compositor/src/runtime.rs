@@ -1211,12 +1211,12 @@ pub struct Runtime {
     wm_preferences: crate::wm_preferences::Reader,
     /// Last reported reader status, so a change logs once.
     wm_preferences_status: Option<crate::night_light_settings::CacheStatus>,
-    /// `org.tuna.shell.strip enabled` as last read or written: the mode
+    /// `org.tuna.shell.wm layout-mode` as last read or written: the layout
     /// follows the key only when the key itself changes (#1492).
-    strip_setting: Option<bool>,
-    /// A keyboard flip being written, and when: reads that still carry the
-    /// old value are stale until the write lands (bounded).
-    strip_written: Option<(bool, Instant)>,
+    layout_setting: Option<crate::windows::LayoutMode>,
+    /// A keyboard switch being written, and when: reads that still carry
+    /// the old value are stale until the write lands (bounded).
+    layout_written: Option<(crate::windows::LayoutMode, Instant)>,
     /// `open-window-position` as last read, and the last Super+Shift+W
     /// write with when it was made (the write's grace window).
     position_setting: Option<crate::windows::OpenWindowPosition>,
@@ -1481,7 +1481,7 @@ impl Drop for Runtime {
                 self.loop_handle.remove(token);
             }
             self.x11_sockets = None;
-            self.state.xwm = None;
+            self.state.drop_xwm(&self.loop_handle);
             self.pending_x11_client = None;
             self.active_x11_client = None;
         }
@@ -2121,8 +2121,8 @@ impl Runtime {
             // Mutter reads them in-process (prefs.c); changes wake the loop.
             wm_preferences: crate::wm_preferences::Reader::new(&wake),
             wm_preferences_status: None,
-            strip_setting: None,
-            strip_written: None,
+            layout_setting: None,
+            layout_written: None,
             position_setting: None,
             position_written: None,
             // Tablet and stylus settings, read on their own GIO thread as
@@ -7434,6 +7434,8 @@ impl Runtime {
         }
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        #[cfg(feature = "xwayland")]
+        self.state.start_x11_transfers(&self.loop_handle);
         // Entries past their age go; the shell hears of any change.
         self.state.clipboard_history.expire(Instant::now());
         if let Some((current, items)) = self.state.clipboard_history.take_update() {
@@ -8086,7 +8088,7 @@ impl Runtime {
                 self.active_x11_client = None;
                 self.x11_failed = false;
                 self.pending_x11_client = None;
-                if self.state.xwm.take().is_some() {
+                if self.state.drop_xwm(&loop_handle) {
                     crate::session_services::x11_display_closed();
                 }
                 if let Some(ime) = &mut self.ime {
@@ -8640,51 +8642,26 @@ impl Runtime {
                 }
                 if let Some(nick) = &strip.open_window_position {
                     let key = crate::windows::OpenWindowPosition::from_nick(nick);
-                    let (apply, written) = follow_open_position(
-                        key,
-                        self.position_setting,
-                        self.position_written,
-                        now,
-                    );
+                    let (apply, written) =
+                        follow_written_key(key, self.position_setting, self.position_written, now);
                     self.position_written = written;
                     if apply {
                         self.position_setting = Some(key);
                         self.manager.set_open_window_position(key);
                     }
                 }
-                // Scroll mode follows the key (Quick Settings, gsettings,
-                // the saved choice at login) when the key changes.
-                let stale = self.strip_written.is_some_and(|(value, at)| {
-                    value != strip.enabled && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
-                });
-                if !stale {
-                    self.strip_written = None;
-                }
-                if !stale && self.strip_setting != Some(strip.enabled) {
-                    self.strip_setting = Some(strip.enabled);
-                    let scrolling =
-                        self.manager.session_mode() == crate::windows::SessionMode::Scroll;
-                    if scrolling != strip.enabled {
-                        self.manager.set_scroll(&mut self.state, strip.enabled);
-                        self.active_at = now;
-                        self.publish_state();
-                    }
-                }
             }
-            // Mosaic (experiment) follows its key; scroll mode wins while on.
-            let mosaic = raw.mosaic.unwrap_or(false);
+            // The layout follows its key (Quick Settings, gsettings, the
+            // saved choice at login) when the key changes.
+            if let Some(layout) = &raw.layout {
+                self.follow_layout_mode(layout, now);
+            }
             let overflow = raw
                 .mosaic_overflow
                 .as_deref()
                 .map(crate::windows::MosaicOverflow::from_nick)
                 .unwrap_or_default();
-            if (mosaic, overflow)
-                != (
-                    self.manager.mosaic_enabled(),
-                    self.manager.mosaic_overflow(),
-                )
-            {
-                self.manager.set_mosaic(mosaic);
+            if overflow != self.manager.mosaic_overflow() {
                 self.manager.set_mosaic_overflow(overflow);
                 self.active_at = now;
                 self.publish_state();
@@ -8703,11 +8680,15 @@ impl Runtime {
                 self.active_at = now;
             }
         }
-        // Super+Shift+T flips are written back so the choice persists.
-        for enabled in self.manager.take_mode_writes() {
-            self.strip_setting = Some(enabled);
-            self.strip_written = Some((enabled, now));
-            self.wm_preferences.write_strip_enabled(enabled);
+        // Super+Shift+T switches are written back so the choice persists.
+        for mode in self.manager.take_mode_writes() {
+            self.layout_setting = Some(mode);
+            self.layout_written = Some((mode, now));
+            if mode == crate::windows::LayoutMode::Scrolling {
+                self.wm_preferences
+                    .write_previous_layout_mode(self.manager.previous_layout_mode());
+            }
+            self.wm_preferences.write_layout_mode(mode);
         }
         // Super+Shift+W cycles are written back the same way.
         for position in self.manager.take_position_writes() {
@@ -8724,6 +8705,32 @@ impl Runtime {
         if !self.is_locked() {
             self.manager.repick_pointer_window(&mut self.state);
             self.manager.run_focus_timers(&mut self.state, now);
+        }
+    }
+
+    /// Apply a read `layout-mode` that changed. The compositor alone keeps
+    /// `previous-layout-mode`: read once, for a login straight into scroll
+    /// mode, and written whenever scroll mode starts.
+    fn follow_layout_mode(&mut self, raw: &crate::wm_preferences::RawLayout, now: Instant) {
+        use crate::windows::LayoutMode;
+        let (apply, written) =
+            follow_written_key(raw.mode, self.layout_setting, self.layout_written, now);
+        self.layout_written = written;
+        if !apply {
+            return;
+        }
+        let login = self.layout_setting.replace(raw.mode).is_none();
+        if raw.mode != self.manager.layout_mode() {
+            if login && raw.mode == LayoutMode::Scrolling {
+                self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
+            }
+            self.manager.set_layout_mode(&mut self.state, raw.mode);
+            self.active_at = now;
+            self.publish_state();
+        }
+        let previous = self.manager.previous_layout_mode();
+        if raw.mode == LayoutMode::Scrolling && raw.previous != previous {
+            self.wm_preferences.write_previous_layout_mode(previous);
         }
     }
 
@@ -10556,7 +10563,7 @@ fn admit_background_blur(
     supported
 }
 
-/// How long a read that predates a keyboard flip's write is ignored.
+/// How long a read that predates a keyboard switch's write is ignored.
 const STRIP_WRITE_GRACE: Duration = Duration::from_secs(3);
 
 /// One output's surfaces, front to back, with GNOME's tile preview
@@ -10872,16 +10879,17 @@ fn tile_elements(
     })
 }
 
-/// Whether a read `open-window-position` key changes the manager's
-/// position, and the pending-write record to keep. A key still showing
-/// the pre-write value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W
-/// write is stale and must not undo the cycle.
-fn follow_open_position(
-    key: crate::windows::OpenWindowPosition,
-    setting: Option<crate::windows::OpenWindowPosition>,
-    written: Option<(crate::windows::OpenWindowPosition, Instant)>,
+/// Whether a read key the keyboard also writes (`open-window-position`,
+/// `layout-mode`) changes the manager's value, and the pending-write
+/// record to keep. A key still showing the pre-write value inside
+/// [`STRIP_WRITE_GRACE`] of a Super+Shift+W or Super+Shift+T write is
+/// stale and must not undo it.
+fn follow_written_key<T: Copy + PartialEq>(
+    key: T,
+    setting: Option<T>,
+    written: Option<(T, Instant)>,
     now: Instant,
-) -> (bool, Option<(crate::windows::OpenWindowPosition, Instant)>) {
+) -> (bool, Option<(T, Instant)>) {
     let stale = written.is_some_and(|(value, at)| {
         value != key && now.saturating_duration_since(at) < STRIP_WRITE_GRACE
     });
@@ -10899,13 +10907,13 @@ mod open_position_follow_tests {
     #[test]
     fn a_changed_key_sets_the_position() {
         let now = Instant::now();
-        assert_eq!(follow_open_position(P::Left, None, None, now), (true, None));
+        assert_eq!(follow_written_key(P::Left, None, None, now), (true, None));
         assert_eq!(
-            follow_open_position(P::Left, Some(P::Right), None, now),
+            follow_written_key(P::Left, Some(P::Right), None, now),
             (true, None)
         );
         assert_eq!(
-            follow_open_position(P::Left, Some(P::Left), None, now),
+            follow_written_key(P::Left, Some(P::Left), None, now),
             (false, None)
         );
     }
@@ -10916,18 +10924,18 @@ mod open_position_follow_tests {
         let written = Some((P::Left, now));
         // The key still reads the old value right after the write.
         assert_eq!(
-            follow_open_position(P::Right, Some(P::Left), written, now),
+            follow_written_key(P::Right, Some(P::Left), written, now),
             (false, written)
         );
         // The key catching up clears the record.
         assert_eq!(
-            follow_open_position(P::Left, Some(P::Left), written, now),
+            follow_written_key(P::Left, Some(P::Left), written, now),
             (false, None)
         );
         // Past the grace window the key wins again.
         let later = now + STRIP_WRITE_GRACE * 2;
         assert_eq!(
-            follow_open_position(P::Right, Some(P::Left), written, later),
+            follow_written_key(P::Right, Some(P::Left), written, later),
             (true, None)
         );
     }

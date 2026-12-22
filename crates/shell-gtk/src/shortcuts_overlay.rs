@@ -1329,7 +1329,7 @@ impl ShortcutsOverlay {
                     self.results.append(&title);
                     if heading == Category::Tiling {
                         let note = gtk::Label::new(Some(
-                            "Super+Shift+T switches the session between floating windows and \
+                            "Super+Shift+T switches the session between its layout and \
                              scroll mode's strip of columns; the marked shortcuts work in \
                              scroll mode.",
                         ));

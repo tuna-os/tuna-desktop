@@ -1,5 +1,5 @@
-//! Mosaic mode (experiment, off by default): `org.tuna.shell.mosaic
-//! enabled` arranges the active workspace's floating windows with
+//! Mosaic mode (experiment, off by default): `org.tuna.shell.wm
+//! layout-mode` = `mosaic` arranges the active workspace's floating windows with
 //! [`crate::mosaic_layout`] whenever the set of windows, their sizes, the
 //! workspace or the work area changes. See `docs/experimental-modes.md`.
 //!
@@ -103,7 +103,7 @@ impl MosaicOverflow {
 /// Mosaic's state inside the window manager.
 #[derive(Debug, Default)]
 pub(super) struct Mosaic {
-    /// `org.tuna.shell.mosaic enabled`.
+    /// `layout-mode` is `mosaic`, or was before scroll mode.
     enabled: bool,
     /// `org.tuna.shell.mosaic overflow`.
     policy: MosaicOverflow,
@@ -276,7 +276,7 @@ impl WindowManager {
         );
     }
 
-    /// Whether `org.tuna.shell.mosaic enabled` is on.
+    /// Whether Mosaic is the layout, or the one scroll mode goes back to.
     pub fn mosaic_enabled(&self) -> bool {
         self.mosaic.enabled
     }
