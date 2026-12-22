@@ -89,7 +89,7 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 # scripts/tuna-lock-auth-proof covers lock authentication, fingerprint
 # included. desktop-proofs is short: the grid-cancel comparison, which
 # covers drag paths no rotated lane does, and the app content and
-# scroll-mode strip proofs on its build.
+# scroll-mode strip proofs.
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
@@ -667,6 +667,8 @@ WORKFLOW_JOB_LANE = {
     # The gtk-shell and journey lanes run as shard jobs that their lane's
     # job (the aggregator ci-gate and the parity ledger read) merges.
     "gtk-shell-shard": "gtk-shell",
+    # The comparison needs check's result; the lane's other proofs do not.
+    "grid-cancel-comparison": "desktop-proofs",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
