@@ -555,6 +555,7 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-site", "scripts/lib/tuna-site-tests.py", "site/style.css",
                      "site/site.js", ".github/workflows/pages.yml",
                      "scripts/bench-vs-gnome", "scripts/himachal-bench.sh",
+                     "scripts/tuna-ci-rerun", ".github/flaky-jobs.yml",
                      "scripts/lib/bench_workload.py", "scripts/lib/bench_report.py",
                      "scripts/lib/bench_parity.py"):
             self.assertEqual(pr(path, "docs/x.md", run=3), [], path)

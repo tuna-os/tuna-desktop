@@ -271,7 +271,7 @@ settings local builds need (`just` lists the recipes):
 
 | Recipe | Runs |
 |---|---|
-| `just check` | `fmt-check`, `clippy` and `test`, like the `check` job's core |
+| `just check` | `fmt-check`, `crate-boundaries`, `rerun-policy`, `clippy` and `test`, like the `check` job's core |
 | `just test [cargo args]` | `cargo test --workspace`, or e.g. `just test -p tuna-compositor --lib orca::` |
 | `just clippy` / `just fmt` / `just build [args]` | the matching cargo command |
 | `just doc-refs [base]` | `scripts/tuna-doc-refs --base <base>` (default `origin/main`, also the fallback when `base` is missing): relative links and backticked repository paths in the Markdown changed since `base` must resolve, as in the `check` job |
@@ -2666,7 +2666,29 @@ Read `nested.log` in the artifacts directory first (`compositor.log` for
 `tuna-drm-smoke`); see
 [nested session troubleshooting](nested-session.md#troubleshooting). Do not
 retry a deterministic test until it passes: the timing rule in the
-[development guide](development.md#writing-a-test) applies.
+[development guide](development.md#writing-a-test) applies. CI itself
+reruns a failed run at most once, and only for an infrastructure failure or a
+job listed in [`.github/flaky-jobs.yml`](../.github/flaky-jobs.yml); see
+[Reruns](ci-runners.md#reruns-classify-first-then-once).
+
+### Why ci-gate looked flaky
+
+The rerun audit of the 7 days to 2026-12-20 (#2112) counted `ci-gate`
+recovering by rerun 10 times, more than any other job. The gate has no flake
+of its own to fix: its one step runs `jq` over the results of the jobs it
+needs, with no checkout, network or timing. The same results always give the
+same verdict, so it can recover only when a job it needs recovers, or when
+its runner is lost. For nearly all of that week (until #2110 on 2026-12-19)
+the check named `ci-gate` on a pull request needed every proof lane, so each
+lane's flake was also counted against it. The audit's other candidates,
+`colour-native` (3), `journey` (2) and `gtk-shell-shard (3)` (2), account for
+at most 7 of the 10. This follows from the workflow's definition and history;
+which job failed in each of the 10 runs has not been checked in their logs.
+
+Since then a pull request's `ci-gate` needs only `select-lanes` and the three
+`check` jobs, and the lanes report as `proof-lanes`, so a lane's flake no
+longer reaches the required check. When `ci-gate` is red, look for the red job
+it lists. Its quarantine entry counts only when none is red.
 
 If the compositor cannot start the shell at all, for example because
 `--shell-bin` or `TUNA_PROOF_BIN_DIR` names a missing binary, `nested.log`

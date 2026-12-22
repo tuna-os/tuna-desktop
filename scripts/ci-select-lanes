@@ -622,6 +622,9 @@ NO_LANE = [
     # is code and still selects lanes; check enforces its layering.
     ".crate-boundaries.toml",
     "scripts/tuna-crate-boundaries",
+    # The sweep that reruns a failed ci run once (rerun-failed-ci.yml): the
+    # check job runs its tests (#2112).
+    "scripts/tuna-ci-rerun",
     # The gtk-office-suite qualification lane reporter: only the check job
     # runs its unit tests, and no ci.yml lane runs it yet (#1757).
     "scripts/tuna-office-suite-lane",
