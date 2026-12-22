@@ -1761,7 +1761,45 @@ cstate '.session_mode == "scroll" and .focused_column_tabbed == true' "tabbed co
 xdotool key super+w
 cstate '.focused_column_tabbed == false and .tab_hidden == []' "Super+W restores the column" ||
     fail G-SCROLL-TABS "a second Super+W did not restore the column"
-pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, and the display survives Super+Shift+T"
+# The tab indicator: tab the first two columns' windows together and click
+# the hidden one's segment in the gap left of the column.
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+cstate '.strip_offset == 0 and .tab_indicators == []' "no tab indicator without tabs" ||
+    fail G-SCROLL-TABS "a tab indicator shows without a tabbed column: $(jq -c .tab_indicators "$CSTATE")"
+xdotool key super+i
+sleep 0.5
+xdotool key super+w
+cstate '.focused as $f | (.tab_hidden | length) == 1 and (.tab_indicators | length) == 2 and any(.tab_indicators[]; .active and .window == $f)' "two tabs indicated" ||
+    fail G-SCROLL-TABS "two tabbed windows show no two-tab indicator: $(jq -c '{focused, tab_hidden, tab_indicators}' "$CSTATE")"
+strip_whole "tabbed column whole" || fail G-SCROLL-TABS "the tabbed column is not whole"
+sleep 1
+tab_id="$(jq -r '.tab_hidden[0]' "$CSTATE")"
+read -r tab_x tab_y < <(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+read -r shown_x shown_y < <(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+tabs_png="$ARTIFACTS/24l-scroll-tabs.png"
+scrot -o "$tabs_png" >/dev/null
+tab_contrast="$(px_delta "$tabs_png" "$tabs_png" "$shown_x" "$shown_y" "$tab_x" "$tab_y")"
+[ "$tab_contrast" -ge 24 ] ||
+    fail G-SCROLL-TABS "the shown tab's segment does not stand out from the other (delta $tab_contrast)"
+xdotool mousemove --window "$WID" "$tab_x" "$tab_y" click 1
+cstate ".focused == $tab_id and (.tab_hidden | length) == 1 and (.tab_hidden | index($tab_id)) == null and any(.tab_indicators[]; .active and .window == $tab_id)" "clicked tab shown" ||
+    fail G-SCROLL-TABS "clicking tab $tab_id did not show it: $(jq -c '{focused, tab_hidden, tab_indicators}' "$CSTATE")"
+# Put the strip back: the taken window is the column's bottom one again.
+xdotool key super+w
+cstate '.focused_column_tabbed == false and .tab_indicators == []' "tabs gone" ||
+    fail G-SCROLL-TABS "the tab indicator outlived the tabbed display"
+xdotool key super+o
+sleep 0.5
+for _ in 1 2 3 4 5; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-tabs-restore.json"
+    [ "$(jq .focused "$ARTIFACTS/scroll-tabs-restore.json")" != "$full_column" ] || break
+    xdotool key super+Right
+    sleep 0.5
+done
+cstate ".focused == $full_column" "focus back on its column after the tabs" ||
+    fail G-SCROLL-TABS "focus did not return to column $full_column after the tab click"
+strip_whole "column whole after the tabs" || fail G-SCROLL-TABS "the strip was not restored after the tab click"
+pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, the display survives Super+Shift+T, and clicking a segment of the drawn tab indicator shows that tab"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
