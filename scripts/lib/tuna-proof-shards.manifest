@@ -580,6 +580,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SHRINK
+gtk-shell	motion-pairing-slow/assertions.txt	MP-SLOWDOWN
 gtk-shell	motion-pairing/assertions.txt	MP-CLEANUP
 gtk-shell	motion-pairing/assertions.txt	MP-DIALOG-DIM
 gtk-shell	motion-pairing/assertions.txt	MP-INSTANT

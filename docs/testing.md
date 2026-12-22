@@ -2042,6 +2042,10 @@ Proof `G-ANIMATION-CLOCK` samples the overview this way at 125 and 250 ms
 in both directions. `G-ANIMATIONS-OFF` and `G-INTROSPECT-MOTION` check the
 live motion policy: animations off snaps everything, Reduced Motion
 (fade-only) snaps overview and strip motion but keeps the idle-shield fade.
+`scripts/tuna-motion-pairing-proof` compares every window effect with the
+GNOME 51 capture at its fixed delays (`MP-*`). With `--slowdown 2` it runs the
+session at that factor and expects the same values at twice each delay
+(`MP-SLOWDOWN`).
 A held touchpad swipe is not an animation. As in GNOME 51 (overview.js:359-380,
 animationUtils.js:23-33), the overview follows the fingers under every
 policy, across the desktop, the window picker and the app grid, and so do
