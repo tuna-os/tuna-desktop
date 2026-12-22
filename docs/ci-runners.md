@@ -413,8 +413,9 @@ the caller's name there. The `ci` and measured-coverage workflows deliberately d
 not cancel an in-progress `main` run: successful main CI supplies the
 performance baseline. Native concurrency keeps at most one running and one
 pending run per group; it replaces older pending runs, not every main run
-finishing in order. Existing schedule, manual and performance concurrency
-policies remain unchanged.
+finishing in order. A dispatched `ci` run has its own group, so pushes do not
+supersede it. Other schedule, manual and performance concurrency policies
+remain unchanged.
 
 `ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run (superseded, or
 cancelled by hand) skips it instead of queueing it. With `if: always()` the
