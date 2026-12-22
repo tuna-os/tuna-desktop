@@ -10,12 +10,19 @@
 //! threads). The compositor's existing reader sees the write through its
 //! `changed` watch and re-resolves the schedule.
 //!
-//! GeoClue absent, or the location master switch off, means no fix and
-//! no write: the stored value is left alone.
+//! The feed runs while the location master switch
+//! (`org.gnome.system.location` `enabled`) is on: turning it off stops
+//! the client, turning it on starts a new one. A session GeoClue refuses,
+//! or one that ends because the service went away, is retried after a
+//! doubling delay. No fix means no write: the stored value is left alone.
 use crate::night_light::{COLOR_SCHEMA, KEY_LAST_COORDINATES};
-use futures_lite::StreamExt;
-use gio::prelude::*;
-use std::sync::mpsc;
+use futures_lite::{future, StreamExt};
+use gio::{glib, prelude::*};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::task::{Poll, Waker};
+use std::time::Duration;
+use zbus::fdo::{DBusProxy, NameOwnerChangedStream};
+use zbus::proxy::MethodFlags;
 
 const GEOCLUE: &str = "org.freedesktop.GeoClue2";
 const MANAGER_PATH: &str = "/org/freedesktop/GeoClue2/Manager";
@@ -28,6 +35,72 @@ const DISTANCE_THRESHOLD_M: u32 = 50_000;
 /// A stored position within this many degrees counts as unchanged, so
 /// GeoClue jitter does not rewrite the key (and wake the reader).
 const MIN_MOVE_DEG: f64 = 0.01;
+/// The Location Services master switch.
+const LOCATION_SCHEMA: &str = "org.gnome.system.location";
+const KEY_LOCATION_ENABLED: &str = "enabled";
+
+/// The wait before a failed or lost session is tried again: `first`,
+/// doubling up to `cap`.
+#[derive(Clone, Copy)]
+struct Retry {
+    first: Duration,
+    cap: Duration,
+}
+
+const RETRY: Retry = Retry {
+    first: Duration::from_secs(2),
+    cap: Duration::from_secs(5 * 60),
+};
+
+impl Retry {
+    fn after(self, delay: Duration) -> Duration {
+        delay.saturating_mul(2).min(self.cap)
+    }
+}
+
+/// The master switch as the follower sees it: a plain value set from the
+/// settings thread. Off until the first read.
+#[derive(Default)]
+struct LocationSwitch(Mutex<SwitchState>);
+
+#[derive(Default)]
+struct SwitchState {
+    enabled: bool,
+    /// Counts flips, so a quick off and on is still seen as a change.
+    flips: u64,
+    waiter: Option<Waker>,
+}
+
+impl LocationSwitch {
+    fn set(&self, enabled: bool) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.enabled != enabled {
+            state.enabled = enabled;
+            state.flips += 1;
+            if let Some(waiter) = state.waiter.take() {
+                waiter.wake();
+            }
+        }
+    }
+
+    fn read(&self) -> (bool, u64) {
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (state.enabled, state.flips)
+    }
+
+    /// Wait until the switch has flipped since `seen`. One waiter.
+    async fn flipped(&self, seen: u64) {
+        future::poll_fn(|context| {
+            let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.flips != seen {
+                return Poll::Ready(());
+            }
+            state.waiter = Some(context.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
 
 /// A fix usable as coordinates: finite, latitude in -90..=90, longitude
 /// in -180..=180. GeoClue reports `-1`-style sentinels as out of range.
@@ -69,6 +142,44 @@ fn writer_settings() -> Option<gio::Settings> {
         .then(|| gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None))
 }
 
+fn location_settings() -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(LOCATION_SCHEMA, true)?;
+    (schema.has_key(KEY_LOCATION_ENABLED)
+        && schema.key(KEY_LOCATION_ENABLED).value_type().as_str() == "b")
+        .then(|| gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None))
+}
+
+/// Mirror the master switch into `switch`. Changes arrive on the main
+/// context `settings` was created under.
+fn watch_location(settings: &gio::Settings, switch: Arc<LocationSwitch>) {
+    let changed = switch.clone();
+    // Connected BEFORE the first read: GSettings emits `changed` only for
+    // keys read since.
+    settings.connect_changed(Some(KEY_LOCATION_ENABLED), move |settings, key| {
+        changed.set(settings.boolean(key));
+    });
+    switch.set(settings.boolean(KEY_LOCATION_ENABLED));
+}
+
+/// Follow the master switch on this thread, for the life of the process:
+/// these settings may be the first in it, and then the default backend
+/// watches its file from this thread's context. Without the schema or key
+/// the location counts as enabled.
+fn run_location_watch(switch: Arc<LocationSwitch>) {
+    let context = glib::MainContext::new();
+    let watched = context.with_thread_default(|| {
+        let Some(settings) = location_settings() else {
+            return false;
+        };
+        watch_location(&settings, switch.clone());
+        glib::MainLoop::new(Some(&context), false).run();
+        true
+    });
+    if !matches!(watched, Ok(true)) {
+        switch.set(true);
+    }
+}
+
 /// Start the feed on background threads. Returns immediately; absent
 /// GeoClue or schema simply leaves the stored coordinates in use.
 pub(crate) fn start() {
@@ -95,23 +206,134 @@ pub(crate) fn start() {
                 store_fix(&settings, fix);
             }
         });
+    let switch = Arc::new(LocationSwitch::default());
+    let watched = switch.clone();
+    if std::thread::Builder::new()
+        .name("tuna-night-light-location".into())
+        .spawn(move || run_location_watch(watched))
+        .is_err()
+    {
+        switch.set(true);
+    }
     let _ = std::thread::Builder::new()
         .name("tuna-night-light-geoclue".into())
         .spawn(move || {
-            let _ = zbus::block_on(follow(tx));
+            let _ = zbus::block_on(follow(&switch, tx));
         });
 }
 
-async fn follow(tx: mpsc::Sender<(f64, f64)>) -> zbus::Result<()> {
+async fn follow(switch: &LocationSwitch, tx: mpsc::Sender<(f64, f64)>) -> zbus::Result<()> {
     let connection = zbus::Connection::system().await?;
-    follow_on(&connection, tx).await
+    follow_on(&connection, switch, RETRY, tx).await
 }
 
-/// Follow the GeoClue service on `connection` until the bus goes away or
-/// a fix finds the receiver dropped.
+/// Why the follower stopped waiting.
+enum Event {
+    /// The master switch flipped.
+    Flipped,
+    /// The session failed, or GeoClue lost its bus name.
+    Failed,
+    /// The bus is gone, or nobody reads the fixes any more.
+    Over,
+}
+
+/// Follow the GeoClue service on `connection` while `switch` is on, until
+/// the bus goes away or a fix finds the receiver dropped.
 async fn follow_on(
     connection: &zbus::Connection,
+    switch: &LocationSwitch,
+    retry: Retry,
     tx: mpsc::Sender<(f64, f64)>,
+) -> zbus::Result<()> {
+    // Followed throughout, so its end reports a lost bus in every state.
+    let mut owners = DBusProxy::new(connection)
+        .await?
+        .receive_name_owner_changed_with_args(&[(0, GEOCLUE)])
+        .await?;
+    let mut delay = retry.first;
+    loop {
+        let (enabled, seen) = switch.read();
+        // `or` polls its first future first: once the switch is off, no
+        // further fix is read or sent.
+        let flipped = async {
+            switch.flipped(seen).await;
+            Event::Flipped
+        };
+        if !enabled {
+            if let Event::Over = future::or(flipped, bus_lost(&mut owners)).await {
+                return Ok(());
+            }
+            continue;
+        }
+        let mut client = None;
+        let session = async {
+            match run_session(connection, &tx, &mut client, || delay = retry.first).await {
+                Ok(()) => Event::Over,
+                Err(_) => Event::Failed,
+            }
+        };
+        let event = future::or(flipped, future::or(service_lost(&mut owners), session)).await;
+        match event {
+            Event::Over => return Ok(()),
+            Event::Flipped => {
+                delay = retry.first;
+                if let Some(client) = client {
+                    stop(&client).await;
+                }
+                continue;
+            }
+            Event::Failed => {}
+        }
+        let wait = delay;
+        delay = retry.after(delay);
+        let flipped = async {
+            switch.flipped(seen).await;
+            Event::Flipped
+        };
+        let elapsed = async {
+            async_io::Timer::after(wait).await;
+            Event::Failed
+        };
+        match future::or(flipped, future::or(bus_lost(&mut owners), elapsed)).await {
+            Event::Over => return Ok(()),
+            Event::Flipped => delay = retry.first,
+            Event::Failed => {}
+        }
+    }
+}
+
+/// Wait for GeoClue's bus name to lose an owner. A first owner appearing
+/// is GeoClue being activated, by this client or another.
+async fn service_lost(owners: &mut NameOwnerChangedStream) -> Event {
+    while let Some(change) = owners.next().await {
+        if change.args().is_ok_and(|args| args.old_owner().is_some()) {
+            return Event::Failed;
+        }
+    }
+    Event::Over
+}
+
+/// Wait for the bus connection to end, whatever GeoClue does meanwhile.
+async fn bus_lost(owners: &mut NameOwnerChangedStream) -> Event {
+    while owners.next().await.is_some() {}
+    Event::Over
+}
+
+/// Stop `client` without waiting for the reply, which a hung service
+/// would never send, and without activating a service that has gone.
+async fn stop(client: &zbus::Proxy<'_>) {
+    let flags = MethodFlags::NO_REPLY_EXPECTED | MethodFlags::NO_AUTO_START;
+    let _ = client.call_with_flags::<_, _, ()>("Stop", flags, &()).await;
+}
+
+/// Run one GeoClue client, left in `running` for the caller to stop, and
+/// call `started` once GeoClue accepts it. Returns when a fix finds the
+/// receiver dropped.
+async fn run_session(
+    connection: &zbus::Connection,
+    tx: &mpsc::Sender<(f64, f64)>,
+    running: &mut Option<zbus::Proxy<'static>>,
+    started: impl FnOnce(),
 ) -> zbus::Result<()> {
     let manager = zbus::Proxy::new(
         connection,
@@ -121,13 +343,15 @@ async fn follow_on(
     )
     .await?;
     let client_path: zbus::OwnedObjectPath = manager.call("GetClient", &()).await?;
-    let client = zbus::Proxy::new(
-        connection,
-        GEOCLUE,
-        client_path,
-        "org.freedesktop.GeoClue2.Client",
-    )
-    .await?;
+    let client = running.insert(
+        zbus::Proxy::new(
+            connection,
+            GEOCLUE,
+            client_path,
+            "org.freedesktop.GeoClue2.Client",
+        )
+        .await?,
+    );
     client.set_property("DesktopId", DESKTOP_ID).await?;
     client
         .set_property("RequestedAccuracyLevel", ACCURACY_CITY)
@@ -137,13 +361,16 @@ async fn follow_on(
         .await?;
     let mut updates = client.receive_signal("LocationUpdated").await?;
     client.call::<_, _, ()>("Start", &()).await?;
+    started();
     // A fix GeoClue already holds arrives as a property, not a signal.
     if let Ok(path) = client
         .get_property::<zbus::OwnedObjectPath>("Location")
         .await
     {
         if let Some(fix) = read_location(connection, path).await {
-            let _ = tx.send(fix);
+            if tx.send(fix).is_err() {
+                return Ok(());
+            }
         }
     }
     while let Some(signal) = updates.next().await {
@@ -155,7 +382,7 @@ async fn follow_on(
         };
         if let Some(fix) = read_location(connection, new).await {
             if tx.send(fix).is_err() {
-                break;
+                return Ok(());
             }
         }
     }
@@ -190,10 +417,14 @@ mod tests {
     };
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
-    use std::time::Duration;
 
-    /// Bound on every wait in the private-bus test.
+    /// Bound on every wait in the private-bus tests.
     const WAIT: Duration = Duration::from_secs(20);
+    /// Retry delays short enough to wait out in a test.
+    const QUICK: Retry = Retry {
+        first: Duration::from_millis(10),
+        cap: Duration::from_millis(50),
+    };
 
     /// The coordinates key on a memory backend. The directory holds the
     /// compiled schema and lives as long as the settings.
@@ -336,8 +567,12 @@ mod tests {
 
     struct StubClient {
         request: Request,
-        started: bool,
+        /// `Start` calls still to be refused.
+        refusals: usize,
+        /// Accepted `Start` calls; each one holds the next location.
+        accepted: usize,
         starts: mpsc::Sender<Request>,
+        stops: mpsc::Sender<()>,
     }
 
     #[zbus::interface(name = "org.freedesktop.GeoClue2.Client")]
@@ -375,16 +610,26 @@ mod tests {
         /// `/` until started, as GeoClue reports "no location yet".
         #[zbus(property)]
         fn location(&self) -> zbus::OwnedObjectPath {
-            if self.started {
-                location_path(0)
-            } else {
-                path("/")
+            match self.accepted {
+                0 => path("/"),
+                starts => location_path(starts - 1),
             }
         }
 
-        fn start(&mut self) {
-            self.started = true;
+        /// Every call is reported; a refused one fails as GeoClue does
+        /// for a client its agent does not authorize.
+        fn start(&mut self) -> zbus::fdo::Result<()> {
             let _ = self.starts.send(self.request.clone());
+            if self.refusals > 0 {
+                self.refusals -= 1;
+                return Err(zbus::fdo::Error::AccessDenied("refused".into()));
+            }
+            self.accepted += 1;
+            Ok(())
+        }
+
+        fn stop(&self) {
+            let _ = self.stops.send(());
         }
 
         #[zbus(signal)]
@@ -410,52 +655,107 @@ mod tests {
         }
     }
 
-    #[test]
-    fn night_light_geoclue_follows_a_private_bus_service() {
-        let held = (52.37, 4.89);
-        let moved = (48.85, 2.35);
-        let invalid = (INVALID_LATITUDE, INVALID_LONGITUDE);
-        let last = (40.42, -3.7);
+    /// A stub GeoClue and a follower of it on one private bus.
+    struct Feed {
+        bus: TestBus,
+        service: zbus::Connection,
+        switch: Arc<LocationSwitch>,
+        starts: mpsc::Receiver<Request>,
+        stops: mpsc::Receiver<()>,
+        fixes: mpsc::Receiver<(f64, f64)>,
+        ended: mpsc::Receiver<()>,
+        follower: std::thread::JoinHandle<()>,
+    }
 
-        let bus = TestBus::spawn();
-        let (starts, started) = mpsc::channel();
-        let mut service = bus
-            .peer()
-            .serve_at(MANAGER_PATH, StubManager)
-            .serve_at(
-                CLIENT_PATH,
-                StubClient {
-                    request: Request::default(),
-                    started: false,
-                    starts,
-                },
-            )
-            .name(GEOCLUE);
-        for (id, fix) in [held, moved, invalid, last].into_iter().enumerate() {
-            service = service.serve_at(location_path(id), StubLocation(fix.0, fix.1));
+    impl Feed {
+        /// `locations` are served by index; the n-th accepted `Start`
+        /// holds the n-th.
+        fn new(enabled: bool, refusals: usize, retry: Retry, locations: &[(f64, f64)]) -> Self {
+            let bus = TestBus::spawn();
+            let (starts_tx, starts) = mpsc::channel();
+            let (stops_tx, stops) = mpsc::channel();
+            let mut service = bus
+                .peer()
+                .serve_at(MANAGER_PATH, StubManager)
+                .serve_at(
+                    CLIENT_PATH,
+                    StubClient {
+                        request: Request::default(),
+                        refusals,
+                        accepted: 0,
+                        starts: starts_tx,
+                        stops: stops_tx,
+                    },
+                )
+                .name(GEOCLUE);
+            for (id, fix) in locations.iter().enumerate() {
+                service = service.serve_at(location_path(id), StubLocation(fix.0, fix.1));
+            }
+            let service = zbus::block_on(service.build()).expect("stub owns the GeoClue name");
+
+            let switch = Arc::new(LocationSwitch::default());
+            switch.set(enabled);
+            let connection = zbus::block_on(bus.peer().build()).expect("follower connects");
+            let (tx, fixes) = mpsc::channel();
+            let (ended_tx, ended) = mpsc::channel();
+            let followed = switch.clone();
+            let follower = std::thread::spawn(move || {
+                let _ = zbus::block_on(follow_on(&connection, &followed, retry, tx));
+                let _ = ended_tx.send(());
+            });
+            Self {
+                bus,
+                service,
+                switch,
+                starts,
+                stops,
+                fixes,
+                ended,
+                follower,
+            }
         }
-        let service = zbus::block_on(service.build()).expect("stub owns the GeoClue name");
-        let emitter = zbus::object_server::SignalEmitter::new(&service, CLIENT_PATH).unwrap();
-        let update = |old: usize, new: usize| {
+
+        fn update(&self, old: usize, new: usize) {
+            let emitter =
+                zbus::object_server::SignalEmitter::new(&self.service, CLIENT_PATH).unwrap();
             zbus::block_on(StubClient::location_updated(
                 &emitter,
                 location_path(old),
                 location_path(new),
             ))
             .expect("stub emits LocationUpdated");
-        };
+        }
 
-        let connection = zbus::block_on(bus.peer().build()).expect("follower connects");
-        let (tx, fixes) = mpsc::channel();
-        let (ended_tx, ended) = mpsc::channel();
-        let follower = std::thread::spawn(move || {
-            let _ = zbus::block_on(follow_on(&connection, tx));
-            let _ = ended_tx.send(());
-        });
+        fn started(&self) -> Request {
+            self.starts
+                .recv_timeout(WAIT)
+                .expect("the client is started")
+        }
+
+        fn fix(&self) -> (f64, f64) {
+            self.fixes.recv_timeout(WAIT).expect("a fix arrives")
+        }
+
+        /// Losing the bus ends the follower.
+        fn end(self) {
+            drop(self.bus);
+            self.ended.recv_timeout(WAIT).expect("the follower ends");
+            self.follower.join().expect("the follower does not panic");
+        }
+    }
+
+    const AMSTERDAM: (f64, f64) = (52.37, 4.89);
+    const PARIS: (f64, f64) = (48.85, 2.35);
+    const MADRID: (f64, f64) = (40.42, -3.7);
+
+    #[test]
+    fn night_light_geoclue_follows_a_private_bus_service() {
+        let invalid = (INVALID_LATITUDE, INVALID_LONGITUDE);
+        let feed = Feed::new(true, 0, QUICK, &[AMSTERDAM, PARIS, invalid, MADRID]);
 
         let (_dir, settings) = memory_settings();
         let expect_stored = |fix: (f64, f64)| {
-            let received = fixes.recv_timeout(WAIT).expect("a fix arrives");
+            let received = feed.fix();
             assert_eq!(received, fix);
             assert!(store_fix(&settings, received));
             assert_eq!(stored(&settings), fix);
@@ -468,22 +768,131 @@ mod tests {
             );
         };
 
-        assert_eq!(
-            started.recv_timeout(WAIT).expect("the client is started"),
-            ("gsd-color".to_owned(), 4, 50_000)
-        );
+        assert_eq!(feed.started(), ("gsd-color".to_owned(), 4, 50_000));
         // Held in the Location property when Start returns; no signal.
-        expect_stored(held);
-        update(0, 1);
-        expect_stored(moved);
+        expect_stored(AMSTERDAM);
+        feed.update(0, 1);
+        expect_stored(PARIS);
         // The invalid location is skipped: the next fix is the valid one.
-        update(1, 2);
-        update(2, 3);
-        expect_stored(last);
+        feed.update(1, 2);
+        feed.update(2, 3);
+        expect_stored(MADRID);
+        feed.end();
+    }
 
-        // Losing the bus ends the follower.
-        drop(bus);
-        ended.recv_timeout(WAIT).expect("the follower ends");
-        follower.join().expect("the follower does not panic");
+    #[test]
+    fn night_light_geoclue_retries_a_refused_start() {
+        let feed = Feed::new(true, 1, QUICK, &[AMSTERDAM]);
+        feed.started();
+        feed.started();
+        assert_eq!(feed.fix(), AMSTERDAM);
+        feed.end();
+    }
+
+    #[test]
+    fn night_light_geoclue_waits_for_location_services() {
+        let feed = Feed::new(false, 0, QUICK, &[AMSTERDAM]);
+        assert!(
+            feed.starts
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "no client while Location Services is off"
+        );
+        feed.switch.set(true);
+        assert_eq!(feed.fix(), AMSTERDAM);
+        feed.started();
+        assert!(feed.starts.try_recv().is_err(), "started once");
+        feed.end();
+    }
+
+    #[test]
+    fn night_light_geoclue_stops_and_restarts_with_location_services() {
+        let feed = Feed::new(true, 0, QUICK, &[AMSTERDAM, PARIS, MADRID]);
+        feed.started();
+        assert_eq!(feed.fix(), AMSTERDAM);
+
+        feed.switch.set(false);
+        feed.stops
+            .recv_timeout(WAIT)
+            .expect("the client is stopped");
+        feed.update(0, 2);
+
+        feed.switch.set(true);
+        feed.started();
+        // The update sent while off would have arrived first.
+        assert_eq!(feed.fix(), PARIS);
+        feed.end();
+    }
+
+    #[test]
+    fn night_light_geoclue_starts_a_new_client_when_the_service_returns() {
+        let feed = Feed::new(true, 0, QUICK, &[AMSTERDAM, PARIS]);
+        feed.started();
+        assert_eq!(feed.fix(), AMSTERDAM);
+
+        assert!(zbus::block_on(feed.service.release_name(GEOCLUE)).expect("name released"));
+        zbus::block_on(feed.service.request_name(GEOCLUE)).expect("name taken again");
+        feed.started();
+        assert_eq!(feed.fix(), PARIS);
+        feed.end();
+    }
+
+    #[test]
+    fn night_light_geoclue_switch_cancels_the_retry_delay() {
+        let hour = Duration::from_secs(3600);
+        let never = Retry {
+            first: hour,
+            cap: hour,
+        };
+        let feed = Feed::new(true, 1, never, &[AMSTERDAM]);
+        feed.started();
+        feed.switch.set(false);
+        feed.switch.set(true);
+        assert_eq!(feed.fix(), AMSTERDAM);
+        feed.end();
+    }
+
+    #[test]
+    fn night_light_geoclue_retry_delay_doubles_to_the_cap() {
+        let mut delay = RETRY.first;
+        let mut seconds = Vec::new();
+        for _ in 0..10 {
+            seconds.push(delay.as_secs());
+            delay = RETRY.after(delay);
+        }
+        assert_eq!(seconds, [2, 4, 8, 16, 32, 64, 128, 256, 300, 300]);
+    }
+
+    #[test]
+    fn night_light_geoclue_switch_mirrors_the_location_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = format!(
+            "<schemalist><schema id='{LOCATION_SCHEMA}' path='/tuna/location-proof/'>\
+             <key name='{KEY_LOCATION_ENABLED}' type='b'><default>false</default></key>\
+             </schema></schemalist>"
+        );
+        std::fs::write(dir.path().join("proof.gschema.xml"), xml).unwrap();
+        assert!(Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success());
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = source.lookup(LOCATION_SCHEMA, false).unwrap();
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let backend = gio::memory_settings_backend_new();
+                let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+                let switch = Arc::new(LocationSwitch::default());
+                watch_location(&settings, switch.clone());
+                assert_eq!(switch.read(), (false, 0));
+                for (enabled, flips) in [(true, 1), (false, 2)] {
+                    settings.set_boolean(KEY_LOCATION_ENABLED, enabled).unwrap();
+                    while context.iteration(false) {}
+                    assert_eq!(switch.read(), (enabled, flips));
+                }
+            })
+            .unwrap();
     }
 }
