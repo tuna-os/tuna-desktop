@@ -2947,6 +2947,7 @@ impl WindowManager {
         self.sync_scroll_dialogs(state);
         self.refresh_strip_hints(state);
         self.refresh_workspace_affinity(state);
+        self.retain_strip_preview(state, Self::on_active_workspace);
         // Super's release went elsewhere (the lock, a blanked screen), or
         // the overview is about to take the keyboard: end the navigation.
         if !self.modifiers.super_held() || self.overview_open || self.mode != SessionMode::Scroll {
@@ -7993,6 +7994,12 @@ impl WindowManager {
             return true;
         }
         window.minimized = true;
+        // Only on being hidden: a minimized window keeps its column, and
+        // navigating to that column restores it on commit.
+        let parents = self.transient_parents();
+        self.retain_strip_preview(state, |_, other| {
+            !crate::transient_family::ancestors(other, &parents).contains(&id)
+        });
         if self
             .model
             .focused()
@@ -10455,23 +10462,56 @@ impl WindowManager {
     }
 
     /// Select `id` and scroll to it, leaving focus where it is until
-    /// [`Self::commit_strip_preview`] (PaperWM's navigation).
+    /// [`Self::commit_strip_preview`] (PaperWM's navigation). An open
+    /// switcher owns Super's release and Escape, so a wheel step under it
+    /// focuses at once.
     fn preview_strip_focus(&mut self, state: &mut State, id: u64) {
+        if self.switcher.is_open() {
+            self.apply_focus(state, Some(id));
+            return;
+        }
         self.strip_preview.retain(|other| *other != id);
         self.strip_preview.insert(0, id);
         self.follow_focus(state);
         self.relayout_strip(state);
     }
 
-    /// End a strip navigation on the window it selected.
+    /// End a strip navigation on the window it selected, the view staying
+    /// where the selection put it.
     fn commit_strip_preview(&mut self, state: &mut State) {
-        let Some(id) = self.strip_preview.first().copied() else {
+        let selected = self.strip_selected();
+        if std::mem::take(&mut self.strip_preview).is_empty() {
             return;
-        };
-        self.cancel_strip_preview(state);
-        if self.model.focused() != Some(id) {
-            self.apply_focus(state, Some(id));
         }
+        if selected != self.model.focused() {
+            self.apply_focus(state, selected);
+        }
+        // Tabs shown only in passing go back, also with focus unmoved.
+        self.follow_focus(state);
+        self.relayout_strip(state);
+    }
+
+    /// Drop the windows `keep` refuses from a strip navigation. Without
+    /// its selected window it falls back to the one selected before, or
+    /// the one it began on, and the view follows.
+    fn retain_strip_preview(&mut self, state: &mut State, keep: impl Fn(&Self, u64) -> bool) {
+        let mut kept = self.strip_preview.clone();
+        kept.retain(|id| keep(self, *id));
+        let moved = kept.first() != self.strip_preview.first();
+        self.strip_preview = kept;
+        if moved {
+            self.follow_focus(state);
+            self.relayout_strip(state);
+        }
+    }
+
+    /// Whether `id` is on the active workspace, hidden or not.
+    fn on_active_workspace(&self, id: u64) -> bool {
+        self.on_all_workspaces(id)
+            || self
+                .model
+                .window(id)
+                .is_some_and(|entry| entry.workspace == self.model.active_workspace())
     }
 
     /// End a strip navigation on the window it began on, scrolling back
@@ -11540,7 +11580,8 @@ impl WindowManager {
         }
     }
 
-    /// Focus the topmost window on `workspace`, or unfocus when empty.
+    /// Focus the topmost window on `workspace`, or unfocus when empty. A
+    /// strip navigation under way there ends on its selected window.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
         let hidden = self.hidden_by_minimize();
         let on_ws = |id: &u64| {
@@ -11553,11 +11594,17 @@ impl WindowManager {
                 && !hidden.contains(id)
         };
         let topmost = self
-            .stacking
+            .strip_preview
             .iter()
-            .rev()
             .copied()
-            .find(|id| on_ws(id) && !self.is_launcher(*id))
+            .find(on_ws)
+            .or_else(|| {
+                self.stacking
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|id| on_ws(id) && !self.is_launcher(*id))
+            })
             .or_else(|| self.stacking.iter().rev().copied().find(on_ws));
         // In the overview a workspace switch moves the activated look
         // and the window restored on close; the keys stay with the
@@ -12619,7 +12666,9 @@ impl WindowManager {
                     // The switcher took the press: the release too.
                 } else if let Some((kind, opener)) = self.switcher_chord(state, keycode, pressed) {
                     // One of the shell's switcher chords. The press and
-                    // its release stay invisible to apps.
+                    // its release stay invisible to apps. One bound to a
+                    // strip navigation key ends the navigation.
+                    self.commit_strip_preview(state);
                     self.switcher.press_chord(keycode, kind, opener);
                 } else if pressed
                     && keycode == GRAVE_KEYCODE
@@ -13634,10 +13683,12 @@ impl WindowManager {
 
     /// The window strip navigation has selected: the one Super's release
     /// focuses while a navigation is under way, else the focused window.
+    /// A window that left the workspace is passed over.
     pub fn strip_selected(&self) -> Option<u64> {
         self.strip_preview
-            .first()
+            .iter()
             .copied()
+            .find(|id| self.on_active_workspace(*id))
             .or_else(|| self.model.focused())
     }
 

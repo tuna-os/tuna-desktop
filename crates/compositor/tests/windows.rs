@@ -3860,6 +3860,155 @@ fn strip_navigation_commits_before_other_chords_and_survives_a_close() {
     assert_eq!(f.manager.model().focused(), Some(f.id_c));
 }
 
+/// Three columns in scroll mode, alpha focused, with Super held.
+fn navigating() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f
+}
+
+/// Committing leaves the view where the selection put it, both on another
+/// window and back on the one the navigation began on.
+#[test]
+fn strip_navigation_commit_keeps_the_previewed_view() {
+    let mut f = navigating();
+    for keycode in [ARROW_RIGHT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_LEFT_KEYCODE] {
+        tap3(&mut f, keycode);
+    }
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 632.0);
+
+    // Beta to alpha and back: whole in view at the strip's start too.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+}
+
+/// An open switcher owns Super's release and Escape: a wheel step under it
+/// starts no navigation, and a switcher chord ends one under way.
+#[test]
+fn strip_navigation_leaves_super_release_and_escape_to_an_open_switcher() {
+    for (keycode, action) in [
+        (SUPER_LEFT_KEYCODE, SwitcherAction::Commit),
+        (ESCAPE_KEYCODE, SwitcherAction::Cancel),
+    ] {
+        let mut f = navigating();
+        tap3(&mut f, TAB_KEYCODE);
+        assert_eq!(
+            f.manager.take_switcher_queue(),
+            vec![SwitcherAction::Step { forward: true }]
+        );
+        axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        if keycode == ESCAPE_KEYCODE {
+            press(&mut f.manager, &mut f.comp, keycode);
+        } else {
+            release(&mut f.manager, &mut f.comp, keycode);
+        }
+        assert_eq!(f.manager.take_switcher_queue(), vec![action]);
+    }
+
+    // The shell may bind a switcher to a navigation key.
+    let mut f = navigating();
+    f.manager
+        .set_switcher_keys(vec![tuna_shell_control::SwitcherKey {
+            kind: tuna_shell_control::SwitcherKeyKind::Applications,
+            keysym: 0xff53, // Right
+            mods: tuna_shell_control::MOD_LOGO,
+        }]);
+    axis(&mut f.manager, &mut f.comp, 120.0, 0.0);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(
+        f.manager.take_switcher_queue(),
+        vec![
+            SwitcherAction::Step { forward: true },
+            SwitcherAction::Commit
+        ]
+    );
+}
+
+/// A selected window that is minimized or leaves the workspace is dropped
+/// for the one selected before it, or the starting window.
+#[test]
+fn strip_navigation_drops_a_selected_window_that_goes_away() {
+    // Minimized: back to alpha, in view, and beta stays minimized.
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+    assert!(f.manager.is_minimized(f.id_b));
+
+    // Choosing the column of a window already minimized restores it, as
+    // focusing it does.
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    assert!(!f.manager.is_minimized(f.id_b));
+
+    // The one selected before it comes first.
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_c));
+    assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+
+    // Moved to another workspace, with and without a tick before the
+    // release.
+    for tick in [true, false] {
+        let mut f = navigating();
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_b, 1));
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+        if tick {
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(f.manager.strip_selected(), Some(f.id_a));
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+        assert_eq!(f.manager.strip_offset(), 0.0);
+    }
+}
+
+/// When the starting window is minimized or leaves the workspace, focus
+/// goes to the selected window, not to the top of the stack.
+#[test]
+fn strip_navigation_focuses_the_selection_when_the_starting_window_goes_away() {
+    for minimize in [true, false] {
+        let mut f = navigating();
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        if minimize {
+            assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+        } else {
+            assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_a, 1));
+        }
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        f.manager.reconcile(&mut f.comp.state);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    }
+}
+
 #[test]
 fn scroll_shift_arrow_moves_focused_slot() {
     let mut f = three_windows();
