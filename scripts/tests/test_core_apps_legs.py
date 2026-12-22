@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ sys.path.insert(0, str(ROOT / 'scripts' / 'lib'))
 sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/tuna-native-session'))
 import core_apps
 import core_apps_legs as legs
+import vm_shell_gates
 
 _spec = importlib.util.spec_from_file_location(
     'core_apps_legs_guest', ROOT / 'packaging/marlin/vm-lane/core-apps/guest.py')
@@ -657,6 +659,86 @@ class Workflow(unittest.TestCase):
             self.assertFalse(passes('true', result), result)
         self.assertFalse(passes('true', 'success', core_apps_leg='failure'))
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
+
+    def test_sound_feedback_report_covers_every_report_only_gate(self):
+        job = self.jobs['sound-feedback-report']
+        self.assertEqual(job['name'], 'sound-feedback-report (report-only)')
+        step = self.step(job, 'Report gate result')
+        self.assertEqual(step['env'], {'REPORT': 'sound-feedback', 'GATE': 'V-SOUND-FEEDBACK'})
+        self.assertEqual((step['env']['GATE'],), vm_shell_gates.REPORT_ONLY_GATES)
+        self.assertNotIn('${{', step['run'])
+
+    def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
+        job = self.jobs['sound-feedback-report']
+        step = self.step(job, 'Report gate result')
+        fetch = next(step for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
+        # marlin-vm can fail before it uploads. The action has no input to
+        # tolerate a missing artifact and ignores unknown ones, so the step
+        # itself must let the report run and name the missing result.
+        self.assertIs(fetch.get('continue-on-error'), True)
+        download = fetch['with']
+        self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
+        report, gate = step['env']['REPORT'], step['env']['GATE']
+
+        def run_step(root):
+            summary = root / 'summary.md'
+            summary.unlink(missing_ok=True)
+            ran = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
+                                 env={**os.environ, **step['env'], 'GITHUB_STEP_SUMMARY': str(summary)},
+                                 capture_output=True, text=True, timeout=30)
+            return ran, summary.read_text() if summary.exists() else ''
+
+        def assert_reported(ran, summary, verdict):
+            # Release tooling needs every job of the run green, so a FAIL
+            # verdict is an annotation and a summary line, never a red job.
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            line = f'{gate} (report-only): {verdict}'
+            level = 'notice' if verdict.startswith('PASS') else 'warning'
+            lines = ran.stdout.splitlines()
+            self.assertTrue(any(out.startswith(line) for out in lines), ran.stdout)
+            annotations = [out for out in lines if out.startswith('::')]
+            self.assertEqual(len(annotations), 1, ran.stdout)
+            self.assertTrue(annotations[0].startswith(f'::{level}::{line}'), ran.stdout)
+            self.assertEqual(len(summary.splitlines()), 1, summary)
+            self.assertTrue(summary.startswith(line), summary)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # A failed download leaves no directory at all.
+            assert_reported(*run_step(Path(tmp)), 'FAIL result file missing')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gates_dir = root / download['path'] / 'download/shell-gates'
+            gates_dir.mkdir(parents=True)
+            # Another gate's passing result must never stand in for this one's.
+            (gates_dir / 'other-result.json').write_text('{"passed": true}')
+
+            def run_report(content=None, evidence=None):
+                for name, text in ((f'{report}-result.json', content), (f'{report}.json', evidence)):
+                    (gates_dir / name).unlink(missing_ok=True)
+                    if text is not None:
+                        (gates_dir / name).write_text(text)
+                return run_step(root)
+
+            cases = (
+                (json.dumps({'passed': True, 'detail': 'it worked'}), 'PASS it worked'),
+                (json.dumps({'passed': False, 'detail': 'it broke'}), 'FAIL it broke'),
+                # A detail must not start a workflow command of its own.
+                (json.dumps({'passed': False, 'detail': 'it broke\n::error::x'}), 'FAIL it broke ::error::x'),
+                (json.dumps({'passed': False, 'detail': 'lone \ud800'}), 'FAIL lone ?'),
+                ('{not json', 'FAIL could not read result:'),
+                ('[]', 'FAIL could not read result:'),
+                (None, 'FAIL result file missing'),
+            )
+            for content, verdict in cases:
+                # Evidence is only printed: absent or malformed, the verdict stands.
+                for evidence in (None, '{"peak": 4242}', '{broken evidence'):
+                    with self.subTest(content=content, evidence=evidence):
+                        ran, summary = run_report(content, evidence)
+                        assert_reported(ran, summary, verdict)
+                        self.assertFalse(any(out.startswith('::error::') for out in ran.stdout.splitlines()))
+                        if evidence is not None:
+                            self.assertIn(evidence, ran.stdout)
 
 
 if __name__ == '__main__':

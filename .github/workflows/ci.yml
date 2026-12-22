@@ -397,6 +397,9 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      # The agent-driven session's targets, geometry and MCP server; the
+      # desktop-proofs job drives a live one.
+      - run: python3 scripts/tests/test_tuna_agent.py
       # The locked wayland-protocols XML stager's integrity checks (#1744).
       - run: python3 scripts/tests/test_protocol_xml_stage.py
       # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).
@@ -1421,6 +1424,25 @@ jobs:
         run: |
           shellcheck scripts/tuna-scroll-proof scripts/tuna-nested
           scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"
+      # A coding agent's tools against a live session (P-EX-AGENT): the
+      # tuna-agent driver clicks by role and name, and tuna-mcp changes the
+      # running shell.
+      - name: Coding-agent tools in a live session
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-mcp
+          /usr/bin/python3 scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/agent-proof"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: agent-proof
+          path: ${{ runner.temp }}/agent-proof/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -1458,8 +1480,9 @@ jobs:
           path: ${{ runner.temp }}/corner-tiling/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Mosaic (experiment) per output (#2036): the nested session has one
-      # output, so real Wayland clients on synthetic outputs prove it.
-      - name: Verify per-output Mosaic layouts
+      # output, so real Wayland clients on synthetic outputs prove it. So
+      # does the least recently used window shrinking first (#2037).
+      - name: Verify per-output and recency-ranked Mosaic layouts
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
@@ -1469,11 +1492,13 @@ jobs:
             mosaic_lays_out_each_output_separately \
             mosaic_new_workspace_policy_applies_per_output \
             mosaic_output_layouts_survive_hotplug \
-            mosaic_overflow_survives_hotplug > "$RUNNER_TEMP/mosaic-outputs/test.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/mosaic-outputs/test.log"; then
+            mosaic_overflow_survives_hotplug \
+            mosaic_shrinks_the_least_recently_used_window_first > "$RUNNER_TEMP/mosaic-outputs/test.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/mosaic-outputs/test.log"; then
             cat "$RUNNER_TEMP/mosaic-outputs/test.log"
             printf '%s\n' 'G-MOSAIC-OUTPUTS pass Mosaic lays out each output in its own work area with its own order and overflow' > "$RUNNER_TEMP/mosaic-outputs/assertions.txt"
             printf '%s\n' 'G-MOSAIC-HOTPLUG pass Mosaic layouts survive outputs being unplugged, plugged back and made primary' >> "$RUNNER_TEMP/mosaic-outputs/assertions.txt"
+            printf '%s\n' 'G-MOSAIC-LRU pass Mosaic shrinks the least recently used window first, and focus alone resizes nothing' >> "$RUNNER_TEMP/mosaic-outputs/assertions.txt"
           else
             cat "$RUNNER_TEMP/mosaic-outputs/test.log"
             exit 1
@@ -3991,6 +4016,77 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
+  sound-feedback-report:
+    name: sound-feedback-report (report-only)
+    needs: [select-lanes, marlin-vm]
+    if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
+    runs-on: *runner-light
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # marlin-vm can fail before it uploads its artifact; the report step
+      # then says that the result file is missing.
+      - uses: actions/download-artifact@v8.0.2
+        continue-on-error: true
+        with:
+          name: marlin-vm
+          path: report-artifact
+      # This step never fails: the release tooling (tuna-beta-plan,
+      # vm_release.py, native_product.py) needs the entire ci run to be
+      # successful, so a red report would block releases. The verdict is an
+      # annotation and a step summary line instead.
+      - name: Report gate result
+        env:
+          REPORT: sound-feedback
+          GATE: V-SOUND-FEEDBACK
+        run: |
+          mkdir -p report-artifact
+          result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
+          # The detailed evidence is only printed; it never decides the verdict.
+          evidence_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT.json" -print -quit)
+          if [ -n "$evidence_file" ]; then
+            echo "$GATE evidence ($REPORT.json):"
+            cat "$evidence_file" || true
+            echo
+          fi
+          if [ -n "$result_file" ]; then
+            cat "$result_file" || true
+            echo
+          else
+            echo "No $REPORT-result.json; downloaded files:"
+            find report-artifact -type f -print
+          fi
+          python3 - "$result_file" <<'PY'
+          import json
+          import os
+          import sys
+
+          path = sys.argv[1]
+          passed = False
+          if not path:
+              detail = "result file missing"
+          else:
+              try:
+                  with open(path, encoding="utf-8") as result_file:
+                      result = json.load(result_file)
+                  if not isinstance(result, dict):
+                      raise ValueError("result must be a JSON object")
+                  passed = result.get("passed") is True
+                  detail = str(result.get("detail", ""))
+              except (OSError, ValueError, RecursionError) as error:
+                  detail = f"could not read result: {error}"
+          # One printable line, so the detail cannot start a workflow command.
+          detail = " ".join(detail.encode("utf-8", "replace").decode("utf-8").split())
+          status = "PASS" if passed else "FAIL"
+          verdict = f"{os.environ['GATE']} (report-only): {status} {detail}"
+          print(verdict)
+          level = "notice" if passed else "warning"
+          print(f"::{level}::" + verdict.replace("%", "%25"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(verdict + "\n")
+          PY
+
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
   # image job, one parallel boot per leg (scripts/lib/core_apps_legs.py) and
@@ -4289,6 +4385,10 @@ jobs:
         with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: agent-proof
+          path: ledger-in/agent-proof
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4366,6 +4466,7 @@ jobs:
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
+            --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
