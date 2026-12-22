@@ -2832,6 +2832,8 @@ jobs:
       # and gone after destroy.
       - run: sudo apt-get install -y --no-install-recommends python3-pil jq
       - run: python3 scripts/lib/background-effect-oracle-tests.py
+      # G-SHELL-BLUR-OSK's judge on synthetic captures (#1946).
+      - run: python3 scripts/lib/tuna-shell-blur-tests.py
       - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
       - run: |
           mkdir -p blur-candidate
