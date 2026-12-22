@@ -1481,7 +1481,7 @@ impl Drop for Runtime {
                 self.loop_handle.remove(token);
             }
             self.x11_sockets = None;
-            self.state.xwm = None;
+            self.state.drop_xwm(&self.loop_handle);
             self.pending_x11_client = None;
             self.active_x11_client = None;
         }
@@ -7434,6 +7434,8 @@ impl Runtime {
         }
         // or take over from an owner that went away (MetaClipboardManager).
         self.state.retain_clipboard();
+        #[cfg(feature = "xwayland")]
+        self.state.start_x11_transfers(&self.loop_handle);
         // Entries past their age go; the shell hears of any change.
         self.state.clipboard_history.expire(Instant::now());
         if let Some((current, items)) = self.state.clipboard_history.take_update() {
@@ -8084,7 +8086,7 @@ impl Runtime {
                 self.active_x11_client = None;
                 self.x11_failed = false;
                 self.pending_x11_client = None;
-                if self.state.xwm.take().is_some() {
+                if self.state.drop_xwm(&loop_handle) {
                     crate::session_services::x11_display_closed();
                 }
                 if let Some(ime) = &mut self.ime {
