@@ -1488,6 +1488,11 @@ old behaviour produces:
   `handle-lid-switch` block inhibitor first (always honoured, unlike
   `LidSwitchIgnoreInhibited`'s high-level locks) and refuses to close the
   lid unless logind lists it, so the runner is never suspended.
+- `D-A11Y-DWELL-OUTPUT` (P-A11Y-07): with hover click on, resting the
+  pointer on A and then on B maps the pie timer on that output, centred on
+  the pointer, and makes one click each time; in gesture mode the cursor
+  drawn on B is the crosshair while the direction is read, and a gesture
+  that never moves clicks nothing.
 
 On a kernel without vkms configfs the leg fails with the running kernel
 named; `scripts/tuna-drm-smoke` alone still runs there.

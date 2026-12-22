@@ -55,8 +55,8 @@
 //!   `Sunrise`/`Sunset` in local hours, `NightLightPreview`);
 //!   mutter reads `Temperature` and folds it into each output's
 //!   gamma LUT (GAMMA_LUT, else CTM). We serve the same interface
-//!   on the same bus name from the compositor; on hardware the
-//!   temperature reaches the CRTC the same way
+//!   on the same bus name from the compositor; on SDR
+//!   hardware the temperature reaches the CRTC the same way
 //!   ([`crate::color_manager::WhitePoint`]), nested outputs tint in GL.
 //!   A `Temperature` write applies until Night Light's own
 //!   temperature next changes, as `gsd_color_state_set_temperature`

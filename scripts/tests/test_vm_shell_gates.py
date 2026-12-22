@@ -1056,14 +1056,14 @@ def accent(image_world):
     return width, height, bytes(pixels)
 
 
-def run_world(quirks=(), results=None, gate="captive-portal"):
+def run_world(quirks=(), results=None):
     world, clock, records = World(quirks), Clock(), {}
     with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
             mock.patch("time.monotonic", clock.monotonic):
         shell.run(FakeQmp(world), FakeAgent(world), out,
                   lambda name, ok, detail: records.__setitem__(name, (ok, detail)), lambda _path: accent(world))
         steps = json.loads(Path(out, "shell-gates", "steps.json").read_text())
-        result = Path(out, "shell-gates", f"{gate}-result.json")
+        result = Path(out, "shell-gates", "sound-feedback-result.json")
         if results is not None and result.exists():
             results.update(json.loads(result.read_text()))
     return records, world, steps
@@ -1096,50 +1096,37 @@ class EndToEnd(unittest.TestCase):
             "low-banners": ("V-NOTIFY", "low-urgency"),
             "no-hover-expand": ("V-NOTIFY", "never showed its action"),
             "focus-stays-on-empty": ("V-WORKSPACE-KEYS", "focus on None"),
+            "portal-no-banner": ("V-CAPTIVE-PORTAL", "never posted 'Sign in to Network'"),
+            "portal-no-window": ("V-CAPTIVE-PORTAL", "did not open org.gnome.Shell.PortalHelper"),
+            "portal-no-redirect": ("V-CAPTIVE-PORTAL", "/portal"),
+            "portal-stays-open": ("V-CAPTIVE-PORTAL", "did not close org.gnome.Shell.PortalHelper"),
         }
         for quirk, (gate, message) in cases.items():
             with self.subTest(quirk):
-                records, _, _ = run_world({quirk})
+                records, world, _ = run_world({quirk})
                 ok, detail = records[gate]
                 self.assertFalse(ok, detail)
                 self.assertIn(message, detail)
                 # A failed gate puts the desktop back: the others still pass.
                 self.assertEqual([name for name, (ok, _) in records.items() if not ok], [gate])
+                self.assertTrue(world.portal_stopped, "captive portal fixture was restored")
 
     def test_report_only_gate_survives_unexpected_exceptions(self):
         good, _, _ = run_world()
         for error in (IndexError("boom"), AttributeError("boom")):
             with self.subTest(type(error).__name__):
                 result = {}
-                with mock.patch.object(shell.ShellGates, "captive_portal", side_effect=error):
+                with mock.patch.object(shell.ShellGates, "sound_feedback", side_effect=error):
                     records, _, _ = run_world(results=result)
                 self.assertEqual(records, good)
                 self.assertIs(result["passed"], False)
                 self.assertIn(type(error).__name__, result["detail"])
 
-    def test_captive_portal_is_report_only(self):
-        self.assertNotIn("V-CAPTIVE-PORTAL", shell.GATES)
-        self.assertEqual(shell.REPORT_ONLY_GATES, ("V-CAPTIVE-PORTAL", "V-SOUND-FEEDBACK"))
-        good_result = {}
-        records, world, _ = run_world(results=good_result)
-        self.assertNotIn("V-CAPTIVE-PORTAL", records)
-        self.assertTrue(world.portal_stopped)
-        self.assertEqual(good_result["gate"], "V-CAPTIVE-PORTAL")
-        self.assertIs(good_result["report_only"], True)
-        self.assertIs(good_result["passed"], True)
-        for quirk in ("portal-no-banner", "portal-no-window", "portal-no-redirect", "portal-stays-open"):
-            with self.subTest(quirk):
-                bad = {}
-                bad_records, bad_world, _ = run_world({quirk}, results=bad)
-                self.assertEqual(bad_records, records)
-                self.assertIs(bad["passed"], False)
-                self.assertTrue(bad["detail"])
-                self.assertTrue(bad_world.portal_stopped)
-
     def test_sound_feedback_is_report_only(self):
         self.assertNotIn("V-SOUND-FEEDBACK", shell.GATES)
+        self.assertEqual(shell.REPORT_ONLY_GATES, ("V-SOUND-FEEDBACK",))
         good = {}
-        records, world, _ = run_world(results=good, gate="sound-feedback")
+        records, world, _ = run_world(results=good)
         self.assertNotIn("V-SOUND-FEEDBACK", records)
         self.assertEqual((good["gate"], good["report_only"], good["passed"]), ("V-SOUND-FEEDBACK", True, True))
         self.assertEqual(world.sound_plays, [("present", "wayland"), ("absent", "wayland")])
@@ -1147,7 +1134,7 @@ class EndToEnd(unittest.TestCase):
         for quirk, plays in {"sound-silent": 3, "sound-in-control": 2, "sound-not-shipped": 0}.items():
             with self.subTest(quirk):
                 bad = {}
-                bad_records, bad_world, _ = run_world({quirk}, results=bad, gate="sound-feedback")
+                bad_records, bad_world, _ = run_world({quirk}, results=bad)
                 self.assertEqual(bad_records, records)
                 self.assertIs(bad["passed"], False)
                 self.assertEqual(len(bad_world.sound_plays), plays)
@@ -1155,7 +1142,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_a_module_silent_on_wayland_runs_both_cases_through_xwayland(self):
         result = {}
-        _, world, _ = run_world({"sound-silent-on-wayland"}, results=result, gate="sound-feedback")
+        _, world, _ = run_world({"sound-silent-on-wayland"}, results=result)
         self.assertEqual(world.sound_plays, [("present", "wayland"), ("present", "x11"), ("absent", "x11")])
         self.assertIs(result["passed"], True)
         self.assertIn("x11", result["detail"])

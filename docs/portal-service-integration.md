@@ -224,7 +224,11 @@ env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK
 compositor and GTK shell against the installed GNOME 51 portal frontend,
 backend and Nautilus in a container. It covers consent Cancel/Share, frame
 consumption, owner Close, disconnect and lock revocation, and forged-name
-denial. Its driver needs an unpacked Arch package and podman:
+denial. A second image replaces the backend with xdg-desktop-portal-gnome 52,
+built from the `main` commit pinned in
+`tests/portal-reference/Containerfile.gnome52`, and `V-PORTAL52-SCREENCAST`
+checks that a consented cast's `pipewire-serial` is its node's
+`object.serial`. Its driver needs an unpacked Arch package and podman:
 
 ```sh
 scripts/tuna-portal-security --candidate DIR --out DIR
