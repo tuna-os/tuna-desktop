@@ -88,12 +88,14 @@ run by itself, so labelling never cancels a run in progress.
 | `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
-| GitHub-hosted, always | arch-package, nix-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
 - **arch-package** is a `container:` job; the runner needs a Docker daemon
   to start the job container, and a daemon needs a privileged pod.
+- **fedora-package** is a `container:` job (`quay.io/fedora/fedora:45`), so it needs a Docker daemon
+  like arch-package.
 - **nix-package** installs Nix, which creates `/nix` and its build users as
   root.
 - **drm-smoke** loads `vkms` (and may install its kernel modules) into the

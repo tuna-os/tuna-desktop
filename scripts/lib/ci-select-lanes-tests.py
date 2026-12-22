@@ -124,6 +124,26 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("flake.nix", "flake.lock", run=run), ["nix-package"])
         self.assertNotIn("nix-package", m.ROTATION)
 
+    def test_the_copr_spec_runs_the_fedora_package_lane(self):
+        # #1365: the spec is built into an RPM only by fedora-package.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("packaging/copr/tuna-desktop.spec", run=run), ["fedora-package"])
+        self.assertNotIn("fedora-package", m.ROTATION)
+
+    def test_the_fedora_package_job_proves_the_installed_rpm(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  fedora-package:\n", 1)[1].split("\n  marlin-image:\n", 1)[0]
+        self.assertIn("TUNA_PROOF_BIN_DIR: /usr/bin", job)
+        self.assertIn("scripts/tuna-gtk-shell-proof --smoke-only --artifacts fedora-package-artifacts", job)
+        self.assertIn("dnf -y builddep", job)
+        self.assertNotIn("--nodeps", job)
+        self.assertNotIn("--skip-broken", job)
+        # Fedora 45's dnf is dnf5: builddep comes from dnf5-plugins. A tool
+        # Fedora does not package must fail the lane, not skip a gate.
+        self.assertIn("dnf5-plugins", job)
+        self.assertNotIn("--skip-unavailable", job)
+        self.assertIn("fedora-package", ci.split("\n  ci-gate:", 1)[1].split("\n    steps:", 1)[0])
+
     def test_docs_only_runs_no_lane(self):
         self.assertEqual(pr("README.md", "docs/perf/x.md", ".github/workflows/fuzz.yml",
                             "scripts/lib/ledger-tests.py", "fuzz/Cargo.toml"), [])
@@ -180,6 +200,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
         for path in ("crates/compositor/src/dnd_overview.rs",
                      "crates/compositor/src/runtime.rs",
+                     "crates/compositor/src/windows/mosaic.rs",
                      "crates/compositor/tests/data_device.rs"):
             self.assertIn("desktop-proofs", pr(path), path)
         # The vkms gates (D-*) live in the DRM smoke; its qualification
@@ -620,6 +641,16 @@ class Selection(unittest.TestCase):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
 
+    def test_the_cursor_plane_always_runs_drm_smoke(self):
+        # #1931: D-CURSOR-PLANE is the only proof against a kernel. The
+        # rest of drm/ still reaches drm-smoke by rotation alone.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/cursor_plane.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+            self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
+                             ["drm-smoke", "arch-package", "marlin-vm"], run)
+
     def test_touchpad_gestures_always_run_drm_smoke(self):
         # P-IN-02: D-TOUCHPAD-SWIPE is the only real-libinput proof of the
         # touchpad gestures. Its GTK client runs that lane alone; the
@@ -627,9 +658,10 @@ class Selection(unittest.TestCase):
         for run in range(len(m.ROTATION)):
             self.assertEqual(pr("scripts/lib/tuna-touchpad-client.py", run=run),
                              ["drm-smoke", "arch-package", "marlin-vm"], run)
-            lanes = pr("crates/compositor/src/touchpad_swipe.rs", run=run)
-            self.assertIn("drm-smoke", lanes, run)
-            self.assertTrue(set(m.CORE) <= set(lanes), run)
+            for tracker in ("touchpad_swipe", "workspace_slide"):
+                lanes = pr(f"crates/compositor/src/{tracker}.rs", run=run)
+                self.assertIn("drm-smoke", lanes, (tracker, run))
+                self.assertTrue(set(m.CORE) <= set(lanes), (tracker, run))
     def test_native_desktop_driver_runs_the_vm_lane_that_drives_it(self):
         # #1013: a shared-driver change runs the VM lane whose autotz profile
         # drives it, not whatever slice the rotation picks.
