@@ -46,8 +46,7 @@ jobs:
         run: |
           . /etc/os-release
           echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
-      # ci.yml's debug-build cache, restored only: these four crates' few
-      # dependencies must not become the entry check restores.
+      # ci.yml's drm-smoke cache, restored only.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: rust-stable-${{ steps.cache-platform.outputs.distro }}

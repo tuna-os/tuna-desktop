@@ -1410,7 +1410,8 @@ class RustCaches(unittest.TestCase):
             self.assertNotIn("key", with_, name)
 
     def test_only_main_saves(self):
-        allowed = {"false", "${{ %s }}" % self.MAIN, "${{ matrix.shard == 1 && %s }}" % self.MAIN}
+        allowed = {"false", "${{ %s }}" % self.MAIN, "${{ matrix.shard == 1 && %s }}" % self.MAIN,
+                   "${{ matrix.target == 'control_frame' && %s }}" % self.MAIN}
         for name, (_, _, with_) in self.caches.items():
             self.assertIn(with_.get("save-if"), allowed, name)
 
@@ -1418,9 +1419,28 @@ class RustCaches(unittest.TestCase):
         sharing = {name for name, (_, _, with_) in self.caches.items() if with_["shared-key"] == self.STABLE}
         self.assertEqual(sharing, {"ci/check", "ci/drm-smoke", "ci/hotplug", "ci/orca-speech",
                                    "stress/churn", "stress/hotplug", "visual-capture/build"})
-        # A four-crate build that saved first would leave check without the
-        # rest of the workspace's dependencies.
-        self.assertEqual(self.caches["visual-capture/build"][2]["save-if"], "false")
+
+    def test_one_job_saves_each_entry(self):
+        # Jobs sharing an entry build different crates, and the first to save
+        # wins until Cargo.lock changes: a second saver could leave the others
+        # rebuilding what it skipped on every run.
+        savers, users = {}, {}
+        for name, (job, _, with_) in self.caches.items():
+            # ubuntu-latest is 26.04 (ci.yml's runner-24 comment).
+            distros = set(re.findall(r"\d\d\.\d\d", job["runs-on"].replace("ubuntu-latest", "ubuntu-26.04")))
+            self.assertEqual(len(distros), 1, name)
+            entry = (with_["shared-key"], *distros)
+            users.setdefault(entry, []).append(name)
+            if with_["save-if"] != "false":
+                savers.setdefault(entry, []).append(name)
+                if "matrix" in job.get("strategy", {}):
+                    self.assertIn("matrix.", with_["save-if"], f"every leg of {name} saves {entry}")
+        for entry, names in users.items():
+            self.assertEqual(len(savers.get(entry, [])), 1, f"{entry}: used by {names}, saved by {savers.get(entry)}")
+        # drm-smoke builds every dependency the other 26.04 debug builds need,
+        # but for a few of the greeter's in orca-speech.
+        self.assertEqual(savers[(self.STABLE, "26.04")], ["ci/drm-smoke"])
+        self.assertEqual(savers[(self.STABLE, "24.04")], ["ci/check"])
 
     def test_jobs_sharing_a_key_can_restore_each_others_entry(self):
         # The entry also depends on the cached paths, the toolchain and the
