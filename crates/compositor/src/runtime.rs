@@ -1847,20 +1847,23 @@ impl Runtime {
         let mut state = state;
         {
             use smithay::backend::renderer::ImportDma;
-            let (formats, main_device): (Vec<_>, _) = match &mut backend {
+            let (formats, main_device, import_check): (Vec<_>, _, _) = match &mut backend {
                 Backend::Winit(winit) => {
                     let renderer = winit.renderer();
                     (
                         renderer.dmabuf_formats().into_iter().collect(),
                         crate::protocols::renderer_main_device(renderer),
+                        crate::protocols::renderer_import_check(renderer),
                     )
                 }
                 #[cfg(feature = "drm")]
                 Backend::Drm(drm) => (
                     drm.renderer.dmabuf_formats().into_iter().collect(),
                     crate::protocols::renderer_main_device(&drm.renderer),
+                    crate::protocols::renderer_import_check(&drm.renderer),
                 ),
             };
+            state.set_dmabuf_import_check(import_check);
             state.enable_dmabuf(formats, main_device);
             #[cfg(feature = "drm")]
             state.enable_explicit_sync(match &mut backend {
