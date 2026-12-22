@@ -11961,3 +11961,50 @@ fn mosaic_lets_a_springing_window_go_when_grabbed() {
         .pointer_motion(&mut f.comp.state, (at.0 + 40.0, at.1 + 30.0).into(), 3);
     assert_eq!(drawn(&f, f.id_a).loc - mid.loc, (40, 30).into());
 }
+
+/// A window hidden on its way lands (#2035): nothing unseen keeps the
+/// frame loop awake, and it comes back in its place.
+#[test]
+fn mosaic_lands_a_window_that_is_hidden() {
+    use tuna_shell_control::WindowAction;
+    let springing = || {
+        let mut f = mosaic_row();
+        assert!(f.manager.resize_window(f.id_b, 700, 200));
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.step_mosaic(0.0);
+        assert!(f.manager.step_mosaic(0.05));
+        for id in [f.id_a, f.id_b] {
+            assert_ne!(f.manager.render_geometry(id), f.manager.geometry(id));
+        }
+        f
+    };
+
+    // Minimized: beta, still shown, springs on.
+    let mut f = springing();
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+    assert_ne!(Some(drawn(&f, f.id_b)), f.manager.geometry(f.id_b));
+    assert!(f.manager.mosaic_animating());
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+
+    // Show Desktop hides both: nothing is left to animate.
+    let mut f = springing();
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, 0, WindowAction::ToggleShowDesktop));
+    assert!(!f.manager.mosaic_animating());
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, 0, WindowAction::ToggleShowDesktop));
+    for id in [f.id_a, f.id_b] {
+        assert_eq!(f.manager.render_geometry(id), f.manager.geometry(id));
+    }
+
+    // Moved to a workspace out of view: the next frame lands it.
+    let mut f = springing();
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_a, 1));
+    assert!(f.manager.step_mosaic(0.01));
+    assert_eq!(Some(drawn(&f, f.id_a)), f.manager.geometry(f.id_a));
+    assert_ne!(Some(drawn(&f, f.id_b)), f.manager.geometry(f.id_b));
+}

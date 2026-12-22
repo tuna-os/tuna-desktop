@@ -48,7 +48,7 @@
 //!   output keeps its order, so its windows return to their places when it
 //!   is plugged back in.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use smithay::utils::{IsAlive, Logical, Rectangle, Size};
@@ -362,17 +362,19 @@ impl WindowManager {
 
     /// Advance the springs `dt` seconds, once per frame; true while any
     /// window is still short of its place. A spring whose target changed
-    /// restarts from where the window is drawn, at its current speed.
+    /// restarts from where the window is drawn, at its current speed. A
+    /// window out of view lands: nothing unseen keeps frames coming.
     pub fn step_mosaic(&mut self, dt: f64) -> bool {
         if self.mosaic.springs.is_empty() {
             return false;
         }
         let animate = self.animations_enabled && self.mode != SessionMode::Scroll;
+        let shown: HashSet<u64> = self.render_entries().iter().map(|e| e.0).collect();
         let windows = &self.windows;
         self.mosaic.springs.retain(|id, spring| {
             let Some(window) = windows
                 .get(id)
-                .filter(|w| animate && w.layout == WindowLayout::Floating)
+                .filter(|w| animate && w.layout == WindowLayout::Floating && shown.contains(id))
             else {
                 return false;
             };

@@ -7651,6 +7651,7 @@ impl WindowManager {
             return true;
         }
         window.minimized = true;
+        self.mosaic_land(id);
         if self
             .model
             .focused()
@@ -7853,6 +7854,7 @@ impl WindowManager {
             if let Some(window) = self.windows.get_mut(id) {
                 window.minimized = true;
             }
+            self.mosaic_land(*id);
         }
         self.sync_x11_iconic();
         self.apply_focus(state, None);

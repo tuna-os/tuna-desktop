@@ -128,7 +128,7 @@ def stop(proc):
             proc.wait()
 
 
-def wait(check, label, timeout=30):
+def wait(check, label, timeout=30, poll=.05):
     global last_state
     end = time.monotonic() + timeout
     last = None
@@ -142,7 +142,7 @@ def wait(check, label, timeout=30):
                 return data
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             pass
-        time.sleep(.05)
+        time.sleep(poll)
     if last is not None:
         (art / f"{label}-timeout.json").write_text(json.dumps(last, indent=2))
     raise AssertionError(f"timed out: {label}; see {art}")
@@ -468,8 +468,8 @@ try:
     wait(lambda d: not d["windows"], "empty-motion")
 
     def close_beside(label):
-        """The states of the window left, at rest before and after the close,
-        and one state read while it was drawn on its way, if any was."""
+        """The window left: its place before and after the close, the frames
+        that drew it on its way, and every rectangle read meanwhile."""
         clients["Mike"] = open_window("Mike", (400, 320), colors[0], fixed=True)
         wait(settled(1), f"{label}-one")
         clients["November"] = open_window("November", (500, 320), colors[1], fixed=True)
@@ -485,7 +485,8 @@ try:
             if str(mike) in d["mosaic"]["drawn"]:
                 seen.append(d["mosaic"]["drawn"][str(mike)])
             return settled(1)(d) and rects(d)[mike] != rects(two)[mike] and rest(d)
-        one = wait(landed, f"{label}-landed")
+        # The spring lasts about 0.4 s: read every state published in it.
+        one = wait(landed, f"{label}-landed", poll=.005)
         time.sleep(1)
         one = wait(lambda d: settled(1)(d) and rest(d) and rects(d)[mike] == rects(one)[mike], f"{label}-one-left")
         stop(clients.pop("Mike"))
@@ -498,7 +499,10 @@ try:
     assert frames > 1, f"the window moved {old} -> {new} in {frames} spring frames"
     low, high = sorted((old[0], new[0]))
     assert all(low <= r[0] <= high for r in seen), f"drawn at {seen}, outside {old} -> {new}"
-    results.append(f"G-MOSAIC-ANIMATE pass the window left springs {old} -> {new} over {frames} frames")
+    between = [r for r in seen if low < r[0] < high]
+    assert between, f"never drawn between {old} and {new}, only at {seen}"
+    results.append(f"G-MOSAIC-ANIMATE pass the window left springs {old} -> {new} over {frames} frames, "
+                   f"read at {between[0]} on the way")
 
     snapped = []
     for schema, key, value, back, policy in (

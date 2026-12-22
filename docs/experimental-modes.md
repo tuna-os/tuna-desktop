@@ -210,6 +210,8 @@ hits it, trails behind.
   changes.
 - A dialog moves with its parent.
 - A window grabbed on its way stops where it is drawn.
+- A window hidden on its way (minimized, by Show Desktop, or moved to a
+  workspace out of view) lands at once, and comes back in its place.
 - Under Reduced Motion, or with `enable-animations` off, windows snap.
 
 While the user moves or resizes a window with the pointer, Mosaic waits.
