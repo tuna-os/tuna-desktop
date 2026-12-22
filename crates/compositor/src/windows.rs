@@ -10004,6 +10004,7 @@ impl WindowManager {
     /// (`resources/default-config.kdl`): Super+wheel down/up focuses the
     /// workspace below/above (`cooldown-ms=150`), Super+wheel right/left
     /// and Super+Shift+wheel down/up focus the column to the right/left.
+    /// With Ctrl each moves the focused column there instead.
     /// Only a mouse wheel binds (niri's `WheelScroll*`, in value120 per
     /// detent; a high-resolution wheel fires once per whole detent), so
     /// touchpad and continuous scrolling always reach the client. True
@@ -10046,12 +10047,20 @@ impl WindowManager {
                 .is_some_and(|at| time.wrapping_sub(at) < Self::STRIP_WHEEL_COOLDOWN_MS);
             if !cooling {
                 self.strip_wheel_workspace_at = Some(time);
-                self.switch_relative_key(state, down.signum());
+                if self.modifiers.ctrl_held() {
+                    self.move_column_to_workspace(state, down.signum());
+                } else {
+                    self.switch_relative_key(state, down.signum());
+                }
             }
         }
         if columns != 0 {
-            self.cancel_strip_pointer(state);
-            self.focus_neighbor_in_strip(state, columns);
+            if self.modifiers.ctrl_held() {
+                self.move_focused_in_strip(state, columns);
+            } else {
+                self.cancel_strip_pointer(state);
+                self.focus_neighbor_in_strip(state, columns);
+            }
         }
         true
     }
@@ -10220,18 +10229,16 @@ impl WindowManager {
     /// columns. The windows must be exactly the strip's current ones.
     /// A window left alone in its column goes back to full height.
     fn write_strip_columns(&mut self, workspace: u32, columns: Vec<(u64, Vec<u64>)>) -> bool {
+        let members: HashSet<u64> = self
+            .strip_columns_on(workspace)
+            .into_iter()
+            .flat_map(|(_, members)| members)
+            .collect();
         let positions: Vec<usize> = self
             .stacking
             .iter()
             .enumerate()
-            .filter(|(_, id)| {
-                self.windows.contains_key(id)
-                    && !self.scroll_attached(**id)
-                    && self
-                        .model
-                        .window(**id)
-                        .is_some_and(|entry| entry.workspace == workspace)
-            })
+            .filter(|(_, id)| members.contains(id))
             .map(|(index, _)| index)
             .collect();
         let flat: Vec<u64> = columns
@@ -10510,10 +10517,10 @@ impl WindowManager {
         true
     }
 
-    /// Move the focused column one strip slot left/right (niri
-    /// `move-column-left/right`), following it with focus. Only the two
-    /// swapped columns change geometry; the rest of the strip is
-    /// untouched. False with no movable window.
+    /// Move the focused column `delta` strip slots right (left when
+    /// negative), clamped at the ends, following it with focus (niri
+    /// `move-column-left/right`, `move-column-to-first/last`). The columns
+    /// it passes keep their order. False with no movable window.
     fn move_focused_in_strip(&mut self, state: &mut State, delta: i32) -> bool {
         self.cancel_strip_pointer(state);
         let Some(focused) = self.model.focused() else {
@@ -10538,8 +10545,86 @@ impl WindowManager {
         if other == column {
             return true;
         }
-        columns.swap(column, other);
+        let moved = columns.remove(column);
+        columns.insert(other, moved);
         self.finish_strip_change(state, active, columns)
+    }
+
+    /// Move the focused column, its windows and their dialogs together,
+    /// to the workspace above/below (negative/positive delta) and follow
+    /// it (niri `move-column-to-workspace-up/down`). It lands right of the
+    /// column focused last there, itself or through a dialog. False with
+    /// no column, or no workspace that way.
+    fn move_column_to_workspace(&mut self, state: &mut State, delta: i32) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some(focused) = self.model.focused() else {
+            return false;
+        };
+        let current = self.model.active_workspace();
+        let mut columns = self.strip_columns_on(current);
+        let Some((index, _)) = Self::strip_locate(&columns, self.strip_anchor(focused)) else {
+            return false;
+        };
+        let Some(target) = current.checked_add_signed(delta) else {
+            return false;
+        };
+        let (column, mut moved) = columns.remove(index);
+        // Read the dialogs before the first window moves: one is attached
+        // only while its parent is on the same workspace.
+        let family: Vec<u64> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| {
+                moved.contains(&self.strip_anchor(*id))
+                    && self
+                        .model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace == current)
+            })
+            .collect();
+        for id in family {
+            // Refused only for a workspace past a fixed count, so for the
+            // first window or for none.
+            if !self.model.update(
+                id,
+                WindowUpdate {
+                    workspace: Some(target),
+                    ..Default::default()
+                },
+            ) {
+                return false;
+            }
+        }
+        if !self.activate_workspace(target) {
+            return false;
+        }
+        // Read the target's columns only now: a dialog that was a column of
+        // its own on either workspace floats once its parent is there too.
+        moved.retain(|id| !self.scroll_attached(*id));
+        let mut arranged = self.strip_columns_on(target);
+        for (_, members) in &mut arranged {
+            members.retain(|id| !moved.contains(id));
+        }
+        arranged.retain(|(_, members)| !members.is_empty());
+        // The moved windows and their dialogs have no column in `arranged`,
+        // so this finds the column focused last before they came.
+        let slot = self
+            .focus_history
+            .iter()
+            .find_map(|id| Self::strip_locate(&arranged, self.strip_anchor(*id)))
+            .map_or(arranged.len(), |(last, _)| last + 1);
+        if !moved.is_empty() {
+            arranged.insert(slot, (column, moved));
+        }
+        if !self.write_strip_columns(target, arranged) {
+            return false;
+        }
+        self.sync_scroll_dialogs(state);
+        self.apply_focus(state, Some(focused));
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
     }
 
     /// Re-resolve every strip column (after slot moves, preset
@@ -13293,6 +13378,10 @@ impl WindowManager {
             // First and last column; the focus step clamps.
             HOME_KEYCODE | END_KEYCODE if !shift && !ctrl && !alt => {
                 self.focus_neighbor_in_strip(state, step * i32::from(u16::MAX));
+            }
+            // niri `move-column-to-first` / `move-column-to-last`.
+            HOME_KEYCODE | END_KEYCODE if ctrl && !shift && !alt => {
+                self.move_focused_in_strip(state, step * i32::from(u16::MAX));
             }
             I_KEYCODE if !shift && !ctrl && !alt => {
                 self.consume_into_column(state);
