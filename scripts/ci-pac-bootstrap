@@ -4,6 +4,7 @@
 #
 # Usage (as root, in the repository checkout):
 #   scripts/ci-pac-bootstrap COMMAND [ARG...]
+#   scripts/ci-pac-bootstrap --image     (build .tekton/ci-image only)
 #
 # The Pipelines-as-Code runs (.tekton/) use the stock image from the
 # cluster's registry cache instead of the node-local runner image, so a run
@@ -12,13 +13,18 @@
 # podman and gh excepted) with the .deb archives kept on the cache volume,
 # creates user `runner` (uid 1001, passwordless sudo) with the directories
 # systemd-logind would, installs rustup and the pinned sccache on the cache
-# volume once, and runs COMMAND as runner. Environment it relies on:
+# volume once, and runs COMMAND as runner.
+#
+# tuna-check runs in the image .tekton/ci-image builds with `--image`: the
+# packages and user `runner` are baked in, so a run finds every package
+# installed and skips apt (6-14 minutes per run, serialised by the apt
+# lock, on stock ubuntu:24.04). A package added since the image was built
+# is installed here as before. Environment it relies on:
 #   CI_PAC_CACHE   the cache volume (apt archives, rustup, cargo, tools)
 #   RUSTUP_HOME, CARGO_HOME   on the cache volume
 #   SCCACHE_VERSION, SCCACHE_SHA256   the pinned sccache release
 set -euo pipefail
 
-cache=${CI_PAC_CACHE:?}
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8
 containerfile=.github/runners/image/Containerfile
 # Not needed by the jobs run here, or from a third-party repository.
@@ -34,27 +40,59 @@ packages() {
         done
 }
 
-mkdir -p "$cache/apt/archives/partial" "$cache/locks"
-# Root (apt) and runner (rustup, cargo target slots) both take locks here.
-chmod 1777 "$cache/locks"
-(
-    flock 9
-    apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 update -qq
-    mapfile -t pkgs < <(packages)
-    apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 \
-        install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
-    # Keep the archive bounded: drop .debs no longer in the index.
-    apt-get -o Dir::Cache::archives="$cache/apt/archives" autoclean -qq
-) 9>"$cache/locks/apt.lock"
+# The runner image's packages that are not installed.
+missing() {
+    local installed
+    installed=" $(dpkg-query -W -f='${db:Status-Abbrev}|${Package}\n' 2>/dev/null |
+        awk -F'|' '$1 ~ /^ii/ { printf "%s ", $2 }') "
+    packages | while read -r name; do
+        [[ "$installed" == *" $name "* ]] || echo "$name"
+    done
+}
 
 # GitHub's images run jobs as `runner` (uid 1001) with passwordless sudo;
 # the stock image's `ubuntu` user holds uid 1000.
-if ! id runner >/dev/null 2>&1; then
-    useradd -m -u 1001 -s /bin/bash runner
-    echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner
-    echo 'Defaults env_keep += "DEBIAN_FRONTEND"' > /etc/sudoers.d/env_keep
-    chmod 0440 /etc/sudoers.d/runner /etc/sudoers.d/env_keep
+add_runner() {
+    if ! id runner >/dev/null 2>&1; then
+        useradd -m -u 1001 -s /bin/bash runner
+        echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner
+        echo 'Defaults env_keep += "DEBIAN_FRONTEND"' > /etc/sudoers.d/env_keep
+        chmod 0440 /etc/sudoers.d/runner /etc/sudoers.d/env_keep
+    fi
+}
+
+if [ "${1:-}" = --image ]; then
+    apt-get -o Acquire::Retries=3 update -qq
+    mapfile -t pkgs < <(packages)
+    apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends "${pkgs[@]}"
+    add_runner
+    rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+    # Every name must count as installed, or each run would fall back to apt.
+    left=$(missing)
+    [ -z "$left" ] || { echo "not installed: $left" >&2; exit 1; }
+    exit 0
 fi
+
+cache=${CI_PAC_CACHE:?}
+mkdir -p "$cache/apt/archives/partial" "$cache/locks"
+# Root (apt) and runner (rustup, cargo target slots) both take locks here.
+chmod 1777 "$cache/locks"
+mapfile -t pkgs < <(missing)
+if [ "${#pkgs[@]}" -eq 0 ]; then
+    echo "ci-pac-bootstrap: every runner-image package is installed; skipping apt"
+else
+    echo "ci-pac-bootstrap: installing ${#pkgs[@]} package(s)"
+    (
+        flock 9
+        apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 update -qq
+        apt-get -o Dir::Cache::archives="$cache/apt/archives" -o Acquire::Retries=3 \
+            install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
+        # Keep the archive bounded: drop .debs no longer in the index.
+        apt-get -o Dir::Cache::archives="$cache/apt/archives" autoclean -qq
+    ) 9>"$cache/locks/apt.lock"
+fi
+
+add_runner
 install -d -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
 install -d -m 0700 -o runner -g runner /run/user/1001
 chown runner:runner "$cache" "$PWD"

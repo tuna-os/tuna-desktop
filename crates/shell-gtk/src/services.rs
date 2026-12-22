@@ -363,6 +363,9 @@ pub struct Widgets {
     /// The sound output menu's rows and the slider's arrow opening it.
     pub sound_list: gtk::Box,
     pub sound_arrow: gtk::ToggleButton,
+    /// The microphone slider's input menu rows and the arrow opening it.
+    pub input_list: gtk::Box,
+    pub input_arrow: gtk::ToggleButton,
     pub brightness: gtk::Scale,
     pub brightness_controller: Rc<crate::brightness_service::Controller>,
 }
@@ -1045,6 +1048,23 @@ fn wpctl(args: &[&str], done: impl FnOnce(Option<String>) + 'static) {
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
+/// A quick-settings volume slider and the default node it drives
+/// (volume.js `OutputStreamSlider`, `InputStreamSlider`).
+#[derive(Clone, Copy, PartialEq)]
+enum VolumeSlider {
+    Output,
+    Microphone,
+}
+
+impl VolumeSlider {
+    fn node(self) -> &'static str {
+        match self {
+            Self::Output => SINK,
+            Self::Microphone => SOURCE,
+        }
+    }
+}
+
 /// pw-dump --monitor delivers node, metadata and device-route events on
 /// the GLib loop. Widget changes happen in that callback, before the next
 /// frame, without a status/volume subprocess round trip or polling timer.
@@ -1066,7 +1086,8 @@ struct AudioUi {
     last_unclassified_video_sources: RefCell<Vec<u64>>,
     queue: RefCell<crate::privacy::ActionQueue>,
     drain_pending: Cell<bool>,
-    feedback: RefCell<logic::VolumeFeedback>,
+    output_feedback: RefCell<logic::VolumeFeedback>,
+    mic_feedback: RefCell<logic::VolumeFeedback>,
 }
 
 /// Where pw-dump finds PipeWire, as libpipewire resolves it:
@@ -1188,26 +1209,61 @@ impl AudioUi {
         self.syncing.set(false);
     }
 
-    /// The output slider's drag ended: GNOME's `_notifyVolumeChange`.
-    fn volume_drag_end(&self) {
-        if self.feedback.borrow_mut().drag_end() {
-            if let Some((_, muted)) = self.last.borrow().sink {
-                crate::sound_feedback::volume(false, true, muted);
+    fn feedback(&self, slider: VolumeSlider) -> &RefCell<logic::VolumeFeedback> {
+        match slider {
+            VolumeSlider::Output => &self.output_feedback,
+            VolumeSlider::Microphone => &self.mic_feedback,
+        }
+    }
+
+    /// The last known level and mute of the slider's own stream.
+    fn level(&self, slider: VolumeSlider) -> Option<(f64, bool)> {
+        let last = self.last.borrow();
+        match slider {
+            VolumeSlider::Output => last.sink,
+            VolumeSlider::Microphone => last.source,
+        }
+    }
+
+    /// GNOME's `_notifyVolumeChange` for a slider's stream.
+    fn sound_slider(slider: VolumeSlider, muted: bool) {
+        let stream = match slider {
+            VolumeSlider::Output => crate::sound_feedback::Stream::Sink { muted },
+            VolumeSlider::Microphone => crate::sound_feedback::Stream::Source,
+        };
+        crate::sound_feedback::volume(stream, false, true);
+    }
+
+    /// A slider's drag ended.
+    fn slider_drag_end(&self, slider: VolumeSlider) {
+        if self.feedback(slider).borrow_mut().drag_end() {
+            if let Some((_, muted)) = self.level(slider) {
+                Self::sound_slider(slider, muted);
             }
         }
     }
 
-    /// One slider write to the sink landed (`muted`: the sink's state read
-    /// back, None when a step failed).
-    fn sink_write_landed(&self, in_drag: bool, changed: bool, muted: Option<bool>) {
-        let play = self.feedback.borrow_mut().write_finished(in_drag, changed);
+    /// One slider write landed (`muted`: its node's state read back, None
+    /// when a step failed).
+    fn slider_write_landed(
+        &self,
+        slider: VolumeSlider,
+        in_drag: bool,
+        changed: bool,
+        muted: Option<bool>,
+    ) {
+        let play = self
+            .feedback(slider)
+            .borrow_mut()
+            .write_finished(in_drag, changed);
         if let (true, Some(muted)) = (play, muted) {
-            crate::sound_feedback::volume(false, true, muted);
+            Self::sound_slider(slider, muted);
         }
     }
 
     fn update(self: &Rc<Self>, snapshot: crate::audio_state::Snapshot) {
         crate::sound_feedback::set_sink_running(snapshot.sink_running);
+        crate::sound_feedback::set_source_running(snapshot.source_running);
         crate::sound_feedback::set_own_playing(
             crate::sound_feedback::feedback_process_id()
                 .is_some_and(|pid| self.state.borrow().default_sink_has_running_process(pid)),
@@ -1273,7 +1329,70 @@ impl AudioUi {
             self.rebuild_outputs(&snapshot.outputs);
             self.publish_available_outputs(&snapshot.outputs);
         }
+        if snapshot.inputs != self.last.borrow().inputs {
+            self.rebuild_inputs(&snapshot.inputs);
+        }
         *self.last.borrow_mut() = snapshot;
+    }
+
+    /// Fill the sound input menu (the microphone slider's), as the output
+    /// menu is filled. The menu is offered with more than one input.
+    fn rebuild_inputs(self: &Rc<Self>, inputs: &[crate::audio_state::Output]) {
+        let w = &self.widgets;
+        while let Some(child) = w.input_list.first_child() {
+            w.input_list.remove(&child);
+        }
+        for input in inputs {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.append(&gtk::Image::from_icon_name(
+                "audio-input-microphone-symbolic",
+            ));
+            let label = gtk::Label::new(Some(&input.name));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&label);
+            let check = gtk::Image::from_icon_name("ornament-check-symbolic");
+            check.set_visible(input.selected);
+            row.append(&check);
+            let button = gtk::Button::builder().child(&row).build();
+            button.add_css_class("qs-menu-item");
+            button.update_property(&[gtk::accessible::Property::Label(&input.name)]);
+            let input = input.clone();
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |b| {
+                if let Some(popover) = b
+                    .ancestor(gtk::Popover::static_type())
+                    .and_downcast::<gtk::Popover>()
+                {
+                    popover.popdown();
+                }
+                // A source that vanished since the menu was built is a no-op.
+                let Some(ui) = weak.upgrade() else {
+                    return;
+                };
+                if !crate::audio_state::still_listed(&ui.last.borrow().inputs, &input) {
+                    return;
+                }
+                let source = input.sink.to_string();
+                if let (Some(device), Some((index, profile_device))) = (input.device, input.route) {
+                    let params =
+                        format!("{{ index: {index}, device: {profile_device}, save: true }}");
+                    audio_command(
+                        &["pw-cli", "set-param", &device.to_string(), "Route", &params],
+                        move |ok| {
+                            if ok {
+                                wpctl(&["set-default", &source], |_| {});
+                            }
+                        },
+                    );
+                } else {
+                    wpctl(&["set-default", &source], |_| {});
+                }
+            });
+            w.input_list.append(&button);
+        }
+        w.input_arrow.set_visible(inputs.len() > 1);
     }
 
     /// Fill the sound output menu: the outputs the user has not hidden
@@ -1579,6 +1698,87 @@ fn audio_command(args: &[&str], done: impl FnOnce(bool) + 'static) {
     });
 }
 
+/// `StreamSlider`: writes the level, mutes at zero and unmutes above it
+/// (`_sliderChanged`), and sounds the feedback.
+fn connect_volume_slider(ui: &Rc<AudioUi>, scale: &gtk::Scale, slider: VolumeSlider) {
+    let node = slider.node();
+    {
+        let ui = ui.clone();
+        scale.connect_value_changed(move |s| {
+            if ui.syncing.get() {
+                return;
+            }
+            let value = s.value();
+            let changed = ui
+                .level(slider)
+                .is_some_and(|(old, _)| (old - value).abs() > 0.01);
+            let mute = if value <= 0.0 { "1" } else { "0" };
+            let level = match slider {
+                VolumeSlider::Output => logic::wpctl_volume_arg_with_limit(
+                    value,
+                    crate::media_keys::output_limit(ui.sound.as_ref()),
+                ),
+                VolumeSlider::Microphone => logic::wpctl_volume_arg(value),
+            };
+            let in_drag = ui.feedback(slider).borrow_mut().write_started();
+            let ui = ui.clone();
+            let landed = move |muted: Option<bool>| {
+                ui.slider_write_landed(slider, in_drag, changed, muted);
+            };
+            crate::media_keys::wpctl(&["set-volume", node, &level], move |result| {
+                if result.is_none() {
+                    landed(None);
+                    return;
+                }
+                crate::media_keys::wpctl(&["set-mute", node, mute], move |result| {
+                    if result.is_none() {
+                        landed(None);
+                        return;
+                    }
+                    crate::media_keys::wpctl(&["get-volume", node], move |result| {
+                        landed(
+                            result
+                                .as_deref()
+                                .and_then(crate::media_keys::parse_volume)
+                                .map(|(_, muted)| muted),
+                        );
+                    });
+                });
+            });
+        });
+    }
+    // GNOME's slider emits drag-begin when the press is recognised, before
+    // the handle moves (js/ui/slider.js `_onPanBegin`); GtkRange moves the
+    // value from its own click gesture first, so the press is seen here in
+    // the capture phase.
+    let drag = gtk::EventControllerLegacy::new();
+    drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let weak = Rc::downgrade(ui);
+    drag.connect_event(move |_, event| {
+        if let Some(ui) = weak.upgrade() {
+            match event.event_type() {
+                gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin => {
+                    ui.feedback(slider).borrow_mut().drag_begin();
+                }
+                gtk::gdk::EventType::ButtonRelease
+                | gtk::gdk::EventType::TouchEnd
+                | gtk::gdk::EventType::TouchCancel => ui.slider_drag_end(slider),
+                _ => {}
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    scale.add_controller(drag);
+    // A drag the menu's closing cuts short still ends (slider.js ends its
+    // pan on a broken grab too).
+    let weak = Rc::downgrade(ui);
+    scale.connect_unmap(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.slider_drag_end(slider);
+        }
+    });
+}
+
 fn audio(w: &Rc<Widgets>) {
     // Hide initial default actors until the first complete graph arrives.
     if let Some(row) = w.volume.parent() {
@@ -1589,6 +1789,7 @@ fn audio(w: &Rc<Widgets>) {
     w.panel_mic.set_visible(false);
     w.panel_camera.set_visible(false);
     w.sound_arrow.set_visible(false);
+    w.input_arrow.set_visible(false);
     let ui = Rc::new(AudioUi {
         widgets: w.clone(),
         state: RefCell::default(),
@@ -1613,7 +1814,8 @@ fn audio(w: &Rc<Widgets>) {
         last_unclassified_video_sources: RefCell::default(),
         queue: RefCell::default(),
         drain_pending: Cell::new(false),
-        feedback: RefCell::default(),
+        output_feedback: RefCell::default(),
+        mic_feedback: RefCell::default(),
     });
     if let Some(privacy) = ui.privacy.as_ref() {
         let weak = Rc::downgrade(&ui);
@@ -1645,97 +1847,8 @@ fn audio(w: &Rc<Widgets>) {
             }
         });
     }
-    for (slider, node) in [(&w.volume, SINK), (&w.mic, SOURCE)] {
-        let ui = ui.clone();
-        slider.connect_value_changed(move |s| {
-            if !ui.syncing.get() {
-                let value = s.value();
-                let changed = ui
-                    .last
-                    .borrow()
-                    .sink
-                    .is_some_and(|(old, _)| (old - value).abs() > 0.01);
-                let muted = value <= 0.0;
-                let in_drag = (node == SINK).then(|| ui.feedback.borrow_mut().write_started());
-                let ui = ui.clone();
-                crate::media_keys::wpctl(
-                    &[
-                        "set-volume",
-                        node,
-                        &if node == SINK {
-                            logic::wpctl_volume_arg_with_limit(
-                                s.value(),
-                                crate::media_keys::output_limit(ui.sound.as_ref()),
-                            )
-                        } else {
-                            logic::wpctl_volume_arg(s.value())
-                        },
-                    ],
-                    move |result| {
-                        let Some(in_drag) = in_drag else {
-                            return;
-                        };
-                        let landed = move |muted: Option<bool>| {
-                            ui.sink_write_landed(in_drag, changed, muted);
-                        };
-                        if result.is_none() {
-                            landed(None);
-                            return;
-                        }
-                        crate::media_keys::wpctl(
-                            &["set-mute", SINK, if muted { "1" } else { "0" }],
-                            move |result| {
-                                if result.is_none() {
-                                    landed(None);
-                                    return;
-                                }
-                                crate::media_keys::wpctl(&["get-volume", SINK], move |result| {
-                                    landed(
-                                        result
-                                            .as_deref()
-                                            .and_then(crate::media_keys::parse_volume)
-                                            .map(|(_, muted)| muted),
-                                    );
-                                });
-                            },
-                        );
-                    },
-                );
-            }
-        });
-    }
-    // GNOME's slider emits drag-begin when the press is recognised, before
-    // the handle moves (js/ui/slider.js `_onPanBegin`); GtkRange moves the
-    // value from its own click gesture first, so the press is seen here in
-    // the capture phase.
-    {
-        let drag = gtk::EventControllerLegacy::new();
-        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(&ui);
-        drag.connect_event(move |_, event| {
-            if let Some(ui) = weak.upgrade() {
-                match event.event_type() {
-                    gtk::gdk::EventType::ButtonPress | gtk::gdk::EventType::TouchBegin => {
-                        ui.feedback.borrow_mut().drag_begin();
-                    }
-                    gtk::gdk::EventType::ButtonRelease
-                    | gtk::gdk::EventType::TouchEnd
-                    | gtk::gdk::EventType::TouchCancel => ui.volume_drag_end(),
-                    _ => {}
-                }
-            }
-            glib::Propagation::Proceed
-        });
-        w.volume.add_controller(drag);
-        // A drag the menu's closing cuts short still ends (slider.js ends
-        // its pan on a broken grab too).
-        let weak = Rc::downgrade(&ui);
-        w.volume.connect_unmap(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.volume_drag_end();
-            }
-        });
-    }
+    connect_volume_slider(&ui, &w.volume, VolumeSlider::Output);
+    connect_volume_slider(&ui, &w.mic, VolumeSlider::Microphone);
     w.mute
         .connect_clicked(|_| wpctl(&["set-mute", SINK, "toggle"], |_| {}));
     {
@@ -1892,6 +2005,19 @@ fn battery(conn: &gio::DBusConnection, w: &Rc<Widgets>) {
         let refresh = refresh.clone();
         gauge_settings.connect_changed(Some(crate::battery_gauge::KEY), move |_, _| refresh());
         std::mem::forget(gauge_settings);
+    }
+    if let Some(a11y) = crate::settings(crate::battery_gauge::A11Y_SCHEMA) {
+        if a11y
+            .settings_schema()
+            .is_some_and(|s| s.has_key(crate::battery_gauge::HIGH_CONTRAST_KEY))
+        {
+            let refresh = refresh.clone();
+            a11y.connect_changed(
+                Some(crate::battery_gauge::HIGH_CONTRAST_KEY),
+                move |_, _| refresh(),
+            );
+            std::mem::forget(a11y);
+        }
     }
     // UPower gone answers no properties: no battery, the power icon.
     watch_name(conn, NAME, move |_| refresh());

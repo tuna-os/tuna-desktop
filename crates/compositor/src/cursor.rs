@@ -651,6 +651,19 @@ impl Pointer {
         }
     }
 
+    /// The client cursor request that stays in force once pointer focus
+    /// may have moved. A request belongs to the focus it was made for
+    /// (wl_pointer.set_cursor is answered to an enter): a surface that
+    /// hid the cursor (a video player) must not leave it hidden over the
+    /// next surface, which has yet to answer its own enter (#1895).
+    pub fn status_after_focus(status: CursorImageStatus, focus_changed: bool) -> CursorImageStatus {
+        if focus_changed {
+            CursorImageStatus::default_named()
+        } else {
+            status
+        }
+    }
+
     /// The pointer on the lock screen (#1879): the lock client's own
     /// request once the pointer is on its surface, else the default
     /// arrow. Nothing from the session behind the lock shows over it: not
@@ -695,6 +708,41 @@ pub struct CursorElements {
     pub surface: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
     /// How many leading `images` are ripples rather than the pointer.
     pub ripples: usize,
+}
+
+impl CursorElements {
+    /// Leave the pointer out, for an output whose cursor plane shows it
+    /// (#1931). The ripples stay: they are drawn into the frame.
+    #[cfg(feature = "drm")]
+    pub(crate) fn remove_sprite(&mut self) {
+        self.images.truncate(self.ripples);
+        self.surface.clear();
+    }
+
+    /// Whether the pointer itself touches an output of `bounds` at `scale`.
+    #[cfg(feature = "drm")]
+    pub(crate) fn sprite_visible(&self, scale: f64, bounds: Rectangle<i32, Physical>) -> bool {
+        use smithay::backend::renderer::element::Element;
+        self.images
+            .iter()
+            .skip(self.ripples)
+            .any(|e| visible_geometry(e.geometry(1.0.into()), bounds))
+            || self
+                .surface
+                .iter()
+                .any(|e| visible_geometry(e.geometry(scale.into()), bounds))
+    }
+}
+
+/// The theme image an output at scale 1 shows, for its cursor plane.
+#[cfg(feature = "drm")]
+#[derive(Clone, Copy)]
+pub struct PlaneImage<'a> {
+    pub image: &'a CursorImage,
+    /// Frames in its animation, 1 for a still image.
+    pub frames: usize,
+    /// Drawn at its own pixel size, as a plane must show it.
+    pub unscaled: bool,
 }
 
 /// GNOME's cursor theme state and locate-pointer, owned by the runtime.
@@ -940,6 +988,23 @@ impl Cursor {
         self.sprite(renderer, what, hotspot, scale, now).0
     }
 
+    /// The theme image `what` shows at scale 1, for the cursor plane
+    /// (#1931); `None` for a hidden pointer or a client's surface.
+    #[cfg(feature = "drm")]
+    pub(crate) fn plane_image(&mut self, what: &Pointer) -> Option<PlaneImage<'_>> {
+        let Pointer::Named(icon, _) = what else {
+            return None;
+        };
+        let size = self.size;
+        let loaded = self.loaded(*icon, 1.0);
+        let image = &loaded.frames.first()?.image;
+        Some(PlaneImage {
+            image,
+            frames: loaded.frames.len(),
+            unscaled: image.nominal == size,
+        })
+    }
+
     /// The logical size of the pointer image last shown, for the
     /// magnifier's push tracking (GNOME's `_mouseSourceActor` size).
     pub fn sprite_logical(&self) -> Option<(f64, f64)> {
@@ -1174,23 +1239,43 @@ impl Cursor {
     }
 }
 
+fn with_tint(
+    frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
+    draw: impl FnOnce(
+        &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
+    ) -> Result<(), smithay::backend::renderer::gles::GlesError>,
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    if let Some(tint) = tint {
+        frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+    }
+    let result = draw(frame);
+    if tint.is_some() {
+        frame.clear_tex_program_override();
+    }
+    result
+}
+
 /// Draw one output's cursor elements over the finished scene: the
 /// ripples and theme images at physical scale, a client surface at the
-/// output `scale`.
+/// output `scale`. `tint` applies Night Light's gains on GL-tint outputs.
 pub fn draw(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     elements: &CursorElements,
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use smithay::backend::renderer::utils::draw_render_elements;
-    if !elements.images.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, &elements.images, damage)?;
-    }
-    if !elements.surface.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
-    }
-    Ok(())
+    with_tint(frame, tint, |frame| {
+        if !elements.images.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, &elements.images, damage)?;
+        }
+        if !elements.surface.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
+        }
+        Ok(())
+    })
 }
 
 /// Only the locate-pointer ripples. Under the screen magnifier (#349)
@@ -1200,11 +1285,15 @@ pub fn draw_ripples(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     elements: &CursorElements,
     damage: &[Rectangle<i32, Physical>],
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use smithay::backend::renderer::utils::draw_render_elements;
     let ripples = &elements.images[..elements.ripples.min(elements.images.len())];
     if !ripples.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, ripples, damage)?;
+        with_tint(frame, tint, |frame| {
+            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, ripples, damage)?;
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -1216,16 +1305,19 @@ pub fn draw_sprite(
     elements: &CursorElements,
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
+    tint: Option<&crate::wellbeing_effects::FrameColor>,
 ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
     use smithay::backend::renderer::utils::draw_render_elements;
     let sprite = &elements.images[elements.ripples.min(elements.images.len())..];
-    if !sprite.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, sprite, damage)?;
-    }
-    if !elements.surface.is_empty() {
-        draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
-    }
-    Ok(())
+    with_tint(frame, tint, |frame| {
+        if !sprite.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, 1.0, sprite, damage)?;
+        }
+        if !elements.surface.is_empty() {
+            draw_render_elements::<GlesRenderer, _, _>(frame, scale, &elements.surface, damage)?;
+        }
+        Ok(())
+    })
 }
 
 /// The cursor's passes for the native backend's repaint signature and
@@ -1282,7 +1374,6 @@ fn visible_geometry(geometry: Rectangle<i32, Physical>, bounds: Rectangle<i32, P
 }
 
 /// A cursor surface's logical size and its buffer's pixel size.
-#[allow(clippy::type_complexity)]
 fn surface_size(surface: &WlSurface) -> Option<((f64, f64), (u32, u32))> {
     smithay::wayland::compositor::with_states(surface, |states| {
         let data = states
@@ -2133,6 +2224,106 @@ mod tests {
         assert_eq!(image(48, 48).logical(48).0, (48.0, 48.0));
     }
 
+    /// The image the cursor plane gets (#1931) is the theme's, and one it
+    /// cannot show as it is (scaled, animated) is reported as such.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn the_cursor_plane_gets_theme_images_and_knows_when_they_are_scaled() {
+        let root = tempfile::tempdir().unwrap();
+        theme(root.path(), "Plane", None, &["default"]);
+        // Two images of one nominal size are an animation's frames.
+        std::fs::write(
+            root.path().join("Plane/cursors/wait"),
+            xcursor_file(&[(24, 24), (24, 24)]),
+        )
+        .unwrap();
+        let mut cursor = Cursor::new();
+        cursor.dirs = vec![root.path().into()];
+        cursor.chain = vec!["Plane".into()];
+        let arrow = Pointer::Named(CursorIcon::Default, "default");
+        for size in [24, 48] {
+            cursor.size = size;
+            cursor.clear_cache();
+            let plane = cursor.plane_image(&arrow).unwrap();
+            assert_eq!((plane.frames, plane.unscaled), (1, true), "{size}");
+            assert_eq!((plane.image.width, plane.image.height), (size, size));
+            assert_eq!(
+                plane.image.hotspot,
+                (f64::from(size / 4), f64::from(size / 8))
+            );
+            let pixels = [0x30, 0x20, 0x10, 0xff].repeat((size * size) as usize);
+            assert!(plane.image.pixels == pixels, "{size}: not the theme's");
+        }
+        // A size the theme lacks is drawn scaled, which no plane can do.
+        cursor.size = 31;
+        cursor.clear_cache();
+        assert!(!cursor.plane_image(&arrow).unwrap().unscaled);
+        cursor.size = 24;
+        cursor.clear_cache();
+        let wait = Pointer::Named(CursorIcon::Wait, "client");
+        assert_eq!(cursor.plane_image(&wait).unwrap().frames, 2);
+        assert!(cursor.plane_image(&Pointer::Hidden).is_none());
+    }
+
+    /// With the pointer on the cursor plane (#1931) its frame loses the
+    /// sprite and only the sprite; the ripples never count as the pointer.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn the_cursor_plane_takes_the_sprite_out_of_the_frame_but_not_the_ripples() {
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+        use smithay::backend::renderer::element::Element;
+
+        let renderer = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }
+            .and_then(|display| EGLContext::new(&display))
+            .ok()
+            .and_then(|context| unsafe { GlesRenderer::new(context) }.ok());
+        let Some(mut renderer) = renderer else {
+            eprintln!("cursor plane sprite test skipped: no surfaceless GLES");
+            return;
+        };
+        let buffer = MemoryRenderBuffer::from_slice(
+            &[255; 4 * 4 * 4],
+            Fourcc::Argb8888,
+            (4, 4),
+            1,
+            Transform::Normal,
+            None,
+        );
+        let mut at = |x: f64| {
+            MemoryRenderBufferRenderElement::from_buffer(
+                &mut renderer,
+                (x, 0.0),
+                &buffer,
+                None,
+                None,
+                None,
+                Kind::Cursor,
+            )
+            .expect("cursor element")
+        };
+        let bounds = Rectangle::from_size((20, 20).into());
+        let mut elements = CursorElements {
+            images: vec![at(1.0), at(10.0)],
+            surface: Vec::new(),
+            ripples: 1,
+        };
+        assert!(elements.sprite_visible(1.0, bounds));
+        elements.remove_sprite();
+        let left: Vec<_> = elements
+            .images
+            .iter()
+            .map(|e| e.geometry(1.0.into()).loc.x)
+            .collect();
+        assert_eq!(left, [1], "the ripple alone stays");
+        assert!(!elements.sprite_visible(1.0, bounds), "a ripple counted");
+        // Straddling the edge still shows; wholly past it does not.
+        for (x, visible) in [(-3.0, true), (19.0, true), (-4.0, false), (20.0, false)] {
+            elements.images = vec![at(1.0), at(x)];
+            assert_eq!(elements.sprite_visible(1.0, bounds), visible, "{x}");
+        }
+    }
+
     #[test]
     fn shapes_map_to_theme_names_mutter_uses() {
         assert_eq!(
@@ -2167,6 +2358,20 @@ mod tests {
         assert_eq!(
             Pointer::resolve(&CursorImageStatus::Hidden, None, true),
             Pointer::Hidden
+        );
+    }
+
+    /// #1895: a player's hidden cursor request ends with its focus, so
+    /// the next surface (or the same one re-entered) shows the arrow
+    /// until it asks otherwise, while motion within one focus keeps it.
+    #[test]
+    fn hidden_request_does_not_outlive_pointer_focus() {
+        let kept = Pointer::status_after_focus(CursorImageStatus::Hidden, false);
+        assert_eq!(Pointer::resolve(&kept, None, true), Pointer::Hidden);
+        let moved = Pointer::status_after_focus(CursorImageStatus::Hidden, true);
+        assert_eq!(
+            Pointer::resolve(&moved, None, true),
+            Pointer::Named(CursorIcon::Default, "client")
         );
     }
 
@@ -2444,5 +2649,131 @@ mod tests {
             "30% opacity in the middle"
         );
         assert_eq!(&disc[..4], &[0, 0, 0, 0], "corners are clear");
+    }
+
+    #[cfg(feature = "drm")]
+    #[test]
+    fn night_light_tint_warms_cursor_and_ignores_wellbeing() {
+        use smithay::backend::egl::native::EGLSurfacelessDisplay;
+        use smithay::backend::egl::{EGLContext, EGLDisplay};
+        use smithay::backend::renderer::gles::GlesTexture;
+        use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
+        use smithay::utils::{Buffer, Size};
+
+        let Ok(display) = (unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }) else {
+            eprintln!("cursor night light GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let Ok(context) = EGLContext::new(&display) else {
+            eprintln!("cursor night light GL test skipped: no EGL context");
+            return;
+        };
+        let Ok(mut renderer) = (unsafe { GlesRenderer::new(context) }) else {
+            eprintln!("cursor night light GL test skipped: no GlesRenderer");
+            return;
+        };
+
+        assert!(crate::wellbeing_effects::FrameColor::night_light(&mut renderer, None).is_none());
+
+        let render_cursor =
+            |renderer: &mut GlesRenderer,
+             bgra: [u8; 4],
+             tint: Option<&crate::wellbeing_effects::FrameColor>| {
+                let mut pixels = Vec::with_capacity(4 * 4 * 4);
+                for _ in 0..16 {
+                    pixels.extend_from_slice(&bgra);
+                }
+                let buf = MemoryRenderBuffer::from_slice(
+                    &pixels,
+                    Fourcc::Argb8888,
+                    (4, 4),
+                    1,
+                    Transform::Normal,
+                    None,
+                );
+                let element = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    (0.0, 0.0),
+                    &buf,
+                    None,
+                    Some(Rectangle::from_size((4.0, 4.0).into())),
+                    Some((4, 4).into()),
+                    Kind::Cursor,
+                )
+                .expect("cursor element");
+                let elements = CursorElements {
+                    images: vec![element],
+                    ripples: 0,
+                    surface: Vec::new(),
+                };
+                let buf_size: Size<i32, Buffer> = (4, 4).into();
+                let out_size: Size<i32, Physical> = (4, 4).into();
+                let full = Rectangle::from_size(out_size);
+                let mut target: GlesTexture = renderer
+                    .create_buffer(Fourcc::Abgr8888, buf_size)
+                    .expect("output texture");
+                let mut bound = renderer.bind(&mut target).expect("bind");
+                {
+                    let mut frame = renderer
+                        .render(&mut bound, out_size, Transform::Normal)
+                        .expect("frame");
+                    frame
+                        .clear(Color32F::new(0.0, 0.0, 0.0, 1.0), &[full])
+                        .expect("clear");
+                    draw(&mut frame, &elements, 1.0, &[full], tint).expect("draw cursor");
+                    let _ = frame.finish().expect("finish");
+                }
+                let mapping = renderer
+                    .copy_framebuffer(&bound, Rectangle::from_size(buf_size), Fourcc::Abgr8888)
+                    .expect("copy");
+                let bytes = renderer.map_texture(&mapping).expect("map");
+                // Sample interior texel (1, 1).
+                let at = (4 + 1) * 4;
+                [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
+            };
+
+        // Untinted (Night Light off or CRTC handles white point): exact pixel preserved.
+        assert_eq!(
+            render_cursor(&mut renderer, [255, 255, 255, 255], None),
+            [255, 255, 255, 255]
+        );
+
+        // GL-tint path at 2700 K: white and chromatic cursors warm by colord blackbody gains
+        // without wellbeing desaturation.
+        let gains = crate::night_light::temperature_to_gains(2700);
+        let tint = crate::wellbeing_effects::FrameColor::night_light(&mut renderer, Some(gains))
+            .expect("night light FrameColor");
+        let warm_white = render_cursor(&mut renderer, [255, 255, 255, 255], Some(&tint));
+        assert!(
+            (i32::from(warm_white[0]) - 255).abs() <= 2,
+            "{warm_white:?}"
+        );
+        assert!(
+            (i32::from(warm_white[1]) - (255.0 * gains.green).round() as i32).abs() <= 2,
+            "{warm_white:?}"
+        );
+        assert!(
+            (i32::from(warm_white[2]) - (255.0 * gains.blue).round() as i32).abs() <= 2,
+            "{warm_white:?}"
+        );
+        assert_eq!(warm_white[3], 255);
+
+        // BGRA [36, 27, 224, 255] == RGB (224, 27, 36): stays chromatic (red > green > blue),
+        // never desaturated by wellbeing.
+        let warm_red = render_cursor(&mut renderer, [36, 27, 224, 255], Some(&tint));
+        assert!(
+            (i32::from(warm_red[0]) - (224.0 * gains.red).round() as i32).abs() <= 2,
+            "{warm_red:?}"
+        );
+        assert!(
+            (i32::from(warm_red[1]) - (27.0 * gains.green).round() as i32).abs() <= 2,
+            "{warm_red:?}"
+        );
+        assert!(
+            (i32::from(warm_red[2]) - (36.0 * gains.blue).round() as i32).abs() <= 2,
+            "{warm_red:?}"
+        );
+        drop(tint);
+        drop(renderer);
     }
 }

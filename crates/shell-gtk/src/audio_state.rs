@@ -34,7 +34,19 @@ pub struct Snapshot {
     pub sink: Option<(f64, bool)>,
     /// None until the default node reports a recognized playback state.
     pub sink_running: Option<bool>,
+    /// The same for the default source: an app records from it.
+    pub source_running: Option<bool>,
     pub outputs: Vec<Output>,
+    /// Input ports of every `Audio/Source`, as `outputs` is for sinks.
+    pub inputs: Vec<Output>,
+}
+
+/// Whether `pick` is still one of the live `inputs` (same source node and
+/// route). A choice made from a stale menu row is refused, not applied.
+pub fn still_listed(inputs: &[Output], pick: &Output) -> bool {
+    inputs
+        .iter()
+        .any(|i| i.sink == pick.sink && i.route == pick.route)
 }
 
 impl AudioState {
@@ -283,73 +295,95 @@ impl AudioState {
                 && props["node.name"].as_str() == default_source.as_deref()
             {
                 snapshot.source = node_level(object);
+                snapshot.source_running = node_running(object);
+            }
+            if class == "Audio/Source" {
+                snapshot
+                    .inputs
+                    .extend(self.ports(id, object, default_source.as_deref(), "Input"));
             }
             if class != "Audio/Sink" {
                 continue;
             }
             if is_default_sink {
                 snapshot.sink = node_level(object);
-                snapshot.sink_running = match object["info"]["state"].as_str() {
-                    Some("running") => Some(true),
-                    Some("idle" | "suspended") => Some(false),
-                    _ => None,
-                };
+                snapshot.sink_running = node_running(object);
             }
-            let name = props["node.description"]
-                .as_str()
-                .or_else(|| props["node.nick"].as_str())
-                .unwrap_or("Audio Output");
-            let device_id = number(&props["device.id"]);
-            let profile_device = number(&props["card.profile.device"]);
-            let mut routes = Vec::new();
-            if let (Some(device_id), Some(profile_device)) = (device_id, profile_device) {
-                if let Some(device) = self.objects.get(&device_id) {
-                    let params = &device["info"]["params"];
-                    for route in params["EnumRoute"].as_array().into_iter().flatten() {
-                        if route["direction"] != "Output"
-                            || route["available"] == "no"
-                            || !route["devices"].as_array().is_some_and(|ids| {
-                                ids.iter().any(|v| number(v) == Some(profile_device))
-                            })
-                        {
-                            continue;
-                        }
-                        let Some(index) = number(&route["index"]) else {
-                            continue;
-                        };
-                        let selected = is_default_sink
-                            && params["Route"].as_array().is_some_and(|r| {
-                                r.iter().any(|r| {
-                                    number(&r["index"]) == Some(index)
-                                        && number(&r["device"]) == Some(profile_device)
-                                })
-                            });
-                        let port = route["description"]
-                            .as_str()
-                            .or_else(|| route["name"].as_str())
-                            .unwrap_or("Output");
-                        routes.push(Output {
-                            sink: id,
-                            device: Some(device_id),
-                            route: Some((index, profile_device)),
-                            name: format!("{port} – {name}"),
-                            selected,
-                        });
-                    }
-                }
-            }
-            if routes.is_empty() {
-                routes.push(Output {
-                    sink: id,
-                    device: None,
-                    route: None,
-                    name: name.to_owned(),
-                    selected: is_default_sink,
-                });
-            }
-            snapshot.outputs.extend(routes);
+            snapshot
+                .outputs
+                .extend(self.ports(id, object, default_sink.as_deref(), "Output"));
         }
         snapshot
+    }
+
+    /// Ports of one sink or source node: one entry per available route of
+    /// its device in `direction`, or the bare node when it has none.
+    fn ports(
+        &self,
+        id: u64,
+        object: &Value,
+        default: Option<&str>,
+        direction: &str,
+    ) -> Vec<Output> {
+        let props = &object["info"]["props"];
+        let is_default = default.is_some() && props["node.name"].as_str() == default;
+        let name = props["node.description"]
+            .as_str()
+            .or_else(|| props["node.nick"].as_str())
+            .unwrap_or(if direction == "Input" {
+                "Audio Input"
+            } else {
+                "Audio Output"
+            });
+        let device_id = number(&props["device.id"]);
+        let profile_device = number(&props["card.profile.device"]);
+        let mut routes = Vec::new();
+        if let (Some(device_id), Some(profile_device)) = (device_id, profile_device) {
+            if let Some(device) = self.objects.get(&device_id) {
+                let params = &device["info"]["params"];
+                for route in params["EnumRoute"].as_array().into_iter().flatten() {
+                    if route["direction"] != direction
+                        || route["available"] == "no"
+                        || !route["devices"].as_array().is_some_and(|ids| {
+                            ids.iter().any(|v| number(v) == Some(profile_device))
+                        })
+                    {
+                        continue;
+                    }
+                    let Some(index) = number(&route["index"]) else {
+                        continue;
+                    };
+                    let selected = is_default
+                        && params["Route"].as_array().is_some_and(|r| {
+                            r.iter().any(|r| {
+                                number(&r["index"]) == Some(index)
+                                    && number(&r["device"]) == Some(profile_device)
+                            })
+                        });
+                    let port = route["description"]
+                        .as_str()
+                        .or_else(|| route["name"].as_str())
+                        .unwrap_or(direction);
+                    routes.push(Output {
+                        sink: id,
+                        device: Some(device_id),
+                        route: Some((index, profile_device)),
+                        name: format!("{port} – {name}"),
+                        selected,
+                    });
+                }
+            }
+        }
+        if routes.is_empty() {
+            routes.push(Output {
+                sink: id,
+                device: None,
+                route: None,
+                name: name.to_owned(),
+                selected: is_default,
+            });
+        }
+        routes
     }
 }
 
@@ -368,6 +402,14 @@ fn node_muted(node: &Value) -> bool {
         .and_then(|params| params.first())
         .and_then(|props| props["mute"].as_bool())
         .unwrap_or(false)
+}
+/// Whether a node is processing audio; None for any other state.
+fn node_running(node: &Value) -> Option<bool> {
+    match node["info"]["state"].as_str() {
+        Some("running") => Some(true),
+        Some("idle" | "suspended") => Some(false),
+        _ => None,
+    }
 }
 fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
@@ -464,6 +506,38 @@ mod tests {
         assert_eq!(state.snapshot().sink_running, None);
         feed(&mut state, json!([{"id":2,"info":null}]));
         assert_eq!(state.snapshot().sink_running, None);
+    }
+
+    #[test]
+    fn recording_state_follows_the_default_source() {
+        let metadata = |name: &str| json!({"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"subject":0,"key":"default.audio.source","value":{"name":name}}]});
+        let source = |id: u64, name: &str, state: &str| json!({"id":id,"info":{"state":state,"props":{"media.class":"Audio/Source","node.name":name}}});
+        let mut state = AudioState::default();
+        assert_eq!(state.snapshot().source_running, None);
+        feed(
+            &mut state,
+            json!([
+                metadata("main"),
+                source(1, "other", "idle"),
+                source(2, "main", "running"),
+                {"id":3,"info":{"state":"idle","props":{"media.class":"Audio/Sink","node.name":"main"}}}
+            ]),
+        );
+        assert_eq!(state.snapshot().source_running, Some(true));
+        for (reported, expected) in [
+            ("idle", Some(false)),
+            ("suspended", Some(false)),
+            ("error", None),
+            ("running", Some(true)),
+        ] {
+            feed(&mut state, json!([source(2, "main", reported)]));
+            assert_eq!(state.snapshot().source_running, expected, "{reported}");
+        }
+        // Another source becomes the default: its state counts, not the old one's.
+        feed(&mut state, json!([metadata("other")]));
+        assert_eq!(state.snapshot().source_running, Some(false));
+        feed(&mut state, json!([{"id":1,"info":null}]));
+        assert_eq!(state.snapshot().source_running, None);
     }
 
     #[test]
@@ -700,5 +774,39 @@ mod tests {
         });
         assert_eq!(scan.mute_required, BTreeSet::from([50]));
         assert!(scan.muted_now.is_empty());
+    }
+
+    #[test]
+    fn inputs_list_available_routes_and_fall_back_to_the_bare_node() {
+        let mut s = AudioState::default();
+        feed(
+            &mut s,
+            json!([
+                {"id":20,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[
+                    {"subject":0,"key":"default.audio.source","value":{"name":"mic"}}]},
+                {"id":49,"info":{"props":{"media.class":"Audio/Source","node.name":"mic","node.description":"Built-in Mic","device.id":"40","card.profile.device":1},"params":{"Props":[{"channelVolumes":[0.125],"mute":false}]}}},
+                {"id":50,"info":{"props":{"media.class":"Audio/Source","node.name":"usb","node.description":"USB Mic"},"params":{"Props":[{"channelVolumes":[0.125],"mute":false}]}}},
+                {"id":40,"type":"PipeWire:Interface:Device","info":{"props":{},"params":{
+                    "EnumRoute":[
+                        {"index":3,"direction":"Input","description":"Microphone","devices":[1]},
+                        {"index":5,"direction":"Input","description":"Line In","available":"no","devices":[1]}],
+                    "Route":[{"index":3,"device":1}]}}}
+            ]),
+        );
+        let a = s.snapshot();
+        assert_eq!(a.inputs.len(), 2);
+        assert!(a.inputs[0].selected);
+        assert_eq!(a.inputs[0].route, Some((3, 1)));
+        // The unavailable "Line In" route is excluded; the device-less
+        // source falls back to its bare node.
+        assert!(a.inputs.iter().all(|i| !i.name.contains("Line In")));
+        assert_eq!(a.inputs[1].sink, 50);
+        assert_eq!(a.inputs[1].route, None);
+        assert_eq!(a.inputs[1].name, "USB Mic");
+        assert!(!a.inputs[1].selected);
+        // A pick whose source vanished is refused.
+        assert!(still_listed(&a.inputs, &a.inputs[1]));
+        feed(&mut s, json!([{"id":50,"info":null}]));
+        assert!(!still_listed(&s.snapshot().inputs, &a.inputs[1]));
     }
 }

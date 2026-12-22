@@ -28,7 +28,7 @@ async-channel = "2"
 # keys it uploads) and Matrix secret storage (4S) keys and encryption. Used
 # synchronously: no OlmMachine and no crypto store, so no async runtime
 # runs (see crate docs).
-matrix-sdk-crypto = { version = "0.20", default-features = false }
+matrix-sdk-crypto = { version = "0.21", default-features = false }
 # The Matrix types matrix-sdk-crypto takes (IDs, secret names, 4S key
 # descriptions); the same version it uses, so it adds nothing.
 ruma = { version = "0.18", default-features = false, features = ["events"] }

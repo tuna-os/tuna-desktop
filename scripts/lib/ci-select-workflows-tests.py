@@ -105,6 +105,16 @@ class WorkflowSync(unittest.TestCase):
                 group = str((load(path).get("concurrency") or {}).get("group", ""))
                 self.assertNotIn("github.workflow", group)
 
+    def test_only_a_dispatched_run_gets_its_own_concurrency_group(self):
+        # GitHub replaces the older pending run in a group, so a push to main
+        # could cancel a dispatched run that shared main's group (#2174).
+        group = load("ci.yml")["concurrency"]["group"]
+        shared = "${{ github.workflow }}-${{ github.ref }}"
+        self.assertTrue(group.startswith(shared), group)
+        self.assertEqual(
+            group.removeprefix(shared),
+            "${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}")
+
     def test_called_jobs_stop_when_the_run_is_cancelled(self):
         # A job with if: always() still waits for a runner after its run is
         # cancelled, and ci.yml's next run in the group stays pending until
@@ -132,6 +142,13 @@ class WorkflowSync(unittest.TestCase):
         # One workflow run, one required check: ci.yml.
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             if path.name == "ci.yml":
+                continue
+            if path.name == "gnome-orca-reference.yml":
+                # The non-gating GNOME 51 Orca recorder re-records on pull
+                # requests that touch the recorder (#352). Only that path
+                # filter is allowed, and it asserts nothing.
+                on = triggers(yaml.safe_load(path.read_text())) or {}
+                self.assertEqual(set(on["pull_request"]), {"paths"})
                 continue
             with self.subTest(workflow=path.name):
                 on = triggers(yaml.safe_load(path.read_text())) or {}

@@ -27,6 +27,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::gles::{ffi, Capability, GlesError, GlesFrame};
 use smithay::utils::{Logical, Physical, Rectangle};
 
@@ -207,6 +208,20 @@ impl Behind {
     pub(crate) fn sample(&self) -> Option<PhysicalRect> {
         sample_area(&self.rects, self.radius)
     }
+}
+
+/// Where a window's blur is drawn: under the back-most of the `ids`
+/// (front to back) that belong to its surface `tree`. GTK offloads a
+/// maximized window's GL content to a subsurface below the toplevel; a
+/// blur under the toplevel's own element would sit over that subsurface
+/// and smear the window's own content. `None` when no element is in the
+/// tree.
+pub(crate) fn back_most<'a>(ids: impl IntoIterator<Item = &'a Id>, tree: &[Id]) -> Option<usize> {
+    ids.into_iter()
+        .enumerate()
+        .filter(|(_, id)| tree.contains(id))
+        .map(|(index, _)| index)
+        .last()
 }
 
 /// The extents of `rects` grown by the sample padding.
@@ -1131,6 +1146,21 @@ mod tests {
             (d.saturation, d.noise, d.color[3]),
             (BLUR_SATURATION, BLUR_NOISE, 0.0)
         );
+    }
+
+    #[test]
+    fn a_windows_blur_goes_beneath_its_lowest_subsurface() {
+        use smithay::backend::renderer::element::Id;
+        // Front to back: a popup, the toplevel, its offloaded subsurface
+        // (GTK places it below the toplevel), another window.
+        let (popup, toplevel, offload, other) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let ids = [popup.clone(), toplevel.clone(), offload.clone(), other];
+        let tree = [toplevel.clone(), offload];
+        assert_eq!(back_most(&ids, &tree), Some(2), "beneath the subsurface");
+        // Without a subsurface it stays under the toplevel's own element.
+        assert_eq!(back_most(&ids, &[toplevel]), Some(1));
+        // A client's own region has no tree: per-surface placement.
+        assert_eq!(back_most(&ids, &[]), None);
     }
 
     #[test]

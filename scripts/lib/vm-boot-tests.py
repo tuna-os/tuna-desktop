@@ -108,8 +108,14 @@ class CoreNativeRouting(unittest.TestCase):
                     patch.object(lane, "gdm_login", return_value=False), \
                     patch.object(lane, "read_text", return_value=""), \
                     patch.object(lane.subprocess, "run", return_value=SimpleNamespace(stdout="QEMU test\n")), \
-                    patch("sys.stderr", io.StringIO()), self.assertRaisesRegex(SystemExit, "V-CORE-APPS-LEG"):
+                    patch("sys.stderr", io.StringIO()) as stderr, \
+                    self.assertRaisesRegex(SystemExit, "V-CORE-APPS-LEG") as stopped:
                 lane.main()
+            # The job log ends with each failure's reason, and the boot time is
+            # not presented as the time of the failure (#2140).
+            self.assertIn("V-CORE-APPS-LEG FAIL: native Core leg web: original native session never admitted",
+                          stderr.getvalue())
+            self.assertIn("(session not up; boot limit 900s)", str(stopped.exception))
             manifest = json.loads((Path(out) / "manifest.json").read_text())
             self.assertFalse(manifest["assertions"]["V-CORE-APPS-LEG"]["pass"])
             self.assertNotIn("V-CORE-APPS", manifest["assertions"])
@@ -155,6 +161,20 @@ class CoreNativeRouting(unittest.TestCase):
         self.assertEqual(receipt["core_apps_error"]["exception_type"], "KeyError")
         self.assertNotIn("private", stream.getvalue())
 
+
+
+class FailureReport(unittest.TestCase):
+    def test_every_failed_reason_is_one_bounded_line(self):
+        results = {"V-NOPANIC": (False, "panicked at\n  src/main.rs" + " x" * 5000),
+                   "V-PANEL": (True, "drawn"),
+                   "V-COLOUR": (False, "no frame")}
+        report = lane.failure_report(results)
+        self.assertEqual(report[0], "tuna-vm-lane: V-COLOUR FAIL: no frame")
+        self.assertTrue(report[1].startswith("tuna-vm-lane: V-NOPANIC FAIL: panicked at src/main.rs x"))
+        self.assertEqual(len(report), 2)
+        for line in report:
+            self.assertNotIn("\n", line)
+            self.assertLess(len(line), 2100)
 
 
 class StrictPublishedQualification(unittest.TestCase):
@@ -2478,6 +2498,38 @@ class BootApi(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lane.boot("disk.raw", "/out", "/scratch", 30, observer_records="/out/observer-records.log")
 
+    def test_explicit_sync_boot_keeps_std_vga_for_display_and_virgl_for_render(self):
+        env = {"LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"}
+        with patch.object(lane.os.path, "exists", return_value=True), patch.object(lane.os, "access", return_value=True), patch.object(lane.subprocess, "Popen") as spawn, patch.dict(lane.os.environ, env, clear=False):
+            lane.boot("disk.raw", "/out", "/scratch", 30, profile="explicit-sync")
+            command = spawn.call_args.args[0]
+            self.assertEqual(command[command.index("-display") + 1], "egl-headless")
+            self.assertNotIn("-vga", command)
+            self.assertIn("pcie-root-port,id=tuna-gpu-port,chassis=1,slot=1", command)
+            self.assertIn(f"virtio-gpu-gl-pci,bus=tuna-gpu-port,xres={lane.WIDTH},yres={lane.HEIGHT}", command)
+            self.assertFalse(any("virtio-vga" in value for value in command))
+
+    def test_explicit_sync_devices_match_the_receipt_launcher(self):
+        import sys
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        try:
+            import explicit_sync_vm
+        finally:
+            sys.path.remove(os.path.dirname(os.path.abspath(__file__)))
+        self.assertEqual(explicit_sync_vm.gpu_devices(lane.WIDTH, lane.HEIGHT),
+                         lane.native_gpu_devices("explicit-sync"))
+
+    def test_explicit_sync_boot_refuses_without_software_gl_launcher(self):
+        with patch.object(lane.os.path, "exists", return_value=True), patch.object(lane.os, "access", return_value=True), patch.object(lane.subprocess, "Popen"), patch.dict(lane.os.environ, {}, clear=True):
+            with self.assertRaises(RuntimeError):
+                lane.boot("disk.raw", "/out", "/scratch", 30, profile="explicit-sync")
+
+    def test_explicit_sync_boot_refuses_without_host_render_node(self):
+        env = {"LIBGL_ALWAYS_SOFTWARE": "1", "GALLIUM_DRIVER": "llvmpipe"}
+        with patch.object(lane.os.path, "exists", return_value=True), patch.object(lane.os, "access", return_value=False), patch.object(lane.subprocess, "Popen"), patch.dict(lane.os.environ, env, clear=False):
+            with self.assertRaises(RuntimeError):
+                lane.boot("disk.raw", "/out", "/scratch", 30, profile="explicit-sync")
+
 
 class NativeMouseSelection(unittest.TestCase):
     def mouse(self, name="QEMU Virtio Mouse", absolute=False, current=False, index=8):
@@ -3916,6 +3968,69 @@ class S3AbsoluteDeadline(unittest.TestCase):
         self.assertIn("no guest-exec", receipt["scope"])
 
 
+def suspend_menu_observation():
+    """The power button monitors before the shell's Suspend row is pressed
+    and after the wake: shell -> session manager (compositor 4242) -> logind,
+    with older traffic below the mark."""
+    earlier = {"index": 2, "member": "Suspend", "sender": ":1.9", "sender_pid": 9, "args": ["boolean false"]}
+    mark = {"session_count": 5, "system_count": 3}
+    return mark, {
+        "session_count": 9, "system_count": 7,
+        "owners": {"shell": [":1.20", 4300], "session_manager": [":1.5", 4242]},
+        "end_session": [{"index": 1, "sender": ":1.8", "member": "Suspend", "args": [], "reply": None},
+                        {"index": 6, "sender": ":1.20", "member": "Suspend", "args": [], "reply": None}],
+        "dialog": [{"index": 3, "type": "method call", "member": "Open"}],
+        "system": [earlier, {"index": 4, "member": "SuspendWithFlags", "sender": ":1.77", "sender_pid": 4242,
+                             "args": ["uint64 16"]}],
+        "prepare": [{"index": 5, "member": "PrepareForSleep", "args": ["boolean true"]},
+                    {"index": 6, "member": "PrepareForSleep", "args": ["boolean false"]}]}
+
+
+class SuspendMenuRequest(unittest.TestCase):
+    """#1210: the unlocked suspend is the shell's Suspend row, carried to
+    real logind by the compositor's session manager (V-SUSPEND-MENU)."""
+
+    def judge(self, change=lambda observed: None):
+        mark, observed = suspend_menu_observation()
+        change(observed)
+        return lane.suspend_menu_requested(observed, mark, 4242)
+
+    def test_the_whole_chain_passes(self):
+        chain = self.judge()
+        self.assertEqual(chain["request"]["index"], 6)
+        self.assertEqual(chain["logind"]["index"], 4)
+        self.assertEqual(chain["prepare"]["index"], 5)
+
+    def test_each_broken_link_fails(self):
+        def logind(**fields):
+            return lambda observed: observed["system"][-1].update(fields)
+        def again(kind, **fields):
+            return lambda observed: observed[kind].append({**observed[kind][-1], "index": 8, **fields})
+        for name, change in (
+                ("request not from the shell", lambda o: o["end_session"][-1].update(sender=":1.8")),
+                ("no request", lambda o: o["end_session"].pop()),
+                ("manager not the compositor", lambda o: o["owners"].update(session_manager=[":1.5", 999])),
+                ("no manager", lambda o: o["owners"].update(session_manager=None)),
+                ("no shell", lambda o: o["owners"].update(shell=None)),
+                ("shell is the compositor", lambda o: o["owners"].update(shell=[":1.20", 4242])),
+                ("logind called by another process", logind(sender_pid=77)),
+                ("logind caller unknown", logind(sender_pid=None)),
+                ("direct Suspend", logind(member="Suspend", args=["boolean false"])),
+                ("inhibitors not skipped", logind(args=["uint64 0"])),
+                ("logind never called", lambda o: o["system"].pop()),
+                ("no PrepareForSleep", lambda o: o["prepare"].clear()),
+                ("only the wake announced", lambda o: o["prepare"].pop(0)),
+                ("PrepareForSleep before the call", lambda o: o["prepare"][0].update(index=3)),
+                ("duplicate request", again("end_session")),
+                ("second caller's request", again("end_session", sender=":1.8")),
+                ("duplicate logind call", again("system")),
+                ("another power call", again("system", member="PowerOff")),
+                ("another session request", again("end_session", member="Reboot")),
+                ("end-session dialog opened", again("dialog"))):
+            with self.subTest(name):
+                self.assertIsNone(self.judge(change))
+
+
 class SleepDelayGate(unittest.TestCase):
     """G3: the unlocked desktop's logind sleep delay inhibitor, released
     only once the lock showed on every output."""
@@ -3985,10 +4100,14 @@ class SleepDelayGate(unittest.TestCase):
         self.assertLess(start, unlocked)
         self.assertLess(end, prelocked)
 
-    def run_block(self, before_state, after_state):
+    def run_block(self, before_state, after_state, observed=None, menu_error=None, suspend_error=None):
         source, body, start, end = self.lifecycle_block()
         events, records = [], {}
         before = self.snapshot()
+        mark, after_wake = suspend_menu_observation()
+        replies = {"sleep-inhibitors": [{"inhibitors": [self.row()], "listing": "Tuna Desktop sleep delay"}],
+                   "power-button-start": [{}], "power-button-stop": [{"action_restored": True}],
+                   "power-button-observe": [mark, observed or after_wake]}
         unlocked = {**before, "state": {**before["state"], "locked": False}}
         def inventory(label):
             events.append(("inventory", label))
@@ -4000,8 +4119,17 @@ class SleepDelayGate(unittest.TestCase):
                     events.append(("await", label))
                     return state
             raise RuntimeError("state never observed")
-        agent = SimpleNamespace(run=lambda action: events.append(("agent", action))
-                                or {"inhibitors": [self.row()], "listing": "Tuna Desktop sleep delay"})
+        def open_menu_row(qmp, agent, row):
+            events.append(("menu-row", row))
+            if menu_error:
+                raise RuntimeError(menu_error)
+        def suspend_and_check(label, test_id, request):
+            events.append(("suspend", test_id))
+            request()
+            events.append(("woke", test_id))
+            if suspend_error:
+                raise RuntimeError(suspend_error)
+        agent = SimpleNamespace(run=lambda action: events.append(("agent", action)) or replies[action].pop(0))
         with tempfile.TemporaryDirectory() as tmp:
             scope = dict(inventory=inventory, await_state=await_state, agent=agent, evidence=tmp,
                          os=lane.os, json=json, before=before,
@@ -4011,7 +4139,8 @@ class SleepDelayGate(unittest.TestCase):
                          sleep_delay_released_locked=lane.sleep_delay_released_locked,
                          record=lambda name, ok, detail: events.append(("record", name))
                          or records.__setitem__(name, ok),
-                         suspend_and_check=lambda label, test_id: events.append(("suspend", test_id)),
+                         suspend_and_check=suspend_and_check, open_power_menu_row=open_menu_row,
+                         suspend_menu_requested=lane.suspend_menu_requested,
                          qmp=SimpleNamespace(keys=lambda *keys: events.append(("keys", keys)),
                                              type_text=lambda text: events.append(("type", text))),
                          time=SimpleNamespace(sleep=lambda _: None))
@@ -4020,19 +4149,71 @@ class SleepDelayGate(unittest.TestCase):
             finally:
                 with open(os.path.join(tmp, "sleep-delay-before.json")) as stream:
                     self.assertEqual(json.load(stream)["sleep_delay"], before_state)
+                self.events, self.records = events, records
+                receipt = Path(tmp, "suspend-menu.json")
+                self.receipt = json.loads(receipt.read_text()) if receipt.exists() else None
         return events, records
 
     def test_lifecycle_gates_the_unlocked_suspend_on_the_delay_record(self):
         after = {**self.RECORD, "prepared": 1, "released_locked": 1}
         events, records = self.run_block(dict(self.RECORD), after)
-        self.assertEqual(records, {"V-SLEEP-DELAY-INHIBITOR": True, "V-SUSPEND-LOCKED-FRAME": True})
-        self.assertEqual(events[:4], [("inventory", "sleep-delay-before"), ("agent", "sleep-inhibitors"),
-                                      ("record", "V-SLEEP-DELAY-INHIBITOR"), ("suspend", "V-SUSPEND-UNLOCKED")])
+        self.assertEqual(records, {"V-SLEEP-DELAY-INHIBITOR": True, "V-SUSPEND-MENU": True,
+                                   "V-SUSPEND-LOCKED-FRAME": True})
+        # The menu row is the request: nothing asks the guest between it and
+        # the wake, and the monitors are read and stopped only afterwards.
+        self.assertEqual(events[:11], [
+            ("inventory", "sleep-delay-before"), ("agent", "sleep-inhibitors"),
+            ("record", "V-SLEEP-DELAY-INHIBITOR"), ("agent", "power-button-start"),
+            ("suspend", "V-SUSPEND-UNLOCKED"), ("agent", "power-button-observe"), ("menu-row", "Suspend"),
+            ("woke", "V-SUSPEND-UNLOCKED"), ("agent", "power-button-observe"), ("record", "V-SUSPEND-MENU"),
+            ("agent", "power-button-stop")])
+        self.assertEqual(self.receipt["mark"], suspend_menu_observation()[0])
+        self.assertEqual(self.receipt["observed"], suspend_menu_observation()[1])
+        self.assertEqual(self.receipt["stop"], {"action_restored": True})
         self.assertIn(("type", "tuna"), events)
         # The wake can leave the prompt open: Escape before the Enter that
         # raises the curtain, or that Enter submits an empty password.
         keys = [event for event in events if event[0] == "keys"]
         self.assertEqual(keys[:2], [("keys", ("esc",)), ("keys", ("ret",))])
+
+    def test_a_failed_menu_suspend_is_recorded_and_always_stops_the_monitors(self):
+        elsewhere = suspend_menu_observation()[1]
+        elsewhere["system"][-1]["sender_pid"] = 77
+        for name, faults, message in (
+                ("menu never opened", {"menu_error": "the shell never showed quick settings"}, "quick settings"),
+                ("suspend failed", {"suspend_error": "real suspend did not occur"}, "did not occur"),
+                ("another caller", {"observed": elsewhere}, "Suspend row did not reach logind")):
+            with self.subTest(name):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.run_block(dict(self.RECORD), None, **faults)
+                self.assertIs(self.records["V-SUSPEND-MENU"], False)
+                self.assertEqual(self.events[-1], ("agent", "power-button-stop"))
+                self.assertIn("mark", self.receipt)
+
+    def test_suspend_request_is_the_callers_and_defaults_to_the_guest_agent(self):
+        source = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        lifecycle = next(n for n in ast.parse(source.read_text()).body
+                         if isinstance(n, ast.FunctionDef) and n.name == "run_lifecycle")
+        check = next(n for n in lifecycle.body if isinstance(n, ast.FunctionDef) and n.name == "suspend_and_check")
+        first = next(i for i, n in enumerate(check.body) if "suspend-request.json" in ast.dump(n)) - 1
+        last = next(i for i, n in enumerate(check.body) if isinstance(n, ast.While))
+        check.body = check.body[first:last + 1]
+        for args, wanted in (((), ("agent", "suspend")),
+                             (("unlocked-", "V-SUSPEND-UNLOCKED"), ("agent", "suspend")),
+                             (("unlocked-", "V-SUSPEND-UNLOCKED", "menu"), ("menu",))):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as tmp:
+                events = []
+                statuses = ["running", "suspended"]
+                scope = dict(agent=SimpleNamespace(run=lambda action: events.append(("agent", action)) or {}),
+                             qmp=SimpleNamespace(cmd=lambda name: events.append(("qmp", name))
+                                                 or {"status": statuses.pop(0)}),
+                             evidence=tmp, os=lane.os, json=json,
+                             time=SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
+                exec(compile(ast.Module(body=[check], type_ignores=[]), str(source), "exec"), scope)
+                if args[2:]:
+                    args = (*args[:2], lambda: events.append(("menu",)) or {})
+                scope["suspend_and_check"](*args)
+                self.assertEqual(events, [wanted, ("qmp", "query-status"), ("qmp", "query-status")])
 
     def test_no_inhibitor_means_no_suspend(self):
         with self.assertRaisesRegex(RuntimeError, "no compositor sleep delay inhibitor"):
@@ -4454,14 +4635,18 @@ class FixtureLoginSession(unittest.TestCase):
         # separate layer (Containerfile.core-apps, #1004) installs them over
         # the ordinary fixture.
         colour = "/usr/libexec/tuna-vm-colour"
+        explicit_sync = "/usr/libexec/tuna-vm-explicit-sync"
         self.assertIn("COPY native-colour-overlay/usr/ /usr/", self.fixture("Containerfile.colour"))
+        self.assertRegex(self.fixture("Containerfile.explicit-sync"),
+                         r"(?m)^COPY (?:--\S+ )*\S+ " + re.escape(explicit_sync) + "$")
         overlay = (Path(__file__).resolve().parents[2] / "scripts/tuna-colour-build").read_text()
         self.assertIn("out / 'usr/libexec/tuna-vm-colour'", overlay)
         core = {"/usr/libexec/tuna-core-apps"}
-        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour} | core,
+        unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour, explicit_sync} | core,
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
-                                              "/usr/libexec/tuna-vm-app-integration", colour} | core}
+                                              "/usr/libexec/tuna-vm-app-integration",
+                                              colour, explicit_sync} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
         # runtime token this user environment generator writes.
         generator = "/usr/lib/systemd/user-environment-generators/90-tuna-vm-orca-token"
@@ -5472,6 +5657,36 @@ class InventoryProcessRaces(unittest.TestCase):
                 output = json.dumps({"tour_public_ui_error": value})
                 self.assertEqual(self.transport(output, action="tour-public-ui")[0], generic)
 
+    def test_explicit_sync_failure_record_is_logged_and_unstaged_only(self):
+        record = {"stage": "unstaged", "exception_type": "CalledProcessError", "returncode": 1,
+                  "code": "observation-exception", "frames": [["initialize", 175]]}
+        message, log = self.transport(json.dumps({"explicit_sync_error": record}), action="explicit-sync")
+        self.assertEqual(message, "guest lifecycle explicit-sync failed (exit=1): " + json.dumps(record))
+        self.assertEqual(log, "tuna-vm-lane: explicit-sync failure " + json.dumps(record) + "\n")
+        generic = "guest lifecycle explicit-sync failed (exit=1)"
+        with_message = {**record, "message": "expected one virtio_gpu render node, found 0 (cards=1)"}
+        message, log = self.transport(json.dumps({"explicit_sync_error": with_message}), action="explicit-sync")
+        self.assertIn("expected one virtio_gpu render node, found 0", message)
+        self.assertIn("expected one virtio_gpu render node, found 0", log)
+        for value in (None, {}, {**record, "message": "x" * 201}, {**record, "message": "caf\u00e9"},
+                      {**record, "message": 7}, {**record, "stage": "state-read"},
+                      {**record, "exception_type": "private"}):
+            with self.subTest(value=value):
+                output = json.dumps({"explicit_sync_error": value})
+                self.assertEqual(self.transport(output, action="explicit-sync")[0], generic)
+        self.assertEqual(self.transport(json.dumps({"explicit_sync_error": record, "extra": "private"}),
+                                        action="explicit-sync")[0], generic)
+
+    def test_record_explicit_sync_records_pass_and_failure(self):
+        recorded = []
+        lane.record_explicit_sync(lambda *entry: recorded.append(entry), False, lambda: None)
+        lane.record_explicit_sync(lambda *entry: recorded.append(entry), True,
+                                  lambda: (_ for _ in ()).throw(RuntimeError("second compositor failed")))
+        lane.record_explicit_sync(lambda *entry: recorded.append(entry), True, lambda: None)
+        self.assertEqual(recorded[0], ("V-SYNCOBJ", False, "native installed session owner admission failed"))
+        self.assertEqual(recorded[1], ("V-SYNCOBJ", False, "second compositor failed"))
+        self.assertEqual(recorded[2][:2], ("V-SYNCOBJ", True))
+
 
 class LifecycleSessionDisplay(unittest.TestCase):
     """tuna-vm-lifecycle reads the session's socket from the compositor, never
@@ -6130,9 +6345,8 @@ class ShellMenuEndSession(unittest.TestCase):
         self.assertEqual(guest.system[0]["member"], "Reboot")
         self.fails("power-off", "session-replaced", "disturbed the session")
 
-    def test_agent_observation_feeds_the_lane_from_dbus_monitor_text(self):
-        """The guest agent's own power_button_observe parses dbus-monitor
-        output into the end-session records the lane judges."""
+    def agent_observation(self, session_text, system_text="", pids=()):
+        """The guest agent's own power_button_observe over dbus-monitor text."""
         import pathlib
         source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
         wanted = {"dbus_monitor_messages", "power_button_observe", "END_SESSION_METHODS",
@@ -6147,29 +6361,34 @@ class ShellMenuEndSession(unittest.TestCase):
             state, saved = temp / "state.json", temp / "saved.json"
             state.write_text(json.dumps({"layers": [{"namespace": lane.END_SESSION_LAYER}]}))
             saved.write_text(json.dumps({"session_monitor": os.getpid(), "system_monitor": os.getpid()}))
-            system.write_text("")
-            session.write_text(
-                "method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
-                "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Reboot\n"
-                "method call time=1.1 sender=:1.5 -> destination=org.gnome.Shell serial=40 "
-                "path=/org/gnome/SessionManager/EndSessionDialog; "
-                "interface=org.gnome.SessionManager.EndSessionDialog; member=Open\n"
-                "   uint32 2\n   uint32 0\n   uint32 60\n   array [\n   ]\n"
-                "method return time=1.2 sender=:1.20 -> destination=:1.5 serial=41 reply_serial=40\n"
-                "signal time=9.0 sender=:1.20 -> destination=(null destination) serial=42 "
-                "path=/org/gnome/SessionManager/EndSessionDialog; "
-                "interface=org.gnome.SessionManager.EndSessionDialog; member=Canceled\n"
-                f"error time=9.1 sender=:1.5 -> destination=:1.20 error_name={lane.END_SESSION_CANCELLED} "
-                "reply_serial=12\n   string \"Operation was cancelled\"\n")
+            system.write_text(system_text)
+            session.write_text(session_text)
             owners = {"org.gnome.Shell": [":1.20", 2000], "org.gnome.SessionManager": [":1.5", 1000]}
             scope = {"json": json, "pathlib": pathlib, "POWER_BUTTON_SESSION_LOG": session,
                      "POWER_BUTTON_SYSTEM_LOG": system, "POWER_BUTTON_STATE": saved, "STATE": state,
                      "power_button_log": lambda path: scope["dbus_monitor_messages"](path.read_text()),
-                     "system_bus_pid": lambda name: None, "gsd_plugin_row": lambda plugin: {"ok": True},
+                     "system_bus_pid": dict(pids).get, "gsd_plugin_row": lambda plugin: {"ok": True},
                      "logind_inhibitors": lambda: [], "logind_preparing_for_shutdown": lambda: False,
                      "bus_owner": owners.get, "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=1000)}
             exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
-            observed = scope["power_button_observe"]()
+            return scope["power_button_observe"]()
+
+    def test_agent_observation_feeds_the_lane_from_dbus_monitor_text(self):
+        """The guest agent's own power_button_observe parses dbus-monitor
+        output into the end-session records the lane judges."""
+        observed = self.agent_observation(
+            "method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
+            "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Reboot\n"
+            "method call time=1.1 sender=:1.5 -> destination=org.gnome.Shell serial=40 "
+            "path=/org/gnome/SessionManager/EndSessionDialog; "
+            "interface=org.gnome.SessionManager.EndSessionDialog; member=Open\n"
+            "   uint32 2\n   uint32 0\n   uint32 60\n   array [\n   ]\n"
+            "method return time=1.2 sender=:1.20 -> destination=:1.5 serial=41 reply_serial=40\n"
+            "signal time=9.0 sender=:1.20 -> destination=(null destination) serial=42 "
+            "path=/org/gnome/SessionManager/EndSessionDialog; "
+            "interface=org.gnome.SessionManager.EndSessionDialog; member=Canceled\n"
+            f"error time=9.1 sender=:1.5 -> destination=:1.20 error_name={lane.END_SESSION_CANCELLED} "
+            "reply_serial=12\n   string \"Operation was cancelled\"\n")
         case = lane.END_SESSION_CASES["restart"]
         mark = {"session_count": 0, "system_count": 0}
         opened = lane.end_session_opened(observed, mark, case, 1000)
@@ -6181,6 +6400,25 @@ class ShellMenuEndSession(unittest.TestCase):
         self.assertIsNone(lane.end_session_opened(observed, mark, lane.END_SESSION_CASES["power-off"], 1000))
         self.assertIsNone(lane.end_session_opened(observed, mark, case, 999))
         self.assertIsNone(lane.end_session_opened(observed, {"session_count": 1, "system_count": 0}, case, 1000))
+
+    def test_agent_observation_reports_the_menu_suspend_from_dbus_monitor_text(self):
+        """The agent's Suspend records, session bus and system bus, satisfy
+        V-SUSPEND-MENU's judge."""
+        observed = self.agent_observation(
+            "method call time=1.0 sender=:1.20 -> destination=org.gnome.SessionManager serial=12 "
+            "path=/org/gnome/SessionManager; interface=org.gnome.SessionManager; member=Suspend\n",
+            "method call time=1.1 sender=:1.77 -> destination=org.freedesktop.login1 serial=5 "
+            "path=/org/freedesktop/login1; interface=org.freedesktop.login1.Manager; member=SuspendWithFlags\n"
+            "   uint64 16\n"
+            "signal time=1.2 sender=:1.3 -> destination=(null destination) serial=90 "
+            "path=/org/freedesktop/login1; interface=org.freedesktop.login1.Manager; member=PrepareForSleep\n"
+            "   boolean true\n", {":1.77": 1000})
+        mark = {"session_count": 0, "system_count": 0}
+        self.assertIsNotNone(lane.suspend_menu_requested(observed, mark, 1000))
+        source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        rules = next(node for node in ast.parse(source.read_text()).body if isinstance(node, ast.Assign)
+                     and node.targets[0].id == "POWER_BUTTON_SESSION_RULES")
+        self.assertIn("END_SESSION_METHODS", ast.dump(rules), "the session monitor follows the same methods")
 
     def test_focus_helper_reports_countdown_labels_only_in_end_session_mode(self):
         path = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-shell-focus"

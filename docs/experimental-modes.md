@@ -21,6 +21,37 @@ gsettings set org.tuna.shell.mosaic enabled true
 The compositor reads the key live. Turning it off leaves every window
 where it is, floating.
 
+### Overflow policy
+
+`org.tuna.shell.mosaic overflow` says what happens to a window that does
+not fit. It is read live too.
+
+```sh
+gsettings set org.tuna.shell.mosaic overflow new-workspace
+```
+
+| Value | Rule |
+| --- | --- |
+| `transient` (default) | The 2026-12-03 mockup. The window floats centred above the tiled ones. A maximized or fullscreen window covers them, on the same workspace. |
+| `new-workspace` | The 2023 rule. The window moves alone to a new workspace right after its own. So does a window that is maximized or fullscreen. |
+
+Under `new-workspace`:
+
+- A window moves once it has not fitted, or has been maximized or
+  fullscreen, for 200 ms, as in MosaicWM. A shorter change moves nothing.
+- It returns, after the same 200 ms, when it is restored and every window
+  fits on its old workspace with it, shrunk if need be.
+- Its dialogs move with it. The view follows a window that has the focus,
+  and stays put for one that does not.
+- A window that is alone on its workspace stays there, whatever its size.
+- It stays for good if its old workspace is gone, or if the user moves it
+  to another workspace. Changing the policy, or turning Mosaic off, also
+  leaves every window where it is.
+- With a fixed number of workspaces there is no new one to make, so the
+  `transient` rule applies.
+- Nothing moves during a pointer grab, in the overview or behind the lock
+  screen.
+
 ### What GNOME designed
 
 - **Rethinking Window Management** (Tobias Bernard and Allan Day,
@@ -53,8 +84,8 @@ where it is, floating.
   stability. Tuna reimplements the shelf idea in Rust. It copies no
   extension code.
 
-Tuna follows the 2026-12 transient rule. The 2023 rule, moving the window
-to a new workspace, is listed under next slices.
+Tuna follows the 2026-12 transient rule by default. The 2023 rule, moving
+the window to a new workspace, is a [setting](#overflow-policy).
 
 ### The layout algorithm
 
@@ -93,12 +124,18 @@ depends on those inputs alone.
    Fixed-size windows (xdg minimum equal to maximum) never shrink. When a
    window closes, the layout starts again from 1000, so the rest grow
    back.
-7. **Overflow.** Windows join in order, oldest first. A window that does
-   not fit with the windows already in, even with everyone at their
-   minimum, overflows, and the next one is tried. So the newest window overflows first, and one large window never
+7. **Reorder before overflowing** (#1721). Windows join in open order,
+   oldest first. When a joining window does not fit in that order, the
+   windows already in are tried in other orders: every permutation up to
+   five windows, else the area-descending and height-descending orders.
+   The largest shrink wins, then the arrangement that moves the fewest
+   current rectangles, then the least total movement; the open order
+   breaks remaining ties.
+8. **Overflow.** A window that still does not fit, even with everyone at
+   their minimum and in any tried order, overflows, and the next one is
+   tried. So the newest window overflows first, and one large window never
    pushes out a newer, smaller one that fits.
-   - The windows that stay land exactly where they would be without the
-     overflowing windows.
+   - The windows that stay do not move when a window overflows.
    - A single window larger than the work area also overflows.
 
 Why this design:
@@ -108,11 +145,13 @@ Why this design:
   differently.
 - **Testability.** The unit tests compare exact rectangles. One test
   checks 400 seeded random inputs against `mosaic_layout::validate`: no
-  overlap, inside the work area, sizes kept. It also checks that no
-  overflowing window fits with the kept windows before it.
+  overlap, inside the work area, sizes kept. It also checks that an
+  overflowing window does not fit beside the kept windows before it in
+  their open order.
 - **Stability without history.** Two things keep windows from jumping
-  around. The order is fixed, and an overflowing window never moves the
-  others.
+  around. The open order breaks ties, and an overflowing window never moves
+  the others. A reordering is taken only when the given order overflows,
+  and then it moves the fewest windows.
 - **Cost.** Ten windows give 1024 candidates. Each candidate is O(n²) to
   score, and the layout reruns only when its inputs change.
 
@@ -133,16 +172,26 @@ Mosaic arranges the active workspace's windows that are:
 Maximized, tiled and fullscreen windows are left alone, and so are
 dialogs. A dialog keeps floating over its parent: when Mosaic moves the
 parent, its dialogs move with it. Each window's size is the size it last
-committed. The work area is the primary output's, and only windows lying
-mostly on the primary output take part. Windows on other outputs are left
-where they are.
+committed.
+
+Each output is laid out separately: its own work area, window order and
+overflow, for the windows lying mostly on it. A window moved to another
+output becomes the newest there. A maximized or fullscreen window holds
+only its own output's layout. When an output is unplugged its windows join
+the layout of the output they move to, in the order they had. Plugged back
+in, it gets its windows, their order and the overflowing window that was
+in front back. Workspaces are not per output: under GNOME's default
+`workspaces-only-on-primary`, windows on the other outputs are on every
+workspace, so `new-workspace` moves none of them and their overflow floats
+as under `transient`. With workspaces spanning all outputs it applies on
+each one.
 
 The layout reruns when any of these changes:
 
 - the set of windows;
 - a window's size;
 - the active workspace;
-- the work area.
+- the output's work area.
 
 A window floats centred over the work area when it starts to overflow.
 After that it stays where it is, or where the user drags it, until it
@@ -154,7 +203,10 @@ back into its place, and a resized one is laid out at its new size. The
 compositor
 logs each layout as `tuna-compositor: mosaic layout ...`. Under
 `TUNA_COMPOSITOR_STATE`, the state file has a `mosaic` object with
-`enabled`, `active`, `work_area`, `tiled` and `overflow`.
+`enabled`, `active`, `work_area`, `tiled` and `overflow`, with
+`overflow_policy` and `moved` (each window `new-workspace` moved, and the
+workspace it returns to). The layout fields there are the primary
+output's; `outputs` has the same ones for every output, by name.
 
 ### Proofs
 
@@ -164,16 +216,24 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
-    their parent, and a window on a second output stays there.
+    their parent. Two outputs are laid out separately, through hotplug and
+    a change of primary; CI's `desktop-proofs` job records those tests as
+    `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`. Both
+    overflow policies are covered, with the 200 ms debounce, the way back
+    and renumbered workspaces.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
   fixed-size one that is too large. It drags a tiled window and the
   overflowing one, then closes two. Then it opens the evaluation's eight
   windows (one fixed-size), which all tile shrunk, and closes five so the
-  rest grow back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
+  rest grow back, then opens the four windows of #1721 forward and in
+  reverse. Last, it sets `overflow` to `new-workspace`: a window that does
+  not fit, then a maximized and a fullscreen one, each go to their own
+  workspace and come back. It records `G-MOSAIC-SETTING`, `G-MOSAIC-ARRANGE`,
   `G-MOSAIC-OVERFLOW`, `G-MOSAIC-DRAG`, `G-MOSAIC-RELAYOUT`,
-  `G-MOSAIC-SHRINK` and `G-MOSAIC-GROW` in
+  `G-MOSAIC-SHRINK`, `G-MOSAIC-GROW`, `G-MOSAIC-ORDER`,
+  `G-MOSAIC-NEW-WORKSPACE` and `G-MOSAIC-COVER-WORKSPACE` in
   `assertions.txt`. CI runs it in the `gtk-shell` job beside the
   window-lifecycle proof.
 
@@ -183,12 +243,14 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
 - The keyboard cannot move windows within the mosaic.
 - Windows snap to their new positions with no animation.
 - A tiled window the user drags by hand drops back into its place.
-- Only the primary output is arranged.
+- Several outputs are proven on synthetic outputs only, not yet in a live
+  session.
 - No transient stash at the screen edge, and no rule that only one
   transient window can be in the foreground. Several overflowing windows
   open centred on top of one another.
-- The order is the open order. No other order is tried, so the same
-  windows can tile or overflow depending on which opened first.
+- Reordering is a search over at most 120 orders (five windows) or two
+  heuristic orders (more), so a tiling that needs an order outside it
+  still overflows.
 - Shrinking is uniform: every window moves the same fraction toward its
   minimum. MosaicWM shrinks the least recently used windows first;
   that, and mutter!5520's preferred widths, are later refinements.
@@ -201,13 +263,13 @@ logs each layout as `tuna-compositor: mosaic layout ...`. Under
    and come forward on click. Only one is in the foreground.
 3. **Spring animations.** Reuse scroll mode's springs (`crate::animation`)
    for the moves.
-4. **Overflow policy.** Add the 2023 rule as an option: a window that does
-   not fit opens a new workspace. Maximize a lone oversized window.
+4. **Lone oversized windows.** Maximize a window that is too large for a
+   workspace of its own.
 5. **Smarter shrinking.** Shrink the least recently used windows first,
    and use the app's preferred width range (mutter!5520) once it
    settles.
-6. **Per-output layouts.** Lay out each output separately. This pairs with
-   workspaces per monitor.
+6. **Workspaces per monitor.** Pair the per-output layouts with a
+   workspace set for each output.
 7. **Quick Settings toggle.** Add one beside Scrolling. Turn the three
    modes into one enum key once scroll mode's own work settles.
 8. **WindowManager split.** Move Mosaic onto the layout seam that #649

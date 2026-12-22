@@ -3250,14 +3250,18 @@ impl OverviewUi {
                 }
             }
         }
-        let content = paged_grid(
+        let content = crate::grid_animation::Zoom::new(&paged_grid(
             pages,
             reflow,
             me.grid_dragging.clone(),
             me.grid_external_dragging.clone(),
-        );
-        // A rebuild during the grid's fade keeps the fade's opacity.
+        ));
+        // A rebuild during the grid's fade keeps the fade's opacity and
+        // a swipe's slide.
         if let Some(old) = me.grid.child() {
+            if let Some(old) = old.downcast_ref::<crate::grid_animation::Zoom>() {
+                content.set_shift(old.shift());
+            }
             content.set_opacity(old.opacity());
             content.set_can_target(old.can_target());
         }
@@ -3443,6 +3447,16 @@ impl OverviewUi {
         toggle.set_active(grid);
     }
 
+    /// The grid's height, how far below the monitor a swipe starts it.
+    fn grid_height(&self) -> f64 {
+        let height = f64::from(self.grid.height());
+        if height > 0.0 {
+            height
+        } else {
+            f64::from(primary_monitor_size().1)
+        }
+    }
+
     /// Fingers hold the grid `shown` of the way in (0 hidden, 1 shown).
     fn hold_grid(&self, shown: f64) {
         if self.search_active.get() {
@@ -3459,6 +3473,16 @@ impl OverviewUi {
         if self.grid.is_visible() {
             self.grid_fade.stop();
             content.set_opacity(shown);
+            let dy = crate::grid_animation::swipe_slide(shown, self.grid_height());
+            set_grid_slide(&content, dy);
+            crate::grid_animation::trace(
+                "grid-swipe-held",
+                format_args!(
+                    "opacity={:.3} dy={dy:.1} height={:.1}",
+                    content.opacity(),
+                    self.grid_height()
+                ),
+            );
         }
     }
 
@@ -3808,7 +3832,7 @@ impl OverviewUi {
         } else {
             "grid-swipe-out"
         };
-        self.ease_grid(shown, name, total, move |elapsed| {
+        self.ease_grid_slide(shown, name, total, true, move |elapsed| {
             if settle_ms > 0.0 {
                 anim::Curve::OutCubic.at(elapsed / settle_ms)
             } else {
@@ -3826,6 +3850,19 @@ impl OverviewUi {
         total: f64,
         at: impl Fn(f64) -> f64 + 'static,
     ) {
+        self.ease_grid_slide(shown, name, total, false, at);
+    }
+
+    /// `ease_grid`, the grid also settling from where a swipe left it
+    /// (`slide`: hidden is below the monitor) or back to its place.
+    fn ease_grid_slide(
+        &self,
+        shown: bool,
+        name: &'static str,
+        total: f64,
+        slide: bool,
+        at: impl Fn(f64) -> f64 + 'static,
+    ) {
         self.apps_shown.set(shown);
         // Switching between the window picker and the grid starts again
         // from the search entry.
@@ -3840,6 +3877,12 @@ impl OverviewUi {
             0.0
         };
         let to = if shown { 1.0 } else { 0.0 };
+        let from_dy = grid_slide(&content);
+        let to_dy = if slide && !shown {
+            self.grid_height()
+        } else {
+            0.0
+        };
         if shown {
             self.grid.set_visible(true);
         }
@@ -3849,7 +3892,9 @@ impl OverviewUi {
             let grid = self.grid.downgrade();
             move |elapsed: f64| {
                 if let Some(content) = grid.upgrade().and_then(|grid| grid.child()) {
-                    content.set_opacity(crate::grid_animation::lerp(from, to, at(elapsed)));
+                    let t = at(elapsed);
+                    content.set_opacity(crate::grid_animation::lerp(from, to, t));
+                    set_grid_slide(&content, crate::grid_animation::lerp(from_dy, to_dy, t));
                 }
             }
         };
@@ -3861,9 +3906,34 @@ impl OverviewUi {
                     if let Some(content) = grid.child() {
                         content.set_opacity(1.0);
                         content.set_can_target(true);
+                        set_grid_slide(&content, 0.0);
                     }
                 }
+                let content = grid.upgrade().and_then(|grid| grid.child());
+                if let (true, Some(content)) = (slide, content) {
+                    crate::grid_animation::trace(
+                        "grid-swipe-rest",
+                        format_args!(
+                            "shown={shown} opacity={:.3} dy={:.1}",
+                            content.opacity(),
+                            grid_slide(&content)
+                        ),
+                    );
+                }
             });
+    }
+}
+
+/// How far down the grid's content is drawn (a swipe's slide).
+fn grid_slide(content: &gtk::Widget) -> f64 {
+    content
+        .downcast_ref::<crate::grid_animation::Zoom>()
+        .map_or(0.0, |zoom| zoom.shift().1)
+}
+
+fn set_grid_slide(content: &gtk::Widget, dy: f64) {
+    if let Some(zoom) = content.downcast_ref::<crate::grid_animation::Zoom>() {
+        zoom.set_shift((0.0, dy));
     }
 }
 

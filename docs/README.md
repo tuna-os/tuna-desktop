@@ -18,6 +18,7 @@ and plans under `.spektacular/` are historical records, not current state
 |---|---|
 | How close v1 is, with evidence per item | [v1.md](v1.md), its status section |
 | Which GNOME 51 capabilities pass, and which test proves each | [parity-ledger.md](parity-ledger.md) |
+| GNOME 52's colour-management move and Tuna's upstream gate | [gnome-52-colour-management-spike.md](gnome-52-colour-management-spike.md) |
 | What is planned and in what order | [roadmap.md](roadmap.md) and the GitHub roadmap project |
 | Installing or test-driving a build | [install.md](install.md) |
 | Running checks locally before a pull request | [testing.md](testing.md#before-opening-a-pr) (`just check`) |
@@ -299,6 +300,8 @@ format. Architecture decisions are recorded there, not in other documents.
   capture grant lifecycle. Proposed.
 - [0012](adr/0012-out-of-process-panel-applet-contract.md) — out-of-process
   panel applet contract. Proposed.
+- [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
+  the compositor's main loop. Accepted.
 
 Design proposals, not yet decisions:
 

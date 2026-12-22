@@ -407,7 +407,12 @@ impl Runtime {
         }
         let (Some(user), Some(backend)) = (
             crate::unlock::session_user(),
-            crate::pam_backend::Backend::live(),
+            match service {
+                // Its own owner: GDM runs the card on `gdm-smartcard`, never
+                // on the password's service.
+                AuthService::Smartcard => crate::pam_backend::Backend::live_smartcard(),
+                _ => crate::pam_backend::Backend::live(),
+            },
         ) else {
             self.refuse_verification(origin, service);
             return;
@@ -791,6 +796,7 @@ impl Runtime {
         let Some(result) = conversation.ticket.try_outcome() else {
             return;
         };
+        let refusal = conversation.ticket.refusal();
         let conversation = self.auth.password.take().expect("checked");
         if let Some(source) = conversation.source {
             self.loop_handle.remove(source);
@@ -858,18 +864,26 @@ impl Runtime {
         }
         // GDM reports a failed (not cancelled) conversation as a problem.
         if !conversation.canceled && live && matches!(result, Verification::Retired { .. }) {
-            self.send_auth(
-                origin,
-                service,
-                AuthEvent::Problem {
-                    text: if service == AuthService::Smartcard {
-                        SMARTCARD_FAILED
-                    } else {
-                        PASSWORD_FAILED
-                    }
-                    .to_owned(),
+            let event = match (service, refusal) {
+                // No card service, no more tries (a blocked card) or a
+                // refusal that never asked (no such PAM service: `other`
+                // denies): the shell goes back to the password instead of
+                // starting over a service that cannot verify.
+                (AuthService::Smartcard, Some(Refusal::Unavailable | Refusal::MaxTries)) => {
+                    AuthEvent::Unavailable
+                }
+                (AuthService::Smartcard, Some(Refusal::Expired)) => AuthEvent::Problem {
+                    text: ACCOUNT_EXPIRED.to_owned(),
                 },
-            );
+                (AuthService::Smartcard, _) if conversation.queries == 0 => AuthEvent::Unavailable,
+                (AuthService::Smartcard, _) => AuthEvent::Problem {
+                    text: SMARTCARD_FAILED.to_owned(),
+                },
+                _ => AuthEvent::Problem {
+                    text: PASSWORD_FAILED.to_owned(),
+                },
+            };
+            self.send_auth(origin, service, event);
         }
         self.control.finish_unlock(origin, false);
     }
