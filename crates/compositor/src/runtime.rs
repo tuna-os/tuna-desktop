@@ -4046,6 +4046,15 @@ impl Runtime {
                 self.input_settings.workspace_policy.only_on_primary,
             );
             flight.insert("per_output".into(), per_output.into());
+            // How far each window drawn this frame is shifted by the
+            // strip (0 for a window on every workspace).
+            let window_dx: serde_json::Map<_, _> = self
+                .manager
+                .render_entries()
+                .into_iter()
+                .map(|(id, ..)| (id.to_string(), self.manager.slide_dx(id).into()))
+                .collect();
+            flight.insert("window_dx".into(), window_dx.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
@@ -4203,6 +4212,9 @@ impl Runtime {
         if let Backend::Drm(drm) = &self.backend {
             doc["tablets"] = drm.tablets_introspect();
             doc["touchscreens"] = drm.touchscreens_introspect();
+            if let Some(planes) = drm.cursor_planes(self.is_locked()) {
+                doc["cursor_planes"] = serde_json::json!(planes);
+            }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
         publisher.publish(doc);
@@ -9421,6 +9433,18 @@ impl Runtime {
                         }
                     })
                     .collect();
+                // Mirrored outputs composite the pointer: one plane cannot
+                // show it on every clone (#1931).
+                let mirrored: Vec<bool> = outputs
+                    .iter()
+                    .map(|out| {
+                        out.mirror_of.is_some()
+                            || outputs.iter().any(|other| {
+                                other.enabled
+                                    && other.mirror_of.as_deref() == Some(out.name.as_str())
+                            })
+                    })
+                    .collect();
                 let owner = |at: &smithay::utils::Point<i32, Logical>| {
                     rects.iter().position(|r| r.contains(*at)).unwrap_or(0)
                 };
@@ -9575,7 +9599,7 @@ impl Runtime {
                         Some(out.name.as_str()),
                         locked,
                     );
-                    let cursor = self.cursor.elements(
+                    let mut cursor = self.cursor.elements(
                         renderer,
                         &cursor_what,
                         cursor_pos_override.unwrap_or(pointer),
@@ -9596,6 +9620,36 @@ impl Runtime {
                         zoom_inputs,
                         accent,
                     );
+                    // The cursor plane shows the pointer (#1931): the frame
+                    // leaves the sprite out, so a pure move changes nothing
+                    // in it and queues no flip.
+                    let output = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+                    if let Some(plane) = &mut out.cursor_plane {
+                        let magnification = self.cursor.shake.magnification(cursor_now);
+                        let candidate = crate::drm::cursor_plane::Candidate {
+                            crtc_lit: out.last_frame.is_some(),
+                            over_output: output.contains(pointer),
+                            locked,
+                            tablet_tool: cursor_pos_override.is_some(),
+                            // Not loaded where scale already rules it out.
+                            image: (out.scale == 1.0)
+                                .then(|| self.cursor.plane_image(&cursor_what))
+                                .flatten(),
+                            magnification,
+                            magnifier: zoom_plan.is_some(),
+                            hdr,
+                            tinted: cursor_tint.is_some(),
+                            scale: out.scale,
+                            transform: out.transform,
+                            mirrored: mirrored[index],
+                        };
+                        let drawn =
+                            cursor.sprite_visible(view.scale, Rectangle::from_size(logical));
+                        if plane.present(&candidate, (pointer - output.loc).to_physical(1.0), drawn)
+                        {
+                            cursor.remove_sprite();
+                        }
+                    }
                     use crate::native_repaint::{Cover, FrameSignature, Tracked};
                     let [cursor_images, cursor_surface] =
                         crate::cursor::tracked(&cursor, view.scale, Rectangle::from_size(logical));
@@ -9679,6 +9733,10 @@ impl Runtime {
                         &signature,
                         timing_work,
                     ) {
+                        // This very image is on screen already.
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Timing-only frame (#1180): same image, callbacks or
@@ -9692,6 +9750,9 @@ impl Runtime {
                         crate::frame_timing::pending_presentation(&mine),
                     ) {
                         timing_skipped = true;
+                        if let Some(plane) = &mut out.cursor_plane {
+                            plane.scanned_out();
+                        }
                         continue;
                     }
                     // Account for changes since this particular swapchain buffer

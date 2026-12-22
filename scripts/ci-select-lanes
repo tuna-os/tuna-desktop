@@ -75,7 +75,7 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "nix-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "fedora-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -94,8 +94,8 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
-# nix-package is not here: it is a release build from scratch, run where the
-# flake or a shared input changes and on main.
+# nix-package and fedora-package are not here: each is a release build from scratch,
+# run where its recipe or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
 # would pay for arch-package and run nothing.
@@ -158,6 +158,9 @@ CODE_OWNED = [
     ("crates/compositor/src/dock_pressure.rs", ["hotplug"]),
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
+    # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
+    # back from a kernel.
+    ("crates/compositor/src/drm/cursor_plane.rs", ["drm-smoke"]),
     ("crates/compositor/src/windows.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager.rs", ["hotplug"]),
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
@@ -174,6 +177,10 @@ CODE_OWNED = [
     # Touchpad gestures (P-IN-02) through real libinput: only
     # D-TOUCHPAD-SWIPE's emulated clickpad on vkms drives them.
     ("crates/compositor/src/touchpad_swipe.rs", ["drm-smoke"]),
+    # The strip a swipe drags: its right-to-left layout and the
+    # secondary monitor's rule are proven only by the two-output leg
+    # (D-SWIPE-MULTI, D-SWIPE-RTL).
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
@@ -518,6 +525,7 @@ OWNED = [
     ("scripts/tuna-idle-wakeups-proof", ["drm-smoke"]),
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
+    ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
@@ -586,6 +594,8 @@ OWNED = [
     ("packaging/arch/*", PACKAGE_CONSUMERS),
     # The Nix flake (#1365): only its own lane evaluates and builds it.
     ("flake.*", ["nix-package"]),
+    # The Fedora COPR spec (#1365): only its own lane builds the RPM.
+    ("packaging/copr/*", ["fedora-package"]),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),

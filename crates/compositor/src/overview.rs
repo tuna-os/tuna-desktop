@@ -3842,6 +3842,39 @@ mod tests {
         assert_eq!(motion.workspace_scroll().unwrap().1, 1.0);
     }
 
+    #[test]
+    fn a_held_overview_swipe_scrolls_the_cards_the_other_way_right_to_left() {
+        let strip = vec![0, 1, 2, 3];
+        let held = |rtl, travel| {
+            let at = |workspace| layout_directed(output(), 32, &strip, workspace, &[], false, rtl);
+            let mut motion = OverviewMotion::default();
+            opened(&mut motion);
+            motion.step_scene(0.0, &at(0), cues(false, false), None, AWAY);
+            motion.scroll_begin(0, strip.clone(), 0);
+            motion.scroll_update(10, travel);
+            motion.resting(0, false, |w, _| at(w))
+        };
+        let x_of = |l: &OverviewLayout, w| {
+            l.cards
+                .iter()
+                .find(|c| c.workspace == w)
+                .unwrap()
+                .rect
+                .loc
+                .x
+        };
+        // Towards the next workspace the row moves left, or right in RTL,
+        // where the next workspace comes in from the left.
+        assert!(x_of(&held(false, 160.0), 0) < x_of(&held(false, 0.0), 0));
+        let (rest, swiped) = (held(true, 0.0), held(true, 160.0));
+        assert!(x_of(&swiped, 0) > x_of(&rest, 0));
+        assert!(x_of(&swiped, 1) > x_of(&rest, 1));
+        assert!(x_of(&swiped, 1) < x_of(&swiped, 0));
+        for pair in swiped.thumbnails.windows(2) {
+            assert!(pair[0].rect.loc.x > pair[1].rect.loc.x);
+        }
+    }
+
     fn cues(app_grid: bool, search: bool) -> OverviewCues {
         OverviewCues {
             open: true,
