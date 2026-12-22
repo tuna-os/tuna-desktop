@@ -88,6 +88,8 @@ class Selection(unittest.TestCase):
     def test_gnome_reference_capture_tooling_runs_desktop_proofs(self):
         for path in ("scripts/tuna-gnome-reference",
                      "scripts/lib/tuna-gnome-reference-tests.sh",
+                     "scripts/tuna-workspace-motion-reference",
+                     "scripts/lib/tuna-workspace-motion-reference-tests.py",
                      "tests/gnome-reference/workspace-motion.js"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
