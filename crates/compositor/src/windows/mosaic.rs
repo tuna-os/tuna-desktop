@@ -131,8 +131,6 @@ impl MosaicOverflow {
 pub(super) struct Mosaic {
     /// `layout-mode` is `mosaic`, or was before scroll mode.
     enabled: bool,
-    /// Just turned off: the next refresh gives windows their sizes back.
-    restore: bool,
     /// `org.tuna.shell.mosaic overflow`.
     policy: MosaicOverflow,
     /// Each output's layout, by output name. An unplugged output keeps
@@ -315,8 +313,7 @@ struct Applied {
 
 impl WindowManager {
     /// Turn Mosaic on or off. On, the next refresh arranges the active
-    /// workspace; off, it gives every window its own size back where it is,
-    /// moved only as far as that size needs to fit the work area.
+    /// workspace; off, every window stays where Mosaic put it, floating.
     pub fn set_mosaic(&mut self, enabled: bool) {
         if self.mosaic.enabled == enabled {
             return;
@@ -329,13 +326,15 @@ impl WindowManager {
             layout.covered.clear();
             layout.lifted.clear();
         }
-        // The stash slots are gone (or about to come): pick again.
-        self.pointer_scene_dirty.set(true);
-        self.mosaic.restore = !enabled;
+        if !enabled {
+            self.mosaic_restore_sizes();
+        }
         eprintln!(
             "tuna-compositor: mosaic {}",
             if enabled { "enabled" } else { "disabled" }
         );
+        // The stash slots are gone (or about to come): pick again.
+        self.pointer_scene_dirty.set(true);
     }
 
     /// Whether Mosaic is the layout, or the one scroll mode goes back to.
@@ -940,62 +939,23 @@ impl WindowManager {
         self.configure(id, focused);
     }
 
-    /// Give every window Mosaic shrank its own size back, and move those
-    /// that then leave their output's work area just enough to fit it
-    /// (#2246). One larger than the work area goes to its top left corner.
-    fn mosaic_restore_sizes(&mut self, state: &State) {
+    /// Give every window Mosaic shrank its own size back.
+    fn mosaic_restore_sizes(&mut self) {
         let shrunk: Vec<(u64, (i32, i32))> = self
             .mosaic
             .requested
             .keys()
             .filter_map(|id| Some((*id, *self.mosaic.own.get(id)?)))
             .collect();
-        let mut moved = HashMap::new();
         for (id, own) in shrunk {
-            let Some(shrunk) = self
+            if self
                 .windows
                 .get(&id)
-                .filter(|w| w.layout == WindowLayout::Floating)
-                .map(|w| w.geometry)
-            else {
-                continue;
-            };
-            // The output it is on now, before it grows over another one.
-            let work = self.window_work_area(state, id);
-            self.mosaic_request_size(id, own);
-            let (Some(work), Some(window)) = (work, self.windows.get_mut(&id)) else {
-                continue;
-            };
-            let size = window.geometry.size;
-            if size == shrunk.size || work.size.w <= 0 || work.size.h <= 0 {
-                continue;
-            }
-            let fit =
-                |at: i32, len: i32, start: i32, room: i32| at.min(start + room - len).max(start);
-            let old = shrunk.loc;
-            let x = fit(old.x, size.w, work.loc.x, work.size.w);
-            let y = fit(old.y, size.h, work.loc.y, work.size.h);
-            if (x, y) != (old.x, old.y) {
-                window.geometry.loc = (x, y).into();
-                moved.insert(id, (x - old.x, y - old.y));
+                .is_some_and(|w| w.layout == WindowLayout::Floating)
+            {
+                self.mosaic_request_size(id, own);
             }
         }
-        self.mosaic_carry_transients(&moved);
-        self.pointer_scene_dirty.set(true);
-    }
-
-    /// The window focus counts for: a dialog's focus is its topmost
-    /// parent's, so a stashed window's dialog brings the window forward.
-    fn mosaic_focused(&self) -> Option<u64> {
-        self.model.focused().map(|id| self.mosaic_root(id))
-    }
-
-    /// The topmost parent of dialog `id`, or `id` itself.
-    fn mosaic_root(&self, id: u64) -> u64 {
-        crate::transient_family::ancestors(id, &self.transient_parents())
-            .last()
-            .copied()
-            .unwrap_or(id)
     }
 
     /// Whether maximized or fullscreen window `id` covers the work area of
@@ -1038,6 +998,20 @@ impl WindowManager {
         Rect::new(work.loc.x, work.loc.y, work.size.w, work.size.h)
     }
 
+    /// The window focus counts for: a dialog's focus is its topmost
+    /// parent's, so a stashed window's dialog brings the window forward.
+    fn mosaic_focused(&self) -> Option<u64> {
+        self.model.focused().map(|id| self.mosaic_root(id))
+    }
+
+    /// The topmost parent of dialog `id`, or `id` itself.
+    fn mosaic_root(&self, id: u64) -> u64 {
+        crate::transient_family::ancestors(id, &self.transient_parents())
+            .last()
+            .copied()
+            .unwrap_or(id)
+    }
+
     /// Have every output arrange again, whatever changed.
     fn mosaic_forget_applied(&mut self) {
         for layout in self.mosaic.outputs.values_mut() {
@@ -1061,9 +1035,6 @@ impl WindowManager {
     /// mapped, closed, was resized, (un)minimized or (un)maximized; the
     /// workspace or the work area changed). Runs once per refresh.
     pub(super) fn refresh_mosaic(&mut self, state: &mut State) {
-        if std::mem::take(&mut self.mosaic.restore) {
-            self.mosaic_restore_sizes(state);
-        }
         if !self.mosaic_active() {
             self.mosaic.held = false;
             self.mosaic_forget_arrangement();
