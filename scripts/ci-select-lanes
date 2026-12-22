@@ -664,7 +664,6 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
-    "captive-portal-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }

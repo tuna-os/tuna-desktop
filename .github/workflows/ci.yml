@@ -3811,53 +3811,6 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  captive-portal-report:
-    name: captive-portal-report (report-only)
-    needs: [select-lanes, marlin-vm]
-    if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
-    runs-on: *runner-light
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: marlin-vm
-          path: captive-portal-artifact
-          if-no-artifact-found: ignore
-      - name: Report captive portal result
-        run: |
-          mkdir -p captive-portal-artifact
-          result_file=$(find captive-portal-artifact -type f -path '*/shell-gates/captive-portal-result.json' -print -quit)
-          if [ -z "$result_file" ]; then
-            echo "V-CAPTIVE-PORTAL (report-only): FAIL result file missing; downloaded files:"
-            find captive-portal-artifact -type f -print
-            exit 1
-          fi
-
-          cat "$result_file"
-          python3 - "$result_file" <<'PY'
-          import json
-          import sys
-
-          path = sys.argv[1]
-          try:
-              with open(path, encoding="utf-8") as result_file:
-                  result = json.load(result_file)
-              if not isinstance(result, dict):
-                  raise ValueError("result must be a JSON object")
-              passed = result.get("passed") is True
-              detail = result.get("detail", "")
-              if not isinstance(detail, str):
-                  detail = str(detail)
-              status = "PASS" if passed else "FAIL"
-              print(f"V-CAPTIVE-PORTAL (report-only): {status} {detail}")
-              sys.exit(0 if passed else 1)
-          except (OSError, ValueError) as error:
-              print(f"V-CAPTIVE-PORTAL (report-only): FAIL could not read result: {error}")
-              sys.exit(1)
-          PY
-
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
   # image job, one parallel boot per leg (scripts/lib/core_apps_legs.py) and
@@ -4434,15 +4387,14 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
-    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
