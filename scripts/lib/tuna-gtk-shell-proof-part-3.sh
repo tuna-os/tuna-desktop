@@ -1782,7 +1782,9 @@ sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shi
 # P1's right third it toggles the full width, in its bottom third it resets
 # the height. $1, $2: jq expressions over P1's rectangle for the point.
 sizes_double_click() {
-    read -r sizes_x sizes_y < <(jq -r ".windows[] | select(.id == $sizes_p1) | .rect | \"\($1 | floor) \($2 | floor)\"" "$CSTATE")
+    read -r sizes_x sizes_y <<EOF
+$(jq -r ".windows[] | select(.id == $sizes_p1) | .rect | \"\($1 | floor) \($2 | floor)\"" "$CSTATE")
+EOF
     xdotool mousemove --window "$WID" "$sizes_x" "$sizes_y" keydown super click 2 click 2 keyup super
 }
 sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'
