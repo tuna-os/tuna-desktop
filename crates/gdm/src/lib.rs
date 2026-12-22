@@ -178,8 +178,10 @@ pub fn parse_signal(interface: &str, member: &str, params: &glib::Variant) -> Op
 #[derive(Clone, PartialEq, Eq)]
 pub enum Call {
     /// `UserVerifier.EnableExtensions`, once per channel (libgdm does it
-    /// when it makes the channel's UserVerifier proxy).
-    EnableExtensions,
+    /// when it makes the channel's UserVerifier proxy), with the
+    /// extensions this client handles: GDM offers its PAM modules no
+    /// other.
+    EnableExtensions(&'static [&'static str]),
     BeginVerificationForUser {
         service: String,
         user: String,
@@ -230,14 +232,16 @@ impl Call {
 impl std::fmt::Debug for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EnableExtensions => write!(f, "EnableExtensions({})", EXTENSIONS.join(", ")),
+            Self::EnableExtensions(extensions) => {
+                write!(f, "EnableExtensions({})", extensions.join(", "))
+            }
             Self::BeginVerificationForUser { service, user } => {
                 write!(f, "BeginVerificationForUser({service}, {user})")
             }
             Self::BeginVerification { service } => write!(f, "BeginVerification({service})"),
             Self::AnswerQuery { service, .. } => write!(f, "AnswerQuery({service}, <redacted>)"),
-            Self::SelectChoice { service, choice } => {
-                write!(f, "SelectChoice({service}, {choice})")
+            Self::SelectChoice { service, .. } => {
+                write!(f, "SelectChoice({service}, <redacted>)")
             }
             Self::JsonReply { service, .. } => write!(f, "Reply({service}, <redacted>)"),
             Self::Cancel => write!(f, "Cancel"),
@@ -256,10 +260,10 @@ impl Call {
     /// Interface, method and arguments on the wire.
     pub fn wire(&self) -> (&'static str, &'static str, glib::Variant) {
         match self {
-            Self::EnableExtensions => (
+            Self::EnableExtensions(extensions) => (
                 USER_VERIFIER,
                 "EnableExtensions",
-                (EXTENSIONS.to_vec(),).to_variant(),
+                (extensions.to_vec(),).to_variant(),
             ),
             Self::BeginVerificationForUser { service, user } => (
                 USER_VERIFIER,
@@ -729,16 +733,14 @@ mod tests {
             (choice.wire().0, choice.wire().1),
             (CHOICE_LIST, "SelectChoice")
         );
-        assert_eq!(Call::EnableExtensions.wire().2.type_().as_str(), "(as)");
-        assert_eq!(
-            Call::EnableExtensions
-                .wire()
-                .2
-                .get::<(Vec<String>,)>()
-                .unwrap()
-                .0,
-            vec![CHOICE_LIST.to_owned(), CUSTOM_JSON.to_owned()]
-        );
+        assert!(!format!("{choice:?}").contains("k1"));
+        // The greeter enables both extensions, the lock screen the list alone.
+        for extensions in [&EXTENSIONS[..], &[CHOICE_LIST]] {
+            let call = Call::EnableExtensions(extensions);
+            assert_eq!(call.wire().2.type_().as_str(), "(as)");
+            assert_eq!(call.wire().2.get::<(Vec<String>,)>().unwrap().0, extensions);
+        }
+        assert_eq!(EXTENSIONS, [CHOICE_LIST, CUSTOM_JSON]);
         assert!(choice.is_verifier() && reply.is_verifier() && Call::Cancel.is_verifier());
         assert!(!Call::GetTimedLoginDetails.is_verifier());
         assert_eq!(
