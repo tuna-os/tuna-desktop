@@ -162,7 +162,8 @@ a11y_indicator_wait() {
 }
 
 a11y_shell_pid() {
-    _pid="$(pgrep -P "$COMPOSITOR_PID" -x tuna-shell-gtk || true)"
+    # A Nix package's shell runs as .tuna-shell-gtk-wrapped, cut to 15 bytes.
+    _pid="$(pgrep -P "$COMPOSITOR_PID" -x '\.?tuna-shell-gtk' || true)"
     case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
     echo "$_pid"
 }
@@ -338,6 +339,13 @@ shell_stable_gate() {
             head -c "$((A11Y_RESTART_TO - A11Y_RESTART_FROM))" | grep -c ShellExited || true)"
         [ "$shell_allowed" = 1 ] ||
             fail G-SHELL-STABLE "the deliberate accessibility-menu restart logged $shell_allowed shell exits, not one"
+    fi
+    if [ -n "${QS_RESTART_TO:-}" ]; then
+        qs_shell_exits="$(tail -c +"$((QS_RESTART_FROM + 1))" "$LOG" |
+            head -c "$((QS_RESTART_TO - QS_RESTART_FROM))" | grep -c ShellExited || true)"
+        [ "$qs_shell_exits" = 1 ] ||
+            fail G-SHELL-STABLE "the deliberate Quick Settings restart logged $qs_shell_exits shell exits, not one"
+        shell_allowed=$((shell_allowed + qs_shell_exits))
     fi
     # G-EXTENSIONS-CRASH-GUARD's deliberate kill (#1900).
     if [ -n "${EXT_GUARD_TO:-}" ]; then

@@ -128,7 +128,12 @@ commit and trees, package hash, image ID, base image and member hashes, the
 installed inventory it observed (application, package, version, desktop-entry
 hash, installation receipt and observer hashes), the applications assigned to
 it and the ones it completed, the timezone verdict, every lane assertion of
-the boot and the CI run. It never states the matrix.
+the boot and the CI run. It never states the matrix. A failed leg's
+`V-CORE-APPS-LEG` row names the cause, how many of its applications completed
+and any it opened without completing, plus any fixture restoration that
+failed; the lane repeats every failed row, bounded to one line, at the end of
+the job log. The seconds in the final `FAILED` line are when the
+session came up, not when the leg stopped.
 
 `native-core-apps` runs whenever the consumer was selected, whatever happened
 to the image job and the legs (`core_apps_legs.py join`). It passes only when
@@ -420,6 +425,30 @@ its ordinary software DRM and SDR/calibration checks remain required.
 Failure or missing evidence fails the matrix, parity ledger and aggregate
 gate. These are DEV virgl receipts, not physical-HDR or signed-release
 qualification.
+
+## Required explicit-sync dual-GPU consumer (`V-SYNCOBJ`)
+
+Whenever `marlin-vm` runs, its `native-explicit-sync` matrix leg
+(`--profile explicit-sync --require-kvm --strip-image ...`, wrapper
+`scripts/tuna-explicit-sync-vm`, image layer
+`packaging/marlin/vm-lane/Containerfile.explicit-sync`) boots the dual-GPU
+`std-vga-plus-virtio-gl-render-v4` topology under `-display egl-headless`:
+default std VGA (`bochs-drm`) carries boot, QMP `screendump` captures and the
+admitted display session, while `virtio-gpu-gl-pci` serves as a render-capable
+second GPU.
+
+After `V-PANEL` and session ownership admission pass on the display instance,
+the guest helper (`scripts/lib/tuna-explicit-sync-guest.py`, launched through
+`packaging/marlin/vm-lane/tuna-vm-lifecycle`) starts a private `seatd` and a
+second shipped `/usr/bin/tuna-compositor` with `TUNA_DRM_DEVICE` bound to the
+`virtio_gpu` card, lets it modeset unwatched without depending on a virtio QMP
+surface, verifies `wp_linux_drm_syncobj_manager_v1` advertisement, and drives
+all 19 native DRM/GBM/EGL cases of `scripts/lib/tuna-explicit-sync-client.c`
+(built from the locked `wayland-protocols` XML staged by
+`scripts/tuna-protocol-xml-stage`) against the second compositor's isolated
+Wayland socket. `scripts/lib/explicit_sync_vm.py` verifies and records both
+disambiguated instances (compositor PID/hash, GPU, KMS state, socket, client)
+in `explicit-sync/receipt.json` and emits `V-SYNCOBJ`.
 
 ## Pristine release-disk qualification is separate
 
@@ -1298,7 +1327,8 @@ feature tour:
 | V-A11Y-TREE | After the desktop gates, `scripts/lib/vm_shell_gates.py` with its own main and bystander fixtures: the shell's showing, named AT-SPI nodes (role, name, top-level frame, in tree order) at the panel, the overview with a window preview hovered and quick settings (Super+S) carry every frame and control of the nested goldens `tests/a11y/{panel,overview,quick-settings}.txt` in the golden's order. The dash's app buttons and the hovered preview's Close depend on what is installed; the audio, brightness, Wi-Fi, wired, Bluetooth, printer, mobile and power-mode tiles depend on the machine's services and must be whole (tile and its menu) or absent; the sound output menu button shows only with more than one output device (gnome-shell 51 volume.js:173) (shell-gates/a11y-*.json) |
 | V-NOTIFY | `notify-send -a "Tuna VM Gates"` as the session user, a session-bus monitor recording `ActionInvoked` and `NotificationClosed`: the banner (layer `tuna-shell-banners`) shows top centre under the bar; the pointer moved onto it expands it to its action button and holds it (GNOME 51 shows a banner's actions only expanded, messageList.js:628-649, and expands it under the pointer, messageTray.js:1105-1108); a second notification waits while it shows (one banner at a time); a QMP click on the action reaches the app (`ActionInvoked open`) and the queued banner shows; Super+N focuses it and Delete closes it (reason 2); Super+N then Escape expires the next (reason 1); a low-urgency one never banners (shell-gates/notify-*.json) |
 | V-NOTIFY-DND | Do Not Disturb by keys (Super+S, Shift+Tab to the tile, Return): the tile reads checked and `show-banners` false; two notifications banner nowhere but Super+V lists them as one collapsed per-app group showing the newest card; Tab and Return expand it under Collapse, Escape collapses it in the open menu, Clear empties the list; a critical one still banners; the tile off restores `show-banners` and banners (shell-gates/dnd-list.json) |
-| V-CAPTIVE-PORTAL | **Report-only:** does not fail the lane; its result is in `shell-gates/captive-portal-result.json` and in the job log (`V-CAPTIVE-PORTAL (report-only): PASS|FAIL ...`), and it is promoted into the blocking gates once a marlin-vm run passes it. Emulated captive-portal check (`scripts/lib/vm_shell_gates.py`, `packaging/marlin/vm-lane/tuna-vm-desktop-gates`): a local HTTP/1.1 server bound to the guest's primary IPv4 address (the active connection's `Ip4Config` `AddressData[0]`, read over D-Bus; NetworkManager binds its connectivity probe to the device interface, so a loopback server is unreachable) returns `302 Found` (`Location: .../portal`) on `/nm-check` in `portal` mode and `200 OK` (`X-NetworkManager-Status: online`) in `online` mode; `/run/NetworkManager/conf.d/zz-tuna-vm-captive-portal.conf` points NetworkManager's connectivity URI at it and `Reload(1)` + `CheckConnectivity()` drives the active connection to `PORTAL` (`2`); the shell posts `"Sign in to Network"` with the connection's name in `Notifications`; a QMP click on the banner activates `"default"`, opens `org.gnome.Shell.PortalHelper`, and loads the redirected `/portal` page; switching the server to `online` and rechecking returns NetworkManager to `FULL` (`4`) and closes the login window; original NetworkManager config and state are restored in `finally` (shell-gates/captive-portal.json, captive-portal.png) |
+| V-CAPTIVE-PORTAL | Emulated captive-portal check (`scripts/lib/vm_shell_gates.py`, `packaging/marlin/vm-lane/tuna-vm-desktop-gates`): a local HTTP/1.1 server bound to the guest's primary IPv4 address (the active connection's `Ip4Config` `AddressData[0]`, read over D-Bus; NetworkManager binds its connectivity probe to the device interface, so a loopback server is unreachable) returns `302 Found` (`Location: .../portal`) on `/nm-check` in `portal` mode and `200 OK` (`X-NetworkManager-Status: online`) in `online` mode; `/run/NetworkManager/conf.d/zz-tuna-vm-captive-portal.conf` points NetworkManager's connectivity URI at it and `Reload(1)` + `CheckConnectivity()` drives the active connection to `PORTAL` (`2`); the shell posts `"Sign in to Network"` with the connection's name in `Notifications`; a QMP click on the banner activates `"default"`, opens `org.gnome.Shell.PortalHelper`, and loads the redirected `/portal` page; switching the server to `online` and rechecking returns NetworkManager to `FULL` (`4`) and closes the login window; original NetworkManager config and state are restored in `finally` (shell-gates/captive-portal.json, captive-portal.png) |
+| V-SOUND-FEEDBACK | **Report-only:** does not fail the lane; its result is in `shell-gates/sound-feedback-result.json` and in the job log (`V-SOUND-FEEDBACK (report-only): PASS\|FAIL ...`), and it is promoted into the blocking gates once a marlin-vm run passes it. A GTK3 client run as the session user with `GTK_MODULES=canberra-gtk-module` (`tuna-vm-desktop-gates --sound-client`) shows a `Gtk.MessageDialog` and plays nothing itself, so the sound can only come from the module. Two cases with the same client and the same 8 s `pw-record` capture of the default sink's monitor: with the module, `/proc/PID/maps` lists it and the capture is audible; in a private mount namespace with an empty directory over the module's, it is not mapped, the dialog still shows and the capture is silent. The default sink must be the one ALSA HDA device and no other output stream may be playing; a module silent on GTK's Wayland backend is retried through Xwayland, and the evidence names the backend. Evidence (shell-gates/sound-feedback.json): the libcanberra, gtk3 and tuna-desktop versions, whether the image shipped that libcanberra (`shipped-packages.txt`), the module's path and SHA-256, and each capture's peak, RMS, byte count and SHA-256, never the audio. The base image digest, test image ID and package name are in the lane manifest (`--meta`). The sink's volume and mute state are restored |
 | V-TILING-KEYS | Super+Up fills the work area below the top bar (GTK reports maximized), Super+Left tiles the left half, Super+Left again restores the original rectangle, Super+Right tiles the right half, Super+Down restores; GTK's size follows each, and the fixture counts no arrow press (shell-gates/tiling.json) |
 | V-WORKSPACE-KEYS | Super+Page Down switches to a new empty workspace with no focus, the `tuna-workspace-popup` layer appearing and going (a guest watcher polls the state file), Super+Page Up returns focus to the window; Super+Shift+Page Down/Up move it and follow; each switch records one slide of 250 ms times the session's slow-down factor over more than one frame; the workspace list ends as it began and no Page key reaches the client (shell-gates/workspaces.json) |
 | V-WINDOW-MOVE-RESIZE | QMP button presses and stepped tablet motion: a header-bar drag moves the window by the drag (at least half, as the nested G-APP-DRAG bound); drags from 4 px outside the geometry, in GTK's invisible shadow border, resize it from the right edge, bottom-right corner and left edge by exactly the drag; Super+left drag moves it without the client's press and without opening the overview; dragging the header to the left and top screen edges shows GNOME's tile preview over the half or the work area and tiles or maximizes on drop (Super+Down restores); leaving the edge drops the preview and tiles nothing (shell-gates/move-resize.json) |

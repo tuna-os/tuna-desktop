@@ -1505,25 +1505,60 @@ sleep 1
 probe_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
 [ "$probe_x" -eq $((scroll_parent_x + scroll_parent_w + 16)) ] || fail G-SCROLL-COLUMNS "new column not right of focus"
 strip_whole "new column whole" || fail G-SCROLL-COLUMNS "new column outside view"
-# Tuna Desktop's current policy keeps these client requests in the strip. This
-# differs from niri fullscreen and is recorded explicitly in docs/niri-parity.md.
+# A fullscreen request covers the output, then restores its prior column.
 scroll_request() {
     printf '{"generation":%s,"request":"%s"}\n' "$1" "$2" >"$SCROLL_REQUESTS"
     end=$(($(date +%s) + 5))
     until [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
     [ "$(cat "$SCROLL_REQUESTS.ack" 2>/dev/null)" = "$1" ] || fail G-SCROLL-LAYOUTS "client request not acknowledged"
     sleep 0.3
-    strip_whole "$2 kept a column" || fail G-SCROLL-LAYOUTS "$2 escaped the strip"
-    cstate '.focused_rect[2] == 616' "request kept width" || fail G-SCROLL-LAYOUTS "$2 changed the preset"
 }
 scroll_request 1 fullscreen
+cstate ".focused_rect == [0, 0, $WIDTH, $HEIGHT]" "client fullscreen covers output" ||
+    fail G-SCROLL-LAYOUTS "client fullscreen did not cover the output"
+cstate '.layers | any(.namespace == "tuna-panel") | not' "client fullscreen hides panel" ||
+    fail G-SCROLL-LAYOUTS "client fullscreen did not hide the panel"
 scroll_request 2 unfullscreen
+strip_whole "client unfullscreen restored column" || fail G-SCROLL-LAYOUTS "client unfullscreen did not restore the column"
+cstate '.focused_rect[2] == 616' "client unfullscreen restored preset" ||
+    fail G-SCROLL-LAYOUTS "client unfullscreen changed the preset width"
+cstate '.layers | any(.namespace == "tuna-panel")' "client unfullscreen restores panel" ||
+    fail G-SCROLL-LAYOUTS "client unfullscreen did not restore the panel"
+xdotool key super+shift+f
+cstate ".focused_rect == [0, 0, $WIDTH, $HEIGHT]" "Super+Shift+F fullscreen" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not fullscreen the focused column"
+cstate '.layers | any(.namespace == "tuna-panel") | not' "Super+Shift+F hides panel" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not hide the panel"
+xdotool key super+shift+f
+strip_whole "Super+Shift+F restored column" || fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the column"
+cstate '.focused_rect[2] == 616' "Super+Shift+F restored preset" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F changed the preset width"
+cstate '.layers | any(.namespace == "tuna-panel")' "Super+Shift+F restores panel" ||
+    fail G-SCROLL-LAYOUTS "Super+Shift+F did not restore the panel"
+scroll_preset_w="$(jq -r '.focused_rect[2]' "$CSTATE")"
 scroll_request 3 maximize
+strip_whole "maximize kept a column" || fail G-SCROLL-LAYOUTS "maximize escaped the strip"
+cstate ".focused_rect[0] == 16 and .focused_rect[2] == $((WIDTH - 32))" "maximize widened column" ||
+    fail G-SCROLL-LAYOUTS "maximize did not widen the column to the work area"
 scroll_request 4 unmaximize
+strip_whole "unmaximize kept a column" || fail G-SCROLL-LAYOUTS "unmaximize escaped the strip"
+cstate ".focused_rect[2] == $scroll_preset_w" "unmaximize restored column" ||
+    fail G-SCROLL-LAYOUTS "unmaximize did not restore the earlier column width"
+# Unmaximize restores the width, not the view, which maximize scrolled to
+# this column's left edge. Walk to the parent column and back so both are on
+# screen again: the drag below then drops the probe before its parent, the
+# column order the move, wheel, swipe and dialog gates start from.
+xdotool key super+Left
+cstate ".focused == $scroll_parent" "parent column focused before the drag" ||
+    fail G-SCROLL-LAYOUTS "Super+Left did not reach the parent column after unmaximize"
+xdotool key super+Right
+cstate ".focused == $scroll_probe and any(.windows[]; .id == $scroll_parent and .rect[0] >= 16)" "parent and probe columns in view" ||
+    fail G-SCROLL-LAYOUTS "the parent column is not in view beside the probe before the drag"
+strip_whole "probe column whole before the drag" || fail G-SCROLL-LAYOUTS "the probe column is not whole before the drag"
 fx="$(jq -r '.focused_rect[0]' "$CSTATE")"
 drag $((fx + 200)) 70 2 100
 strip_whole "edge tiling kept a column" || fail G-SCROLL-LAYOUTS "edge snap escaped strip"
-pass G-SCROLL-LAYOUTS "fullscreen, maximize and edge tiling requests retain Tuna Desktop's strip membership"
+pass G-SCROLL-LAYOUTS "fullscreen covers the output and restores its scroll column; maximize widens and restores a column; edge tiling retains strip membership"
 xdotool key super+shift+Left
 sleep 1
 moved_x="$(jq -r --argjson id "$scroll_probe" '.strip_offset as $v | .windows[] | select(.id == $id) | (.rect[0] + $v | round)' "$CSTATE")"
@@ -1629,6 +1664,142 @@ strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left th
 cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
     fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
 pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
+# niri's remaining width and height binds (#1666), on three columns of the
+# gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
+# the default half, too wide to be whole beside them. The height preset
+# leaves P2 235px, so their lists may shrink below the usual 150px: header,
+# title and list would need about 230px, too close for another font.
+sizes_third=$(((WIDTH - 16) / 3 - 16))
+sizes_even=$(((HEIGHT - 32 - 3 * 16) / 2))
+sizes_count="$(jq '.windows | length' "$CSTATE")"
+sizes_ids=""
+SIZES_PIDS=""
+for sizes_n in 1 2 3; do
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_LIST_HEIGHT=50 "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Sizes $sizes_n" '#613583' >"$ARTIFACTS/scroll-sizes-$sizes_n.log" 2>&1 &
+    SIZES_PIDS="$SIZES_PIDS $!"
+    cstate "(.windows | length) == $((sizes_count + sizes_n)) and .focused != $full_column and (.focused | IN(${sizes_ids:-null}) | not)" "sizes column $sizes_n" ||
+        fail G-SCROLL-SIZES "column $sizes_n of the gate did not map with focus"
+    sizes_ids="${sizes_ids:+$sizes_ids, }$(jq .focused "$CSTATE")"
+done
+sizes_p1="${sizes_ids%%,*}"
+sizes_p2="${sizes_ids#*, }"
+sizes_p2="${sizes_p2%%,*}"
+# $1, a jq condition over P1's and P2's rectangles as $a and $b, holds
+# once the view has settled.
+sizes_are() {
+    cstate "((.strip_view - .strip_offset) | fabs) < 0.1 and
+        ([.windows[] | select(.id == $sizes_p1) | .rect][0] as \$a |
+         [.windows[] | select(.id == $sizes_p2) | .rect][0] as \$b | $1)" "$2" 10 && return 0
+    fail G-SCROLL-SIZES "$3: $(jq -c '[.focused, .strip_offset, [.windows[] | [.id, .rect]]]' "$CSTATE")"
+}
+sizes_focus() {
+    xdotool key "super+$1"
+    cstate ".focused == $2" "sizes column focused" || fail G-SCROLL-SIZES "Super+$1 did not focus column $2"
+}
+sizes_focus Left "$sizes_p2"
+sizes_focus Left "$sizes_p1"
+xdotool key super+alt+r
+sizes_are "\$a[2] == $sizes_third" "P1 a third" "Super+Alt+R did not make P1 a third wide"
+sizes_focus Right "$sizes_p2"
+xdotool key super+alt+r
+sizes_are "\$b[2] == $sizes_third" "P2 a third" "Super+Alt+R did not make P2 a third wide"
+sizes_focus Left "$sizes_p1"
+sizes_are "\$a[0] == 16 and \$b[0] == $((sizes_third + 32))" "P1 at the left edge" "P1 and P2 are not at the left edge"
+# set-column-width by a tenth of the work area.
+xdotool key super+equal
+sizes_are "\$a[2] == $((sizes_third + WIDTH / 10))" "wider" "Super+= did not widen the column by a tenth"
+xdotool key super+minus
+sizes_are "\$a[2] == $sizes_third" "narrower" "Super+- did not narrow the column by a tenth"
+# expand-column-to-available-width, from a view drifted left by an eighth:
+# P1 takes what P2 leaves and goes back to the left edge, so P2 stays whole.
+xdotool key super+bracketleft
+sizes_are "\$a[0] == $((16 + WIDTH / 8)) and \$a[2] == $sizes_third" "drifted" "Super+[ did not drift the view"
+xdotool key super+ctrl+f
+sizes_are "\$a[0] == 16 and \$a[2] == $((WIDTH - 48 - sizes_third)) and \$b[0] + \$b[2] == $((WIDTH - 16)) and \$b[2] == $sizes_third" "expanded" \
+    "Super+Ctrl+F did not expand the column to the width its whole neighbor leaves"
+# center-visible-columns: P1 and P2, both a third again, move from the left
+# edge to equal margins. Super+R wraps to the first preset.
+xdotool key super+r
+sizes_are "\$a[0] == 16 and \$a[2] == $sizes_third" "P1 a third again" "Super+R did not wrap to the first preset"
+xdotool key super+ctrl+c
+sizes_are "((\$a[0] - $(((WIDTH - 2 * sizes_third - 16) / 2))) | fabs) <= 1 and \$b[0] == \$a[0] + $((sizes_third + 16))" "group centered" \
+    "Super+Ctrl+C did not center the two whole columns together"
+scrot "$ARTIFACTS/24k-scroll-centered-group.png" >/dev/null
+# Heights need a shared column: P1 takes P2 in, then sends it out again.
+xdotool key super+i
+sizes_are "\$a[0] == \$b[0] and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "shared column" "Super+I did not make an evenly shared column"
+xdotool key super+shift+equal
+sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "taller" "Super+Shift+= did not grow the window by a tenth"
+xdotool key super+shift+minus
+sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shift+- did not shrink the window by a tenth"
+# switch-preset-window-height: past the even half is 2/3 of the work area.
+xdotool key super+ctrl+shift+r
+sizes_are "\$a[3] == $(((HEIGHT - 32 - 16) * 2 / 3 - 16)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "height preset" "Super+Ctrl+Shift+R did not step to the next height preset"
+xdotool key super+ctrl+r
+sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset" "Super+Ctrl+R did not reset the window's height"
+xdotool key super+o
+sizes_are "\$b[0] == \$a[0] + \$a[2] + 16 and \$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "column split" "Super+O did not send P2 out again"
+# Close them and leave the strip as the gate found it.
+for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
+SIZES_PIDS=""
+cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes columns closed" ||
+    fail G-SCROLL-SIZES "closing the gate's columns did not return focus to column $full_column"
+xdotool key super+c
+strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
+cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets and Super+Ctrl+R resets the height"
+# niri's Mod+W tabbed display (#1667): the focused window stays the shown
+# tab, and the display survives a Super+Shift+T round trip.
+xdotool key super+w
+cstate '.focused as $f | .focused_column_tabbed == true and (.tab_hidden | index($f)) == null' "Super+W tabs the focused column" ||
+    fail G-SCROLL-TABS "Super+W did not tab the focused column: $(jq -c '{focused, focused_column_tabbed, tab_hidden}' "$CSTATE")"
+xdotool key super+shift+t
+cstate '.session_mode == "gnome"' "gnome mode for the tab round trip" || fail G-SCROLL-TABS "Super+Shift+T did not leave scroll mode"
+xdotool key super+shift+t
+cstate '.session_mode == "scroll" and .focused_column_tabbed == true' "tabbed column after the round trip" ||
+    fail G-SCROLL-TABS "the tabbed display did not survive Super+Shift+T"
+xdotool key super+w
+cstate '.focused_column_tabbed == false and .tab_hidden == []' "Super+W restores the column" ||
+    fail G-SCROLL-TABS "a second Super+W did not restore the column"
+# The tab indicator: tab the first two columns' windows together and click
+# the hidden one's segment in the gap left of the column.
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+cstate '.strip_offset == 0 and .tab_indicators == []' "no tab indicator without tabs" ||
+    fail G-SCROLL-TABS "a tab indicator shows without a tabbed column: $(jq -c .tab_indicators "$CSTATE")"
+xdotool key super+i
+sleep 0.5
+xdotool key super+w
+cstate '.focused as $f | (.tab_hidden | length) == 1 and (.tab_indicators | length) == 2 and any(.tab_indicators[]; .active and .window == $f)' "two tabs indicated" ||
+    fail G-SCROLL-TABS "two tabbed windows show no two-tab indicator: $(jq -c '{focused, tab_hidden, tab_indicators}' "$CSTATE")"
+strip_whole "tabbed column whole" || fail G-SCROLL-TABS "the tabbed column is not whole"
+sleep 1
+tab_id="$(jq -r '.tab_hidden[0]' "$CSTATE")"
+read -r tab_x tab_y < <(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+read -r shown_x shown_y < <(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+tabs_png="$ARTIFACTS/24l-scroll-tabs.png"
+scrot -o "$tabs_png" >/dev/null
+tab_contrast="$(px_delta "$tabs_png" "$tabs_png" "$shown_x" "$shown_y" "$tab_x" "$tab_y")"
+[ "$tab_contrast" -ge 24 ] ||
+    fail G-SCROLL-TABS "the shown tab's segment does not stand out from the other (delta $tab_contrast)"
+xdotool mousemove --window "$WID" "$tab_x" "$tab_y" click 1
+cstate ".focused == $tab_id and (.tab_hidden | length) == 1 and (.tab_hidden | index($tab_id)) == null and any(.tab_indicators[]; .active and .window == $tab_id)" "clicked tab shown" ||
+    fail G-SCROLL-TABS "clicking tab $tab_id did not show it: $(jq -c '{focused, tab_hidden, tab_indicators}' "$CSTATE")"
+# Put the strip back: the taken window is the column's bottom one again.
+xdotool key super+w
+cstate '.focused_column_tabbed == false and .tab_indicators == []' "tabs gone" ||
+    fail G-SCROLL-TABS "the tab indicator outlived the tabbed display"
+xdotool key super+o
+sleep 0.5
+for _ in 1 2 3 4 5; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-tabs-restore.json"
+    [ "$(jq .focused "$ARTIFACTS/scroll-tabs-restore.json")" != "$full_column" ] || break
+    xdotool key super+Right
+    sleep 0.5
+done
+cstate ".focused == $full_column" "focus back on its column after the tabs" ||
+    fail G-SCROLL-TABS "focus did not return to column $full_column after the tab click"
+strip_whole "column whole after the tabs" || fail G-SCROLL-TABS "the strip was not restored after the tab click"
+pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, the display survives Super+Shift+T, and clicking a segment of the drawn tab indicator shows that tab"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
@@ -2058,6 +2229,63 @@ cstate '(.animation_clock_manual | not)' "slide clock resumed" || fail G-WORKSPA
 pass G-WORKSPACE-SLIDE "Super+Page_Down slides 250 ms (87.5% at 125 ms), a second press retargets from the drawn offset, fade-only crossfades and animations off switches instantly"
 sleep 1
 
+# Bump at the first workspace (#1726, gnome-shell!2537; ahead of GNOME, off
+# by default): Super+Page_Up where there is nothing before moves the strip
+# a short way past the edge and springs it back. The animation clock
+# freezes time so the offset is sampled exactly.
+edge_home="$(jq -r '.active_workspace' "$CSTATE")"
+cstate '.workspace_slide.edge_feedback == false and .workspace_slide.in_flight == null' "edge feedback off by default" ||
+    fail G-WS-EDGE-OFF "org.tuna.shell.workspaces edge-feedback is not off by default"
+edge_before="$(jq '.workspace_slide.history | length' "$CSTATE")"
+anim_clock 20000
+xdotool key super+Page_Up
+sleep 1
+anim_clock 20150
+sleep 1
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight == null and (.workspace_slide.history | length) == $edge_before" "no bump with the key off" ||
+    fail G-WS-EDGE-OFF "the strip moved at the first workspace with edge-feedback off: $(jq -c '.workspace_slide' "$CSTATE")"
+pass G-WS-EDGE-OFF "with edge-feedback off (the default) Super+Page_Up on the first workspace moves nothing, as in GNOME 51"
+
+tuna_gsettings_set org.tuna.shell.workspaces edge-feedback true
+cstate '.workspace_slide.edge_feedback' "edge feedback on" ||
+    fail G-WS-EDGE-BUMP "edge-feedback true did not reach the compositor"
+edge_dir=-1
+anim_clock 21000
+xdotool key super+Page_Up
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight.record.edge == $edge_dir and (.workspace_slide.in_flight | .position == .from_slot and .to_slot == .from_slot)" "bump started" ||
+    fail G-WS-EDGE-BUMP "Super+Page_Up on the first workspace did not start a bump: $(jq -c '.workspace_slide' "$CSTATE")"
+anim_clock 21150
+# Half way the view is at the peak, 0.04 of a workspace before the first.
+cstate '.workspace_slide.in_flight | ((.position - .from_slot) + 0.04 | . < 0.001 and . > -0.001)' "bump peak" ||
+    fail G-WS-EDGE-BUMP "the bump was not 0.04 workspaces past the edge at 150 ms: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-bump-peak.json"
+anim_clock 21300
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight == null and .workspace_slide.history[-1].edge == $edge_dir and .workspace_slide.history[-1].to == $edge_home" "bump settled" ||
+    fail G-WS-EDGE-BUMP "the bump did not spring back to the first workspace at 300 ms: $(jq -c '.workspace_slide' "$CSTATE")"
+slide_last >"$ARTIFACTS/workspace-edge-bump.json"
+pass G-WS-EDGE-BUMP "Super+Page_Up on the first workspace bumps the strip 0.04 workspaces past the edge and returns it exactly in 300 ms"
+
+# Reduced Motion: nothing moves, only the switcher popup shows.
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
+cstate '.motion_policy == "fade-only"' "edge fade-only" ||
+    fail G-WS-EDGE-MOTION "reduced motion did not reach the compositor"
+edge_before="$(jq '.workspace_slide.history | length' "$CSTATE")"
+anim_clock 22000
+xdotool key super+Page_Up
+sleep 1
+anim_clock 22150
+sleep 1
+cstate ".active_workspace == $edge_home and .workspace_slide.in_flight == null and (.workspace_slide.history | length) == $edge_before" "no bump under reduced motion" ||
+    fail G-WS-EDGE-MOTION "the strip moved at the first workspace under Reduced Motion: $(jq -c '.workspace_slide' "$CSTATE")"
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
+cstate '.workspace_slide.edge_feedback == false and .motion_policy == "full"' "edge feedback restored" ||
+    fail G-WS-EDGE-MOTION "could not restore edge-feedback and motion"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '(.animation_clock_manual | not)' "edge clock resumed" || fail G-WS-EDGE-MOTION "the animation clock did not resume"
+pass G-WS-EDGE-MOTION "Reduced Motion keeps the strip still at the first workspace even with edge-feedback on"
+sleep 1
+
 # Exercise the normal three-finger handler with nested synthetic phases.
 # Physical touchpad/libinput qualification remains a separate hardware gate.
 swipe_sequence=100
@@ -2086,7 +2314,7 @@ swipe_at() {
         "$1" "$2" "$3" "$swipe_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
     mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
     swipe_consumed "$swipe_sequence"
-    sleep 0.2
+    sleep "${4:-0.2}"
 }
 held_at() {
     cstate "(.workspace_slide.in_flight | .following and ((.position - (.strip | index($gesture_home)) - $1) | . < 0.001 and . > -0.001)) and .active_workspace == $gesture_home" "$2"
@@ -2105,6 +2333,51 @@ slide_settled "$gesture_home" "cancelled swipe" || fail G-SWIPE-FOLLOW "a slow r
 jq -e '.workspace_slide.history[-1] | .gesture and .motion == "slide"' "$CSTATE" >/dev/null ||
     fail G-SWIPE-FOLLOW "the cancelled swipe was not animated back"
 pass G-SWIPE-FOLLOW "a held three-finger swipe drags the workspace strip and a slow short release slides back"
+
+# At the first workspace, edge feedback stretches a held swipe past the
+# strip's boundary and springs back on release. With the key off, the same
+# gesture holds at the edge. The clock is frozen over the release: the
+# spring-back lasts about 120 ms, shorter than cstate's 300 ms poll.
+edge_swipe_home="$(jq -r '.active_workspace' "$CSTATE")"
+tuna_gsettings_set org.tuna.shell.workspaces edge-feedback true
+cstate '.workspace_slide.edge_feedback and .motion_policy == "full"' "swipe edge feedback on" ||
+    fail G-WS-EDGE-STRETCH "edge-feedback did not enable swipe stretch"
+anim_clock 0
+cstate '.animation_clock_manual' "edge stretch clock frozen" ||
+    fail G-WS-EDGE-STRETCH "the animation clock did not freeze"
+swipe_at begin 0 90000
+swipe_at update 100 90010
+cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | .following and .from_slot == 0 and (.strip | index($edge_swipe_home)) == 0 and .position < .from_slot and .position > .from_slot - 0.12)" "swipe stretched past first workspace" ||
+    fail G-WS-EDGE-STRETCH "the first-workspace swipe did not stretch past the edge by less than 0.12: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-stretch.json"
+edge_stretch_position="$(jq -r '.workspace_slide.in_flight.position' "$CSTATE")"
+edge_stretch_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
+swipe_at end 0 90420 0
+cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch released" ||
+    fail G-WS-EDGE-STRETCH "releasing the stretched swipe did not start a fresh spring-back toward the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+edge_release_ms="$(jq '.workspace_slide.in_flight.record.duration_ms | floor' "$CSTATE")"
+anim_clock $((edge_release_ms / 2))
+cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | .position > $edge_stretch_position and .position < 0)" "edge stretch springs toward home" ||
+    fail G-WS-EDGE-STRETCH "half way through its release the stretched strip was not moving back to the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+anim_clock $((edge_release_ms + 1))
+slide_settled "$edge_swipe_home" "edge stretch settled" ||
+    fail G-WS-EDGE-STRETCH "the edge stretch did not spring back to the first workspace"
+# The settled slide must be this release's own record, not an earlier one.
+cstate ".workspace_slide | .history != $edge_stretch_history and (.history[-1] | .gesture and .motion == \"slide\" and .to == $edge_swipe_home and .duration_ms > 0 and .frames > 0)" "edge stretch recorded" ||
+    fail G-WS-EDGE-STRETCH "the spring-back left no new history record: $(jq -c '.workspace_slide' "$CSTATE")"
+real_clock || fail G-WS-EDGE-STRETCH "the animation clock did not resume"
+
+tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
+cstate '(.workspace_slide.edge_feedback | not)' "swipe edge feedback off" ||
+    fail G-WS-EDGE-STRETCH "edge-feedback did not reset to false"
+swipe_at begin 0 91000
+swipe_at update 100 91010
+cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | .following and .from_slot == 0 and .position == .from_slot)" "swipe held at first workspace edge" ||
+    fail G-WS-EDGE-STRETCH "the first-workspace swipe moved past the edge with edge-feedback off: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+swipe_at end 0 91420
+slide_settled "$edge_swipe_home" "edge feedback off settled" ||
+    fail G-WS-EDGE-STRETCH "the edge-feedback-off swipe did not settle at the first workspace"
+pass G-WS-EDGE-STRETCH "edge-feedback stretches a held swipe by less than 0.12 past the first workspace and springs back; with the key off it holds at the edge"
 
 # Release velocity decides the landing and the duration (swipeTracker.js):
 # a fast short flick still switches, sooner than a slow drag finishes.

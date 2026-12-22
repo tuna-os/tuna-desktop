@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 FRACTIONAL_DENOMINATOR = 120
 # tuna_shell_control::SCREENSHOT_NAMESPACE, the screenshot UI's layers.
 SCREENSHOT_NAMESPACE = "tuna-screenshot-ui"
+PIE_NAMESPACE = "tuna-pointer-a11y"
 # The marker client's colour (magenta, which the desktop never shows) and
 # how much of a capture it must cover: at least MARKER_MIN_SHARE of the
 # output showing it, at most MARKER_MAX_SHARE of one that does not.
@@ -558,4 +559,120 @@ def check_popup_on(state, output, namespace="tuna-workspace-popup"):
         origin = output in outs and overlap([rect[0], rect[1], 1, 1], outs[output]["rect"]) == 1
         if where != output or not origin:
             problems.append(f"the popup at {rect} is on {where}, not {output}")
+    return problems
+
+
+def swipe_problems(state, home):
+    """Problems unless the shell holds a sideways touchpad swipe while
+    `home` is still the active workspace."""
+    swipe = state.get("touchpad_swipe") or {}
+    problems = []
+    if not swipe.get("active") or swipe.get("orientation") != "horizontal":
+        problems.append(f"no sideways swipe is held: {swipe}")
+    if state.get("active_workspace") != home:
+        problems.append(f"workspace {state.get('active_workspace')} is active mid-swipe, not {home}")
+    return problems
+
+
+def check_swipe_ignored(state, home):
+    """A held sideways swipe that no tracker takes (over a secondary
+    monitor with workspaces only on the primary, workspaceAnimation.js:
+    509-512 and workspacesView.js:961-962): the shell holds the fingers,
+    and neither the desktop's strip nor the overview's workspaces move."""
+    problems = swipe_problems(state, home)
+    flight = state.get("workspace_slide", {}).get("in_flight")
+    if flight is not None:
+        problems.append(f"the workspace strip moved: {flight}")
+    scroll = (state.get("overview_motion") or {}).get("scroll")
+    if scroll is not None:
+        problems.append(f"the overview's workspaces moved: {scroll}")
+    return problems
+
+
+def check_swipe_held(state, home, moved, still=(), rtl=False):
+    """A held swipe towards the next workspace draws the strip part way.
+    `moved` maps window ids on `home` to their output's width: each is
+    drawn shifted by the swipe's share of that width plus GNOME's
+    spacing, leftwards, or rightwards in a right-to-left session. Windows
+    in `still` stay in place."""
+    problems = swipe_problems(state, home)
+    flight = state.get("workspace_slide", {}).get("in_flight")
+    if not flight or not flight.get("following"):
+        return problems + [f"the strip does not follow the fingers: {flight}"]
+    travel = flight["position"] - flight["strip"].index(home)
+    if not 0.1 < travel < 0.9:
+        problems.append(f"the strip is {travel:.2f} workspaces towards the next one, not part way")
+    drawn = flight.get("window_dx", {})
+    for wid, width in moved.items():
+        want = travel * (width + SLIDE_SPACING) * (1 if rtl else -1)
+        got = drawn.get(str(wid))
+        if got is None or abs(got - want) > 2:
+            problems.append(f"window {wid} is drawn {got} px off, not {want:.0f}")
+    for wid in still:
+        if drawn.get(str(wid)) != 0:
+            problems.append(f"window {wid} is drawn {drawn.get(str(wid))} px off, not in place")
+    return problems
+
+
+def check_row_right_to_left(state, key, count):
+    """The overview's `key` (`workspace_cards` or `thumbnails`) shows at
+    least `count` workspaces, each left of the one before it."""
+    row = sorted((c["workspace"], c["rect"][0]) for c in state.get(key, []))
+    if len(row) < count:
+        return [f"{key} shows {len(row)} workspaces, not {count}: {row}"]
+    if any(b[1] >= a[1] for a, b in zip(row, row[1:])):
+        return [f"{key} does not run right to left: {row}"]
+    return []
+
+
+def card_x(state, workspace):
+    """Where the overview draws `workspace`'s card, or None."""
+    return next((c["rect"][0] for c in state.get("workspace_cards", []) if c["workspace"] == workspace), None)
+
+
+def check_overview_swipe_right_to_left(state, home, rest_x):
+    """A held swipe towards the next workspace in a right-to-left
+    overview: the cards run right to left and `home`'s, at `rest_x`
+    before the swipe, has moved right."""
+    problems = swipe_problems(state, home)
+    scroll = (state.get("overview_motion") or {}).get("scroll") or {}
+    if not scroll.get("held") or not 0.1 < scroll["position"] - scroll["workspaces"].index(home) < 0.9:
+        problems.append(f"the overview's workspaces are not held part way: {scroll}")
+    problems += check_row_right_to_left(state, "workspace_cards", 2)
+    problems += check_row_right_to_left(state, "thumbnails", 3)
+    x = card_x(state, home)
+    if x is None or x <= rest_x:
+        problems.append(f"workspace {home}'s card is at {x}, not right of {rest_x}")
+    return problems
+
+
+def check_pie(state, output, threshold=10):
+    """GNOME's pie timer is a layer on the pointer's output, centred on
+    where the dwell began: at most `threshold` (the dwell-threshold
+    default) from the pointer, or the dwell would have been cancelled."""
+    problems = check_popup_on(state, output, PIE_NAMESPACE)
+    pos = state.get("pointer_position")
+    if not pos:
+        return problems + ["no pointer position"]
+    for layer in state.get("layers", []):
+        if layer.get("namespace") == PIE_NAMESPACE:
+            x, y, w, h = layer["rect"]
+            # One pixel for rounding the position to the layer's margins.
+            if math.hypot(x + w / 2 - pos[0], y + h / 2 - pos[1]) > threshold + 1:
+                problems.append(f"the pie timer at {layer['rect']} is not centred on the pointer at {pos}")
+    return problems
+
+
+def check_gesture_crosshair(state, output):
+    """While hover click reads a gesture's direction on `output`, the
+    drawn cursor is the gesture's crosshair, not a client's."""
+    problems = []
+    if not ((state.get("input_aids") or {}).get("pointer") or {}).get("gesture"):
+        problems.append("no gesture is being read")
+    cursor = state.get("cursor") or {}
+    if (cursor.get("name"), cursor.get("source")) != ("crosshair", "gesture"):
+        problems.append(f"the cursor is {cursor.get('name')} from {cursor.get('source')}, not the gesture's crosshair")
+    pos = state.get("pointer_position")
+    if not pos or output_overlapping_most([pos[0], pos[1], 1, 1], state) != output:
+        problems.append(f"the pointer at {pos} is not on {output}")
     return problems

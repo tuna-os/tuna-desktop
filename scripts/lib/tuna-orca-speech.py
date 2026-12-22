@@ -14,6 +14,12 @@ Usage:
       word or letter by letter.
   tuna-orca-speech.py count LOG MARK LINE
       Print how many lines spoken after "=== MARK" are exactly LINE.
+  tuna-orca-speech.py report LOG STEP...
+      Print a whole recording: for each STEP, in order, "=== STEP" and
+      every line spoken after that marker, verbatim, or "(silent)"; speech
+      before the first marker comes first, under "(before the first
+      step)". Exits 1 when a STEP's marker is missing (shown as
+      "(missing)") or when no STEP holds any speech.
   tuna-orca-speech.py window TITLE
       Map one GTK 4 window titled TITLE (app id org.tuna.Probe<TITLE>)
       holding a "<TITLE> button".
@@ -84,6 +90,27 @@ def expect(log, mark, timeout, wanted):
         time.sleep(0.2)
 
 
+def report(log, steps):
+    text = read(log)
+    before = []
+    for line in text.splitlines():
+        if line.startswith(MARK):
+            break
+        before.append(line)
+    if any(line.strip() for line in before):
+        print("\n".join(["(before the first step)", *before]))
+    sections = {step: section(text, step) for step in steps}
+    for step, spoken in sections.items():
+        print(MARK + step)
+        print("(missing)" if spoken is None else "\n".join(spoken or ["(silent)"]))
+    problems = [f"no '{step}' step in {log}" for step, spoken in sections.items() if spoken is None]
+    if not any(line.strip() for spoken in sections.values() for line in spoken or []):
+        problems.append(f"Orca said nothing in any step of {log}")
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    return 1 if problems else 0
+
+
 def window(title):
     os.environ.setdefault("GSK_RENDERER", "cairo")
     import gi
@@ -119,6 +146,8 @@ def main(argv):
         spoken = section(read(argv[2]), argv[3]) or []
         print(sum(1 for line in spoken if line == argv[4]))
         return 0
+    if len(argv) >= 4 and argv[1] == "report":
+        return report(argv[2], argv[3:])
     if len(argv) == 3 and argv[1] == "window":
         return window(argv[2])
     print(__doc__, file=sys.stderr)

@@ -541,6 +541,76 @@ fn a_restarted_compositor_puts_session_windows_back() {
     drop(keep);
 }
 
+/// #1644: each quarter comes back as that quarter, not as its half or
+/// floating.
+#[test]
+fn a_restarted_compositor_puts_each_quarter_back() {
+    const QUARTERS: [(&str, TileSide); 4] = [
+        ("top-left", TileSide::TopLeft),
+        ("top-right", TileSide::TopRight),
+        ("bottom-left", TileSide::BottomLeft),
+        ("bottom-right", TileSide::BottomRight),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+
+    let mut run = Session::start(&store);
+    let mut peer = run.connect();
+    let session = peer.get_session(xdg_session_manager_v1::Reason::Launch, None);
+    let qh = peer.qh();
+    let mut keep = Vec::new();
+    for (name, _) in QUARTERS {
+        let (surface, toplevel) = peer.toplevel(name);
+        keep.push(session.add_toplevel(&toplevel, name.to_owned(), &qh, name.to_owned()));
+        surface.commit();
+        keep_alive(surface, toplevel);
+    }
+    run.pump(&mut [&mut peer]);
+    let id = peer.app.created.clone().expect("created carries the id");
+    let rects = QUARTERS.map(|(name, side)| {
+        let window = run.id(name);
+        assert!(run.manager.set_tiled(&mut run.comp.state, window, side));
+        run.rect(window)
+    });
+    run.pump(&mut [&mut peer]);
+    run.exit();
+    drop(keep);
+
+    let saved = stored(&store);
+    let states = QUARTERS.map(|(name, _)| {
+        saved["sessions"][&id]["toplevels"][name]["state"]
+            .as_u64()
+            .expect("a stored state")
+    });
+    assert_eq!(states[0], 6, "the first number after Mutter's own");
+    let distinct: std::collections::BTreeSet<u64> = states.into_iter().collect();
+    assert_eq!(distinct.len(), QUARTERS.len(), "{states:?}");
+
+    let mut run = Session::start(&store);
+    let mut peer = run.connect();
+    let session = peer.get_session(xdg_session_manager_v1::Reason::SessionRestore, Some(&id));
+    let qh = peer.qh();
+    let mut keep = Vec::new();
+    for (name, _) in QUARTERS {
+        let (surface, toplevel) = peer.toplevel(name);
+        keep.push(session.restore_toplevel(&toplevel, name.to_owned(), &qh, name.to_owned()));
+        surface.commit();
+        keep_alive(surface, toplevel);
+    }
+    run.pump(&mut [&mut peer]);
+    for ((name, side), rect) in QUARTERS.into_iter().zip(rects) {
+        assert!(peer.position(&format!("restored {name}")).is_some());
+        let window = run.id(name);
+        assert_eq!(
+            run.manager.window_layout(window),
+            Some(WindowLayout::Tiled(side)),
+            "{name}"
+        );
+        assert_eq!(run.rect(window), rect, "{name}");
+    }
+    drop(keep);
+}
+
 #[test]
 fn restoring_a_toplevel_already_mapped_but_not_committed_still_applies() {
     let dir = tempfile::tempdir().unwrap();

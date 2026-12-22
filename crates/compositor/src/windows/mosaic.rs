@@ -15,10 +15,26 @@
 //!   transient windows (dialogs with a parent) stay out of the
 //!   arrangement; transients keep floating over their parent, moving
 //!   with it when Mosaic moves it.
-//! - A window that does not fit (the newest first) floats centred over
-//!   the work area, the 2026-12 mockup's "transient" state. It is centred
-//!   once, when it starts overflowing; after that it stays where it is
-//!   (or where the user drags it) until it fits again.
+//! - A window that does not fit (the newest first) is "transient", as in
+//!   the 2026-12 mockup (#1722). Only one is in front, centred over the
+//!   work area: the focused one, else the one that was in front, else the
+//!   newest. The others are stashed along the bottom edge in open order,
+//!   in slots [`STASH_WIDTH`] wide. The slots (and the scale a renderer
+//!   would draw them at) are computed and reported in the state snapshot
+//!   but not yet applied: the renderer slice that draws stashed windows
+//!   scaled down has not landed, so overflowing windows keep the old
+//!   placement (centred when they start to overflow, then left where
+//!   they are). Focusing a stashed window brings it
+//!   forward and stashes the previous one. The front one stays where it is
+//!   (or where the user drags it) until it is stashed or fits again.
+//! - While a maximized or fullscreen window covers the work area Mosaic
+//!   holds the layout, and applies it once when that window is restored:
+//!   an unchanged arrangement moves nothing.
+//! - Under `org.tuna.shell.mosaic overflow` = `new-workspace` (#2177) the
+//!   2023 rule applies instead: a window that does not fit, or that is
+//!   maximized or fullscreen, moves alone to a new workspace after its
+//!   own, once that has held for [`MOVE_DEBOUNCE`], and returns when it is
+//!   restored and fits again.
 //! - While the user moves or resizes a window Mosaic waits; when the
 //!   grab ends it arranges again, so a dragged window drops back into
 //!   its place (drag to rearrange is a later slice).
@@ -26,7 +42,8 @@
 //! - One work area, the primary output's, as scroll mode's one strip.
 //!   Windows on the other outputs are left alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 
 use smithay::utils::{IsAlive, Logical, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
@@ -37,14 +54,53 @@ use super::{committed_size, SessionMode, WindowLayout, WindowManager};
 /// minimum its client allows: GNOME's HIG treats 360 px as the narrowest
 /// useful window width.
 pub const MIN_TILE: (i32, i32) = (360, 240);
+
+/// The width of a stashed transient window's slot along the bottom edge.
+pub const STASH_WIDTH: i32 = 256;
+
+/// The gap between stashed slots, and between them and the work area.
+const STASH_GAP: i32 = 8;
 use crate::mosaic_layout::{self, Rect, Tile};
+use crate::state::WindowUpdate;
 use crate::State;
+
+/// Where a window goes when Mosaic has no room for it
+/// (`org.tuna.shell.mosaic overflow`, #2177).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MosaicOverflow {
+    /// It floats above the tiled windows (the 2026-12-03 mockup).
+    #[default]
+    Transient,
+    /// It moves alone to a new adjacent workspace, as does a maximized or
+    /// fullscreen window (Rethinking Window Management, 2023).
+    NewWorkspace,
+}
+
+impl MosaicOverflow {
+    /// The policy a GSettings nick names; an unknown one is the default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "new-workspace" => Self::NewWorkspace,
+            _ => Self::Transient,
+        }
+    }
+
+    /// The GSettings nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Self::Transient => "transient",
+            Self::NewWorkspace => "new-workspace",
+        }
+    }
+}
 
 /// Mosaic's state inside the window manager.
 #[derive(Debug, Default)]
 pub(super) struct Mosaic {
     /// `org.tuna.shell.mosaic enabled`.
     enabled: bool,
+    /// `org.tuna.shell.mosaic overflow`.
+    policy: MosaicOverflow,
     /// Every window that has taken part, oldest first: the layout order.
     order: Vec<u64>,
     /// The inputs of the arrangement last applied.
@@ -60,6 +116,37 @@ pub(super) struct Mosaic {
     /// oldest first, the last the current request; empty once the window
     /// is back at its own size or something else chose its size.
     requested: HashMap<u64, Vec<(i32, i32)>>,
+    /// The size each window committed while maximized or fullscreen: until
+    /// its client answers the restore, that is not its own size.
+    covering: HashMap<u64, Size<i32, Logical>>,
+    /// The windows `new-workspace` moved, by id, with the way back.
+    moved: BTreeMap<u64, Moved>,
+    /// The workspace moves waiting out [`MOVE_DEBOUNCE`], the next first.
+    pending: Vec<Pending>,
+}
+
+/// How long a window must not fit (or fit again) before it moves to
+/// another workspace: MosaicWM's debounce.
+const MOVE_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// A window `new-workspace` moved to a workspace of its own.
+#[derive(Debug)]
+struct Moved {
+    /// The workspace it came from and returns to.
+    home: u32,
+    /// The workspace it was moved to: found elsewhere, the user moved it.
+    at: u32,
+    /// Whether it fits at home, for these inputs of the layout.
+    fits: Option<(Rect, Vec<Tile>, bool)>,
+}
+
+/// One workspace move waiting to be made.
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    id: u64,
+    /// Back home, else away to a new workspace.
+    home: bool,
+    due: Instant,
 }
 
 /// How far a committed size may be from one Mosaic asked for and still
@@ -68,6 +155,11 @@ const SIZE_SLACK: i32 = 4;
 
 /// Outstanding requests kept per window.
 const MAX_ASKS: usize = 8;
+
+/// Whether `layout` covers the work area.
+fn covers(layout: WindowLayout) -> bool {
+    matches!(layout, WindowLayout::Maximized | WindowLayout::Fullscreen)
+}
 
 fn near(a: (i32, i32), b: (i32, i32)) -> bool {
     (a.0 - b.0).abs() <= SIZE_SLACK && (a.1 - b.1).abs() <= SIZE_SLACK
@@ -78,6 +170,8 @@ struct Inputs {
     workspace: u32,
     work: Rect,
     tiles: Vec<Tile>,
+    /// The focused window: it decides which transient is in front.
+    focused: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +180,10 @@ struct Applied {
     tiled: Vec<u64>,
     overflow: Vec<u64>,
     shrink: u32,
+    /// The transient window in front, if any overflows.
+    front: Option<u64>,
+    /// Stashed transients in open order: id, slot, scale in permille.
+    stash: Vec<(u64, Rect, u32)>,
 }
 
 impl WindowManager {
@@ -112,6 +210,47 @@ impl WindowManager {
         self.mosaic.enabled
     }
 
+    /// Follow `org.tuna.shell.mosaic overflow`. Windows already moved to
+    /// another workspace stay there.
+    pub fn set_mosaic_overflow(&mut self, policy: MosaicOverflow) {
+        if self.mosaic.policy == policy {
+            return;
+        }
+        self.mosaic.policy = policy;
+        self.mosaic_forget_moves();
+        eprintln!("tuna-compositor: mosaic overflow {}", policy.nick());
+    }
+
+    fn mosaic_forget_moves(&mut self) {
+        self.mosaic.moved.clear();
+        self.mosaic.pending.clear();
+    }
+
+    /// The overflow policy in force.
+    pub fn mosaic_overflow(&self) -> MosaicOverflow {
+        self.mosaic.policy
+    }
+
+    /// When the next workspace move of `new-workspace` is due.
+    pub fn mosaic_deadline(&self) -> Option<Instant> {
+        self.mosaic.pending.iter().map(|move_| move_.due).min()
+    }
+
+    /// Make the first workspace move due by `now`; true if one was made.
+    /// One at a time: it changes what fits, so the next refresh decides
+    /// again whether the others are still wanted.
+    pub fn run_mosaic_timers(&mut self, state: &mut State, now: Instant) -> bool {
+        let Some(index) = self.mosaic.pending.iter().position(|m| m.due <= now) else {
+            return false;
+        };
+        let Pending { id, home, .. } = self.mosaic.pending.remove(index);
+        if home {
+            self.mosaic_move_home(state, id)
+        } else {
+            self.mosaic_move_away(state, id)
+        }
+    }
+
     /// Whether Mosaic is arranging windows now (on, and not in scroll mode).
     fn mosaic_active(&self) -> bool {
         self.mosaic.enabled && self.mode != SessionMode::Scroll
@@ -125,8 +264,30 @@ impl WindowManager {
             "active": self.mosaic_active(),
             "work_area": last.map(|l| [l.work.x, l.work.y, l.work.w, l.work.h]),
             "tiled": last.map(|l| l.tiled.clone()).unwrap_or_default(),
+            "overflow_policy": self.mosaic.policy.nick(),
+            "moved": self
+                .mosaic
+                .moved
+                .iter()
+                .map(|(id, moved)| serde_json::json!({"id": id, "home": moved.home}))
+                .collect::<Vec<_>>(),
             "overflow": last.map(|l| l.overflow.clone()).unwrap_or_default(),
             "shrink": last.map_or(mosaic_layout::NATURAL, |l| l.shrink),
+            "front": last.and_then(|l| l.front),
+            "stash": last
+                .map(|l| {
+                    l.stash
+                        .iter()
+                        .map(|(id, r, scale)| {
+                            serde_json::json!({
+                                "id": id,
+                                "rect": [r.x, r.y, r.w, r.h],
+                                "scale": scale,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
             "own_sizes": self
                 .mosaic
                 .own
@@ -182,6 +343,18 @@ impl WindowManager {
     /// Mosaic's requests (even an older one, overtaken by a newer layout
     /// before the client answered) leaves the own size alone.
     fn mosaic_track_own(&mut self, id: u64, committed: Size<i32, Logical>) {
+        // Just restored, its client still shows the maximized buffer.
+        if let Some(covering) = self.mosaic.covering.get(&id) {
+            let restored = self.windows.get(&id).map(|w| w.geometry.size);
+            if let Some(restored) = restored.filter(|r| *covering == committed && *r != committed) {
+                self.mosaic
+                    .own
+                    .entry(id)
+                    .or_insert((restored.w, restored.h));
+                return;
+            }
+            self.mosaic.covering.remove(&id);
+        }
         let committed = (committed.w, committed.h);
         let own = *self.mosaic.own.entry(id).or_insert(committed);
         let asks = self.mosaic.requested.get(&id).cloned().unwrap_or_default();
@@ -263,6 +436,54 @@ impl WindowManager {
         }
     }
 
+    /// Whether maximized or fullscreen window `id` covers the work area of
+    /// `workspace` on the primary output.
+    fn mosaic_covers(
+        &self,
+        id: u64,
+        workspace: u32,
+        primary: Option<&str>,
+        outputs: &[(String, Rectangle<i32, Logical>)],
+    ) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|window| covers(window.layout))
+            && self.mosaic_shows(id, workspace, primary, outputs)
+    }
+
+    /// Whether window `id`, in any layout, is shown on `workspace` on the
+    /// primary output.
+    fn mosaic_shows(
+        &self,
+        id: u64,
+        workspace: u32,
+        primary: Option<&str>,
+        outputs: &[(String, Rectangle<i32, Logical>)],
+    ) -> bool {
+        self.windows.get(&id).is_some_and(|window| {
+            !window.minimized
+                && window.surface.alive()
+                && (primary.is_none()
+                    || Self::output_of(window.geometry, outputs)
+                        .is_some_and(|(name, _)| Some(name.as_str()) == primary))
+        }) && self
+            .model
+            .window(id)
+            .is_some_and(|e| e.workspace == workspace || e.on_all_workspaces)
+    }
+
+    /// Whether any window covers the work area of `workspace`.
+    fn mosaic_covered(
+        &self,
+        workspace: u32,
+        primary: Option<&str>,
+        outputs: &[(String, Rectangle<i32, Logical>)],
+    ) -> bool {
+        self.windows
+            .keys()
+            .any(|id| self.mosaic_covers(*id, workspace, primary, outputs))
+    }
+
     /// The primary output's work area, in global coordinates.
     fn mosaic_work_area(state: &State) -> Rect {
         let primary = state
@@ -281,8 +502,37 @@ impl WindowManager {
         if !self.mosaic_active() {
             self.mosaic.applied = None;
             self.mosaic.held = false;
+            self.mosaic_forget_moves();
+            self.mosaic.covering.clear();
             return;
         }
+        self.mosaic_track_covering();
+        self.arrange_mosaic(state);
+        self.plan_mosaic_moves(state);
+    }
+
+    /// Remember what every maximized or fullscreen window committed.
+    fn mosaic_track_covering(&mut self) {
+        let windows = &self.windows;
+        self.mosaic
+            .covering
+            .retain(|id, _| windows.contains_key(id));
+        for (id, window) in windows {
+            if !covers(window.layout) {
+                continue;
+            }
+            let committed = window
+                .surface
+                .wl_surface()
+                .and_then(|surface| committed_size(surface.as_ref()));
+            if let Some(size) = committed {
+                self.mosaic.covering.insert(*id, size);
+            }
+        }
+    }
+
+    /// Lay the active workspace out, if anything changed.
+    fn arrange_mosaic(&mut self, state: &mut State) {
         // Never move windows under the user's pointer grab: a resize
         // re-commits sizes and would re-arrange on every step.
         if self.grab_active() {
@@ -299,6 +549,11 @@ impl WindowManager {
             .iter()
             .find(|entry| entry.primary)
             .map(|entry| entry.name.clone());
+        // A maximized or fullscreen window covers everything: hold the
+        // layout, and apply it once when that window is restored.
+        if self.mosaic_covered(workspace, primary.as_deref(), &outputs) {
+            return;
+        }
         let member = |manager: &Self, id: u64| {
             manager.mosaic_member(id, workspace, primary.as_deref(), &outputs)
         };
@@ -341,6 +596,7 @@ impl WindowManager {
             workspace,
             work: Self::mosaic_work_area(state),
             tiles,
+            focused: self.model.focused(),
         };
         if self.mosaic.applied.as_ref() == Some(&inputs) {
             return;
@@ -352,24 +608,45 @@ impl WindowManager {
             .iter()
             .map(|(id, rect)| (*id, (rect.x, rect.y)))
             .collect();
-        // A window starting to overflow floats centred over the work
-        // area, inside it where it fits, as the newest window would open
-        // in GNOME. One already overflowing stays where it is.
+        // Overflowing windows are transient: one is in front, centred, as
+        // the newest window would open in GNOME; the rest are stashed.
+        let mut overflow: Vec<u64> = arranged.overflow.clone();
+        overflow.sort_by_key(|id| self.mosaic.order.iter().position(|o| o == id));
+        let previous_front = self.mosaic.last.as_ref().and_then(|l| l.front);
+        let front = inputs
+            .focused
+            .filter(|id| overflow.contains(id))
+            .or(previous_front.filter(|id| overflow.contains(id)))
+            .or(overflow.last().copied());
         let overflowing: &[u64] = self
             .mosaic
             .last
             .as_ref()
             .map_or(&[], |last| last.overflow.as_slice());
-        for id in &arranged.overflow {
-            if overflowing.contains(id) {
-                continue;
-            }
+        let mut stash = Vec::new();
+        let mut slot_x = work.x + STASH_GAP;
+        for id in &overflow {
             let Some(tile) = inputs.tiles.iter().find(|t| t.id == *id) else {
                 continue;
             };
-            let x = work.x + (work.w - tile.w).max(0) / 2;
-            let y = work.y + (work.h - tile.h).max(0) / 2;
-            targets.push((*id, (x, y)));
+            // Slots are computed and reported below, but not applied yet:
+            // overflowing windows keep the old placement. One already
+            // overflowing stays where it is; one that newly overflows is
+            // centred over the work area.
+            if !overflowing.contains(id) {
+                let x = work.x + (work.w - tile.w).max(0) / 2;
+                let y = work.y + (work.h - tile.h).max(0) / 2;
+                targets.push((*id, (x, y)));
+            }
+            if Some(*id) == front {
+                continue;
+            }
+            let scale = ((STASH_WIDTH * 1000 + tile.w - 1) / tile.w.max(1)).clamp(1, 1000);
+            let (w, h) = (tile.w * scale / 1000, (tile.h * scale / 1000).max(1));
+            let x = slot_x.min(work.x + work.w - w - STASH_GAP).max(work.x);
+            let y = (work.y + work.h - h - STASH_GAP).max(work.y);
+            slot_x += w + STASH_GAP;
+            stash.push((*id, Rect::new(x, y, w, h), scale as u32));
         }
         let mut moved: HashMap<u64, (i32, i32)> = HashMap::new();
         for (id, (x, y)) in targets {
@@ -408,6 +685,8 @@ impl WindowManager {
             tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
             overflow: arranged.overflow,
             shrink: arranged.shrink,
+            front,
+            stash,
         });
         self.mosaic.applied = Some(inputs);
     }
@@ -442,5 +721,253 @@ impl WindowManager {
                 window.geometry.loc = (loc.x + dx, loc.y + dy).into();
             }
         }
+    }
+
+    /// `new-workspace` (#2177): note which windows should move to another
+    /// workspace, and since when.
+    fn plan_mosaic_moves(&mut self, state: &State) {
+        // Nothing moves between workspaces under a grab, behind the lock
+        // or in the overview, which shows them: look again afterwards.
+        if self.mosaic.policy != MosaicOverflow::NewWorkspace
+            || self.grab_active()
+            || self.session_locked
+            || self.overview_open
+        {
+            self.mosaic.pending.clear();
+            return;
+        }
+        let mut wanted: Vec<(u64, bool)> = self
+            .mosaic_returns(state)
+            .into_iter()
+            .map(|id| (id, true))
+            .collect();
+        wanted.extend(
+            self.mosaic_departures(state)
+                .into_iter()
+                .map(|id| (id, false)),
+        );
+        let previous = std::mem::take(&mut self.mosaic.pending);
+        self.mosaic.pending = wanted
+            .into_iter()
+            .map(|(id, home)| {
+                previous
+                    .iter()
+                    .find(|old| (old.id, old.home) == (id, home))
+                    .copied()
+                    .unwrap_or_else(|| Pending {
+                        id,
+                        home,
+                        due: Instant::now() + MOVE_DEBOUNCE,
+                    })
+            })
+            .collect();
+    }
+
+    /// The active workspace's windows that must leave it: the covering
+    /// ones, and those the layout has no room for, newest first. Never a
+    /// window that is already alone there.
+    fn mosaic_departures(&self, state: &State) -> Vec<u64> {
+        // A fixed number of workspaces has no room for a new one.
+        if self.model.fixed_workspace_count().is_some() {
+            return Vec::new();
+        }
+        let workspace = self.model.active_workspace();
+        let outputs = state.output_slices();
+        let primary = state.primary_output_name();
+        let shown: Vec<u64> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.mosaic_shows(*id, workspace, primary.as_deref(), &outputs)
+                    && self.transient_parent(*id).is_none()
+                    && !self.is_launcher(*id)
+                    && !self.on_all_workspaces(*id)
+            })
+            .collect();
+        if shown.len() < 2 {
+            return Vec::new();
+        }
+        let mut leaving: Vec<u64> = shown
+            .iter()
+            .copied()
+            .filter(|id| covers(self.windows[id].layout))
+            .collect();
+        // While one covers the others the layout is held, and out of date.
+        if leaving.is_empty() {
+            if let Some(last) = &self.mosaic.last {
+                leaving.extend(last.overflow.iter().filter(|id| shown.contains(id)));
+            }
+        }
+        leaving.sort_unstable_by(|a, b| b.cmp(a));
+        leaving
+    }
+
+    /// The moved windows that fit at home again, oldest first. Forgets
+    /// those that closed or that the user moved to another workspace.
+    fn mosaic_returns(&mut self, state: &State) -> Vec<u64> {
+        let model = &self.model;
+        self.mosaic.moved.retain(|id, moved| {
+            moved.home != moved.at
+                && model.workspaces().contains(&moved.home)
+                && model
+                    .window(*id)
+                    .is_some_and(|entry| entry.workspace == moved.at)
+        });
+        if self.mosaic.moved.is_empty() {
+            return Vec::new();
+        }
+        let outputs = state.output_slices();
+        let primary = state.primary_output_name();
+        let work = Self::mosaic_work_area(state);
+        let moved: Vec<(u64, u32, u32)> = self
+            .mosaic
+            .moved
+            .iter()
+            .map(|(id, moved)| (*id, moved.home, moved.at))
+            .collect();
+        let mut returning = Vec::new();
+        for (id, home, at) in moved {
+            if !self.mosaic_member(id, at, primary.as_deref(), &outputs)
+                || self.mosaic_covered(home, primary.as_deref(), &outputs)
+            {
+                continue;
+            }
+            // The home layout with this window back in its place.
+            let members: Vec<u64> = self
+                .mosaic
+                .order
+                .iter()
+                .copied()
+                .filter(|other| {
+                    *other == id || self.mosaic_member(*other, home, primary.as_deref(), &outputs)
+                })
+                .collect();
+            for member in &members {
+                if let Some(size) = self.mosaic_size(*member) {
+                    self.mosaic_track_own(*member, size);
+                }
+            }
+            let tiles: Vec<Tile> = members
+                .iter()
+                .filter_map(|member| self.mosaic_tile(*member))
+                .collect();
+            let Some(entry) = self.mosaic.moved.get_mut(&id) else {
+                continue;
+            };
+            // Searching for a layout is not for every loop iteration.
+            let fits = match &entry.fits {
+                Some((area, old, fits)) if (*area, old) == (work, &tiles) => *fits,
+                _ => {
+                    let arranged = mosaic_layout::layout(work, &tiles);
+                    let fits = arranged.overflow.is_empty()
+                        && arranged.placed.iter().any(|(placed, _)| *placed == id);
+                    entry.fits = Some((work, tiles, fits));
+                    fits
+                }
+            };
+            if fits {
+                returning.push(id);
+            }
+        }
+        returning
+    }
+
+    /// `id` and the dialogs over it, which change workspace together.
+    fn mosaic_family(&self, id: u64) -> Vec<u64> {
+        let parents = self.transient_parents();
+        let mut family: Vec<u64> = parents
+            .keys()
+            .copied()
+            .filter(|child| crate::transient_family::ancestors(*child, &parents).contains(&id))
+            .filter(|child| *child != id)
+            .collect();
+        family.sort_unstable();
+        family.insert(0, id);
+        family
+    }
+
+    /// Move `id` alone to a new workspace after the active one. The view
+    /// follows a window that has the focus.
+    fn mosaic_move_away(&mut self, state: &mut State, id: u64) -> bool {
+        let from = self.model.active_workspace();
+        let Some(at) = from.checked_add(1) else {
+            return false;
+        };
+        let family = self.mosaic_family(id);
+        let focused = self.model.focused().filter(|id| family.contains(id));
+        if !self.insert_workspace_with(id, at) {
+            return false;
+        }
+        self.mosaic_move_dialogs(&family, at);
+        // Sent on again from a workspace of its own, it keeps its home.
+        self.mosaic
+            .moved
+            .entry(id)
+            .and_modify(|moved| moved.at = at)
+            .or_insert(Moved {
+                home: from,
+                at,
+                fits: None,
+            });
+        eprintln!("tuna-compositor: mosaic window {id} moved to new workspace {at}");
+        if focused.is_some() && self.activate_workspace(at) {
+            self.apply_focus(state, focused);
+        }
+        true
+    }
+
+    /// Bring `id` back to the workspace it was moved from. The view
+    /// follows a window that has the focus.
+    fn mosaic_move_home(&mut self, state: &mut State, id: u64) -> bool {
+        let Some(Moved { home, .. }) = self.mosaic.moved.remove(&id) else {
+            return false;
+        };
+        let family = self.mosaic_family(id);
+        let focused = self.model.focused().filter(|id| family.contains(id));
+        if !self.mosaic_set_workspace(id, home) {
+            return false;
+        }
+        self.mosaic_move_dialogs(&family, home);
+        eprintln!("tuna-compositor: mosaic window {id} returned to workspace {home}");
+        if focused.is_some() {
+            if self.activate_workspace(home) {
+                self.apply_focus(state, focused);
+            }
+        } else if self.model.focused().is_none() && self.model.active_workspace() == home {
+            self.focus_topmost(state, home);
+        }
+        true
+    }
+
+    fn mosaic_move_dialogs(&mut self, family: &[u64], workspace: u32) {
+        for dialog in family.iter().skip(1) {
+            self.mosaic_set_workspace(*dialog, workspace);
+        }
+    }
+
+    fn mosaic_set_workspace(&mut self, id: u64, workspace: u32) -> bool {
+        self.model.update(
+            id,
+            WindowUpdate {
+                workspace: Some(workspace),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Follow workspaces being renumbered (old index, new index); a
+    /// window whose home is gone stays on its own workspace for good.
+    pub(super) fn remap_mosaic_homes(&mut self, indices: &[(u32, u32)]) {
+        let remap: HashMap<u32, u32> = indices.iter().copied().collect();
+        self.mosaic.moved.retain(
+            |_, moved| match (remap.get(&moved.home), remap.get(&moved.at)) {
+                (Some(home), Some(at)) => {
+                    (moved.home, moved.at) = (*home, *at);
+                    true
+                }
+                _ => false,
+            },
+        );
     }
 }

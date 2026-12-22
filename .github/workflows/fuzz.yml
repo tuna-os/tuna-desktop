@@ -33,17 +33,19 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly-2026-12-13
+          toolchain: nightly-2026-12-14
       - name: Identify native cache platform
         id: cache-platform
         run: |
           . /etc/os-release
           echo "distro=$ID-$VERSION_ID" >> "$GITHUB_OUTPUT"
+      # Its own key: nightly, sanitizer-instrumented builds of the fuzz workspace.
+      # Every target has the same dependencies, so one leg saves them.
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: fuzz -> target
           shared-key: control-fuzz-${{ steps.cache-platform.outputs.distro }}
-          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+          save-if: ${{ matrix.target == 'control_frame' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
       - name: Fuzz with address sanitizer and fixed limits
         env:

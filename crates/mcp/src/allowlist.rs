@@ -26,6 +26,8 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.tuna.shell.quick-settings",
     "org.tuna.shell.strip",
     "org.tuna.shell.updates",
+    "org.tuna.shell.workspaces",
+    "org.tuna.shell.wm",
     // GNOME 51's schemas, as the settings map lists them.
     "org.gnome.desktop.a11y",
     "org.gnome.desktop.a11y.applications",

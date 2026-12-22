@@ -8,8 +8,9 @@ DIR is the output of `scripts/tuna-gnome-reference --workspace-motion`
 target/gnome-reference-workspace-motion). The reference keeps GNOME's
 transition durations and easing modes, the slide's dx as a fraction of the
 monitor width at each sampled animation time, the workspace spacing and the
-switcher popup's opacity. Input with a missing sample, frame or field is
-rejected, so a partial capture cannot become the measured reference.
+switcher popup's opacity. Input with a missing sample, frame or field, or
+whose slide never moves, is rejected, so a partial or unanimated capture
+cannot become the measured reference.
 """
 import argparse
 import hashlib
@@ -34,7 +35,11 @@ def monitor_width(capture):
 
 
 def slide_dx(where, sample):
-    """The x of the first workspace group, the slide's offset at this time."""
+    """The slide's position at this time.
+
+    MonitorGroup's progress setter moves its container's x, so container_x is
+    the slide's offset; the first workspace group keeps its place inside it.
+    """
     groups = sample.get("monitor_groups")
     if not groups:
         fail(f"{where}: no monitor group recorded")
@@ -79,9 +84,11 @@ def distil(capture, directory):
         pos = slide_dx(where, s)
         rows.append({
             "t_ms": s["t_ms"], **pos,
-            "dx_fraction": pos["container_translation_x"] / width,
+            "dx_fraction": pos["container_x"] / width,
             "spacing": s["spacing"], "popup_opacity": popup["opacity"],
         })
+    if rows[0]["container_x"] == rows[-1]["container_x"]:
+        fail(f"the slide did not move between {DELAYS[0]} and {DELAYS[-1]} ms")
     if not (directory / capture["settled"].get("png", "")).is_file():
         fail("settled frame is missing")
     return {

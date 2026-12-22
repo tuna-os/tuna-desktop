@@ -6,7 +6,7 @@
 # by .github/workflows/ci-image.yml; check.yaml pins it by digest.
 #
 #   podman build -f .tekton/ci-image/Containerfile .
-FROM mirror.gcr.io/library/ubuntu:24.04
+FROM mirror.gcr.io/library/ubuntu:26.04
 
 COPY .github/runners/image/Containerfile /tmp/ci-image/.github/runners/image/Containerfile
 COPY scripts/ci-pac-bootstrap /tmp/ci-image/scripts/ci-pac-bootstrap

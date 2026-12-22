@@ -533,6 +533,52 @@ hidden "$ARTIFACTS/a11y-end-realname.json" "Other users are logged in" ||
     fail G-END-SESSION-REALNAME "Log Out… lists other users' sessions"
 scrot "$ARTIFACTS/22-end-session-realname.png" >/dev/null
 end_cancel realname || fail G-END-SESSION-REALNAME "could not cancel Log Out…"
+
+# The accounts are followed while a dialog is open (#1210): the stub's
+# setters emit accounts-daemon's Changed.
+account_set() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.Accounts \
+        --object-path "/org/freedesktop/Accounts/User$1" \
+        --method "org.freedesktop.Accounts.User.$2" "$3" >/dev/null
+}
+# Pixels of the proof avatar's magenta on screen now.
+avatar_pixels() {
+    scrot -o "$ARTIFACTS/22-end-session-$1.png" >/dev/null
+    "$PY" -c 'import sys
+from PIL import Image
+print(sum(1 for p in Image.open(sys.argv[1]).convert("RGB").getdata() if p == (255, 0, 255)))' \
+        "$ARTIFACTS/22-end-session-$1.png"
+}
+"$PY" -c 'import sys
+from PIL import Image
+Image.new("RGB", (64, 64), (255, 0, 255)).save(sys.argv[1])' "$ARTIFACTS/proof-avatar.png"
+end_open account-live "Restart…" 'any(.[]; .showing and .name == "Bob Builder (console)")' ||
+    fail G-END-SESSION-ACCOUNT-LIVE "Restart… did not list bob's session"
+[ "$(avatar_pixels account-before)" -lt 100 ] ||
+    fail G-END-SESSION-ACCOUNT-LIVE "the proof avatar's colour is on screen before it is set"
+account_set 1002 SetRealName "Robert Builder" || fail G-END-SESSION-ACCOUNT-LIVE "could not rename bob"
+end_dump_until end-account-renamed 'any(.[]; .showing and .name == "Robert Builder (console)")
+    and (any(.[]; .showing and .name == "Bob Builder (console)") | not)' 5 ||
+    fail G-END-SESSION-ACCOUNT-LIVE "bob's new real name did not reach the open dialog"
+account_set 1002 SetIconFile "$ARTIFACTS/proof-avatar.png" ||
+    fail G-END-SESSION-ACCOUNT-LIVE "could not set bob's avatar"
+end=$(($(date +%s) + 5))
+until [ "$(avatar_pixels account-after)" -gt 2000 ]; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail G-END-SESSION-ACCOUNT-LIVE "bob's new avatar did not reach the open dialog"
+    sleep 0.3
+done
+end_cancel account-live || fail G-END-SESSION-ACCOUNT-LIVE "could not cancel Restart…"
+end_open account-live-name "Log Out…" 'any(.[]; .showing and .name == "Log Out Proof Person")' ||
+    fail G-END-SESSION-ACCOUNT-LIVE "Log Out… did not name the user"
+account_set "$(id -u)" SetRealName "Renamed Person" ||
+    fail G-END-SESSION-ACCOUNT-LIVE "could not rename the user"
+end_dump_until end-account-logout-renamed 'any(.[]; .showing and .name == "Log Out Renamed Person")
+    and any(.[]; .showing and (.name | test("^Renamed Person will be logged out automatically in")))' 5 ||
+    fail G-END-SESSION-ACCOUNT-LIVE "the new real name did not reach the open Log Out… dialog"
+end_cancel account-live-name || fail G-END-SESSION-ACCOUNT-LIVE "could not cancel Log Out…"
+pass G-END-SESSION-ACCOUNT-LIVE "a new AccountsService real name and avatar reach Restart…'s open session row, and a new real name the open Log Out… dialog"
+
 kill "$ACCOUNTS_PID" 2>/dev/null || true
 wait "$ACCOUNTS_PID" 2>/dev/null || true
 end_open no-accounts "Log Out…" 'any(.[]; .showing and .name == "Log Out")
@@ -540,6 +586,80 @@ end_open no-accounts "Log Out…" 'any(.[]; .showing and .name == "Log Out")
     fail G-END-SESSION-REALNAME "without AccountsService Log Out… did not fall back to GNOME's plain strings"
 end_cancel no-accounts || fail G-END-SESSION-REALNAME "could not cancel Log Out…"
 pass G-END-SESSION-REALNAME "Log Out… reads \"Log Out Proof Person\" from AccountsService and falls back to \"Log Out\" without it"
+
+# Registered clients (#1210): the manager asks each QueryEndSession before
+# it opens the dialog. One objects while its flag file exists, the other
+# always agrees; both are installed applications, so either would be listed.
+for client in objector agreer; do
+    printf '[Desktop Entry]\nName=Proof %s\nExec=true\nIcon=text-editor\nType=Application\n' "$client" \
+        >"$XDG_DATA_HOME/applications/tuna-end-session-$client.desktop"
+done
+END_CLIENT_OBJECTS="$ARTIFACTS/end-session-client-objects"
+END_CLIENT_LOG="$ARTIFACTS/end-session-clients.log"
+: >"$END_CLIENT_OBJECTS"
+"$PY" - "$END_CLIENT_OBJECTS" >"$END_CLIENT_LOG" 2>&1 <<'PYCLIENTS' &
+import os
+import sys
+from gi.repository import Gio, GLib
+MANAGER = "org.gnome.SessionManager"
+PRIVATE = "org.gnome.SessionManager.ClientPrivate"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+names = {}
+def on_signal(c, sender, path, iface, member, params):
+    name = names[path]
+    print(name, member, flush=True)
+    if member in ("QueryEndSession", "EndSession"):
+        objects = member == "QueryEndSession" and name == "objector" and os.path.exists(sys.argv[1])
+        answer = (False, "Unsaved drawing") if objects else (True, "")
+        c.call(MANAGER, path, PRIVATE, "EndSessionResponse", GLib.Variant("(bs)", answer),
+               None, Gio.DBusCallFlags.NONE, 5000, None, None)
+for name in ("objector", "agreer"):
+    path = bus.call_sync(MANAGER, "/org/gnome/SessionManager", MANAGER, "RegisterClient",
+                         GLib.Variant("(ss)", (f"tuna-end-session-{name}", "")),
+                         None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    names[path] = name
+    bus.signal_subscribe(MANAGER, PRIVATE, None, path, None, Gio.DBusSignalFlags.NONE, on_signal)
+print("ready", flush=True)
+GLib.MainLoop().run()
+PYCLIENTS
+END_CLIENTS_PID=$!
+for _ in $(seq 1 20); do grep -q ready "$END_CLIENT_LOG" && break; sleep 0.3; done
+grep -q ready "$END_CLIENT_LOG" || fail G-END-SESSION-CLIENTS "the clients did not register: $(cat "$END_CLIENT_LOG")"
+# $1 a client, $2 a signal, $3 how often it has arrived by now (within 5 s).
+client_heard() {
+    heard_until=$(($(date +%s) + 5))
+    until [ "$(grep -c "^$1 $2$" "$END_CLIENT_LOG")" = "$3" ]; do
+        [ "$(date +%s)" -le "$heard_until" ] || return 1
+        sleep 0.2
+    done
+}
+end_open clients-objecting "Restart…" 'any(.[]; .showing and .name == "Proof objector")
+    and any(.[]; .showing and .name == "Unsaved drawing")' ||
+    fail G-END-SESSION-CLIENTS "Restart… did not list the client that objected to QueryEndSession"
+hidden "$ARTIFACTS/a11y-end-clients-objecting.json" "Proof agreer" ||
+    fail G-END-SESSION-CLIENTS "Restart… lists the client that agreed"
+for client in objector agreer; do
+    client_heard "$client" QueryEndSession 1 ||
+        fail G-END-SESSION-CLIENTS "the $client was not asked QueryEndSession once: $(cat "$END_CLIENT_LOG")"
+done
+end_cancel clients-objecting || fail G-END-SESSION-CLIENTS "could not cancel Restart…"
+for client in objector agreer; do
+    client_heard "$client" CancelEndSession 1 ||
+        fail G-END-SESSION-CLIENTS "Cancel did not reach the $client: $(cat "$END_CLIENT_LOG")"
+done
+rm -f "$END_CLIENT_OBJECTS"
+# The editor's own inhibitor still lists it, once its row has loaded.
+end_open clients-agreeing "Restart…" 'any(.[]; .showing and .name == "Proof Editor")' ||
+    fail G-END-SESSION-CLIENTS "Restart… did not open once both clients agree"
+client_heard objector QueryEndSession 2 || fail G-END-SESSION-CLIENTS "the objector was not asked again"
+for client in objector agreer; do
+    hidden "$ARTIFACTS/a11y-end-clients-agreeing.json" "Proof $client" ||
+        fail G-END-SESSION-CLIENTS "Restart… lists the $client, which agreed"
+done
+end_cancel clients-agreeing || fail G-END-SESSION-CLIENTS "could not cancel the second Restart…"
+kill "$END_CLIENTS_PID" 2>/dev/null || true
+wait "$END_CLIENTS_PID" 2>/dev/null || true
+pass G-END-SESSION-CLIENTS "registered clients are asked QueryEndSession before Restart…'s dialog, which lists only the one that objects and neither once both agree; Cancel sends both CancelEndSession"
 
 # gnome-software's OfflineUpdates on the session bus: GetState answers
 # the state file; SetAction and Cancel are logged.

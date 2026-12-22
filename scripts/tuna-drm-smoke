@@ -89,6 +89,8 @@
 #              transform to the SDR output, not as its raw code values
 #   D-COLOR-HDR production FP16 scene composition encoded into a ten-bit
 #              PQ framebuffer on an emulated EGL GPU, with SDR controls
+#   D-COLOR-HDR-NIGHTLIGHT Night Light changes real BT.2100/PQ pixels in
+#              linear light after FP16 composition (P-DS-01, P-DS-03)
 #   D-LEASE    wp_drm_lease_device_v1 version 1 is advertised on the native
 #              session with a DRM fd and no connector: vkms' only connector
 #              is a desktop one. With TUNA_DEBUG_LEASE_CONNECTORS naming it
@@ -364,6 +366,14 @@ fi
 grep -q 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$ARTIFACTS/color-hdr-output.log" ||
     fail D-COLOR-HDR "the actual HDR pixel test did not execute"
 pass D-COLOR-HDR "emulated EGL GPU: production FP16 blending and ten-bit PQ readback, HDR highlights and SDR reference-white controls"
+if ! env -u DISPLAY -u WAYLAND_DISPLAY TUNA_REQUIRE_COLOR_GL=1 "$COLOR_TESTS" \
+    --exact color_output::tests::night_light_tints_bt2100_pixels_in_linear_light \
+    --nocapture >"$ARTIFACTS/color-hdr-night-light.log" 2>&1; then
+    fail D-COLOR-HDR-NIGHTLIGHT "Night Light HDR pixel proof failed (color-hdr-night-light.log)"
+fi
+grep -q 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$ARTIFACTS/color-hdr-night-light.log" ||
+    fail D-COLOR-HDR-NIGHTLIGHT "the actual Night Light HDR pixel test did not execute"
+pass D-COLOR-HDR-NIGHTLIGHT "BT.2100/PQ readback differs with Night Light and matches temperature gains applied in linear light after FP16 composition"
 # The original fatal receipt stays failed. Mesa KMS swrast maps imported
 # DMA-heap GEM through MAP_DUMB, which VKMS's generic helper rejects with
 # EINVAL before llvmpipe dereferences the missing mapping. Independent C
@@ -921,6 +931,9 @@ wait_gamma assigned ramp 6500 ||
 color_set_temperature 3000 || fail D-GAMMA "could not set the Night Light Temperature"
 wait_gamma night-light ramp 3000 ||
     fail D-GAMMA "Temperature 3000 K did not reach GAMMA_LUT: $(cat "$ARTIFACTS/gamma-night-light.check")"
+snapshot_state "$CSTATE" "$ARTIFACTS/color-night-light.json"
+jq -e '.color.crtcs[0].tint_fallback == false' "$ARTIFACTS/color-night-light.json" >/dev/null ||
+    fail D-GAMMA "GAMMA_LUT CRTC fell back to GL tint: $(jq -c .color "$ARTIFACTS/color-night-light.json")"
 # GNOME Settings' import: the calibrated file lands in the ICC store and
 # becomes the default; Mutter applies its vcgt under Night Light.
 python3 "$ROOT/scripts/lib/drm-gamma-expect.py" vcgt-add "$profile_file" "$ARTIFACTS/calibrated.icc"

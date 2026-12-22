@@ -850,6 +850,19 @@ impl ControlClient {
         Ok(id)
     }
 
+    /// Send one shell part's blur style (0.86). Returns the request id.
+    pub fn set_blur_part_style(
+        &mut self,
+        style: tuna_shell_control::BlurPartStyle,
+    ) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::SetBlurPartStyle { style },
+        })?;
+        Ok(id)
+    }
+
     /// Blur my Shell's overview: the wallpaper blurred with `sigma` and
     /// dimmed to `brightness_milli` behind the overview, or GNOME's flat
     /// backdrop (`None`). Returns the request id.
@@ -988,6 +1001,17 @@ impl ControlClient {
             kind: CommandKind::FocusWorkspace {
                 workspace: u64::from(workspace),
             },
+        })?;
+        Ok(id)
+    }
+
+    /// Tell the compositor a workspace key ran into the first (`-1`) or
+    /// last (`1`) workspace (0.84). Returns the request id.
+    pub fn workspace_edge(&mut self, direction: i32) -> Result<u64, ControlError> {
+        let id = self.alloc_request_id();
+        self.write_message(&Message::Command {
+            id,
+            kind: CommandKind::WorkspaceEdge { direction },
         })?;
         Ok(id)
     }

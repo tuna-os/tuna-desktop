@@ -13,7 +13,8 @@ order (``--phases`` runs a subset; warmup and the growth gates always run):
             death mid-transaction), commit floods, fresh-buffer churn and
             1000-connection storms, each beside a healthy client
   dbus      notification, ShowOSD and accelerator-grab floods, tray item
-            registration churn and search-provider query floods
+            registration churn, search-provider query floods and session
+            manager client registration and answer floods
   scale     a DisplayConfig scale storm while clients map windows and popups
   services  NetworkManager, BlueZ and power-profiles daemons vanish and
             return; the IBus bridge's own ibus-daemon is killed (the bridge
@@ -707,6 +708,7 @@ class Stress:
         self.accelerator_flood()
         self.tray_churn()
         self.search_flood()
+        self.session_client_flood()
         self.sample()
 
     def media_keys(self):
@@ -921,6 +923,61 @@ class Stress:
         self.record("S-SEARCH", queries > 0,
                     f"{queries} provider queries ({calls['GetResultMetas']} result-meta calls) from "
                     "420 keystrokes with every other reply 2.5 s late; input recovered")
+
+    def session_client_flood(self):
+        """org.gnome.SessionManager keeps no client-sized state (#1472)."""
+        GLib = self.glib
+        from gi.repository import Gio
+        name, path = "org.gnome.SessionManager", "/org/gnome/SessionManager"
+        address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+        huge, longest = "x" * (1 << 20), "x" * 1024
+
+        def register(conn, app_id, startup_id):
+            """The new client's path, or None when the manager refuses it."""
+            try:
+                return self.call(conn, name, path, name, "RegisterClient",
+                                 GLib.Variant("(ss)", (app_id, startup_id)), "(o)").unpack()[0]
+            except GLib.Error as error:
+                if Gio.DBusError.get_remote_error(error) != "org.gnome.SessionManager.GeneralError":
+                    raise
+                return None
+
+        # The manager keeps what a client answered only as long as the
+        # client: 512 rounds would otherwise leave 512 MiB behind.
+        conn = self.private_connection(address)
+        rounds = 512
+        for index in range(rounds):
+            client = register(conn, longest, longest)
+            if not client:
+                raise Failure(f"RegisterClient refused in round {index}: an unregistered client was kept")
+            self.call(conn, name, client, "org.gnome.SessionManager.ClientPrivate", "EndSessionResponse",
+                      GLib.Variant("(bs)", (False, huge)))
+            self.call(conn, name, path, name, "UnregisterClient", GLib.Variant("(o)", (client,)))
+        if register(conn, huge, "") or register(conn, "stress", huge):
+            raise Failure("RegisterClient accepted a 1 MiB id")
+        conn.close_sync(None)
+
+        # Connections register all they can, then leave without a word.
+        registered, bound = set(), 0
+        for _ in range(20):
+            conn = self.private_connection(address)
+            held = 0
+            while held < 256 and (client := register(conn, longest, longest)):
+                registered.add(client)
+                held += 1
+            if not 0 < held < 256:
+                raise Failure(f"one connection registered {held} clients: the manager's bound did not hold")
+            bound = max(bound, held)
+            conn.close_sync(None)
+        bus = self.session_bus()
+        self.wait_for(lambda: not registered & set(self.call(bus, name, path, name, "GetClients", None,
+                                                             "(ao)").unpack()[0]),
+                      "departed session clients dropped", 30)
+        self.input_path()
+        self.record("S-SESSION-CLIENTS", True,
+                    f"{rounds} clients registered, answered with a 1 MiB reason and unregistered; 1 MiB ids "
+                    f"refused; {len(registered)} clients from 20 connections, at most {bound} each, dropped "
+                    "after leaving; input recovered")
 
     def phase_scale(self):
         GLib = self.glib

@@ -11,22 +11,21 @@
 // WorkspaceAnimationController run, not a bare activate().
 //
 // Sources relied on, gnome-shell tag 51.0 (js/ui/):
-//   windowManager.js   handleWorkspaceScroll / actionMoveWorkspace and the
-//                      'switch-workspace' handler that calls
-//                      WorkspaceAnimationController.animateSwitch.
-//   workspaceAnimation.js  WorkspaceAnimationController.animateSwitch,
-//                      MonitorGroup (a 'progress' property drives the
-//                      container), WORKSPACE_SPACING.
-//   workspaceSwitcherPopup.js  the popup's fade-in/out on its own actor.
-// Open questions (line numbers and exact property names are NOT confirmed
-// here; the capture records what the live actors report instead):
-//   - which actor carries the slide at 51.0 (MonitorGroup 'progress' or its
-//     container's translation_x): the sampler records both.
-//   - the value of WORKSPACE_SPACING: it is a module constant that is not
-//     exported, so it is derived below from the distance between two
-//     workspace groups minus the monitor width.
-//   - whether a held finger gesture can be driven without real pointer
-//     input: not attempted; the swipe capture is still to do.
+//   workspaceAnimation.js:14-15,194-214,284-301,448-498: spacing is 100 px,
+//     MonitorGroup owns _container and progress, and animateSwitch eases
+//     progress for 250 ms with EASE_OUT_CUBIC.
+//   windowManager.js:555-569,1665-1677: the binding is
+//     switch-to-workspace-down and a workspace switch calls animateSwitch.
+//   windowManager.js:1137-1140,1665-1669: _shouldAnimate() is false while the
+//     overview is open, and _switchWorkspace then completes without calling
+//     animateSwitch. GNOME opens the overview at startup, so close it first.
+//   windowManager.js:1869-1880: the switcher popup only shows while the
+//     overview is hidden.
+//   workspaceSwitcherPopup.js:93-121: display() arms a 600 ms hold timer
+//     whose _onTimeout() fades the popup out and destroys it.
+//   scripting.js:38-45,154-157: sleep() and disableHelperAutoExit().
+//   environment.js:342-358: ease_property() is installed on Actor.
+//   The swipe's held-finger input is not exercised by this keyboard capture.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -50,6 +49,8 @@ const MODES = Object.fromEntries(Object.entries(Clutter.AnimationMode)
 let armed = null;
 
 function hold(target, names) {
+    if (armed.closed)
+        return;
     for (const name of names) {
         const transition = target.get_transition(name);
         if (!transition || armed.held.some(h => h.transition === transition))
@@ -179,65 +180,118 @@ async function chord(keys) {
     }
 }
 
+// Progress goes to stderr too: stdout may still be buffered when the session
+// is killed, and the failure summary reads these lines from the log.
+function progress(line) {
+    print(line);
+    printerr(line);
+}
+
 export async function run() {
-    await Scripting.disableHelperAutoExit();
-    const settings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
-    settings.set_boolean('dynamic-workspaces', true);
-    settings.set_boolean('workspaces-only-on-primary', true);
-    await Scripting.sleep(1000);
-
-    // One window on workspace 0, one on workspace 1.
-    spawnClient(0);
-    await waitWindows(1);
-    global.workspace_manager.get_workspace_by_index(0).activate(global.get_current_time());
-    spawnClient(1);
-    const actors = await waitWindows(2);
-    const second = actors.map(a => a.meta_window).find(w => w.get_workspace().index() === 0 &&
-        w !== global.display.focus_window) ?? actors[1].meta_window;
-    second.change_workspace_by_index(1, false);
-    await Scripting.sleep(500);
-    global.workspace_manager.get_workspace_by_index(0).activate(global.get_current_time());
-    await Scripting.sleep(1500);
-    const wm = global.workspace_manager;
-    if (wm.get_active_workspace_index() !== 0 || wm.n_workspaces < 2)
-        throw new Error(`GREF workspace: fixture wrong (active ${wm.get_active_workspace_index()}, n ${wm.n_workspaces})`);
-
+    let stage = null;
+    const enter = name => {
+        stage = name;
+        progress(`GREF workspace stage ${name}`);
+    };
     const reference = {
         gnome_shell: Config.PACKAGE_VERSION,
         monitor: GLib.getenv('GREF_SIZE') ?? `${WIDTH}x800`,
-        dynamic_workspaces: settings.get_boolean('dynamic-workspaces'),
-        workspaces_only_on_primary: settings.get_boolean('workspaces-only-on-primary'),
+        dynamic_workspaces: null,
+        workspaces_only_on_primary: null,
         transitions: [],
         samples: [],
         settled: null,
     };
     const save = () => GLib.file_set_contents(`${OUT}/workspace-motion.json`, JSON.stringify(reference, null, 1));
+    try {
+        enter('fixture');
+        await Scripting.disableHelperAutoExit();
+        Main.overview.hide();
+        await Scripting.sleep(2000);
+        const settings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        settings.set_boolean('dynamic-workspaces', true);
+        settings.set_boolean('workspaces-only-on-primary', true);
+        reference.dynamic_workspaces = settings.get_boolean('dynamic-workspaces');
+        reference.workspaces_only_on_primary = settings.get_boolean('workspaces-only-on-primary');
+        await Scripting.sleep(1000);
 
-    armed = {held: []};
-    await chord([Clutter.KEY_Super_L, Clutter.KEY_Page_Down]);
-    for (let i = 0; i < 40 && armed.held.length === 0; i++)
-        await Scripting.sleep(50);
-    if (armed.held.length === 0)
-        throw new Error('GREF workspace: GNOME started no transition for Super+Page_Down');
-    await Scripting.sleep(150); // companions GNOME issues a moment later
-    reference.transitions = armed.held.map(h => ({
-        target: h.target.constructor.$gtype.name, property: h.name,
-        duration_ms: h.duration, mode: h.mode,
-    }));
-    for (const ms of DELAYS) {
-        await seek(ms);
-        const png = await screenshot(`workspace-switch-${String(ms).padStart(4, '0')}`);
-        const rec = record();
-        // WORKSPACE_SPACING is not exported: the gap between two workspace
-        // groups in a monitor group, less the monitor width.
-        const xs = rec.monitor_groups[0]?.workspaces.map(w => w.x) ?? [];
-        const spacing = xs.length >= 2 ? Math.abs(xs[1] - xs[0]) - WIDTH : null;
-        reference.samples.push({t_ms: ms, png, spacing, ...rec});
+        // The first client is mapped before the second; move that second
+        // mapped window rather than relying on focus or duplicate titles.
+        spawnClient(0);
+        const [first] = await waitWindows(1);
+        global.workspace_manager.get_workspace_by_index(0).activate(global.get_current_time());
+        spawnClient(1);
+        const actors = await waitWindows(2);
+        const second = actors.find(a => a.meta_window !== first.meta_window);
+        if (!second)
+            throw new Error('second Lifecycle window did not map');
+        second.meta_window.change_workspace_by_index(1, false);
+        await Scripting.sleep(500);
+        global.workspace_manager.get_workspace_by_index(0).activate(global.get_current_time());
+        await Scripting.sleep(1500);
+        const wm = global.workspace_manager;
+        const active = wm.get_active_workspace_index();
+        const windows = global.get_window_actors()
+            .filter(a => a.meta_window.get_title()?.startsWith('Lifecycle'))
+            .map(a => a.meta_window.get_workspace().index());
+        progress(`GREF workspace fixture: active=${active} n_workspaces=${wm.n_workspaces} window_workspaces=${windows.join(',')} overview_visible=${Main.overview.visible}`);
+        if (active !== 0 || wm.n_workspaces < 2 || windows.length !== 2 ||
+            !windows.includes(0) || !windows.includes(1))
+            throw new Error(`fixture wrong (active ${active}, n ${wm.n_workspaces}, windows ${windows.join(',')})`);
+        if (Main.overview.visible)
+            throw new Error('the overview is still open, so GNOME would skip the workspace slide');
+
+        enter('switch');
+        armed = {held: [], closed: false};
+        await chord([Clutter.KEY_Super_L, Clutter.KEY_Page_Down]);
+        for (let i = 0; i < 40 && armed.held.length === 0; i++)
+            await Scripting.sleep(50);
+        if (armed.held.length === 0)
+            throw new Error('GNOME started no transition for Super+Page_Down');
+        // Stop the popup's hold timer: the screenshots can outlast it, and its
+        // fade-out would be held and sampled as if it were the fade-in.
+        const popup = Main.wm._workspaceSwitcherPopup;
+        if (!popup)
+            throw new Error('GNOME showed no workspace switcher popup for Super+Page_Down');
+        if (!popup._timeoutId)
+            throw new Error('the workspace switcher popup began to fade out before it could be sampled');
+        GLib.source_remove(popup._timeoutId);
+        popup._timeoutId = 0;
+        await Scripting.sleep(150); // companions GNOME issues a moment later
+        reference.transitions = armed.held.map(h => ({
+            target: h.target.constructor.$gtype.name, property: h.name,
+            duration_ms: h.duration, mode: h.mode,
+        }));
+        armed.closed = true; // sample only the recorded transitions
+
+        enter('sample');
+        for (const ms of DELAYS) {
+            await seek(ms);
+            const png = await screenshot(`workspace-switch-${String(ms).padStart(4, '0')}`);
+            const rec = record();
+            const xs = rec.monitor_groups[0]?.workspaces.map(w => w.x) ?? [];
+            const spacing = xs.length >= 2 ? Math.abs(xs[1] - xs[0]) - WIDTH : null;
+            reference.samples.push({t_ms: ms, png, spacing, ...rec});
+        }
+
+        enter('settle');
+        await release();
+        popup._onTimeout(); // the hold timer's own fade-out and destroy
+        await Scripting.sleep(500);
+        reference.settled = {png: await screenshot('workspace-switch-settled'), ...record()};
+        save();
+        print('GREF workspace motion done');
+    } catch (error) {
+        reference.error = String(error?.message ?? error);
+        reference.stage = stage;
+        printerr(`GREF workspace error: ${reference.error}`);
+        printerr(error?.stack ?? new Error(reference.error).stack);
+        save();
+        throw error;
+    } finally {
+        for (const client of clients) {
+            if (!client.get_if_exited())
+                client.force_exit();
+        }
     }
-    await release();
-    reference.settled = {png: await screenshot('workspace-switch-settled'), ...record()};
-    save();
-    for (const client of clients)
-        client.force_exit();
-    print('GREF workspace motion done');
 }

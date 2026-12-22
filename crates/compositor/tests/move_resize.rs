@@ -59,6 +59,8 @@ struct Client {
     keyboard_entered: Vec<u32>,
     /// Every toplevel configure size, in order.
     sizes: Vec<(i32, i32)>,
+    /// States on the most recent toplevel configure.
+    toplevel_states: Vec<u8>,
 }
 
 impl Client {
@@ -230,8 +232,14 @@ impl Dispatch<XdgToplevel, ()> for Client {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ToplevelEvent::Configure { width, height, .. } = event {
+        if let ToplevelEvent::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
             state.sizes.push((width, height));
+            state.toplevel_states = states;
         }
     }
 }
@@ -647,6 +655,262 @@ fn dragging_to_an_edge_shows_gnomes_tile_preview() {
         None,
         "the grab ended"
     );
+}
+
+#[test]
+fn corner_tiling_previews_and_configures_each_quarter() {
+    use tuna_compositor::windows::TileSide;
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
+
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    let cases = [
+        (
+            TileSide::TopLeft,
+            1.0,
+            f64::from(top + 1),
+            [
+                State::TiledTop,
+                State::TiledLeft,
+                State::ConstrainedTop,
+                State::ConstrainedLeft,
+            ],
+            (0, top, 640, 384),
+        ),
+        (
+            TileSide::TopRight,
+            1278.0,
+            f64::from(top + 1),
+            [
+                State::TiledTop,
+                State::TiledRight,
+                State::ConstrainedTop,
+                State::ConstrainedRight,
+            ],
+            (640, top, 640, 384),
+        ),
+        (
+            TileSide::BottomLeft,
+            1.0,
+            799.0,
+            [
+                State::TiledBottom,
+                State::TiledLeft,
+                State::ConstrainedBottom,
+                State::ConstrainedLeft,
+            ],
+            (0, 416, 640, 384),
+        ),
+        (
+            TileSide::BottomRight,
+            1278.0,
+            799.0,
+            [
+                State::TiledBottom,
+                State::TiledRight,
+                State::ConstrainedBottom,
+                State::ConstrainedRight,
+            ],
+            (640, 416, 640, 384),
+        ),
+    ];
+
+    for (side, x, y, expected_states, expected_rect) in cases {
+        let mut f = fixture();
+        f.manager.apply_workspace_policy(
+            &mut f.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                corner_tiling: true,
+                ..Default::default()
+            },
+        );
+        press_inside(&mut f);
+        f.toplevel
+            ._move(f.client.seat.as_ref().unwrap(), f.client.press_serial);
+        sync(&mut f);
+        f.manager
+            .pointer_motion(&mut f.comp.state, Point::from((x, y)), 3);
+
+        let (dragged, preview) = f
+            .manager
+            .tile_preview(&f.comp.state)
+            .expect("corner tile preview");
+        assert_eq!(dragged, id(&f));
+        assert_eq!(
+            (preview.loc.x, preview.loc.y, preview.size.w, preview.size.h),
+            expected_rect,
+            "preview for {side:?}"
+        );
+
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+        sync(&mut f);
+        assert_eq!(
+            f.manager.window_layout(id(&f)),
+            Some(WindowLayout::Tiled(side))
+        );
+        let geometry = geometry(&f);
+        assert_eq!(
+            (
+                geometry.loc.x,
+                geometry.loc.y,
+                geometry.size.w,
+                geometry.size.h
+            ),
+            expected_rect,
+            "final geometry for {side:?}"
+        );
+        let states = f.client.toplevel_states.as_chunks::<4>().0;
+        let edge_states = [
+            State::TiledTop as u32,
+            State::TiledRight as u32,
+            State::TiledBottom as u32,
+            State::TiledLeft as u32,
+            State::ConstrainedTop as u32,
+            State::ConstrainedRight as u32,
+            State::ConstrainedBottom as u32,
+            State::ConstrainedLeft as u32,
+        ];
+        let configured_edges = states
+            .iter()
+            .map(|state| u32::from_ne_bytes(*state))
+            .filter(|state| edge_states.contains(state))
+            .count();
+        for expected in expected_states {
+            assert!(
+                states
+                    .iter()
+                    .any(|state| u32::from_ne_bytes(*state) == expected as u32),
+                "missing {expected:?} for {side:?}: {states:?}"
+            );
+        }
+        assert_eq!(configured_edges, 4, "unexpected tiled edges for {side:?}");
+    }
+}
+
+#[test]
+fn corner_tiling_off_keeps_gnomes_top_edge_maximize() {
+    use tuna_compositor::windows::{Snap, TileSide};
+
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    let cases = [
+        (
+            1.0,
+            f64::from(top + 1),
+            Snap::Maximize,
+            (0, top, 1280, 800 - top),
+        ),
+        (
+            1278.0,
+            f64::from(top + 1),
+            Snap::Maximize,
+            (0, top, 1280, 800 - top),
+        ),
+        (
+            1.0,
+            799.0,
+            Snap::Tile(TileSide::Left),
+            (0, top, 640, 800 - top),
+        ),
+        (
+            1278.0,
+            799.0,
+            Snap::Tile(TileSide::Right),
+            (640, top, 640, 800 - top),
+        ),
+    ];
+    for (x, y, snap, expected_rect) in cases {
+        let mut f = fixture();
+        assert!(!tuna_shell_control::WorkspacePolicy::default().corner_tiling);
+        press_inside(&mut f);
+        f.toplevel
+            ._move(f.client.seat.as_ref().unwrap(), f.client.press_serial);
+        sync(&mut f);
+        f.manager
+            .pointer_motion(&mut f.comp.state, Point::from((x, y)), 3);
+        let (_, preview) = f
+            .manager
+            .tile_preview(&f.comp.state)
+            .expect("legacy preview");
+        assert_eq!(
+            (preview.loc.x, preview.loc.y, preview.size.w, preview.size.h),
+            expected_rect
+        );
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 4);
+        sync(&mut f);
+        let expected_layout = match snap {
+            Snap::Maximize => WindowLayout::Maximized,
+            Snap::Tile(side) => WindowLayout::Tiled(side),
+        };
+        assert_eq!(f.manager.window_layout(id(&f)), Some(expected_layout));
+    }
+}
+
+/// The optional quarter keys (#1644) toggle each quarter, whether or not
+/// `corner-tiling` lets drags do it.
+#[test]
+fn corner_tiling_shortcuts_toggle_each_quarter() {
+    use tuna_compositor::windows::TileSide;
+    use tuna_shell_control::WindowAction;
+
+    let top = tuna_compositor::windows::WORK_AREA_TOP;
+    let cases = [
+        (
+            WindowAction::ToggleTiledTopLeft,
+            TileSide::TopLeft,
+            (0, top, 640, 384),
+        ),
+        (
+            WindowAction::ToggleTiledTopRight,
+            TileSide::TopRight,
+            (640, top, 640, 384),
+        ),
+        (
+            WindowAction::ToggleTiledBottomLeft,
+            TileSide::BottomLeft,
+            (0, 416, 640, 384),
+        ),
+        (
+            WindowAction::ToggleTiledBottomRight,
+            TileSide::BottomRight,
+            (640, 416, 640, 384),
+        ),
+    ];
+    for corner_tiling in [false, true] {
+        for (action, side, expected_rect) in cases {
+            let mut f = fixture();
+            f.manager.apply_workspace_policy(
+                &mut f.comp.state,
+                tuna_shell_control::WorkspacePolicy {
+                    corner_tiling,
+                    ..Default::default()
+                },
+            );
+            let window = id(&f);
+            let floating = geometry(&f);
+
+            assert!(f.manager.window_action(&mut f.comp.state, window, action));
+            sync(&mut f);
+            assert_eq!(
+                f.manager.window_layout(window),
+                Some(WindowLayout::Tiled(side))
+            );
+            let tiled = geometry(&f);
+            assert_eq!(
+                (tiled.loc.x, tiled.loc.y, tiled.size.w, tiled.size.h),
+                expected_rect,
+                "{action:?}"
+            );
+
+            assert!(f.manager.window_action(&mut f.comp.state, window, action));
+            sync(&mut f);
+            assert_eq!(
+                f.manager.window_layout(window),
+                Some(WindowLayout::Floating)
+            );
+            assert_eq!(geometry(&f), floating, "{action:?} again restores");
+        }
+    }
 }
 
 #[test]

@@ -87,13 +87,17 @@ run by itself, so labelling never cancels a run in progress.
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
-| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
-| GitHub-hosted, always | arch-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
 
 - **arch-package** is a `container:` job; the runner needs a Docker daemon
   to start the job container, and a daemon needs a privileged pod.
+- **fedora-package** is a `container:` job (`quay.io/fedora/fedora:45`), so it needs a Docker daemon
+  like arch-package.
+- **nix-package** installs Nix, which creates `/nix` and its build users as
+  root.
 - **drm-smoke** loads `vkms` (and may install its kernel modules) into the
   runner's kernel. On karnataka that is the shared host kernel under punjab
   and KubeVirt, a Fedora kernel the Ubuntu module install cannot target, and
@@ -137,8 +141,8 @@ they do not apply that overlay or relax the original byte inventory.
 journey once failed self-hosted in "Qualify disposable Debian lifecycle"
 (`end of file on stdin at conffile prompt`); that came from #899 changing
 the tuna-lock conffile, which fails hosted runs too, not from the runners
-(#930 restores the bytes). The podman lanes (journey, portal-security,
-remote-security, niri-parity) use the pods' rootless podman.
+(#930 restores the bytes). The podman jobs (journey and
+package-proofs) use the pods' rootless podman.
 
 Other workflows (`stress`, `fuzz`, `baseline`, …) still use GitHub-hosted
 runners; the same aliases can move them.
@@ -252,10 +256,8 @@ that this merge has runtime or current-image qualification.
 Hosted minutes are the scarce resource, so a pull request pays only for what
 it can affect:
 
-- `select-lanes` always runs, and `check` always runs on
-  [Pipelines-as-Code](#pipelines-as-code-tuna-check) as the
-  `Pipelines as Code CI / tuna-check` check, not in `ci`; a **draft** pull
-  request runs nothing else (marking it ready for review starts the proof
+- `select-lanes` and `check` always run in `ci` (GitHub-hosted
+  `ubuntu-24.04`); a **draft** pull request runs nothing else (marking it ready for review starts the proof
   lanes).
 - Every proof lane starts beside `check` instead of after it: hosted
   minutes are free for this public repository, and with 180 hosted runners
@@ -286,14 +288,25 @@ it can affect:
 - `marlin-tuna-nightly` qualifies the published image on schedule and
   dispatch only; dispatch it on a branch to test a change to it.
 
-## Pipelines-as-Code (tuna-check)
+## Pipelines-as-Code (tuna-check, retired)
 
-A pull request's `check` runs on the tuna-os k3s cluster through
+**Retired 2026-12-21** (hybrid CI: fast gates on GitHub, heavy builds on the
+cluster). `check` runs in `ci` on GitHub-hosted runners for every event
+again, and its PipelineRun `check.yaml` was removed from `.tekton/`. On the contended cluster
+`tuna-check` took ~32 min against ~16 hosted, and its timing-sensitive
+compositor tests (`session_manager`, `login_screen_saver`) timed out where
+the hosted `check` passed on the same commit (#2171, #2173), so it blocked
+merges. The tooling below (`scripts/ci-pac-job`, `ci-pac-bootstrap`,
+`.tekton/ci-image`) is kept: restoring that `check.yaml` from git
+history runs `check` on the cluster again. The rest of this section
+describes it as it ran.
+
+A pull request's `check` ran on the tuna-os k3s cluster through
 [Pipelines-as-Code](https://pipelinesascode.com) (PaC), not on a runner:
 GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
 (Dec 2026), while `check` itself takes 20.
 
-- [.tekton/check.yaml](../.tekton/check.yaml) is a PipelineRun named
+- `check.yaml` was a PipelineRun named
   `tuna-check`; PaC (its GitHub App is installed on the org; Repository CR
   `tuna-desktop` in namespace `pac-tuna-os`) starts it for every pull
   request into `main` and every merge-queue branch push
@@ -315,27 +328,25 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
-  (on bihar) keeps apt archives, rustup, cargo and `ci-tool` installs, and
-  two flock'd cargo target slots, each wiped past 30 GB; rustc output is
-  shared through the cluster's `sccache` WebDAV cache
+  (a hostPath on each node) keeps apt archives, rustup, cargo and `ci-tool`
+  installs, and up to five flock'd cargo target slots (at least one per run
+  Kueue admits on that node), each wiped past 60 GB
+  (`CI_PAC_TARGET_MAX_GB`). The last `check.yaml` built with
+  `CARGO_PROFILE_{DEV,TEST}_DEBUG=line-tables-only`, which makes a slot
+  about 18 GB; full debuginfo makes it 39–43 GB. Leftovers can grow each
+  slot to the cap, so before restoring it, allow at least 300 GB per node
+  (5 × 60 GB; the size is checked only when a run starts) or lower the cap.
+  Rustc output is shared through the cluster's `sccache` WebDAV cache
   (`sccache.build-cache`, key prefix `tuna-desktop`), and the log ends with
   `sccache --show-stats`. Uploaded artifacts are kept only in
   the run's workspace. A job needing `github.token`, a secret or another
   job's artifacts cannot run there (the test rejects one).
-- In `ci`, `check` is skipped on `pull_request` and `merge_group`, which
-  `tuna-check` covers, and the gates accept that. `parity-ledger` reads
-  `check`'s cargo test list, so a pull request or group that selects it
-  runs `pr-test-list` (`check`'s build steps, by YAML alias) for the list.
-  Push, schedule and dispatch still run `check` in `ci`.
-- `tuna-check` and `ci-gate` are both required; see
-  [The required ci-gate](#the-required-ci-gate). Setting the repository
-  variable `CI_CHECK_ON_GITHUB` to `true` runs `check` in `ci` again (for
-  example while the cluster is down), and the required `ci-gate` then waits
-  for it; `tuna-check` must then stop being required. Leaving the variable
-  set while the cluster is up runs `check` twice per pull request.
 - Logs: the check's details link, or
   `kubectl -n pac-tuna-os logs <pod> -c step-check`. Each step prints
-  `=== [n/N]` and `--- [n/N] <outcome>`. Reproduce on a commit with the
+  `=== [n/N]` and `--- [n/N] <outcome>`, and a failed job's output ends with
+  the failing step's name and last lines, because PaC copies only the log's
+  last 40 lines into the check. A restored `check.yaml` must print nothing
+  after them (`sccache --show-stats` goes before). Reproduce on a commit with the
   file rendered by hand (`{{ revision }}` etc.) and `kubectl create -f`.
 
 The proof lanes stay on GitHub for now: `gtk-shell`'s and `journey`'s
@@ -347,10 +358,9 @@ download `arch-package`'s artifact, and `drm-smoke`, `hotplug`,
 
 ## The required ci-gate
 
-Ruleset 28229332 requires `Pipelines as Code CI / tuna-check` and
-`ci-gate`. On a pull request or merge group, the check named `ci-gate` is
-the job `pr-gate`. It needs only `select-lanes` and `check`, and `check` is
-skipped there unless `CI_CHECK_ON_GITHUB=true`. It runs on `&runner-light`.
+Ruleset 28229332 requires `ci-gate`. On a pull request or merge group, the
+check named `ci-gate` is the job `pr-gate`. It needs only `select-lanes` and
+`check`, and both must succeed. It runs on `&runner-light`.
 The job `ci-gate`, which aggregates every lane, reports as `proof-lanes` on
 those events. On push, schedule and dispatch it reports as `ci-gate`,
 where `scripts/tuna-beta-plan` and `scripts/lib/vm_release.py` read it, and
@@ -370,8 +380,7 @@ the ruleset next to `ci-gate`.
 
 The merge queue requires `ci-gate` on each merge group (ruleset 28229332).
 A group runs a fixed fast battery, not every lane: `select-lanes`,
-`gtk-shell-smoke`, and `check` on Pipelines-as-Code (`tuna-check`; `ci`
-runs `check` for a group only when `CI_CHECK_ON_GITHUB=true`). The smoke
+`gtk-shell-smoke`, and `check` (GitHub-hosted). The smoke
 runs on GitHub-hosted `ubuntu-24.04`, not the self-hosted pool: pull request
 runs kept every self-hosted slot busy, and a group's `check` waited over 40
 minutes for one (27 Nov 2026). It reports through `proof-lanes`, not the
@@ -877,6 +886,24 @@ the self-hosted runners: it talks to GitHub's cache service over HTTPS, and
 the cache keys (`ubuntu-24.04`, `ubuntu-26.04` from `/etc/os-release`) match
 the hosted runners', so both share entries. As before, only trusted `main`
 runs save Rust caches; pull requests restore.
+
+Jobs that build the same target set (the workspace's debug profile into
+`target/`) share one Rust cache per toolchain and distro through
+`shared-key: rust-stable-<distro>`. A job with another profile, toolchain,
+target directory or crate set names its own `shared-key` beside a comment
+giving the reason.
+
+Exactly one job (or matrix leg) saves each entry; the others set
+`save-if: "false"`. The key changes only with `Cargo.lock` and the toolchain,
+so with several savers the first to finish would fix its own subset of crates
+as everyone's entry. The saver is the job whose builds cover the others'
+dependencies: `check` on 24.04 and `drm-smoke` on 26.04, whose builds cover
+all of `hotplug`'s, `churn`'s and `visual-capture`'s and all but a few of
+`orca-speech`'s (its greeter build unifies features differently). Compare
+`cargo build -p ... --unit-graph -Z unstable-options` between jobs before
+moving it. `RustCaches` in `scripts/lib/ci-select-lanes-tests.py` checks the
+keys, the single saver, and that jobs sharing a key can restore each other's
+entry.
 
 A shared sccache volume or bucket was considered and not deployed. Jobs run
 as root in their pod, so any job that could write a shared compiler cache

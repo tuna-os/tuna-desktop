@@ -1,0 +1,483 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "61dd4ead74d624779ac6423306af891a29ffc6e4c1e404098fa7526ed1de4dfa",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.2-2.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64"
+  ],
+  "overview_motion_js_sha256": "0b5d3c5dc3fdbd8ebf9c048ed2625fb574686ac217e2980c39173ca1f75685a3",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/overview.js"
+ },
+ "directions": {
+  "open": {
+   "transitions": [
+    {
+     "property": "value",
+     "duration_ms": 250,
+     "mode": "EASE_OUT_SINE",
+     "target": "Gjs_ui_overviewControls_OverviewAdjustment"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "rect": [
+      1342.39844,
+      55.03906,
+      1203.20312,
+      721.92188
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 0,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "rect": [
+      1318.83984,
+      65.91797,
+      1150.32031,
+      690.1875
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 4.69303,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "rect": [
+      1295.26953,
+      76.53125,
+      1099.46094,
+      659.48828
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 9.27051,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "rect": [
+      1253.87891,
+      95.92969,
+      1006.24219,
+      603.37891
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 17.63356,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "rect": [
+      1219.875,
+      111.29297,
+      930.25,
+      557.96875
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 24.27051,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 200,
+     "rect": [
+      1199.19531,
+      121.17578,
+      882.60938,
+      529.38281
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 28.5317,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 250,
+     "rect": [
+      1191.66797,
+      124.58984,
+      866.66406,
+      519.82031
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 30,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    }
+   ],
+   "settled": {
+    "rect": [
+     1191.66797,
+     124.58984,
+     866.66406,
+     519.82031
+    ],
+    "corner_radius": [
+     30,
+     30,
+     30,
+     30
+    ],
+    "clip_radius": 30,
+    "box_shadow": {
+     "x": 0,
+     "y": 4,
+     "blur": 16,
+     "spread": 4,
+     "inset": false,
+     "color": [
+      0,
+      0,
+      0,
+      51
+     ]
+    }
+   }
+  },
+  "close": {
+   "transitions": [
+    {
+     "property": "value",
+     "duration_ms": 250,
+     "mode": "EASE_OUT_QUAD",
+     "target": "Gjs_ui_overviewControls_OverviewAdjustment"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "rect": [
+      1191.66797,
+      124.58984,
+      866.66406,
+      519.82031
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 30,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "rect": [
+      1219.89453,
+      111.36719,
+      930.21094,
+      557.94531
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 24.3,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "rect": [
+      1246.34766,
+      99.55859,
+      988.30859,
+      592.80078
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 19.2,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "rect": [
+      1287.71875,
+      80.07031,
+      1081.5625,
+      648.9375
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 10.8,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "rect": [
+      1317.87891,
+      66.15625,
+      1149.24219,
+      689.16797
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 4.8,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 200,
+     "rect": [
+      1335.76172,
+      57.8125,
+      1189.47656,
+      713.49609
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 1.2,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    },
+    {
+     "t_ms": 250,
+     "rect": [
+      1342.39844,
+      55.03906,
+      1203.20312,
+      721.92188
+     ],
+     "corner_radius": [
+      30,
+      30,
+      30,
+      30
+     ],
+     "clip_radius": 0,
+     "box_shadow": {
+      "x": 0,
+      "y": 4,
+      "blur": 16,
+      "spread": 4,
+      "inset": false,
+      "color": [
+       0,
+       0,
+       0,
+       51
+      ]
+     }
+    }
+   ],
+   "settled": {
+    "card": null,
+    "overview_visible": false
+   }
+  }
+ }
+}

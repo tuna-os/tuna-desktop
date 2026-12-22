@@ -24,6 +24,10 @@ PartOf=gnome-session-initialized.target
 Before=gnome-session-initialized.target
 
 AssertEnvironment=XDG_SESSION_TYPE=wayland
+# GDM sets RUNNING_UNDER_GDM=true only for GdmLaunchEnvironment (greeter and
+# initial-setup); never start the greeter if gnome-login.target runs in a
+# user session (e.g. an autologin fallback when the saved session is missing).
+AssertEnvironment=RUNNING_UNDER_GDM=true
 
 [Service]
 Slice=session.slice

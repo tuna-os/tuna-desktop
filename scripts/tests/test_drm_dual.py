@@ -504,6 +504,94 @@ class Slide(unittest.TestCase):
         self.assertTrue(dual.check_popup_on(straddling, "Virtual-2"))
         self.assertTrue(dual.check_popup_on(state(), "Virtual-2"))
 
+    def test_pie_timer_on_the_pointers_output(self):
+        # state(): Virtual-2 at the origin, Virtual-3 to its right.
+        def dwelling(rect, pos):
+            return state() | {"pointer_position": pos,
+                              "layers": [{"namespace": "tuna-pointer-a11y", "rect": rect}]}
+        on_b = dwelling([1536 - 60, 324, 120, 120], [1536, 384])
+        self.assertEqual(dual.check_pie(on_b, "Virtual-3"), [])
+        # Within the dwell threshold the running pie stays where it began.
+        self.assertEqual(dual.check_pie(dwelling([1482, 324, 120, 120], [1536, 384]), "Virtual-3"), [])
+        # Old behaviour: the primary's surface, at its right edge or at the
+        # pointer's local position.
+        self.assertTrue(dual.check_pie(dwelling([904, 324, 120, 120], [1536, 384]), "Virtual-3"))
+        self.assertTrue(dual.check_pie(dwelling([452, 324, 120, 120], [1536, 384]), "Virtual-3"))
+        # On the right output, away from the pointer.
+        self.assertTrue(dual.check_pie(dwelling([1100, 100, 120, 120], [1536, 384]), "Virtual-3"))
+        self.assertTrue(dual.check_pie(state() | {"pointer_position": [1536, 384]}, "Virtual-3"))
+        self.assertTrue(dual.check_pie(dwelling([1476, 324, 120, 120], None), "Virtual-3"))
+
+    def test_gesture_crosshair_on_the_pointers_output(self):
+        def reading(gesture=True, name="crosshair", source="gesture", pos=(1536, 384)):
+            return state() | {"pointer_position": list(pos), "cursor": {"name": name, "source": source},
+                              "input_aids": {"pointer": {"gesture": gesture}}}
+        self.assertEqual(dual.check_gesture_crosshair(reading(), "Virtual-3"), [])
+        # Old behaviour: the client's cursor stays while the direction is read.
+        self.assertTrue(dual.check_gesture_crosshair(reading(name="default", source="client"), "Virtual-3"))
+        # A client's own crosshair is not the gesture's.
+        self.assertTrue(dual.check_gesture_crosshair(reading(source="client"), "Virtual-3"))
+        self.assertTrue(dual.check_gesture_crosshair(reading(gesture=False), "Virtual-3"))
+        self.assertTrue(dual.check_gesture_crosshair(reading(pos=(500, 384)), "Virtual-3"))
+        # The state is null while locked.
+        self.assertTrue(dual.check_gesture_crosshair(state() | {"input_aids": None, "cursor": None}, "Virtual-3"))
+
+
+class Swipe(unittest.TestCase):
+    HELD = {"active": True, "fingers": 3, "orientation": "horizontal"}
+
+    def held(self, position=0.25, dx=None, scroll=None, **swipe):
+        flight = None if dx is None else {"following": True, "position": position, "strip": [0, 1],
+                                          "window_dx": dx}
+        return {"touchpad_swipe": self.HELD | swipe, "active_workspace": 0,
+                "workspace_slide": {"in_flight": flight}, "overview_motion": {"scroll": scroll}}
+
+    def test_a_swipe_over_the_secondary_moves_nothing(self):
+        self.assertEqual(dual.check_swipe_ignored(self.held(), 0), [])
+        # Regression: the primary's strip, or the overview's, follows it.
+        self.assertTrue(dual.check_swipe_ignored(self.held(dx={"1": -281, "2": 0}), 0))
+        self.assertTrue(dual.check_swipe_ignored(self.held(scroll={"held": True}), 0))
+        self.assertTrue(dual.check_swipe_ignored(self.held(), 1))
+        # A swipe libinput never delivered is no proof that it was ignored.
+        self.assertTrue(dual.check_swipe_ignored(self.held(active=False), 0))
+        self.assertTrue(dual.check_swipe_ignored(self.held(orientation=None), 0))
+        self.assertTrue(dual.check_swipe_ignored({}, 0))
+
+    def test_a_held_swipe_draws_the_strip_part_way(self):
+        good = self.held(dx={"1": -281, "2": 0})
+        self.assertEqual(dual.check_swipe_held(good, 0, {1: 1024}, [2]), [])
+        every = self.held(dx={"1": -281, "2": -225})
+        self.assertEqual(dual.check_swipe_held(every, 0, {1: 1024, 2: 800}), [])
+        # Regression: the secondary's window moves along, or by the
+        # primary's width, or the strip never moved.
+        self.assertTrue(dual.check_swipe_held(every, 0, {1: 1024}, [2]))
+        self.assertTrue(dual.check_swipe_held(self.held(dx={"1": -281, "2": -281}), 0, {1: 1024, 2: 800}))
+        self.assertTrue(dual.check_swipe_held(self.held(), 0, {1: 1024}))
+        self.assertTrue(dual.check_swipe_held(self.held(position=0.0, dx={"1": 0}), 0, {1: 1024}))
+
+    def test_a_right_to_left_strip_moves_right(self):
+        mirrored, old = self.held(dx={"1": 281}), self.held(dx={"1": -281})
+        self.assertEqual(dual.check_swipe_held(mirrored, 0, {1: 1024}, rtl=True), [])
+        # Old behaviour: the strip ran left to right whatever the direction.
+        self.assertTrue(dual.check_swipe_held(old, 0, {1: 1024}, rtl=True))
+        self.assertTrue(dual.check_swipe_held(mirrored, 0, {1: 1024}))
+
+    def test_a_right_to_left_overview_moves_right(self):
+        def overview(cards, thumbnails, **scroll):
+            row = lambda xs: [{"workspace": w, "rect": [x, 100, 50, 40]} for w, x in enumerate(xs)]
+            held = {"held": True, "position": 0.4, "workspaces": [0, 1, 2, 3]} | scroll
+            return self.held(scroll=held) | {"workspace_cards": row(cards), "thumbnails": row(thumbnails)}
+        thumbs = [600, 550, 500, 450]
+        check = dual.check_overview_swipe_right_to_left
+        self.assertEqual(check(overview([500, -100, -700], thumbs), 0, 200), [])
+        # Regressions: cards or thumbnails left to right, the row moving
+        # left, or nothing held.
+        self.assertTrue(check(overview([500, 1100, 1700], thumbs), 0, 200))
+        self.assertTrue(check(overview([500, -100, -700], thumbs[::-1]), 0, 200))
+        self.assertTrue(check(overview([100, -500, -1100], thumbs), 0, 200))
+        self.assertTrue(check(overview([500, -100], thumbs, held=False), 0, 200))
+        self.assertTrue(check(self.held(), 0, 200))
+
 
 class Sampler(unittest.TestCase):
     def test_sample_is_refused_without_a_card(self):
