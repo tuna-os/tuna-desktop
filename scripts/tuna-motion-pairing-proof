@@ -3,7 +3,7 @@
 
 Run under dbus-run-session:
 
-    tuna-motion-pairing-proof --bin-dir BUNDLE --artifacts DIR [--display :112] [--require-clean]
+    tuna-motion-pairing-proof --bin-dir BUNDLE --artifacts DIR [--display :112] [--slowdown N] [--require-clean]
 
 BUNDLE holds tuna-compositor, tuna-shell-gtk and tuna-modal-dim-client (a
 scripts/tuna-minimize-ci-proof freeze, whose manifest.json is verified when
@@ -19,6 +19,11 @@ opacity, drawn geometry, minimize progress, dim multiplier, size-change
 snapshot progress/opacity/live size, and pixel-measured body opacity and
 parent brightness, plus effects GNOME skips (animations off, reduced-motion
 and monitor-sized restore). It writes comparison.json and assertions.txt.
+
+--slowdown N runs the session with GNOME_SHELL_SLOWDOWN_FACTOR=N and samples
+every family N times as late: GNOME's adjustAnimationTime multiplies each
+duration by the factor, so the same capture is expected there
+(motion_pairing.slowed). It records the single gate MP-SLOWDOWN.
 Private display, runtime directory, settings and accessibility bus.
 """
 import argparse
@@ -48,9 +53,12 @@ p.add_argument("--bin-dir", type=Path, required=True)
 p.add_argument("--artifacts", type=Path, required=True)
 p.add_argument("--display", default=":112")
 p.add_argument("--reference", type=Path, default=root / "tests/gnome-reference/motion-reference.json")
+p.add_argument("--slowdown", type=int, default=1, help="GNOME_SHELL_SLOWDOWN_FACTOR for the session (whole number)")
 p.add_argument("--require-clean", action="store_true", help="refuse dirty source (CI qualification)")
 a = p.parse_args()
-reference = json.loads(a.reference.read_text())
+if a.slowdown < 1:
+    p.error("--slowdown takes a whole number from 1")
+reference = mp.slowed(json.loads(a.reference.read_text()), a.slowdown)
 art = a.artifacts.resolve()
 art.mkdir(parents=True, exist_ok=True)
 runtime = art / "runtime"
@@ -68,6 +76,10 @@ env = dict(os.environ, DISPLAY=a.display, XDG_RUNTIME_DIR=str(runtime),
            TUNA_COMPOSITOR_STATE=str(state), TUNA_ANIMATION_CLOCK=str(clock),
            TUNA_XWAYLAND="0", LIBGL_ALWAYS_SOFTWARE="1", ADW_DISABLE_PORTAL="1", GSK_RENDERER="cairo",
            TUNA_LIFECYCLE_COMMAND=str(command))
+# The host's own factor must not leak into either run.
+env.pop("GNOME_SHELL_SLOWDOWN_FACTOR", None)
+if a.slowdown != 1:
+    env["GNOME_SHELL_SLOWDOWN_FACTOR"] = str(a.slowdown)
 
 
 def digest(path):
@@ -92,6 +104,7 @@ manifest = {
     "reference_sha256": digest(a.reference),
     "gnome_reference": reference["gnome"],
     "backend": "winit/Xvfb/llvmpipe",
+    "slowdown": a.slowdown,
 }
 freeze = a.bin_dir / "manifest.json"
 if freeze.exists():
@@ -186,7 +199,7 @@ def run_family(name, trigger, started):
     for t in samples_for(name):
         scene = move(start + t)
         rows.append({"t_ms": t, "png": screenshot(f"{name}-{t:04d}"), "scene": scene})
-    move(start + max(samples_for(name)) + 200)
+    move(start + max(samples_for(name)) + 200 * a.slowdown)
     measured[name] = {"samples": rows}
 
 
@@ -284,8 +297,9 @@ try:
                                    env=env, text=True).splitlines()
     assert len(host) == 1, host
     keys("windowfocus", "--sync", host[0])
+    wait(lambda d: d["animation_slowdown"] == a.slowdown, "slowdown")
     # Settle the wallpaper crossfade so frames differ only by the windows.
-    move(1000)
+    move(1000 * a.slowdown)
     time.sleep(1)
     screenshot("baseline")
     gtk = {"WAYLAND_DISPLAY": "motion-pairing", "GDK_BACKEND": "wayland"}
@@ -424,7 +438,7 @@ try:
         generation = 0
         client = spawn([str(frozen / "tuna-modal-dim-client")], f"{prefix}dim-client", {"WAYLAND_DISPLAY": "motion-pairing"})
         parent = wait(lambda d: len(d["windows"]) == 1, f"{prefix}dim-parent")["windows"][0]["id"]
-        move(now + 1000)
+        move(now + 1000 * a.slowdown)
         parent_win = settled_window(f"{prefix}dim-parent-settled")
         undimmed = screenshot(f"{prefix}dialog-undimmed")
         info = {}
@@ -469,7 +483,7 @@ try:
         # The client's exit can reach the compositor after the clock moves;
         # its close then starts at the new frozen time and never ends.
         wait(lambda d: not d["windows"], f"{prefix}dim-client-closing")
-        move(now + 500)
+        move(now + 500 * a.slowdown)
         wait(lambda d: not d["windows"] and not d["window_lifecycle"]["destroying"], f"{prefix}dim-client-gone")
 
     motion_families("", "client")
@@ -557,8 +571,12 @@ for name, fam in report.items():
     classes.setdefault(fam["class"], []).append(name)
 label = {"transform": "MP-OPEN-CLOSE", "dialog": "MP-DIALOG-DIM", "minimize": "MP-MINIMIZE",
          "size": "MP-SIZE-CHANGE", "instant": "MP-INSTANT"}
-lines = [f"{label[c]} pass {', '.join(sorted(n))} match GNOME {reference['gnome']['gnome_shell']} at every captured delay"
-         for c, n in sorted(classes.items())]
-lines.append("MP-CLEANUP pass private runtime and accessibility processes removed")
+if a.slowdown == 1:
+    lines = [f"{label[c]} pass {', '.join(sorted(n))} match GNOME {reference['gnome']['gnome_shell']} at every captured delay"
+             for c, n in sorted(classes.items())]
+    lines.append("MP-CLEANUP pass private runtime and accessibility processes removed")
+else:
+    lines = [f"MP-SLOWDOWN pass at slow-down factor {a.slowdown}, {', '.join(sorted(report))} match GNOME "
+             f"{reference['gnome']['gnome_shell']} at {a.slowdown} times every captured delay"]
 (art / "assertions.txt").write_text("\n".join(lines) + "\n")
 print(f"motion pairing proof passed: {art}")

@@ -18,6 +18,7 @@
 //! All blocking work (systemctl, HTTP) runs on a worker thread, so the
 //! event loop always answers the shell's heartbeat.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::mpsc;
@@ -221,6 +222,30 @@ fn toggle_request(config: &Config, phase: Phase) -> Request {
     }
 }
 
+/// The desktop portal's `OpenURI` arguments: no parent window, no options.
+fn open_uri_arguments(uri: &str) -> glib::Variant {
+    let options = HashMap::<String, glib::Variant>::new();
+    ("", uri, options).to_variant()
+}
+
+/// Open `uri` through the desktop portal. A browser started from here
+/// would inherit the extension's Landlock rules and could not read its
+/// own profile; the portal starts it outside them.
+fn open_uri(uri: &str) -> Result<(), glib::Error> {
+    gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?.call_sync(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.OpenURI",
+        "OpenURI",
+        Some(&open_uri_arguments(uri)),
+        None,
+        gio::DBusCallFlags::NONE,
+        -1,
+        gio::Cancellable::NONE,
+    )?;
+    Ok(())
+}
+
 enum Work {
     Event(Event),
     Quit,
@@ -299,9 +324,7 @@ fn worker(sender: Sender, rx: mpsc::Receiver<Work>) {
             }
             Ok(Work::Event(Event::MenuItem { item, .. })) if item == "settings" => {
                 let uri = format!("http://127.0.0.1:{}", config.port);
-                if let Err(e) =
-                    gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>)
-                {
+                if let Err(e) = open_uri(&uri) {
                     eprintln!("tuna-ext-syncthing: {uri}: {e}");
                 }
             }
@@ -422,6 +445,13 @@ mod tests {
         let (port, server) = serve("403 Forbidden", "CSRF Error");
         assert_eq!(rest_check(port), Rest::Failed);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn the_web_ui_opens_with_the_portals_signature() {
+        let args = open_uri_arguments("http://127.0.0.1:8384");
+        assert_eq!(args.type_().as_str(), "(ssa{sv})");
+        assert_eq!(args.child_value(1).str(), Some("http://127.0.0.1:8384"));
     }
 
     #[test]

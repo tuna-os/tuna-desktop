@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# tuna-lock-auth-proof: multi-step and fingerprint authentication on the
-# lock screen in the nested session (#366, ledger P-LK-02), its
-# auth-method indicator and its other-user button (#1454, P-AN-10).
+# tuna-lock-auth-proof: multi-step, fingerprint and smart-card
+# authentication on the lock screen in the nested session (#366, ledger
+# P-LK-02), its auth-method indicator and its other-user button (#1454,
+# P-AN-10).
 #
 # Usage:
 #   scripts/tuna-lock-auth-proof [--display :N] [--artifacts DIR]
@@ -17,10 +18,13 @@
 # service (#1162 F5) is scripts/lib/tuna-pam-fprint.c, pam_fprintd's loop
 # over fprintd's D-Bus API, then an account stack the proof can expire.
 # fprintd is scripts/lib/tuna-fprintd-mock.py on a private bus handed to
-# the compositor only as DBUS_SYSTEM_BUS_ADDRESS. The session runs as a
+# the compositor only as DBUS_SYSTEM_BUS_ADDRESS. Its tuna-lock-smartcard
+# service is scripts/lib/tuna-pam-smartcard.c, an emulated pam_sss (ADR
+# 0008 item 5): the "card" is a file, which scripts/lib/tuna-smartcard-mock.py
+# reports as gsd-smartcard's token on the session bus. The session runs as a
 # hardware one (TUNA_SESSION_KIND), which offers user switching;
 # scripts/lib/tuna-seat-mock.py brings logind's seat and AccountsService
-# to the same bus for the last case only. GNOME 51's behaviour:
+# to the private bus for the last case only. GNOME 51's behaviour:
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authPrompt.js
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/gdm/authServicesLegacy.js
 # https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/unlockDialog.js
@@ -54,12 +58,21 @@
 #   G-LOCK-AUTH-NO-PRINTS
 #     F-NO-PRINTS   without enrolled prints there is no hint and no claim;
 #                   the password unlocks
+#   G-LOCK-AUTH-SMARTCARD
+#     S-SMARTCARD   (emulated card) Login Options offers Smartcard; choosing
+#                   it drops the text typed for the password and asks for
+#                   the card's PIN; the password is no PIN and stays locked,
+#                   the PIN unlocks
+#   G-LOCK-AUTH-SMARTCARD-REMOVED
+#     T-REMOVED     (emulated card) pulling the card while its PIN is asked
+#                   ends that conversation, stays locked and goes back to
+#                   the password, which unlocks
 #   G-LOCK-AUTH-METHOD
 #     M-AUTH-METHOD the bottom-left indicator names fingerprint while the
 #                   reader waits beside the prompt; it is absent on the
 #                   clock, after max tries and without enrolled prints
 #   G-LOCK-OTHER-USER
-#     S-OTHER-USER  no button without a seat that can switch, nor with one
+#     U-OTHER-USER  no button without a seat that can switch, nor with one
 #                   while the machine has a single user; once it has two,
 #                   "Log in as another user" shows bottom right with the
 #                   prompt; a click activates GDM's login session on the
@@ -89,7 +102,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,72p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,87p' "$0"; exit 0 ;;
         *) echo "tuna-lock-auth-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -104,7 +117,7 @@ SEAT_LOG="$ARTIFACTS/seat-calls.jsonl"
 : >"$LOG"
 : >"$FP_LOG"
 : >"$SEAT_LOG"
-rm -f "$ARTIFACTS/receipt.json" "$CSTATE" "$ARTIFACTS/pam-otp-sha256.txt" "$ARTIFACTS/pam-fprint-sha256.txt" "$ARTIFACTS"/*.png "$ARTIFACTS"/a11y-*.json
+rm -f "$ARTIFACTS/receipt.json" "$CSTATE" "$ARTIFACTS/pam-otp-sha256.txt" "$ARTIFACTS/pam-fprint-sha256.txt" "$ARTIFACTS/pam-smartcard-sha256.txt" "$ARTIFACTS"/*.png "$ARTIFACTS"/a11y-*.json
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 PAM_WRAPPER_LIB=/usr/lib/x86_64-linux-gnu/libpam_wrapper.so
@@ -136,6 +149,7 @@ PASSWORD="tuna-lap-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 # secret scan below cannot mistake timestamps or pixels for it.
 CODE="otp$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
 WRONG_CODE="${CODE}0"
+PIN="pin$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
 WRONG_PASSWORD="nope-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
 XVFB_PID=""
@@ -143,6 +157,7 @@ ATSPI_PID=""
 SYSBUS_PID=""
 MOCK_PID=""
 SEAT_PID=""
+CARD_PID=""
 COMPOSITOR_PID=""
 CURRENT_CASE="SETUP"
 FAILED_CASE=""
@@ -156,8 +171,10 @@ ledger_id() {
         X-*) echo G-LOCK-AUTH-FPRINT-EXPIRED ;;
         E-*) echo G-LOCK-AUTH-FPRINT-MAXTRIES ;;
         F-*) echo G-LOCK-AUTH-NO-PRINTS ;;
+        S-*) echo G-LOCK-AUTH-SMARTCARD ;;
+        T-*) echo G-LOCK-AUTH-SMARTCARD-REMOVED ;;
         M-*) echo G-LOCK-AUTH-METHOD ;;
-        S-*) echo G-LOCK-OTHER-USER ;;
+        U-*) echo G-LOCK-OTHER-USER ;;
         Z-*) echo G-LOCK-AUTH-HYGIENE ;;
         *) echo "G-LOCK-AUTH-$1" ;;
     esac
@@ -209,6 +226,7 @@ finish() {
     stop_pid "$COMPOSITOR_PID"
     stop_pid "$MOCK_PID"
     stop_pid "$SEAT_PID"
+    stop_pid "$CARD_PID"
     stop_pid "$SYSBUS_PID"
     stop_pid "$ATSPI_PID"
     stop_pid "$XVFB_PID"
@@ -262,23 +280,30 @@ receipt = {
                           if (out / 'pam-otp-sha256.txt').exists() else None),
     'pam_fprint_so_sha256': ((out / 'pam-fprint-sha256.txt').read_text().strip()
                              if (out / 'pam-fprint-sha256.txt').exists() else None),
+    'pam_smartcard_so_sha256': ((out / 'pam-smartcard-sha256.txt').read_text().strip()
+                                if (out / 'pam-smartcard-sha256.txt').exists() else None),
+    'emulated': ['pam_sss and the smart card (tuna-pam-smartcard)', 'gsd-smartcard', 'fprintd', 'pam_fprintd'],
     'fixtures': {name: sha(root / name) for name in (
         'scripts/tuna-lock-auth-proof', 'scripts/lib/tuna-fprintd-mock.py',
         'scripts/lib/tuna-seat-mock.py',
         'scripts/lib/tuna-pam-otp.c', 'scripts/lib/tuna-pam-fprint.c',
+        'scripts/lib/tuna-pam-smartcard.c', 'scripts/lib/tuna-smartcard-mock.py',
+        'scripts/lib/org.gnome.login-screen.gschema.xml',
         'scripts/lib/tuna-proof-session-launch')},
     'bin_dir': str(bins), 'cases': cases,
     'cleanup': {'swept_pids': swept,
                 'leftover_pids': (out / 'leftover-pids.txt').read_text().split()},
     'scope': 'nested winit session on Xvfb; PAM via pam_wrapper (tuna-lock: pam_matrix + '
              'tuna-pam-otp; tuna-lock-fingerprint: tuna-pam-fprint + an expirable account '
-             'stack), fprintd, logind\'s seat and AccountsService via D-Bus mocks on a '
-             'private bus; real compositor, private '
+             'stack; tuna-lock-smartcard: tuna-pam-smartcard, an emulated pam_sss), fprintd, '
+             'logind\'s seat and AccountsService via D-Bus mocks on a private bus; real '
+             'compositor, private '
              'PAM helpers, shell, GTK widgets, X11 input and AT-SPI',
     'not_covered': ['the legacy single-password fallback (password service Unavailable)',
                     'real fprintd/libfprint hardware and polkit',
                     'installed PAM stacks (pam_unix, pam_fprintd itself, OTP modules)',
-                    'smartcard and web login',
+                    'real pam_sss, sssd, smart cards and readers; GDM (gdm-smartcard)',
+                    'web login',
                     'a real seat switch to GDM (ActivateSessionOnSeat is recorded, not run)'],
 }
 (out / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
@@ -442,6 +467,8 @@ still_locked() {
 HINT_PRESS="(or place finger on reader)"
 HINT_SWIPE="(or swipe finger across reader)"
 OTP_INFO="A verification code was sent to your device"
+CARD_FAILURE="Sorry, smart card authentication didn’t work. Please try again."
+PIN_QUESTION="Enter PIN for Emulated Card"
 GENERIC_FAILURE="Sorry, password authentication didn’t work. Please try again."
 NO_MATCH="Failed to match fingerprint"
 MAX_TRIES="You reached the maximum fingerprint authentication attempts, please try another method"
@@ -481,8 +508,28 @@ unlock_with_code() {
     cstate '.locked == false' 20 || fail "$CURRENT_CASE" "the session did not unlock"
 }
 
+# Choose Smartcard in Login Options (dumps $1-options), up to its PIN.
+choose_smartcard() {
+    await_step1 20 || fail "$CURRENT_CASE" "the prompt is not asking for the Password"
+    sleep 0.5
+    dump "$1-prompt"
+    showing "$1-prompt" "Login Options" || fail "$CURRENT_CASE" "Login Options is not showing"
+    click_node "$1-prompt" "Login Options" || fail "$CURRENT_CASE" "Login Options has no on-screen bounds"
+    sleep 0.5
+    dump "$1-options"
+    shot "$1-options"
+    showing "$1-options" "Smartcard" || fail "$CURRENT_CASE" "Login Options does not offer Smartcard"
+    mc="$(mark)"
+    click_node "$1-options" "Smartcard" || fail "$CURRENT_CASE" "Smartcard has no on-screen bounds"
+    twait "$mc" "select service=smartcard" 10 >/dev/null || fail "$CURRENT_CASE" "Smartcard was not chosen"
+    twait "$mc" "query service=smartcard step=1 secret=true question=$PIN_QUESTION" 20 >/dev/null ||
+        fail "$CURRENT_CASE" "the card's PIN was not asked for"
+    cwait "$mc" '.event == "retired" and .service == "password" and (.authenticated | not)' 5 ||
+        fail "$CURRENT_CASE" "the password conversation was not retired for the card's"
+}
+
 # --- environment ------------------------------------------------------
-for tool in Xvfb xdotool ffmpeg jq gdbus dbus-daemon cc; do
+for tool in Xvfb xdotool ffmpeg jq gdbus dbus-daemon cc glib-compile-schemas; do
     command -v "$tool" >/dev/null 2>&1 || fail SETUP "$tool is required"
 done
 if [ ! -e "$PAM_WRAPPER_LIB" ] || [ ! -e "$PAM_MATRIX" ]; then
@@ -598,6 +645,30 @@ printf 'auth required %s\naccount required %s expired=%s\naccount required %s pa
     "$RUN_PRIV/pam/tuna-pam-fprint.so" "$RUN_PRIV/pam/tuna-pam-fprint.so" "$RUN_PRIV/pam/expired" \
     "$PAM_MATRIX" "$RUN_PRIV/pam/fprint-passdb" >"$RUN_PRIV/pam/services/tuna-lock-fingerprint"
 chmod 600 "$RUN_PRIV/pam/services/tuna-lock-fingerprint"
+
+# The tuna-lock-smartcard stack: the emulated pam_sss, then an account stack.
+cc -Wall -Wextra -Werror -shared -fPIC -o "$RUN_PRIV/pam/tuna-pam-smartcard.so" \
+    "$ROOT/scripts/lib/tuna-pam-smartcard.c" -lpam 2>"$ARTIFACTS/pam-smartcard-build.log" ||
+    fail SETUP "tuna-pam-smartcard.c did not build"
+sha256sum "$RUN_PRIV/pam/tuna-pam-smartcard.so" | cut -d' ' -f1 >"$ARTIFACTS/pam-smartcard-sha256.txt"
+CARD="$RUN_PRIV/pam/card"
+printf '%s:unused-%s:tuna-lock-smartcard\n' "$(id -un)" "$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" \
+    >"$RUN_PRIV/pam/card-passdb"
+chmod 600 "$RUN_PRIV/pam/card-passdb"
+printf 'auth required %s card=%s\naccount required %s passdb=%s\n' \
+    "$RUN_PRIV/pam/tuna-pam-smartcard.so" "$CARD" "$PAM_MATRIX" "$RUN_PRIV/pam/card-passdb" \
+    >"$RUN_PRIV/pam/services/tuna-lock-smartcard"
+chmod 600 "$RUN_PRIV/pam/services/tuna-lock-smartcard"
+"$PY" "$ROOT/scripts/lib/tuna-smartcard-mock.py" --card "$CARD" \
+    >"$ARTIFACTS/smartcard-mock.out" 2>"$ARTIFACTS/smartcard-mock.err" &
+CARD_PID=$!
+for _ in $(seq 1 50); do grep -q '^tuna-smartcard-mock: ready' "$ARTIFACTS/smartcard-mock.out" && break; sleep 0.1; done
+grep -q '^tuna-smartcard-mock: ready' "$ARTIFACTS/smartcard-mock.out" || fail SETUP "the gsd-smartcard mock did not start"
+# GDM's login-screen settings, whose defaults offer the smart card.
+mkdir -p "$RUN_PRIV/schemas"
+cp "$ROOT/scripts/lib/org.gnome.login-screen.gschema.xml" "$RUN_PRIV/schemas/"
+glib-compile-schemas "$RUN_PRIV/schemas" || fail SETUP "GDM's login-screen schema did not compile"
+export GSETTINGS_SCHEMA_DIR="$RUN_PRIV/schemas"
 
 {
     echo "source $(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -919,6 +990,67 @@ to_code_step
 unlock_with_code
 pass F-NO-PRINTS "no enrolled prints: no hint, no claim ($fp_detail); password and code unlock"
 
+# --- S: smart card (emulated) -------------------------------------------
+# authServicesLegacy.js: the card is a mechanism chosen in Login Options,
+# beside fingerprint; authPrompt.js selectMechanism starts over with it.
+CURRENT_CASE=S-SMARTCARD
+printf '%s' "$PIN" >"$CARD"
+chmod 600 "$CARD"
+lock_session
+m="$(mark)"
+lift
+await_step1 20 || fail S-SMARTCARD "the prompt is not asking for the Password"
+# Typed for the password and never submitted: the PIN below is right only
+# if none of it reaches the card's question.
+xdotool type --delay 40 "$WRONG_PASSWORD"
+choose_smartcard S-1
+sleep 0.5
+dump S-2-pin
+shot S-2-pin
+showing S-2-pin "$PIN_QUESTION" || fail S-SMARTCARD "the PIN question is not on screen"
+hidden S-2-pin "Smartcard" || fail S-SMARTCARD "Login Options is still open"
+m2="$(mark)"
+answer "$PASSWORD"
+p="$(twait "$m2" "message type=problem text=$CARD_FAILURE" 20)" ||
+    fail S-SMARTCARD "GDM's smart-card failure was not shown for a wrong PIN"
+still_locked 0.5 || fail S-SMARTCARD "the password unlocked as a PIN"
+dump S-3-wrong-pin
+shot S-3-wrong-pin
+showing S-3-wrong-pin "$CARD_FAILURE" || fail S-SMARTCARD "the failure message is not on screen"
+twait "$p" "query service=smartcard step=1 secret=true question=$PIN_QUESTION" 20 >/dev/null ||
+    fail S-SMARTCARD "the PIN was not asked for again"
+m3="$(mark)"
+answer "$PIN"
+twait "$m3" "answer service=smartcard step=1" 10 >/dev/null || fail S-SMARTCARD "the PIN was not sent"
+twaitre "$m3" "result service=smartcard request=[0-9]+ applied=true$" 20 >/dev/null ||
+    fail S-SMARTCARD "the smart card did not verify"
+cstate '.locked == false' 20 || fail S-SMARTCARD "the session did not unlock"
+shot S-4-unlocked
+cwait "$m" '.event == "granted" and .service == "smartcard" and .applied' 10 ||
+    fail S-SMARTCARD "the unlock was not granted to the smart card"
+pass S-SMARTCARD "emulated card: Login Options offered Smartcard; choosing it dropped the text typed for the password and asked '$PIN_QUESTION'; the password as PIN showed '$CARD_FAILURE' and stayed locked; the PIN unlocked"
+
+# --- T: the card is pulled while its PIN is asked -------------------------
+CURRENT_CASE=T-REMOVED
+lock_session
+lift
+choose_smartcard T-1
+m="$(mark)"
+rm -f "$CARD"
+p="$(twait "$m" "message type=problem text=$CARD_FAILURE" 20)" ||
+    fail T-REMOVED "the prompt did not say the smart card failed"
+cwait "$m" '.event == "retired" and .service == "smartcard" and .canceled and (.authenticated | not)' 10 ||
+    fail T-REMOVED "the card's conversation was not cancelled by its removal"
+still_locked 1 || fail T-REMOVED "removing the card unlocked the session"
+await_step1 20 || fail T-REMOVED "the prompt did not go back to the Password"
+dump T-2-password
+shot T-2-password
+showing T-2-password "Password" || fail T-REMOVED "the Password entry is not showing"
+hidden T-2-password "$PIN_QUESTION" || fail T-REMOVED "the PIN question outlived its card"
+to_code_step
+unlock_with_code
+pass T-REMOVED "emulated card: pulling it while its PIN was asked cancelled the conversation, stayed locked and went back to the Password, which unlocked"
+
 # --- M: the auth-method indicator ---------------------------------------
 # unlockDialog.js _authIndicatorButton: fingerprint is the one mechanism
 # the user does not select, listed while its reader is ready
@@ -951,32 +1083,32 @@ hidden M-2-clock "$AUTH_METHOD" || fail M-AUTH-METHOD "the indicator is still sh
 still_locked 0 || fail M-AUTH-METHOD "the session unlocked"
 pass M-AUTH-METHOD "'$AUTH_METHOD' ('$AUTH_METHODS') shows bottom left once the reader waits beside the prompt; absent on the clock, after max tries and without enrolled prints"
 
-# --- S: the other-user button -------------------------------------------
+# --- U: the other-user button -------------------------------------------
 # unlockDialog.js _updateUserSwitchVisibility and _otherUserClicked. The
 # session is still locked, on the clock, and had no logind so far (M above
 # saw no button); the seat appears live, then the second user.
-CURRENT_CASE=S-OTHER-USER
+CURRENT_CASE=U-OTHER-USER
 "$PY" "$ROOT/scripts/lib/tuna-seat-mock.py" --address "$SYS_ADDR" --log "$SEAT_LOG" \
     >"$ARTIFACTS/seat-mock.out" 2>"$ARTIFACTS/seat-mock.err" &
 SEAT_PID=$!
 for _ in $(seq 1 50); do grep -q '^tuna-seat-mock: ready' "$ARTIFACTS/seat-mock.out" && break; sleep 0.1; done
-grep -q '^tuna-seat-mock: ready' "$ARTIFACTS/seat-mock.out" || fail S-OTHER-USER "the seat mock did not start"
+grep -q '^tuna-seat-mock: ready' "$ARTIFACTS/seat-mock.out" || fail U-OTHER-USER "the seat mock did not start"
 seat_until() {
     for _ in $(seq 1 50); do jq -es "any(.[]; $1)" "$SEAT_LOG" >/dev/null 2>&1 && return 0; sleep 0.2; done
     return 1
 }
-seat_until '.member == "GetSeat" and .args == ["seat0"]' || fail S-OTHER-USER "the shell did not read the new seat"
+seat_until '.member == "GetSeat" and .args == ["seat0"]' || fail U-OTHER-USER "the shell did not read the new seat"
 m="$(mark)"
 lift
-await_step1 20 || fail S-OTHER-USER "the prompt is not asking for the Password"
+await_step1 20 || fail U-OTHER-USER "the prompt is not asking for the Password"
 sleep 0.8
-dump S-0-one-user
-shot S-0-one-user
-showing S-0-one-user "Password" || fail S-OTHER-USER "the prompt is not up for the single user"
-hidden S-0-one-user "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' shows on a machine with one user"
+dump U-0-one-user
+shot U-0-one-user
+showing U-0-one-user "Password" || fail U-OTHER-USER "the prompt is not up for the single user"
+hidden U-0-one-user "$OTHER_USER" || fail U-OTHER-USER "'$OTHER_USER' shows on a machine with one user"
 gdbus call --address "$SYS_ADDR" --dest org.freedesktop.Accounts --object-path /org/freedesktop/Accounts \
     --method org.freedesktop.Accounts.Test.SetHasMultipleUsers true >/dev/null ||
-    fail S-OTHER-USER "the seat mock did not add a user"
+    fail U-OTHER-USER "the seat mock did not add a user"
 # The shell re-reads its seat on the PropertiesChanged.
 for _ in $(seq 1 50); do
     jq -es '[.[].member] | index("SetHasMultipleUsers") as $set | $set != null and (.[$set:] | index("GetSeat")) != null' \
@@ -984,33 +1116,33 @@ for _ in $(seq 1 50); do
     sleep 0.2
 done
 sleep 0.8
-dump S-1-prompt
-shot S-1-prompt
-showing S-1-prompt "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' is not showing with two users and a seat that can switch"
-corner S-1-prompt "$OTHER_USER" right || fail S-OTHER-USER "the button is not at the bottom right"
+dump U-1-prompt
+shot U-1-prompt
+showing U-1-prompt "$OTHER_USER" || fail U-OTHER-USER "'$OTHER_USER' is not showing with two users and a seat that can switch"
+corner U-1-prompt "$OTHER_USER" right || fail U-OTHER-USER "the button is not at the bottom right"
 jq -es 'any(.[]; .member == "ActivateSessionOnSeat") | not' "$SEAT_LOG" >/dev/null ||
-    fail S-OTHER-USER "the seat switched before the click"
-click_node S-1-prompt "$OTHER_USER" || fail S-OTHER-USER "the button has no on-screen bounds to click"
+    fail U-OTHER-USER "the seat switched before the click"
+click_node U-1-prompt "$OTHER_USER" || fail U-OTHER-USER "the button has no on-screen bounds to click"
 seat_until '.member == "ActivateSessionOnSeat" and .args == ["c5", "seat0"] and .outcome == "ok"' ||
-    fail S-OTHER-USER "the click did not activate GDM's login session on seat0"
+    fail U-OTHER-USER "the click did not activate GDM's login session on seat0"
 twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
-    fail S-OTHER-USER "the shell did not report the switch"
-still_locked 1 || fail S-OTHER-USER "switching users unlocked the session"
-dump S-2-switched
-shot S-2-switched
-hidden S-2-switched "Password" || fail S-OTHER-USER "the prompt was not cancelled by the switch"
-hidden S-2-switched "$OTHER_USER" || fail S-OTHER-USER "'$OTHER_USER' is still there on the clock"
+    fail U-OTHER-USER "the shell did not report the switch"
+still_locked 1 || fail U-OTHER-USER "switching users unlocked the session"
+dump U-2-switched
+shot U-2-switched
+hidden U-2-switched "Password" || fail U-OTHER-USER "the prompt was not cancelled by the switch"
+hidden U-2-switched "$OTHER_USER" || fail U-OTHER-USER "'$OTHER_USER' is still there on the clock"
 [ "$(jq -s '[.[] | select(.member == "ActivateSessionOnSeat")] | length' "$SEAT_LOG")" = 1 ] ||
-    fail S-OTHER-USER "one click switched more than once"
+    fail U-OTHER-USER "one click switched more than once"
 # Back from the login screen: the password still unlocks this session.
 lift
 to_code_step
 unlock_with_code
-pass S-OTHER-USER "no button without a seat, with a single user or on the clock; '$OTHER_USER' shows bottom right beside the prompt once seat0 can switch and a second user exists; a click calls logind ActivateSessionOnSeat(c5, seat0) for GDM's login session, cancels the prompt and stays locked; password and code then unlock"
+pass U-OTHER-USER "no button without a seat, with a single user or on the clock; '$OTHER_USER' shows bottom right beside the prompt once seat0 can switch and a second user exists; a click calls logind ActivateSessionOnSeat(c5, seat0) for GDM's login session, cancels the prompt and stays locked; password and code then unlock"
 
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_CASE=Z-HYGIENE
-if grep -rlF -e "$PASSWORD" -e "$CODE" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt" 2>/dev/null; then
+if grep -rlF -e "$PASSWORD" -e "$CODE" -e "$PIN" "$ARTIFACTS" >"$ARTIFACTS/secret-hits.txt" 2>/dev/null; then
     fail Z-HYGIENE "a secret reached the artifacts: $(tr '\n' ' ' <"$ARTIFACTS/secret-hits.txt")"
 fi
 grep -qi panicked "$LOG" && fail Z-HYGIENE "panic in the nested log"
@@ -1018,7 +1150,7 @@ grep -qi panicked "$LOG" && fail Z-HYGIENE "panic in the nested log"
 # silent; every flow above progresses, so it never fires here.
 grep -qF "lock auth stalled" "$LOG" && fail Z-HYGIENE "the lock prompt's stall watchdog fired in a normal flow"
 # The compositor's conversation trace: one JSON object per line, known
-# events and services only, and grants for the four unlocks.
+# events and services only, and grants for the unlocks.
 trace_summary="$("$PY" - "$LOG" <<'TRACE'
 import json, sys
 prefix = 'tuna-compositor: lock conversation '
@@ -1029,12 +1161,13 @@ for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
         continue
     doc = json.loads(line[len(prefix):])
     assert doc.get('event') in events, doc
-    assert doc.get('service') in ('password', 'fingerprint'), doc
+    assert doc.get('service') in ('password', 'fingerprint', 'smartcard'), doc
     key = f"{doc['service']}:{doc['event']}"
     seen[key] = seen.get(key, 0) + 1
-assert seen.get('fingerprint:granted', 0) >= 1 and seen.get('password:granted', 0) >= 3, seen
+assert seen.get('fingerprint:granted', 0) >= 1 and seen.get('password:granted', 0) >= 3 \
+    and seen.get('smartcard:granted', 0) == 1, seen
 print(' '.join(f'{k}={v}' for k, v in sorted(seen.items())))
 TRACE
 )" || fail Z-HYGIENE "the compositor's lock conversation trace broke its contract"
 echo "$trace_summary" >"$ARTIFACTS/compositor-trace-summary.txt"
-pass Z-HYGIENE "no password or code in any artifact; no panic; no prompt stall reset; compositor trace events: $trace_summary"
+pass Z-HYGIENE "no password, code or PIN in any artifact; no panic; no prompt stall reset; compositor trace events: $trace_summary"

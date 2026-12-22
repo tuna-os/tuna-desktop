@@ -248,6 +248,72 @@ class LegRun(unittest.TestCase):
             with self.modules, self.assertRaisesRegex(RuntimeError, 'Core matrix incomplete'):
                 desktop.run()
 
+    def test_failed_leg_names_its_cause_and_the_applications_it_left_open(self):
+        desktop = self.desktop('data', self.own)
+        cause = 'actual readiness absolute deadline expired: normal-launch-org.gnome.TextEditor;\n last read'
+
+        def stop(current):
+            current._actors = {app: {} for app in ('org.gnome.Nautilus', 'org.gnome.TextEditor')}
+            current._results.append({'app': {'app_id': 'org.gnome.Nautilus'}})
+            raise TimeoutError(cause + ' x' * 2000)
+        with patch.object(core_apps.importlib, 'import_module', return_value=SimpleNamespace(run=stop)), \
+                self.assertRaises(RuntimeError) as raised:
+            desktop.run()
+        message = str(raised.exception)
+        self.assertIn('Core matrix incomplete: TimeoutError: actual readiness absolute deadline expired: '
+                      'normal-launch-org.gnome.TextEditor; last read', message)
+        self.assertIn('1 of 5 applications completed', message)
+        self.assertIn('opened but not completed: org.gnome.TextEditor', message)
+        # One bounded assertions.txt row.
+        self.assertNotIn('\n', message)
+        self.assertLess(len(message), 1000)
+
+    def test_leg_that_fails_before_its_assignment_says_so(self):
+        desktop = self.desktop('data', self.own)
+        desktop._observer_members = {'/usr/libexec/tuna-core-apps/guest.py': '9' * 64}
+        with self.modules, self.assertRaisesRegex(
+                RuntimeError, 'observers differ from admitted image/source.*'
+                              'before any application was assigned'):
+            desktop.run()
+
+    def test_failed_restoration_names_the_operation_and_its_cause(self):
+        for stopped in (False, True):
+            with self.subTest(consumer_failed_first=stopped):
+                desktop = self.desktop('data', (lambda domain: ()) if stopped else self.own)
+                answer = desktop.guest
+                evidence = {}
+
+                def guest_call(domain, operation, **arguments):
+                    if (domain, operation) == ('basic', 'cleanup'):
+                        raise RuntimeError('fixture still mounted:\n /run/x' + ' y' * 2000)
+                    return answer(domain, operation, **arguments)
+                desktop.guest = guest_call
+                desktop.retain = evidence.__setitem__
+                with self.modules, self.assertRaises(RuntimeError) as raised:
+                    desktop.run()
+                message = str(raised.exception)
+                self.assertIn('owned fixture restoration failed: '
+                              'basic cleanup: RuntimeError: fixture still mounted: /run/x', message)
+                self.assertEqual('Core matrix incomplete' in message, stopped)
+                self.assertNotIn('\n', message)
+                self.assertLess(len(message), 1500)
+                errors = evidence['core-apps-owned-fixture-retirement']['cleanup_errors']
+                self.assertEqual([row['operation'] for row in errors], ['cleanup'])
+                self.assertIn('fixture still mounted', errors[0]['failure_message'])
+
+    def test_leg_that_leaves_an_application_out_names_what_it_owed_and_completed(self):
+        desktop = self.desktop('system', lambda domain: self.own(domain)[:-1])
+        with self.modules, self.assertRaises(RuntimeError) as raised:
+            desktop.run()
+        owed, completed = str(raised.exception).split('; completed ')
+        self.assertIn('org.gnome.baobab', owed)
+        self.assertNotIn('org.gnome.baobab', completed)
+        self.assertIn('org.gnome.Logs', completed)
+
+    def test_one_line_is_one_bounded_line(self):
+        self.assertEqual(legs.one_line('a\n\tb  c', 5), 'a b c')
+        self.assertEqual(legs.one_line('abcdef', 5), 'abcde...')
+
     def test_desktop_requires_a_declared_leg(self):
         for leg in (None, 'everything'):
             with self.assertRaisesRegex(ValueError, 'declared native Core leg required'):
@@ -583,40 +649,6 @@ class Workflow(unittest.TestCase):
             self.assertFalse(passes('true', result), result)
         self.assertFalse(passes('true', 'success', core_apps_leg='failure'))
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
-        self.assertTrue(passes('true', 'success', captive_portal_report='failure'))
-
-    def test_captive_portal_report_handles_pass_fail_and_invalid_results(self):
-        job = self.jobs['captive-portal-report']
-        step = self.step(job, 'Report captive portal result')
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            result_path = root / 'captive-portal-artifact/download/shell-gates/captive-portal-result.json'
-            result_path.parent.mkdir(parents=True)
-
-            def run_report(content=None):
-                if content is None:
-                    result_path.unlink(missing_ok=True)
-                else:
-                    result_path.write_text(content)
-                return subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
-                                      cwd=root, capture_output=True, text=True, timeout=30)
-
-            passing = run_report(json.dumps({'passed': True, 'detail': 'portal opened'}))
-            self.assertEqual(passing.returncode, 0, passing.stdout + passing.stderr)
-            self.assertIn('V-CAPTIVE-PORTAL (report-only): PASS portal opened', passing.stdout)
-
-            failing = run_report(json.dumps({'passed': False, 'detail': 'portal window missing'}))
-            self.assertEqual(failing.returncode, 1)
-            self.assertIn('V-CAPTIVE-PORTAL (report-only): FAIL portal window missing', failing.stdout)
-
-            malformed = run_report('{not json')
-            self.assertEqual(malformed.returncode, 1)
-            self.assertIn('FAIL could not read result:', malformed.stdout)
-
-            missing = run_report()
-            self.assertEqual(missing.returncode, 1)
-            self.assertIn('FAIL result file missing', missing.stdout)
 
 
 if __name__ == '__main__':

@@ -56,6 +56,10 @@
     <value nick="ring" value="1"/>
     <value nick="none" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.MosaicOverflow">
+    <value nick="transient" value="0"/>
+    <value nick="new-workspace" value="1"/>
+  </enum>
   <enum id="org.tuna.shell.OpenWindowPosition">
     <value nick="right" value="0"/>
     <value nick="left" value="1"/>
@@ -155,6 +159,16 @@
         listed. The default is one third, one half, and two thirds.
       </description>
     </key>
+    <key name="default-column-width" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.5</default>
+      <summary>Width of new columns as a fraction of the work area</summary>
+      <description>
+        The width a column opens with in the scrolling layout. 0 lets the
+        window choose its own initial width, at most the work area's.
+        Columns already open keep their widths when this changes.
+      </description>
+    </key>
     <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
       <default>'right'</default>
       <summary>Where the scrolling layout opens new windows</summary>
@@ -187,10 +201,21 @@
       <description>
         Arrange the windows of the active workspace automatically, without
         overlap, at the size each window asks for, after GNOME Design's
-        Mosaic mockups. A window that does not fit floats centred above
-        the others. An experiment, off by default: GNOME Shell 51 floats
+        Mosaic mockups. The overflow key says what happens to a window that
+        does not fit. An experiment, off by default: GNOME Shell 51 floats
         windows. Scrolling (org.tuna.shell.strip enabled) takes precedence
         while it is on.
+      </description>
+    </key>
+    <key name="overflow" enum="org.tuna.shell.MosaicOverflow">
+      <default>'transient'</default>
+      <summary>What Mosaic does with a window that does not fit</summary>
+      <description>
+        "transient" floats it centred above the others. "new-workspace"
+        moves it, and any window that is maximized or fullscreen, alone to
+        a new workspace next to its own, and brings it back when it is
+        restored or fits again. With a fixed number of workspaces it acts
+        as "transient".
       </description>
     </key>
   </schema>
@@ -245,9 +270,10 @@
         While blur is enabled, blur behind the shell's other pop-ups, as
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
-        the Alt+Tab switcher and the shell's dialogs. Each follows Blur my
-        Shell's own switch for it (blur-menus, blur-calendar,
-        blur-notifications, blur-osds, blur-switchers, blur-dialogs).
+        the Alt+Tab switcher, the shell's dialogs, IBus candidates and
+        the on-screen keyboard. Each follows Blur my Shell's own switch
+        for it (blur-menus, blur-calendar, blur-notifications, blur-osds,
+        blur-switchers, blur-dialogs, blur-candidates, blur-keyboard).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -320,11 +346,12 @@
       <summary>Blur my Shell's effect pipelines</summary>
       <description>
         Blur my Shell's pipelines, by id: each a name and a list of
-        effects. When any are set, the blur's radius and brightness come
-        from the first blur effect (dual_kawase_blur, or a gaussian) of
-        the pipeline the top bar uses, and sigma and brightness above are
-        not read, as Blur my Shell 2 and later ignore them. Other effects
-        (color, noise, luminosity, refraction, wave) are not drawn yet.
+        effects. When any are set, each part's blur radius and brightness
+        come from the first blur effect (dual_kawase_blur, or a gaussian)
+        of the pipeline that part uses, followed by its color, noise and
+        luminosity effects, and sigma and brightness above are not read,
+        as Blur my Shell 2 and later ignore them. Refraction and wave are
+        not drawn yet.
         Empty by default: Tuna's own look.
       </description>
     </key>
@@ -432,6 +459,14 @@
     <key name="blur-dialogs" type="b">
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
+    </key>
+    <key name="blur-candidates" type="b">
+      <default>true</default>
+      <summary>Blur behind IBus candidate pop-ups</summary>
+    </key>
+    <key name="blur-keyboard" type="b">
+      <default>true</default>
+      <summary>Blur behind the on-screen keyboard</summary>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">
@@ -1122,6 +1157,30 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.quick-settings" path="/org/tuna/shell/quick-settings/">
+    <key name="editable" type="b">
+      <default>false</default>
+      <summary>Show the Quick Settings editor</summary>
+      <description>
+        When true, Quick Settings offers an editor for adding, removing and
+        ordering toggles. False keeps GNOME 51's fixed grid.
+      </description>
+    </key>
+    <key name="layout" type="as">
+      <default>[]</default>
+      <summary>Ordered Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids in display order. Toggles not listed here, including newly
+        installed extension toggles, are appended in their default order.
+      </description>
+    </key>
+    <key name="hidden" type="as">
+      <default>[]</default>
+      <summary>Hidden Quick Settings toggle ids</summary>
+      <description>
+        Toggle ids omitted from the Quick Settings grid while retaining their
+        availability in the editor.
+      </description>
+    </key>
     <key name="auto-brightness" type="b">
       <default>false</default>
       <summary>Automatic Screen Brightness switch in Quick Settings</summary>

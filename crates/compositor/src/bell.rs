@@ -91,6 +91,18 @@ impl Bell {
         if let Some(display) = &self.wayland_display {
             command.env("WAYLAND_DISPLAY", display);
         }
+        let theme = format!(
+            "canberra.xdg-theme.name={}",
+            self.policy.theme.chars().take(256).collect::<String>()
+        );
+        command.args([
+            "--id",
+            BELL_SOUND,
+            "--description",
+            "Bell event",
+            "--property",
+            &theme,
+        ]);
         command
     }
 
@@ -109,7 +121,9 @@ impl Bell {
         if !policy.visual {
             self.visual = None;
         }
-        if !policy.audible || !policy.event_sounds {
+        // A ring during a sound is dropped, so the old theme's sound must not
+        // outlive a new alert choice: the next bell plays from the new theme.
+        if !policy.audible || !policy.event_sounds || policy.theme != self.policy.theme {
             self.stop_player();
         }
         self.policy = policy;
@@ -137,10 +151,6 @@ impl Bell {
         {
             return;
         }
-        let theme = format!(
-            "canberra.xdg-theme.name={}",
-            self.policy.theme.chars().take(256).collect::<String>()
-        );
         let mut command = self.player_command();
         let parent = std::process::id() as libc::pid_t;
         unsafe {
@@ -156,14 +166,6 @@ impl Bell {
             });
         }
         self.player = command
-            .args([
-                "--id",
-                BELL_SOUND,
-                "--description",
-                "Bell event",
-                "--property",
-                &theme,
-            ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -236,6 +238,54 @@ mod tests {
             key == "WAYLAND_DISPLAY" && value == Some(std::ffi::OsStr::new("tuna-private-bell"))
         }));
         assert_eq!(std::env::var_os("WAYLAND_DISPLAY"), ambient);
+    }
+
+    #[test]
+    fn a_live_alert_theme_change_reaches_the_next_bell() {
+        let policy = |theme: &str, visual| BellPolicy {
+            theme: theme.into(),
+            visual,
+            ..Default::default()
+        };
+        let args = |bell: &Bell| -> Vec<String> {
+            let command = bell.player_command();
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        let playing = || {
+            let child = std::process::Command::new("sleep").arg("5").spawn();
+            Some((child.unwrap(), Instant::now()))
+        };
+        let mut bell = Bell::default();
+        bell.set_policy(policy("freedesktop", false));
+        bell.player = playing();
+        // An unrelated preference leaves the sound playing.
+        bell.set_policy(policy("freedesktop", true));
+        assert!(bell.player.is_some());
+        // GNOME Settings chose an alert: the old theme's sound, which would
+        // swallow the next bell, ends and that bell plays from the new one.
+        bell.set_policy(policy("__custom", true));
+        assert!(bell.player.is_none());
+        assert_eq!(
+            args(&bell),
+            [
+                "--id",
+                "bell-window-system",
+                "--description",
+                "Bell event",
+                "--property",
+                "canberra.xdg-theme.name=__custom"
+            ]
+        );
+        bell.player = playing();
+        bell.set_policy(policy("freedesktop", true));
+        assert!(bell.player.is_none());
+        assert_eq!(
+            args(&bell).last().unwrap(),
+            "canberra.xdg-theme.name=freedesktop"
+        );
     }
 
     #[test]

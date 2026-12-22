@@ -165,10 +165,28 @@ compositor enforces `org.gnome.login-screen enable-smartcard-authentication`
 itself. A failed conversation shows GDM's smart-card message. `require_cert_auth` keeps the service from falling
 back to a password (which would skip `login`'s lockout); sssd must allow the
 service with `pam_p11_allowed_services = +tuna-lock-smartcard` as well as
-`pam_cert_auth = True`, or the service is refused. Test status:
-no `pam_sss` or card runs in CI, and no emulated pam_wrapper test exists yet
-(ADR 0008 item 5 would require its notes to say "emulated"); the lock prompt
-does not begin the service yet.
+`pam_cert_auth = True`, or the service is refused. In a session GDM started
+it runs on GDM's `gdm-smartcard` through the shared channel
+(`Reauth::smartcard`, its own owner `Backend::live_smartcard`), never on
+`gdm-password`.
+
+The user chooses it: as in GNOME 51's `authServicesLegacy.js` the smart card
+is a selectable mechanism beside the password, listed by the lock screen's
+Login Options (`authMenuButton.js`) when GDM's setting exists and is on. The
+password is the first mechanism of every prompt. Choosing another one cancels
+both running conversations and begins again once they retired, and drops
+everything typed or held for the last mechanism: a password never answers a
+PIN question, nor a PIN a password question. Only the password takes input
+before its question; the smart card's entry stays shut until PAM asks.
+gsd-smartcard's tokens (`crates/auth-prompt/src/smartcard.rs`) restart a
+chosen smart-card conversation when a card comes or goes, except on an
+insertion while a PIN is being checked; pulling the card cancels the check.
+
+`PAM_AUTHINFO_UNAVAIL` (no card, or sssd refuses the service), `PAM_MAXTRIES`
+(a blocked card) and a refusal that asked nothing (no such PAM service) are
+`Unavailable`: the shell then returns to the password with GDM's smart-card
+message. GNOME leaves its prompt without a question there until another
+mechanism is chosen. Any other failure, a wrong PIN included, asks again.
 
 ## Fingerprint conversation
 
@@ -276,6 +294,23 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   unlocking, and a real `pam_unix` then `pam_deny` stack refuses the
   correct password that answered its question.
 
-Not covered: real readers and the installed `pam_fprintd`, smartcards and
-PIN pads (`pam_pkcs11` or `pam_sss` smartcard), web login (GDM's `eidp`
+- `crates/compositor/tests/auth_owner_runtime.rs`
+  `actual_main_runtime_smartcard_through_pam` (emulated `pam_sss`, no sssd,
+  reader or card): the actual runtime and private helper; no card, a blocked
+  card and a stack that asks nothing are unavailable; a wrong PIN, the
+  password as PIN, an expired account, a cancel, a lost connection and an
+  answer for the password service stay locked; the PIN unlocks.
+  `actual_main_runtime_smartcard_setting_enforced`: with
+  `enable-smartcard-authentication` off the compositor refuses the service.
+- `crates/compositor/tests/gdm_reauth.rs`
+  `a_smart_card_verifies_on_gdms_smartcard_service`: the GDM fixture sees
+  `gdm-smartcard` only.
+- `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-SMARTCARD and
+  G-LOCK-AUTH-SMARTCARD-REMOVED: Login Options, the PIN prompt and the card's
+  removal in the nested GTK lock screen, with an emulated `pam_sss`
+  (`scripts/lib/tuna-pam-smartcard.c`) and gsd-smartcard
+  (`scripts/lib/tuna-smartcard-mock.py`).
+
+Not covered: real readers and the installed `pam_fprintd`, real smart cards,
+sssd and PIN pads, GNOME's "Insert smartcard" clock hint, web login (GDM's `eidp`
 extension) and installed PAM stacks on the published image.

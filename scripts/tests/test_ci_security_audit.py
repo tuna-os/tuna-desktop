@@ -12,7 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 def workflow_check():
     import yaml
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    return workflow, workflow["jobs"]["check"]
+    return workflow, workflow["jobs"]["check-lint"]
 
 
 class SecurityAuditTests(unittest.TestCase):

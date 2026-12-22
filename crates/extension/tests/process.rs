@@ -258,6 +258,19 @@ fn home_is_unreadable_without_fs_read_and_readable_with_it() {
     assert_eq!(probe("ReadHome", "[sandbox]\nfs-read = [\"~/\"]\n"), 0);
 }
 
+/// Landlock does not filter `stat`, so an extension that only checks
+/// whether a file exists (Power Status) needs no `fs-read` for it.
+#[test]
+fn a_path_can_be_checked_for_existence_without_fs_read() {
+    if skip_without_landlock(tuna_extension::sandbox::landlock_abi() >= 1, "Landlock") {
+        return;
+    }
+    if std::env::var_os("HOME").is_none() {
+        return;
+    }
+    assert_eq!(probe("StatHome", "[sandbox]\n"), 0);
+}
+
 #[test]
 fn an_extension_without_a_sandbox_table_is_not_confined() {
     if std::env::var_os("HOME").is_none() {

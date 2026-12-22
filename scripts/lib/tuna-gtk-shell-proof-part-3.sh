@@ -1677,7 +1677,45 @@ cstate '.session_mode == "scroll" and .focused_column_tabbed == true' "tabbed co
 xdotool key super+w
 cstate '.focused_column_tabbed == false and .tab_hidden == []' "Super+W restores the column" ||
     fail G-SCROLL-TABS "a second Super+W did not restore the column"
-pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, and the display survives Super+Shift+T"
+# The tab indicator: tab the first two columns' windows together and click
+# the hidden one's segment in the gap left of the column.
+for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+cstate '.strip_offset == 0 and .tab_indicators == []' "no tab indicator without tabs" ||
+    fail G-SCROLL-TABS "a tab indicator shows without a tabbed column: $(jq -c .tab_indicators "$CSTATE")"
+xdotool key super+i
+sleep 0.5
+xdotool key super+w
+cstate '.focused as $f | (.tab_hidden | length) == 1 and (.tab_indicators | length) == 2 and any(.tab_indicators[]; .active and .window == $f)' "two tabs indicated" ||
+    fail G-SCROLL-TABS "two tabbed windows show no two-tab indicator: $(jq -c '{focused, tab_hidden, tab_indicators}' "$CSTATE")"
+strip_whole "tabbed column whole" || fail G-SCROLL-TABS "the tabbed column is not whole"
+sleep 1
+tab_id="$(jq -r '.tab_hidden[0]' "$CSTATE")"
+read -r tab_x tab_y < <(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+read -r shown_x shown_y < <(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+tabs_png="$ARTIFACTS/24l-scroll-tabs.png"
+scrot -o "$tabs_png" >/dev/null
+tab_contrast="$(px_delta "$tabs_png" "$tabs_png" "$shown_x" "$shown_y" "$tab_x" "$tab_y")"
+[ "$tab_contrast" -ge 24 ] ||
+    fail G-SCROLL-TABS "the shown tab's segment does not stand out from the other (delta $tab_contrast)"
+xdotool mousemove --window "$WID" "$tab_x" "$tab_y" click 1
+cstate ".focused == $tab_id and (.tab_hidden | length) == 1 and (.tab_hidden | index($tab_id)) == null and any(.tab_indicators[]; .active and .window == $tab_id)" "clicked tab shown" ||
+    fail G-SCROLL-TABS "clicking tab $tab_id did not show it: $(jq -c '{focused, tab_hidden, tab_indicators}' "$CSTATE")"
+# Put the strip back: the taken window is the column's bottom one again.
+xdotool key super+w
+cstate '.focused_column_tabbed == false and .tab_indicators == []' "tabs gone" ||
+    fail G-SCROLL-TABS "the tab indicator outlived the tabbed display"
+xdotool key super+o
+sleep 0.5
+for _ in 1 2 3 4 5; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-tabs-restore.json"
+    [ "$(jq .focused "$ARTIFACTS/scroll-tabs-restore.json")" != "$full_column" ] || break
+    xdotool key super+Right
+    sleep 0.5
+done
+cstate ".focused == $full_column" "focus back on its column after the tabs" ||
+    fail G-SCROLL-TABS "focus did not return to column $full_column after the tab click"
+strip_whole "column whole after the tabs" || fail G-SCROLL-TABS "the strip was not restored after the tab click"
+pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, the display survives Super+Shift+T, and clicking a segment of the drawn tab indicator shows that tab"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1
@@ -2214,11 +2252,15 @@ pass G-SWIPE-FOLLOW "a held three-finger swipe drags the workspace strip and a s
 
 # At the first workspace, edge feedback stretches a held swipe past the
 # strip's boundary and springs back on release. With the key off, the same
-# gesture holds at the edge.
+# gesture holds at the edge. The clock is frozen over the release: the
+# spring-back lasts about 120 ms, shorter than cstate's 300 ms poll.
 edge_swipe_home="$(jq -r '.active_workspace' "$CSTATE")"
 tuna_gsettings_set org.tuna.shell.workspaces edge-feedback true
 cstate '.workspace_slide.edge_feedback and .motion_policy == "full"' "swipe edge feedback on" ||
     fail G-WS-EDGE-STRETCH "edge-feedback did not enable swipe stretch"
+anim_clock 0
+cstate '.animation_clock_manual' "edge stretch clock frozen" ||
+    fail G-WS-EDGE-STRETCH "the animation clock did not freeze"
 swipe_at begin 0 90000
 swipe_at update 100 90010
 cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | .following and .from_slot == 0 and (.strip | index($edge_swipe_home)) == 0 and .position < .from_slot and .position > .from_slot - 0.12)" "swipe stretched past first workspace" ||
@@ -2227,12 +2269,19 @@ snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-stretch.json"
 edge_stretch_position="$(jq -r '.workspace_slide.in_flight.position' "$CSTATE")"
 edge_stretch_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
 swipe_at end 0 90420 0
-# The spring-back lasts about 120 ms. On a busy runner it can start and finish
-# between two polls, so its new history record counts as well.
-cstate ".workspace_slide | (.in_flight != null and (.in_flight | (.following | not) and .to_slot == 0 and .position > $edge_stretch_position and .position < 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)) or (.in_flight == null and .history != $edge_stretch_history and (.history[-1] | .gesture and .motion == \"slide\" and .to == $edge_swipe_home and .duration_ms > 0 and .frames > 0))" "edge stretch springs toward home" ||
+cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch released" ||
     fail G-WS-EDGE-STRETCH "releasing the stretched swipe did not start a fresh spring-back toward the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+edge_release_ms="$(jq '.workspace_slide.in_flight.record.duration_ms | floor' "$CSTATE")"
+anim_clock $((edge_release_ms / 2))
+cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | .position > $edge_stretch_position and .position < 0)" "edge stretch springs toward home" ||
+    fail G-WS-EDGE-STRETCH "half way through its release the stretched strip was not moving back to the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
+anim_clock $((edge_release_ms + 1))
 slide_settled "$edge_swipe_home" "edge stretch settled" ||
     fail G-WS-EDGE-STRETCH "the edge stretch did not spring back to the first workspace"
+# The settled slide must be this release's own record, not an earlier one.
+cstate ".workspace_slide | .history != $edge_stretch_history and (.history[-1] | .gesture and .motion == \"slide\" and .to == $edge_swipe_home and .duration_ms > 0 and .frames > 0)" "edge stretch recorded" ||
+    fail G-WS-EDGE-STRETCH "the spring-back left no new history record: $(jq -c '.workspace_slide' "$CSTATE")"
+real_clock || fail G-WS-EDGE-STRETCH "the animation clock did not resume"
 
 tuna_gsettings_reset org.tuna.shell.workspaces edge-feedback
 cstate '(.workspace_slide.edge_feedback | not)' "swipe edge feedback off" ||

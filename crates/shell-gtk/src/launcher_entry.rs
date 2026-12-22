@@ -748,7 +748,7 @@ fn query(conn: &gio::DBusConnection, sender: &str, path: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use glib::prelude::ToVariant;
 
@@ -914,7 +914,7 @@ mod tests {
     }
 
     /// A private bus daemon, killed on drop.
-    struct Bus(std::process::Child, String);
+    pub(crate) struct Bus(std::process::Child, pub(crate) String);
 
     impl Drop for Bus {
         fn drop(&mut self) {
@@ -923,7 +923,7 @@ mod tests {
         }
     }
 
-    fn private_bus() -> Option<Bus> {
+    pub(crate) fn private_bus() -> Option<Bus> {
         use std::io::BufRead;
         let mut child = std::process::Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
@@ -937,7 +937,7 @@ mod tests {
         Some(Bus(child, line.trim().to_owned()))
     }
 
-    fn connect(address: &str) -> gio::DBusConnection {
+    pub(crate) fn connect(address: &str) -> gio::DBusConnection {
         gio::DBusConnection::for_address_sync(
             address,
             gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
@@ -948,7 +948,7 @@ mod tests {
         .unwrap()
     }
 
-    fn spin_until(what: &str, check: impl Fn() -> bool) {
+    pub(crate) fn spin_until(what: &str, check: impl Fn() -> bool) {
         let context = glib::MainContext::ref_thread_default();
         let started = std::time::Instant::now();
         while !check() {
