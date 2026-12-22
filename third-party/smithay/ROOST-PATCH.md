@@ -960,16 +960,30 @@ clipboard", G-CLIPBOARD-CLEAR). A socketpair test in
 crates/compositor/tests/data_device.rs covers it. The isolated diff is
 retained in DENIED-SELECTION-CANCEL-PATCH.diff; the pinned version stays 0.7.0.
 
+Issue #587 changes src/xwayland/xwm/mod.rs for the clipboard and primary
+selection between X11 and Wayland clients. The additive
+X11Wm::abort_selection_transfers ends the transfers in flight and removes
+their event sources: the sources outlive a dropped X11Wm and call
+XwmHandler::xwm_state once their pipe is ready, so losing Xwayland in the
+middle of a paste panicked a compositor without a window manager to return.
+X11Wm::new_selection now flushes its request, as every other request there
+does. X11Wm::send_selection interns the asked mime type as its target;
+upstream looked it up in a TARGETS property nothing ever sets, so every type
+but plain text (images, for one) failed. Tests against a real Xwayland in
+crates/compositor/src/x11_selection.rs cover all three. The isolated diff is
+retained in X11-SELECTION-API-PATCH.diff; the pinned version stays 0.7.1.
+
 ## Patch count
 
-There are 47 `*-PATCH.diff` files in this directory, not 48. None was merged
+There are 48 `*-PATCH.diff` files in this directory: the 47 of the 0.7.1
+re-vendor and X11-SELECTION-API-PATCH.diff (#587). None was merged
 into another or dropped at the 0.7.1 re-vendor. The "48" in earlier notes
 does not match the files on disk.
 
-In addition to those 47 diffs, several in-tree changes in
+In addition to those 48 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 47 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 48 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1067,6 +1081,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | X11-ICONIC-STATE-API-PATCH | upstream candidate | Correct `WM_STATE` for iconic windows. |
 | X11-INPUT-FOCUS-API-PATCH | upstream candidate | Input-focus model handling in the XWM. |
 | X11-PING-API-PATCH | upstream candidate | `_NET_WM_PING` support in the XWM. |
+| X11-SELECTION-API-PATCH | upstream candidate | Selection transfer fixes and teardown in the XWM. |
 | X11-UNMANAGED-API-PATCH | tuna-specific | Unmanaged-window policy specific to Roost. |
 | XDG-DIALOG-CYCLE-PATCH | upstream candidate | Dialog parent cycle fix in xdg-toplevel. |
 | XDG-FOREIGN-V1-PATCH | upstream candidate | xdg-foreign v1 handler fixes. |

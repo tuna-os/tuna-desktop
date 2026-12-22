@@ -1,0 +1,796 @@
+//! The clipboard and the primary selection between X11 and Wayland
+//! clients (P-SY-04), as Mutter 51 bridges them:
+//! `src/x11/meta-x11-selection.c` with `meta-selection-source-x11.c` and
+//! `meta-x11-selection-output-stream.c`.
+//!
+//! An X11 client that takes a selection becomes its owner for Wayland
+//! clients, [`CompositorSelection::X11`]; a Wayland client, a RemoteDesktop
+//! session, the clipboard history or the retained copy that takes one
+//! becomes its owner on the X server, through the window manager's proxy
+//! window. The data is only ever moved when the other side pastes. As in
+//! Mutter, an X11 client may read a selection without having the keyboard
+//! focus: X11 has no such rule, and Xwayland's clients share one server.
+//!
+//! Smithay's window manager does the X11 side of a transfer on the event
+//! loop, whose handle [`State`] does not hold. Reads from an X11 owner are
+//! therefore queued and started by [`State::start_x11_transfers`] after the
+//! client dispatch that asked for them.
+
+use std::os::fd::OwnedFd;
+
+use smithay::reexports::calloop::LoopHandle;
+use smithay::wayland::selection::data_device::{
+    current_data_device_selection_userdata, request_data_device_client_selection,
+    set_data_device_selection,
+};
+use smithay::wayland::selection::primary_selection::{
+    clear_primary_selection, current_primary_selection_userdata, request_primary_client_selection,
+    set_primary_selection,
+};
+use smithay::wayland::selection::{SelectionHandler, SelectionTarget};
+use smithay::xwayland::xwm::XwmHandler;
+
+use crate::clipboard_manager::CompositorSelection;
+use crate::State;
+
+/// Both selections as the bridge last saw them.
+#[derive(Default)]
+pub(crate) struct X11Selections {
+    clipboard: Bridged,
+    primary: Bridged,
+    /// Reads from an X11 owner waiting for the event loop's handle.
+    reads: Vec<(SelectionTarget, String, OwnedFd)>,
+}
+
+#[derive(Default)]
+struct Bridged {
+    /// What the Wayland side offers; kept without a server, which starts
+    /// only for the first X11 client and then needs it.
+    offered: Option<Vec<String>>,
+    /// What the X11 owner offers, while it is the owner.
+    x11: Vec<String>,
+}
+
+impl X11Selections {
+    fn of(&mut self, ty: SelectionTarget) -> &mut Bridged {
+        match ty {
+            SelectionTarget::Clipboard => &mut self.clipboard,
+            SelectionTarget::Primary => &mut self.primary,
+        }
+    }
+}
+
+const BOTH: [SelectionTarget; 2] = [SelectionTarget::Clipboard, SelectionTarget::Primary];
+
+impl State {
+    fn compositor_selection(&self, ty: SelectionTarget) -> Option<CompositorSelection> {
+        match ty {
+            SelectionTarget::Clipboard => {
+                current_data_device_selection_userdata(&self.seat).map(|data| *data)
+            }
+            SelectionTarget::Primary => {
+                current_primary_selection_userdata(&self.seat).map(|data| *data)
+            }
+        }
+    }
+
+    /// Whether an X11 client owns the selection.
+    pub(crate) fn x11_owns_selection(&self, ty: SelectionTarget) -> bool {
+        self.compositor_selection(ty) == Some(CompositorSelection::X11)
+    }
+
+    /// The Wayland side's selection changed: own it on the X server too,
+    /// or give it up there.
+    pub(crate) fn offer_selection_to_x11(
+        &mut self,
+        ty: SelectionTarget,
+        mime_types: Option<Vec<String>>,
+    ) {
+        self.x11_selections.of(ty).offered.clone_from(&mime_types);
+        if let Some(xwm) = &mut self.xwm {
+            if let Err(error) = xwm.new_selection(ty, mime_types) {
+                eprintln!("tuna-compositor: xwayland: {ty:?} selection not offered: {error}");
+            }
+        }
+    }
+
+    /// A server just started: it learns the selections made without it.
+    pub(crate) fn offer_selections_to_x11(&mut self) {
+        for ty in BOTH {
+            if let Some(mime_types) = self.x11_selections.of(ty).offered.clone() {
+                self.offer_selection_to_x11(ty, Some(mime_types));
+            }
+        }
+    }
+
+    /// An X11 client took the selection.
+    pub(crate) fn x11_selection_taken(&mut self, ty: SelectionTarget, mime_types: Vec<String>) {
+        let bridged = self.x11_selections.of(ty);
+        bridged.offered = None;
+        bridged.x11.clone_from(&mime_types);
+        match ty {
+            SelectionTarget::Clipboard => {
+                self.clipboard_manager.x11_selection(&mime_types);
+                let generation = self.clipboard_manager.generation();
+                self.clipboard_history
+                    .client_selection(generation, Some(&mime_types));
+                self.remote_clipboard
+                    .client_selection(Some(mime_types.clone()));
+                set_data_device_selection(
+                    &self.dh,
+                    &self.seat,
+                    mime_types,
+                    CompositorSelection::X11,
+                );
+            }
+            SelectionTarget::Primary => {
+                set_primary_selection(&self.dh, &self.seat, mime_types, CompositorSelection::X11);
+            }
+        }
+    }
+
+    /// The X server has no owner any more. It says so for the
+    /// compositor's own withdrawal too, which changes nothing here.
+    pub(crate) fn x11_selection_cleared(&mut self, ty: SelectionTarget) {
+        if !self.x11_owns_selection(ty) {
+            return;
+        }
+        match ty {
+            // `retain_clipboard` takes over with the copy, or clears it.
+            SelectionTarget::Clipboard => self.clipboard_manager.x11_owner_gone(),
+            SelectionTarget::Primary => clear_primary_selection(&self.dh, &self.seat),
+        }
+    }
+
+    /// A client or the compositor reads the X11 owner's selection into
+    /// `fd`. False (and `fd` closed) when it does not offer `mime_type`.
+    pub(crate) fn read_x11_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) -> bool {
+        let offered = self.x11_selections.of(ty).x11.contains(&mime_type);
+        if offered {
+            self.x11_selections.reads.push((ty, mime_type, fd));
+        }
+        offered
+    }
+
+    /// Start the queued reads. Without a server their pipes close and the
+    /// readers see end of file.
+    pub(crate) fn start_x11_transfers<D: XwmHandler + 'static>(
+        &mut self,
+        handle: &LoopHandle<'_, D>,
+    ) {
+        for (ty, mime_type, fd) in std::mem::take(&mut self.x11_selections.reads) {
+            let Some(xwm) = &mut self.xwm else {
+                continue;
+            };
+            if let Err(error) = xwm.send_selection(ty, mime_type, fd, handle.clone()) {
+                eprintln!("tuna-compositor: xwayland: {ty:?} selection not read: {error}");
+            }
+        }
+    }
+
+    /// An X11 client pastes the Wayland side's selection into `fd`.
+    pub(crate) fn send_selection_to_x11(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) {
+        // Smithay's pipe is nonblocking at both ends; the writer is
+        // another program, which expects an ordinary pipe.
+        if let Err(error) = rustix::fs::fcntl_setfl(&fd, rustix::fs::OFlags::empty()) {
+            eprintln!("tuna-compositor: xwayland: selection pipe left nonblocking: {error}");
+        }
+        match self.compositor_selection(ty) {
+            Some(CompositorSelection::X11) => {}
+            Some(data) => {
+                let seat = self.seat.clone();
+                SelectionHandler::send_selection(self, ty, mime_type, fd, seat, &data);
+            }
+            // A refused type closes the pipe: the X11 client pastes nothing.
+            None => match ty {
+                SelectionTarget::Clipboard => {
+                    let _ = request_data_device_client_selection(&self.seat, mime_type, fd);
+                }
+                SelectionTarget::Primary => {
+                    let _ = request_primary_client_selection(&self.seat, mime_type, fd);
+                }
+            },
+        }
+    }
+
+    /// The X server is gone or going: end its transfers, whose event
+    /// sources would otherwise call back into the missing window manager,
+    /// and its clients' selections.
+    pub(crate) fn drop_xwm<D: XwmHandler + 'static>(&mut self, handle: &LoopHandle<'_, D>) -> bool {
+        let Some(mut xwm) = self.xwm.take() else {
+            return false;
+        };
+        xwm.abort_selection_transfers(handle);
+        drop(xwm);
+        self.x11_selections.reads.clear();
+        for ty in BOTH {
+            self.x11_selection_cleared(ty);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+
+    use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as ServerSurface;
+    use smithay::utils::SERIAL_COUNTER;
+    use wayland_client::globals::{registry_queue_init, GlobalListContents};
+    use wayland_client::protocol::{
+        wl_compositor::WlCompositor, wl_data_device, wl_data_device::WlDataDevice,
+        wl_data_device_manager::WlDataDeviceManager, wl_data_offer, wl_data_offer::WlDataOffer,
+        wl_data_source, wl_data_source::WlDataSource, wl_registry::WlRegistry, wl_seat::WlSeat,
+        wl_surface::WlSurface,
+    };
+    use wayland_client::{
+        delegate_noop, event_created_child, Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    };
+    use wayland_protocols::wp::primary_selection::zv1::client::{
+        zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+        zwp_primary_selection_device_v1,
+        zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+        zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
+        zwp_primary_selection_source_v1,
+        zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+    };
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{
+        Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+        SelectionNotifyEvent, WindowClass, SELECTION_NOTIFY_EVENT,
+    };
+    use x11rb::protocol::Event;
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+    use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE};
+
+    use crate::xwayland_grab::xwayland_tests::Session;
+    use crate::ClientState;
+
+    const TEXT: &str = "text/plain;charset=utf-8";
+    const PNG: &[u8] = b"\x89PNG not really";
+
+    /// An X11 client that owns and reads selections as toolkits do.
+    struct XClient {
+        x: RustConnection,
+        window: u32,
+        targets: Atom,
+        utf8: Atom,
+        png: Atom,
+        property: Atom,
+        clipboard: Atom,
+        /// What it serves while it owns a selection.
+        text: Vec<u8>,
+        /// Selections it was told it lost.
+        lost: usize,
+        /// Property contents read after a finished conversion; `None`
+        /// when the owner refused.
+        converted: Option<Option<Vec<u8>>>,
+    }
+
+    impl XClient {
+        fn connect(session: &Session) -> Self {
+            let (x, _) = RustConnection::connect(Some(&session.display_name)).unwrap();
+            let window = x.generate_id().unwrap();
+            let screen = &x.setup().roots[0];
+            x.create_window(
+                COPY_DEPTH_FROM_PARENT,
+                window,
+                screen.root,
+                0,
+                0,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                screen.root_visual,
+                &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+            )
+            .unwrap();
+            let atom = |name: &[u8]| x.intern_atom(false, name).unwrap().reply().unwrap().atom;
+            let (targets, utf8, png, property, clipboard) = (
+                atom(b"TARGETS"),
+                atom(b"UTF8_STRING"),
+                atom(b"image/png"),
+                atom(b"TUNA_TEST"),
+                atom(b"CLIPBOARD"),
+            );
+            x.flush().unwrap();
+            Self {
+                x,
+                window,
+                targets,
+                utf8,
+                png,
+                property,
+                clipboard,
+                text: Vec::new(),
+                lost: 0,
+                converted: None,
+            }
+        }
+
+        fn own(&mut self, selection: Atom, text: &[u8]) {
+            self.text = text.to_vec();
+            self.x
+                .set_selection_owner(self.window, selection, CURRENT_TIME)
+                .unwrap();
+            self.x.flush().unwrap();
+        }
+
+        fn request(&mut self, selection: Atom, target: Atom) {
+            self.converted = None;
+            self.x
+                .convert_selection(self.window, selection, target, self.property, CURRENT_TIME)
+                .unwrap();
+            self.x.flush().unwrap();
+        }
+
+        fn serve(&mut self) {
+            while let Some(event) = self.x.poll_for_event().unwrap() {
+                match event {
+                    Event::SelectionRequest(request) => {
+                        let (x, w, p) = (&self.x, request.requestor, request.property);
+                        let mut property = p;
+                        if request.target == self.targets {
+                            let targets = [self.targets, self.utf8, self.png];
+                            x.change_property32(PropMode::REPLACE, w, p, AtomEnum::ATOM, &targets)
+                                .unwrap();
+                        } else if request.target == self.utf8 {
+                            x.change_property8(PropMode::REPLACE, w, p, self.utf8, &self.text)
+                                .unwrap();
+                        } else if request.target == self.png {
+                            x.change_property8(PropMode::REPLACE, w, p, self.png, PNG)
+                                .unwrap();
+                        } else {
+                            property = NONE;
+                        }
+                        let notify = SelectionNotifyEvent {
+                            response_type: SELECTION_NOTIFY_EVENT,
+                            sequence: 0,
+                            time: request.time,
+                            requestor: w,
+                            selection: request.selection,
+                            target: request.target,
+                            property,
+                        };
+                        x.send_event(false, w, EventMask::NO_EVENT, notify).unwrap();
+                    }
+                    Event::SelectionNotify(notify) => {
+                        self.converted = Some((notify.property != NONE).then(|| {
+                            self.x
+                                .get_property(
+                                    true,
+                                    self.window,
+                                    self.property,
+                                    AtomEnum::ANY,
+                                    0,
+                                    1 << 20,
+                                )
+                                .unwrap()
+                                .reply()
+                                .unwrap()
+                                .value
+                        }));
+                    }
+                    Event::SelectionClear(_) => self.lost += 1,
+                    _ => {}
+                }
+            }
+            self.x.flush().unwrap();
+        }
+    }
+
+    /// A Wayland client with both selection devices.
+    #[derive(Default)]
+    struct WClient {
+        text: Vec<u8>,
+        /// Leave a paste's pipe open instead of answering it.
+        stall: bool,
+        stalled: Vec<OwnedFd>,
+        mimes: Vec<String>,
+        clipboard: Option<WlDataOffer>,
+        primary: Option<ZwpPrimarySelectionOfferV1>,
+    }
+
+    impl WClient {
+        fn send(&mut self, fd: OwnedFd) {
+            if self.stall {
+                self.stalled.push(fd);
+            } else {
+                std::io::Write::write_all(&mut std::fs::File::from(fd), &self.text).unwrap();
+            }
+        }
+    }
+
+    impl Dispatch<WlRegistry, GlobalListContents> for WClient {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: <WlRegistry as Proxy>::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+    delegate_noop!(WClient: ignore WlCompositor);
+    delegate_noop!(WClient: ignore WlSurface);
+    delegate_noop!(WClient: ignore WlSeat);
+    delegate_noop!(WClient: ignore WlDataDeviceManager);
+    delegate_noop!(WClient: ignore ZwpPrimarySelectionDeviceManagerV1);
+    delegate_noop!(WClient: ignore ZwpPrimarySelectionOfferV1);
+
+    impl Dispatch<WlDataOffer, ()> for WClient {
+        fn event(
+            state: &mut Self,
+            _: &WlDataOffer,
+            event: wl_data_offer::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_data_offer::Event::Offer { mime_type } = event {
+                state.mimes.push(mime_type);
+            }
+        }
+    }
+    impl Dispatch<WlDataDevice, ()> for WClient {
+        fn event(
+            state: &mut Self,
+            _: &WlDataDevice,
+            event: wl_data_device::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            match event {
+                wl_data_device::Event::DataOffer { .. } => state.mimes.clear(),
+                wl_data_device::Event::Selection { id } => state.clipboard = id,
+                _ => {}
+            }
+        }
+        event_created_child!(WClient, WlDataDevice, [
+            wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+        ]);
+    }
+    impl Dispatch<WlDataSource, ()> for WClient {
+        fn event(
+            state: &mut Self,
+            _: &WlDataSource,
+            event: wl_data_source::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wl_data_source::Event::Send { fd, .. } = event {
+                state.send(fd);
+            }
+        }
+    }
+    impl Dispatch<ZwpPrimarySelectionDeviceV1, ()> for WClient {
+        fn event(
+            state: &mut Self,
+            _: &ZwpPrimarySelectionDeviceV1,
+            event: zwp_primary_selection_device_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let zwp_primary_selection_device_v1::Event::Selection { id } = event {
+                state.primary = id;
+            }
+        }
+        event_created_child!(WClient, ZwpPrimarySelectionDeviceV1, [
+            zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => (ZwpPrimarySelectionOfferV1, ()),
+        ]);
+    }
+    impl Dispatch<ZwpPrimarySelectionSourceV1, ()> for WClient {
+        fn event(
+            state: &mut Self,
+            _: &ZwpPrimarySelectionSourceV1,
+            event: zwp_primary_selection_source_v1::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let zwp_primary_selection_source_v1::Event::Send { fd, .. } = event {
+                state.send(fd);
+            }
+        }
+    }
+
+    /// Everything on one thread: the compositor, Xwayland's window
+    /// manager, one X11 client and one focused Wayland client.
+    struct Desk {
+        x: XClient,
+        w: WClient,
+        queue: EventQueue<WClient>,
+        conn: Connection,
+        manager: WlDataDeviceManager,
+        device: WlDataDevice,
+        primary_manager: ZwpPrimarySelectionDeviceManagerV1,
+        primary_device: ZwpPrimarySelectionDeviceV1,
+        session: Session,
+    }
+
+    impl Desk {
+        fn start() -> Self {
+            let mut session = Session::start();
+            let x = XClient::connect(&session);
+            let (near, far) = UnixStream::pair().unwrap();
+            let server = session
+                .display
+                .handle()
+                .insert_client(far, Arc::new(ClientState::default()))
+                .unwrap();
+            let conn = Connection::from_socket(near).unwrap();
+            // The registry handshake blocks, so it gets a thread while the
+            // compositor runs here.
+            let handshake = std::thread::spawn({
+                let conn = conn.clone();
+                move || registry_queue_init::<WClient>(&conn).unwrap()
+            });
+            session.until("the registry", |_| handshake.is_finished());
+            let (globals, queue) = handshake.join().unwrap();
+            let qh = queue.handle();
+            let compositor: WlCompositor = globals.bind(&qh, 1..=4, ()).unwrap();
+            let seat: WlSeat = globals.bind(&qh, 1..=1, ()).unwrap();
+            let manager: WlDataDeviceManager = globals.bind(&qh, 1..=3, ()).unwrap();
+            let primary_manager: ZwpPrimarySelectionDeviceManagerV1 =
+                globals.bind(&qh, 1..=1, ()).unwrap();
+            let device = manager.get_data_device(&seat, &qh, ());
+            let primary_device = primary_manager.get_device(&seat, &qh, ());
+            let surface = compositor.create_surface(&qh, ());
+            conn.flush().unwrap();
+            let dh = session.display.handle();
+            let mut found = None;
+            session.until("the client's surface", |_| {
+                found = server
+                    .object_from_protocol_id::<ServerSurface>(&dh, surface.id().protocol_id())
+                    .ok();
+                found.is_some()
+            });
+            let keyboard = session.state.seat.get_keyboard().unwrap();
+            keyboard.set_focus(
+                &mut session.state,
+                found.clone(),
+                SERIAL_COUNTER.next_serial(),
+            );
+            session.state.sync_selection_focus(found.as_ref());
+            Self {
+                x,
+                w: WClient::default(),
+                queue,
+                conn,
+                manager,
+                device,
+                primary_manager,
+                primary_device,
+                session,
+            }
+        }
+
+        fn step(&mut self) {
+            self.conn.flush().unwrap();
+            self.session.pump();
+            self.x.serve();
+            if let Some(guard) = self.conn.prepare_read() {
+                let _ = guard.read();
+            }
+            self.queue.dispatch_pending(&mut self.w).unwrap();
+        }
+
+        fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !done(self) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {what}"
+                );
+                self.step();
+            }
+        }
+
+        /// The focused Wayland client copies `text`.
+        fn copy(&mut self, text: &[u8]) -> WlDataSource {
+            self.w.text = text.to_vec();
+            let source = self.manager.create_data_source(&self.queue.handle(), ());
+            source.offer(TEXT.to_owned());
+            self.device.set_selection(Some(&source), 0);
+            source
+        }
+
+        /// The focused Wayland client pastes `mime` from the clipboard.
+        fn paste(&mut self, mime: &str) -> Vec<u8> {
+            let (mut read, write) = UnixStream::pair().unwrap();
+            self.w
+                .clipboard
+                .as_ref()
+                .expect("no clipboard offer")
+                .receive(mime.to_owned(), write.as_fd());
+            self.conn.flush().unwrap();
+            drop(write);
+            self.collect(&mut read)
+        }
+
+        fn collect(&mut self, read: &mut UnixStream) -> Vec<u8> {
+            read.set_nonblocking(true).unwrap();
+            let mut data = Vec::new();
+            let mut chunk = [0; 4096];
+            self.until("the pasted bytes", |_| loop {
+                match read.read(&mut chunk) {
+                    Ok(0) => return true,
+                    Ok(n) => data.extend_from_slice(&chunk[..n]),
+                    Err(_) => return false,
+                }
+            });
+            data
+        }
+
+        /// The X11 client pastes `target` of `selection`; `None` when refused.
+        fn x_paste(&mut self, selection: Atom, target: Atom) -> Option<Vec<u8>> {
+            self.x.request(selection, target);
+            self.until("the X11 paste", |desk| desk.x.converted.is_some());
+            self.x.converted.take().unwrap()
+        }
+    }
+
+    #[test]
+    fn the_clipboard_crosses_between_x11_and_wayland() {
+        let mut desk = Desk::start();
+        let clipboard = desk.x.clipboard;
+        let (targets, utf8) = (desk.x.targets, desk.x.utf8);
+
+        // X11 to Wayland: text and an image type.
+        desk.x.own(clipboard, b"from x11");
+        desk.until("the X11 copy's offer", |desk| {
+            desk.w.clipboard.is_some() && desk.w.mimes.iter().any(|mime| mime == TEXT)
+        });
+        assert_eq!(desk.paste(TEXT), b"from x11");
+        assert_eq!(desk.paste("image/png"), PNG);
+
+        // Wayland to X11: the X11 owner is told it lost the clipboard.
+        let _source = desk.copy(b"from wayland");
+        desk.until("the X11 owner's loss", |desk| desk.x.lost == 1);
+        let offered = desk.x_paste(clipboard, targets).unwrap();
+        assert!(
+            offered
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|atom| u32::from_ne_bytes(*atom) == utf8),
+            "TARGETS lacks UTF8_STRING: {offered:?}"
+        );
+        assert_eq!(
+            desk.x_paste(clipboard, utf8).as_deref(),
+            Some(&b"from wayland"[..])
+        );
+    }
+
+    #[test]
+    fn the_primary_selection_crosses_between_x11_and_wayland() {
+        let mut desk = Desk::start();
+        let primary = Atom::from(AtomEnum::PRIMARY);
+        desk.x.own(primary, b"x11 primary");
+        desk.until("the X11 selection's offer", |desk| desk.w.primary.is_some());
+        let (mut read, write) = UnixStream::pair().unwrap();
+        desk.w
+            .primary
+            .as_ref()
+            .unwrap()
+            .receive(TEXT.to_owned(), write.as_fd());
+        desk.conn.flush().unwrap();
+        drop(write);
+        assert_eq!(desk.collect(&mut read), b"x11 primary");
+
+        desk.w.text = b"wayland primary".to_vec();
+        let source = desk.primary_manager.create_source(&desk.queue.handle(), ());
+        source.offer(TEXT.to_owned());
+        desk.primary_device.set_selection(Some(&source), 0);
+        desk.until("the X11 owner's loss", |desk| desk.x.lost == 1);
+        let utf8 = desk.x.utf8;
+        assert_eq!(
+            desk.x_paste(primary, utf8).as_deref(),
+            Some(&b"wayland primary"[..])
+        );
+    }
+
+    /// Mutter's clipboard manager keeps an X11 application's copy too.
+    #[test]
+    fn an_x11_copy_outlives_its_application() {
+        let mut desk = Desk::start();
+        let clipboard = desk.x.clipboard;
+        desk.x.own(clipboard, b"kept");
+        desk.until("the retained copy", |desk| {
+            desk.session.state.clipboard_manager.finished().is_some()
+        });
+        desk.x = XClient::connect(&desk.session);
+        desk.until("the compositor's take-over", |desk| {
+            desk.w.clipboard.is_some() && desk.w.mimes == [TEXT]
+        });
+        assert_eq!(desk.paste(TEXT), b"kept");
+        // The retained copy pastes into X11 again.
+        let utf8 = desk.x.utf8;
+        assert_eq!(desk.x_paste(clipboard, utf8).as_deref(), Some(&b"kept"[..]));
+    }
+
+    /// Xwayland starts for its first client, often after the first copy.
+    #[test]
+    fn a_copy_made_before_the_server_started_pastes_into_x11() {
+        let mut desk = Desk::start();
+        let xwm = desk.session.state.xwm.take();
+        let _source = desk.copy(b"copied first");
+        desk.until("the copy", |desk| {
+            desk.session.state.clipboard_manager.finished().is_some()
+        });
+        desk.session.state.xwm = xwm;
+        desk.session.state.offer_selections_to_x11();
+        let (clipboard, utf8) = (desk.x.clipboard, desk.x.utf8);
+        // The server takes the offer on another connection than the paste.
+        desk.until("the X server's new owner", |desk| {
+            let owner = desk.x.x.get_selection_owner(clipboard).unwrap();
+            owner.reply().unwrap().owner != NONE
+        });
+        assert_eq!(
+            desk.x_paste(clipboard, utf8).as_deref(),
+            Some(&b"copied first"[..])
+        );
+    }
+
+    /// Xwayland dying in the middle of pastes both ways leaves the
+    /// compositor and its Wayland clients running, and the X11 client's
+    /// copy on the clipboard.
+    #[test]
+    fn a_server_lost_mid_transfer_leaves_the_session_running() {
+        let mut desk = Desk::start();
+        let (clipboard, utf8) = (desk.x.clipboard, desk.x.utf8);
+        // An X11 client waits for a Wayland owner that has not answered.
+        let _source = desk.copy(b"never sent");
+        desk.until("the first copy request", |desk| {
+            desk.session.state.clipboard_manager.finished().is_some()
+        });
+        desk.w.stall = true;
+        desk.x.request(clipboard, utf8);
+        desk.until("the X11 paste's request", |desk| !desk.w.stalled.is_empty());
+        let handle = desk.session.event_loop.handle();
+        assert!(desk.session.state.drop_xwm(&handle));
+        assert!(!desk.session.state.drop_xwm(&handle));
+        // Its answer now has no reader; nothing may call into the X11
+        // window manager, which would panic.
+        desk.w.stalled.clear();
+        for _ in 0..20 {
+            desk.step();
+        }
+        assert!(desk.w.clipboard.is_some(), "the Wayland copy was lost");
+    }
+
+    #[test]
+    fn an_x11_copy_outlives_its_server() {
+        let mut desk = Desk::start();
+        let clipboard = desk.x.clipboard;
+        desk.x.own(clipboard, b"kept");
+        desk.until("the retained copy", |desk| {
+            desk.session.state.clipboard_manager.finished().is_some()
+        });
+        let handle = desk.session.event_loop.handle();
+        desk.session.state.drop_xwm(&handle);
+        desk.until("the compositor's take-over", |desk| {
+            desk.w.clipboard.is_some() && desk.w.mimes == [TEXT]
+        });
+        assert_eq!(desk.paste(TEXT), b"kept");
+    }
+}

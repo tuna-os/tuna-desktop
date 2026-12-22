@@ -378,7 +378,7 @@ mod tests {
 /// The real path: a spawned Xwayland, Smithay's X11 window manager on
 /// this crate's handlers, and an X11 client issuing `XGrabKeyboard`.
 #[cfg(test)]
-mod xwayland_tests {
+pub(crate) mod xwayland_tests {
     use super::*;
     use smithay::{
         input::keyboard::XkbConfig,
@@ -406,19 +406,21 @@ mod xwayland_tests {
 
     const LIMIT: Duration = Duration::from_secs(30);
 
-    struct Session {
+    pub(crate) struct Session {
         // Dropped first: XWayland's drop disconnects (and so ends) the server.
-        event_loop: EventLoop<'static, State>,
-        display: Display<State>,
-        state: State,
+        pub(crate) event_loop: EventLoop<'static, State>,
+        pub(crate) display: Display<State>,
+        pub(crate) state: State,
         x: RustConnection,
         root: u32,
         may_grab: u32,
         _output: GlobalId,
+        /// `:N`, for a test's own X11 clients.
+        pub(crate) display_name: String,
     }
 
     impl Session {
-        fn start() -> Self {
+        pub(crate) fn start() -> Self {
             let display = Display::<State>::new().unwrap();
             let dh = display.handle();
             let mut state = State::new(&dh);
@@ -498,15 +500,16 @@ mod xwayland_tests {
                 root,
                 may_grab,
                 _output: output_global,
+                display_name,
             }
         }
 
-        fn pump(&mut self) {
+        pub(crate) fn pump(&mut self) {
             pump(&mut self.event_loop, &mut self.display, &mut self.state);
             while self.x.poll_for_event().unwrap().is_some() {}
         }
 
-        fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        pub(crate) fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
             let deadline = Instant::now() + LIMIT;
             while !done(self) {
                 assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -634,6 +637,8 @@ mod xwayland_tests {
             .dispatch(Some(Duration::from_millis(5)), state)
             .unwrap();
         display.dispatch_clients(state).unwrap();
+        state.retain_clipboard();
+        state.start_x11_transfers(&event_loop.handle());
         display.flush_clients().unwrap();
     }
 

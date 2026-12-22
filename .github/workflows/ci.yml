@@ -3771,12 +3771,13 @@ jobs:
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
           --meta "capture_commit=$(git rev-parse HEAD)"
-      # V-XWAYLAND / V-PICKER / V-INTROSPECT / V-MULTI-OUTPUT on their own
-      # two-head boot of the same disk: Xwayland's on-demand start for a real
-      # X11 GTK client, Nautilus file chooser parenting from real X11 and
-      # Wayland GTK callers, Introspect ScreenSize and the top bar across
-      # virtio-gpu hotplug/rotation/unplug with a window on the unplugged
-      # output, Flatpak sandbox identity through xdg-desktop-portal-gnome, and
+      # V-XWAYLAND / V-X11-* / V-PICKER / V-INTROSPECT / V-MULTI-OUTPUT on
+      # their own two-head boot of the same disk: Xwayland's on-demand start
+      # for a real X11 GTK client, an X11 app's resize, dialog, clipboard and
+      # capture, Nautilus file chooser parenting from real X11 and Wayland GTK
+      # callers, Introspect ScreenSize and the top bar across virtio-gpu
+      # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
+      # sandbox identity through xdg-desktop-portal-gnome, and
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: matrix.profile == 'lifecycle'

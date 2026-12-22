@@ -117,7 +117,17 @@ handed to the X server instead and dismisses the menu, as on an X server.
 Presses on the shell's own surfaces stay the shell's: a menu stays open
 through a click on the top bar, as in GNOME.
 
-`scripts/tuna-gtk-shell-proof` gates all of this in the nested session
+The clipboard and the primary selection cross between X11 and Wayland clients
+both ways, as Mutter's `meta-x11-selection.c` bridges them
+(`crates/compositor/src/x11_selection.rs`). The side that copied keeps the
+data; it moves when the other side pastes. A copy made before Xwayland started
+is offered to it once it runs. An X11 application's copy is retained when the
+application or Xwayland itself goes away, like a Wayland client's, and reaches
+the clipboard history and RemoteDesktop sessions. X11 clients may read a
+selection without the keyboard focus, as under Mutter. A paste cut off by the
+loss of Xwayland ends without data; the session and its native clients go on.
+
+`scripts/tuna-gtk-shell-proof` gates all of this but the selections in the nested session
 (`G-X11-FRAME`, `G-X11-FRAME-ACTIONS`, `G-X11-FRAME-CSD`,
 `G-X11-FRAME-RECOVERY`, `G-X11-MENU`, `G-X11-TOOLTIP`, and the frames
 client's part of `G-X11-DEMAND` and `G-X11-RESTART`); `--x11-frames-only`
