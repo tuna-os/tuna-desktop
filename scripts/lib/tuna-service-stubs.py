@@ -196,9 +196,8 @@ XML = """
   </interface>
   <interface name="org.freedesktop.Accounts.User">
     <property name="UserName" type="s" access="read"/>
-    <property name="RealName" type="s" access="readwrite"/>
-    <property name="IconFile" type="s" access="readwrite"/>
-    <signal name="Changed"/>
+    <property name="RealName" type="s" access="read"/>
+    <property name="IconFile" type="s" access="read"/>
   </interface>
   <interface name="org.freedesktop.PolicyKit1.Authority">
     <method name="RegisterAuthenticationAgent">
@@ -283,7 +282,6 @@ SESSIONS = [
 # path, user, real name
 ACCOUNTS = [
     ("/org/freedesktop/Accounts/User" + str(os.getuid()), ME, "Proof Person"),
-    ("/org/freedesktop/Accounts/User1001", "alice", ""),
     ("/org/freedesktop/Accounts/User1002", "bob", "Bob Builder"),
 ]
 
@@ -690,8 +688,6 @@ def set_property(c, sender, path, iface, prop, value):
                 fh.write(f"{time.time():.3f} WwanEnabled {str(value.unpack()).lower()}\n")
     c.emit_signal(None, path, "org.freedesktop.DBus.Properties", "PropertiesChanged",
                   GLib.Variant("(sa{sv}as)", (iface, {prop: value}, [])))
-    if iface == "org.freedesktop.Accounts.User":
-        c.emit_signal(None, path, iface, "Changed", None)
     return True
 
 

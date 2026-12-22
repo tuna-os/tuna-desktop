@@ -796,7 +796,7 @@ MEDIA_KEYS = "org.gnome.SettingsDaemon.MediaKeys"
 # shell's EndSessionDialog. Method returns are matched to their calls by
 # (destination, reply_serial) because the replier's unique name is not
 # known when the monitor starts.
-END_SESSION_METHODS = ("Suspend", "Reboot", "Shutdown", "Logout")
+END_SESSION_METHODS = ("Reboot", "Shutdown", "Logout")
 POWER_BUTTON_SESSION_RULES = (
     "type='method_call',interface='org.gnome.Shell',member='GrabAccelerators'",
     "type='method_return'",
@@ -1210,13 +1210,29 @@ END_SESSION_CLIENT_STATE = pathlib.Path("/run/tuna-vm-end-session-client.json")
 END_SESSION_CLIENT_LOG = pathlib.Path(RUNTIME, "tuna-vm-end-session-client.log")
 
 
+def read_real_name(user_path):
+    return json.loads(call("busctl", "--system", "--json=short", "get-property", "org.freedesktop.Accounts",
+                           user_path, "org.freedesktop.Accounts.User", "RealName"))["data"]
+
+
+def set_real_name(user_path, name):
+    """Return only once AccountsService itself reports `name`, so what the
+    lane reads next is judged against the new record, never the old one."""
+    call("busctl", "--system", "call", "org.freedesktop.Accounts", user_path,
+         "org.freedesktop.Accounts.User", "SetRealName", "s", name)
+    deadline = time.monotonic() + 5
+    while read_real_name(user_path) != name:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("AccountsService never reported the RealName it accepted")
+        time.sleep(0.1)
+
+
 def accounts_realname(mode):
     """Set or restore the fixture user's real AccountsService RealName."""
     if mode == "restore":
         if ACCOUNTS_REALNAME_STATE.exists():
             saved = json.loads(ACCOUNTS_REALNAME_STATE.read_text())
-            call("busctl", "--system", "call", "org.freedesktop.Accounts", saved["path"],
-                 "org.freedesktop.Accounts.User", "SetRealName", "s", saved["real_name"])
+            set_real_name(saved["path"], saved["real_name"])
             ACCOUNTS_REALNAME_STATE.unlink()
         return {"mode": "restore"}
     if mode not in ACCOUNTS_REALNAME_MODES:
@@ -1225,12 +1241,9 @@ def accounts_realname(mode):
                                  "/org/freedesktop/Accounts", "org.freedesktop.Accounts",
                                  "FindUserByName", "s", OWNER.pw_name))[1]
     if not ACCOUNTS_REALNAME_STATE.exists():
-        original = json.loads(call("busctl", "--system", "--json=short", "get-property",
-                                   "org.freedesktop.Accounts", user_path,
-                                   "org.freedesktop.Accounts.User", "RealName"))["data"]
+        original = read_real_name(user_path)
         ACCOUNTS_REALNAME_STATE.write_text(json.dumps({"path": user_path, "real_name": original}))
-    call("busctl", "--system", "call", "org.freedesktop.Accounts", user_path,
-         "org.freedesktop.Accounts.User", "SetRealName", "s", ACCOUNTS_REALNAME_MODES[mode])
+    set_real_name(user_path, ACCOUNTS_REALNAME_MODES[mode])
     return {"mode": mode}
 
 
