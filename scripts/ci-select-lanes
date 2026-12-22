@@ -498,6 +498,9 @@ OWNED = [
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     ("scripts/tuna-app-content", ["desktop-proofs"]),
     ("scripts/tuna-scroll-proof", ["desktop-proofs"]),
+    # The agent-driven session, its proof and the MCP server it drives live.
+    ("scripts/tuna-agent*", ["desktop-proofs"]),
+    ("scripts/lib/tuna_agent/*", ["desktop-proofs"]),
     ("scripts/tuna-drm-smoke", ["drm-smoke"]),
     # G-SCROLL-PARITY, run by the drm-smoke job after tuna-drm-smoke.
     ("scripts/tuna-scroll-parity-proof", ["drm-smoke"]),

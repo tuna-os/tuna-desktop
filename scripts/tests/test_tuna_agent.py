@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""scripts/lib/tuna_agent without a display: targets, geometry and the MCP server.
+
+scripts/tuna-agent-proof covers the live session.
+"""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from tuna_agent import AgentError, Desktop, Session, mcp  # noqa: E402
+from tuna_agent.a11y import Node, Tree  # noqa: E402
+from tuna_agent.session import process_start  # noqa: E402
+
+
+def node(parent, role, name="", extents=None, states=("showing", "visible", "sensitive"), path=None):
+    made = Node(":1.1", path or f"/{role}/{name}/{id(parent)}", parent)
+    made.role, made.name, made.extents, made.states = role, name, extents, set(states)
+    made.app = parent.app if parent and parent.app else (made if role == "application" else None)
+    if parent:
+        parent.children.append(made)
+    return made
+
+
+class FakeSession:
+    def __init__(self, directory, scale=1.0, **state):
+        self.dir, self.size, self.record = Path(directory), (1280, 800), {"scale": scale}
+        self.sent = []
+        self.doc = {"windows": [{"id": 1, "app_id": "org.test.App", "rect": [100, 50, 400, 300],
+                                 "parent_window_id": None, "popups": [], "workspace": 0}],
+                    "layers": [], "previews": [], "minimized": [], "focused": 1,
+                    "focused_app_id": "org.test.App", "overview_open": False, "locked": False,
+                    "active_workspace": 0, "rendered_frames": 1, **state}
+
+    def state(self):
+        return self.doc
+
+    def require_alive(self):
+        pass
+
+    def alive(self):
+        return True
+
+    def run(self, argv, **_):
+        self.sent.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+
+class FakeTree:
+    def __init__(self, root):
+        self.root, self.activated = root, []
+
+    def read(self, only=None):
+        return self.root
+
+    def text(self, _):
+        return "typed"
+
+    def actions(self, _):
+        return ["click"]
+
+    def activate(self, target):
+        self.activated.append(target.name)
+        return True
+
+
+class Targets(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = node(None, "desktop frame")
+        self.window = node(node(self.root, "application", "app"), "window", "Main", (0, 0, 400, 300))
+        self.save = node(self.window, "button", "Save", (20, 10, 80, 30))
+        node(self.save, "label", "Save", (30, 15, 40, 20))
+        node(self.window, "button", "Save As", (120, 10, 80, 30))
+        self.desktop = self.make(temporary.name)
+
+    def make(self, directory, **options):
+        desktop = Desktop(FakeSession(directory, **options))
+        desktop._tree = FakeTree(self.root)
+        desktop.settle = lambda *_: True
+        return desktop
+
+    def moves(self, desktop=None):
+        return [tuple(a[2:]) for a in (desktop or self.desktop).session.sent if a[1] == "mousemove"]
+
+    def test_exact_name_wins_and_a_button_beats_its_own_label(self):
+        self.assertIs(self.desktop.resolve("Save"), self.save)
+        self.assertIs(self.desktop.resolve("button:save"), self.save)
+
+    def test_an_ambiguous_target_is_refused_with_the_candidates(self):
+        with self.assertRaisesRegex(AgentError, r"matches 2 nodes(.|\n)*Save As"):
+            self.desktop.resolve("button:Sav", timeout=0)
+
+    def test_a_missing_target_says_what_to_do(self):
+        with self.assertRaisesRegex(AgentError, "`snapshot` lists"):
+            self.desktop.resolve("button:Nope", timeout=0)
+
+    def test_click_lands_in_the_middle_of_the_widget_on_screen(self):
+        self.desktop.click("button:Save")
+        self.assertEqual(self.moves(), [("160", "75")])
+
+    def test_clicks_are_in_pixels_on_a_scaled_screen(self):
+        desktop = self.make(self.desktop.session.dir, scale=1.5)
+        desktop.click("button:Save")
+        self.assertEqual(self.moves(desktop), [("240", "112")])
+
+    def test_snapshot_refs_resolve_to_the_same_node_and_expire(self):
+        text = self.desktop.snapshot()
+        self.assertIn('- button "Save" [ref=e2]', text)
+        self.assertIn("at 100,50 400x300", text)
+        self.assertIs(self.desktop.resolve("e2"), self.save)
+        self.save.states.discard("showing")
+        with self.assertRaisesRegex(AgentError, "no longer on"):
+            self.desktop.resolve("e2")
+
+    def test_a_disabled_control_is_not_clicked(self):
+        self.save.states.discard("sensitive")
+        with self.assertRaisesRegex(AgentError, "is disabled"):
+            self.desktop.click("button:Save")
+        self.assertEqual(self.moves(), [])
+
+    def test_a_window_behind_the_overview_is_not_clicked(self):
+        self.desktop.session.doc["overview_open"] = True
+        with self.assertRaisesRegex(AgentError, "behind the overview"):
+            self.desktop.click("button:Save")
+
+    def test_a_covered_control_uses_its_action_unless_the_pointer_is_required(self):
+        self.save.interfaces = {"Action"}
+        self.desktop.session.doc["windows"].append(
+            {"id": 2, "app_id": "org.other", "rect": [100, 50, 200, 200], "parent_window_id": None,
+             "popups": [], "workspace": 0})
+        self.desktop.session.doc["focused"] = 2
+        with self.assertRaisesRegex(AgentError, "cannot be reached with the pointer"):
+            self.desktop.click("button:Save", pointer=True)
+        self.assertIn("accessibility action", self.desktop.click("button:Save"))
+        self.assertEqual(self.desktop.tree.activated, ["Save"])
+
+    def test_a_popover_reported_at_its_button_is_found_where_the_compositor_put_it(self):
+        self.desktop.session.doc["windows"][0]["popups"] = [{"rect": [200, 90, 200, 150]}]
+        for left, top in ((300, 0), (94, 34)):  # GTK 4.14's and 4.22's answers
+            popover = node(self.window, "generic", "", (left, top, 212, 162))
+            node(popover, "button", "Item", (left + 60, top + 50, 80, 40))
+            self.desktop.session.sent.clear()
+            self.desktop.click("button:Item")
+            (x, y), = self.moves()
+            self.window.children.remove(popover)
+            self.assertTrue(260 <= int(x) <= 328 and 138 <= int(y) <= 172, (left, x, y))
+
+    def test_points_outside_the_screen_are_refused(self):
+        with self.assertRaisesRegex(AgentError, "outside the 1280x800 screen"):
+            self.desktop.click("1280,10")
+
+    def test_typing_refuses_what_a_us_keyboard_lacks(self):
+        with self.assertRaisesRegex(AgentError, "use fill"):
+            self.desktop.type("é")
+
+
+class Geometry(unittest.TestCase):
+    def test_lost_padding_widens_the_range_and_a_stack_page_is_corrected(self):
+        window = node(node(None, "application", "app"), "window", "W", (0, 0, 100, 100))
+        box = node(window, "group", "", (0, 0, 100, 40))
+        self.assertEqual(node(box, "button", "B", (0, 0, 80, 40)).offset_range(), ((0, 10), (0, 30)))
+        outer = node(node(None, "application", "app"), "window", "W", (0, 0, 100, 100))
+        page = node(outer, "tab panel", "", (0, 12, 100, 88))
+        inner = node(page, "group", "", (0, 24, 100, 88))
+        self.assertEqual(node(inner, "button", "B", (0, 24, 100, 88)).offset_range()[1], (-12, -12))
+
+
+class Reading(unittest.TestCase):
+    def test_a_window_with_its_applications_role_is_read_as_a_window(self):
+        """GTK 4.14; filtering by application once dropped every window."""
+        known = {"/root": ("desktop frame", "", ["/app"]), "/app": ("application", "shell", ["/win"]),
+                 "/win": ("application", "Top Bar", ["/button"]), "/button": ("button", "System", [])}
+
+        class Variants:
+            Variant = staticmethod(lambda *_: None)
+
+        def batch(calls):
+            replies = []
+            for target, _, method, _ in calls:
+                role, name, children = known.get(target.path, known["/root"])
+                replies.append({"GetRoleName": (role,), "GetAll": ({"Name": name},),
+                                "GetState": ([1 << 25, 0],), "GetExtents": ((0, 0, 10, 10),),
+                                "GetInterfaces": ([],),
+                                "GetChildren": ([(":1.1", c) for c in children],)}[method])
+            return replies
+
+        tree = Tree.__new__(Tree)
+        tree.GLib, tree.batch = Variants, batch
+        found = {n.name: n for n in tree.read("shell").walk()}
+        self.assertEqual(found["Top Bar"].role, "window")
+        self.assertIs(found["System"].toplevel, found["Top Bar"])
+        self.assertEqual(found["System"].app.name, "shell")
+
+
+class Sessions(unittest.TestCase):
+    def test_an_exited_child_nobody_reaped_counts_as_gone(self):
+        child = subprocess.Popen(["true"])
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        self.assertIsNone(process_start(child.pid))
+        child.wait()
+        self.assertIsNotNone(process_start(os.getpid()))
+
+    def test_names_cannot_leave_the_state_directory(self):
+        for name in ("../x", "a/b", "", ".."):
+            with self.assertRaises(AgentError, msg=name):
+                Session.directory(name)
+
+
+class Server(unittest.TestCase):
+    def ask(self, method, **params):
+        return mcp.Server("none").handle({"jsonrpc": "2.0", "id": 1, "method": method,
+                                          "params": params})
+
+    def test_handshake_echoes_a_known_version_and_offers_the_newest_otherwise(self):
+        self.assertEqual(self.ask("initialize", protocolVersion="2025-06-18")["result"]
+                         ["protocolVersion"], "2025-06-18")
+        self.assertEqual(self.ask("initialize", protocolVersion="1999-01-01")["result"]
+                         ["protocolVersion"], mcp.VERSIONS[-1])
+
+    def test_every_tool_is_listed_with_a_closed_schema(self):
+        tools = self.ask("tools/list")["result"]["tools"]
+        self.assertEqual(len({t["name"] for t in tools}), len(mcp.TOOLS))
+        for listed in tools:
+            schema = listed["inputSchema"]
+            self.assertLessEqual(set(schema["required"]), set(schema["properties"]))
+            self.assertIs(schema["additionalProperties"], False)
+            self.assertNotIn("call", listed)
+
+    def test_every_action_accepts_the_arguments_its_schema_offers(self):
+        import inspect
+        for method in ("snapshot", "click", "hover", "drag", "scroll", "fill", "type", "key",
+                       "wait", "logs"):
+            entry = next(t for t in mcp.TOOLS if t["name"] == f"desktop_{method}")
+            self.assertLessEqual(set(entry["inputSchema"]["properties"]),
+                                 set(inspect.signature(getattr(Desktop, method)).parameters), method)
+
+    def test_bad_calls_are_errors_the_agent_can_read(self):
+        self.assertEqual(self.ask("tools/call", name="nope")["error"]["code"], -32602)
+        self.assertEqual(self.ask("resources/list")["error"]["code"], -32601)
+        reply = self.ask("tools/call", name="desktop_click", arguments={"zzz": 1})["result"]
+        self.assertTrue(reply["isError"])
+        self.assertIn("unknown argument zzz; missing argument target", reply["content"][0]["text"])
+
+    def test_no_session_is_reported_with_the_command_that_starts_one(self):
+        with tempfile.TemporaryDirectory() as home, \
+                mock.patch.dict(os.environ, {"TUNA_AGENT_HOME": home}):
+            reply = self.ask("tools/call", name="desktop_snapshot")["result"]
+        self.assertTrue(reply["isError"])
+        self.assertIn("tuna-agent start", reply["content"][0]["text"])
+
+    def test_the_loop_answers_requests_and_survives_garbage(self):
+        out = io.StringIO()
+        lines = 'nonsense\n\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n' \
+                '{"jsonrpc":"2.0","id":7,"method":"ping"}\n'
+        with mock.patch("sys.stdin", io.StringIO(lines)), redirect_stdout(out):
+            mcp.main("none")
+        first, second = map(json.loads, out.getvalue().splitlines())
+        self.assertEqual(first["error"]["code"], -32700)
+        self.assertEqual(second, {"jsonrpc": "2.0", "id": 7, "result": {}})
+
+
+if __name__ == "__main__":
+    unittest.main()
