@@ -226,8 +226,10 @@ slot still reorder.
 The order is kept by app id, one entry per window, in
 `$XDG_STATE_HOME/tuna/mosaic-order.json` (at most 64 entries). When a
 window of a remembered app opens, in this session or a later one, it takes
-its place in that order. Every other window joins at the end. Nothing is
-stored until the user drops a window on a slot.
+a free place of that app in the order: one whose window closed, or that has
+not reopened yet. A minimized or maximized window keeps its place. Windows on
+other workspaces and outputs do not use up the places here. Every other window
+joins at the end. Nothing is stored until the user drops a window on a slot.
 
 #### Logs and state
 

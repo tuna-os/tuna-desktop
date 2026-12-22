@@ -1,11 +1,13 @@
 //! The order the user gave Mosaic's windows, kept across relaunches
 //! (#2033): the app ids of the windows arranged by hand, in layout order,
-//! once per window. A window of a remembered app takes its place in that
-//! order when it opens; every other window joins at the end, in open order.
+//! one entry per window. A window of a remembered app takes a free entry,
+//! and its place in that order, when it opens; every other window joins at
+//! the end, in open order. An entry is free again once its window closes.
 //!
 //! The store is `$XDG_STATE_HOME/tuna/mosaic-order.json`, private and
 //! written atomically, at most [`MAX_APPS`] entries.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
@@ -20,10 +22,23 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 /// Store format.
 const FORMAT_VERSION: i64 = 1;
 
+/// One window's place in the order.
+#[derive(Debug)]
+struct Entry {
+    /// Names the entry while the order around it changes.
+    key: u64,
+    app: String,
+}
+
 /// The remembered order, and where it is kept.
 #[derive(Debug, Default)]
 pub(super) struct SavedOrder {
-    apps: Vec<String>,
+    entries: Vec<Entry>,
+    /// The key of the next new entry.
+    next_key: u64,
+    /// The entry each open window has, by window id. Windows of one app on
+    /// different workspaces may share an entry.
+    held: HashMap<u64, u64>,
     path: Option<PathBuf>,
     /// The write under way: it syncs the disk, so not on the event loop.
     saving: Option<JoinHandle<()>>,
@@ -40,36 +55,74 @@ impl SavedOrder {
             );
             Vec::new()
         });
-        Self {
-            apps,
-            path: Some(path),
-            saving: None,
+        let mut order = Self::default();
+        order.entries = apps.into_iter().map(|app| order.entry(app)).collect();
+        order.path = Some(path);
+        order
+    }
+
+    fn entry(&mut self, app: String) -> Entry {
+        self.next_key += 1;
+        Entry {
+            key: self.next_key,
+            app,
         }
     }
 
-    /// Where the `nth` window (from 0) of `app` goes, if remembered.
-    pub(super) fn rank(&self, app: &str, nth: usize) -> Option<usize> {
-        self.apps
-            .iter()
-            .enumerate()
-            .filter(|(_, saved)| *saved == app)
-            .nth(nth)
-            .map(|(rank, _)| rank)
+    /// Give the newly opened `window` of `app` the first entry of its app
+    /// that no open window has, else the first that none of the windows
+    /// arranged with it (`beside`) has. Without one it has no place.
+    pub(super) fn take(&mut self, window: u64, app: &str, beside: impl Fn(u64) -> bool) {
+        let free = |among: &dyn Fn(u64) -> bool| {
+            self.entries
+                .iter()
+                .filter(|entry| entry.app == app)
+                .map(|entry| entry.key)
+                .find(|key| !self.held.iter().any(|(id, held)| held == key && among(*id)))
+        };
+        if let Some(key) = free(&|_| true).or_else(|| free(&beside)) {
+            self.held.insert(window, key);
+        }
     }
 
-    /// Remember `arranged`, the apps of the windows just arranged in their
-    /// order, ahead of the apps that were not part of it.
-    pub(super) fn remember(&mut self, arranged: Vec<String>) {
-        let mut rest = std::mem::take(&mut self.apps);
-        self.apps = arranged;
-        self.apps.retain(|app| valid(app));
-        for app in &self.apps {
-            if let Some(at) = rest.iter().position(|old| old == app) {
-                rest.remove(at);
+    /// The place of `window` in the order, if it has one.
+    pub(super) fn rank(&self, window: u64) -> Option<usize> {
+        let key = self.held.get(&window)?;
+        self.entries.iter().position(|entry| entry.key == *key)
+    }
+
+    /// Free the entries of the windows that are not `open` any more.
+    pub(super) fn retain_windows(&mut self, open: impl Fn(u64) -> bool) {
+        self.held.retain(|window, _| open(*window));
+    }
+
+    /// Remember `arranged`, the windows of the workspace just arranged and
+    /// their apps, in their order, ahead of the other entries. Each keeps
+    /// its own entry, else takes a free one of its app, else gets a new
+    /// one; an entry a window elsewhere has too stays that window's.
+    pub(super) fn remember(&mut self, arranged: Vec<(u64, String)>) {
+        let mut rest = std::mem::take(&mut self.entries);
+        for (window, app) in arranged {
+            let own = self.held.remove(&window);
+            if !valid(&app) {
+                continue;
             }
+            let free = |entry: &Entry| {
+                entry.app == app && !self.held.values().any(|held| *held == entry.key)
+            };
+            let at = rest
+                .iter()
+                .position(|entry| Some(entry.key) == own && free(entry))
+                .or_else(|| rest.iter().position(free));
+            let entry = match at {
+                Some(at) => rest.remove(at),
+                None => self.entry(app),
+            };
+            self.held.insert(window, entry.key);
+            self.entries.push(entry);
         }
-        self.apps.append(&mut rest);
-        self.apps.truncate(MAX_APPS);
+        self.entries.append(&mut rest);
+        self.entries.truncate(MAX_APPS);
         self.save();
     }
 
@@ -79,10 +132,8 @@ impl SavedOrder {
         };
         // One write at a time, so the newest order is the one left.
         self.finish();
-        let text = format!(
-            "{}\n",
-            json!({"version": FORMAT_VERSION, "apps": self.apps})
-        );
+        let apps: Vec<&str> = self.entries.iter().map(|e| e.app.as_str()).collect();
+        let text = format!("{}\n", json!({"version": FORMAT_VERSION, "apps": apps}));
         let write = move || {
             if let Err(error) = crate::xdg_session::write_atomic(&path, text.as_bytes()) {
                 eprintln!(
@@ -161,20 +212,67 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
+    fn saved(order: &SavedOrder) -> Vec<String> {
+        order.entries.iter().map(|e| e.app.clone()).collect()
+    }
+
+    fn arranged(windows: &[(u64, &str)]) -> Vec<(u64, String)> {
+        windows
+            .iter()
+            .map(|(id, app)| (*id, (*app).to_owned()))
+            .collect()
+    }
+
     #[test]
     fn mosaic_order_ranks_each_window_of_an_app() {
         let mut order = SavedOrder::default();
-        order.remember(apps(&["term", "edit", "term"]));
-        assert_eq!(order.rank("term", 0), Some(0));
-        assert_eq!(order.rank("term", 1), Some(2));
-        assert_eq!(order.rank("term", 2), None);
-        assert_eq!(order.rank("web", 0), None);
+        order.remember(arranged(&[(1, "term"), (2, "edit"), (3, "term")]));
+        assert_eq!([1, 2, 3].map(|id| order.rank(id)), [0, 1, 2].map(Some));
 
-        // The newest arrangement leads; apps outside it are kept.
-        order.remember(apps(&["web", "edit"]));
-        assert_eq!(order.apps, apps(&["web", "edit", "term", "term"]));
-        order.remember((0..100).map(|n| n.to_string()).collect());
-        assert_eq!(order.apps.len(), MAX_APPS);
+        // The place a closed window left, whichever it is.
+        for closed in [1, 3] {
+            let place = order.rank(closed);
+            order.retain_windows(|id| id != closed);
+            assert_eq!(order.rank(closed), None);
+            order.take(closed, "term", |_| true);
+            assert_eq!(order.rank(closed), place);
+        }
+        // None is left for a third window, nor for another app's.
+        order.take(4, "term", |_| true);
+        order.take(5, "web", |_| true);
+        assert_eq!((order.rank(4), order.rank(5)), (None, None));
+        // On another workspace it shares one.
+        order.take(4, "term", |_| false);
+        assert_eq!(order.rank(4), Some(0));
+    }
+
+    #[test]
+    fn mosaic_order_remembers_one_entry_per_window() {
+        let mut order = SavedOrder::default();
+        order.remember(arranged(&[(1, "term"), (2, "edit"), (3, "term")]));
+
+        // The newest arrangement leads; windows outside it keep theirs.
+        order.remember(arranged(&[(4, "web"), (3, "term")]));
+        assert_eq!(saved(&order), apps(&["web", "term", "term", "edit"]));
+        assert_eq!(
+            [4, 3, 1, 2].map(|id| order.rank(id)),
+            [0, 1, 2, 3].map(Some)
+        );
+
+        // A shared entry stays with the window elsewhere.
+        order.take(5, "edit", |_| false);
+        assert_eq!(order.rank(5), order.rank(2));
+        order.remember(arranged(&[(5, "edit")]));
+        assert_eq!((order.rank(5), order.rank(2)), (Some(0), Some(4)));
+
+        // A free one is used again.
+        order.retain_windows(|id| id != 5);
+        order.remember(arranged(&[(6, "edit")]));
+        assert_eq!(order.entries.len(), 5);
+
+        order.remember((10..110).map(|id| (id, id.to_string())).collect());
+        assert_eq!(order.entries.len(), MAX_APPS);
+        assert_eq!((order.rank(10), order.rank(109)), (Some(0), None));
     }
 
     #[test]
@@ -182,11 +280,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tuna/mosaic-order.json");
         let mut order = SavedOrder::attach(path.clone());
-        order.remember(apps(&["old"]));
-        order.remember(apps(&["b", "", "a"]));
+        order.remember(arranged(&[(1, "old")]));
+        order.remember(arranged(&[(2, "b"), (3, ""), (4, "a")]));
         drop(order);
         assert_eq!(
-            SavedOrder::attach(path.clone()).apps,
+            saved(&SavedOrder::attach(path.clone())),
             apps(&["b", "a", "old"])
         );
         for bad in [
@@ -196,7 +294,8 @@ mod tests {
             r#"{"version":1}"#,
         ] {
             std::fs::write(&path, bad).unwrap();
-            assert!(SavedOrder::attach(path.clone()).apps.is_empty(), "{bad}");
+            let order = SavedOrder::attach(path.clone());
+            assert!(order.entries.is_empty(), "{bad}");
         }
     }
 }

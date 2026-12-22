@@ -954,6 +954,31 @@ mod tests {
     }
 
     #[test]
+    fn a_drop_that_would_push_a_tiled_window_out_is_refused() {
+        let sizes = [
+            (131, 594),
+            (711, 222),
+            (466, 306),
+            (852, 387),
+            (241, 164),
+            (175, 230),
+            (350, 344),
+        ];
+        let tiles: Vec<Tile> = (1..)
+            .zip(sizes)
+            .map(|(id, (w, h))| tile(id, w, h))
+            .collect();
+        // Both windows are tiled, and only the fourth is not.
+        assert_eq!(checked(WORK, &tiles).overflow, vec![4]);
+        // In the order this drop gives, another one overflows.
+        let moved: Vec<Tile> = [6, 1, 2, 3, 5, 7, 4]
+            .map(|id: usize| tiles[id - 1])
+            .to_vec();
+        assert_ne!(checked(WORK, &moved).overflow, vec![4]);
+        assert_eq!(drop_order(WORK, &tiles, 6, 1), None);
+    }
+
+    #[test]
     fn validate_rejects_bad_layouts() {
         let tiles = [tile(1, 100, 100), tile(2, 100, 100)];
         let overlap = Layout {
