@@ -2640,7 +2640,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          factory_commit=01d74f3c354fe8219ccf21acd4122273b6984588
+          factory_commit=9883240df2616f88cfc27974087a829b5eb79a43
           factory=$(mktemp -d "$RUNNER_TEMP/orca-factory.XXXXXX")
           artifacts="$GITHUB_WORKSPACE/orca-speech-artifacts"
           mkdir -p "$artifacts"
