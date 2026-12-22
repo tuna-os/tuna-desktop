@@ -2387,6 +2387,46 @@ mod explicit_sync {
         pump(&mut comp, &mut manager, &mut peer);
         assert_eq!(error(&peer), None);
     }
+
+    /// A recreated syncobj surface is the surface's one object, as the
+    /// first was: another beside it is `surface_exists`.
+    #[test]
+    fn a_second_syncobj_surface_after_a_recreated_one_is_surface_exists() {
+        let (mut comp, mut manager) = compositor();
+        let (mut peer, syncobj, surface) = syncobj_client(&mut comp, &mut manager);
+        syncobj.get_surface(&surface, &peer.qh(), ()).destroy();
+        let _again = syncobj.get_surface(&surface, &peer.qh(), ());
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(error(&peer), None);
+        syncobj.get_surface(&surface, &peer.qh(), ());
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(
+            error(&peer),
+            Some((
+                "wp_linux_drm_syncobj_manager_v1".into(),
+                wp_linux_drm_syncobj_manager_v1::Error::SurfaceExists as u32
+            ))
+        );
+    }
+
+    /// Commits are checked under a recreated syncobj surface too.
+    #[test]
+    fn a_dmabuf_without_points_on_a_recreated_syncobj_surface_is_no_acquire_point() {
+        let (mut comp, mut manager) = compositor();
+        let (mut peer, syncobj, surface) = syncobj_client(&mut comp, &mut manager);
+        syncobj.get_surface(&surface, &peer.qh(), ()).destroy();
+        let _again = syncobj.get_surface(&surface, &peer.qh(), ());
+        surface.attach(Some(&dmabuf_buffer(&peer)), 0, 0);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut peer);
+        assert_eq!(
+            error(&peer),
+            Some((
+                "wp_linux_drm_syncobj_surface_v1".into(),
+                wp_linux_drm_syncobj_surface_v1::Error::NoAcquirePoint as u32
+            ))
+        );
+    }
 }
 
 // xdg_toplevel_drag_v1 (#364, #588): Mutter 51's meta-wayland-toplevel-drag.c.
