@@ -147,7 +147,7 @@ struct ManagedWindow {
     minimized: bool,
     /// niri's windowed fullscreen: the client is told it is fullscreen
     /// while the window stays a [`WindowLayout::Strip`] column. Only ever
-    /// set on such a column.
+    /// set on such a column: [`Self::set_layout`] ends it with the layout.
     windowed_fullscreen: bool,
     /// Always on Top: stacked above every window without it.
     above: bool,
@@ -168,6 +168,16 @@ struct ManagedWindow {
     /// Verified app id from the client's `wp_security_context_v1` context,
     /// read at map time; `None` for host and X11 windows (#1686).
     security_app_id: Option<String>,
+}
+
+impl ManagedWindow {
+    /// Change the presentation layout. Every change goes through here, so
+    /// that windowed fullscreen ends however a window stops being a strip
+    /// column.
+    fn set_layout(&mut self, layout: WindowLayout) {
+        self.layout = layout;
+        self.windowed_fullscreen &= layout == WindowLayout::Strip;
+    }
 }
 
 /// Compositor-side presentation layout (002 window actions).
@@ -1743,7 +1753,7 @@ impl WindowManager {
             if window.layout != WindowLayout::Strip {
                 continue;
             }
-            window.layout = WindowLayout::Floating;
+            window.set_layout(WindowLayout::Floating);
             if let Some(restore) = window.restore {
                 window.geometry.size = restore.size;
             }
@@ -3471,7 +3481,7 @@ impl WindowManager {
         let area = Self::work_area(state);
         if let Some(window) = self.windows.get_mut(&id) {
             window.restore = Some(window.geometry);
-            window.layout = WindowLayout::Maximized;
+            window.set_layout(WindowLayout::Maximized);
             window.geometry = area;
             eprintln!("tuna-compositor: window {id} auto-maximized");
         }
@@ -8372,9 +8382,8 @@ impl WindowManager {
             if let Some(restore) = window.restore.take() {
                 window.geometry = restore;
             }
-            window.layout = WindowLayout::Floating;
+            window.set_layout(WindowLayout::Floating);
             window.restore = None;
-            window.windowed_fullscreen = false;
             // Never placed floating (opened in scroll mode before its
             // first commit): a Wayland client picks its own
             // size from an empty configure and is placed at it, instead
@@ -10419,9 +10428,10 @@ impl WindowManager {
     /// niri's windowed fullscreen: tell `id`'s client it is fullscreen
     /// (or no longer) while the window stays the scroll-mode column it is,
     /// for sharing a presentation or video in a window. A column covering
-    /// its output returns to the strip first. Leaving scroll mode, real
-    /// fullscreen and the client's own unfullscreen request end it. False
-    /// for a window that is no strip column.
+    /// its output returns to the strip first. Leaving the strip (scroll
+    /// mode ending, the column becoming a dialog), real fullscreen and the
+    /// client's own unfullscreen request end it. False for a window that
+    /// is no strip column.
     pub fn set_windowed_fullscreen(&mut self, state: &mut State, id: u64, on: bool) -> bool {
         let Some(window) = self.windows.get_mut(&id).filter(|window| {
             matches!(
@@ -10605,7 +10615,7 @@ impl WindowManager {
         }
         let old = window.geometry;
         let only_changes = only_changes && window.layout == layout;
-        window.layout = layout;
+        window.set_layout(layout);
         window.geometry = area;
         self.configure_with(id, self.model.focused() == Some(id), only_changes);
         if !only_changes || old.size != area.size {

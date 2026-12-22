@@ -4576,6 +4576,84 @@ fn scroll_windowed_fullscreen_tells_the_client_and_keeps_the_column() {
         .set_windowed_fullscreen(&mut f.comp.state, 999, true));
 }
 
+/// B as a windowed fullscreen column whose client then named A its parent;
+/// the strip has not followed the change yet.
+fn windowed_fullscreen_column_gaining_a_parent() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f
+        .manager
+        .set_windowed_fullscreen(&mut f.comp.state, f.id_b, true));
+    sync_three(&mut f);
+    assert!(has_state(f.client_b.configure_states.last().unwrap(), 2));
+    // The fixture's clients are separate connections, so set the parent
+    // as an xdg-foreign import would.
+    let surface = |f: &ThreeFixture, id| f.manager.surface_of(id).unwrap();
+    let (parent, child) = (surface(&f, f.id_a), surface(&f, f.id_b));
+    set_toplevel_parent(&child, Some(parent));
+    f
+}
+
+/// Set or clear a toplevel's parent, across clients.
+fn set_toplevel_parent(
+    child: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    parent: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
+) {
+    smithay::wayland::compositor::with_states(child, |states| {
+        states
+            .data_map
+            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .parent = parent;
+    });
+}
+
+/// B is no longer told Fullscreen, and does not become so again as a column.
+fn assert_windowed_fullscreen_ended(f: &mut ThreeFixture) {
+    sync_three(f);
+    assert!(!has_state(f.client_b.configure_states.last().unwrap(), 2));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+    let child = f.manager.surface_of(f.id_b).unwrap();
+    set_toplevel_parent(&child, None);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, false));
+    sync_three(f);
+    assert_eq!(f.manager.window_layout(f.id_b), Some(WindowLayout::Strip));
+    assert!(!has_state(f.client_b.configure_states.last().unwrap(), 2));
+    assert!(!f.manager.is_windowed_fullscreen(f.id_b));
+}
+
+/// A column that gains a parent leaves the strip as a floating dialog, and
+/// its windowed fullscreen ends there (#2029).
+#[test]
+fn scroll_windowed_fullscreen_ends_when_the_column_becomes_a_dialog() {
+    let mut f = windowed_fullscreen_column_gaining_a_parent();
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.window_layout(f.id_b),
+        Some(WindowLayout::Floating)
+    );
+    assert_windowed_fullscreen_ended(&mut f);
+}
+
+/// Maximized or tiled before the strip follows its new parent, the column
+/// goes straight to that layout, without the windowed fullscreen (#2029).
+#[test]
+fn scroll_windowed_fullscreen_ends_when_the_column_is_maximized_or_tiled() {
+    for layout in [WindowLayout::Maximized, WindowLayout::Tiled(TileSide::Left)] {
+        let mut f = windowed_fullscreen_column_gaining_a_parent();
+        assert!(match layout {
+            WindowLayout::Tiled(side) => f.manager.set_tiled(&mut f.comp.state, f.id_b, side),
+            _ => f.manager.set_maximized(&mut f.comp.state, f.id_b, true),
+        });
+        assert_eq!(f.manager.window_layout(f.id_b), Some(layout));
+        assert_windowed_fullscreen_ended(&mut f);
+    }
+}
+
 #[test]
 fn scroll_tile_reresolves_to_column() {
     let mut f = layout_windows();
