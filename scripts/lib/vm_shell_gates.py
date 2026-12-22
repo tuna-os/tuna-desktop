@@ -31,6 +31,15 @@ checking the same user-visible claim on the real Marlin session:
                                  "Sign in to Network", activating it opens
                                  org.gnome.Shell.PortalHelper and loads the
                                  redirected page, and FULL connectivity closes it
+  V-SOUND-FEEDBACK    P-SN-01    (report-only) a GTK3 client's message dialog
+                                 plays its theme sound through the image's own
+                                 libcanberra GTK3 module, heard on the monitor
+                                 of the real HDA sink; the same client with the
+                                 module masked shows the dialog in silence. The
+                                 lane manifest's --meta carries the base image
+                                 digest, test image ID and package name; the
+                                 evidence adds package versions and the
+                                 module's sha256
   V-TILING-KEYS       P-WM-02    Super+Up maximizes, Super+Left and Super+Right
                                  tile halves of the work area, repeats and
                                  Super+Down restore, and the client never sees
@@ -74,12 +83,17 @@ from vm_desktop_gates import (GateError, Gates, HEIGHT, WIDTH, contains, fixture
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
-         "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
+         "V-CAPTIVE-PORTAL", "V-TILING-KEYS", "V-WORKSPACE-KEYS", "V-WINDOW-MOVE-RESIZE", "V-A11Y-TREE")
 
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-CAPTIVE-PORTAL",)
+REPORT_ONLY_GATES = ("V-SOUND-FEEDBACK",)
+# Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
+# (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
+# sound at full sink volume peaks in the thousands. A capture between the two
+# bounds is neither, and fails both cases.
+SILENT_PEAK, AUDIBLE_PEAK, AUDIBLE_RMS = 16, 500, 5
 PORTAL_APP_ID = "org.gnome.Shell.PortalHelper"
 CONNECTIVITY_PORTAL = 2
 CONNECTIVITY_FULL = 4
@@ -517,6 +531,51 @@ def captive_portal_problems(started, shown, window, requests, online, output):
     return problems
 
 
+def sound_audible(case):
+    return case["pcm"]["peak"] >= AUDIBLE_PEAK and case["pcm"]["rms"] >= AUDIBLE_RMS
+
+
+def sound_identity_problems(identity):
+    """The image itself ships the module, and one real HDA device is the default sink."""
+    problems = [f"{name} is not installed" for name, version in identity["packages"].items() if not version]
+    if identity["libcanberra_shipped"] is not True:
+        problems.append("libcanberra is not among the image's shipped packages (shipped-packages.txt)")
+    defaults, sinks = identity["sink"]["defaults"], identity["sink"]["sinks"]
+    if len(defaults) != 1 or len(sinks) != 1:
+        problems.append(f"{len(defaults)} default sink entries naming {len(sinks)} Audio/Sink nodes, not one default")
+    elif not str(sinks[0].get("factory.name")).startswith("api.alsa") \
+            or sinks[0].get("kernel_driver") != "snd_hda_intel":
+        problems.append(f"the default sink {sinks[0]} is not the ALSA HDA device")
+    return problems
+
+
+def sound_feedback_problems(identity, positive, control):
+    """The dialog sounds with the module and not without it, on the same real
+    sink, backend and capture window."""
+    problems = sound_identity_problems(identity)
+    for name, case in (("positive", positive), ("control", control)):
+        pcm = case["pcm"]
+        if case["shown"] is not True:
+            problems.append(f"{name}: the dialog was not shown")
+        if [case["sink"]] != identity["sink"]["defaults"]:
+            problems.append(f"{name}: captured {case['sink']}, not the default sink {identity['sink']['defaults']}")
+        if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
+            problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+    if positive["backend"] != control["backend"]:
+        problems.append(f"the cases' backends differ: {positive['backend']} and {control['backend']}")
+    if identity["module"]["realpath"] not in positive["module_maps"]:
+        problems.append(f"positive: the client did not map {identity['module']['realpath']} "
+                        f"({positive['module_maps']})")
+    if control["module_maps"]:
+        problems.append(f"control: the client still mapped {control['module_maps']}")
+    if not sound_audible(positive):
+        problems.append(f"with the module, the sink's monitor peaked at {positive['pcm']['peak']} "
+                        f"(RMS {positive['pcm']['rms']}), not a sound")
+    if control["pcm"]["peak"] > SILENT_PEAK:
+        problems.append(f"without the module, the sink's monitor peaked at {control['pcm']['peak']}, not silence")
+    return problems
+
+
 # ---- the gates on a live guest ---------------------------------------------
 
 class ShellGates(Gates):
@@ -932,6 +991,42 @@ class ShellGates(Gates):
             )
         finally:
             self.guest("gates-portal", "stop", self.key, timeout=40)
+
+    # ---- V-SOUND-FEEDBACK -------------------------------------------------
+    def sound_feedback(self):
+        self.idle_desktop()
+        evidence = {"attempts": []}
+
+        def play(module, backend):
+            # The probe ends itself within 100 s: a host timeout would cost
+            # the gates after this one their guest agent.
+            case = self.guest("gates-sound", "play", self.key, module, backend, timeout=150)
+            evidence["attempts"].append(case)
+            return case
+        try:
+            identity = evidence["identity"] = self.guest("gates-sound", "identity", self.key, timeout=60)
+            problems = sound_identity_problems(identity)
+            if problems:
+                raise GateError("; ".join(problems))
+            positive = play("present", "wayland")
+            # A loaded module that stays silent on GTK's native backend may
+            # still answer an X11 client; both cases then use Xwayland.
+            if positive["shown"] and positive["module_maps"] and not sound_audible(positive):
+                positive = play("present", "x11")
+            control = play("absent", positive["backend"])
+            problems = sound_feedback_problems(identity, positive, control)
+            if problems:
+                raise GateError("; ".join(problems))
+            return (f"libcanberra {identity['packages']['libcanberra']}'s GTK3 module ({identity['module']['path']}, "
+                    f"sha256 {identity['module']['sha256']}) played a message dialog's sound on {positive['sink']} "
+                    f"({positive['backend']} client): monitor peak {positive['pcm']['peak']}, "
+                    f"RMS {positive['pcm']['rms']}; with the module masked the dialog showed and the peak was "
+                    f"{control['pcm']['peak']} (shell-gates/sound-feedback.json)")
+        finally:
+            try:
+                evidence["stopped"] = self.guest("gates-sound", "stop", self.key, timeout=60)
+            finally:
+                self.save("sound-feedback.json", evidence)
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -1364,7 +1459,8 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-A11Y-TREE", gates.a11y_tree)
         gates.gate("V-NOTIFY", gates.notify)
         gates.gate("V-NOTIFY-DND", gates.dnd)
-        gates.report_only("V-CAPTIVE-PORTAL", "captive-portal-result.json", gates.captive_portal)
+        gates.gate("V-CAPTIVE-PORTAL", gates.captive_portal)
+        gates.report_only("V-SOUND-FEEDBACK", "sound-feedback-result.json", gates.sound_feedback)
         gates.gate("V-TILING-KEYS", gates.tiling)
         gates.gate("V-WORKSPACE-KEYS", gates.workspaces)
         gates.gate("V-WINDOW-MOVE-RESIZE", gates.move_resize)

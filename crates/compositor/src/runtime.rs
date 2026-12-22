@@ -3760,6 +3760,18 @@ impl Runtime {
             // tabs, and the windows hidden behind its active tab.
             "focused_column_tabbed": self.manager.focused_column_tabbed(),
             "tab_hidden": self.manager.tab_hidden_ids(),
+            "tab_indicators": self
+                .manager
+                .tab_indicators()
+                .into_iter()
+                .map(|tab| {
+                    serde_json::json!({
+                        "window": tab.id,
+                        "rect": [tab.rect.loc.x, tab.rect.loc.y, tab.rect.size.w, tab.rect.size.h],
+                        "active": tab.active,
+                    })
+                })
+                .collect::<Vec<_>>(),
             "strip_swipe": self.manager.strip_swiping(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
@@ -4003,6 +4015,7 @@ impl Runtime {
             "num_workspaces": policy.fixed_count,
             "workspaces_only_on_primary": policy.only_on_primary,
             "edge_tiling": policy.edge_tiling,
+            "corner_tiling": policy.corner_tiling,
             "center_new_windows": self.input_settings.center_new_windows,
             "auto_maximize": self.input_settings.auto_maximize,
             "overlay_key": self.input_settings.overlay_key,
@@ -5576,6 +5589,9 @@ impl Runtime {
         if overview.is_none() {
             elements
                 .tile
+                .extend(tab_indicator_elements(&self.manager, view, accent));
+            elements
+                .tile
                 .extend(focus_ring_elements(&self.manager, view, accent));
         }
         elements.top = switcher_elements(
@@ -5639,6 +5655,7 @@ impl Runtime {
                     view.scale,
                     zoom_now,
                     &crate::cursor::CursorElements::default(),
+                    None,
                     |frame, damage| {
                         draw_scene(
                             frame,
@@ -5690,6 +5707,7 @@ impl Runtime {
                     plan,
                     zoom_program.as_ref(),
                     None,
+                    None,
                 )
                 .ok()?;
             } else {
@@ -5714,7 +5732,8 @@ impl Runtime {
                 )
                 .ok()?;
                 if let Some(sprite) = pointer_sprite.as_ref() {
-                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full]).ok()?;
+                    crate::cursor::draw_sprite(&mut frame, sprite, view.scale, &[full], None)
+                        .ok()?;
                 }
             }
             let _ = frame.finish().ok()?;
@@ -7680,6 +7699,13 @@ impl Runtime {
             eprintln!("tuna-compositor: blur effects: {params:?}");
             self.state.protocols.background_effects.set_effects(params);
         }
+        for style in outcome.blur_part_styles {
+            eprintln!("tuna-compositor: blur part style: {style:?}");
+            self.state
+                .protocols
+                .background_effects
+                .set_part_style(style);
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -8617,6 +8643,8 @@ impl Runtime {
                     .preset_column_widths
                     .clone()
                     .unwrap_or_else(|| vec![0.3333333333, 0.5, 0.6666666667]);
+                self.manager
+                    .set_strip_default_width(strip.default_column_width.unwrap_or(0.5));
                 if self.manager.set_strip_preferences(
                     &mut self.state,
                     strip.gaps.unwrap_or(16),
@@ -8904,9 +8932,9 @@ impl Runtime {
         self.cursor
             .shake
             .tick(self.animation_clock.now(), self.input_settings.motion);
-        // Hardware outputs take Night Light and the assigned profile's
-        // calibration as the CRTC white point (P-DS-03); the renderer
-        // tints only outputs without one.
+        // Hardware outputs take the assigned profile's calibration and, in
+        // SDR, Night Light as the CRTC white point (P-DS-03); the renderer
+        // tints BT.2100 outputs and those without a white point.
         let tint_needed = self.update_white_points(self.night_light.applied_kelvin());
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
@@ -8946,6 +8974,12 @@ impl Runtime {
         let night_tint = crate::wellbeing_effects::FrameColor::new(
             renderer,
             wellbeing,
+            night_gains.filter(|_| tint_needed),
+        );
+        // On outputs without a CRTC white point, the pointer cursor and
+        // locate ripples take Night Light's gains without wellbeing effects.
+        let cursor_night_tint = crate::wellbeing_effects::FrameColor::night_light(
+            renderer,
             night_gains.filter(|_| tint_needed),
         );
         // Outputs whose CRTC carries the white point draw untinted.
@@ -9123,6 +9157,9 @@ impl Runtime {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
+                        elements
+                            .tile
+                            .extend(tab_indicator_elements(&self.manager, view, accent));
                         elements
                             .tile
                             .extend(focus_ring_elements(&self.manager, view, accent));
@@ -9326,6 +9363,7 @@ impl Runtime {
                                 view.scale,
                                 cursor_now,
                                 &cursor,
+                                cursor_night_tint.as_ref(),
                                 |frame, damage| {
                                     draw_scene(
                                         frame,
@@ -9371,6 +9409,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_night_tint.as_ref(),
                                 )
                                 .map_err(runtime_gles_error)?;
                                 drew
@@ -9393,8 +9432,14 @@ impl Runtime {
                                     &decor,
                                     &previews,
                                 )?;
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(runtime_gles_error)?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_night_tint.as_ref(),
+                                )
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                         };
@@ -9550,12 +9595,16 @@ impl Runtime {
                             Some(&out.name),
                         )
                     };
-                    let output_tint = if hdr {
-                        plain_tint.as_ref()
+                    // BT.2100 outputs blend in gamma-2.2 extended sRGB and
+                    // apply Night Light, cursor included, in linear light
+                    // during HdrBuffer::present_with_night_light, never in
+                    // draw_scene.
+                    let (output_tint, cursor_tint) = if hdr {
+                        (plain_tint.as_ref(), None)
                     } else if out.tint_fallback {
-                        night_tint.as_ref()
+                        (night_tint.as_ref(), cursor_night_tint.as_ref())
                     } else {
-                        plain_tint.as_ref()
+                        (plain_tint.as_ref(), None)
                     };
                     // Per-output scale from GNOME's monitors.xml (#59).
                     let view = View {
@@ -9593,6 +9642,9 @@ impl Runtime {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
+                        elements
+                            .tile
+                            .extend(tab_indicator_elements(&self.manager, view, accent));
                         elements
                             .tile
                             .extend(focus_ring_elements(&self.manager, view, accent));
@@ -9718,6 +9770,9 @@ impl Runtime {
                             .night_light
                             .effect_bits()
                             .into_iter()
+                            // A calibration session suspends the
+                            // renderer's Night Light on its output alone.
+                            .chain([u32::from(out.tint_fallback)])
                             .chain(wellbeing.bits())
                             .chain(zoom_plan.iter().flat_map(|plan| plan.signature_bits()))
                             .collect(),
@@ -9814,6 +9869,7 @@ impl Runtime {
                             view.scale,
                             cursor_now,
                             &cursor,
+                            cursor_tint,
                             |frame, damage| {
                                 draw_scene(
                                     frame,
@@ -9867,6 +9923,7 @@ impl Runtime {
                                     plan,
                                     zoom_program.as_ref(),
                                     Some((&cursor, view.scale)),
+                                    cursor_tint,
                                 )
                                 .map_err(runtime_gles_error)?;
                                 drew
@@ -9893,8 +9950,14 @@ impl Runtime {
                                 )?;
                                 // The pointer on top (no host cursor on bare
                                 // hardware); hidden while locked (#342).
-                                crate::cursor::draw(&mut frame, &cursor, view.scale, &damage)
-                                    .map_err(runtime_gles_error)?;
+                                crate::cursor::draw(
+                                    &mut frame,
+                                    &cursor,
+                                    view.scale,
+                                    &damage,
+                                    cursor_tint,
+                                )
+                                .map_err(runtime_gles_error)?;
                                 drew
                             }
                         };
@@ -9912,7 +9975,10 @@ impl Runtime {
                         out.hdr_buffer
                             .as_ref()
                             .expect("HDR target")
-                            .present_with_night_light(&mut frame, night_gains)
+                            .present_with_night_light(
+                                &mut frame,
+                                night_gains.filter(|_| out.tint_fallback),
+                            )
                             .map_err(runtime_gles_error)?;
                         frame.finish().map_err(runtime_gles_error)?
                     } else {
@@ -10595,7 +10661,6 @@ impl Scene {
         if blurred.is_empty() {
             return self;
         }
-        let style = state.protocols.background_effects.style();
         for (index, element) in self.elements.iter().enumerate() {
             let Some(surface) = blurred.iter().find(|b| b.id == *element.id()) else {
                 continue;
@@ -10614,14 +10679,13 @@ impl Scene {
             let sx = f64::from(geometry.size.w) / f64::from(surface.size.w);
             let sy = f64::from(geometry.size.h) / f64::from(surface.size.h);
             let rects = crate::background_blur::frame_rects(&surface.rects, geometry, sx, sy);
-            let (radius, brightness, effects) = if surface.styled {
-                (style.radius, style.brightness, style.effects)
-            } else {
-                (
+            let (radius, brightness, effects) = match (surface.styled, surface.style) {
+                (true, Some(style)) => (style.radius, style.brightness, style.effects),
+                _ => (
                     crate::background_blur::BLUR_RADIUS,
                     1.0,
                     crate::background_blur::EffectParams::default(),
-                )
+                ),
             };
             let behind = crate::background_blur::Behind {
                 index: under,
@@ -10914,6 +10978,112 @@ fn focus_ring_elements(
         }
         crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, view),
         crate::windows::FocusIndicator::None => Vec::new(),
+    }
+}
+
+/// The tab indicators of tabbed columns ([`WindowManager::tab_indicators`]),
+/// extended before the focus mark so they draw over it.
+fn tab_indicator_elements(
+    manager: &WindowManager,
+    view: View,
+    accent: [f32; 3],
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    tab_elements(&manager.tab_indicators(), view, accent)
+}
+
+/// Tabs as solids: the active one in the accent, the others in the accent
+/// dimmed. Both are opaque, so they stay apart over PaperWM's selection,
+/// which is the accent too.
+fn tab_elements(
+    tabs: &[crate::windows::TabIndicator],
+    view: View,
+    accent: [f32; 3],
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Id;
+    use smithay::backend::renderer::utils::CommitCounter;
+    const DIMMED: f32 = 0.35;
+    // Stable ids per tab index keep damage tracking quiet at rest. Switching
+    // tabs changes only colors, which damage nothing without a new commit.
+    thread_local! {
+        static SLOTS: std::cell::RefCell<Vec<(Id, CommitCounter, Color32F)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SLOTS.with(|slots| {
+        let mut slots = slots.borrow_mut();
+        tabs.iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                // Premultiplied.
+                let shade = tab.alpha * if tab.active { 1.0 } else { DIMMED };
+                let [r, g, b] = accent.map(|channel| channel * shade);
+                let color = Color32F::new(r, g, b, tab.alpha);
+                if index == slots.len() {
+                    slots.push((Id::new(), CommitCounter::default(), color));
+                }
+                let (id, commit, last) = &mut slots[index];
+                if *last != color {
+                    *last = color;
+                    commit.increment();
+                }
+                let rect = tab.rect;
+                let geometry = Rectangle::from_extremities(
+                    view.physical(f64::from(rect.loc.x), f64::from(rect.loc.y)),
+                    view.physical(
+                        f64::from(rect.loc.x + rect.size.w),
+                        f64::from(rect.loc.y + rect.size.h),
+                    ),
+                );
+                SolidColorRenderElement::new(
+                    id.clone(),
+                    geometry,
+                    *commit,
+                    color,
+                    Kind::Unspecified,
+                )
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tab_indicator_tests {
+    use super::*;
+    use smithay::backend::renderer::element::Element;
+
+    /// Switching tabs moves no segment, so only a new commit repaints them.
+    #[test]
+    fn switching_tabs_recolors_and_damages_both_segments() {
+        let view = View {
+            offset: (0, 0),
+            scale: 2.0,
+        };
+        let tab = |y, active| crate::windows::TabIndicator {
+            id: y as u64,
+            rect: Rectangle::new((7, y).into(), (4, 100).into()),
+            active,
+            alpha: 1.0,
+        };
+        let accent = [0.2, 0.4, 0.8];
+        let first = tab_elements(&[tab(0, true), tab(104, false)], view, accent);
+        let still = tab_elements(&[tab(0, true), tab(104, false)], view, accent);
+        let switched = tab_elements(&[tab(0, false), tab(104, true)], view, accent);
+        assert_eq!(
+            first[1].geometry(1.0.into()),
+            Rectangle::new((14, 208).into(), (8, 200).into())
+        );
+        assert_eq!(first[0].color(), Color32F::new(0.2, 0.4, 0.8, 1.0));
+        assert_ne!(first[0].color(), first[1].color());
+        assert_eq!(first[0].color(), switched[1].color());
+        assert_eq!(first[1].color(), switched[0].color());
+        for index in 0..2 {
+            assert_eq!(first[index].id(), switched[index].id());
+            assert_eq!(first[index].current_commit(), still[index].current_commit());
+            assert_ne!(
+                first[index].current_commit(),
+                switched[index].current_commit()
+            );
+        }
     }
 }
 
@@ -11790,6 +11960,7 @@ fn zoom_passes(
     scale: f64,
     now: Duration,
     ripples: &crate::cursor::CursorElements,
+    cursor_tint: Option<&crate::wellbeing_effects::FrameColor>,
     draw: impl FnOnce(
         &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
         &[Rectangle<i32, smithay::utils::Physical>],
@@ -11812,7 +11983,7 @@ fn zoom_passes(
             .render(&mut target, full.size, Transform::Normal)
             .map_err(error)?;
         let drawn = draw(&mut frame, &[full])?;
-        crate::cursor::draw_ripples(&mut frame, ripples, &[full]).map_err(error)?;
+        crate::cursor::draw_ripples(&mut frame, ripples, &[full], cursor_tint).map_err(error)?;
         let _ = frame.finish().map_err(error)?;
         drawn
     };
@@ -11830,6 +12001,7 @@ fn zoom_passes(
         &mut zoom,
         plan,
         sprite.as_ref().map(|sprite| (sprite, magnified)),
+        cursor_tint,
     )
     .map_err(error)?;
     Ok((scene, zoom, drawn))

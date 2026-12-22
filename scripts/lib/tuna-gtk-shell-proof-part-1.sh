@@ -7,6 +7,9 @@
 # (after shard_enter_N); the full run sources all four in order.
 set --
 [ "$INSTALLED_PACKAGE" != 1 ] || set -- --installed
+# Read by scripts/lib/tuna-a11y-focus-proof.sh's shell_stable_gate.
+export QS_RESTART_FROM=""
+export QS_RESTART_TO=""
 "$PY" "$ROOT/scripts/lib/gtk-privacy-portal-proof.py" --root "$ROOT" \
     --output "$ARTIFACTS/privacy-portal" --expected-shell "$privacy_expected_shell" "$@" ||
     fail G-PRIVACY-PORTAL "actual GTK publisher/real portal camera gate failed"
@@ -144,6 +147,147 @@ scrot "$ARTIFACTS/03-quick-settings.png" >/dev/null
 showing "$ARTIFACTS/a11y-qs.json" "Dark Style" ||
     fail G-QS-OPEN "quick settings contents not showing"
 pass G-QS-OPEN "system indicators open quick settings"
+
+# Editable Quick Settings is opt-in. The real editor writes its GSettings
+# layout and the open menu's grid follows it. The shell stays the original
+# one: G-TRAY below checks its identity (qs_editor_restart_proof restarts).
+qs_dump() {
+    qs_dump_out="$ARTIFACTS/$1"
+    shift
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$qs_dump_out" 20 "$@"
+}
+# A showing grid toggle named NAME; the editor's rows are check boxes.
+qs_toggle_showing() {
+    jq -e --arg n "$2" 'any(.[]; .name == $n and .showing and .role == "toggle button")' "$1" >/dev/null
+}
+# The editor's Wi-Fi row is showing and unchecked.
+qs_wifi_unchecked() {
+    jq -e 'any(.[]; .name == "Wi-Fi" and .showing and .role == "check box" and .checked == false)' \
+        "$1" >/dev/null
+}
+qs_dark_before_night() {
+    jq -e '[.[] | select(.showing and .role == "toggle button") | .name]
+        | index("Dark Style") as $dark | index("Night Light") as $night
+        | $dark != null and $night != null and $dark < $night' "$1" >/dev/null
+}
+qs_editor_reset() {
+    tuna_gsettings_reset org.tuna.shell.quick-settings editable
+    tuna_gsettings_reset org.tuna.shell.quick-settings layout
+    tuna_gsettings_reset org.tuna.shell.quick-settings hidden
+}
+qs_editor_proof() {
+    qs_editor_reset
+    qs_dump a11y-qs-edit-off.json ||
+        fail G-QS-EDIT "could not inspect Quick Settings with editing disabled"
+    if jq -e 'any(.[]; .name == "Edit Quick Settings" and .showing)' \
+        "$ARTIFACTS/a11y-qs-edit-off.json" >/dev/null; then
+        fail G-QS-EDIT "the edit button is visible while editable is false"
+    fi
+
+    tuna_gsettings_set org.tuna.shell.quick-settings editable true
+    qs_dump a11y-qs-edit-on.json ||
+        fail G-QS-EDIT "could not inspect the enabled editor button"
+    showing "$ARTIFACTS/a11y-qs-edit-on.json" "Edit Quick Settings" ||
+        fail G-QS-EDIT "editable true did not show the edit button"
+    qs_dump a11y-qs-editor.json --press "Edit Quick Settings" ||
+        fail G-QS-EDIT "could not open the Quick Settings editor"
+    for category in Connectivity Device Personalization Privacy Accessibility; do
+        showing "$ARTIFACTS/a11y-qs-editor.json" "$category" ||
+            fail G-QS-EDIT "the editor is missing its $category group"
+    done
+    showing "$ARTIFACTS/a11y-qs-editor.json" "Move Dark Style up" ||
+        fail G-QS-EDIT "the editor has no accessible reorder control"
+    qs_dump a11y-qs-reordered.json --press "Move Dark Style up" ||
+        fail G-QS-EDIT "could not reorder Dark Style"
+    qs_dump a11y-qs-hidden.json --press "Wi-Fi" ||
+        fail G-QS-EDIT "could not remove Wi-Fi from the visible layout"
+    qs_dump a11y-qs-grid.json --press "Finish editing Quick Settings" ||
+        fail G-QS-EDIT "could not finish editing Quick Settings"
+    [ "$(gsettings get org.tuna.shell.quick-settings hidden)" = "['wifi']" ] ||
+        fail G-QS-EDIT "removing Wi-Fi did not persist its hidden id"
+    layout="$(gsettings get org.tuna.shell.quick-settings layout)"
+    case "$layout" in *"'dark-style', 'night-light'"*) ;; *)
+        fail G-QS-EDIT "the reorder did not persist: $layout" ;;
+    esac
+
+    if qs_toggle_showing "$ARTIFACTS/a11y-qs-grid.json" "Wi-Fi"; then
+        fail G-QS-EDIT "the grid still shows the removed Wi-Fi toggle"
+    fi
+    qs_dark_before_night "$ARTIFACTS/a11y-qs-grid.json" ||
+        fail G-QS-EDIT "the grid does not show Dark Style before Night Light"
+    qs_dump a11y-qs-editor-again.json --press "Edit Quick Settings" ||
+        fail G-QS-EDIT "could not reopen the editor"
+    qs_wifi_unchecked "$ARTIFACTS/a11y-qs-editor-again.json" ||
+        fail G-QS-EDIT "the reopened editor does not show Wi-Fi unchecked"
+    qs_dump a11y-qs-added.json --press "Wi-Fi" ||
+        fail G-QS-EDIT "could not add Wi-Fi back to the Quick Settings layout"
+    case "$(gsettings get org.tuna.shell.quick-settings hidden)" in
+        "[]" | "@as []") ;;
+        *) fail G-QS-EDIT "adding Wi-Fi back did not clear its hidden id" ;;
+    esac
+    qs_dump a11y-qs-grid-restored.json --press "Finish editing Quick Settings" ||
+        fail G-QS-EDIT "could not finish the second editor session"
+    qs_toggle_showing "$ARTIFACTS/a11y-qs-grid-restored.json" "Wi-Fi" ||
+        fail G-QS-EDIT "adding Wi-Fi back did not restore its tile"
+    qs_editor_reset
+    # The battery section reads the open menu: leave it showing the grid.
+    qs_dump a11y-qs-edit-done.json ||
+        fail G-QS-EDIT "could not inspect Quick Settings after the editor"
+    qs_toggle_showing "$ARTIFACTS/a11y-qs-edit-done.json" "Dark Style" ||
+        fail G-QS-EDIT "Quick Settings did not stay open on its grid after editing"
+    pass G-QS-EDIT "Quick Settings editing stays off by default; accessible controls remove, restore and reorder toggles, and the grid follows the saved layout"
+}
+# The saved layout across one deliberate shell restart, which
+# shell_stable_gate admits by its log range.
+qs_editor_restart_proof() {
+    tuna_gsettings_set org.tuna.shell.quick-settings editable true
+    tuna_gsettings_set org.tuna.shell.quick-settings hidden "['wifi']"
+    tuna_gsettings_set org.tuna.shell.quick-settings layout "['dark-style', 'night-light']"
+    QS_RESTART_FROM="$(wc -c <"$LOG")"
+    old_shell="$(a11y_shell_pid)" || fail G-QS-EDIT-RESTART "expected exactly one owned shell"
+    kill -TERM "$old_shell"
+    end=$(($(date +%s) + 20))
+    while :; do
+        new_shell="$(a11y_shell_pid || true)"
+        [ -n "$new_shell" ] && [ "$new_shell" != "$old_shell" ] && break
+        [ "$(date +%s)" -le "$end" ] || fail G-QS-EDIT-RESTART "the supervisor did not restart the shell"
+        sleep 0.2
+    done
+    cstate '.layers | any(.namespace == "tuna-panel")' "panel after the Quick Settings restart" 20 ||
+        fail G-QS-EDIT-RESTART "the restarted shell did not map its panel"
+    QS_RESTART_TO="$(wc -c <"$LOG")"
+    xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+    # Wired showing means the network tiles have loaded: only then does a
+    # missing Wi-Fi toggle mean it is hidden.
+    end=$(($(date +%s) + 20))
+    while :; do
+        if qs_dump a11y-qs-after-restart.json &&
+            qs_toggle_showing "$ARTIFACTS/a11y-qs-after-restart.json" "Wired"; then
+            break
+        fi
+        [ "$(date +%s)" -le "$end" ] ||
+            fail G-QS-EDIT-RESTART "the restarted shell's Quick Settings never showed Wired"
+        sleep 0.5
+    done
+    if qs_toggle_showing "$ARTIFACTS/a11y-qs-after-restart.json" "Wi-Fi"; then
+        fail G-QS-EDIT-RESTART "the hidden Wi-Fi toggle returned after the shell restart"
+    fi
+    qs_dark_before_night "$ARTIFACTS/a11y-qs-after-restart.json" ||
+        fail G-QS-EDIT-RESTART "the reordered layout did not return after the shell restart"
+    qs_dump a11y-qs-editor-after-restart.json --press "Edit Quick Settings" ||
+        fail G-QS-EDIT-RESTART "could not open the editor after the shell restart"
+    qs_wifi_unchecked "$ARTIFACTS/a11y-qs-editor-after-restart.json" ||
+        fail G-QS-EDIT-RESTART "the editor did not keep Wi-Fi unchecked after the restart"
+    qs_dump a11y-qs-restart-done.json --press "Finish editing Quick Settings" ||
+        fail G-QS-EDIT-RESTART "could not finish editing after the restart"
+    qs_editor_reset
+    xdotool key Escape
+    sleep 1
+    pass G-QS-EDIT-RESTART "the saved Quick Settings order and hidden toggle survive a shell restart, in the grid and the editor"
+}
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    qs_editor_proof
+fi
 # A desktop has no battery. Hotplug and live UPower/settings changes must
 # update both the panel and quick settings' battery pill (GNOME 51
 # PowerToggle: the percentage alone; the state and time left follow it in
@@ -289,6 +433,10 @@ sleep 1
 
 extensions_gate
 extension_crash_guard_gate
+# The installed run keeps its original shell for G-INSTALLED-STABLE.
+if [ "$INSTALLED_PACKAGE" = 0 ] && [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    qs_editor_restart_proof
+fi
 valent_gate
 command_menu_gate
 tailscale_gate
@@ -3753,6 +3901,11 @@ pass G-GL-WINDOW "a GL-rendered GTK window maps and paints"
 
 wayland_info_gate
 
+# A hung Wayland app's "not responding" dialog (P-WM-11, #1035).
+close_dialog_gate
+# Its clicks left the pointer over the desktop: park it again.
+xdotool mousemove --window "$WID" $((WIDTH - 2)) $((HEIGHT - 2))
+
 # X11 by default (#59/#219): the shell advertises reserved sockets; the
 # first real X11 connection starts the server and maps that queued client.
 if command -v Xwayland >/dev/null 2>&1 && command -v xeyes >/dev/null 2>&1; then
@@ -4705,6 +4858,10 @@ cstate ".windows | length == $cursor_windows" "callback cursor gone" ||
     fail G-CURSOR-FRAME "the callback fixture did not close"
 pass G-CURSOR-FRAME "unselected cursor receives no callback; 16 callback-only commits progress on the visible unchanged cursor without fresh input"
 
+if [ "$GRID_CANCEL_ONLY" != 1 ]; then
+    night_light_pixels_gates
+fi
+
 # GNOME's locate-pointer: a lone Ctrl tap ripples at the pointer, only
 # while the key is on (Mutter's locate-pointer-key, Control_L).
 xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT / 2))
@@ -5380,19 +5537,78 @@ cstate 'all(.layers[]; .namespace != "tuna-pointer-a11y")' "pie gone" ||
 # secondary click, made back where the pointer dwelled.
 tuna_gsettings_set "$A11Y_MOUSE" dwell-mode gesture
 cstate '.input_aids.pointer.dwell_gesture' "gesture mode" || fail G-A11Y-DWELL "dwell-mode gesture did not apply"
+# Long enough to see the crosshair and still move within the gesture.
+tuna_gsettings_set "$A11Y_MOUSE" dwell-time 2.0
+cstate '.input_aids.pointer.dwell_ms == 2000' "gesture dwell time" ||
+    fail G-A11Y-DWELL "dwell-time did not reach the compositor"
+cstate '.cursor.source != "gesture"' "no crosshair yet" ||
+    fail G-A11Y-DWELL "the crosshair showed before a gesture began"
 gesture_x=$((a11y_cx - 80))
 xdotool mousemove --window "$WID" "$gesture_x" "$a11y_cy"
-cstate '.input_aids.pointer.gesture' "gesture open" 6 ||
-    fail G-A11Y-DWELL "the dwell did not open the direction gesture"
+cstate '.input_aids.pointer.gesture and .cursor.name == "crosshair" and .cursor.source == "gesture"' "gesture open" 8 ||
+    fail G-A11Y-DWELL "the dwell did not open the direction gesture under GNOME's crosshair"
 xdotool mousemove --window "$WID" $((gesture_x + 40)) "$a11y_cy"
 a11y_wait "(.buttons | length) == $((buttons + 2)) and .buttons[-1].button == 3" "gesture secondary" ||
     fail G-A11Y-DWELL "moving right after the dwell did not make a secondary click"
 cstate ".pointer_position == [$gesture_x, $a11y_cy]" "click where it dwelled" ||
     fail G-A11Y-DWELL "the gesture click was not made where the pointer dwelled"
+cstate '(.input_aids.pointer.gesture | not) and .cursor.source != "gesture"' "crosshair gone" ||
+    fail G-A11Y-DWELL "the crosshair stayed after the gesture"
 cp "$A11Y_KEYS" "$ARTIFACTS/a11y-dwell.json"
 tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled false
 cstate '(.input_aids.pointer.dwell_click | not)' "dwell off" || fail G-A11Y-DWELL "dwell-click-enabled false did not apply"
-pass G-A11Y-DWELL "a resting pointer clicks once after dwell-time with GNOME's pie timer; a gesture picks the click by direction"
+pass G-A11Y-DWELL "a resting pointer clicks once after dwell-time with GNOME's pie timer; a gesture picks the click by direction under GNOME's crosshair"
+
+# The click-type chooser: real clicks open it in the top bar and pick
+# Secondary Click, the next dwell makes that click, and the one after is a
+# single click again (the choice is one-shot, as in GNOME).
+# The pointer rests on the button, then on the row, while the tree is
+# read: a dwell there would click them again. A minute's dwell-time keeps
+# hover click on (the chooser needs it) without one running out.
+tuna_gsettings_set "$A11Y_MOUSE" dwell-time 60.0
+tuna_gsettings_set "$A11Y_MOUSE" dwell-mode window
+tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled true
+cstate '.input_aids.pointer.dwell_click and (.input_aids.pointer.dwell_gesture | not) and .input_aids.pointer.dwell_ms == 60000 and .input_aids.pointer.click_type == "primary"' "window mode" ||
+    fail G-A11Y-DWELL-CHOOSER "hover click's window mode did not apply"
+dwell_button='[.[] | select(.showing and .name == "Dwell Click" and ((.bounds[2] // 0) > 0) and ((.bounds[3] // 0) > 0))][0].bounds | select(. != null)'
+a11y_settled "$ARTIFACTS/a11y-dwell-chooser-button.json" "$dwell_button" ||
+    fail G-A11Y-DWELL-CHOOSER "window mode showed no Dwell Click button in the top bar"
+dwell_point="$(jq -r "$dwell_button | \"\\(.[0] + .[2] / 2 | floor) \\(.[1] + .[3] / 2 | floor)\"" "$ARTIFACTS/a11y-dwell-chooser-button.json")"
+xdotool mousemove --window "$WID" "${dwell_point% *}" "${dwell_point#* }" click 1
+dwell_popups='[.layers[] | select(.namespace == "tuna-panel") | .popups[]]'
+cstate "$dwell_popups | length == 1" "chooser open" ||
+    fail G-A11Y-DWELL-CHOOSER "clicking the Dwell Click button did not open the chooser"
+# GTK reports a popover's bounds in its own frame, so place the rows by
+# the popup the compositor mapped: their block is centred in it.
+dwell_rows='[.[] | select(.showing and (.role == "push button" or .role == "button") and (.name | IN("Single Click", "Double Click", "Drag", "Secondary Click")) and ((.bounds[3] // 0) > 0))] | select(length == 4)'
+a11y_settled "$ARTIFACTS/a11y-dwell-chooser.json" "$dwell_rows | map(.bounds)" ||
+    fail G-A11Y-DWELL-CHOOSER "the chooser does not show GNOME's four click types"
+scrot -o "$ARTIFACTS/a11y-dwell-chooser.png" >/dev/null
+dwell_popup="$(jq -c "${dwell_popups}[0].rect" "$CSTATE")"
+dwell_point="$(jq -er --argjson popup "$dwell_popup" "$dwell_rows"' | (map(.bounds[1]) | min) as $top | (map(.bounds[1] + .bounds[3]) | max) as $bottom | (.[] | select(.name == "Secondary Click") | .bounds) as $row | "\($popup[0] + $popup[2] / 2 | floor) \($popup[1] + $popup[3] / 2 + $row[1] + $row[3] / 2 - ($top + $bottom) / 2 | floor)"' "$ARTIFACTS/a11y-dwell-chooser.json")" ||
+    fail G-A11Y-DWELL-CHOOSER "the Secondary Click row has no place on screen"
+xdotool mousemove --window "$WID" "${dwell_point% *}" "${dwell_point#* }" click 1
+cstate ".input_aids.pointer.click_type == \"secondary\" and ($dwell_popups | length == 0)" "secondary picked" ||
+    fail G-A11Y-DWELL-CHOOSER "clicking Secondary Click did not pick it and close the chooser"
+# Short again for the dwells on the recorder. One already running on the
+# row keeps its minute, and moving away cancels it.
+tuna_gsettings_set "$A11Y_MOUSE" dwell-time 0.8
+cstate '.input_aids.pointer.dwell_ms == 800 and .input_aids.pointer.click_type == "secondary"' "short dwell" ||
+    fail G-A11Y-DWELL-CHOOSER "the shorter dwell-time did not reach the compositor, or the choice was lost"
+buttons="$(a11y_buttons)"
+xdotool mousemove --window "$WID" "$a11y_cx" "$a11y_cy"
+a11y_wait "(.buttons | length) == $((buttons + 1)) and .buttons[-1].button == 3" "chosen secondary" ||
+    fail G-A11Y-DWELL-CHOOSER "the dwell after picking Secondary Click did not make one"
+cstate '.input_aids.pointer.click_type == "primary"' "choice spent" ||
+    fail G-A11Y-DWELL-CHOOSER "the chosen click did not return to a single click once used"
+xdotool mousemove --window "$WID" $((a11y_cx - 30)) "$a11y_cy"
+a11y_wait "(.buttons | length) == $((buttons + 2)) and .buttons[-1].button == 1" "single again" ||
+    fail G-A11Y-DWELL-CHOOSER "the next dwell did not make a single click"
+cp "$A11Y_KEYS" "$ARTIFACTS/a11y-dwell-chooser-input.json"
+tuna_gsettings_set "$A11Y_MOUSE" dwell-click-enabled false
+cstate '(.input_aids.pointer.dwell_click | not)' "chooser dwell off" ||
+    fail G-A11Y-DWELL-CHOOSER "dwell-click-enabled false did not apply"
+pass G-A11Y-DWELL-CHOOSER "real clicks open the top bar's chooser and pick Secondary Click; the next dwell makes it once, the one after is a single click"
 
 # Simulated secondary click: a held primary button becomes a secondary
 # click on release; a quick click stays a plain click.

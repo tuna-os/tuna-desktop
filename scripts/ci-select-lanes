@@ -74,7 +74,7 @@ LANES = [
     "journey", "drm-smoke", "hotplug", "desktop-proofs", "gtk-shell",
     "gtk-shell-smoke", "orca-speech",
     "portal-security", "remote-security", "niri-parity", "blur-parity", "session-restore-gtk",
-    "arch-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
+    "arch-package", "nix-package", "marlin-image", "marlin-vm", "parity-ledger", "docs-shots",
 ]
 
 # The merge queue's whole battery beside check: one nested GTK session
@@ -93,6 +93,8 @@ MERGE_QUEUE = ["gtk-shell-smoke"]
 CORE = ["desktop-proofs", "gtk-shell"]
 
 # Interchangeable end-to-end coverage of the same build, rotated per run.
+# nix-package is not here: it is a release build from scratch, run where the
+# flake or a shared input changes and on main.
 # marlin-image is not here: ci.yml runs it on push, schedule and dispatch
 # only (it rebuilds what marlin-vm builds), so a pull request rotating it
 # would pay for arch-package and run nothing.
@@ -161,7 +163,11 @@ CODE_OWNED = [
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
     ("crates/compositor/src/session_lock.rs", ["hotplug"]),
     ("crates/compositor/src/screencast.rs", ["hotplug"]),
-    ("crates/compositor/src/mutter.rs", ["hotplug"]),
+    # V-PORTAL52-SCREENCAST: a cast through xdg-desktop-portal-gnome 52,
+    # which only portal-security runs (#1636).
+    ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
+    ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
+    ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -177,6 +183,11 @@ CODE_OWNED = [
     ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/orientation.rs", ["drm-smoke"]),
+    # Hover click's pie timer and gesture crosshair on a second output:
+    # D-A11Y-DWELL-OUTPUT in the same leg; gtk-shell proves the clicks.
+    ("crates/compositor/src/pointer_aids.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/compositor/src/runtime/aids.rs", ["drm-smoke", "gtk-shell"]),
+    ("crates/shell-gtk/src/pointer_a11y.rs", ["drm-smoke", "gtk-shell"]),
     # The background blur's GTK 4.24 rounded regions and fractional scales
     # run only in blur-parity's Fedora container (the gtk-shell lane's
     # GTK 4.14 sends no ext-background-effect region).
@@ -255,15 +266,18 @@ CORE_APPS_OWN = [
 ]
 
 OWNED = [
-    # GNOME 51 reference capture diagnostics and its workspace-motion script
-    # are tested without the container in desktop-proofs.
+    # GNOME 51 reference capture diagnostics, its workspace-motion script and
+    # that script's distiller are tested without the container in desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
+    ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-workspace-motion-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/workspace-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-gtk-shell-proof", ["gtk-shell", "journey"]),
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
     ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
     # Sourced by it (journey's installed run included): the sound-alert
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
@@ -304,6 +318,12 @@ OWNED = [
     # auto-capitalisation and word-wise delete, #1201) and their helpers.
     ("scripts/tuna-osk-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-osk-pro*.py", ["gtk-shell"]),
+    # M-* (#349, #1201): the magnifier proof, its GTK 4 and GTK 3 clients
+    # and its pixel reader.
+    ("scripts/tuna-magnifier-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-magnifier-pro*.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-magnifier-pixels.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-caret-probe.py", ["gtk-shell"]),
     # The login screen (#1164): tuna-compositor --greeter and tuna-greeter
     # against a GDM 51 and AccountsService mock, with GDM's own
     # org.gnome.login-screen schema, from the source build (gtk-shell) and
@@ -425,6 +445,11 @@ OWNED = [
     ("scripts/lib/tuna-gsd-rfkill-kbd-stub.py", ["gtk-shell"]),
     # Shared by G-PANEL-LAYOUT / G-DASH-FAVORITES-RUNNING and installed V-PANEL-LAYOUT (#1198, #1199).
     ("scripts/lib/tuna-panel-dash-check.py", ["gtk-shell", "marlin-vm"]),
+    # G-NIGHT-LIGHT-PIXELS rendered tint and cursor pixel gate. Only gtk-shell
+    # sources the shell slice; vm_desktop_gates.py also loads the checker for
+    # the installed V-NIGHT-LIGHT.
+    ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
     ("scripts/tuna-release", ["journey"]),
@@ -473,7 +498,8 @@ OWNED = [
     ("crates/compositor/src/color_manager/*", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
     ("crates/compositor/src/color_*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
-    ("crates/compositor/src/screencast.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/screencast.rs",
+     ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug", "portal-security"]),
     ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
@@ -536,6 +562,7 @@ OWNED = [
     ("scripts/tuna-blur-parity", ["blur-parity"]),
     ("scripts/lib/tuna-blur-parity.py", ["blur-parity"]),
     ("scripts/lib/tuna-shell-blur.py", ["blur-parity"]),
+    ("scripts/lib/tuna-shell-blur-tests.py", ["blur-parity"]),
     ("tests/blur-reference/*", ["blur-parity"]),
     # The ext_background_effect_v1 pixel-lifetime oracle and the proof
     # script and client that drive it (V-BACKGROUND-EFFECT, #1743).
@@ -548,6 +575,8 @@ OWNED = [
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
     ("tests/session-restore-gtk/*", ["session-restore-gtk"]),
     ("packaging/arch/*", PACKAGE_CONSUMERS),
+    # The Nix flake (#1365): only its own lane evaluates and builds it.
+    ("flake.*", ["nix-package"]),
     ("docs/nested-session.md", ["arch-package"]),
     ("packaging/marlin/*", ["marlin-image", "marlin-vm"]),
     ("scripts/tuna-vm-lane", ["marlin-vm"]),
@@ -656,13 +685,12 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
-    "captive-portal-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }
-# Jobs that run on every pull request regardless of selection (check on
-# Pipelines-as-Code; pr-gate is a pull request's required ci-gate).
-WORKFLOW_ALWAYS_ON_JOBS = {"check", "ci-gate", "pr-gate"}
+# Jobs that run on every pull request regardless of selection (check's
+# three parts; pr-gate is a pull request's required ci-gate).
+WORKFLOW_ALWAYS_ON_JOBS = {"check", "check-scripts", "check-lint", "ci-gate", "pr-gate"}
 
 
 def matches(path, patterns):
