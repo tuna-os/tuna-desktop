@@ -47,6 +47,7 @@ const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
@@ -110,6 +111,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `insert-hint`; `None` when the schema lacks it.
     pub(crate) insert_hint: Option<bool>,
+    /// `default-column-width`; `None` when the schema lacks it.
+    pub(crate) default_column_width: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -541,6 +544,8 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `insert-hint` (a boolean).
     strip_insert_hint: bool,
+    /// Whether `strip` has `default-column-width` (a double).
+    strip_default_width: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
@@ -661,6 +666,9 @@ impl GioReader {
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
+        self.strip_default_width = self.strip.is_some()
+            && strip
+                .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -708,6 +716,7 @@ impl GioReader {
             strip_gaps: false,
             strip_presets: false,
             strip_insert_hint: false,
+            strip_default_width: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -742,6 +751,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_boolean(KEY_INSERT_HINT, false)
                     .expect("set the insert-hint fixture");
+            }
+            if self.strip_default_width {
+                strip
+                    .set_double(KEY_DEFAULT_COLUMN_WIDTH, 0.0)
+                    .expect("set the default-column-width fixture");
             }
         } else {
             self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
@@ -857,6 +871,16 @@ impl NativeReader for GioReader {
                         return Err(ReadError("invalid strip preset-column-widths value".into()));
                     }
                     Some(widths)
+                } else {
+                    None
+                },
+                default_column_width: if self.strip_default_width {
+                    Some(
+                        strip
+                            .value(KEY_DEFAULT_COLUMN_WIDTH)
+                            .get::<f64>()
+                            .ok_or_else(error)?,
+                    )
                 } else {
                     None
                 },
@@ -1038,6 +1062,7 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='insert-hint' type='b'><default>true</default></key>\
+        <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
         </schema>";
 
     const WORKSPACES_XML: &str =
@@ -1170,6 +1195,13 @@ mod tests {
                 .and_then(|strip| strip.preset_column_widths.as_deref()),
             Some([0.3333333333, 0.5, 0.6666666667].as_slice())
         );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.default_column_width),
+            Some(0.5)
+        );
 
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-open-position-watch-proof"),
@@ -1218,6 +1250,13 @@ mod tests {
                 .as_ref()
                 .and_then(|strip| strip.preset_column_widths.as_deref()),
             Some([0.25, 0.5, 0.75].as_slice())
+        );
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.default_column_width),
+            Some(0.0)
         );
         retire(&reader);
     }
