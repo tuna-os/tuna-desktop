@@ -9742,17 +9742,26 @@ impl WindowManager {
         } = source;
         let old = self.strip_offset();
         let next = (old + pressure * speed * moving_dt).clamp(0.0, self.strip_edge_max(work));
-        let shift = (next.round() as i32).saturating_sub(old.round() as i32);
-        self.set_strip_offset(next);
         // View translation does not configure a new client size. Restrict it
         // to real active-workspace strip actors and preserve their restores.
-        for (id, window) in &mut self.windows {
-            if (window.layout == WindowLayout::Strip || self.scroll_dialogs.contains(id))
-                && self
-                    .model
-                    .window(*id)
-                    .is_some_and(|entry| entry.workspace == workspace)
-            {
+        // Move them as a relayout would, in its own rounding: otherwise their
+        // place in the strip flips by a pixel and restarts their easing.
+        let actors: Vec<(u64, i32)> = self
+            .windows
+            .iter()
+            .filter(|(id, window)| {
+                (window.layout == WindowLayout::Strip || self.scroll_dialogs.contains(id))
+                    && self
+                        .model
+                        .window(**id)
+                        .is_some_and(|entry| entry.workspace == workspace)
+            })
+            .map(|(id, _)| (*id, self.strip_column_layout_offset(*id)))
+            .collect();
+        self.set_strip_offset(next);
+        for (id, before) in actors {
+            let shift = self.strip_column_layout_offset(id).saturating_sub(before);
+            if let Some(window) = self.windows.get_mut(&id) {
                 window.geometry.loc.x = window.geometry.loc.x.saturating_sub(shift);
             }
         }

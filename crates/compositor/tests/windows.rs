@@ -14582,3 +14582,100 @@ fn strip_animation_settings_keep_time_while_the_view_scrolls_by_part_pixels() {
         f.manager.geometry(f.id_b)
     );
 }
+
+/// Hold a client drag-and-drop at the output's edge `x` until the view is
+/// about to scroll.
+fn dwell_client_drag(f: &mut ThreeFixture, x: f64) {
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, 400.0).into(), 20);
+    f.manager.set_client_dnd_edge(&f.comp.state, true);
+    let before = f.manager.strip_offset();
+    f.manager.step_strip_view_with_pointer_dt(0.0, 0.05); // first frame
+    f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    assert_eq!(f.manager.strip_offset(), before);
+}
+
+/// Where window `id` is drawn along the strip, whatever the view shows.
+fn drawn_strip_x(f: &ThreeFixture, id: u64) -> f64 {
+    f64::from(strip_drawn_geometry(&f.manager, id).unwrap().loc.x) + f.manager.strip_view()
+}
+
+#[test]
+fn strip_animation_settings_keep_time_while_a_client_drag_scrolls_the_edge() {
+    // Pressures that scroll by parts of a pixel, toward either end.
+    for (edge, scroll) in [(1257.3, 1.0), (22.7, -1.0)] {
+        let mut f = linear_strip();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        if scroll < 0.0 {
+            assert!(f.manager.scroll_strip_view(&mut f.comp.state, 200.0));
+            f.manager.step_strip_view(0.0);
+        }
+        let from = drawn_strip_x(&f, f.id_b);
+        dwell_client_drag(&mut f, edge);
+        let laid_out = |f: &ThreeFixture| {
+            f64::from(f.manager.geometry(f.id_b).unwrap().loc.x) + f.manager.strip_offset()
+        };
+        let before = laid_out(&f);
+        // Alpha widens under the drag, and pushes beta along.
+        cycle_column_width(&mut f);
+        let to = from + laid_out(&f) - before;
+        assert!(to - from > 100.0, "{from} to {to}");
+        if scroll < 0.0 {
+            // Following focus brought the view back to alpha.
+            assert!(f.manager.scroll_strip_view(&mut f.comp.state, 200.0));
+        }
+        f.manager.step_strip_view(0.0);
+        let start = f.manager.strip_offset();
+        let mut fractions = 0;
+        for step in 1..=30 {
+            let old = f.manager.strip_offset();
+            f.manager.step_strip_view(0.01);
+            let offset = f.manager.strip_offset();
+            assert!((offset - old) * scroll > 0.0, "at {step}0 ms: {offset}");
+            fractions += i32::from(offset.fract() >= 0.5);
+            let due = from + (to - from) * f64::from(step.min(25)) / 25.0;
+            let drawn = drawn_strip_x(&f, f.id_b);
+            assert!(
+                (drawn - due).abs() <= 2.0,
+                "edge {edge} at {step}0 ms: {drawn}, not {due}"
+            );
+        }
+        assert!((f.manager.strip_offset() - start).abs() > 20.0);
+        assert!((1..30).contains(&fractions), "{fractions}");
+        // Only the drag still asks for frames, and every window has landed
+        // where input finds it.
+        f.manager.set_client_dnd_edge(&f.comp.state, false);
+        assert!(!f.manager.strip_animating());
+        for id in [f.id_a, f.id_b, f.id_c] {
+            assert_eq!(strip_drawn_geometry(&f.manager, id), f.manager.geometry(id));
+        }
+    }
+}
+
+#[test]
+fn strip_animation_settings_leave_settled_columns_at_rest_while_a_client_drag_scrolls() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    dwell_client_drag(&mut f, 1257.3);
+    for step in 1..30 {
+        f.manager.step_strip_view(0.01);
+        for id in [f.id_a, f.id_b, f.id_c] {
+            assert_eq!(
+                strip_drawn_geometry(&f.manager, id),
+                f.manager.geometry(id),
+                "window {id} at step {step}"
+            );
+        }
+    }
+    // The scrolled geometry is the layout's own: laying out moves nothing.
+    let ids = [f.id_a, f.id_b, f.id_c];
+    let scrolled = ids.map(|id| f.manager.geometry(id));
+    let offset = f.manager.strip_offset();
+    assert!(offset.fract() >= 0.5, "{offset}");
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 1e-6));
+    assert_eq!(ids.map(|id| f.manager.geometry(id)), scrolled);
+}
