@@ -456,7 +456,7 @@ fn describe_switcher(kind: SwitcherKeyKind) -> (&'static str, bool) {
 /// (`crates/compositor/src/windows.rs` `on_workspace_key`): fixed keys,
 /// active only once Super+Shift+T switched the session to scroll mode,
 /// except that toggle itself.
-const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
+const SCROLL_CHORDS: [(&str, &str, bool); 16] = [
     (
         "Switch between floating and scroll mode",
         "<Super><Shift>t",
@@ -492,6 +492,7 @@ const SCROLL_CHORDS: [(&str, &str, bool); 15] = [
         true,
     ),
     ("Move the column's bottom window out", "<Super>period", true),
+    ("Hide or show the top bar", "<Super><Control>b", true),
 ];
 
 /// The touch gestures GNOME 51 has (swipeTracker.js, keyboard.js), as
@@ -1654,6 +1655,7 @@ mod tests {
         assert_eq!(find("Terminal").category, Category::Custom);
         assert!(!all.iter().any(|e| e.title == "Unbound"));
         assert!(find("Cycle the column width").scroll_mode);
+        assert!(find("Hide or show the top bar").scroll_mode);
         assert!(!find("Switch between floating and scroll mode").scroll_mode);
         assert_eq!(find("Switch applications").category, Category::Windows);
         // Category order: Popular's rows come from every category.

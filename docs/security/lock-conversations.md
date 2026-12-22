@@ -54,6 +54,32 @@ GDM 51 fixture (relay and completion, selection, cancellation and its reset,
 the shared channel, and a real `pam_faillock` stack); VM gate
 `V-LOCK-FAILLOCK` against GDM itself.
 
+### Choice lists
+
+A PAM module can offer a list through GDM (`GDM_PAM_EXTENSION_CHOICE_LIST`),
+such as `pam_sss`'s "Select a certificate" for a card that holds several. The
+compositor enables that extension alone on each channel it opens, before the
+first begin (`EnableExtensions` with
+`org.gnome.DisplayManager.UserVerifier.ChoiceList`). It does not enable
+`CustomJSON`: the lock has no handler for SSSD's JSON mechanisms, so GDM must
+not offer them. When the call fails (a GDM without the extensions) the
+compositor logs it and verifies as before, without lists.
+
+`ChoiceQuery` for the conversation's own service is one question of the relay,
+under the same Slot, epoch, cancellation and inactivity rules as a PAM prompt.
+Its answer is the key of an offered choice and goes back with `SelectChoice`,
+never `AnswerQuery`; a selection grants nothing, and the PIN that follows is a
+question of its own. The runtime drops a key that was not offered, a stale
+sequence and an answer for another service, and the question stays; the backend
+checks the key again before it calls GDM. A list nothing can answer (empty,
+beyond the wire's bounds, or with a key twice) cancels GDM's conversation and
+ends it as a failure, with the session locked. The single-password `Unlock`
+has nobody to ask, so a list ends it the same way.
+
+The private helper has no such list: the extension is GDM's own PAM
+conversation protocol, which the helper does not advertise to its modules, so
+`pam_sss` there asks its questions as plain PAM prompts, unchanged.
+
 GDM verifies only the session's own user: an attempt for any other name
 takes the private helper. The session user is the real uid's login name,
 read with the reentrant `getpwuid_r` (`unlock::session_user`), since the
@@ -119,6 +145,13 @@ exactly one `CommandResult`, sent only after its conversation retired:
 `Applied` when it unlocked the session, `Denied` otherwise. A second begin
 for a service whose result is still owed is denied at once. Protocol 0.43
 is reserved for the on-screen keyboard (#839).
+
+Protocol 0.88 appends the step `ChoiceQuery { sequence, prompt, choices }`:
+(key, label) pairs in the module's order, answered by `AnswerQuery` with the
+chosen key. `auth_choices_valid` bounds it to 1 to 64 choices, 1024 bytes for
+each key and label and 4096 for the prompt, with no key twice; decoding refuses
+anything else. A shell older than 0.88 is not sent one: its conversation is
+cancelled.
 
 ## Password conversation
 
@@ -187,6 +220,13 @@ insertion while a PIN is being checked; pulling the card cancels the check.
 `Unavailable`: the shell then returns to the password with GDM's smart-card
 message. GNOME leaves its prompt without a question there until another
 mechanism is chosen. Any other failure, a wrong PIN included, asks again.
+
+On GDM's channel a card with several certificates first offers them as a list
+([above](#choice-lists)). The lock prompt shows it in the entry's place with
+the widget the login screen uses (`crates/auth-prompt/src/choice_list.rs`): the
+first row has the focus, Up and Down move, Return chooses, and Escape cancels
+as at any question. Text typed before the list is dropped, so it becomes
+neither the selection nor the PIN.
 
 ## Fingerprint conversation
 
@@ -310,7 +350,22 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   removal in the nested GTK lock screen, with an emulated `pam_sss`
   (`scripts/lib/tuna-pam-smartcard.c`) and gsd-smartcard
   (`scripts/lib/tuna-smartcard-mock.py`).
+- `crates/compositor/tests/gdm_reauth.rs` (emulated GDM and card):
+  `the_locks_channel_enables_only_the_choice_list`;
+  `a_certificate_is_chosen_from_gdms_list_before_the_pin`;
+  `an_open_choice_list_stays_locked_without_an_offered_key` (an unoffered key,
+  a stale answer, a cancel and GDM's own reset);
+  `an_empty_choice_list_fails_the_conversation`;
+  `a_gdm_without_extensions_still_verifies`. The runtime's own check is
+  `a_choice_list_takes_only_an_offered_key_for_its_own_question`.
+- `crates/shell-gtk/src/lock.rs`
+  `actual_gtk_choice_list_sends_the_chosen_key_once`: the list's rows, focus
+  and single answer on real GTK widgets.
+- `scripts/tuna-lock-auth-proof` G-LOCK-AUTH-CHOICE-LIST: a second nested
+  session against an emulated GDM (`scripts/lib/tuna-gdm-mock.py`) whose card
+  holds two certificates: Escape selects nothing, the keyboard selects the
+  second, and only the PIN after it unlocks.
 
 Not covered: real readers and the installed `pam_fprintd`, real smart cards,
-sssd and PIN pads, GNOME's "Insert smartcard" clock hint, web login (GDM's `eidp`
+sssd and PIN pads, a choice list from a real GDM, GNOME's "Insert smartcard" clock hint, web login (GDM's `eidp`
 extension) and installed PAM stacks on the published image.

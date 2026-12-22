@@ -986,6 +986,9 @@ pub struct WindowManager {
     mode_writes: Vec<LayoutMode>,
     /// Super+Shift+W cycles not yet written to `open-window-position`.
     position_writes: Vec<OpenWindowPosition>,
+    /// Super+Ctrl+B's choice, kept for the session; it applies in scroll
+    /// mode only ([`Self::top_bar_hidden`]).
+    top_bar_off: bool,
     /// Last strip column id handed out.
     next_strip_column: u64,
     /// Tile heights of the column under a direct strip resize, for
@@ -1394,6 +1397,7 @@ impl WindowManager {
             selection: None,
             mode_writes: Vec::new(),
             position_writes: Vec::new(),
+            top_bar_off: false,
             next_strip_column: 0,
             strip_resize_heights: Vec::new(),
             strip_hints: HashMap::new(),
@@ -9270,6 +9274,12 @@ impl WindowManager {
         self.high_contrast = on;
     }
 
+    /// Whether Super+Ctrl+B has hidden the top bar. Only scroll mode hides
+    /// it: the chord that brings it back exists nowhere else.
+    pub fn top_bar_hidden(&self) -> bool {
+        self.mode == SessionMode::Scroll && self.top_bar_off
+    }
+
     /// Layouts chosen from the keyboard since the last call.
     pub fn take_mode_writes(&mut self) -> Vec<LayoutMode> {
         std::mem::take(&mut self.mode_writes)
@@ -11614,6 +11624,9 @@ pub const O_KEYCODE: u32 = 24;
 pub const HOME_KEYCODE: u32 = 102;
 pub const END_KEYCODE: u32 = 107;
 pub const C_KEYCODE: u32 = 46;
+/// evdev KEY_B: in strip mode Super+Ctrl+B hides or shows the top bar
+/// (PaperWM's `toggle-top-and-position-bar`). GNOME 51 does not bind it.
+pub const B_KEYCODE: u32 = 48;
 /// evdev KEY_LEFTBRACE / KEY_RIGHTBRACE: in strip mode Super+[ and Super+]
 /// drift the view (PaperWM `drift-left/right`); with Shift they consume or
 /// expel (niri `consume-or-expel-window-left/right`).
@@ -12958,6 +12971,11 @@ impl WindowManager {
             }
             W_KEYCODE if !shift && !ctrl && !alt => {
                 self.toggle_column_tabbed(state);
+            }
+            // PaperWM's `toggle-top-and-position-bar`: the bar only, its
+            // place in the work area stays so nothing moves.
+            B_KEYCODE if ctrl && !shift && !alt => {
+                self.top_bar_off = !self.top_bar_off;
             }
             // PaperWM's take mode: Super+T picks the focused window up,
             // Super+Ctrl+T adds another, and Super+T again drops them all
