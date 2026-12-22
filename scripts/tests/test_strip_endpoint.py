@@ -112,6 +112,9 @@ class Endpoints(unittest.TestCase):
         self.assertLess(fragment.index('self.render()?;'),fragment.index('if (strip_was_animating || strip_lands_immediately) && !self.manager.strip_animating()'))
         self.assertGreater(fragment.index('self.publish_state();'),fragment.index('self.render()?;'))
         self.assertIn('&& !self.input_settings.motion.allows_motion()',fragment)
+        # Mosaic's springs publish their terminal frame the same way (#2035).
+        self.assertLess(fragment.index('let mosaic_was_animating = self.manager.mosaic_animating();'),fragment.index('self.render()?;'))
+        self.assertLess(fragment.index('self.render()?;'),fragment.index('|| mosaic_was_animating && !self.manager.mosaic_animating()'))
         self.assertIn('doc["strip_animating"] = serde_json::Value::Bool(self.manager.strip_animating());',text)
     def test_timing_threshold_and_sample_schedule_not_weakened(self):
         capture=(ROOT/"scripts/lib/tuna-scroll-capture.py").read_text()
