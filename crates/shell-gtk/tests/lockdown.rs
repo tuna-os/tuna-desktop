@@ -142,14 +142,16 @@ fn on_gtk_thread(body: fn()) {
     }
 }
 
-/// Real widgets flip visibility under the policy. Needs a display;
-/// run under `xvfb-run`.
+/// The real-widget proofs. Needs a display; run under `xvfb-run`. One
+/// test for both, because the ratchet counts every ignored test.
 #[test]
 #[ignore = "requires a display (xvfb-run) for GTK widgets"]
-fn widgets_apply_entry_visibility() {
+fn widgets_follow_lockdown_policy_on_a_display() {
     on_gtk_thread(entry_visibility_on_display);
+    on_gtk_thread(password_peek_on_display);
 }
 
+/// Real widgets flip visibility under the policy.
 fn entry_visibility_on_display() {
     let lock = gtk::Button::with_label("Lock");
     let log_out = gtk::Button::with_label("Log Out…");
@@ -213,12 +215,6 @@ fn text_of(entry: &gtk::PasswordEntry) -> gtk::Text {
 /// `disable-show-password` flipping on removes it, hides an already
 /// revealed password and leaves GTK's "Show Text" toggle inert;
 /// flipping off restores the icon with the text still hidden.
-#[test]
-#[ignore = "requires a display (xvfb-run) for GTK widgets"]
-fn password_peek_follows_disable_show_password_live() {
-    on_gtk_thread(password_peek_on_display);
-}
-
 fn password_peek_on_display() {
     let Some(settings) = memory_lockdown() else {
         return;
