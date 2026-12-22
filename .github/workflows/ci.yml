@@ -25,10 +25,12 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Supersede stale PR runs, but let every main run finish: main merges land
-  # minutes apart, and cancelling meant no main run ever completed, which
-  # also starved performance-baseline.yml (it needs a successful main run).
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # Never cancel a run in progress (#2105, tuna-os/ci docs/schedule-policy.md):
+  # main merges land minutes apart, and cancelling meant no main run ever
+  # completed, which also starved performance-baseline.yml (it needs a
+  # successful main run). A newer push to a pull request waits for the run in
+  # progress and replaces only a pending one (docs/ci-runners.md).
+  cancel-in-progress: false
 
 # Least privilege by default: jobs that need more declare their own
 # permissions block (which they already do where required).
@@ -4536,8 +4538,8 @@ jobs:
     # skipped, any failed or cancelled job fails the gate. The native Core
     # join may be skipped only when its consumer was not selected, and check's
     # jobs only on a nightly select-lanes skipped. A
-    # superseded run (cancel-in-progress) needs no gate. Routed with
-    # &runner-light (see select-lanes).
+    # cancelled run needs no gate. Routed with &runner-light (see
+    # select-lanes).
     if: ${{ !cancelled() }}
     # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
     needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]

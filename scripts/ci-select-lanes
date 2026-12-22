@@ -907,7 +907,7 @@ def main():
                         help="a draft pull request: no proof lane until it is ready for review")
     args = parser.parse_args()
     if args.draft:
-        changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (nothing)"
+        changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (no check or proof lane)"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []
         wf_lanes = None

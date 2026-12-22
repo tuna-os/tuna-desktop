@@ -32,8 +32,9 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
 [Merge queue](#merge-queue)). `select-lanes` and `check` always run, except
-that the nightly (05:07 UTC) runs nothing when a push, nightly or dispatch
-already passed the full battery on the same commit: the `gate` job
+that the nightly (05:07 UTC) skips `check` and every proof lane when a push,
+nightly or dispatch already passed the full battery on the same commit; only
+`gate`, `select-lanes` and `ci-gate` run then. The `gate` job
 (tuna-os/ci's shared schedule gate) looks for a successful `ci` run, and
 `select-lanes` then requires one whose `parity-ledger` passed, since a merge
 group and a batched light push run only the fast battery. No other event is
@@ -90,7 +91,8 @@ consumers still wait for their producing proof jobs.
 
 The `ci-gate` job requires both infrastructure jobs to succeed and fails
 when any selected job fails or is cancelled. Only unselected proof lanes may
-be skipped; the `native-core-apps` join in particular must succeed whenever
+be skipped, and `check` only on a [skipped nightly](#which-lanes-a-pull-request-runs);
+the `native-core-apps` join in particular must succeed whenever
 its consumer was selected, so a skipped join fails the gate too. To run
 every lane on a branch, dispatch `ci` on it.
 

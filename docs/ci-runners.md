@@ -280,9 +280,9 @@ it can affect:
   `parity-ledger`), and any other code picks `gtk-shell` and
   `desktop-proofs` plus a rotating slice. Shared CI inputs still pick every
   lane, `gtk-shell-smoke` included.
-- A newer push supersedes the older run (`concurrency` with
-  `cancel-in-progress`, except for `main`). The superseded run queues no
-  `ci-gate` ([below](#queue-supersession-and-closed-pull-requests)).
+- A newer push never cancels a run in progress (`concurrency` with
+  `cancel-in-progress: false`); its run waits and replaces only an older
+  pending one ([below](#queue-supersession-and-closed-pull-requests)).
 - `marlin-tuna-nightly` qualifies the published image on schedule and
   dispatch only; dispatch it on a branch to test a change to it.
 
@@ -402,20 +402,26 @@ lane (a shared CI input) or edits its job.
 
 `ci` is the only workflow a pull request triggers; it calls the other
 PR-time workflows as jobs (see [testing.md](testing.md#workflows-ci-calls-on-a-pull-request)).
-Each workflow has native workflow/ref (or PR-number) `concurrency`: a new
-push supersedes the older run for that PR without requiring an Actions write
-token in PR jobs. Keep those groups separate between workflows; a called
-workflow names its group with a literal prefix, since `github.workflow` is
-the caller's name there. The `ci` and measured-coverage workflows deliberately do
-not cancel an in-progress `main` run: successful main CI supplies the
-performance baseline. Native concurrency keeps at most one running and one
-pending run per group; it replaces older pending runs, not every main run
+Each workflow has native workflow/ref (or PR-number) `concurrency`. `ci` sets
+`cancel-in-progress: false` for every ref
+([#2105](https://github.com/tuna-os/tuna-desktop/issues/2105)): a new push to
+a PR waits, pending, until the run in progress ends, and replaces only a run
+that was itself still pending. The workflows `ci` calls keep their own
+`cancel-in-progress` for pull requests, but a waiting `ci` run has not
+started them, so it cancels nothing there either. To test a new head at once,
+cancel the stale run by hand (`gh run cancel <run-id>`).
+
+Keep those groups separate between workflows; a called workflow names its
+group with a literal prefix, since `github.workflow` is the caller's name
+there. On `main` neither `ci` nor measured-coverage cancels a run in
+progress: successful main CI supplies the performance baseline. Native
+concurrency keeps at most one running and one pending run per group; it replaces older pending runs, not every main run
 finishing in order. Existing schedule, manual and performance concurrency
 policies remain unchanged.
 
-`ci-gate` runs `if: ${{ !cancelled() }}`, so a cancelled run (superseded, or
-cancelled by hand) skips it instead of queueing it. With `if: always()` the
-superseded run's gate still waited for a `tuna-ci-24.04` slot, and its
+`ci-gate` runs `if: ${{ !cancelled() }}`, so a run cancelled by hand skips it
+instead of queueing it. With `if: always()` a cancelled run's gate still
+waited for a `tuna-ci-24.04` slot, and its
 replacement in the same concurrency group stayed `pending` until that slot
 came, for hours while the queue was full (#1258). In a run that is not
 cancelled the gate still runs and still fails when a selected job failed,
@@ -459,8 +465,8 @@ gh workflow run cleanup-closed-pr-runs.yml --ref main -f apply=true
 ```
 
 For an end-to-end queue check, push twice to a disposable open PR and inspect
-each workflow's runs: the newer head should supersede the older PR run while
-main/scheduled work keeps its existing policy. Close the disposable PR while
+the `ci` runs: the older PR run should continue, and the newer head's run
+should stay pending until it ends. Close the disposable PR while
 one of its runs is queued, then dispatch cleanup and inspect its log and the
 run status. A dry run should only print `Would cancel`; an apply pass should
 cancel only the closed PR's queued run. The offline suite covers open heads,
@@ -1044,7 +1050,8 @@ Drafts and lower pull requests in a stack run `check` alone in both modes.
 
 Why: in the week to 2026-12-09, 176 pull request branches started 708 `ci`
 runs (four per branch). A sample of 40 averaged 117 runner-minutes; half
-were cancelled by the next push after about 95 runner-minutes. The queue
+were cancelled by the next push after about 95 runner-minutes (`ci` no longer
+cancels them, [above](#queue-supersession-and-closed-pull-requests)). The queue
 builds each pull request once. Expected effect with the queue's current
 volume (120 merge groups a week): pull request `ci` falls from about 79,000
 to about 14,000 runner-minutes, and merge groups rise from about 2,900 to

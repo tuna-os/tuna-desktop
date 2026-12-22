@@ -996,7 +996,7 @@ class WorkflowSync(unittest.TestCase):
 
     def test_gate_waits_for_every_job(self):
         gate = self.jobs["ci-gate"]
-        # Every run but a cancelled (superseded) one: failed and skipped jobs
+        # Every run but a cancelled one: failed and skipped jobs
         # still reach the gate.
         self.assertEqual(gate.get("if"), "${{ !cancelled() }}")
         self.assertEqual(set(self.needs(gate)), set(self.jobs) - {"ci-gate", "pr-gate"})
@@ -1467,10 +1467,11 @@ class ScheduleGate(unittest.TestCase):
         self.assertFalse(passes("true", check="failure"))
         self.assertFalse(passes("false", gate="failure"))
 
-    def test_concurrency_never_cancels_main_and_is_shared_by_runs(self):
+    def test_concurrency_never_cancels_a_run_and_is_shared_by_runs(self):
         concurrency = self.workflow["concurrency"]
         self.assertEqual(concurrency["group"], "${{ github.workflow }}-${{ github.ref }}")
-        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
+        # The literal, not an expression that is false only on main (#2105).
+        self.assertIs(concurrency["cancel-in-progress"], False)
 
     def test_no_two_workflows_share_a_cron_minute_and_hour(self):
         def values(field, size):
