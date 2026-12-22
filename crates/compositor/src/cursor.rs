@@ -1374,7 +1374,6 @@ fn visible_geometry(geometry: Rectangle<i32, Physical>, bounds: Rectangle<i32, P
 }
 
 /// A cursor surface's logical size and its buffer's pixel size.
-#[allow(clippy::type_complexity)]
 fn surface_size(surface: &WlSurface) -> Option<((f64, f64), (u32, u32))> {
     smithay::wayland::compositor::with_states(surface, |states| {
         let data = states

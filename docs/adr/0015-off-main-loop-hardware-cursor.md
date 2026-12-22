@@ -55,7 +55,9 @@ own stall.
   a tint in the shader, the lock screen, a scale other than 1, rotation,
   mirroring, an image that needs scaling or does not fit, and any output
   whose driver refused a plane call. Changing between the two may double the
-  pointer for a frame, never for longer, and never leaves it missing.
+  pointer for a frame, never for longer, and never leaves it missing. A plane
+  the driver refuses to hide is moved off the CRTC, and hiding it is retried
+  with each frame.
 - `TUNA_HW_CURSOR=1` turns the plane on. Unset, nothing changes.
 
 **Slices.**
@@ -98,7 +100,8 @@ own stall.
 ## Evidence
 
 - Unit tests in `crates/compositor/src/drm/cursor_plane.rs`: eligibility, the
-  switches between plane and composited cursor, refusals and VT loss.
+  switches between plane and composited cursor, refusals (including a refused
+  hide) and VT loss.
 - `D-CURSOR-PLANE` in `scripts/tuna-drm-smoke`: the kernel's debugfs state on
   vkms shows the cursor plane with a framebuffer, following injected motion.
 - Open: slices (b) to (d), including the stall proof and the physical-device

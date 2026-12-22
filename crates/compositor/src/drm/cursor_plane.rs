@@ -13,7 +13,8 @@
 //! frame ([`CursorPlane::present`]) and leaves the pointer sprite out of a
 //! frame whose pointer the plane shows. Going back to the composited cursor,
 //! the plane stays up until the frame with the sprite is on screen, so the
-//! pointer is doubled for at most a frame and never lost.
+//! pointer is doubled for at most a frame and never lost. A plane the kernel
+//! refuses to hide is moved off the CRTC instead.
 
 use std::ffi::OsStr;
 use std::io;
@@ -186,6 +187,8 @@ pub struct LegacyCursor {
     size: (u32, u32),
 }
 
+// The drm crate deprecates the legacy cursor calls; ADR 0015 chooses them.
+#[allow(deprecated)]
 impl Kms for LegacyCursor {
     type Buffer = BufferObject<()>;
 
@@ -206,7 +209,6 @@ impl Kms for LegacyCursor {
         Ok(buffer)
     }
 
-    #[allow(deprecated)]
     fn set(&self, buffer: Option<&Self::Buffer>, hotspot: (i32, i32)) -> io::Result<()> {
         // Virtual GPUs place the host's pointer by the hotspot; a driver
         // without cursor_set2 still takes the plain call.
@@ -216,7 +218,6 @@ impl Kms for LegacyCursor {
         }
     }
 
-    #[allow(deprecated)]
     fn move_to(&self, position: (i32, i32)) -> io::Result<()> {
         self.fd.move_cursor(self.crtc, position)
     }
@@ -228,8 +229,11 @@ pub struct CursorPlane<K: Kms = LegacyCursor> {
     kms: K,
     /// The uploaded image and its buffer, kept while the kernel shows it.
     image: Option<(CursorImage, K::Buffer)>,
-    /// The kernel shows the plane.
+    /// The plane shows the pointer.
     visible: bool,
+    /// The kernel refused to hide the plane, so it may still have an image:
+    /// parked off the CRTC, and hidden as soon as the kernel lets us.
+    stuck: bool,
     /// Visible only until the composited cursor is on screen.
     retiring: bool,
     /// Last committed top-left on the CRTC.
@@ -269,6 +273,7 @@ impl<K: Kms> CursorPlane<K> {
             kms,
             image: None,
             visible: false,
+            stuck: false,
             retiring: false,
             position: None,
             refused: false,
@@ -339,14 +344,27 @@ impl<K: Kms> CursorPlane<K> {
         Ok(())
     }
 
+    /// Take the plane away, or try again to when that was refused before.
+    /// Either way it no longer counts as showing the pointer: the composited
+    /// cursor has it from here.
     fn hide(&mut self) {
-        if !self.visible {
+        self.retiring = false;
+        if !self.visible && !self.stuck {
             return;
         }
-        self.retiring = false;
+        self.visible = false;
         match self.kms.set(None, (0, 0)) {
-            Ok(()) => self.visible = false,
-            Err(error) => self.failed("hide", &error),
+            Ok(()) => self.stuck = false,
+            Err(error) => {
+                self.failed("hide", &error);
+                if error.kind() != io::ErrorKind::PermissionDenied {
+                    self.stuck = true;
+                    // Out of sight at least, not a second pointer. Refused
+                    // too, all that is left is the next frame's retry.
+                    let (w, h) = self.kms.size();
+                    let _ = self.kms.move_to((-(w as i32), -(h as i32)));
+                }
+            }
         }
     }
 
@@ -445,9 +463,11 @@ mod tests {
     struct Log {
         calls: Vec<Call>,
         error: Option<io::ErrorKind>,
+        refused: Vec<Call>,
     }
 
-    /// A kernel double: records calls, and refuses the next one on demand.
+    /// A kernel double: records the calls it takes, and refuses the next one
+    /// or every one of a kind on demand.
     #[derive(Clone, Default)]
     struct Fake(Rc<RefCell<Log>>);
 
@@ -458,8 +478,14 @@ mod tests {
         fn refuse_next(&self, kind: io::ErrorKind) {
             self.0.borrow_mut().error = Some(kind);
         }
+        fn refuse_always(&self, calls: &[Call]) {
+            self.0.borrow_mut().refused = calls.to_vec();
+        }
         fn call(&self, call: Call) -> io::Result<()> {
             let mut log = self.0.borrow_mut();
+            if log.refused.contains(&call) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             match log.error.take() {
                 Some(kind) => Err(kind.into()),
                 None => {
@@ -671,6 +697,88 @@ mod tests {
         assert_eq!(kms.take(), [Call::Hide]);
         assert!(!plane.present(&candidate(&arrow), (5.0, 5.0).into(), true));
         assert_eq!(kms.take(), []);
+    }
+
+    /// Off every CRTC: the fake plane is 64x64.
+    const PARKED: Call = Call::Move((-64, -64));
+
+    #[test]
+    fn cursor_plane_that_cannot_be_hidden_is_parked_and_never_doubles_the_sprite() {
+        type Leave = fn(&mut CursorPlane<Fake>, &Fake, &CursorImage);
+        let ways: [(&str, Leave); 5] = [
+            ("the sprite's frame is on screen", |plane, kms, arrow| {
+                let mut c = candidate(arrow);
+                c.magnification = 2.0;
+                assert!(!plane.present(&c, (100.0, 50.0).into(), true));
+                assert_eq!(kms.take(), []);
+                plane.scanned_out();
+            }),
+            ("no sprite replaces it", |plane, _, arrow| {
+                let mut c = candidate(arrow);
+                c.image = None;
+                assert!(!plane.present(&c, (100.0, 50.0).into(), false));
+            }),
+            ("the pointer left", |plane, _, _| plane.track(None)),
+            ("a move was refused", |plane, kms, _| {
+                kms.refuse_next(io::ErrorKind::InvalidInput);
+                plane.track(Some((5.0, 5.0).into()));
+            }),
+            ("the CRTC goes off", |plane, _, _| plane.reset()),
+        ];
+        for (way, leave) in ways {
+            let (kms, mut plane, arrow) = shown();
+            kms.refuse_always(&[Call::Hide]);
+            leave(&mut plane, &kms, &arrow);
+            assert_eq!(kms.take(), [PARKED], "{way}");
+            let state = plane.snapshot(false);
+            assert_eq!(state["in_use"], false, "{way}");
+            assert!(state["position"].is_null(), "{way}");
+            // The sprite has the pointer from here on; the plane stays away.
+            plane.track(Some((20.0, 20.0).into()));
+            assert!(!plane.present(&candidate(&arrow), (20.0, 20.0).into(), true));
+            plane.scanned_out();
+            assert!(
+                kms.take().iter().all(|call| *call == PARKED),
+                "{way}: the plane came back"
+            );
+            // Each frame tries again to hide it, until the kernel does.
+            kms.refuse_always(&[]);
+            assert!(!plane.present(&candidate(&arrow), (20.0, 20.0).into(), true));
+            assert!(!plane.present(&candidate(&arrow), (20.0, 20.0).into(), true));
+            assert_eq!(kms.take(), [Call::Hide], "{way}");
+            assert_eq!(plane.snapshot(false)["fallback"], "refused", "{way}");
+        }
+    }
+
+    #[test]
+    fn cursor_plane_that_can_be_neither_hidden_nor_parked_is_retried() {
+        let (kms, mut plane, arrow) = shown();
+        kms.refuse_always(&[Call::Hide, PARKED]);
+        plane.track(None);
+        assert!(!plane.present(&candidate(&arrow), (20.0, 20.0).into(), true));
+        assert_eq!(kms.take(), []);
+        assert_eq!(plane.snapshot(false)["in_use"], false);
+        // Parking alone works again, then hiding does.
+        kms.refuse_always(&[Call::Hide]);
+        assert!(!plane.present(&candidate(&arrow), (20.0, 20.0).into(), true));
+        assert_eq!(kms.take(), [PARKED]);
+        kms.refuse_always(&[]);
+        plane.reset();
+        plane.reset();
+        assert_eq!(kms.take(), [Call::Hide]);
+    }
+
+    #[test]
+    fn cursor_plane_another_vt_left_is_parked_when_it_cannot_be_hidden() {
+        let (kms, mut plane, arrow) = shown();
+        kms.refuse_next(io::ErrorKind::PermissionDenied);
+        plane.reset();
+        kms.refuse_always(&[Call::Hide]);
+        plane.reclaim();
+        assert_eq!(kms.take(), [PARKED]);
+        kms.refuse_always(&[]);
+        assert!(!plane.present(&candidate(&arrow), (1.0, 1.0).into(), true));
+        assert_eq!(kms.take(), [Call::Hide]);
     }
 
     #[test]

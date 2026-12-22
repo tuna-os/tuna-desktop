@@ -1081,12 +1081,17 @@ start_pointer_session
 echo 'ACTION!="remove", SUBSYSTEM=="input", ATTRS{name}=="Tuna D-POINTER Trackball", ENV{ID_INPUT_TRACKBALL}="1"' |
     sudo tee "$POINTER_UDEV_RULE" >/dev/null
 sudo udevadm control --reload
-mkfifo "$ARTIFACTS/pointer-emulator.fifo"
-# shellcheck disable=SC2024
-sudo python3 "$ROOT/scripts/lib/tuna-uinput-pointers.py" <"$ARTIFACTS/pointer-emulator.fifo" >"$POINTER_EMU_OUT" 2>&1 &
-POINTER_EMU_PID=$!
-exec 7>"$ARTIFACTS/pointer-emulator.fifo"
-pointer_sent=0
+# start_pointer_emulator FIFO: the emulator on descriptor 7, logging to
+# POINTER_EMU_OUT.
+start_pointer_emulator() {
+    mkfifo "$1"
+    # shellcheck disable=SC2024
+    sudo python3 "$ROOT/scripts/lib/tuna-uinput-pointers.py" <"$1" >"$POINTER_EMU_OUT" 2>&1 &
+    POINTER_EMU_PID=$!
+    exec 7>"$1"
+    pointer_sent=0
+}
+start_pointer_emulator "$ARTIFACTS/pointer-emulator.fifo"
 pemu() {
     echo "$*" >&7
     pointer_sent=$((pointer_sent + 1))
@@ -1307,12 +1312,7 @@ corner_run() {
     fi
     POINTER_EMU_OUT="$ARTIFACTS/corner-emulator-$corner_dir.log"
     rm -f "$ARTIFACTS/corner-emulator.fifo"
-    mkfifo "$ARTIFACTS/corner-emulator.fifo"
-    # shellcheck disable=SC2024
-    sudo python3 "$ROOT/scripts/lib/tuna-uinput-pointers.py" <"$ARTIFACTS/corner-emulator.fifo" >"$POINTER_EMU_OUT" 2>&1 &
-    POINTER_EMU_PID=$!
-    exec 7>"$ARTIFACTS/corner-emulator.fifo"
-    pointer_sent=0
+    start_pointer_emulator "$ARTIFACTS/corner-emulator.fifo"
     pemu add mouse
     state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
         fail "$phase" "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
@@ -1439,12 +1439,7 @@ COMP_PID=$!
 state '.display_config.monitors[0].scale == 1 and (.layers | any(.namespace == "tuna-panel"))' 30 ||
     fail D-CURSOR-PLANE "the session never mapped its panel at scale 1"
 POINTER_EMU_OUT="$ARTIFACTS/cursor-plane-emulator.log"
-mkfifo "$ARTIFACTS/cursor-plane-emulator.fifo"
-# shellcheck disable=SC2024
-sudo python3 "$ROOT/scripts/lib/tuna-uinput-pointers.py" <"$ARTIFACTS/cursor-plane-emulator.fifo" >"$POINTER_EMU_OUT" 2>&1 &
-POINTER_EMU_PID=$!
-exec 7>"$ARTIFACTS/cursor-plane-emulator.fifo"
-pointer_sent=0
+start_pointer_emulator "$ARTIFACTS/cursor-plane-emulator.fifo"
 pemu add mouse
 state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
     fail D-CURSOR-PLANE "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
@@ -1482,8 +1477,7 @@ pemu move mouse -300 -300 1 0
 plane_at $((MODE_W - 301)) $((MODE_H - 301))
 first_x=$plane_x first_y=$plane_y
 cp "$CSTATE" "$ARTIFACTS/cursor-plane-first.json"
-# shellcheck disable=SC2024
-sudo cat "$PLANE_STATE" >"$ARTIFACTS/cursor-plane-kernel-first.txt"
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-plane-kernel-first.txt" >/dev/null
 # Twenty moves 50 ms apart, each its own compositor tick. Composited, every
 # one repaints; the panel's clock may still change once or twice.
 sleep 1
@@ -1491,8 +1485,7 @@ plane_frames="$(jq '.rendered_frames' "$CSTATE")"
 pemu move mouse -7 -5 20 50
 plane_at $((MODE_W - 441)) $((MODE_H - 401))
 plane_frames=$(($(jq '.rendered_frames' "$CSTATE") - plane_frames))
-# shellcheck disable=SC2024
-sudo cat "$PLANE_STATE" >"$ARTIFACTS/cursor-plane-kernel-moved.txt"
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-plane-kernel-moved.txt" >/dev/null
 [ $((first_x - plane_x)) = 140 ] && [ $((first_y - plane_y)) = 100 ] ||
     fail D-CURSOR-PLANE "140,100 px of motion moved the kernel's plane from $first_x,$first_y to $plane_x,$plane_y"
 [ "$plane_frames" -le 10 ] ||
