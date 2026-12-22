@@ -17,10 +17,9 @@ use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
-use tuna_extension::limits::MAX_FRAME;
-use tuna_extension::link::{FromShell, Hub, ToShell};
+use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
-use tuna_extension::protocol::{write_frame, FrameError, FrameReader};
+use tuna_extension::protocol::{write_frame, Event, FrameError, FrameReader};
 use tuna_extension::supervisor::{launch, Decision, Launched, RestartBudget};
 
 const HEARTBEAT: Duration = Duration::from_secs(5);
@@ -28,9 +27,10 @@ const HEARTBEAT: Duration = Duration::from_secs(5);
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const INITIAL_SNAPSHOT_QUIET: Duration = Duration::from_millis(100);
 const INITIAL_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bytes one queue may hold, not counting a snapshot.
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
-/// With this much waiting for the shell, state updates are dropped and
-/// one snapshot is sent once the queue drains.
+/// With this much waiting for the shell behind any snapshot, state
+/// updates are dropped and one snapshot is sent once the queue drains.
 const RESYNC_QUEUED_BYTES: usize = 256 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(HELLO_TIMEOUT_SECONDS);
 const RECONNECT_SOCKET_ENV: &str = "TUNA_EXTENSION_BROKER_SOCKET";
@@ -71,6 +71,24 @@ fn read_manifest(path: &Path) -> Result<Manifest, String> {
     Manifest::parse(&text, &path, false).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The usable manifests. One extension's bad or duplicate manifest is
+/// logged and skipped; it does not keep the others from starting.
+fn read_manifests(paths: &[PathBuf]) -> Vec<Manifest> {
+    let mut manifests: Vec<Manifest> = Vec::new();
+    for path in paths {
+        match read_manifest(path) {
+            Ok(manifest) if manifests.iter().any(|m| m.id == manifest.id) => eprintln!(
+                "tuna-extension-broker: {}: duplicate extension id `{}`",
+                path.display(),
+                manifest.id
+            ),
+            Ok(manifest) => manifests.push(manifest),
+            Err(error) => eprintln!("tuna-extension-broker: {error}"),
+        }
+    }
+    manifests
+}
+
 struct RunningExtension {
     child: Child,
     /// Readable once `child` exits, even if a process it left behind
@@ -89,18 +107,54 @@ struct FrameQueue {
     frames: VecDeque<Vec<u8>>,
     front_offset: usize,
     queued_bytes: usize,
+    /// How much of `queued_bytes` is a snapshot, always at the front.
+    snapshot_bytes: usize,
 }
 
 impl FrameQueue {
-    fn queue<T: serde::Serialize>(&mut self, message: &T) -> io::Result<()> {
+    /// Queue an event for an extension.
+    fn queue(&mut self, event: &Event) -> io::Result<()> {
         let mut frame = Vec::new();
-        write_frame(&mut frame, message)?;
-        if self.queued_bytes.saturating_add(frame.len()) > MAX_QUEUED_BYTES {
+        write_frame(&mut frame, event)?;
+        self.push(frame)
+    }
+
+    /// Queue a delta or notification for the shell.
+    fn queue_for_shell(&mut self, message: &ToShell) -> io::Result<()> {
+        let mut frame = Vec::new();
+        write_link_frame(&mut frame, message)?;
+        self.push(frame)
+    }
+
+    /// Queue a snapshot, whatever its size: it copies state the hub
+    /// already holds within each extension's own limits. The queue must
+    /// be empty, so there is never more than one.
+    fn queue_snapshot(&mut self, snapshot: &[ToShell]) -> io::Result<()> {
+        if !self.frames.is_empty() {
+            return Err(io::Error::other("snapshot queued behind other frames"));
+        }
+        for message in snapshot {
+            let mut frame = Vec::new();
+            write_link_frame(&mut frame, message)?;
+            self.queued_bytes += frame.len();
+            self.frames.push_back(frame);
+        }
+        self.snapshot_bytes = self.queued_bytes;
+        Ok(())
+    }
+
+    fn push(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        if self.backlog().saturating_add(frame.len()) > MAX_QUEUED_BYTES {
             return Err(io::Error::other("outgoing frame queue is full"));
         }
         self.queued_bytes += frame.len();
         self.frames.push_back(frame);
         Ok(())
+    }
+
+    /// Bytes waiting, not counting a snapshot.
+    fn backlog(&self) -> usize {
+        self.queued_bytes - self.snapshot_bytes
     }
 
     /// What to poll this queue's socket for: always input, and output
@@ -125,6 +179,7 @@ impl FrameQueue {
                 Ok(written) => {
                     self.front_offset += written;
                     self.queued_bytes -= written;
+                    self.snapshot_bytes = self.snapshot_bytes.saturating_sub(written);
                     if self.front_offset == frame.len() {
                         self.frames.pop_front();
                         self.front_offset = 0;
@@ -139,7 +194,7 @@ impl FrameQueue {
     }
 
     fn append(&mut self, other: &mut Self) -> io::Result<()> {
-        if self.queued_bytes.saturating_add(other.queued_bytes) > MAX_QUEUED_BYTES {
+        if self.backlog().saturating_add(other.queued_bytes) > MAX_QUEUED_BYTES {
             return Err(io::Error::other("outgoing frame queue is full"));
         }
         self.queued_bytes += other.queued_bytes;
@@ -329,13 +384,11 @@ impl Broker {
 
     fn launch_extension(&mut self, index: usize) -> io::Result<()> {
         let launched = launch(&self.extensions[index].manifest)?;
-        let id = self.extensions[index].manifest.id.clone();
         self.hub.insert(Session::new(
             &self.extensions[index].manifest,
             &BTreeSet::new(),
             Instant::now(),
         ));
-        self.hub.mark_down(&id);
         self.extensions[index].running = Some(running(launched)?);
         self.extensions[index].restart_at = None;
         Ok(())
@@ -371,34 +424,35 @@ impl Broker {
         }
         if !self.snapshot_sent {
             if matches!(message, ToShell::Notification { .. }) {
-                if let Err(error) = self.pending_notifications.queue(message) {
+                if let Err(error) = self.pending_notifications.queue_for_shell(message) {
                     self.close_link(format!("pending notification queue failed: {error}"));
                 }
             }
             return;
         }
-        // Dropping state is safe: the hub keeps the full state within one
-        // frame, and the snapshot sent once the queue drains replaces
-        // everything the shell has. Notifications are in no snapshot, so
-        // they are always queued.
+        // Dropping state is safe: the hub keeps the full state, and the
+        // snapshot sent once the queue drains replaces everything the
+        // shell has. Notifications are in no snapshot, so they are always
+        // queued.
         if !matches!(message, ToShell::Notification { .. }) {
-            if self.link_writer.queued_bytes >= RESYNC_QUEUED_BYTES {
+            if self.link_writer.backlog() >= RESYNC_QUEUED_BYTES {
                 self.resync = true;
             }
             if self.resync {
                 return;
             }
         }
-        if let Err(error) = self.link_writer.queue(message) {
+        if let Err(error) = self.link_writer.queue_for_shell(message) {
             self.close_link(format!("shell link write failed: {error}"));
         }
     }
 
+    /// Send the full state; the link's queue must be empty.
     fn send_snapshot(&mut self) {
         if self.link_closed {
             return;
         }
-        if let Err(error) = self.link_writer.queue(&self.hub.snapshot()) {
+        if let Err(error) = self.link_writer.queue_snapshot(&self.hub.snapshot()) {
             self.close_link(format!("shell link snapshot failed: {error}"));
         } else if let Err(error) = self.link_writer.append(&mut self.pending_notifications) {
             self.close_link(format!("pending notification delivery failed: {error}"));
@@ -572,17 +626,18 @@ impl Broker {
                     loop {
                         match running.reader.read_frame(&mut running.socket) {
                             Ok(Some(frame)) => {
-                                let outcome = self.hub.handle_frame(&id, &frame, Instant::now());
+                                let outcome = match self.hub.session_mut(&id) {
+                                    Some(session) => session.handle_frame(&frame, Instant::now()),
+                                    None => Err(Fault::Exited("session missing".into())),
+                                };
                                 match outcome {
                                     Ok(Outcome::Welcome(event)) => {
                                         running.welcomed = true;
                                         running.next_ping = Instant::now() + HEARTBEAT;
-                                        self.hub.mark_up(&id);
                                         outputs.push(ExtensionOutput::Send(event));
-                                        if self.snapshot_sent {
-                                            outputs
-                                                .push(ExtensionOutput::Shell(self.hub.snapshot()));
-                                        }
+                                        outputs.push(ExtensionOutput::Shell(ToShell::Available {
+                                            extension: id.clone(),
+                                        }));
                                     }
                                     Ok(Outcome::Reply(event)) => {
                                         outputs.push(ExtensionOutput::Send(event))
@@ -703,7 +758,10 @@ impl Broker {
                         }
                     };
                     if request == FromShell::Reconnect {
-                        self.send_snapshot();
+                        // Sent once the queue is empty, so repeated
+                        // requests never stack snapshots. The first
+                        // snapshot is on its way without asking.
+                        self.resync = self.snapshot_sent;
                     } else if let Some((id, event)) = self.hub.route(&request) {
                         if let Some(index) = self
                             .extensions
@@ -743,7 +801,7 @@ impl Broker {
 }
 
 enum ExtensionOutput {
-    Send(tuna_extension::protocol::Event),
+    Send(Event),
     Shell(ToShell),
 }
 
@@ -796,18 +854,7 @@ fn shell_link_from_stdin() -> Result<UnixStream, String> {
 fn run() -> Result<(), String> {
     let args = parse_args(std::env::args_os().skip(1))?;
 
-    let manifests: Vec<Manifest> = args
-        .manifests
-        .iter()
-        .map(|path| read_manifest(path))
-        .collect::<Result<_, _>>()?;
-    let mut ids = BTreeSet::new();
-    for manifest in &manifests {
-        if !ids.insert(manifest.id.as_str()) {
-            return Err(format!("duplicate extension id `{}`", manifest.id));
-        }
-    }
-    validate_snapshot_capacity(&manifests)?;
+    let manifests = read_manifests(&args.manifests);
 
     let reconnect_listener = ReconnectListener::from_env()?;
     let link = shell_link_from_stdin()?;
@@ -818,21 +865,6 @@ fn run() -> Result<(), String> {
     broker
         .run()
         .map_err(|e| format!("cannot wait for events: {e}"))
-}
-
-fn validate_snapshot_capacity(manifests: &[Manifest]) -> Result<(), String> {
-    let mut hub = Hub::new();
-    let now = Instant::now();
-    for manifest in manifests {
-        hub.insert(Session::new(manifest, &BTreeSet::new(), now));
-    }
-    if hub.snapshot_fits() {
-        Ok(())
-    } else {
-        Err(format!(
-            "configured extension snapshot exceeds the {MAX_FRAME}-byte shell link frame limit"
-        ))
-    }
 }
 
 fn main() {
@@ -848,6 +880,8 @@ mod tests {
     use std::process::Command;
     use std::thread;
     use tuna_extension::broker::Contribution;
+    use tuna_extension::limits::MAX_FRAME;
+    use tuna_extension::link::link_reader;
 
     fn parse(args: &[&str]) -> Result<Arguments, String> {
         parse_args(args.iter().map(OsString::from))
@@ -995,6 +1029,77 @@ mod tests {
         assert!(!broker.link_closed);
         assert!(broker.resync);
         assert!(broker.link_writer.queued_bytes < MAX_QUEUED_BYTES);
+    }
+
+    #[test]
+    fn a_snapshot_over_the_queue_limit_leaves_room_for_notifications() {
+        let (mut broker, mut peer) = connected_broker();
+        let notification = ToShell::Notification {
+            extension: "org.example.Test".into(),
+            title: "Title".into(),
+            body: String::new(),
+            icon: String::new(),
+            id: String::new(),
+            actions: Vec::new(),
+        };
+        let snapshot: Vec<_> = (0..24)
+            .map(|n| ToShell::Upsert {
+                extension: "org.example.Test".into(),
+                key: n.to_string(),
+                contribution: Contribution::Indicator {
+                    icon: "x".into(),
+                    label: String::new(),
+                    tooltip: "x".repeat(MAX_FRAME),
+                    area: Default::default(),
+                },
+            })
+            .collect();
+        broker.link_writer.queue_snapshot(&snapshot).unwrap();
+        assert!(broker.link_writer.queued_bytes > MAX_QUEUED_BYTES);
+
+        // Neither closes the link nor counts as the shell falling behind.
+        broker.publish(&ToShell::Available {
+            extension: "org.example.Test".into(),
+        });
+        broker.publish(&notification);
+        assert!(!broker.link_closed);
+        assert!(!broker.resync);
+
+        let reader = thread::spawn(move || {
+            let mut frames = link_reader();
+            let mut count = 0;
+            loop {
+                let frame = frames.read_frame(&mut peer).unwrap().unwrap();
+                count += 1;
+                if serde_json::from_slice::<ToShell>(&frame).unwrap() == notification {
+                    return count;
+                }
+            }
+        });
+        while !broker.link_writer.frames.is_empty() {
+            broker.flush_link();
+        }
+        assert_eq!(reader.join().unwrap(), snapshot.len() + 2);
+        assert_eq!(broker.link_writer.queued_bytes, 0);
+        assert_eq!(broker.link_writer.backlog(), 0);
+    }
+
+    #[test]
+    fn repeated_resync_requests_queue_no_snapshots_behind_other_frames() {
+        let (mut broker, mut peer) = connected_broker();
+        broker.link.set_nonblocking(true).unwrap();
+        broker.publish(&ToShell::Available {
+            extension: "org.example.Test".into(),
+        });
+        for _ in 0..50 {
+            write_frame(&mut peer, &FromShell::Reconnect).unwrap();
+        }
+
+        broker.poll_link();
+
+        assert!(!broker.link_closed);
+        assert!(broker.resync);
+        assert_eq!(broker.link_writer.frames.len(), 1);
     }
 
     #[test]

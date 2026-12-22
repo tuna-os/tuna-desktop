@@ -255,10 +255,6 @@ impl Session {
         &self.contributions
     }
 
-    pub(crate) fn restore_contributions(&mut self, contributions: BTreeMap<String, Contribution>) {
-        self.contributions = contributions;
-    }
-
     pub fn contribution(&self, key: &str) -> Option<&Contribution> {
         self.contributions.get(key)
     }

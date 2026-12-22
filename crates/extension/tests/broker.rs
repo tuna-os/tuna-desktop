@@ -1,5 +1,6 @@
 //! The standalone broker keeps extensions alive across shell reconnects.
 
+use std::io::{BufRead, BufReader};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -11,8 +12,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tempfile::tempdir;
 use tuna_extension::broker::Contribution;
-use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
-use tuna_extension::link::{FromShell, ShellView, ToShell};
+use tuna_extension::limits::{HELLO_TIMEOUT_SECONDS, MAX_CONTRIBUTIONS};
+use tuna_extension::link::{link_reader, FromShell, LinkState, ShellView, ToShell};
 use tuna_extension::protocol::{write_frame, FrameReader};
 
 const BROKER: &str = env!("CARGO_BIN_EXE_tuna-extension-broker");
@@ -149,18 +150,10 @@ fn broker_keeps_extension_pid_across_shell_reconnect() {
             .all(|target| target != shell_link),
         "extension inherited the broker's shell-link descriptor"
     );
-    let mut reader = FrameReader::new();
+    let mut reader = link_reader();
 
-    let snapshot: ToShell = read(&mut shell_end_1, &mut reader);
-    let ToShell::Snapshot { extensions } = snapshot else {
-        panic!("first link frame was not a snapshot");
-    };
-    assert!(
-        extensions.iter().any(|extension| {
-            extension.id == ID && extension.contributions.contains_key("toggle")
-        }),
-        "snapshot did not include Hello's toggle: {extensions:?}"
-    );
+    let view = connect_shell(&mut shell_end_1, &mut reader);
+    assert_eq!(keys(&view, ID), ["cell", "toggle"]);
 
     drop(shell_end_1);
     assert_eq!(broker.0.id(), broker_pid);
@@ -169,16 +162,9 @@ fn broker_keeps_extension_pid_across_shell_reconnect() {
     assert!(PathBuf::from(format!("/proc/{extension_pid}")).exists());
 
     let mut shell_end_2 = UnixStream::connect(&socket_path).unwrap();
-    let snapshot: ToShell = read(&mut shell_end_2, &mut reader);
-    let ToShell::Snapshot { extensions } = snapshot else {
-        panic!("reconnect did not receive a fresh snapshot");
-    };
-    assert!(
-        extensions.iter().any(|extension| {
-            extension.id == ID && extension.contributions.contains_key("toggle")
-        }),
-        "reconnect snapshot lost contributions: {extensions:?}"
-    );
+    let mut reader = link_reader();
+    let view = connect_shell(&mut shell_end_2, &mut reader);
+    assert_eq!(keys(&view, ID), ["cell", "toggle"]);
 
     write(
         &mut shell_end_2,
@@ -266,10 +252,9 @@ fn broker_delivers_notifications_and_routes_their_actions() {
         .spawn()
         .unwrap();
     let _broker = Broker(child);
-    let mut reader = FrameReader::new();
+    let mut reader = link_reader();
 
-    let snapshot: ToShell = read(&mut shell_end, &mut reader);
-    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
+    connect_shell(&mut shell_end, &mut reader);
     let notification: serde_json::Value = read(&mut shell_end, &mut reader);
     assert_eq!(notification["type"], "notification");
     assert_eq!(notification["extension"], id);
@@ -348,17 +333,14 @@ fn a_burst_from_one_extension_keeps_the_shell_link_open() {
         .unwrap();
     let _broker = Broker(child);
     let extension_pid = wait_for_pid(&pid_file);
-    let mut reader = FrameReader::new();
-    let mut view = ShellView::new();
+    let mut reader = link_reader();
     let press = FromShell::Press {
         extension: id.into(),
         key: "cell".into(),
         active: false,
     };
 
-    let snapshot: ToShell = read(&mut shell_end, &mut reader);
-    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
-    view.apply(snapshot);
+    let mut view = connect_shell(&mut shell_end, &mut reader);
     write(&mut shell_end, &press);
 
     // The last update may come as a delta or inside a snapshot.
@@ -378,8 +360,138 @@ fn a_burst_from_one_extension_keeps_the_shell_link_open() {
     write(&mut shell_end, &press);
     write(&mut shell_end, &FromShell::Reconnect);
     read_until(&mut shell_end, &mut reader, &mut view, |message, _| {
-        matches!(message, ToShell::Snapshot { .. })
+        matches!(message, ToShell::SnapshotEnd)
     });
+}
+
+/// The keys `id` shows in `view`.
+fn keys<'a>(view: &'a ShellView, id: &str) -> Vec<&'a str> {
+    view.shown()
+        .iter()
+        .filter(|(extension, _, _)| *extension == id)
+        .map(|(_, key, _)| *key)
+        .collect()
+}
+
+/// A new shell's view once its first snapshot is complete.
+fn connect_shell(stream: &mut UnixStream, reader: &mut FrameReader) -> ShellView {
+    let mut view = ShellView::new();
+    read_until(stream, reader, &mut view, |_, view| {
+        view.state() == LinkState::Connected
+    });
+    view
+}
+
+#[test]
+fn full_extensions_leave_room_for_the_others() {
+    let dir = tempdir().unwrap();
+    // Together over 1 MiB of contributions, all within documented limits.
+    let full = ["org.a.BrokerFull", "org.b.BrokerFull", "org.c.BrokerFull"];
+    let mut manifests = Vec::new();
+    for id in full {
+        manifests.push(manifest_with_exec(dir.path(), id, HELLO));
+    }
+    manifests.push(manifest_with_exec(dir.path(), ID, HELLO));
+    let socket_path = dir.path().join("broker.sock");
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        .args(manifests)
+        .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell_end, &mut reader);
+    let complete = |view: &ShellView| {
+        full.iter()
+            .all(|id| keys(view, id).len() == MAX_CONTRIBUTIONS)
+            && keys(view, ID) == ["cell", "toggle"]
+    };
+    if !complete(&view) {
+        read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+            complete(view)
+        });
+    }
+
+    // A restarted shell gets all of it, and the link still works.
+    drop(shell_end);
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    let mut view = connect_shell(&mut shell_end, &mut reader);
+    assert!(complete(&view), "the snapshot is missing contributions");
+    write(
+        &mut shell_end,
+        &FromShell::Press {
+            extension: ID.into(),
+            key: "cell".into(),
+            active: false,
+        },
+    );
+    read_until(
+        &mut shell_end,
+        &mut reader,
+        &mut view,
+        |message, _| matches!(message, ToShell::Upsert { extension, key, .. } if extension == ID && key == "cell"),
+    );
+}
+
+#[test]
+fn a_disabled_extension_leaves_nothing_in_the_snapshot() {
+    let dir = tempdir().unwrap();
+    let id = "org.tuna.extensions.BrokerFullExit";
+    let socket_path = dir.path().join("broker.sock");
+    let (broker_end, shell_end) = UnixStream::pair().unwrap();
+    let mut child = Command::new(BROKER)
+        .arg(manifest_with_exec(dir.path(), id, HELLO))
+        .arg(manifest_with_exec(dir.path(), ID, HELLO))
+        .env("TUNA_EXTENSION_BROKER_SOCKET", &socket_path)
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let log = BufReader::new(child.stderr.take().unwrap());
+    let _broker = Broker(child);
+    let mut log = log.lines().map(Result::unwrap);
+    assert!(
+        log.any(|line| line.contains(id) && line.contains("unavailable for this session")),
+        "the extension was never turned off"
+    );
+
+    drop(shell_end);
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    let view = connect_shell(&mut shell_end, &mut link_reader());
+    assert!(!view.available(id));
+    assert_eq!(keys(&view, id), Vec::<&str>::new());
+    assert!(view.available(ID));
+    assert_eq!(keys(&view, ID), ["cell", "toggle"]);
+}
+
+#[test]
+fn a_bad_manifest_does_not_stop_the_other_extensions() {
+    let dir = tempdir().unwrap();
+    let bad = dir.path().join("org.example.Bad.toml");
+    std::fs::write(&bad, "id = 1\n").unwrap();
+    let good = manifest_with_exec(dir.path(), ID, HELLO);
+    let (broker_end, mut shell_end) = UnixStream::pair().unwrap();
+    let child = Command::new(BROKER)
+        // The second copy is a duplicate id.
+        .args([&bad, &good, &good])
+        .env(
+            "TUNA_EXTENSION_BROKER_SOCKET",
+            dir.path().join("broker.sock"),
+        )
+        .stdin(Stdio::from(OwnedFd::from(broker_end)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _broker = Broker(child);
+    let view = connect_shell(&mut shell_end, &mut link_reader());
+    assert_eq!(keys(&view, ID), ["cell", "toggle"]);
 }
 
 /// Times the process has blocked so far, i.e. how often it has woken.
@@ -424,16 +536,14 @@ fn an_idle_broker_sleeps_with_and_without_a_shell() {
         .spawn()
         .unwrap();
     let broker = Broker(child);
-    let snapshot: ToShell = read(&mut shell_end, &mut FrameReader::new());
-    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
+    connect_shell(&mut shell_end, &mut link_reader());
 
     assert_idle(broker.0.id(), "with a shell connected");
     drop(shell_end);
     assert_idle(broker.0.id(), "with no shell connected");
 
     let mut shell_end = UnixStream::connect(&socket_path).unwrap();
-    let snapshot: ToShell = read(&mut shell_end, &mut FrameReader::new());
-    assert!(matches!(snapshot, ToShell::Snapshot { .. }));
+    connect_shell(&mut shell_end, &mut link_reader());
 }
 
 #[test]

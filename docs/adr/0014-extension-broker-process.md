@@ -40,15 +40,27 @@ shell endpoint after a shell restart; each accepted connection receives
 a full snapshot before deltas. Frames are the existing length-prefixed
 JSON (`protocol::write_frame`). Types live in `tuna_extension::link`:
 
-- Broker to shell: `Snapshot` (every extension, its availability and
-  contributions) as the first frame on every connection, then `Upsert`,
-  `Removed` and `Unavailable` deltas, and notifications with their
-  action buttons. The snapshot replaces the shell's state, as the control
-  socket's does ([ADR 0002](0002-shell-control-ipc-envelope.md)), so a
-  missed delta cannot leave the bar wrong. When the shell falls behind,
+- Broker to shell: a snapshot first on every connection, then
+  `Available`, `Upsert`, `Removed` and `Unavailable` deltas, and
+  notifications with their action buttons. The snapshot is a run of
+  frames: `SnapshotBegin`, each extension's availability and one `Upsert`
+  per contribution, `SnapshotEnd`. At its end it replaces the shell's
+  state, as the control socket's does
+  ([ADR 0002](0002-shell-control-ipc-envelope.md)), so a missed delta
+  cannot leave the bar wrong. When the shell falls behind,
   the broker drops further state deltas and sends a fresh snapshot once
   the queue drains, so an extension's burst of updates does not cost the
   shell its link.
+- No limit on contributions is shared between extensions. Each travels in a
+  frame of its own, up to 128 KiB on this link (`MAX_LINK_FRAME`), which
+  covers any contribution that fits a 64 KiB request. A snapshot does not
+  count against the 1 MiB queue; at most one is queued at a time, and its
+  size is bounded by what each extension may draw. An unreadable or
+  duplicate manifest is logged and skipped.
+- When an extension goes down, the broker drops its session and
+  contributions, and `Unavailable` removes them from the shell at once, as
+  [extensions](../extensions.md#limits-and-crash-containment) requires.
+  Only a lost shell link leaves contributions drawn insensitive.
 - Shell to broker: `Press`, `MenuItem` and notification-action responses.
   The broker routes them through the same session checks, so the shell can
   only report rows or notification actions the extension sent.

@@ -14,6 +14,7 @@
 use std::io;
 use std::time::Duration;
 
+use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS};
 use tuna_extension::protocol::{Event, MenuItem, NotifyAction, Request};
 use tuna_extension::sdk::Extension;
 
@@ -70,6 +71,16 @@ fn main() -> io::Result<()> {
                 }
             }
             Ok(())
+        }
+        "BrokerFull" => {
+            // Uses its whole contribution allowance with large menus.
+            let ext = Extension::connect(&id)?;
+            fill(&ext)?;
+            drain(ext)
+        }
+        "BrokerFullExit" => {
+            let ext = Extension::connect(&id)?;
+            fill(&ext)
         }
         "Crash" => {
             let _ext = Extension::connect(&id)?;
@@ -154,6 +165,23 @@ fn main() -> io::Result<()> {
         }
         _ => hello(&id),
     }
+}
+
+/// As many menus as an extension may draw, each near the frame limit.
+fn fill(ext: &Extension) -> io::Result<()> {
+    for menu in 0..MAX_CONTRIBUTIONS {
+        ext.send(&Request::SetPanelMenu {
+            key: format!("menu-{menu}"),
+            icon: "face-smile-symbolic".into(),
+            label: String::new(),
+            tooltip: String::new(),
+            items: (0..MAX_MENU_ITEMS)
+                .map(|row| MenuItem::action(&row.to_string(), &"x".repeat(120)))
+                .collect(),
+            placement: None,
+        })?;
+    }
+    Ok(())
 }
 
 fn cell(presses: u32) -> Request {
