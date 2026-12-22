@@ -170,6 +170,11 @@ popover.tuna-qs.qs-dimmed > contents {
   filter: brightness(60%);
 }
 
+/* A Move button at the end of its group: focusable, but unavailable. */
+.tuna-qs .qs-move-unavailable {
+  opacity: 0.5;
+}
+
 .tuna-qs .qs-round {
   min-width: 38px;
   min-height: 38px;

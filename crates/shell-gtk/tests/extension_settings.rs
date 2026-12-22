@@ -62,6 +62,16 @@ fn command_menu_spec() -> tuna_extension::manifest::SettingsSpec {
 }
 
 #[test]
+fn quick_settings_editor_is_disabled_with_an_unmodified_default_layout() {
+    let (_dir, store, _backend) = store();
+    let settings = store.settings("org.tuna.shell.quick-settings").unwrap();
+
+    assert!(!settings.boolean("editable"));
+    assert!(settings.strv("layout").is_empty());
+    assert!(settings.strv("hidden").is_empty());
+}
+
+#[test]
 fn actual_gtk_rows_write_the_keys_the_shell_watches() {
     if adw::init().is_err() {
         assert!(

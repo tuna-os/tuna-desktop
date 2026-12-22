@@ -45,6 +45,9 @@
 #   G-OSK-POPUP-MOTION the extended-key and language popups open as
 #              bottom-arrow BoxPointers (150 ms ease-out-quad fade,
 #              +6 px rise and 96% growth on the proof clock)
+#   G-OSK-X11   over an X11 client on the session's XWayland, which has no
+#              text input to open the keyboard, the bottom-edge touch drag
+#              opens it; its letters, Shift and Backspace edit the X11 entry
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -67,7 +70,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,40p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,50p' "$0"; exit 0 ;;
         *) echo "tuna-osk-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -92,6 +95,9 @@ TUNA_COMPOSITOR_STATE="$CSTATE"
 TUNA_TRANSIENT_TRACE=1
 TUNA_ANIMATION_CLOCK="$ARTIFACTS/animation-clock"
 rm -f "$TUNA_ANIMATION_CLOCK"
+# Touch for the bottom-edge drag (G-OSK-X11): XTEST has none.
+TUNA_PROOF_SWIPE_INPUT="$ARTIFACTS/touch-input.json"
+rm -f "$TUNA_PROOF_SWIPE_INPUT"
 XDG_RUNTIME_DIR="$RUN_PRIV"
 HOME="$HOME_PRIV"
 # keyfile (not dconf): GSettings writes stay in the private config dir
@@ -99,7 +105,7 @@ HOME="$HOME_PRIV"
 # the runner's own dconf database.
 GSETTINGS_BACKEND=keyfile
 XDG_CONFIG_HOME="$CONF_PRIV"
-export TUNA_COMPOSITOR_STATE TUNA_TRANSIENT_TRACE TUNA_ANIMATION_CLOCK XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
+export TUNA_COMPOSITOR_STATE TUNA_TRANSIENT_TRACE TUNA_ANIMATION_CLOCK TUNA_PROOF_SWIPE_INPUT XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
@@ -109,7 +115,9 @@ OWNED_XVFB=""
 COMPOSITOR_PID=""
 CLIENT_PID=""
 WATCH_PID=""
+X11_PID=""
 cleanup() {
+    if [ -n "$X11_PID" ]; then kill "$X11_PID" 2>/dev/null || true; fi
     if [ -n "$WATCH_PID" ]; then kill "$WATCH_PID" 2>/dev/null || true; fi
     if [ -n "$CLIENT_PID" ]; then kill "$CLIENT_PID" 2>/dev/null || true; fi
     if [ -n "$COMPOSITOR_PID" ]; then kill "$COMPOSITOR_PID" 2>/dev/null || true; fi
@@ -273,7 +281,7 @@ fi
 # The private HOME below hides the real toolchain config; point the
 # build at the invoking user's cargo/rustup homes explicitly.
 RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG_HOME/.cargo}" \
-    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host --bin tuna-compositor --bin tuna-shell-gtk --bin tuna-ibus-bridge
+    cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames --bin tuna-compositor --bin tuna-shell-gtk --bin tuna-ibus-bridge --bin tuna-x11-frames
 {
     echo "source $(git -C "$ROOT" rev-parse HEAD) $(git -C "$ROOT" status --short | head -c 200)"
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk" "$BIN_DIR/tuna-ibus-bridge"
@@ -760,6 +768,70 @@ if [ "$(text_of a)" != "$text_a" ] || [ "$(text_of b)" != "$text_b" ]; then
     fail G-OSK-LOCK "the session entries changed across the lock: '$(text_of a)' '$(text_of b)'"
 fi
 pass G-OSK-LOCK "locked: session keyboard hidden and never mapped; the lock keyboard's 8 taps and Enter unlocked through PAM; the session entries still read '$text_a' '$text_b'"
+
+# ---- G-OSK-X11 (#1201): typing into an X11 client on the session's own
+# XWayland. It has no text-input-v3 field, so the keys take mutter's
+# notify_keyval path, and only the bottom-edge drag opens the keyboard.
+ibus_select xkb:us::eng || fail G-OSK-X11 "cannot restore the XKB engine"
+text_a="$(text_of a)"
+text_b="$(text_of b)"
+cstate '.x11_display != null' "XWayland display" || fail G-OSK-X11 "the session has no XWayland display"
+X11_TEXT="$ARTIFACTS/x11-text.txt"
+rm -f "$X11_TEXT"
+DISPLAY="$(jq -r .x11_display "$CSTATE")" GDK_BACKEND=x11 GTK_IM_MODULE=gtk-im-context-simple \
+    "$PY" "$ROOT/scripts/lib/tuna-xim-window.py" "$X11_TEXT" >"$ARTIFACTS/x11-window.log" 2>&1 &
+X11_PID=$!
+cstate 'any(.windows[]; .app_id == "tuna-xim" and .x11_window_id != null)' "X11 window" ||
+    fail G-OSK-X11 "the X11 client never mapped: $(tail -3 "$ARTIFACTS/x11-window.log")"
+sleep 1.5
+read -r xx xy xw xh <<EOF
+$(jq -r '.windows[] | select(.app_id == "tuna-xim") | .rect | "\(.[0]) \(.[1]) \(.[2]) \(.[3])"' "$CSTATE")
+EOF
+xdotool mousemove --window "$WID" $((xx + xw / 2)) $((xy + xh / 2)) click 1
+cstate ".focused_app_id == \"tuna-xim\" and .text_input == null and $OSK_GONE" "X11 focus" 10 ||
+    fail G-OSK-X11 "a click into the X11 entry did not leave it focused, without a text input or keyboard"
+touch_sequence=0
+touch_phase() { # PHASE Y
+    touch_sequence=$((touch_sequence + 1))
+    printf '{"phase":"%s","slot":0,"x":%s,"y":%s,"sequence":%s}\n' \
+        "$1" $((WIDTH / 2)) "$2" "$touch_sequence" >"$TUNA_PROOF_SWIPE_INPUT.tmp"
+    mv "$TUNA_PROOF_SWIPE_INPUT.tmp" "$TUNA_PROOF_SWIPE_INPUT"
+    cstate ".proof_swipe_sequence == $touch_sequence" "touch $1" 5 ||
+        fail G-OSK-X11 "the compositor never took the touch $1 at y $2"
+}
+touch_phase touch-down $((HEIGHT - 2))
+touch_phase touch-motion $((HEIGHT - 40))
+touch_phase touch-motion $((HEIGHT - 120))
+touch_phase touch-up $((HEIGHT - 120))
+cstate "$OSK_MAPPED" 10 || fail G-OSK-X11 "the bottom-edge drag never opened the keyboard over the X11 client"
+osk_settled G-OSK-X11
+# x11_expect VALUE: the X11 client's own entry reaches VALUE.
+x11_expect() {
+    for _ in $(seq 1 50); do
+        [ "$(cat "$X11_TEXT" 2>/dev/null)" = "$1" ] && return 0
+        sleep 0.1
+    done
+    fail G-OSK-X11 "the X11 entry holds '$(cat "$X11_TEXT" 2>/dev/null)', expected '$1'"
+}
+session_tap t G-OSK-X11
+x11_expect t
+session_tap u G-OSK-X11
+x11_expect tu
+session_tap Shift G-OSK-X11
+session_tap N G-OSK-X11
+x11_expect tuN
+session_tap a G-OSK-X11
+x11_expect tuNa
+session_tap Backspace G-OSK-X11
+x11_expect tuN
+sleep 0.5
+x11_expect tuN
+cstate ".focused_app_id == \"tuna-xim\" and .text_input == null and $OSK_MAPPED" 5 ||
+    fail G-OSK-X11 "tapping keys moved the focus off the X11 entry or hid the keyboard"
+if [ "$(text_of a)" != "$text_a" ] || [ "$(text_of b)" != "$text_b" ]; then
+    fail G-OSK-X11 "the Wayland entries changed: '$(text_of a)' '$(text_of b)'"
+fi
+pass G-OSK-X11 "over an X11 client on XWayland the bottom-edge drag opened the keyboard; t u Shift N a typed 'tuNa' into its entry and Backspace left '$(cat "$X11_TEXT")'"
 
 snapshot_state "$CSTATE" "$ARTIFACTS/final-state.json"
 grep -qi panicked "$LOG" && fail G-OSK-NOPANIC "panic in nested log"

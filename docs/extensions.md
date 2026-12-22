@@ -324,9 +324,10 @@ An extension whose manifest declares `[sandbox]` is confined by the OS,
 not only by the broker (`crates/extension/src/sandbox.rs`), with
 **Landlock** applied between `fork` and `exec` so the rules survive the
 exec. An empty `[sandbox]` table means the default deny below;
-extensions without the table, including all in-tree extensions for now,
-run unconfined (`supervisor::Launched::sandbox` reports `"not
-sandboxed"`):
+extensions without the table run unconfined
+(`supervisor::Launched::sandbox` reports `"not sandboxed"`). Of the
+in-tree extensions, Power Status and Syncthing are confined
+([below](#in-tree-extensions)):
 
 - Filesystem: read-only `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`, `/opt`,
   `/proc`, `/sys` and `/dev`, the extension's own binary, and a read-write
@@ -335,6 +336,12 @@ sandboxed"`):
   `$HOME`, is denied unless declared.
   Only the manifest's `exec` file is granted, so a wrapper script must
   declare in `fs-read` whatever it reads or execs.
+  A declared path that does not exist when the extension starts grants
+  nothing until the extension restarts. Checking whether a file exists
+  (`stat`) is not filtered.
+- Programs the extension starts inherit the rules. Open a URI through the
+  desktop portal (`org.freedesktop.portal.OpenURI`), not by starting the
+  browser, which could not read its own profile.
 - TCP: bind and connect are denied (Landlock ABI 4, kernel 6.7 or later),
   except the ports in `net-connect`. Landlock filters by port only.
 - On an older kernel the extension still runs with whatever the ABI
@@ -366,8 +373,16 @@ fs-write = []
 net-connect = ["127.0.0.1:8384"]    # host:port; Landlock filters the port
 ```
 
-Porting the in-tree extensions (`share/tuna/extensions/*.toml`) to
-declared needs is a follow-up, so they run unconfined for now.
+#### In-tree extensions
+
+| Extension | Sandbox | Why |
+|---|---|---|
+| Power Status | confined, nothing declared | It checks restart markers for existence, reads `/proc/uptime` and calls the session manager over D-Bus |
+| Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint; `systemctl --user` uses Unix sockets. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
+| Tailscale | unconfined | It writes received files to Downloads and the file manager's bookmarks |
+| Command Menu | unconfined | It runs the user's own commands, which may need anything |
+| Agent Quota | unconfined | Its endpoint is configured by the user, so no fixed port covers it |
+| Valent, BudsLink | unconfined | Not ported yet ([#1903](https://github.com/tuna-os/tuna-desktop/issues/1903)) |
 
 Same-user processes are out of scope
 ([ADR 0010](adr/0010-same-uid-trusted-identity.md)).

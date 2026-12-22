@@ -222,7 +222,15 @@ impl PipeWire {
                             if inner.node_id.is_none() {
                                 let id = stream.node_id();
                                 inner.node_id = Some(id);
-                                signal.stream_added(id);
+                                // PipeWire sets it as it binds the node,
+                                // just before this state; mutter's 0
+                                // stands for a daemon that sent none.
+                                let serial = stream
+                                    .properties()
+                                    .get("object.serial")
+                                    .and_then(|serial| serial.parse().ok())
+                                    .unwrap_or(0);
+                                signal.stream_added(id, serial);
                             }
                             inner.streaming = false;
                         }
