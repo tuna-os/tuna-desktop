@@ -1649,7 +1649,16 @@ xdotool key super+c
 strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left the column partly hidden"
 cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
     fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
-pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
+# niri's Mod+Ctrl+F expand-column-to-available-width and Mod+Ctrl+C
+# center-visible-columns (#1666): the column takes the width the other whole
+# columns leave, never less than it had here, and the whole columns stay whole.
+xdotool key super+ctrl+f
+cstate ".focused_rect[2] >= $full_before and .focused_rect[2] <= $((WIDTH - 32))" "Super+Ctrl+F expanded" ||
+    fail G-SCROLL-FULL-CENTER "Super+Ctrl+F did not expand the column to the available width"
+strip_whole "Super+Ctrl+F column whole" || fail G-SCROLL-FULL-CENTER "Super+Ctrl+F left the column partly hidden"
+xdotool key super+ctrl+c
+strip_whole "Super+Ctrl+C column whole" || fail G-SCROLL-FULL-CENTER "Super+Ctrl+C left the column partly hidden"
+pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C; Super+Ctrl+F expands it to the available width and Super+Ctrl+C centers the visible columns (unit tests cover the height presets and reset)"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w

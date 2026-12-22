@@ -267,9 +267,9 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | --- | --- | --- | --- |
 | Touchpad | three fingers: view (sideways), workspaces (up/down); four: overview | same, with the differences above | [#1648](https://github.com/tuna-os/tuna-desktop/issues/1648) |
 | Wheel | plain scrolling to the client; Mod+wheel binds | same | [#1652](https://github.com/tuna-os/tuna-desktop/issues/1652) |
-| Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand | presets, Super+F; no ±10% or expand | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
-| Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | pointer resize only | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
-| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, clamped to the strip's ends; "never" only | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
+| Column widths | Mod+R / Mod+Shift+R presets, Mod+F full width, Mod+Minus/Equal ±10%, Mod+Ctrl+F expand | presets, Super+F, Super+Minus/Equal, Super+Ctrl+F; no double-click edge actions or lone-window height | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
+| Window heights | Mod+Ctrl+Shift+R presets, Mod+Ctrl+R reset, Mod+Shift+Minus/Equal, double-click edge resets | Super+Ctrl+Shift+R presets, Super+Ctrl+R reset, Super+Shift+Minus/Equal, pointer resize; no double-click edge resets | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666) |
+| Centering | Mod+C, Mod+Ctrl+C, `center-focused-column`, `always-center-single-column` | Super+C, Super+Ctrl+C, clamped to the strip's ends; "never" only | [#1666](https://github.com/tuna-os/tuna-desktop/issues/1666), [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Layout options | presets, default width, gaps, struts, focus-follows-mouse `max-scroll-amount` | fixed at niri's defaults; GNOME's focus mode scrolls without a limit | [#1671](https://github.com/tuna-os/tuna-desktop/issues/1671) |
 | Consume / expel | Mod+[ / Mod+], Mod+, / Mod+. | same | done |
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End | Super+arrows, Shift moves; Super+Home/End stay GNOME's workspace keys | by design |

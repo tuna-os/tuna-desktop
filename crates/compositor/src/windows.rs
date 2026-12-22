@@ -12582,13 +12582,26 @@ impl WindowManager {
                 self.take_or_drop(state, ctrl);
             }
             // Cycle width presets (Alt: backwards), Shift for heights.
-            R_KEYCODE if !ctrl => {
+            // niri `reset-window-height` (Ctrl+R) and
+            // `switch-preset-window-height` (Ctrl+Shift+R).
+            R_KEYCODE if ctrl => {
+                if shift {
+                    self.cycle_tile_height(state, if alt { -1 } else { 1 });
+                } else if !alt {
+                    self.reset_tile_height(state);
+                }
+            }
+            R_KEYCODE => {
                 let direction = if alt { -1 } else { 1 };
                 if shift {
                     self.cycle_tile_height(state, direction);
                 } else {
                     self.cycle_preset(state, direction);
                 }
+            }
+            // niri `expand-column-to-available-width`.
+            F_KEYCODE if ctrl && !shift && !alt => {
+                self.expand_column_to_available_width(state);
             }
             F_KEYCODE if !ctrl && !alt => {
                 if !shift {
@@ -12598,8 +12611,12 @@ impl WindowManager {
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }
-            C_KEYCODE if !shift && !ctrl && !alt => {
-                self.center_focused_column(state);
+            C_KEYCODE if !shift && !alt => {
+                if ctrl {
+                    self.center_visible_columns(state);
+                } else {
+                    self.center_focused_column(state);
+                }
             }
             BACKSPACE_KEYCODE if !shift && !ctrl && !alt => {
                 self.close_focused();
@@ -12695,6 +12712,95 @@ impl WindowManager {
         }
         let next = pick(height, work_h).clamp(MIN_WINDOW_SIZE.1, work_h.max(MIN_WINDOW_SIZE.1));
         self.set_strip_height(focused, TileHeight::Fixed(next));
+        self.relayout_strip(state);
+        true
+    }
+
+    /// niri `reset-window-height`: every window of the focused shared
+    /// column goes back to sharing the height by weight.
+    fn reset_tile_height(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        if columns[index].1.len() < 2 {
+            return false;
+        }
+        for id in &columns[index].1 {
+            self.set_strip_height(*id, TileHeight::AUTO);
+        }
+        self.relayout_strip(state);
+        true
+    }
+
+    /// The columns whole in the view, as (index, start, width) with
+    /// `start` the strip x of the column's leading edge.
+    fn strip_visible_columns(
+        &self,
+        columns: &[(u64, Vec<u64>)],
+        work_w: i32,
+    ) -> Vec<(usize, i32, i32)> {
+        let offset = self.strip_offset().round() as i32;
+        let mut start = 0;
+        let mut visible = Vec::new();
+        for (index, (_, members)) in columns.iter().enumerate() {
+            let width = self.strip_column_pixels(members, work_w);
+            let left = self.strip_gap + start - offset;
+            if left >= 0 && left + width <= work_w {
+                visible.push((index, start, width));
+            }
+            start += width + self.strip_gap;
+        }
+        visible
+    }
+
+    /// niri `expand-column-to-available-width`: the focused column takes
+    /// the width the other whole columns in view leave free.
+    fn expand_column_to_available_width(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((focused, _, columns, index, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
+            return false;
+        };
+        let work_w = Self::work_area(state).size.w;
+        let others: i32 = self
+            .strip_visible_columns(&columns, work_w)
+            .iter()
+            .filter(|(visible, ..)| *visible != index)
+            .map(|(_, _, width)| width + self.strip_gap)
+            .sum();
+        let next = (work_w - 2 * self.strip_gap - others).max(MIN_WINDOW_SIZE.0);
+        self.strip_widths.insert(
+            column,
+            ColumnWidth {
+                preset: None,
+                fixed: Some(next),
+                full: false,
+            },
+        );
+        self.follow_focus(state);
+        self.relayout_strip(state);
+        true
+    }
+
+    /// niri `center-visible-columns`: scroll so the columns whole in view
+    /// sit centered together, as far as the strip's ends allow. Without
+    /// any, the focused column is centered.
+    fn center_visible_columns(&mut self, state: &mut State) -> bool {
+        let Some((_, _, columns, ..)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let work_w = Self::work_area(state).size.w;
+        let visible = self.strip_visible_columns(&columns, work_w);
+        let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
+            return self.center_focused_column(state);
+        };
+        self.cancel_strip_pointer(state);
+        let span = last.1 + last.2 - first.1;
+        let centered = self.center_strip_offset(first.1, span, work_w);
+        self.set_strip_offset(centered.clamp(0.0, self.strip_max_offset(state)));
         self.relayout_strip(state);
         true
     }

@@ -7737,6 +7737,101 @@ fn gnome_mode_forwards_super_f_and_super_c() {
     assert!(f.client_a.keys.contains(&(C_KEYCODE, true)));
 }
 
+/// niri's `reset-window-height` (Mod+Ctrl+R) and
+/// `switch-preset-window-height` (Mod+Ctrl+Shift+R) in a shared column.
+#[test]
+fn super_ctrl_r_resets_and_super_ctrl_shift_r_cycles_window_height() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, LEFT_BRACE_KEYCODE],
+    );
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let even = rects3(&f);
+    assert_eq!(even[0].size.h, even[1].size.h);
+
+    let ctrl_shift_r = [
+        SUPER_LEFT_KEYCODE,
+        CTRL_LEFT_KEYCODE,
+        SHIFT_LEFT_KEYCODE,
+        R_KEYCODE,
+    ];
+    // Work height 768, gap 16: presets 234, 360 and 485 pixels; the even
+    // split is already 360, so the first press steps past it.
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 234);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 360);
+    chord3(&mut f, &ctrl_shift_r);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 485);
+
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(rects3(&f), even);
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(R_KEYCODE, true)));
+}
+
+/// niri's Mod+Ctrl+F `expand-column-to-available-width` and Mod+Ctrl+C
+/// `center-visible-columns`.
+#[test]
+fn super_ctrl_f_expands_and_super_ctrl_c_centers_visible_columns() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    // Super+Alt+R: the first width preset, 405 pixels.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ALT_LEFT_KEYCODE, R_KEYCODE]);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.w, 405);
+
+    // B is the only other whole column in view: A takes the rest.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, F_KEYCODE]);
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.size.w), (16, 616));
+    assert_eq!((b.loc.x, b.size.w), (648, 616));
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(F_KEYCODE, true)));
+
+    // Only B is whole in view after drifting right: it is centered, as
+    // far as the strip's end allows.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, RIGHT_BRACE_KEYCODE]);
+    let drifted = f.manager.strip_offset();
+    assert!(drifted > 0.0);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE]);
+    assert!(f.manager.strip_offset() > drifted);
+    sync_three(&mut f);
+    assert!(!f.client_a.keys.contains(&(C_KEYCODE, true)));
+}
+
+#[test]
+fn gnome_mode_forwards_super_ctrl_height_and_width_chords() {
+    let mut f = three_windows();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    let before = rects3(&f);
+    clear_three(&mut f);
+    for key in [R_KEYCODE, F_KEYCODE, C_KEYCODE] {
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, key]);
+    }
+    chord3(
+        &mut f,
+        &[
+            SUPER_LEFT_KEYCODE,
+            CTRL_LEFT_KEYCODE,
+            SHIFT_LEFT_KEYCODE,
+            R_KEYCODE,
+        ],
+    );
+    sync_three(&mut f);
+    assert_eq!(rects3(&f), before);
+    for key in [R_KEYCODE, F_KEYCODE, C_KEYCODE] {
+        assert!(f.client_a.keys.contains(&(key, true)));
+    }
+}
+
 #[test]
 fn strip_columns_honour_client_min_and_max_sizes() {
     let mut f = three_windows();

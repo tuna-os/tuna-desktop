@@ -815,7 +815,8 @@
 #                    vertical switches workspaces; four fingers still
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
-#                    and Super+C centers it (niri Mod+F / Mod+C)
+#                    and Super+C centers it (niri Mod+F / Mod+C); Super+Ctrl+F
+#                    expands it, Super+Ctrl+C centers visible columns (#1666)
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
 #                    focused window stays the shown tab, and it survives
 #                    Super+Shift+T (#1667)
