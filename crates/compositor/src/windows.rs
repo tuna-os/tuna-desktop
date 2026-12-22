@@ -7847,6 +7847,14 @@ impl WindowManager {
             WindowAction::Maximize => self.set_maximized(state, id, true),
             WindowAction::ToggleTiledLeft => self.toggle_tiled(state, id, TileSide::Left),
             WindowAction::ToggleTiledRight => self.toggle_tiled(state, id, TileSide::Right),
+            WindowAction::ToggleTiledTopLeft => self.toggle_tiled(state, id, TileSide::TopLeft),
+            WindowAction::ToggleTiledTopRight => self.toggle_tiled(state, id, TileSide::TopRight),
+            WindowAction::ToggleTiledBottomLeft => {
+                self.toggle_tiled(state, id, TileSide::BottomLeft)
+            }
+            WindowAction::ToggleTiledBottomRight => {
+                self.toggle_tiled(state, id, TileSide::BottomRight)
+            }
             WindowAction::MoveToWorkspace { workspace } => {
                 self.move_to_workspace(state, id, workspace)
             }
