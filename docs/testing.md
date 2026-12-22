@@ -31,7 +31,11 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run.
+[Merge queue](#merge-queue)). `select-lanes` and `check` always run.
+`check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
+(the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
+crates and the dependency audit). The required gate needs all three; elsewhere
+in this file `check` means the three together.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 
