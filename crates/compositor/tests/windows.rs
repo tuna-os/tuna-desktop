@@ -2409,6 +2409,8 @@ fn alt_tab_steps_commits_and_cancels_without_leaking_keys() {
 fn layout_windows() -> Fixture {
     let mut f = two_windows();
     f.comp.state.set_output_size(1280, 800);
+    // Windows land at once; a test of the springs turns motion back on.
+    f.manager.set_motion_allowed(false);
     f
 }
 
@@ -3869,6 +3871,7 @@ fn super_wheel_switches_workspaces_with_niris_cooldown() {
 #[test]
 fn strip_view_springs_to_target_while_geometry_jumps() {
     let mut f = three_windows();
+    f.manager.set_motion_allowed(true);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     // Entering the strip lays it out in place: nothing to animate.
     assert_eq!(f.manager.strip_view(), f.manager.strip_offset());
@@ -3976,6 +3979,7 @@ fn strip_terminal_frame_is_exact_without_another_input_or_tick() {
 #[test]
 fn paperwm_selection_springs_to_the_focused_column_and_follows_it() {
     let mut f = three_windows();
+    f.manager.set_motion_allowed(true);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     let settle = |f: &mut ThreeFixture| {
         for _ in 0..400 {
@@ -4203,6 +4207,7 @@ fn strip_swipe_fingers_choose_which_swipe_scrolls_the_strip() {
 #[test]
 fn three_finger_strip_swipe_follows_snaps_and_focuses_like_niri() {
     let mut f = three_windows();
+    f.manager.set_motion_allowed(true);
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
     while f.manager.step_strip_view(1.0 / 60.0) {}
@@ -11280,6 +11285,7 @@ fn open_beta_dialog(f: &mut Fixture) -> (u64, (WlSurface, XdgSurface, XdgTopleve
 fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     use tuna_shell_control::{Direction, WindowAction};
     let mut f = layout_windows();
+    f.manager.set_motion_allowed(true);
     let (dialog, _keep_alive) = open_beta_dialog(&mut f);
     let parent_before = f.manager.geometry(f.id_b).unwrap().loc;
     let dialog_before = f.manager.geometry(dialog).unwrap().loc;
@@ -12207,6 +12213,7 @@ fn mosaic_land(f: &mut Fixture) {
 /// Alpha 500x400 and beta 300x200 tiled in one row, at rest.
 fn mosaic_row() -> Fixture {
     let mut f = layout_windows();
+    f.manager.set_motion_allowed(true);
     assert!(f.manager.resize_window(f.id_a, 500, 400));
     assert!(f.manager.resize_window(f.id_b, 300, 200));
     f.manager.set_mosaic(true);

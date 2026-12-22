@@ -254,13 +254,14 @@ for every output, by name.
   - `cargo test -p tuna-compositor --test windows mosaic`: the window
     manager moves real Wayland toplevels to the layout, floats the
     overflow window, and does nothing in scroll mode. Dialogs move with
-    their parent. Two outputs are laid out separately, through hotplug and
+    their parent. The springs are covered on open, close, resize and
+    overflow, with a change of target on the way and the snap without motion.
+    Two outputs are laid out separately, through hotplug and
     a change of primary; CI's `desktop-proofs` job records those tests as
     `G-MOSAIC-OUTPUTS` and `G-MOSAIC-HOTPLUG`, and the one for shrinking
     the least recently used window first as `G-MOSAIC-LRU`. Both
     overflow policies are covered, with the 200 ms debounce, the way back
-    and renumbered workspaces. So are the springs: open, close, resize and
-    overflow, a change of target on the way, and the snap without motion.
+    and renumbered workspaces.
 - **Nested proof.**
   `scripts/tuna-mosaic-proof --bin-dir target/debug --artifacts DIR`. It
   opens four libadwaita windows of different sizes, then a fifth,
@@ -286,6 +287,7 @@ for every output, by name.
 
 - There is no drag to rearrange.
 - The keyboard cannot move windows within the mosaic.
+- Windows snap to their new positions with no animation.
 - A tiled window the user drags by hand drops back into its place.
 - Several outputs are proven on synthetic outputs only, not yet in a live
   session.

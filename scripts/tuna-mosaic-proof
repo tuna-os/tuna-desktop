@@ -225,12 +225,19 @@ def drag(wid, rect, dx, dy):
     return rects(held)[wid]
 
 
-def settled(count):
-    """`count` windows mapped and the last layout covers all of them."""
+def rest(d):
+    """No window is drawn away from its place."""
+    return not d["mosaic"]["drawn"]
+
+
+def settled(count, landed=True):
+    """`count` windows mapped, the last layout covers all of them and, with
+    `landed`, none is still springing to its place."""
     def check(d):
         m = d["mosaic"]
         ids = {w["id"] for w in d["windows"]}
-        return len(ids) == count and set(m["tiled"]) | set(m["overflow"]) == ids
+        return (len(ids) == count and set(m["tiled"]) | set(m["overflow"]) == ids
+                and (not landed or rest(d)))
     return check
 
 
@@ -509,10 +516,6 @@ try:
         stop(clients.pop(title))
     wait(lambda d: not d["windows"], "empty-motion")
 
-    def rest(d):
-        """No window is drawn away from its place."""
-        return not d["mosaic"]["drawn"]
-
     def close_beside(label):
         """Close one of two tiled windows with animation time frozen. The id
         of the one left, then the state before the close and once the close
@@ -532,7 +535,7 @@ try:
         stop(clients.pop("November"))
 
         def moved(d):
-            return settled(1)(d) and rects(d)[mike] != rects(before)[mike]
+            return settled(1, landed=False)(d) and rects(d)[mike] != rects(before)[mike]
         wait(moved, f"{label}-closed")
         # Time to draw it: a spring that has begun cannot end meanwhile.
         time.sleep(1)

@@ -39,17 +39,17 @@
 //! - While the user moves or resizes a window Mosaic waits; when the
 //!   grab ends it arranges again, so a dragged window drops back into
 //!   its place (drag to rearrange is a later slice).
+//! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - Moves and resizes spring (#2035): the geometry is at its target at
 //!   once, and only where the window is drawn trails it, on scroll mode's
 //!   springs. A window joining the arrangement appears in its place.
 //!   Without motion (Reduced Motion, `enable-animations` off) all snap.
-//! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - Each output is laid out separately (#2036): its own work area, window
 //!   order and overflow, for the windows lying mostly on it. An unplugged
 //!   output keeps its order, so its windows return to their places when it
 //!   is plugged back in.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use smithay::utils::{IsAlive, Logical, Rectangle, Size};
@@ -374,7 +374,8 @@ impl WindowManager {
             return false;
         }
         let animate = self.animations_enabled && self.mode != SessionMode::Scroll;
-        let shown: HashSet<u64> = self.render_entries().iter().map(|e| e.0).collect();
+        let shown: std::collections::HashSet<u64> =
+            self.render_entries().iter().map(|e| e.0).collect();
         let windows = &self.windows;
         self.mosaic.springs.retain(|id, spring| {
             let Some(window) = windows
@@ -453,20 +454,20 @@ impl WindowManager {
     /// (just opened, restored or moved from another output) are not in it,
     /// nor is one whose size-change transition already draws its way.
     fn mosaic_departing(&self, output: &str) -> Vec<(u64, Rectangle<i32, Logical>)> {
-        let Some(last) = self
+        let Some(layout) = self
             .mosaic
             .outputs
             .get(output)
-            .and_then(|layout| layout.last.as_ref())
-            .filter(|_| self.animations_enabled)
+            .filter(|layout| self.animations_enabled && layout.last.is_some())
         else {
             return Vec::new();
         };
-        last.tiled
+        layout
+            .ranked
             .iter()
-            .chain(&last.overflow)
-            .filter(|id| !self.size_changes.holds(**id))
-            .filter_map(|id| Some((*id, self.render_geometry(*id)?)))
+            .map(|tile| tile.id)
+            .filter(|id| !self.size_changes.holds(*id))
+            .filter_map(|id| Some((id, self.render_geometry(id)?)))
             .collect()
     }
 
