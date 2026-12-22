@@ -19,6 +19,7 @@ gtk-shell	assertions.txt	A11Y-PANEL
 gtk-shell	assertions.txt	A11Y-QS
 gtk-shell	assertions.txt	G-A11Y-BOUNCE
 gtk-shell	assertions.txt	G-A11Y-DWELL
+gtk-shell	assertions.txt	G-A11Y-DWELL-CHOOSER
 gtk-shell	assertions.txt	G-A11Y-KEYMAP
 gtk-shell	assertions.txt	G-A11Y-MENU-CLOSE-STABLE
 gtk-shell	assertions.txt	G-A11Y-MENU-RESTART
@@ -817,6 +818,7 @@ tuna-deb-installed-proof	controls/assertions.txt	A11Y-PANEL
 tuna-deb-installed-proof	controls/assertions.txt	A11Y-QS
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-BOUNCE
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-DWELL
+tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-DWELL-CHOOSER
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-KEYMAP
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-MOUSEKEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-SECONDARY

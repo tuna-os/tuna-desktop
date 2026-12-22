@@ -562,7 +562,10 @@ Known gap:
 - The REST check is Syncthing's unauthenticated health endpoint, so the
   extension never reads or sends the API key: whatever else listens on
   the configured port gets no secret (#1657).
-- "Sharing Settings…" opens the web UI.
+- "Sharing Settings…" opens the web UI through the desktop portal, so the
+  browser does not inherit the extension's sandbox.
+- It runs sandboxed ([extensions](extensions.md#sandbox)); a `port` other
+  than 8384 must also be allowed in the manifest's `net-connect`.
 - A failed start or stop posts "Unable to Change File Sharing".
 - Polls every 60 s, and every 2 s while a change settles.
 - Upstream's sharing controls, metered-network pause and
