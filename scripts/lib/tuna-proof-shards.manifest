@@ -168,6 +168,7 @@ gtk-shell	assertions.txt	G-MEDIA-LOCK
 gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 gtk-shell	assertions.txt	G-MONITOR-TRANSITION
+gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
 gtk-shell	assertions.txt	G-NM-VPN
@@ -281,6 +282,7 @@ gtk-shell	assertions.txt	G-SCROLL-SELECTION
 gtk-shell	assertions.txt	G-SCROLL-SETTING
 gtk-shell	assertions.txt	G-SCROLL-SWIPE
 gtk-shell	assertions.txt	G-SCROLL-SWITCHER
+gtk-shell	assertions.txt	G-SCROLL-TABS
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
 gtk-shell	assertions.txt	G-SCROLL-X11
@@ -367,6 +369,7 @@ gtk-shell	assertions.txt	G-WS-DOTS-SWIPE-POLICY
 gtk-shell	assertions.txt	G-WS-EDGE-BUMP
 gtk-shell	assertions.txt	G-WS-EDGE-MOTION
 gtk-shell	assertions.txt	G-WS-EDGE-OFF
+gtk-shell	assertions.txt	G-WS-EDGE-STRETCH
 gtk-shell	assertions.txt	G-WS-FIXED
 gtk-shell	assertions.txt	G-WS-INSERT
 gtk-shell	assertions.txt	G-WS-POPUP
@@ -947,6 +950,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-TRANSITION
+tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-VPN
@@ -1060,6 +1064,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SELECTION
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SETTING
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWIPE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-SWITCHER
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-X11
@@ -1145,6 +1150,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WS-DOTS-SWIPE-POLICY
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-BUMP
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-MOTION
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-WS-EDGE-STRETCH
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-FIXED
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-INSERT
 tuna-deb-installed-proof	controls/assertions.txt	G-WS-POPUP

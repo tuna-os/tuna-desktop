@@ -290,6 +290,9 @@
 #   G-QS-CAFFEINE    the Caffeine tile holds and releases a suspend+idle
 #                    SessionManager inhibitor
 #   G-QS-EXTERNAL-SYNC  Dark Style / Night Light follow keys written by gsettings
+#   G-NIGHT-LIGHT-PIXELS 2700 K Night Light tints window, client cursor surface
+#               and named theme cursor to colord blackbody within 2 levels,
+#               keeps saved screenshots untinted, and restores 6500 K
 #   G-QS-AUTOROTATE-HIDDEN  no built-in panel: the Auto Rotate toggle stays hidden
 #   G-QS-DIM-OPAQUE  an open toggle menu dims the grid; the panel stays opaque
 #   G-QS-BRIGHTNESS  the brightness slider sets the backlight via logind
@@ -639,6 +642,9 @@
 #   G-WS-DOTS-SWIPE-POLICY a held swipe slides the strip and moves the
 #                  dots under Reduced Motion and animations off too; the
 #                  release snaps the dots
+#   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
+#                  workspace and springs back; with the key off it holds
+#                  at the edge
 #   G-WS-THUMBS    three workspaces put GNOME's thumbnails strip in the
 #                  overview, and a thumbnail click switches workspace
 #   G-OV-DND       dragging a window's preview onto the next workspace's
@@ -813,6 +819,9 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
+#                    focused window stays the shown tab, and it survives
+#                    Super+Shift+T (#1667)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
@@ -1574,6 +1583,7 @@ pass G-GRID-ON-DEMAND "no grid tiles on the window picker or after close; a held
 . "$ROOT/scripts/lib/tuna-dnd-overview-proof.sh"
 . "$ROOT/scripts/lib/tuna-inhibit-portal-proof.sh"
 . "$ROOT/scripts/lib/tuna-preview-close-proof.sh"
+. "$ROOT/scripts/lib/tuna-night-light-proof.sh"
 
 # A pointer drag from ($1, $2) to ($3, $4) in 20 steps: G-FOLDER-DND's
 # grid drags and part 3's G-SCROLL-LAYOUTS edge snap.
@@ -1892,6 +1902,11 @@ if ! gsettings list-schemas 2>/dev/null | grep -qx org.gnome.settings-daemon.plu
 <schemalist>
   <schema id="org.gnome.settings-daemon.plugins.color" path="/org/gnome/settings-daemon/plugins/color/">
     <key name="night-light-enabled" type="b"><default>false</default></key>
+    <key name="night-light-temperature" type="u"><default>2700</default></key>
+    <key name="night-light-schedule-automatic" type="b"><default>true</default></key>
+    <key name="night-light-schedule-from" type="d"><default>20.0</default></key>
+    <key name="night-light-schedule-to" type="d"><default>6.0</default></key>
+    <key name="night-light-last-coordinates" type="(dd)"><default>(91.0, 181.0)</default></key>
   </schema>
 </schemalist>
 COLOR_SCHEMA
@@ -3714,6 +3729,16 @@ PYEXT
             jq -e --arg id "$1" --arg key "$2" --arg value "$3" \
                 'any(.[]; .id == $id and .[$key] == $value)' "$ARTIFACTS/extensions-list.json" >/dev/null
     }
+    ext_sandbox_needs() {
+        ext_list >"$ARTIFACTS/extensions-list.json" &&
+            jq -e --arg id "$1" \
+                'any(.[]; .id == $id and
+                    .sandbox.fs_read == ["~/Documents"] and
+                    .sandbox.fs_write == [] and
+                    .sandbox.net_connect == ["127.0.0.1:8384"] and
+                    .sandbox_status == "not sandboxed")' \
+                "$ARTIFACTS/extensions-list.json" >/dev/null
+    }
     ext_absent() {
         ext_list >"$ARTIFACTS/extensions-list.json" &&
             jq -e --arg id "$1" 'all(.[]; .id != $id)' "$ARTIFACTS/extensions-list.json" >/dev/null
@@ -3725,14 +3750,16 @@ PYEXT
     EXT_DIR="$XDG_DATA_HOME/tuna/extensions"
     EXT_ID=org.tuna.extensions.Hello
     EXT_OTHER_ID=org.tuna.extensions.ProofWitness
+    EXT_NEEDS_ID=org.tuna.extensions.ProofNeeds
     EXT_MANIFEST="$EXT_DIR/$EXT_ID.toml"
     EXT_OTHER_MANIFEST="$EXT_DIR/$EXT_OTHER_ID.toml"
+    EXT_NEEDS_MANIFEST="$EXT_DIR/$EXT_NEEDS_ID.toml"
     EXT_MARK="$ARTIFACTS/ext-crash-loop"
     EXT_WRAP="$ARTIFACTS/ext-hello-wrapper"
     EXT_STARTS="$ARTIFACTS/ext-hello-starts"
     EXT_OTHER_STARTS="$ARTIFACTS/ext-witness-starts"
     mkdir -p "$EXT_DIR"
-    rm -f "$EXT_MARK" "$EXT_MANIFEST" "$EXT_OTHER_MANIFEST"
+    rm -f "$EXT_MARK" "$EXT_MANIFEST" "$EXT_OTHER_MANIFEST" "$EXT_NEEDS_MANIFEST"
     : >"$EXT_STARTS"
     : >"$EXT_OTHER_STARTS"
     ext_build_hello() {
@@ -3795,6 +3822,20 @@ EXT
         mv -f "$EXT_OTHER_MANIFEST.new" "$EXT_OTHER_MANIFEST"
     }
     ext_witness_manifest "Before edit"
+    cat >"$EXT_NEEDS_MANIFEST.new" <<EXT
+id = "$EXT_NEEDS_ID"
+name = "Sandbox needs proof fixture"
+exec = "/bin/true"
+api = 1
+
+[sandbox]
+fs-read = ["~/Documents"]
+fs-write = []
+net-connect = ["127.0.0.1:8384"]
+EXT
+    mv -f "$EXT_NEEDS_MANIFEST.new" "$EXT_NEEDS_MANIFEST"
+    ext_retry ext_sandbox_needs "$EXT_NEEDS_ID" ||
+        ext_fail "List omitted the fixture's declared sandbox needs"
     ext_retry ext_field "$EXT_OTHER_ID" state off ||
         ext_fail "List never discovered the newly installed manifest"
     ext_witness_manifest "After edit"
@@ -3895,6 +3936,7 @@ EXT
     ext_retry ext_field "$EXT_OTHER_ID" state off &&
         ext_retry ext_shows hidden "Extension witness" || ext_fail "the witness did not stop when disabled"
     rm -f "$EXT_OTHER_MANIFEST"
+    rm -f "$EXT_NEEDS_MANIFEST"
     kill "$EXT_TRAY_PID" 2>/dev/null || true
     EXT_TRAY_PID=
 

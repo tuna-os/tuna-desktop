@@ -148,8 +148,9 @@ jobs:
           # The selector also prints the marlin-vm legs (vm_matrix): a pull
           # request runs the primary lifecycle leg (whose assertions carry the
           # V-ORCA-* gates, on the image's own Arch Orca 51), the required
-          # native automatic-timezone leg and the required native DEV virgl
-          # colour leg (one boot, no tour each); the paired GNOME/Tuna
+          # native automatic-timezone leg, the required native DEV virgl
+          # colour leg and the required explicit-sync dual-GPU virgl leg (one
+          # boot, no tour each); the paired GNOME/Tuna
           # references run on main, schedule and dispatch (each leg rebuilds
           # the image and boots a VM for ~30 hosted minutes). The native Core
           # consumer is not a member of this matrix: the selector emits
@@ -219,16 +220,14 @@ jobs:
     # label takes effect from the next push. select-lanes and the gates take
     # &runner-light instead.
     runs-on: &runner-24 ${{ vars.CI_RUNNERS != 'hosted' && github.event_name != 'merge_group' && ((github.event_name != 'pull_request' && vars.CI_RUNNERS == 'karnataka') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.labels.*.name, 'self-hosted') || (vars.CI_RUNNERS == 'karnataka' && !github.event.pull_request.draft && !contains(fromJSON('["renovate[bot]","dependabot[bot]","hanthor-hive-agent[bot]","tuna-reef-hive[bot]"]'), github.event.pull_request.user.login))))) && 'tuna-ci-24.04' || 'ubuntu-24.04' }}
-    # Pull requests and merge groups run check on Pipelines-as-Code instead
-    # (.tekton/check.yaml, the required "Pipelines as Code CI / tuna-check"
-    # check, which triggers on pull requests and on the queue's
-    # gh-readonly-queue/main/* pushes): scripts/ci-pac-job runs these same
-    # steps on the tuna-os cluster, so the hosted queue no longer holds every
-    # pull request's 20-minute check twice. Push, schedule and dispatch,
-    # which PaC does not cover, still run it here. CI_CHECK_ON_GITHUB=true (a
-    # repository variable) brings pull requests and merge groups back, e.g.
-    # while the cluster is down.
-    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || vars.CI_CHECK_ON_GITHUB == 'true'
+    # check runs here on every event, pull requests and merge groups
+    # included, and pr-gate's required ci-gate waits for it. It ran on
+    # Pipelines-as-Code as tuna-check for a while (Dec 2026); on the
+    # contended cluster it took ~32 min against ~16 here and its
+    # timing-sensitive compositor tests timed out where hosted runs passed
+    # on the same commit, so it came back (hybrid CI: fast gates on GitHub,
+    # heavy builds on the cluster). scripts/ci-pac-job can still run it on
+    # the cluster from a restored .tekton/check.yaml.
     permissions:
       contents: read
       actions: read
@@ -315,15 +314,18 @@ jobs:
       - run: python3 scripts/tests/test_crate_boundaries.py
       # The locked wayland-protocols XML stager's integrity checks (#1744).
       - run: python3 scripts/tests/test_protocol_xml_stage.py
+      # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).
+      - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
       # Relative links and repo paths in the Markdown this change edits
-      # resolve (#1219); a schedule run has no base and checks against main.
+      # resolve (#1219); a run whose event has no base, or whose base commit
+      # is gone (an ejected merge group, #2143), checks against main.
       - run: python3 scripts/lib/tuna-doc-refs-tests.py
       - env:
-          DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DOC_REFS_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: scripts/tuna-doc-refs --base "$DOC_REFS_BASE"
       - run: python3 scripts/lib/tuna-soak-tests.py
       - run: python3 scripts/lib/tuna-resource-sample-tests.py
@@ -453,6 +455,7 @@ jobs:
       - run: python3 scripts/lib/test_tuna_sound_consumers_proof.py
       - run: python3 scripts/lib/tuna-wellbeing-action-proof-tests.py
       - run: python3 scripts/lib/tuna-wellbeing-probe-bind-tests.py
+      - run: python3 scripts/lib/night-light-pixels-tests.py
       - run: python3 scripts/lib/xkeycode-tap-tests.py
       - run: /usr/bin/python3 scripts/tests/test_night_light_reader_contract.py
       - name: Check benchmark export provenance and owned resource cleanup
@@ -605,34 +608,6 @@ jobs:
           name: test-list
           path: test-list.txt
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-
-  pr-test-list:
-    timeout-minutes: 45
-    # The parity ledger's cargo test list on a pull request, whose check
-    # ran on Pipelines-as-Code (tuna-check, required beside ci-gate) and so
-    # left no test-list artifact here. Only when the selection runs
-    # parity-ledger; check's own steps, so the list matches check's.
-    runs-on: *runner-24
-    needs: [select-lanes]
-    if: >-
-      (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-      && vars.CI_CHECK_ON_GITHUB != 'true'
-      && contains(fromJSON(needs.select-lanes.outputs.lanes), 'parity-ledger')
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - *check-toolchain
-      - *check-cache-platform
-      - *check-rust-cache
-      - *check-apt
-      - *check-apt-meson
-      - *check-tool-checkout
-      - *check-layer-shell
-      - *check-test-list
-      - *check-test-list-upload
 
   journey-package:
     # Same choice as check's runs-on, on the Ubuntu 26.04 runners.
@@ -1307,6 +1282,10 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
+      - name: Test GNOME 51 reference capture tooling
+        run: |
+          bash scripts/lib/tuna-gnome-reference-tests.sh
+          node --input-type=module --check < tests/gnome-reference/workspace-motion.js
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
@@ -1422,6 +1401,72 @@ jobs:
         run: |
           shellcheck scripts/tuna-scroll-proof scripts/tuna-nested
           scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"
+      - name: Verify live scroll layout settings
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/scroll-layout-settings"
+          if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_apply_live_to_gap_presets_and_centering -- --exact > "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+            printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps and preset widths update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
+            exit 1
+          fi
+      - name: Verify opt-in corner tiling
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/corner-tiling"
+          if cargo test --locked -p tuna-compositor --test move_resize corner_tiling -- --nocapture > "$RUNNER_TEMP/corner-tiling/test.log" 2>&1; then
+            cat "$RUNNER_TEMP/corner-tiling/test.log"
+            printf '%s\n' 'G-CORNER-TILING pass Opt-in drag tiling previews and configures all four work-area quarters; disabled corner tiling keeps GNOME edge behavior' > "$RUNNER_TEMP/corner-tiling/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/corner-tiling/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: corner-tiling
+          path: ${{ runner.temp }}/corner-tiling/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Verify scroll-mode client drag-and-drop
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/scroll-client-dnd"
+          if cargo test --locked -p tuna-compositor --test data_device client_dnd_edge_scrolls_the_strip_after_the_edge_dwell -- --exact > "$RUNNER_TEMP/scroll-client-dnd/edge.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-client-dnd/edge.log"
+            printf '%s\n' 'G-SCROLL-DND-EDGE pass Client drag scrolls the strip at an output edge after the dwell' >> "$RUNNER_TEMP/scroll-client-dnd/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-client-dnd/edge.log"
+            exit 1
+          fi
+          if cargo test --locked -p tuna-compositor --test data_device a_client_drag_hovering_a_scroll_window_activates_it -- --exact > "$RUNNER_TEMP/scroll-client-dnd/hover.log" 2>&1; then
+            cat "$RUNNER_TEMP/scroll-client-dnd/hover.log"
+            printf '%s\n' 'G-SCROLL-DND-HOVER pass Client drag activates a scroll-mode window on hover' >> "$RUNNER_TEMP/scroll-client-dnd/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/scroll-client-dnd/hover.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: scroll-client-dnd
+          path: ${{ runner.temp }}/scroll-client-dnd/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: scroll-layout-settings
+          path: ${{ runner.temp }}/scroll-layout-settings/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -2782,12 +2827,12 @@ jobs:
           name: tuna-arch
           path: blur-package
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
-      # V-BACKGROUND-EFFECT: the ext_background_effect_v1 pixel-lifetime
-      # oracle (blur absent before the commit, present while the object
-      # lives, gone after destroy) against captured-pixel fixtures.
+      # V-BACKGROUND-EFFECT: fixture tests and a real compositor capture
+      # prove blur absent before commit, present while the object lives,
+      # and gone after destroy.
       - run: sudo apt-get install -y --no-install-recommends python3-pil
       - run: python3 scripts/lib/background-effect-oracle-tests.py
-      - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/no-shell.sh
+      - run: shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
       - run: |
           mkdir -p blur-candidate
           tar --zstd -xf blur-package/tuna-desktop-*.pkg.tar.zst -C blur-candidate
@@ -2929,6 +2974,23 @@ jobs:
         with:
           name: native-colour-overlay
           path: native-colour-overlay.tar
+          if-no-files-found: error
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      - name: Fetch locked workspace inputs for offline protocol metadata
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        run: |
+          # Native makepkg need not fetch other-target workspace dependencies.
+          # Offline cargo metadata still resolves them; hydrate the same cache
+          # explicitly without a target filter before immutable XML admission.
+          su builder -c "cd '$GITHUB_WORKSPACE' && CARGO_HOME='$CARGO_HOME' RUSTUP_TOOLCHAIN=stable cargo fetch --locked"
+      - name: Stage the exact locked native protocol XML
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        run: python3 scripts/tuna-protocol-xml-stage protocol-xml/wayland-protocols
+      - uses: actions/upload-artifact@v7.0.2
+        if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+        with:
+          name: native-protocol-xml
+          path: protocol-xml/
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
@@ -3240,6 +3302,11 @@ jobs:
         if: matrix.profile == 'colour'
         run: mkdir native-colour-overlay && tar -C native-colour-overlay -xf native-colour-overlay-artifact/native-colour-overlay.tar
       - uses: actions/download-artifact@v8.0.2
+        if: matrix.profile == 'explicit-sync'
+        with:
+          name: native-protocol-xml
+          path: protocol-xml
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: gdm51-native-package
           path: gdm51-artifacts
@@ -3266,11 +3333,29 @@ jobs:
         # loads libglvnd's libEGL.so.1 through libepoxy, which aborts without it.
         # xdotool sizes QEMU's full-screen window to the WM-less Xvfb screen.
         run: sudo apt-get install -y --no-install-recommends qemu-system-gui xvfb xauth libgl1-mesa-dri libegl-mesa0 libegl1 xdotool
+      - name: Install the owned native protocol virgl launcher
+        id: virgl-launcher
+        if: matrix.profile == 'explicit-sync'
+        run: |
+          sudo apt-get install -y --no-install-recommends libegl-mesa0 libegl1 libgl1-mesa-dri libgbm1
+          # egl-headless drives virglrenderer on the second virtio-gpu-gl-pci
+          # device while std VGA keeps the QMP DisplaySurface; vgem provides
+          # the host render node llvmpipe uses for EGL.
+          sudo modprobe vgem
+          test -c /dev/dri/renderD128
+          echo 'KERNEL=="renderD*", MODE="0666"' \
+            | sudo tee /etc/udev/rules.d/99-vgem-render.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --action=change /dev/dri/renderD128
+          sudo udevadm settle --timeout=10
+          ls -l /dev/dri/renderD128
+          test -r /dev/dri/renderD128 && test -w /dev/dri/renderD128
       - uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        id: native-base
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-native-base |
           sudo apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/native-base
@@ -3309,12 +3394,13 @@ jobs:
             --expected-base-index "$(cat /mnt/vm/base-index-digest)" \
             --expected-base-platform "$(cat /mnt/vm/base-digest)" \
             --base-evidence vm-lane-artifacts/native-base --github-output "$GITHUB_OUTPUT"
-      # The automatic-timezone and colour fixture images are never a retained
-      # product: their admission binds the extra installed observers, so they
-      # are always built fresh from this run's package and checkout.
-      - name: Use this run's package for the fresh automatic-timezone or colour image
+      # The automatic-timezone, colour and explicit-sync fixture images are
+      # never a retained product: their admission binds the extra installed
+      # observers, so they are always built fresh from this run's package and
+      # checkout.
+      - name: Use this run's package for the fresh automatic-timezone, colour or explicit-sync image
         id: fresh-product
-        if: matrix.profile == 'autotz' || matrix.profile == 'colour'
+        if: matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -3322,7 +3408,7 @@ jobs:
           echo "package_path=${packages[0]}" >> "$GITHUB_OUTPUT"
           echo "product_commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Verify the original paired reference base before building or booting
-        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz' && matrix.profile != 'colour'
+        if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         run: |
           sudo apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/reference-base
@@ -3344,7 +3430,7 @@ jobs:
           python3 scripts/lib/vm_gnome_reference.py verify-base --out vm-lane-artifacts/reference-base
           sudo podman pull --platform linux/amd64 "$platform"
       - name: Build the paired native reference fixture
-        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz' && matrix.profile != 'colour'
+        if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
           REFERENCE_SESSION: ${{ matrix.session }}
         run: |
@@ -3357,7 +3443,8 @@ jobs:
           printf '%s\n' sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f > /mnt/vm/base-digest
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        id: build-fixture
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
           MATRIX_PROFILE: ${{ matrix.profile }}
@@ -3380,10 +3467,17 @@ jobs:
               -t localhost/marlin-tuna-vm-colour:ci .
             sudo podman tag localhost/marlin-tuna-vm-colour:ci localhost/marlin-tuna-vm:ci
           fi
-      # Final overlay follows the colour layer and every Syu.
-      # FROM receives an immutable prior image ID, never a mutable tag.
+          if [[ "$MATRIX_PROFILE" == explicit-sync ]]; then
+            scripts/tuna-explicit-sync-stage run image-build -- \
+              sudo podman build -f packaging/marlin/vm-lane/Containerfile.explicit-sync \
+              -t localhost/marlin-tuna-vm-explicit-sync:ci .
+            sudo podman tag localhost/marlin-tuna-vm-explicit-sync:ci localhost/marlin-tuna-vm:ci
+          fi
+          # Final overlay follows the colour layer and every Syu.
+          # FROM receives an immutable prior image ID, never a mutable tag.
       - name: Overlay the reference GDM 51 on the final fixture image
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        id: gdm51-overlay
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-build-gdm51 |
           mkdir -p vm-lane-artifacts/gdm51
           cp gdm51-artifacts/manifest.json gdm51-artifacts/build-provenance.json vm-lane-artifacts/gdm51/
@@ -3403,7 +3497,10 @@ jobs:
           trap - EXIT
           sudo chown -R "$(id -u):$(id -g)" vm-lane-artifacts/gdm51
       - name: Inspect the actual final native image without rebuilding it
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        id: inspect-image
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        env:
+          MATRIX_PROFILE: ${{ matrix.profile }}
         run: &vm-inspect-image |
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id-observed
           scripts/tuna-vm-strip-image --canonical-image-id "$(cat /mnt/vm/image-id-observed)" | tee /mnt/vm/image-id
@@ -3412,11 +3509,17 @@ jobs:
           kernel_container=$(sudo podman create localhost/marlin-tuna-vm:ci /usr/bin/true)
           trap 'sudo podman rm "$kernel_container"' EXIT
           sudo podman cp "$kernel_container:/usr/share/tuna-image-kernels/." vm-lane-artifacts/image-kernels/
+          if [[ "$MATRIX_PROFILE" == explicit-sync ]]; then
+            sudo podman cp "$kernel_container:/usr/share/tuna-explicit-sync/native-build.json" native-protocol-build.json
+            sudo chown "$(id -u):$(id -g)" native-protocol-build.json
+            cp native-protocol-build.json vm-lane-artifacts/
+          fi
           sudo chown -R "$(id -u):$(id -g)" vm-lane-artifacts/image-kernels
           sudo podman run --rm localhost/marlin-tuna-vm:ci sh -c 'bootc --version; ls -ld /home; ls /usr/lib/bootc/install/ && cat /usr/lib/bootc/install/*' || true
           df -h / /mnt
       - name: Bind installed acceptance to the original package and immutable final image
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour'
+        id: bind-image
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           IMAGE_FIXTURE: ${{ matrix.profile }}
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
@@ -3451,6 +3554,7 @@ jobs:
             --package-basename "$PRODUCT_PACKAGE_BASENAME" --product-commit "$PRODUCT_COMMIT" \
             --out /mnt/vm/native-product
       - name: Install the image to a raw disk with bootc
+        id: bootc-install
         run: &vm-bootc-install |
           # Marlin boots with systemd-boot, not bootupd, so it installs
           # on bootc's composefs backend; a sealed composefs root needs
@@ -3513,7 +3617,7 @@ jobs:
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
       - name: Observe the actual paired native switcher member
-        if: matrix.profile != 'lifecycle' && matrix.profile != 'autotz' && matrix.profile != 'colour'
+        if: matrix.profile == 'gnome-reference' || matrix.profile == 'tuna-reference'
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
         run: >-
@@ -3525,6 +3629,19 @@ jobs:
           --meta "tuna_package=$(basename arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)"
           --meta "commit=${{ github.sha }}"
           --meta "run_id=${{ github.run_id }}"
+      - name: Prove all native explicit-sync timelines and DMA buffers
+        id: explicit-sync-lane
+        if: matrix.profile == 'explicit-sync'
+        env:
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
+        run: >-
+          scripts/tuna-explicit-sync-stage run lane --
+          env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+          scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out vm-lane-artifacts
+          --profile explicit-sync --require-kvm --strip-image vm-lane-artifacts/strip-image.json
+          --meta "base_image=ghcr.io/tuna-os/marlin:gnome@$(cat /mnt/vm/base-digest)"
+          --meta "test_image_id=$(cat /mnt/vm/image-id)"
+          --meta "commit=$PRODUCT_COMMIT"
       # QMP screendump cannot read a virgl (GL texture) scanout; the lane sizes
       # QEMU's full-screen gtk window to this Xvfb screen, which the guest then
       # drives as its mode, and reads the screen instead. The screen must be
@@ -3626,6 +3743,66 @@ jobs:
           path: /mnt/vm/native-product/product-identity.json
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 90 }}
+      - name: Name the failing explicit-sync stage
+        id: explicit-sync-report
+        if: failure() && matrix.profile == 'explicit-sync'
+        env:
+          STEPS_JSON: ${{ toJSON(steps) }}
+        run: scripts/tuna-explicit-sync-stage report
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure() && matrix.profile == 'explicit-sync'
+        with:
+          name: native-explicit-sync-failed-${{ steps.explicit-sync-report.outputs.slug }}
+          path: explicit-sync-failure/
+          if-no-files-found: warn
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  captive-portal-report:
+    name: captive-portal-report (report-only)
+    needs: [select-lanes, marlin-vm]
+    if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
+    runs-on: *runner-light
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: marlin-vm
+          path: captive-portal-artifact
+          if-no-artifact-found: ignore
+      - name: Report captive portal result
+        run: |
+          mkdir -p captive-portal-artifact
+          result_file=$(find captive-portal-artifact -type f -path '*/shell-gates/captive-portal-result.json' -print -quit)
+          if [ -z "$result_file" ]; then
+            echo "V-CAPTIVE-PORTAL (report-only): FAIL result file missing; downloaded files:"
+            find captive-portal-artifact -type f -print
+            exit 1
+          fi
+
+          cat "$result_file"
+          python3 - "$result_file" <<'PY'
+          import json
+          import sys
+
+          path = sys.argv[1]
+          try:
+              with open(path, encoding="utf-8") as result_file:
+                  result = json.load(result_file)
+              if not isinstance(result, dict):
+                  raise ValueError("result must be a JSON object")
+              passed = result.get("passed") is True
+              detail = result.get("detail", "")
+              if not isinstance(detail, str):
+                  detail = str(detail)
+              status = "PASS" if passed else "FAIL"
+              print(f"V-CAPTIVE-PORTAL (report-only): {status} {detail}")
+              sys.exit(0 if passed else 1)
+          except (OSError, ValueError) as error:
+              print(f"V-CAPTIVE-PORTAL (report-only): FAIL could not read result: {error}")
+              sys.exit(1)
+          PY
 
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
@@ -3877,7 +4054,7 @@ jobs:
     # V-ORCA-* gates the ledger cites.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, pr-test-list, journey, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, portal-security, blur-parity, session-restore-gtk, native-core-apps]
+    needs: [select-lanes, check, journey, desktop-proofs, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, remote-security, portal-security, blur-parity, session-restore-gtk, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -3885,8 +4062,9 @@ jobs:
     if: >-
       ${{ !cancelled()
       && needs.select-lanes.result == 'success'
-      && (needs.check.result == 'success' || needs.pr-test-list.result == 'success')
-      && needs.journey.result == 'success' && needs.gtk-shell.result == 'success'
+      && needs.check.result == 'success'
+      && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
+      && needs.gtk-shell.result == 'success'
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
       && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
       && needs.marlin-vm.result == 'success' && needs.remote-security.result == 'success'
@@ -3906,6 +4084,18 @@ jobs:
         with:
           name: journey-shots
           path: ledger-in/journey
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: scroll-layout-settings
+          path: ledger-in/scroll-layout-settings
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: corner-tiling
+          path: ledger-in/corner-tiling
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: scroll-client-dnd
+          path: ledger-in/scroll-client-dnd
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -3944,6 +4134,10 @@ jobs:
           path: ledger-in/marlin-vm-autotz
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: native-explicit-sync
+          path: ledger-in/native-explicit-sync
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: remote-security
           path: ledger-in/remote-security
       - uses: actions/download-artifact@v8.0.2
@@ -3975,6 +4169,9 @@ jobs:
           fi
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --assertions ledger-in/journey/assertions.txt \
+            --assertions ledger-in/scroll-layout-settings/assertions.txt \
+            --assertions ledger-in/corner-tiling/assertions.txt \
+            --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
@@ -4032,6 +4229,7 @@ jobs:
             --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
             --assertions ledger-in/marlin-vm/app-integration/assertions.txt \
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
+            --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
@@ -4182,25 +4380,21 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [select-lanes, check, pr-test-list, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
+    needs: [select-lanes, check, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
-      # A pull request's or merge group's check runs on Pipelines-as-Code
-      # (tuna-check, its own required check), so here it is skipped unless
-      # CI_CHECK_ON_GITHUB.
       - env:
           RESULTS: ${{ toJSON(needs) }}
-          CHECK_HERE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || vars.CI_CHECK_ON_GITHUB == 'true' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and (.check.result == "success" or ($ENV.CHECK_HERE == "false" and .check.result == "skipped")) and all(.[]; .result == "success" or .result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
-    # 28229332, beside Pipelines as Code CI / tuna-check): the lane selection
-    # and, only when CI_CHECK_ON_GITHUB brings it back here, check. Nothing
-    # that waits in the hosted queue, so with tuna-check green a pull request
-    # merges in the minute this takes on the karnataka pool. The proof lanes
+    # 28229332): the lane selection and check. Nothing else, so a pull
+    # request merges as soon as check is green, without waiting on the proof
+    # lanes in the hosted queue. The proof lanes
     # report through ci-gate's job above as "proof-lanes". Skipped, under
     # its own name, on push, schedule and dispatch, where ci-gate's job is
     # the gate.
@@ -4212,7 +4406,6 @@ jobs:
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
-          CHECK_HERE: ${{ (github.event_name != 'pull_request' && github.event_name != 'merge_group') || vars.CI_CHECK_ON_GITHUB == 'true' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and (.check.result == "success" or ($ENV.CHECK_HERE == "false" and .check.result == "skipped"))' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success"' <<<"$RESULTS" >/dev/null

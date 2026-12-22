@@ -27,6 +27,7 @@ pub(crate) fn trace_media(stage: &str, details: serde_json::Value, locked: bool)
     if locked || !media_trace_enabled() {
         return;
     }
+
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -169,7 +170,7 @@ pub enum WindowLayout {
     Floating,
     /// Fills the work area (output minus the panel strip).
     Maximized,
-    /// Fills one work-area half.
+    /// Fills a work-area half or quarter.
     Tiled(TileSide),
     /// Covers the whole output, including the panel strip.
     Fullscreen,
@@ -178,6 +179,9 @@ pub enum WindowLayout {
     /// stash vehicle so entering the strip preserves floating geometry
     /// through the existing stash-once/restore path.
     Strip,
+    /// A scroll-mode column fullscreened over its output. Its column
+    /// membership and width remain stashed in the strip model.
+    StripFullscreen,
 }
 
 /// What a moved window dropped at a point snaps to.
@@ -185,7 +189,7 @@ pub enum WindowLayout {
 pub enum Snap {
     /// The top edge: maximize.
     Maximize,
-    /// A side edge: tile that half.
+    /// An edge or corner: tile that half or quarter.
     Tile(TileSide),
 }
 
@@ -214,6 +218,30 @@ pub fn snap_target_for_outputs(
     if outputs.len() <= 1 {
         return snap_target(pos, primary_width);
     }
+    snap_target_in_outputs(pos, outputs, false)
+}
+
+/// GNOME's snap target, with Tuna's opt-in work-area corner zones.
+pub fn snap_target_for_outputs_with_corners(
+    pos: Point<f64, Logical>,
+    outputs: &[(String, Rectangle<i32, Logical>)],
+    primary_width: i32,
+    corner_tiling: bool,
+) -> Option<Snap> {
+    if !corner_tiling {
+        return snap_target_for_outputs(pos, outputs, primary_width);
+    }
+    if outputs.is_empty() {
+        return snap_target(pos, primary_width);
+    }
+    snap_target_in_outputs(pos, outputs, true)
+}
+
+fn snap_target_in_outputs(
+    pos: Point<f64, Logical>,
+    outputs: &[(String, Rectangle<i32, Logical>)],
+    corner_tiling: bool,
+) -> Option<Snap> {
     let (name, rect) = outputs.iter().find(|(_, r)| {
         pos.x >= f64::from(r.loc.x)
             && pos.x < f64::from(r.loc.x + r.size.w)
@@ -223,6 +251,12 @@ pub fn snap_target_for_outputs(
     let shares_top = outputs.iter().any(|(other, r)| {
         other != name
             && r.loc.y + r.size.h == rect.loc.y
+            && pos.x >= f64::from(r.loc.x)
+            && pos.x < f64::from(r.loc.x + r.size.w)
+    });
+    let shares_bottom = outputs.iter().any(|(other, r)| {
+        other != name
+            && r.loc.y == rect.loc.y + rect.size.h
             && pos.x >= f64::from(r.loc.x)
             && pos.x < f64::from(r.loc.x + r.size.w)
     });
@@ -238,6 +272,21 @@ pub fn snap_target_for_outputs(
             && pos.y >= f64::from(r.loc.y)
             && pos.y < f64::from(r.loc.y + r.size.h)
     });
+    if corner_tiling {
+        let near_top = !shares_top && pos.y <= f64::from(rect.loc.y + WORK_AREA_TOP) + SNAP_EDGE_PX;
+        let near_bottom =
+            !shares_bottom && pos.y >= f64::from(rect.loc.y + rect.size.h) - 1.0 - SNAP_EDGE_PX;
+        let near_left = !shares_left && pos.x <= f64::from(rect.loc.x) + SNAP_EDGE_PX;
+        let near_right =
+            !shares_right && pos.x >= f64::from(rect.loc.x + rect.size.w) - 1.0 - SNAP_EDGE_PX;
+        match (near_top, near_bottom, near_left, near_right) {
+            (true, false, true, false) => return Some(Snap::Tile(TileSide::TopLeft)),
+            (true, false, false, true) => return Some(Snap::Tile(TileSide::TopRight)),
+            (false, true, true, false) => return Some(Snap::Tile(TileSide::BottomLeft)),
+            (false, true, false, true) => return Some(Snap::Tile(TileSide::BottomRight)),
+            _ => {}
+        }
+    }
     if !shares_top && pos.y <= f64::from(rect.loc.y + WORK_AREA_TOP) + SNAP_EDGE_PX {
         Some(Snap::Maximize)
     } else if !shares_left && pos.x <= f64::from(rect.loc.x) + SNAP_EDGE_PX {
@@ -249,13 +298,21 @@ pub fn snap_target_for_outputs(
     }
 }
 
-/// Which work-area half a tiled window fills.
+/// Which work-area half or quarter a tiled window fills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileSide {
     /// Left half.
     Left,
     /// Right half.
     Right,
+    /// Top-left quarter.
+    TopLeft,
+    /// Top-right quarter.
+    TopRight,
+    /// Bottom-left quarter.
+    BottomLeft,
+    /// Bottom-right quarter.
+    BottomRight,
 }
 
 const TILED_STATES: [xdg_toplevel::State; 4] = [
@@ -272,13 +329,31 @@ const CONSTRAINED_STATES: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::ConstrainedLeft,
 ];
 
+const TOP_LEFT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedTop,
+    xdg_toplevel::State::ConstrainedLeft,
+];
+const TOP_RIGHT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedTop,
+    xdg_toplevel::State::ConstrainedRight,
+];
+const BOTTOM_LEFT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedBottom,
+    xdg_toplevel::State::ConstrainedLeft,
+];
+const BOTTOM_RIGHT_CONSTRAINTS: [xdg_toplevel::State; 2] = [
+    xdg_toplevel::State::ConstrainedBottom,
+    xdg_toplevel::State::ConstrainedRight,
+];
+
 /// The xdg_toplevel edge states a layout configures, in Mutter 51's
 /// order (`fill_states` in src/wayland/meta-wayland-xdg-shell.c).
 ///
 /// Mutter derives them from the window's edge constraints
 /// (`update_edge_constraints` in src/core/window.c): maximized
 /// constrains every edge to the monitor; a half tile constrains its
-/// top, bottom and outer edge, leaving the inner edge free. Each
+/// top, bottom and outer edge, while a quarter tile constrains its two
+/// outer edges. Each
 /// constrained edge is also tiled (version 2 states); the constrained
 /// states (version 7) tell the client it cannot resize that edge.
 /// Smithay drops what an older client's bind cannot carry.
@@ -294,7 +369,10 @@ const CONSTRAINED_STATES: [xdg_toplevel::State; 4] = [
 pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
     use xdg_toplevel::State;
     let constrained: &[State] = match layout {
-        WindowLayout::Floating | WindowLayout::Fullscreen | WindowLayout::Strip => &[],
+        WindowLayout::Floating
+        | WindowLayout::Fullscreen
+        | WindowLayout::Strip
+        | WindowLayout::StripFullscreen => &[],
         WindowLayout::Maximized => &CONSTRAINED_STATES,
         WindowLayout::Tiled(TileSide::Left) => &[
             State::ConstrainedTop,
@@ -306,6 +384,10 @@ pub fn edge_states(layout: &WindowLayout) -> Vec<xdg_toplevel::State> {
             State::ConstrainedRight,
             State::ConstrainedBottom,
         ],
+        WindowLayout::Tiled(TileSide::TopLeft) => &TOP_LEFT_CONSTRAINTS,
+        WindowLayout::Tiled(TileSide::TopRight) => &TOP_RIGHT_CONSTRAINTS,
+        WindowLayout::Tiled(TileSide::BottomLeft) => &BOTTOM_LEFT_CONSTRAINTS,
+        WindowLayout::Tiled(TileSide::BottomRight) => &BOTTOM_RIGHT_CONSTRAINTS,
     };
     let tiled = constrained.iter().map(|state| match state {
         State::ConstrainedTop => State::TiledTop,
@@ -365,6 +447,30 @@ impl FocusIndicator {
             "ring" => Self::Ring,
             "none" => Self::None,
             _ => Self::PaperWm,
+        }
+    }
+}
+
+/// How scroll mode positions the focused column
+/// (`org.tuna.shell.strip center-focused-column`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CenterFocusedColumn {
+    /// Scroll only enough to show the whole column.
+    #[default]
+    Never,
+    /// Center the column, within the strip's ends.
+    Always,
+    /// Center only when the column and its gaps exceed the work area.
+    OnOverflow,
+}
+
+impl CenterFocusedColumn {
+    /// The key's enum nick; unknown values retain niri's default.
+    pub fn from_nick(nick: &str) -> Self {
+        match nick {
+            "always" => Self::Always,
+            "on-overflow" => Self::OnOverflow,
+            _ => Self::Never,
         }
     }
 }
@@ -740,11 +846,9 @@ pub struct WindowManager {
     /// Session window-management mode (scrollable-tiling spec).
     /// Gnome by default; Super+Shift+T flips the whole session.
     mode: SessionMode,
-    /// Horizontal strip view offset in logical pixels (scroll mode).
-    /// Zero on entering scroll; clamped to the strip overflow. This is
-    /// the view's *target*: layout, configure sizes, input and tests
-    /// all use it, so clients are configured once at the target.
-    strip_offset: f64,
+    /// Horizontal strip view offset in logical pixels, per workspace.
+    /// Each target is clamped to that workspace's strip overflow.
+    strip_offsets: HashMap<u32, f64>,
     /// Where the strip view is drawn right now: chases `strip_offset`
     /// on niri's view-movement spring, stepped once per frame by
     /// [`step_strip_view`](Self::step_strip_view). Only render
@@ -774,6 +878,14 @@ pub struct WindowManager {
     /// Super+R preset slot or a pointer-resized fixed width. Columns
     /// with no member left drop their entry.
     strip_widths: HashMap<u64, ColumnWidth>,
+    /// Strip columns shown as tabs (niri `toggle-column-tabbed-display`,
+    /// Super+W). Every member takes the column's full height; only the
+    /// active tab is drawn ([`Self::tab_active`]).
+    strip_tabbed: HashSet<u64>,
+    /// niri's live scrolling-layout options.
+    strip_gap: i32,
+    strip_presets: Vec<f64>,
+    center_focused_column: CenterFocusedColumn,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
     focus_indicator: FocusIndicator,
@@ -1175,7 +1287,7 @@ impl WindowManager {
             osk_slide: crate::osk::WindowSlide::default(),
             osk_slide_moves: Vec::new(),
             mode: SessionMode::Gnome,
-            strip_offset: 0.0,
+            strip_offsets: HashMap::new(),
             strip_shown: 0.0,
             animations_enabled: true,
             column_animations: HashMap::new(),
@@ -1188,6 +1300,10 @@ impl WindowManager {
             strip_edge_first_frame: false,
             client_dnd_edge: None,
             strip_widths: HashMap::new(),
+            strip_tabbed: HashSet::new(),
+            strip_gap: Self::STRIP_GAP,
+            strip_presets: Self::STRIP_PRESETS.to_vec(),
+            center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
             taken: Vec::new(),
@@ -1979,9 +2095,12 @@ impl WindowManager {
     }
 
     pub fn is_fullscreen(&self, id: u64) -> bool {
-        self.windows
-            .get(&id)
-            .is_some_and(|w| w.layout == WindowLayout::Fullscreen)
+        self.windows.get(&id).is_some_and(|w| {
+            matches!(
+                w.layout,
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+            )
+        })
     }
     /// Shell-published dash icon bounds for `id`.
     pub fn icon_geometry(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
@@ -2097,7 +2216,8 @@ impl WindowManager {
     }
 
     fn sliding_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
-        let hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_by_minimize();
+        hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .iter()
             .filter_map(|id| {
@@ -2146,6 +2266,7 @@ impl WindowManager {
             .model
             .reconcile_dynamic_workspaces_with_remap(&keep_alive, &retained)
         {
+            self.remap_strip_offsets(&indices);
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
@@ -2366,7 +2487,7 @@ impl WindowManager {
                 geometry.loc.x = geometry
                     .loc
                     .x
-                    .saturating_add((self.strip_offset - self.strip_shown).round() as i32);
+                    .saturating_add((self.strip_offset() - self.strip_shown).round() as i32);
             }
         }
         geometry
@@ -2375,7 +2496,8 @@ impl WindowManager {
     /// Visible windows bottom-to-top with their ids and target geometry.
     fn visible_entries(&self) -> Vec<(u64, Window, Rectangle<i32, Logical>)> {
         let active = self.model.active_workspace();
-        let hidden = self.hidden_by_minimize();
+        let mut hidden = self.hidden_by_minimize();
+        hidden.extend(self.hidden_by_tabs());
         self.presentation_order()
             .into_iter()
             .filter(|id| {
@@ -2398,10 +2520,12 @@ impl WindowManager {
     /// suppress that output's hot corner.
     pub fn fullscreen_at(&self, pos: Point<f64, Logical>) -> bool {
         self.visible_entries().iter().any(|(id, _, geometry)| {
-            self.windows
-                .get(id)
-                .is_some_and(|window| window.layout == WindowLayout::Fullscreen)
-                && geometry.to_f64().contains(pos)
+            self.windows.get(id).is_some_and(|window| {
+                matches!(
+                    window.layout,
+                    WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                )
+            }) && geometry.to_f64().contains(pos)
         })
     }
 
@@ -2497,9 +2621,10 @@ impl WindowManager {
                     WindowLayout::Floating | WindowLayout::Strip => {
                         crate::background_effect::WINDOW_CORNER_RADIUS
                     }
-                    WindowLayout::Maximized | WindowLayout::Tiled(_) | WindowLayout::Fullscreen => {
-                        0
-                    }
+                    WindowLayout::Maximized
+                    | WindowLayout::Tiled(_)
+                    | WindowLayout::Fullscreen
+                    | WindowLayout::StripFullscreen => 0,
                 };
                 Some((
                     surface,
@@ -2529,7 +2654,7 @@ impl WindowManager {
                 continue;
             }
             let layout = self.windows.get(&id).map(|window| window.layout);
-            let fullscreen = layout == Some(WindowLayout::Fullscreen);
+            let fullscreen = self.is_fullscreen(id);
             if fullscreen && frame.overlaps(output) {
                 overlap.fullscreen = true;
             }
@@ -3301,7 +3426,7 @@ impl WindowManager {
             WindowLayout::Floating => (WindowState::Floating, Some(geometry), None),
             // A scroll-mode column has no GNOME counterpart: it is
             // remembered as the floating window it was.
-            WindowLayout::Strip => (
+            WindowLayout::Strip | WindowLayout::StripFullscreen => (
                 WindowState::Floating,
                 Some(window.restore.unwrap_or(geometry)),
                 None,
@@ -3313,6 +3438,20 @@ impl WindowManager {
             WindowLayout::Tiled(TileSide::Right) => {
                 (WindowState::TiledRight, window.restore, Some(geometry))
             }
+            WindowLayout::Tiled(TileSide::TopLeft) => {
+                (WindowState::TiledTopLeft, window.restore, Some(geometry))
+            }
+            WindowLayout::Tiled(TileSide::TopRight) => {
+                (WindowState::TiledTopRight, window.restore, Some(geometry))
+            }
+            WindowLayout::Tiled(TileSide::BottomLeft) => {
+                (WindowState::TiledBottomLeft, window.restore, Some(geometry))
+            }
+            WindowLayout::Tiled(TileSide::BottomRight) => (
+                WindowState::TiledBottomRight,
+                window.restore,
+                Some(geometry),
+            ),
             WindowLayout::Fullscreen => (WindowState::Fullscreen, window.restore, Some(geometry)),
         };
         Some(ToplevelState {
@@ -3369,6 +3508,18 @@ impl WindowManager {
             }
             WindowState::TiledRight => {
                 self.set_tiled(state, id, TileSide::Right);
+            }
+            WindowState::TiledTopLeft => {
+                self.set_tiled(state, id, TileSide::TopLeft);
+            }
+            WindowState::TiledTopRight => {
+                self.set_tiled(state, id, TileSide::TopRight);
+            }
+            WindowState::TiledBottomLeft => {
+                self.set_tiled(state, id, TileSide::BottomLeft);
+            }
+            WindowState::TiledBottomRight => {
+                self.set_tiled(state, id, TileSide::BottomRight);
             }
             WindowState::Fullscreen => {
                 self.set_fullscreen(state, id, true);
@@ -4626,13 +4777,22 @@ impl WindowManager {
             return;
         };
         let layout = window.layout;
+        let maximized = layout == WindowLayout::Maximized
+            || (layout == WindowLayout::Strip && self.strip_column_width(id).full);
         match window.surface.underlying_surface() {
             WindowSurface::Wayland(toplevel) => {
                 // An unplaced floating window gets no size: the client
                 // picks its own.
                 let size = (!(window.unplaced && layout == WindowLayout::Floating))
                     .then_some(window.geometry.size);
-                Self::configure_wayland(toplevel, &layout, size, activated, only_changes);
+                Self::configure_wayland(
+                    toplevel,
+                    &layout,
+                    size,
+                    activated,
+                    maximized,
+                    only_changes,
+                );
             }
             #[cfg(feature = "xwayland")]
             WindowSurface::X11(surface) => {
@@ -4650,19 +4810,24 @@ impl WindowManager {
                 let edges = x11_edge_constraints(&layout);
                 if only_changes
                     && surface.is_activated() == activated
-                    && surface.is_maximized() == (layout == WindowLayout::Maximized)
-                    && surface.is_fullscreen() == (layout == WindowLayout::Fullscreen)
+                    && surface.is_maximized() == maximized
+                    && surface.is_fullscreen()
+                        == matches!(
+                            layout,
+                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                        )
                     && surface.edge_constraints() == Some(edges)
                     && surface.geometry() == buffer
                 {
                     return;
                 }
                 if surface.set_activated(activated).is_err()
+                    || surface.set_maximized(maximized).is_err()
                     || surface
-                        .set_maximized(layout == WindowLayout::Maximized)
-                        .is_err()
-                    || surface
-                        .set_fullscreen(layout == WindowLayout::Fullscreen)
+                        .set_fullscreen(matches!(
+                            layout,
+                            WindowLayout::Fullscreen | WindowLayout::StripFullscreen
+                        ))
                         .is_err()
                     || surface.set_edge_constraints(edges).is_err()
                     || surface.configure(Some(buffer)).is_err()
@@ -4681,6 +4846,7 @@ impl WindowManager {
         layout: &WindowLayout,
         size: Option<Size<i32, Logical>>,
         activated: bool,
+        maximized: bool,
         only_changes: bool,
     ) {
         surface.with_pending_state(|pending| {
@@ -4704,13 +4870,16 @@ impl WindowManager {
                 pending.states.unset(state);
             }
             match layout {
-                WindowLayout::Maximized => {
-                    pending.states.set(xdg_toplevel::State::Maximized);
-                }
-                WindowLayout::Fullscreen => {
+                WindowLayout::Fullscreen | WindowLayout::StripFullscreen => {
                     pending.states.set(xdg_toplevel::State::Fullscreen);
                 }
-                WindowLayout::Floating | WindowLayout::Strip | WindowLayout::Tiled(_) => {}
+                WindowLayout::Floating
+                | WindowLayout::Maximized
+                | WindowLayout::Strip
+                | WindowLayout::Tiled(_) => {}
+            }
+            if maximized {
+                pending.states.set(xdg_toplevel::State::Maximized);
             }
             for state in edge_states(layout) {
                 pending.states.set(state);
@@ -4760,7 +4929,7 @@ impl WindowManager {
             button: button?,
             workspace,
             work: Self::work_area(state),
-            offset: self.strip_offset,
+            offset: self.strip_offset(),
         })
     }
 
@@ -4794,8 +4963,9 @@ impl WindowManager {
                 let launcher = self.is_launcher_family(*id, &parents);
                 (
                     launcher,
-                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
+                    !launcher && self.is_fullscreen(*id),
                     !launcher && self.scroll_dialogs.contains(id),
+                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
                 )
             });
         } else {
@@ -4813,7 +4983,7 @@ impl WindowManager {
     /// lifted slot stays reserved, so both sides of it name the slot the
     /// window came from.
     fn strip_insert_target(&self, root: u64) -> (Vec<(u64, Vec<u64>)>, StripInsert) {
-        let gap = f64::from(Self::STRIP_GAP);
+        let gap = f64::from(self.strip_gap);
         let columns = self.strip_active_columns();
         let remaining: Vec<(u64, Vec<u64>)> = columns
             .into_iter()
@@ -4943,7 +5113,7 @@ impl WindowManager {
                 self.set_strip_height(id, height);
             }
         }
-        self.strip_offset = owner.offset;
+        self.set_strip_offset(owner.offset);
         self.relayout_strip(state);
         self.snap_strip_columns();
         true
@@ -5310,9 +5480,9 @@ impl WindowManager {
         let taken: i32 = members
             .iter()
             .filter(|m| **m != id)
-            .map(|m| self.size_hints(*m).0.h.max(1) + Self::STRIP_GAP)
+            .map(|m| self.size_hints(*m).0.h.max(1) + self.strip_gap)
             .sum();
-        let left = (work.size.h - 2 * Self::STRIP_GAP - taken).max(1);
+        let left = (work.size.h - 2 * self.strip_gap - taken).max(1);
         let (min, max) = self.size_hints(id);
         let mut h = height.min(left).max(MIN_WINDOW_SIZE.1.min(left));
         if max.h > 0 {
@@ -5406,11 +5576,11 @@ impl WindowManager {
                                 ..current
                             },
                         );
-                        self.strip_offset = if edges & EDGE_LEFT != 0 {
+                        self.set_strip_offset(if edges & EDGE_LEFT != 0 {
                             owner.offset + f64::from(width - width_start)
                         } else {
                             owner.offset
-                        };
+                        });
                         changed = true;
                     }
                 }
@@ -5528,7 +5698,12 @@ impl WindowManager {
             if !self.workspace_policy.edge_tiling || snapped || self.is_launcher(id) {
                 return;
             }
-            match snap_target_for_outputs(point, &state.output_slices(), state.primary_size().w) {
+            match snap_target_for_outputs_with_corners(
+                point,
+                &state.output_slices(),
+                state.primary_size().w,
+                self.workspace_policy.corner_tiling,
+            ) {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
@@ -5568,13 +5743,13 @@ impl WindowManager {
                         last.loc
                             .y
                             .saturating_add(last.size.h)
-                            .saturating_add(Self::STRIP_GAP)
+                            .saturating_add(self.strip_gap)
                     }
                 };
                 return Some((
                     owner.id,
                     Rectangle::new(
-                        (column_rect.loc.x, y.saturating_sub(Self::STRIP_GAP / 2 + 4)).into(),
+                        (column_rect.loc.x, y.saturating_sub(self.strip_gap / 2 + 4)).into(),
                         (column_rect.size.w, 8).into(),
                     ),
                 ));
@@ -5590,7 +5765,7 @@ impl WindowManager {
                         g.loc
                             .x
                             .saturating_add(g.size.w)
-                            .saturating_add(Self::STRIP_GAP)
+                            .saturating_add(self.strip_gap)
                     })
                 })
                 .unwrap_or(geometry_start.loc.x);
@@ -5600,10 +5775,10 @@ impl WindowManager {
                 Rectangle::new(
                     (
                         x.saturating_sub(4),
-                        owner.work.loc.y.saturating_add(Self::STRIP_GAP),
+                        owner.work.loc.y.saturating_add(self.strip_gap),
                     )
                         .into(),
-                    (8, (owner.work.size.h - 2 * Self::STRIP_GAP).max(1)).into(),
+                    (8, (owner.work.size.h - 2 * self.strip_gap).max(1)).into(),
                 ),
             ));
         }
@@ -5620,10 +5795,11 @@ impl WindowManager {
         if self.is_launcher(id) {
             return None;
         }
-        let snap = snap_target_for_outputs(
+        let snap = snap_target_for_outputs_with_corners(
             self.grab_point(),
             &state.output_slices(),
             state.primary_size().w,
+            self.workspace_policy.corner_tiling,
         )?;
         let work = self
             .window_work_area(state, id)
@@ -7544,9 +7720,10 @@ impl WindowManager {
 
     /// Whether `id` is maximized.
     pub fn is_maximized(&self, id: u64) -> bool {
-        self.windows
-            .get(&id)
-            .is_some_and(|w| w.layout == WindowLayout::Maximized)
+        self.windows.get(&id).is_some_and(|window| {
+            window.layout == WindowLayout::Maximized
+                || (window.layout == WindowLayout::Strip && self.strip_column_width(id).full)
+        })
     }
 
     /// Carry out one of GNOME's window-menu actions on `id`.
@@ -7566,7 +7743,7 @@ impl WindowManager {
         match action {
             WindowAction::ToggleShowDesktop => unreachable!("handled above"),
             WindowAction::ToggleFullscreen => {
-                let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                let fullscreen = self.is_fullscreen(id);
                 self.set_fullscreen(state, id, !fullscreen)
             }
             WindowAction::Raise => {
@@ -8207,25 +8384,28 @@ impl WindowManager {
 
     /// Gap between scroll-mode strip columns (niri default).
     const STRIP_GAP: i32 = 16;
+    const MAX_STRIP_GAP: i32 = 1024;
     /// Strip column width presets as work-area fractions, cycled with
     /// Super+R (niri preset-column-widths).
-    const STRIP_PRESETS: [f64; 3] = [1.0 / 3.0, 1.0 / 2.0, 2.0 / 3.0];
-    /// Default preset slot: 1/2 of the work area (niri
-    /// default-column-width).
-    const STRIP_DEFAULT_PRESET: usize = 1;
+    const STRIP_PRESETS: [f64; 3] = [0.3333333333, 0.5, 0.6666666667];
+    /// Width used by niri's default-column-width (not configurable in this
+    /// settings slice).
+    const STRIP_DEFAULT_PROPORTION: f64 = 0.5;
     /// niri's `cooldown-ms=150` on its Super+wheel workspace binds.
     const STRIP_WHEEL_COOLDOWN_MS: u32 = 150;
 
     /// Work-area fraction for a column's preset slot, or the default.
-    fn strip_proportion(width: ColumnWidth) -> f64 {
-        let slot = width.preset.unwrap_or(Self::STRIP_DEFAULT_PRESET);
-        Self::STRIP_PRESETS[slot % Self::STRIP_PRESETS.len()]
+    fn strip_proportion(&self, width: ColumnWidth) -> f64 {
+        width
+            .preset
+            .and_then(|slot| self.strip_presets.get(slot).copied())
+            .unwrap_or(Self::STRIP_DEFAULT_PROPORTION)
     }
 
     /// One column width for a work area at a proportion (niri
     /// gaps-twice formula), shared by layout and scroll clamping.
-    fn strip_width(work_w: i32, proportion: f64) -> i32 {
-        (((work_w - Self::STRIP_GAP) as f64 * proportion) as i32 - Self::STRIP_GAP).max(1)
+    fn strip_width(work_w: i32, gap: i32, proportion: f64) -> i32 {
+        (((work_w - gap) as f64 * proportion) as i32 - gap).max(1)
     }
 
     /// A fresh strip column id.
@@ -8290,7 +8470,7 @@ impl WindowManager {
             .map(|id| self.strip_column_width(*id))
             .unwrap_or_default();
         let base = if width.full {
-            Self::strip_width(work_w, 1.0)
+            Self::strip_width(work_w, self.strip_gap, 1.0)
         } else {
             width
                 .fixed
@@ -8300,7 +8480,9 @@ impl WindowManager {
                         work_w.saturating_mul(4).max(MIN_WINDOW_SIZE.0),
                     )
                 })
-                .unwrap_or_else(|| Self::strip_width(work_w, Self::strip_proportion(width)))
+                .unwrap_or_else(|| {
+                    Self::strip_width(work_w, self.strip_gap, self.strip_proportion(width))
+                })
         };
         let mut min_w = 1;
         let mut max_w = i32::MAX;
@@ -8321,7 +8503,7 @@ impl WindowManager {
     /// minimum is not met taking that minimum instead. A lone window
     /// always fills the column (Tuna keeps single columns full height).
     fn strip_tile_heights(&self, members: &[u64], work_h: i32) -> Vec<i32> {
-        let gap = f64::from(Self::STRIP_GAP);
+        let gap = f64::from(self.strip_gap);
         let n = members.len();
         let hints: Vec<_> = members.iter().map(|id| self.size_hints(*id)).collect();
         let mins: Vec<f64> = hints
@@ -8477,9 +8659,9 @@ impl WindowManager {
         } else {
             columns
                 .iter()
-                .map(|(_, members)| self.strip_column_pixels(members, work_w) + Self::STRIP_GAP)
+                .map(|(_, members)| self.strip_column_pixels(members, work_w) + self.strip_gap)
                 .sum::<i32>()
-                - Self::STRIP_GAP
+                - self.strip_gap
         }
     }
 
@@ -8495,11 +8677,11 @@ impl WindowManager {
                 // move, including a real map/reconcile at a fractional offset.
                 let admission_bias =
                     (owner.offset as i32).saturating_sub(owner.offset.round() as i32);
-                return (self.strip_offset.round() as i32).saturating_add(admission_bias);
+                return (self.strip_offset().round() as i32).saturating_add(admission_bias);
             }
         }
         // Existing floating, resize and non-grab strip layout stays unchanged.
-        self.strip_offset as i32
+        self.strip_offset() as i32
     }
 
     /// Lay out `workspace`'s strip in screen coordinates: columns with
@@ -8513,27 +8695,34 @@ impl WindowManager {
         let Some(first) = columns.first().and_then(|(_, members)| members.first()) else {
             return Vec::new();
         };
-        // The view offset belongs to the active workspace. Another
-        // workspace's strip is laid out at the view it shows when it
-        // becomes active (#1674), not at the active workspace's offset:
-        // the overview draws its windows in its own card and thumbnail.
+        // The overview draws every workspace's strip at that workspace's
+        // own view offset, not at the active workspace's offset.
         let offset = if workspace == self.model.active_workspace() {
             self.strip_column_layout_offset(*first)
         } else {
-            self.strip_resting_offset(state, workspace)
+            self.strip_offset_for_workspace(workspace) as i32
         };
-        let mut x = work.loc.x + Self::STRIP_GAP - offset;
+        let mut x = work.loc.x + self.strip_gap - offset;
         let mut out = Vec::with_capacity(columns.len());
         for (column, members) in columns {
             let width = self.strip_column_pixels(&members, work.size.w);
-            let heights = self.strip_tile_heights(&members, work.size.h);
-            let mut y = work.loc.y + Self::STRIP_GAP;
+            let tabbed = self.strip_tabbed.contains(&column);
+            let heights = if tabbed {
+                let full = self.strip_tile_heights(&members[..1], work.size.h)[0];
+                vec![full; members.len()]
+            } else {
+                self.strip_tile_heights(&members, work.size.h)
+            };
+            let mut y = work.loc.y + self.strip_gap;
             let tiles = members
                 .into_iter()
                 .zip(heights)
                 .map(|(id, h)| {
                     let tile = (id, y, h);
-                    y = y.saturating_add(h).saturating_add(Self::STRIP_GAP);
+                    // Tabs share one slot: the hidden ones stay on it.
+                    if !tabbed {
+                        y = y.saturating_add(h).saturating_add(self.strip_gap);
+                    }
                     tile
                 })
                 .collect();
@@ -8543,15 +8732,13 @@ impl WindowManager {
                 width,
                 tiles,
             });
-            x = x.saturating_add(width).saturating_add(Self::STRIP_GAP);
+            x = x.saturating_add(width).saturating_add(self.strip_gap);
         }
         out
     }
 
-    /// The view offset `workspace`'s strip shows once it is the active
-    /// workspace and `follow_focus` has scrolled to its most recently
-    /// focused column from the strip's start (#1674): the first column
-    /// when nothing on it was focused.
+    /// Initial view for a workspace not visited since entering scroll
+    /// mode: follow its most recently focused column from the strip's start.
     fn strip_resting_offset(&self, state: &State, workspace: u32) -> i32 {
         let work = Self::work_area(state);
         let columns = self.strip_columns_on(workspace);
@@ -8560,19 +8747,21 @@ impl WindowManager {
             .iter()
             .copied()
             .find(|id| columns.iter().any(|(_, members)| members.contains(id)));
-        let total = self.strip_total(&columns, work.size.w) + 2 * Self::STRIP_GAP;
+        let total = self.strip_total(&columns, work.size.w) + 2 * self.strip_gap;
         let max = (total - work.size.w).max(0);
         let Some(focused) = focused else { return 0 };
         let mut start = 0;
         for (_, members) in &columns {
             let width = self.strip_column_pixels(members, work.size.w);
             if members.contains(&focused) {
-                // `follow_focus` from offset 0: scroll just far enough
-                // to show the column whole.
-                let right = start + width + 2 * Self::STRIP_GAP - work.size.w;
+                if self.should_center_strip_column(width, work.size.w) {
+                    return (self.center_strip_offset(start, width, work.size.w).round() as i32)
+                        .clamp(0, max);
+                }
+                let right = start + width + 2 * self.strip_gap - work.size.w;
                 return right.clamp(0, max);
             }
-            start += width + Self::STRIP_GAP;
+            start += width + self.strip_gap;
         }
         0
     }
@@ -8595,10 +8784,14 @@ impl WindowManager {
             }
         }
         Rectangle {
-            loc: (work.loc.x + Self::STRIP_GAP, work.loc.y + Self::STRIP_GAP).into(),
+            loc: (work.loc.x + self.strip_gap, work.loc.y + self.strip_gap).into(),
             size: (
-                Self::strip_width(work.size.w, Self::strip_proportion(ColumnWidth::default())),
-                (work.size.h - 2 * Self::STRIP_GAP).max(1),
+                Self::strip_width(
+                    work.size.w,
+                    self.strip_gap,
+                    self.strip_proportion(ColumnWidth::default()),
+                ),
+                (work.size.h - 2 * self.strip_gap).max(1),
             )
                 .into(),
         }
@@ -8609,14 +8802,35 @@ impl WindowManager {
     fn strip_max_offset(&self, state: &State) -> f64 {
         let work = Self::work_area(state);
         let total =
-            self.strip_total(&self.strip_active_columns(), work.size.w) + 2 * Self::STRIP_GAP;
+            self.strip_total(&self.strip_active_columns(), work.size.w) + 2 * self.strip_gap;
         (total - work.size.w).max(0) as f64
+    }
+
+    fn should_center_strip_column(&self, width: i32, work_w: i32) -> bool {
+        match self.center_focused_column {
+            CenterFocusedColumn::Never => false,
+            CenterFocusedColumn::Always => true,
+            CenterFocusedColumn::OnOverflow => width.saturating_add(2 * self.strip_gap) > work_w,
+        }
+    }
+
+    fn center_strip_offset(&self, start: i32, width: i32, work_w: i32) -> f64 {
+        f64::from(self.strip_gap + start) + f64::from(width - work_w) / 2.0
     }
 
     /// niri's default view motion (`center-focused-column "never"`):
     /// scroll the least that shows the focused column whole, a gap from
     /// the edge it was beyond.
     fn follow_focus(&mut self, state: &mut State) {
+        let Some(focused) = self.model.focused() else {
+            return;
+        };
+        self.follow_strip_column(state, focused);
+    }
+
+    /// Keep a particular strip column wholly visible after a width
+    /// change, even when a client request targets a window outside focus.
+    fn follow_strip_column(&mut self, state: &mut State, id: u64) {
         // Direct manipulation owns the view even if a new modal focus
         // target appears during this same family drag.
         if self.grab.and_then(Self::strip_grab_owner).is_some() {
@@ -8625,10 +8839,7 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
-        let Some(focused) = self.model.focused() else {
-            return;
-        };
-        let focused = self.strip_anchor(focused);
+        let focused = self.strip_anchor(id);
         let work = Self::work_area(state);
         let mut start = 0;
         let mut width = None;
@@ -8638,25 +8849,55 @@ impl WindowManager {
                 width = Some(w);
                 break;
             }
-            start += w + Self::STRIP_GAP;
+            start += w + self.strip_gap;
         }
         let Some(width) = width else { return };
         // Column `start` sits at gap + start - offset in the view.
-        let left = f64::from(start);
-        let right = f64::from(start + width + 2 * Self::STRIP_GAP - work.size.w);
-        let mut offset = self.strip_offset;
-        if offset > left {
-            offset = left;
-        } else if offset < right {
-            offset = right;
-        }
-        self.strip_offset = offset.clamp(0.0, self.strip_max_offset(state));
+        let offset = if self.should_center_strip_column(width, work.size.w) {
+            self.center_strip_offset(start, width, work.size.w)
+        } else {
+            let left = f64::from(start);
+            let right = f64::from(start + width + 2 * self.strip_gap - work.size.w);
+            let mut offset = self.strip_offset();
+            if offset > left {
+                offset = left;
+            } else if offset < right {
+                offset = right;
+            }
+            offset
+        };
+        self.set_strip_offset(offset.clamp(0.0, self.strip_max_offset(state)));
     }
 
-    /// Current strip view offset target (scroll mode): where the view
-    /// is going, which layout and tests use.
+    fn strip_offset_for_workspace(&self, workspace: u32) -> f64 {
+        self.strip_offsets
+            .get(&workspace)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn remap_strip_offsets(&mut self, indices: &[(u32, u32)]) {
+        let remap: HashMap<u32, u32> = indices.iter().copied().collect();
+        self.strip_offsets = std::mem::take(&mut self.strip_offsets)
+            .into_iter()
+            .filter_map(|(workspace, offset)| {
+                remap
+                    .get(&workspace)
+                    .copied()
+                    .map(|workspace| (workspace, offset))
+            })
+            .collect();
+    }
+
+    fn set_strip_offset(&mut self, offset: f64) {
+        self.strip_offsets
+            .insert(self.model.active_workspace(), offset);
+    }
+
+    /// Current strip view offset target (scroll mode): where the active
+    /// workspace's view is going, which layout and tests use.
     pub fn strip_offset(&self) -> f64 {
-        self.strip_offset
+        self.strip_offset_for_workspace(self.model.active_workspace())
     }
 
     /// Where the strip view is drawn this frame; equals
@@ -8669,7 +8910,7 @@ impl WindowManager {
     pub fn strip_animating(&self) -> bool {
         self.mode == SessionMode::Scroll
             && (self.strip_pointer_edge_pressure() != 0.0
-                || self.strip_shown != self.strip_offset
+                || self.strip_shown != self.strip_offset()
                 || self
                     .column_animations
                     .values()
@@ -8700,6 +8941,39 @@ impl WindowManager {
     /// Apply `org.tuna.shell.strip focus-indicator`.
     pub fn set_focus_indicator(&mut self, indicator: FocusIndicator) {
         self.focus_indicator = indicator;
+    }
+
+    /// Apply the live niri scrolling-layout settings.
+    pub fn set_strip_preferences(
+        &mut self,
+        state: &mut State,
+        gap: i32,
+        presets: Vec<f64>,
+        centering: CenterFocusedColumn,
+    ) -> bool {
+        let gap = gap.clamp(0, Self::MAX_STRIP_GAP);
+        let presets: Vec<f64> = presets
+            .into_iter()
+            .filter(|value| value.is_finite() && 0.0 < *value && *value <= 1.0)
+            .collect();
+        if self.strip_gap == gap
+            && self.strip_presets == presets
+            && self.center_focused_column == centering
+        {
+            return false;
+        }
+        self.strip_gap = gap;
+        self.strip_presets = presets;
+        self.center_focused_column = centering;
+        if self.mode == SessionMode::Scroll {
+            let before = self.strip_offset();
+            self.follow_focus(state);
+            let target = self.strip_offset();
+            self.set_strip_offset(before);
+            self.scroll_strip_view(state, target - before);
+            self.relayout_strip(state);
+        }
+        true
     }
 
     /// Whether high contrast is on (the selection draws opaque).
@@ -8794,7 +9068,7 @@ impl WindowManager {
 
     /// Jump the drawn view onto the target (no animation).
     fn snap_strip_view(&mut self) {
-        self.strip_shown = self.strip_offset;
+        self.strip_shown = self.strip_offset();
         self.strip_anim = None;
     }
 
@@ -8823,11 +9097,11 @@ impl WindowManager {
             .fold(0i64, |extent, (_, members)| {
                 extent
                     .saturating_add(i64::from(self.strip_column_pixels(&members, work.size.w)))
-                    .saturating_add(i64::from(Self::STRIP_GAP))
+                    .saturating_add(i64::from(self.strip_gap))
             });
         // One interior gap per column and one additional end gap.
         (extent
-            .saturating_add(i64::from(Self::STRIP_GAP))
+            .saturating_add(i64::from(self.strip_gap))
             .saturating_sub(i64::from(work.size.w)))
         .max(0) as f64
     }
@@ -8906,8 +9180,8 @@ impl WindowManager {
         } else {
             0.0
         };
-        if (pressure < 0.0 && self.strip_offset <= 0.0)
-            || (pressure > 0.0 && self.strip_offset >= self.strip_edge_max(work))
+        if (pressure < 0.0 && self.strip_offset() <= 0.0)
+            || (pressure > 0.0 && self.strip_offset() >= self.strip_edge_max(work))
         {
             0.0
         } else {
@@ -8962,10 +9236,10 @@ impl WindowManager {
             speed,
             ..
         } = source;
-        let old = self.strip_offset;
+        let old = self.strip_offset();
         let next = (old + pressure * speed * moving_dt).clamp(0.0, self.strip_edge_max(work));
         let shift = (next.round() as i32).saturating_sub(old.round() as i32);
-        self.strip_offset = next;
+        self.set_strip_offset(next);
         // View translation does not configure a new client size. Restrict it
         // to real active-workspace strip actors and preserve their restores.
         for (id, window) in &mut self.windows {
@@ -9009,7 +9283,7 @@ impl WindowManager {
             .into_iter()
             .filter(|(id, _, _)| self.window_layout(*id) == Some(WindowLayout::Strip))
             .map(|(id, _, mut rect)| {
-                rect.loc.x += self.strip_offset.round() as i32;
+                rect.loc.x += self.strip_offset().round() as i32;
                 (id, rect)
             })
             .collect();
@@ -9033,7 +9307,7 @@ impl WindowManager {
             self.snap_strip_view();
             return false;
         }
-        let target = self.strip_offset;
+        let target = self.strip_offset();
         let (spring, t) = match self.strip_anim {
             Some((spring, t)) if spring.to == target => (spring, t + dt.max(0.0)),
             Some((spring, t)) => (
@@ -9063,11 +9337,12 @@ impl WindowManager {
             return false;
         }
         let max = self.strip_max_offset(state);
-        let next = (self.strip_offset + amount).clamp(0.0, max);
-        if next == self.strip_offset {
+        let current = self.strip_offset();
+        let next = (current + amount).clamp(0.0, max);
+        if next == current {
             return true;
         }
-        self.strip_offset = next;
+        self.set_strip_offset(next);
         self.snap_strip_view();
         self.relayout_strip(state);
         true
@@ -9094,7 +9369,7 @@ impl WindowManager {
             Self::work_area(state).size.w,
             time,
         ));
-        self.scroll_strip_view(state, held - self.strip_offset);
+        self.scroll_strip_view(state, held - self.strip_offset());
         true
     }
 
@@ -9113,7 +9388,7 @@ impl WindowManager {
             return;
         };
         let offset = gesture.update(delta, time, max);
-        self.scroll_strip_view(state, offset - self.strip_offset);
+        self.scroll_strip_view(state, offset - self.strip_offset());
     }
 
     /// The fingers lifted (niri's `view_offset_gesture_end`): the view
@@ -9138,17 +9413,18 @@ impl WindowManager {
             .map(|(_, members)| {
                 let width = self.strip_column_pixels(members, work_w);
                 let span = (f64::from(start), f64::from(width));
-                start += width + Self::STRIP_GAP;
+                start += width + self.strip_gap;
                 span
             })
             .collect();
         let Some((target, index)) = crate::strip_swipe::snap(
             &spans,
-            f64::from(Self::STRIP_GAP),
+            f64::from(self.strip_gap),
             f64::from(work_w),
             max,
             current,
             projected,
+            self.center_focused_column,
         ) else {
             return;
         };
@@ -9162,17 +9438,17 @@ impl WindowManager {
         if self.model.focused() != Some(focus) {
             self.apply_focus(state, Some(focus));
         }
-        self.strip_offset = target;
+        self.set_strip_offset(target);
         // A column wider than the view still shows its focused part.
         self.follow_focus(state);
         self.relayout_strip(state);
         self.strip_shown = current;
         self.strip_anim = None;
-        if !self.animations_enabled || self.strip_shown == self.strip_offset {
+        if !self.animations_enabled || self.strip_shown == self.strip_offset() {
             self.snap_strip_view();
         } else {
             self.strip_anim = Some((
-                crate::spring::Spring::view_movement(current, self.strip_offset, velocity),
+                crate::spring::Spring::view_movement(current, self.strip_offset(), velocity),
                 0.0,
             ));
         }
@@ -9242,13 +9518,21 @@ impl WindowManager {
         let Some((focused, ..)) = self.strip_focus_columns() else {
             return false;
         };
-        let Some(column) = self.windows.get(&focused).map(|w| w.strip_column) else {
+        let full = !self.strip_column_width(focused).full;
+        self.set_strip_column_full_width(state, focused, full)
+    }
+
+    fn set_strip_column_full_width(&mut self, state: &mut State, id: u64, full: bool) -> bool {
+        let Some(column) = self.windows.get(&id).map(|window| window.strip_column) else {
             return false;
         };
-        let mut width = self.strip_column_width(focused);
-        width.full = !width.full;
+        let mut width = self.strip_column_width(id);
+        if width.full == full {
+            return false;
+        }
+        width.full = full;
         self.strip_widths.insert(column, width);
-        self.follow_focus(state);
+        self.follow_strip_column(state, id);
         self.relayout_strip(state);
         true
     }
@@ -9265,12 +9549,12 @@ impl WindowManager {
         let work_w = Self::work_area(state).size.w;
         let start: i32 = columns[..index]
             .iter()
-            .map(|(_, members)| self.strip_column_pixels(members, work_w) + Self::STRIP_GAP)
+            .map(|(_, members)| self.strip_column_pixels(members, work_w) + self.strip_gap)
             .sum();
         let width = self.strip_column_pixels(&columns[index].1, work_w);
         // Column `start` is drawn at gap + start - offset.
-        let centered = f64::from(Self::STRIP_GAP + start) - f64::from(work_w - width) / 2.0;
-        self.strip_offset = centered.clamp(0.0, self.strip_max_offset(state));
+        let centered = self.center_strip_offset(start, width, work_w);
+        self.set_strip_offset(centered.clamp(0.0, self.strip_max_offset(state)));
         self.relayout_strip(state);
         true
     }
@@ -9303,18 +9587,50 @@ impl WindowManager {
                 .map(|(_, members)| members)
                 .unwrap_or_else(|| vec![focused]);
             let width = self.strip_column_pixels(&members, work_w);
-            let presets = Self::STRIP_PRESETS.map(|p| Self::strip_width(work_w, p));
+            let presets: Vec<i32> = self
+                .strip_presets
+                .iter()
+                .map(|proportion| Self::strip_width(work_w, self.strip_gap, *proportion))
+                .collect();
+            if presets.is_empty() {
+                return false;
+            }
             if direction >= 0 {
-                presets.iter().position(|w| *w > width).unwrap_or(0)
+                presets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, preset)| **preset > width)
+                    .min_by_key(|(_, preset)| *preset)
+                    .map(|(slot, _)| slot)
+                    .unwrap_or(0)
             } else {
                 presets
                     .iter()
-                    .rposition(|w| *w < width)
+                    .enumerate()
+                    .filter(|(_, preset)| **preset < width)
+                    .max_by_key(|(_, preset)| *preset)
+                    .map(|(slot, _)| slot)
                     .unwrap_or(presets.len() - 1)
             }
         } else {
-            let count = Self::STRIP_PRESETS.len() as i32;
-            let slot = current.preset.unwrap_or(Self::STRIP_DEFAULT_PRESET) as i32;
+            let count = self.strip_presets.len() as i32;
+            if count == 0 {
+                return false;
+            }
+            let slot = current
+                .preset
+                .or_else(|| {
+                    self.strip_presets
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            (*a - Self::STRIP_DEFAULT_PROPORTION)
+                                .abs()
+                                .total_cmp(&(*b - Self::STRIP_DEFAULT_PROPORTION).abs())
+                        })
+                        .map(|(index, _)| index)
+                })
+                .unwrap_or(0) as i32;
             (slot + direction).rem_euclid(count) as usize
         };
         self.strip_widths.insert(
@@ -9402,10 +9718,11 @@ impl WindowManager {
         true
     }
 
-    /// Drop width choices of columns no window belongs to any more.
+    /// Drop width and tab choices of columns no window belongs to any more.
     fn retain_strip_widths(&mut self) {
         let live: HashSet<u64> = self.windows.values().map(|w| w.strip_column).collect();
         self.strip_widths.retain(|column, _| live.contains(column));
+        self.strip_tabbed.retain(|column| live.contains(column));
     }
 
     /// A new column for a window leaving column `source`, keeping that
@@ -9682,7 +9999,8 @@ impl WindowManager {
     /// The view offset clamps to the new overflow first so a shrink
     /// never strands blank space at the strip end.
     fn relayout_strip(&mut self, state: &mut State) {
-        self.strip_offset = self.strip_offset.clamp(0.0, self.strip_max_offset(state));
+        let offset = self.strip_offset().clamp(0.0, self.strip_max_offset(state));
+        self.set_strip_offset(offset);
         let dragged = self
             .grab
             .and_then(Self::strip_grab_owner)
@@ -9758,7 +10076,12 @@ impl WindowManager {
             // was left; windows opened since keep their stacking order
             // after them.
             self.restore_strip_stacking();
-            self.strip_offset = 0.0;
+            self.strip_offsets.clear();
+            for workspace in self.model.workspaces().to_vec() {
+                let offset = self.strip_resting_offset(state, workspace);
+                self.strip_offsets.insert(workspace, f64::from(offset));
+            }
+            self.set_strip_offset(0.0);
             self.follow_focus(state);
             // Entering the strip lays it out in place: nothing to
             // animate from.
@@ -9846,15 +10169,20 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
-        // Forced strip membership: in scroll mode both directions
-        // resolve to a column (un-maximizing mid-scroll stays a
-        // column); the stashed floating geometry survives underneath
-        // for the toggle back.
-        if self.mode == SessionMode::Scroll
+        // A scroll column uses full width as its maximized state, over
+        // its existing width choice so unmaximize restores that width.
+        let scroll_column = self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
-            && !self.scroll_attached(id)
-        {
-            return self.apply_layout(state, id, WindowLayout::Strip);
+            && !self.scroll_attached(id);
+        if scroll_column {
+            let already_strip = self.window_layout(id) == Some(WindowLayout::Strip);
+            if !already_strip {
+                self.apply_layout(state, id, WindowLayout::Strip);
+            }
+            if !self.set_strip_column_full_width(state, id, maximized) && already_strip {
+                self.configure(id, self.model.focused() == Some(id));
+            }
+            return true;
         }
         if maximized {
             self.apply_layout(state, id, WindowLayout::Maximized)
@@ -9870,16 +10198,28 @@ impl WindowManager {
         if self.is_launcher(id) {
             return false;
         }
-        // Forced strip membership, like maximize: fullscreen changes
-        // mid-scroll stay columns instead of covering the screen.
-        if self.mode == SessionMode::Scroll
+        // A scroll column keeps its identity and width while fullscreen;
+        // only its presented geometry changes.
+        let scroll_column = self.mode == SessionMode::Scroll
             && self.windows.contains_key(&id)
-            && !self.scroll_attached(id)
-        {
-            return self.apply_layout(state, id, WindowLayout::Strip);
+            && !self.scroll_attached(id);
+        if scroll_column && self.window_layout(id) != Some(WindowLayout::StripFullscreen) {
+            if self.window_layout(id) != Some(WindowLayout::Strip) {
+                self.apply_layout(state, id, WindowLayout::Strip);
+            }
+            if !fullscreen {
+                return self.apply_layout(state, id, WindowLayout::Strip);
+            }
         }
         if fullscreen {
-            self.apply_layout(state, id, WindowLayout::Fullscreen)
+            let layout = if scroll_column {
+                WindowLayout::StripFullscreen
+            } else {
+                WindowLayout::Fullscreen
+            };
+            self.apply_layout(state, id, layout)
+        } else if scroll_column && self.window_layout(id) == Some(WindowLayout::StripFullscreen) {
+            self.apply_layout(state, id, WindowLayout::Strip)
         } else {
             self.restore_window(id)
         }
@@ -9941,7 +10281,7 @@ impl WindowManager {
         }
     }
 
-    /// Tile a window into one work-area half, stashing its floating
+    /// Tile a window into one work-area half or quarter, stashing its floating
     /// geometry. Idempotent; false for unknown ids.
     pub fn set_tiled(&mut self, state: &mut State, id: u64, side: TileSide) -> bool {
         if self.is_launcher(id) {
@@ -10035,6 +10375,10 @@ impl WindowManager {
             ),
             WindowLayout::Fullscreen => match self.windows.get(&id) {
                 Some(window) => Self::fullscreen_area(state, floating_rect(window)),
+                None => return false,
+            },
+            WindowLayout::StripFullscreen => match self.windows.get(&id) {
+                Some(window) => Self::fullscreen_area(state, window.geometry),
                 None => return false,
             },
             WindowLayout::Strip => self.strip_column_area(state, id),
@@ -10273,9 +10617,29 @@ impl WindowManager {
 
     /// Create the workspace represented by an overview drop placeholder.
     pub fn insert_workspace_and_move(&mut self, state: &mut State, id: u64, at: u32) -> bool {
-        if !self.windows.contains_key(&id) || !self.model.insert_workspace_and_move(id, at) {
+        if !self.windows.contains_key(&id) {
             return false;
         }
+        let Some(indices): Option<Vec<_>> = self
+            .model
+            .workspaces()
+            .iter()
+            .map(|&workspace| match workspace >= at {
+                true => workspace.checked_add(1).map(|next| (workspace, next)),
+                false => Some((workspace, workspace)),
+            })
+            .collect()
+        else {
+            return false;
+        };
+        if !self.model.insert_workspace_and_move(id, at) {
+            return false;
+        }
+        let indices: Vec<_> = indices
+            .into_iter()
+            .filter(|(_, workspace)| self.model.workspaces().contains(workspace))
+            .collect();
+        self.remap_strip_offsets(&indices);
         self.detach_strip_column(id);
         self.focus_topmost(state, self.model.active_workspace());
         true
@@ -10333,10 +10697,12 @@ impl WindowManager {
     /// would pad a phantom trailing slot.
     fn activate_workspace(&mut self, workspace: u32) -> bool {
         let previous = self.model.active_workspace();
+        let previous_offset = self.strip_offset();
         if !self.model.set_active_workspace(workspace) {
             return false;
         }
         if previous != workspace {
+            self.strip_offsets.insert(previous, previous_offset);
             self.keep_departed_workspace_alive(previous);
         }
         true
@@ -10362,7 +10728,7 @@ impl WindowManager {
         if !self.activate_workspace(workspace) {
             return false;
         }
-        self.focus_topmost(state, workspace);
+        self.focus_workspace(state, workspace);
         true
     }
 
@@ -10396,8 +10762,18 @@ impl WindowManager {
         if !self.activate_workspace(target) {
             return false;
         }
-        self.focus_topmost(state, target);
+        self.focus_workspace(state, target);
         true
+    }
+
+    fn focus_workspace(&mut self, state: &mut State, workspace: u32) {
+        let offset = self.strip_offsets.get(&workspace).copied();
+        self.focus_topmost(state, workspace);
+        if self.mode == SessionMode::Scroll {
+            if let Some(offset) = offset {
+                self.scroll_strip_view(state, offset - self.strip_offset());
+            }
+        }
     }
 
     /// [`switch_relative`](Self::switch_relative) for a key or wheel step:
@@ -12283,9 +12659,10 @@ impl WindowManager {
                     }
                     ARROW_DOWN_KEYCODE => {
                         // Forced strip membership: Down never restores
-                        // floating mid-scroll; re-resolve the column.
+                        // floating mid-scroll; it clears maximize on
+                        // the column instead.
                         if self.mode == SessionMode::Scroll && !self.scroll_attached(id) {
-                            self.apply_layout(state, id, WindowLayout::Strip);
+                            self.set_maximized(state, id, false);
                         } else {
                             self.restore_window(id);
                         }
@@ -12334,6 +12711,9 @@ impl WindowManager {
                     self.open_position
                 );
             }
+            W_KEYCODE if !shift && !ctrl && !alt => {
+                self.toggle_column_tabbed(state);
+            }
             // PaperWM's take mode: Super+T picks the focused window up,
             // Super+Ctrl+T adds another, and Super+T again drops them all
             // as columns right of the focused column.
@@ -12353,7 +12733,7 @@ impl WindowManager {
                 if !shift {
                     self.toggle_full_width(state);
                 } else if let Some(id) = self.model.focused() {
-                    let fullscreen = self.window_layout(id) == Some(WindowLayout::Fullscreen);
+                    let fullscreen = self.is_fullscreen(id);
                     self.set_fullscreen(state, id, !fullscreen);
                 }
             }
@@ -12419,7 +12799,7 @@ impl WindowManager {
         };
         let work_w = Self::work_area(state).size.w;
         let width = self.strip_column_pixels(&columns[index].1, work_w);
-        let max = Self::strip_width(work_w, 1.0).max(MIN_WINDOW_SIZE.0);
+        let max = Self::strip_width(work_w, self.strip_gap, 1.0).max(MIN_WINDOW_SIZE.0);
         let next = (width + step * work_w / 10).clamp(MIN_WINDOW_SIZE.0, max);
         self.strip_widths.insert(
             column,
@@ -12465,8 +12845,9 @@ impl WindowManager {
 
     /// PaperWM's `cycle-height`: the width presets, taken of the height.
     fn cycle_tile_height(&mut self, state: &mut State, direction: i32) -> bool {
-        self.set_tile_height(state, |height, work_h| {
-            let presets = Self::STRIP_PRESETS.map(|p| Self::strip_width(work_h, p));
+        let gap = self.strip_gap;
+        self.set_tile_height(state, move |height, work_h| {
+            let presets = Self::STRIP_PRESETS.map(|p| Self::strip_width(work_h, gap, p));
             if direction > 0 {
                 presets
                     .into_iter()
@@ -12509,7 +12890,8 @@ impl WindowManager {
             return false;
         }
         let by = f64::from(step * Self::work_area(state).size.w / 8);
-        self.strip_offset = (self.strip_offset + by).clamp(0.0, self.strip_max_offset(state));
+        let offset = (self.strip_offset() + by).clamp(0.0, self.strip_max_offset(state));
+        self.set_strip_offset(offset);
         self.relayout_strip(state);
         true
     }
@@ -12522,7 +12904,63 @@ impl WindowManager {
         )
     }
 
-    /// Whether the focused strip window shares its column.
+    /// Whether the focused strip column shows tabs (`Super+W`).
+    pub fn focused_column_tabbed(&self) -> bool {
+        self.strip_focus_columns()
+            .is_some_and(|(_, _, columns, column, _)| {
+                self.strip_tabbed.contains(&columns[column].0)
+            })
+    }
+
+    /// Sorted ids of the windows hidden as inactive tabs, for the state dump.
+    pub fn tab_hidden_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.hidden_by_tabs().into_iter().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The members of tabbed strip columns other than their active tab,
+    /// which stay off screen in scroll mode.
+    fn hidden_by_tabs(&self) -> HashSet<u64> {
+        if self.mode != SessionMode::Scroll {
+            return HashSet::new();
+        }
+        self.model
+            .workspaces()
+            .iter()
+            .flat_map(|workspace| self.strip_columns_on(*workspace))
+            .filter(|(column, members)| members.len() > 1 && self.strip_tabbed.contains(column))
+            .flat_map(|(_, members)| {
+                let active = self.tab_active(&members);
+                members.into_iter().filter(move |id| *id != active)
+            })
+            .collect()
+    }
+
+    /// The tab a tabbed column shows: its member focused most recently,
+    /// else its first. `members` must not be empty.
+    fn tab_active(&self, members: &[u64]) -> u64 {
+        self.focus_history
+            .iter()
+            .copied()
+            .find(|id| members.contains(id))
+            .unwrap_or(members[0])
+    }
+
+    /// niri `toggle-column-tabbed-display` for the focused column.
+    fn toggle_column_tabbed(&mut self, state: &mut State) -> bool {
+        self.cancel_strip_pointer(state);
+        let Some((_, _, columns, column, _)) = self.strip_focus_columns() else {
+            return false;
+        };
+        let id = columns[column].0;
+        if !self.strip_tabbed.remove(&id) {
+            self.strip_tabbed.insert(id);
+        }
+        self.relayout_strip(state);
+        true
+    }
+
     fn strip_column_shared(&self) -> bool {
         self.strip_focus_columns()
             .is_some_and(|(_, _, columns, column, _)| columns[column].1.len() > 1)
@@ -12781,16 +13219,31 @@ fn rect_tuple(rect: Rectangle<i32, Logical>) -> crate::output_constraints::Rect 
 
 /// The rectangle a window floats at: its geometry while floating, else
 /// the restore rectangle its managed layout stashed.
-/// One half of a work area.
+/// A half or quarter of a work area.
 fn half_of(work: Rectangle<i32, Logical>, side: TileSide) -> Rectangle<i32, Logical> {
     let half = work.size.w / 2;
-    let (x, w) = match side {
-        TileSide::Left => (work.loc.x, half),
-        TileSide::Right => (work.loc.x + work.size.w - half, half),
+    let half_h = work.size.h / 2;
+    let (x, y, w, h) = match side {
+        TileSide::Left => (work.loc.x, work.loc.y, half, work.size.h),
+        TileSide::Right => (
+            work.loc.x + work.size.w - half,
+            work.loc.y,
+            half,
+            work.size.h,
+        ),
+        TileSide::TopLeft => (work.loc.x, work.loc.y, half, half_h),
+        TileSide::TopRight => (work.loc.x + half, work.loc.y, work.size.w - half, half_h),
+        TileSide::BottomLeft => (work.loc.x, work.loc.y + half_h, half, work.size.h - half_h),
+        TileSide::BottomRight => (
+            work.loc.x + half,
+            work.loc.y + half_h,
+            work.size.w - half,
+            work.size.h - half_h,
+        ),
     };
     Rectangle {
-        loc: (x, work.loc.y).into(),
-        size: (w, work.size.h).into(),
+        loc: (x, y).into(),
+        size: (w, h).into(),
     }
 }
 

@@ -2122,6 +2122,8 @@ pub struct WorkspacePolicy {
     pub fixed_count: u32,
     pub only_on_primary: bool,
     pub edge_tiling: bool,
+    /// Tuna's opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`).
+    pub corner_tiling: bool,
 }
 
 impl Default for WorkspacePolicy {
@@ -2131,6 +2133,7 @@ impl Default for WorkspacePolicy {
             fixed_count: 4,
             only_on_primary: true,
             edge_tiling: true,
+            corner_tiling: false,
         }
     }
 }
@@ -3654,12 +3657,14 @@ mod tests {
                             fixed_count,
                             only_on_primary: !enabled,
                             edge_tiling: enabled,
+                            corner_tiling: !enabled,
                         },
                         ..Default::default()
                     })),
                 });
             }
         }
+        assert!(!WorkspacePolicy::default().corner_tiling);
     }
 
     #[test]
