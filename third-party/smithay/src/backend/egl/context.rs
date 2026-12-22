@@ -297,9 +297,7 @@ impl EGLContext {
         if robust {
             context_attributes.push(ffi::egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT as i32);
             context_attributes.push(ffi::egl::TRUE as i32);
-            context_attributes.push(
-                ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32,
-            );
+            context_attributes.push(ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32);
             context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
         }
 

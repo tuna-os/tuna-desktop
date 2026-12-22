@@ -60,23 +60,21 @@ index 8d5ec6c6f..30fe869d1 100644
  
          if let Some((attributes, _)) = config {
              let version = attributes.version;
-@@ -271,6 +294,15 @@ impl EGLContext {
+@@ -271,6 +294,13 @@ impl EGLContext {
              context_attributes.push(2);
          }
  
 +        if robust {
 +            context_attributes.push(ffi::egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT as i32);
 +            context_attributes.push(ffi::egl::TRUE as i32);
-+            context_attributes.push(
-+                ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32,
-+            );
++            context_attributes.push(ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32);
 +            context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
 +        }
 +
          let has_context_priority = display
              .extensions()
              .iter()
-@@ -348,10 +380,16 @@ impl EGLContext {
+@@ -348,10 +378,16 @@ impl EGLContext {
                  Arc::new(UserDataMap::default())
              },
              externally_managed: false,
@@ -117,7 +115,7 @@ diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
 index 94e62a881..5f4405adb 100644
 --- a/src/backend/renderer/gles/mod.rs
 +++ b/src/backend/renderer/gles/mod.rs
-@@ -1965,5 +1965,34 @@ impl GlesRenderer {
+@@ -1965,5 +1965,33 @@ impl GlesRenderer {
          Ok(func(&self.gl))
      }
 +
@@ -142,8 +140,7 @@ index 94e62a881..5f4405adb 100644
 +                }
 +                // SAFETY: all supported reset-status entry points have this
 +                // no-argument GLenum signature.
-+                let get_status: unsafe extern "system" fn() -> u32 =
-+                    unsafe { mem::transmute(address) };
++                let get_status: unsafe extern "system" fn() -> u32 = unsafe { mem::transmute(address) };
 +                // SAFETY: the function pointer was resolved for this active GL context.
 +                Some(unsafe { get_status() })
 +            })

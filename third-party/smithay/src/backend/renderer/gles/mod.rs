@@ -1986,8 +1986,7 @@ impl GlesRenderer {
                 }
                 // SAFETY: all supported reset-status entry points have this
                 // no-argument GLenum signature.
-                let get_status: unsafe extern "system" fn() -> u32 =
-                    unsafe { mem::transmute(address) };
+                let get_status: unsafe extern "system" fn() -> u32 = unsafe { mem::transmute(address) };
                 // SAFETY: the function pointer was resolved for this active GL context.
                 Some(unsafe { get_status() })
             })
