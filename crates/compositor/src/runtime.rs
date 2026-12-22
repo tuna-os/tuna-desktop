@@ -8805,8 +8805,7 @@ impl Runtime {
         let login = self.layout_setting.replace(raw.mode).is_none();
         if raw.mode != self.manager.layout_mode() {
             if login && raw.mode == LayoutMode::Scrolling {
-                self.manager
-                    .set_mosaic(&self.state, raw.previous == LayoutMode::Mosaic);
+                self.manager.set_mosaic(raw.previous == LayoutMode::Mosaic);
             }
             self.manager.set_layout_mode(&mut self.state, raw.mode);
             self.active_at = now;

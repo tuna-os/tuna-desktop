@@ -9287,7 +9287,7 @@ impl WindowManager {
             self.set_scroll(state, scroll);
         }
         if !scroll {
-            self.set_mosaic(state, mode == LayoutMode::Mosaic);
+            self.set_mosaic(mode == LayoutMode::Mosaic);
         }
     }
 

@@ -34,9 +34,10 @@ Gates (assertions.txt):
                      to their own sizes
   G-MOSAIC-ORDER     the issue's four windows (one fixed-size) tile all four
                      when opened forward and in reverse (#1721)
-  G-MOSAIC-OFF       turned off, live: two shrunk windows get their own sizes
-                     back and lie inside the work area, though one's would
-                     cross its right and bottom edges from its tile (#2246)
+  G-MOSAIC-OFF       turned off, live: a window shrunk beside a fixed-size one
+                     gets its own size back and lies inside the work area,
+                     though from its tile that size would cross the right
+                     and bottom edges (#2246)
   G-MOSAIC-NEW-WORKSPACE  overflow set to new-workspace, live: the window that
                      does not fit moves alone to a new workspace with the
                      view, and returns once closing another makes room (#2177)
@@ -424,9 +425,10 @@ try:
     results.append("G-MOSAIC-ORDER pass the same four windows tile in forward and reverse open order")
 
     # Turned off (#2246): own sizes again, every window still on screen.
+    # Mike cannot shrink, so November, the newest and in use, has to.
     own = {"tuna-test-mike": (700, 520), "tuna-test-november": (870, 690)}
     for n, (title, app) in enumerate((("Mike", "tuna-test-mike"), ("November", "tuna-test-november")), 1):
-        clients[title] = open_window(title, own[app], colors[n])
+        clients[title] = open_window(title, own[app], colors[n], fixed=title == "Mike")
         wait(settled(n), f"off-{title.lower()}")
 
     def off_shrunk(d):

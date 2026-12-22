@@ -102,6 +102,8 @@ impl MosaicOverflow {
 pub(super) struct Mosaic {
     /// `layout-mode` is `mosaic`, or was before scroll mode.
     enabled: bool,
+    /// Just turned off: the next refresh gives windows their sizes back.
+    restore: bool,
     /// `org.tuna.shell.mosaic overflow`.
     policy: MosaicOverflow,
     /// Each output's layout, by output name. An unplugged output keeps
@@ -252,9 +254,9 @@ struct Applied {
 
 impl WindowManager {
     /// Turn Mosaic on or off. On, the next refresh arranges the active
-    /// workspace; off, every window floats at its own size where it is,
+    /// workspace; off, it gives every window its own size back where it is,
     /// moved only as far as that size needs to fit the work area.
-    pub fn set_mosaic(&mut self, state: &State, enabled: bool) {
+    pub fn set_mosaic(&mut self, enabled: bool) {
         if self.mosaic.enabled == enabled {
             return;
         }
@@ -264,9 +266,7 @@ impl WindowManager {
             layout.last = None;
             layout.front = None;
         }
-        if !enabled {
-            self.mosaic_restore_sizes(state);
-        }
+        self.mosaic.restore = !enabled;
         eprintln!(
             "tuna-compositor: mosaic {}",
             if enabled { "enabled" } else { "disabled" }
@@ -606,6 +606,9 @@ impl WindowManager {
     /// mapped, closed, was resized, (un)minimized or (un)maximized; the
     /// workspace or the work area changed). Runs once per refresh.
     pub(super) fn refresh_mosaic(&mut self, state: &mut State) {
+        if std::mem::take(&mut self.mosaic.restore) {
+            self.mosaic_restore_sizes(state);
+        }
         if !self.mosaic_active() {
             self.mosaic_forget_applied();
             for layout in self.mosaic.outputs.values_mut() {

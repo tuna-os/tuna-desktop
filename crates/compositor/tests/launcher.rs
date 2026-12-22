@@ -363,7 +363,7 @@ fn verified_launcher_floats_centred_on_pointer_output_and_never_tiles() {
     let mut manager = comp.window_manager();
     manager.set_launcher_app_ids(&mut comp.state, ["org.tunaos.compass"]);
     assert!(manager.set_scroll(&mut comp.state, true));
-    manager.set_mosaic(&comp.state, true);
+    manager.set_mosaic(true);
 
     // Move the pointer onto the secondary output before Compass maps.
     manager.pointer_motion(&mut comp.state, (1600.0, 300.0).into(), 1);
