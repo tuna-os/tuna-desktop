@@ -455,6 +455,7 @@ jobs:
       - run: python3 scripts/lib/test_tuna_sound_consumers_proof.py
       - run: python3 scripts/lib/tuna-wellbeing-action-proof-tests.py
       - run: python3 scripts/lib/tuna-wellbeing-probe-bind-tests.py
+      - run: python3 scripts/lib/night-light-pixels-tests.py
       - run: python3 scripts/lib/xkeycode-tap-tests.py
       - run: /usr/bin/python3 scripts/tests/test_night_light_reader_contract.py
       - name: Check benchmark export provenance and owned resource cleanup
@@ -1415,6 +1416,25 @@ jobs:
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             exit 1
           fi
+      - name: Verify opt-in corner tiling
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/corner-tiling"
+          if cargo test --locked -p tuna-compositor --test move_resize corner_tiling -- --nocapture > "$RUNNER_TEMP/corner-tiling/test.log" 2>&1; then
+            cat "$RUNNER_TEMP/corner-tiling/test.log"
+            printf '%s\n' 'G-CORNER-TILING pass Opt-in drag tiling previews and configures all four work-area quarters; disabled corner tiling keeps GNOME edge behavior' > "$RUNNER_TEMP/corner-tiling/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/corner-tiling/test.log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: corner-tiling
+          path: ${{ runner.temp }}/corner-tiling/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify scroll-mode client drag-and-drop
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -4070,6 +4090,10 @@ jobs:
           path: ledger-in/scroll-layout-settings
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: corner-tiling
+          path: ledger-in/corner-tiling
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
       - name: Require the successful GTK job's proof artifact
@@ -4146,6 +4170,7 @@ jobs:
           scripts/tuna-ledger check --tests ledger-in/test-list.txt \
             --assertions ledger-in/journey/assertions.txt \
             --assertions ledger-in/scroll-layout-settings/assertions.txt \
+            --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
