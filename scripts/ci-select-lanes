@@ -236,6 +236,9 @@ CODE_OWNED = [
     # Explicit sync on a timeline-capable virgl render node (V-SYNCOBJ):
     # proven only by marlin-vm's explicit-sync leg.
     ("crates/compositor/src/explicit_sync.rs", ["marlin-vm"]),
+    # Night Light's GeoClue client (#1204): only marlin-vm's autotz leg
+    # (V-NIGHT-LIGHT-GEOCLUE) runs it against a real GeoClue daemon.
+    ("crates/compositor/src/night_light_geoclue.rs", ["marlin-vm"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
