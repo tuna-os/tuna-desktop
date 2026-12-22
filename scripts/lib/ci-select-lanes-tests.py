@@ -218,6 +218,7 @@ class Selection(unittest.TestCase):
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
+        self.assertEqual(pr("scripts/lib/tuna-proof-shards.manifest"), ["journey", "gtk-shell"])
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
         # (#353) and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
         # their pixel reader.
@@ -226,6 +227,10 @@ class Selection(unittest.TestCase):
         # G-OSK-* live in the OSK proof the gtk-shell job runs.
         for path in ("scripts/tuna-osk-proof", "scripts/lib/tuna-osk-probe.py",
                      "scripts/lib/tuna-osk-proof.py"):
+            self.assertEqual(pr(path), ["gtk-shell"], path)
+        # M-* live in the magnifier proof the same job runs.
+        for path in ("scripts/tuna-magnifier-proof", "scripts/lib/tuna-magnifier-probe.py",
+                     "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey

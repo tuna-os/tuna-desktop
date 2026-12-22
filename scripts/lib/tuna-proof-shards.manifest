@@ -53,6 +53,7 @@ gtk-shell	assertions.txt	G-CAPTURE-REVOKE
 gtk-shell	assertions.txt	G-CENTER-NEW-WINDOWS
 gtk-shell	assertions.txt	G-CLIPBOARD-PERSIST
 gtk-shell	assertions.txt	G-CLOCK-DAMAGE
+gtk-shell	assertions.txt	G-CLOSE-DIALOG
 gtk-shell	assertions.txt	G-CTRL-ALT-TAB
 gtk-shell	assertions.txt	G-CURSOR-FRAME
 gtk-shell	assertions.txt	G-CURSOR-SCALE
@@ -236,6 +237,8 @@ gtk-shell	assertions.txt	G-QS-CAFFEINE
 gtk-shell	assertions.txt	G-QS-DARK
 gtk-shell	assertions.txt	G-QS-DIM-ALL
 gtk-shell	assertions.txt	G-QS-DIM-OPAQUE
+gtk-shell	assertions.txt	G-QS-EDIT
+gtk-shell	assertions.txt	G-QS-EDIT-RESTART
 gtk-shell	assertions.txt	G-QS-EXTERNAL-SYNC
 gtk-shell	assertions.txt	G-QS-INPUT-MENU
 gtk-shell	assertions.txt	G-QS-LOCATION
@@ -553,7 +556,10 @@ gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-SETTINGS
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-WRITEBACK
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-ZOOM
 gtk-shell	magnifier/assertions.txt	M-ATSPI-FOCUS
+gtk-shell	magnifier/assertions.txt	M-BRIGHTNESS
+gtk-shell	magnifier/assertions.txt	M-CARET
 gtk-shell	magnifier/assertions.txt	M-CLICK
+gtk-shell	magnifier/assertions.txt	M-CONTRAST
 gtk-shell	magnifier/assertions.txt	M-CROSSHAIRS
 gtk-shell	magnifier/assertions.txt	M-CURSOR
 gtk-shell	magnifier/assertions.txt	M-DISABLE
@@ -565,6 +571,7 @@ gtk-shell	magnifier/assertions.txt	M-LIVE
 gtk-shell	magnifier/assertions.txt	M-LOCK
 gtk-shell	magnifier/assertions.txt	M-NOPANIC
 gtk-shell	magnifier/assertions.txt	M-OFF
+gtk-shell	magnifier/assertions.txt	M-SATURATION
 gtk-shell	magnifier/assertions.txt	M-SETTINGS
 gtk-shell	magnifier/assertions.txt	M-TRACK
 gtk-shell	magnifier/assertions.txt	M-ZOOM
@@ -585,6 +592,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SHRINK
+gtk-shell	motion-pairing-slow/assertions.txt	MP-SLOWDOWN
 gtk-shell	motion-pairing/assertions.txt	MP-CLEANUP
 gtk-shell	motion-pairing/assertions.txt	MP-DIALOG-DIM
 gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
@@ -604,6 +612,7 @@ gtk-shell	osk/assertions.txt	G-OSK-SHOW
 gtk-shell	osk/assertions.txt	G-OSK-SLIDE
 gtk-shell	osk/assertions.txt	G-OSK-TYPE
 gtk-shell	osk/assertions.txt	G-OSK-WORD-DELETE
+gtk-shell	osk/assertions.txt	G-OSK-X11
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-FRACTIONAL
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-RTL
@@ -841,6 +850,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-CAPTURE-REVOKE
 tuna-deb-installed-proof	controls/assertions.txt	G-CENTER-NEW-WINDOWS
 tuna-deb-installed-proof	controls/assertions.txt	G-CLIPBOARD-PERSIST
 tuna-deb-installed-proof	controls/assertions.txt	G-CLOCK-DAMAGE
+tuna-deb-installed-proof	controls/assertions.txt	G-CLOSE-DIALOG
 tuna-deb-installed-proof	controls/assertions.txt	G-CTRL-ALT-TAB
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-FRAME
 tuna-deb-installed-proof	controls/assertions.txt	G-CURSOR-SCALE
@@ -1023,6 +1033,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-QS-CAFFEINE
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DARK
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-ALL
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-DIM-OPAQUE
+tuna-deb-installed-proof	controls/assertions.txt	G-QS-EDIT
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-EXTERNAL-SYNC
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-INPUT-MENU
 tuna-deb-installed-proof	controls/assertions.txt	G-QS-LOCATION

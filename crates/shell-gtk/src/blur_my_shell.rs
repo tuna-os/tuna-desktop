@@ -12,9 +12,10 @@
 //!   look Tuna can draw is the pipeline's blur: its radius and brightness
 //!   (`effects/blur/dual_kawase_params.js`), then its colour (`color`
 //!   and `blend_mode`), noise and luminosity (`saturation_multiplicator`)
-//!   effects (`SetBlurEffects`); refraction and wave are not drawn. A pipeline the part names
-//!   that does not exist is `pipeline_default`, as the extension's
-//!   settings updater repairs it (`queue_missing_pipeline_references`).
+//!   effects, sent for each part (`SetBlurPartStyle`); refraction and
+//!   wave are not drawn. A pipeline the part names that does not exist is
+//!   `pipeline_default`, as the extension's settings updater repairs it
+//!   (`queue_missing_pipeline_references`).
 //!   The root `sigma` and `brightness` are read only without pipelines,
 //!   as Blur my Shell 1 kept them; its migration made a radius of twice
 //!   sigma (`migrate_dynamic_blur_pipelines`).
@@ -39,7 +40,8 @@ pub struct PipelineBlur {
     /// What the blurred backdrop is multiplied by, 0 to 1.
     pub brightness: f64,
     /// The pipeline's colour, noise and luminosity effects, for
-    /// `SetBlurEffects`; neutral when it has none.
+    /// `SetBlurPartStyle` (the bar's also for `SetBlurEffects`); neutral
+    /// when it has none.
     pub effects: BlurEffects,
     /// The pipeline's other effects, which Tuna does not draw yet.
     pub undrawn: Vec<String>,

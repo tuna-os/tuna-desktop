@@ -275,6 +275,7 @@ OWNED = [
     # Sourced by it, in place: the proof's later sections, split into
     # parts so no single file outgrows what CI's shellcheck can analyse.
     ("scripts/lib/tuna-gtk-shell-proof-part-*.sh", ["gtk-shell", "journey"]),
+    ("scripts/lib/tuna-proof-shards.manifest", ["gtk-shell", "journey"]),
     # Sourced by it (journey's installed run included): the sound-alert
     # gates (#353) and their bell pixel reader.
     ("scripts/lib/tuna-sound-alerts-proof.sh", ["gtk-shell", "journey"]),
@@ -315,6 +316,12 @@ OWNED = [
     # auto-capitalisation and word-wise delete, #1201) and their helpers.
     ("scripts/tuna-osk-proof", ["gtk-shell"]),
     ("scripts/lib/tuna-osk-pro*.py", ["gtk-shell"]),
+    # M-* (#349, #1201): the magnifier proof, its GTK 4 and GTK 3 clients
+    # and its pixel reader.
+    ("scripts/tuna-magnifier-proof", ["gtk-shell"]),
+    ("scripts/lib/tuna-magnifier-pro*.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-magnifier-pixels.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-caret-probe.py", ["gtk-shell"]),
     # The login screen (#1164): tuna-compositor --greeter and tuna-greeter
     # against a GDM 51 and AccountsService mock, with GDM's own
     # org.gnome.login-screen schema, from the source build (gtk-shell) and
