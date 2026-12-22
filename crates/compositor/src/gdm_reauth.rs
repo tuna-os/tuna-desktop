@@ -29,6 +29,12 @@
 //! Calls on a channel go out one at a time, and after a `Cancel` GDM took
 //! nothing goes out until GDM's `Reset` (or the channel's close), as the
 //! greeter orders its own ([`Gate`]).
+//!
+//! Of GDM's extensions a channel enables the choice list alone
+//! ([`EXTENSIONS`]): a PAM module may then offer a list (`pam_sss`, the
+//! certificates of a smart card), relayed as one question whose answer is
+//! one of its keys and goes back with `SelectChoice`. A GDM without the
+//! extensions verifies as before, without lists.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -53,6 +59,9 @@ pub const SMARTCARD_SERVICE: &str = "gdm-smartcard";
 /// Bound on each D-Bus step: opening the channel, beginning, answering,
 /// cancelling.
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// The extensions the lock handles. Not `CUSTOM_JSON`: SSSD's mechanisms
+/// have no handler here, so GDM must not offer them to its PAM modules.
+const EXTENSIONS: &[&str] = &[tuna_gdm::CHOICE_LIST];
 /// Signals one conversation may have queued before it reads them.
 const QUEUE: usize = 64;
 
@@ -98,6 +107,14 @@ pub(crate) enum Step {
     /// Relay one message to the runtime (and answer a question with GDM's
     /// `AnswerQuery`).
     Relay(Message),
+    /// Relay a choice list and answer with GDM's `SelectChoice`.
+    Choose {
+        prompt: String,
+        choices: Vec<(String, String)>,
+    },
+    /// Nothing can answer GDM's question: cancel its conversation, which
+    /// ends as a failure.
+    Abort,
     /// The conversation ended.
     Finish(Finish),
 }
@@ -219,10 +236,20 @@ impl Mapper {
                 self.held = None;
                 steps.push(Step::Finish(Finish::Ended));
             }
-            // The extensions' queries never come: this channel does not
-            // enable them, so GDM does not offer them to its PAM modules.
+            Signal::ChoiceQuery {
+                prompt, choices, ..
+            } => {
+                flush(&mut self.held, &mut steps);
+                steps.push(
+                    if tuna_shell_control::auth_choices_valid(&prompt, &choices) {
+                        Step::Choose { prompt, choices }
+                    } else {
+                        Step::Abort
+                    },
+                );
+            }
+            // SSSD's requests never come: the channel does not enable them.
             Signal::ConversationStarted { .. }
-            | Signal::ChoiceQuery { .. }
             | Signal::JsonRequest { .. }
             | Signal::DefaultSessionNameChanged { .. }
             | Signal::SessionOpened { .. }
@@ -583,6 +610,11 @@ impl Source {
             routes,
             gate,
         });
+        // Before the channel carries a begin, as libgdm does it when it
+        // makes the UserVerifier proxy.
+        if let Err(error) = channel.call(Call::EnableExtensions(EXTENSIONS)) {
+            eprintln!("tuna-compositor: GDM offers the lock screen no choice lists: {error}");
+        }
         *shared = Arc::downgrade(&channel);
         Some(channel)
     }
@@ -798,6 +830,14 @@ impl Conversation {
         })
     }
 
+    /// GDM's `SelectChoice` for this service.
+    pub(crate) fn select(&self, choice: &str) -> Result<(), String> {
+        self.channel.call(Call::SelectChoice {
+            service: self.service.to_owned(),
+            choice: choice.to_owned(),
+        })
+    }
+
     /// GDM's `Cancel`: the session's verification stops (GNOME's unlock
     /// dialog cancels the whole verifier the same way); returns once its
     /// `Reset` came or the channel closed, bounded ([`Gate::cancel`]).
@@ -996,6 +1036,51 @@ mod tests {
             })),
             vec![Step::Finish(Finish::Refused(Refusal::Unavailable))]
         );
+    }
+
+    #[test]
+    fn a_choice_list_is_asked_in_order_and_an_unusable_one_aborts() {
+        let query = |service: &str, choices: &[(&str, &str)]| {
+            signal(Signal::ChoiceQuery {
+                service: service.into(),
+                prompt: "Select a certificate".into(),
+                choices: choices
+                    .iter()
+                    .map(|(key, label)| ((*key).to_owned(), (*label).to_owned()))
+                    .collect(),
+            })
+        };
+        let mut mapper = Mapper::new(SMARTCARD_SERVICE);
+        assert_eq!(
+            mapper.map(query(
+                SMARTCARD_SERVICE,
+                &[("b", "Signing"), ("a", "Login")]
+            )),
+            vec![Step::Choose {
+                prompt: "Select a certificate".into(),
+                choices: vec![("b".into(), "Signing".into()), ("a".into(), "Login".into())],
+            }]
+        );
+        // Another service's list belongs to its own conversation.
+        assert!(mapper
+            .map(query(PASSWORD_SERVICE, &[("a", "Login")]))
+            .is_empty());
+        let long = "x".repeat(tuna_shell_control::MAX_AUTH_CHOICE_LEN + 1);
+        let many: Vec<String> = (0..=tuna_shell_control::MAX_AUTH_CHOICES)
+            .map(|i| i.to_string())
+            .collect();
+        let many: Vec<(&str, &str)> = many.iter().map(|key| (key.as_str(), "c")).collect();
+        for unusable in [
+            &[][..],
+            &[("a", long.as_str())],
+            &[("a", "1"), ("a", "2")],
+            &many,
+        ] {
+            assert_eq!(
+                mapper.map(query(SMARTCARD_SERVICE, unusable)),
+                vec![Step::Abort]
+            );
+        }
     }
 
     #[test]

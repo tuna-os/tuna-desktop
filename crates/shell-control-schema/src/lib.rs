@@ -380,9 +380,13 @@ impl ProtocolVersion {
     /// `ToggleTiledBottomLeft` and `ToggleTiledBottomRight` to
     /// `WindowAction` (the optional quarter-tiling keys, #1644).
     /// Positional postcard peers must ship together.
+    /// `0.88` appends `AuthEvent::ChoiceQuery`: a list a PAM module offers
+    /// through GDM (which certificate of a smart card), answered with
+    /// `AnswerQuery` carrying the chosen key (#366).
+    /// Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 87,
+        minor: 88,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1209,6 +1213,24 @@ pub enum AuthService {
 /// Longest PAM prompt, message or answer text on the wire.
 pub const MAX_AUTH_TEXT_LEN: usize = 4096;
 
+/// Most choices one [`AuthEvent::ChoiceQuery`] may offer.
+pub const MAX_AUTH_CHOICES: usize = 64;
+
+/// Longest key or label of one [`AuthEvent::ChoiceQuery`] choice, bytes.
+pub const MAX_AUTH_CHOICE_LEN: usize = 1024;
+
+/// Whether a choice list may be asked: at least one choice, everything
+/// within its bound, and no key twice (a selection names one choice).
+pub fn auth_choices_valid(prompt: &str, choices: &[(String, String)]) -> bool {
+    prompt.len() <= MAX_AUTH_TEXT_LEN
+        && (1..=MAX_AUTH_CHOICES).contains(&choices.len())
+        && choices.iter().enumerate().all(|(index, (key, label))| {
+            key.len() <= MAX_AUTH_CHOICE_LEN
+                && label.len() <= MAX_AUTH_CHOICE_LEN
+                && !choices[..index].iter().any(|(other, _)| other == key)
+        })
+}
+
 /// Since 0.44: one step of an authentication conversation (GDM's
 /// UserVerifier signals).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1232,6 +1254,15 @@ pub enum AuthEvent {
     /// This service cannot run for this user (GDM `ServiceUnavailable`):
     /// no reader, no enrolled print, or no conversation backend.
     Unavailable,
+    /// Since 0.88: a list to choose from (GDM's `ChoiceList.ChoiceQuery`),
+    /// as (key, label) pairs in the module's order, answered with
+    /// [`CommandKind::AnswerQuery`] carrying the chosen key. Always
+    /// [`auth_choices_valid`].
+    ChoiceQuery {
+        sequence: u32,
+        prompt: String,
+        choices: Vec<(String, String)>,
+    },
 }
 
 /// Most buttons, rings, strips or grouped pads one pad OSD message carries.
@@ -3299,8 +3330,19 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
                 max: MAX_AUTH_TEXT_LEN,
             });
         }
+        Message::AuthEvent {
+            event: AuthEvent::ChoiceQuery {
+                prompt, choices, ..
+            },
+            ..
+        } if !auth_choices_valid(prompt, choices) => {
+            return Err(DecodeError::Malformed(
+                postcard::Error::DeserializeBadEncoding,
+            ));
+        }
         Message::AuthEvent { event, .. } => {
             let text = match event {
+                AuthEvent::ChoiceQuery { prompt, .. } => prompt.as_str(),
                 AuthEvent::Info { text } | AuthEvent::Problem { text } => text.as_str(),
                 AuthEvent::Query { question, .. } => question.as_str(),
                 AuthEvent::FingerprintScan { .. } | AuthEvent::Unavailable => "",
@@ -3819,11 +3861,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_87() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 87));
-        // A 0.86 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 86).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 88).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_88() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 88));
+        // A 0.87 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 87).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 89).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -5256,6 +5298,78 @@ mod auth_conversation_wire_tests {
         ] {
             assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
         }
+    }
+
+    fn choice_query(prompt: &str, choices: Vec<(String, String)>) -> Message {
+        Message::AuthEvent {
+            request: 9,
+            service: AuthService::Smartcard,
+            event: AuthEvent::ChoiceQuery {
+                sequence: 4,
+                prompt: prompt.into(),
+                choices,
+            },
+        }
+    }
+
+    #[test]
+    fn choice_queries_are_appended_keep_their_order_and_round_trip() {
+        let index = |event: &AuthEvent| {
+            let mut buffer = [0_u8; 64];
+            postcard::to_slice(event, &mut buffer).unwrap()[0]
+        };
+        let pair = |key: &str, label: &str| (key.to_owned(), label.to_owned());
+        // 0.88 sits after 0.44's last step.
+        assert_eq!(
+            index(&AuthEvent::ChoiceQuery {
+                sequence: 1,
+                prompt: String::new(),
+                choices: vec![pair("k", "l")],
+            }),
+            index(&AuthEvent::Unavailable) + 1
+        );
+        let message = choice_query(
+            "Select a certificate",
+            vec![
+                pair("z", "Signing"),
+                pair("a", "Authentication"),
+                pair("m", "Signing"),
+            ],
+        );
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn choice_queries_out_of_bounds_are_refused_on_decode() {
+        let list = |count: usize| -> Vec<(String, String)> {
+            (0..count).map(|i| (i.to_string(), "x".into())).collect()
+        };
+        let long = "x".repeat(MAX_AUTH_CHOICE_LEN + 1);
+        for (what, message) in [
+            ("empty", choice_query("p", Vec::new())),
+            ("too many", choice_query("p", list(MAX_AUTH_CHOICES + 1))),
+            ("key", choice_query("p", vec![(long.clone(), "l".into())])),
+            ("label", choice_query("p", vec![("k".into(), long)])),
+            (
+                "prompt",
+                choice_query(&"x".repeat(MAX_AUTH_TEXT_LEN + 1), list(1)),
+            ),
+            (
+                "key twice",
+                choice_query(
+                    "p",
+                    vec![("k".into(), "a".into()), ("k".into(), "b".into())],
+                ),
+            ),
+        ] {
+            assert!(decode_frame(&encode_frame(&message)).is_err(), "{what}");
+        }
+        let exact = "x".repeat(MAX_AUTH_CHOICE_LEN - 2);
+        let full = (10..10 + MAX_AUTH_CHOICES)
+            .map(|i| (format!("{i}{exact}"), format!("{i}{exact}")))
+            .collect();
+        let fits = choice_query(&"x".repeat(MAX_AUTH_TEXT_LEN), full);
+        assert_eq!(decode_frame(&encode_frame(&fits)).unwrap(), fits);
     }
 
     #[test]
