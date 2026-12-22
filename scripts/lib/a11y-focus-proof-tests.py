@@ -7,6 +7,7 @@ pixel journey. Late onset must fail as onset, not masquerade as expiration.
 """
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -108,6 +109,35 @@ a11y_focus_ring_proof
         for boundary in (4.799, 5.901):
             with self.subTest(boundary=boundary):
                 self.assertNotEqual(self.run_gate("five", "act", .136, boundary).returncode, 0)
+
+
+
+class ShellPid(unittest.TestCase):
+    def lookup(self, *names):
+        """a11y_shell_pid with one child process named after each of NAMES."""
+        with tempfile.TemporaryDirectory() as directory:
+            for name in names:
+                shutil.copy(shutil.which("sleep"), Path(directory, name))
+            return subprocess.run(["/bin/sh", "-c", '''
+. "$1"; cd "$2"; shift 2
+COMPOSITOR_PID=$$ started=""
+for name in "$@"; do "./$name" 20 & started="$started $!"; done
+sleep 0.3
+found="$(a11y_shell_pid)"; status=$?
+kill $started
+[ "$status" = 0 ] && [ "$found" = "$!" ]
+''', "sh", str(LIBRARY), directory, *names], timeout=15, capture_output=True).returncode == 0
+
+    def test_finds_the_one_shell_under_either_name(self):
+        self.assertTrue(self.lookup("tuna-shell-gtk"))
+        # nixpkgs' wrapper runs the program as .NAME-wrapped (#1365).
+        self.assertTrue(self.lookup(".tuna-shell-gtk-wrapped"))
+
+    def test_refuses_no_shell_two_shells_or_another_program(self):
+        for names in ((), ("tuna-shell-gtk", "tuna-shell-gtk"), ("tuna-shell-host",),
+                      ("xtuna-shell-gtk",)):
+            with self.subTest(names=names):
+                self.assertFalse(self.lookup(*names))
 
 
 if __name__ == "__main__":

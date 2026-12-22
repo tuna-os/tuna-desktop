@@ -2225,6 +2225,7 @@ cstate ".active_workspace == $edge_swipe_home and (.workspace_slide.in_flight | 
     fail G-WS-EDGE-STRETCH "the first-workspace swipe did not stretch past the edge by less than 0.12: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
 snapshot_state "$CSTATE" "$ARTIFACTS/workspace-edge-stretch.json"
 edge_stretch_position="$(jq -r '.workspace_slide.in_flight.position' "$CSTATE")"
+edge_stretch_history="$(jq -c '.workspace_slide.history' "$CSTATE")"
 # The spring lasts about 120 ms, less than one state poll: freeze the
 # animation clock over the release and sample it part way back.
 anim_clock 0
@@ -2232,7 +2233,9 @@ cstate '.animation_clock_manual' "edge stretch clock frozen" ||
     fail G-WS-EDGE-STRETCH "the animation clock did not freeze"
 swipe_at end 0 90420
 anim_clock 50
-cstate ".workspace_slide.in_flight != null and (.workspace_slide.in_flight | (.following | not) and .to_slot == 0 and .position > $edge_stretch_position and .position < 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)" "edge stretch springs toward home" ||
+# If the spring-back still starts and finishes between two polls, its new
+# history record counts as well.
+cstate ".workspace_slide | (.in_flight != null and (.in_flight | (.following | not) and .to_slot == 0 and .position > $edge_stretch_position and .position < 0 and .record.gesture and .record.motion == \"slide\" and .record.to == $edge_swipe_home)) or (.in_flight == null and .history != $edge_stretch_history and (.history[-1] | .gesture and .motion == \"slide\" and .to == $edge_swipe_home and .duration_ms > 0 and .frames > 0))" "edge stretch springs toward home" ||
     fail G-WS-EDGE-STRETCH "releasing the stretched swipe did not start a fresh spring-back toward the first workspace: $(jq -c '.workspace_slide' "$CSTATE")"
 anim_clock 400
 slide_settled "$edge_swipe_home" "edge stretch settled" ||
