@@ -820,8 +820,9 @@
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
-#                    focused window stays the shown tab, and it survives
-#                    Super+Shift+T (#1667)
+#                    focused window stays the shown tab, it survives
+#                    Super+Shift+T, and clicking a segment of the tab
+#                    indicator shows that tab (#1667)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field
