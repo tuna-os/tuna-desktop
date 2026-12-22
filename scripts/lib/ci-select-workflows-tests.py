@@ -106,8 +106,8 @@ class WorkflowSync(unittest.TestCase):
                 self.assertNotIn("github.workflow", group)
 
     def test_only_a_dispatched_run_gets_its_own_concurrency_group(self):
-        # GitHub replaces the older pending run in a group, so a dispatched run
-        # sharing main's group was cancelled by the next push (#2174).
+        # GitHub replaces the older pending run in a group, so a push to main
+        # could cancel a dispatched run that shared main's group (#2174).
         group = load("ci.yml")["concurrency"]["group"]
         shared = "${{ github.workflow }}-${{ github.ref }}"
         self.assertTrue(group.startswith(shared), group)
