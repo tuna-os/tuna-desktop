@@ -3776,6 +3776,13 @@ impl Runtime {
             // Tabbed columns (`Super+W`): whether the focused column shows
             // tabs, and the windows hidden behind its active tab.
             "focused_column_tabbed": self.manager.focused_column_tabbed(),
+            // Super+Ctrl+Shift+F: the focused column's client is told it is
+            // fullscreen.
+            "focused_windowed_fullscreen": self
+                .manager
+                .model()
+                .focused()
+                .is_some_and(|id| self.manager.is_windowed_fullscreen(id)),
             "tab_hidden": self.manager.tab_hidden_ids(),
             "tab_indicators": self
                 .manager
