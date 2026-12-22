@@ -640,6 +640,29 @@ def end_session_opened(observed, mark, case, compositor_pid):
     return {"request": requests[0], "open": opened[0]}
 
 
+def suspend_menu_requested(observed, mark, compositor_pid):
+    """The one suspend since `mark`: the shell's `Suspend` call on the
+    session manager the compositor `compositor_pid` owns, that compositor's
+    `SuspendWithFlags(SD_LOGIND_SKIP_INHIBITORS)` to logind and logind's
+    PrepareForSleep(true) after it, with no dialog and no other power
+    request; else None."""
+    shell, manager = observed["owners"]["shell"], observed["owners"]["session_manager"]
+    if shell is None or manager is None or manager[1] != compositor_pid or shell[1] == compositor_pid:
+        return None
+    requests = [request for request in observed["end_session"] if request["index"] >= mark["session_count"]]
+    calls = [call for call in observed["system"] if call["index"] >= mark["system_count"]]
+    if (len(requests) != 1 or requests[0]["member"] != "Suspend" or requests[0]["sender"] != shell[0]
+            or len(calls) != 1 or calls[0]["member"] != "SuspendWithFlags" or calls[0]["args"] != ["uint64 16"]
+            or calls[0]["sender_pid"] != compositor_pid):
+        return None
+    if any(item["index"] >= mark["session_count"] and item["type"] == "method call" and item["member"] == "Open"
+           for item in observed["dialog"]):
+        return None
+    prepare = next((item for item in observed["prepare"] if item["index"] > calls[0]["index"]
+                    and item["member"] == "PrepareForSleep" and item["args"] == ["boolean true"]), None)
+    return None if prepare is None else {"request": requests[0], "logind": calls[0], "prepare": prepare}
+
+
 def end_session_reply(observed, opened):
     """The manager's current reply to the opened request, else None."""
     return next((request["reply"] for request in observed["end_session"]
@@ -2880,7 +2903,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            f"plain F{away} stays, exact app/process identities, body difference {keys_delta:.2%}, "
            f"fresh count/client repaint {keys_pixels} pixels")
 
-    def suspend_and_check(label="", test_id="V-SUSPEND"):
+    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend")):
+        # `request` asks for the suspend and returns its JSON receipt. No
+        # guest-agent call may follow it: the guest is going to sleep.
         def gpu_snapshot(phase):
             # Retain device/console selection alongside guest DRM ownership.
             # QEMU monitor output contains hardware configuration, not app input.
@@ -2908,9 +2933,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         with open(os.path.join(evidence, f"{label}gpu-trace-start.json"), "w") as stream:
             json.dump({"log": os.path.basename(gpu_log), "offset": os.path.getsize(gpu_log)
                        if os.path.exists(gpu_log) else 0, "events": gpu_events}, stream, indent=2)
-        request = agent.run("suspend")
+        requested = request()
         with open(os.path.join(evidence, f"{label}suspend-request.json"), "w") as stream:
-            json.dump(request, stream, indent=2)
+            json.dump(requested, stream, indent=2)
         deadline = time.monotonic() + 30
         suspended = False
         while time.monotonic() < deadline:
@@ -3003,7 +3028,36 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            "listed by systemd-inhibit for the session user's compositor PID")
     if not delay_held:
         raise RuntimeError("no compositor sleep delay inhibitor on the unlocked desktop")
-    suspend_and_check("unlocked-", "V-SUSPEND-UNLOCKED")
+    # The request is the shell's own Suspend row by physical keys (#1210),
+    # judged from both buses once the first observations after wake are made.
+    suspend_menu = {}
+
+    def press_suspend():
+        suspend_menu["mark"] = agent.run("power-button-observe")
+        open_power_menu_row(qmp, agent, "Suspend")
+        return {"pressed": "Suspend in the shell's power menu"}
+
+    agent.run("power-button-start")
+    try:
+        compositor_pid = next(p["pid"] for p in before["processes"] if p["executable"] == "tuna-compositor")
+        suspend_and_check("unlocked-", "V-SUSPEND-UNLOCKED", press_suspend)
+        suspend_menu["observed"] = agent.run("power-button-observe")
+        suspend_menu["chain"] = suspend_menu_requested(suspend_menu["observed"], suspend_menu["mark"], compositor_pid)
+        if suspend_menu["chain"] is None:
+            raise RuntimeError("the shell's Suspend row did not reach logind through the session manager alone")
+        record("V-SUSPEND-MENU", True,
+               "physical Super+S/Tab/Return on Suspend: the shell asks org.gnome.SessionManager.Suspend once, the "
+               "original compositor's manager alone calls logind SuspendWithFlags(16), PrepareForSleep(true) follows, "
+               "no end-session dialog and no other power request")
+    except RuntimeError as error:
+        record("V-SUSPEND-MENU", False, f"shell menu Suspend: {error}")
+        raise
+    finally:
+        try:
+            suspend_menu["stop"] = agent.run("power-button-stop")
+        finally:
+            with open(os.path.join(evidence, "suspend-menu.json"), "w") as stream:
+                json.dump(suspend_menu, stream, indent=2)
     delay_after = None
     try:
         retaken = await_state(lambda value: (sleep_delay_record(value["state"].get("sleep_delay")) or {}).get("held") is True,
