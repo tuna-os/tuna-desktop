@@ -158,7 +158,7 @@ workflow triggers on `pull_request`.
 The `orca-speech` CI job builds Ubuntu Orca with Tuna's package-owned password
 feedback correction before running the unchanged `scripts/tuna-orca-speech-proof`.
 It uses the canonical `tuna-os/tunaos-packages` factory at immutable commit
-`01d74f3c354fe8219ccf21acd4122273b6984588`, in a fresh `RUNNER_TEMP` checkout
+`9883240df2616f88cfc27974087a829b5eb79a43`, in a fresh `RUNNER_TEMP` checkout
 with full history for the recipe's `SOURCE_DATE_EPOCH`. Native APT installs the
 built `orca_50.3-0ubuntu0.1+tuna1_all.deb`; there is no published-package fallback.
 The existing `orca-speech` artifact retains `native-orca-factory.log` and
@@ -174,8 +174,9 @@ This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
 The workflow executes the runner directly through `env`; the factory tracks
 that entry point as `100755` and tests direct execution with Bats.
-The previous pin, `c0998b94bd7b4fbc67360c239e439de6debf539b`, tracked it as
-`100644`, so native builds stopped with exit 126 before any speech proof.
+A pin before that fix stopped native builds with exit 126. The pin must also
+include [`tunaos-packages#1379`](https://github.com/tuna-os/tunaos-packages/pull/1379):
+older factories read package indices from `repo.tunaos.org`, which is gone.
 
 ## Dependency caches
 
