@@ -116,8 +116,11 @@ def user_facing_units(base: str, head: str, repo: str, notes: list[str]) -> int:
 
 
 def green_ci(sha: str, repo: str) -> tuple[bool, str]:
-    runs = gh_json("api", f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=50")["workflow_runs"]
-    runs = [r for r in runs if r["event"] in CI_EVENTS]
+    # Every page: an unchanged main adds a skipped nightly a day, and the full
+    # run they relied on is older than all of them.
+    pages = gh_json("api", "--paginate", "--slurp",
+                    f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100")
+    runs = [r for page in pages for r in page["workflow_runs"] if r["event"] in CI_EVENTS]
     if any(r["status"] != "completed" for r in runs):
         return False, "a ci run is still running"
     done = sorted(runs, key=lambda r: r["created_at"], reverse=True)

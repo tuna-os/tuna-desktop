@@ -103,7 +103,7 @@ jobs:
         run: |
           SKIP=false
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$GATE_SKIP" = true ]; then
-            PASSED=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            PASSED=$(gh api --paginate "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
               --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch") | .id') || PASSED=""
             for run in $PASSED; do
               LEDGER=$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \

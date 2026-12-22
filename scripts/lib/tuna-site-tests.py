@@ -107,7 +107,7 @@ class Fetch(unittest.TestCase):
         def get(path):
             calls.append(path)
             if "/workflows/" in path:
-                return {"workflow_runs": runs}
+                return {"workflow_runs": runs[:int(path.rsplit("per_page=", 1)[1])]}
             run_id = int(path.split("/runs/")[1].split("/")[0])
             return {"artifacts": artifacts.get(run_id, [])}
         return get, calls
@@ -120,6 +120,14 @@ class Fetch(unittest.TestCase):
         run, artifact = S.newest_artifact(get, "o/r", "ci.yml", "gtk-shell")
         self.assertEqual((run["id"], artifact["id"]), (1, 10))
         self.assertIn("branch=main&status=success", calls[0])
+
+    def test_skipped_nightlies_do_not_hide_a_retained_artifact(self):
+        # A nightly that ci.yml skips succeeds without artifacts, once a day;
+        # overview-demo is kept 90 days.
+        runs = [main_run(n, "schedule") for n in range(91, 1, -1)] + [main_run(1)]
+        get, _ = self.fake_api(runs, {1: [{"id": 10, "name": "overview-demo", "expired": False}]})
+        run, _ = S.newest_artifact(get, "o/r", "ci.yml", "overview-demo")
+        self.assertEqual(run and run["id"], 1)
 
     def test_no_run_holds_it(self):
         get, _ = self.fake_api([main_run(1)], {1: [{"id": 5, "name": "other", "expired": False}]})

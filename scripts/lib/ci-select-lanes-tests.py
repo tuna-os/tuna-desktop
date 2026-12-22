@@ -1404,14 +1404,21 @@ class ScheduleGate(unittest.TestCase):
         self.workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         self.jobs = self.workflow["jobs"]
 
-    def nightly(self, gate_skip, runs="", ledger="", fail="", event="schedule"):
-        """Run select-lanes' nightly step with a stub gh; return its skip output."""
+    def nightly(self, gate_skip, runs="", ledger="", fail="", event="schedule", full_run="*"):
+        """Run select-lanes' nightly step with a stub gh; return its skip output.
+
+        RUNS lists run ids, newest first; LEDGER is the passed parity-ledger
+        job of FULL_RUN (default: of every run).
+        """
         step = next(s for s in self.jobs["select-lanes"]["steps"] if s.get("id") == "nightly")
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp, "gh")
             gh.write_text('#!/bin/sh\necho "$*" >> "$CALLS"\ncase "$*" in\n'
-                          '*/jobs*) [ "$FAIL" = jobs ] && exit 1; printf "%s" "$LEDGER" ;;\n'
-                          '*) [ "$FAIL" = runs ] && exit 1; printf "%s" "$RUNS" ;;\nesac\n')
+                          '*/runs/$FULL_RUN/jobs*) [ "$FAIL" = jobs ] && exit 1; printf "%s" "$JOB" ;;\n'
+                          '*/jobs*) ;;\n'
+                          # One page holds at most 100 runs.
+                          '*--paginate*) [ "$FAIL" = runs ] && exit 1; printf "%s" "$RUNS" ;;\n'
+                          '*) [ "$FAIL" = runs ] && exit 1; printf "%s" "$RUNS" | head -n 100 ;;\nesac\n')
             gh.chmod(0o755)
             output, calls = Path(tmp, "output"), Path(tmp, "calls")
             calls.touch()
@@ -1419,7 +1426,8 @@ class ScheduleGate(unittest.TestCase):
                    "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")), "GITHUB_SHA": "a" * 40,
                    "REPO": "o/r", "GATE_SKIP": gate_skip, "CALLS": str(calls),
                    "GITHUB_EVENT_NAME": event,
-                   "RUNS": runs, "LEDGER": ledger, "FAIL": fail}
+                   # Not LEDGER: the step assigns that, and would export it here.
+                   "RUNS": runs, "JOB": ledger, "FULL_RUN": full_run, "FAIL": fail}
             subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], env=env, check=True,
                            capture_output=True, text=True)
             return output.read_text().strip(), calls.read_text()
@@ -1460,6 +1468,10 @@ class ScheduleGate(unittest.TestCase):
         self.assertEqual(self.nightly("true")[0], "skip=false")
         for fail in ("runs", "jobs"):
             self.assertEqual(self.nightly("true", runs="1\n", ledger="2\n", fail=fail)[0], "skip=false", fail)
+
+    def test_a_full_battery_behind_pages_of_skipped_nightlies_still_skips(self):
+        runs = "".join(f"{n}\n" for n in range(150, 0, -1))
+        self.assertEqual(self.nightly("true", runs=runs, ledger="2\n", full_run="1")[0], "skip=true")
 
     def test_a_skipped_nightly_selects_no_lane(self):
         step = next(s for s in self.jobs["select-lanes"]["steps"] if s.get("id") == "lanes")

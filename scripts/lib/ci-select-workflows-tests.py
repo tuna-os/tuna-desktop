@@ -20,6 +20,27 @@ def load(name):
     return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
 
 
+# The schedule gate, the only call of another repository's reusable workflow
+# (jobs.<id>.uses): gh actions-lock does not lock those.
+UNLOCKED = ("ci.yml", "gate", "tuna-os/ci/.github/workflows/reusable-schedule-gate.yml@main")
+
+
+def lockable(name, workflow):
+    """The OWNER/REPO@REF entries actions.lock must hold for workflow file NAME."""
+    entries = set()
+    for job_name, job in (workflow.get("jobs") or {}).items():
+        refs = [step.get("uses") for step in job.get("steps") or []]
+        if (name, job_name, job.get("uses")) != UNLOCKED:
+            refs.append(job.get("uses"))
+        for ref in refs:
+            if not ref or ref.startswith(("./", "$/")):
+                continue
+            repo_path, tag = ref.split("@", 1)
+            owner, repo = repo_path.split("/")[:2]
+            entries.add(f"{owner.lower()}/{repo.lower()}@{tag}")
+    return entries
+
+
 def triggers(workflow):
     # PyYAML reads the key `on` as True.
     return workflow.get("on", workflow.get(True))
@@ -148,6 +169,16 @@ class WorkflowSync(unittest.TestCase):
                     on = {key: None for key in ([on] if isinstance(on, str) else on)}
                 self.assertNotIn("pull_request", on)
 
+    def test_only_the_schedule_gate_call_needs_no_lock_entry(self):
+        name, job, ref = UNLOCKED
+        self.assertEqual(self.jobs[job]["uses"], ref)
+        self.assertEqual(lockable(name, {"jobs": {job: {"uses": ref}}}), set())
+        # Any other reusable workflow, job or file still needs its entry.
+        other = "tuna-os/ci/.github/workflows/other.yml@main"
+        for case in ((name, job, other), (name, "other", ref), ("fuzz.yml", job, ref)):
+            with self.subTest(case=case):
+                self.assertEqual(lockable(case[0], {"jobs": {case[1]: {"uses": case[2]}}}), {"tuna-os/ci@main"})
+
     def test_every_workflow_is_in_actions_lock(self):
         lock = load("actions.lock")
         locked_workflows = lock["workflows"]
@@ -155,17 +186,7 @@ class WorkflowSync(unittest.TestCase):
         expected_keys = set()
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
             workflow = yaml.safe_load(path.read_text()) or {}
-            uses = set()
-            for job in (workflow.get("jobs") or {}).values():
-                # gh actions-lock does not lock another repository's
-                # reusable workflow (jobs.<id>.uses).
-                refs = [step.get("uses") for step in job.get("steps") or []]
-                for ref in refs:
-                    if not ref or ref.startswith(("./", "$/")):
-                        continue
-                    repo_path, tag = ref.split("@", 1)
-                    owner, repo = repo_path.split("/")[:2]
-                    uses.add(f"{owner.lower()}/{repo.lower()}@{tag}")
+            uses = lockable(path.name, workflow)
             if not uses:
                 continue
             key = f".github/workflows/{path.name}"

@@ -4,6 +4,7 @@
 import importlib.machinery
 import importlib.util
 import pathlib
+import re
 import unittest
 from unittest import mock
 
@@ -61,7 +62,7 @@ class GreenCi(unittest.TestCase):
     def green(self, *runs):
         """runs, newest first: (id, event, conclusion, jobs that succeeded)."""
         listed = [{"id": i, "event": event, "status": "completed", "conclusion": conclusion,
-                   "created_at": f"2026-12-22T{23 - n:02}:00:00Z"}
+                   "created_at": f"2026-12-22T{23 - n // 60:02}:{59 - n % 60:02}:00Z"}
                   for n, (i, event, conclusion, _) in enumerate(runs)]
         jobs = {str(i): [{"name": name, "conclusion": "success" if name in passed else "skipped"}
                          for name in ("check", "ci-gate", "parity-ledger")]
@@ -70,7 +71,9 @@ class GreenCi(unittest.TestCase):
         def gh_json(*args):
             path = args[-1]
             if "/workflows/" in path:
-                return {"workflow_runs": listed}
+                size = int(re.search(r"per_page=(\d+)", path).group(1))
+                pages = [{"workflow_runs": listed[at:at + size]} for at in range(0, len(listed), size)]
+                return pages if "--slurp" in args else pages[0]
             rows = jobs[path.split("/")[5]]
             if "--slurp" in args:  # every page; without it, only the first
                 return [{"jobs": rows[:2]}, {"jobs": rows[2:]}]
@@ -84,6 +87,13 @@ class GreenCi(unittest.TestCase):
         self.assertEqual(self.green(nightly, (1, "push", "success", self.FULL)), (True, "1"))
         self.assertFalse(self.green(nightly, (1, "push", "failure", self.LIGHT))[0])
         self.assertFalse(self.green(nightly)[0])
+
+    def test_a_full_run_behind_pages_of_skipped_nightlies_still_counts(self):
+        # An unchanged main skips one nightly a day; the runs API returns at
+        # most 100 runs a page.
+        nightlies = [(n, "schedule", "success", self.SKIPPED) for n in range(251, 1, -1)]
+        self.assertEqual(self.green(*nightlies, (1, "push", "success", self.FULL)), (True, "1"))
+        self.assertFalse(self.green(*nightlies, (1, "push", "failure", self.LIGHT))[0])
 
     def test_a_light_push_is_never_the_run_to_review(self):
         # Its ci-gate is green, but it ran no proof lane.

@@ -191,10 +191,13 @@ def from_main(run, repo):
             and run.get("head_branch") == "main" and run.get("event") in MAIN_EVENTS)
 
 
-def newest_artifact(get, repo, workflow, name, runs=20):
+def newest_artifact(get, repo, workflow, name, runs=100):
     """The newest successful main run of WORKFLOW holding unexpired NAME.
 
     GET(path) returns decoded JSON. Returns (run, artifact) or (None, None).
+    RUNS is the API's largest page: a nightly that ci.yml skips succeeds
+    without artifacts, and an unchanged main adds one a day for the 90 days
+    an artifact is kept at most.
     """
     listing = get(f"repos/{repo}/actions/workflows/{workflow}/runs"
                   f"?branch=main&status=success&per_page={runs}")
