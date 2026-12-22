@@ -1612,6 +1612,35 @@ window.tuna-lock .caps-lock-warning-label {
   margin-top: 9px;
   padding-bottom: 8px;
 }
+/* GNOME pads the group; a margin leaves the band around the button to
+   the curtain's own clicks and drags. */
+window.tuna-lock .login-dialog-bottom-button-group {
+  margin: 32px;
+}
+/* .switch-user-button: a round %system_button. */
+window.tuna-lock button.switch-user-button {
+  padding: 16px;
+  border-radius: 999px;
+  background-color: rgba(250, 250, 251, 0.1);
+  color: #fafafb;
+  box-shadow: none;
+}
+window.tuna-lock button.switch-user-button:hover {
+  background-color: rgba(250, 250, 251, 0.15);
+}
+/* .login-dialog-auth-menu-button-indicator: no well; the 32px margin and
+   the button's 16px padding, a 2em icon and the description 12px on. */
+window.tuna-lock .login-dialog-auth-menu-button-indicator {
+  margin: 32px;
+  padding: 16px;
+}
+window.tuna-lock .login-dialog-auth-menu-button-indicator-icon {
+  -gtk-icon-size: 2em;
+}
+window.tuna-lock .login-dialog-auth-menu-button-indicator-description {
+  font-weight: normal;
+  margin-left: 12px;
+}
 /* The message hangs 27px under the entry row (GNOME's 9px well spacing
    around its caps-lock placeholder), text at the top of 2.75em. */
 window.tuna-lock .login-dialog-message {

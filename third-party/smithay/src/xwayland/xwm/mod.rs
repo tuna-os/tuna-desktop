@@ -441,6 +441,16 @@ pub trait XwmHandler {
         panic!("`allow_selection_access` returned true without `send_selection` implementation to handle transfers.");
     }
 
+    /// Whether a target of an X client's selection, by its atom's name, belongs in the
+    /// `mime_types` of [`XwmHandler::new_selection`].
+    ///
+    /// Protocol targets such as `MULTIPLE` are no mime types. Names without a slash that
+    /// Wayland clients offer as mime types too need an override of this method.
+    fn is_selection_mime_type(&mut self, xwm: XwmId, target: &str) -> bool {
+        let _ = xwm;
+        target.contains('/')
+    }
+
     /// A new selection was set by an X client with provided mime_types
     fn new_selection(&mut self, xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
         let _ = (xwm, selection, mime_types);
@@ -493,6 +503,9 @@ pub struct X11Wm {
     // bottom -> top
     client_list_stacking: Vec<X11Window>,
 
+    /// Tells the event source, which outlives this, that nobody handles its events any more.
+    running: Arc<()>,
+
     span: tracing::Span,
 }
 
@@ -514,6 +527,11 @@ struct XWmSelection {
     owner: X11Window,
     mime_types: Vec<String>,
     timestamp: u32,
+    /// Our own claims whose `XfixesSelectionNotify` has not arrived. Every notification
+    /// before the last of them is about an owner we already replaced.
+    claims: u32,
+    /// Timestamp of the `TARGETS` request the current X owner has yet to answer.
+    query: Option<u32>,
 
     incoming: Vec<IncomingTransfer>,
     outgoing: Vec<OutgoingTransfer>,
@@ -704,6 +722,8 @@ impl XWmSelection {
             owner: window,
             mime_types: Vec::new(),
             timestamp: x11rb::CURRENT_TIME,
+            claims: 0,
+            query: None,
             incoming: Vec::new(),
             outgoing: Vec::new(),
         })
@@ -988,18 +1008,26 @@ impl X11Wm {
             windows: Vec::new(),
             client_list: Vec::new(),
             client_list_stacking: Vec::new(),
+            running: Arc::new(()),
             span,
         };
 
         let event_handle = handle.clone();
-        handle.insert_source(source, move |event, _, data| match event {
-            calloop::channel::Event::Msg(event) => {
-                if let Err(err) = handle_event(&event_handle, data, id, event) {
-                    warn!(id = id.0, err = ?err, "Failed to handle X11 event");
-                }
+        let running = Arc::downgrade(&wm.running);
+        handle.insert_source(source, move |event, _, data| {
+            // Dropped with events still queued
+            if running.strong_count() == 0 {
+                return;
             }
-            calloop::channel::Event::Closed => {
-                data.disconnected(id);
+            match event {
+                calloop::channel::Event::Msg(event) => {
+                    if let Err(err) = handle_event(&event_handle, data, id, event) {
+                        warn!(id = id.0, err = ?err, "Failed to handle X11 event");
+                    }
+                }
+                calloop::channel::Event::Closed => {
+                    data.disconnected(id);
+                }
             }
         })?;
         Ok(wm)
@@ -1237,13 +1265,34 @@ impl X11Wm {
             selection.mime_types = mime_types;
             self.conn
                 .set_selection_owner(selection.window, selection.atom, x11rb::CURRENT_TIME)?;
+            selection.claims += 1;
+            selection.query = None;
+        } else if selection.claims > 0 {
+            // Released once the notification tells the claim's timestamp.
+            selection.mime_types = Vec::new();
         } else if selection.owner == selection.window {
             selection.mime_types = Vec::new();
             self.conn
                 .set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
         }
+        self.conn.flush()?;
 
         Ok(())
+    }
+
+    /// Ends every selection transfer in flight and removes its event source.
+    ///
+    /// Call this before dropping the window manager: the sources of its transfers stay
+    /// in the event loop and call [`XwmHandler::xwm_state`] once their pipe is ready.
+    pub fn abort_selection_transfers<D>(&mut self, loop_handle: &LoopHandle<'_, D>) {
+        for selection in [&mut self.clipboard, &mut self.primary] {
+            for transfer in selection.incoming.drain(..) {
+                transfer.destroy(loop_handle);
+            }
+            for transfer in selection.outgoing.drain(..) {
+                transfer.destroy(loop_handle);
+            }
+        }
     }
 
     /// Request to transfer the active `selection` for the provided `mime_type` to the provided file descriptor.
@@ -1272,31 +1321,13 @@ impl X11Wm {
         let atom = match &*mime_type {
             "text/plain;charset=utf-8" => self.atoms.UTF8_STRING,
             "text/plain" => self.atoms.TEXT,
+            // A mime type is its own target name, as `Event::SelectionNotify` read it.
             x => {
-                let prop = self
-                    .conn
-                    .get_property(true, selection.window, self.atoms.TARGETS, AtomEnum::ANY, 0, 4096)?
+                self.conn
+                    .intern_atom(false, x.as_bytes())?
                     .reply_unchecked()?
-                    .ok_or(SelectionError::UnableToDetermineAtom)?;
-                if prop.type_ != AtomEnum::ATOM.into() {
-                    return Err(SelectionError::UnableToDetermineAtom);
-                }
-                let values = prop.value32().ok_or(SelectionError::UnableToDetermineAtom)?;
-
-                let Some(atom) = values
-                    .filter_map(|atom| {
-                        let cookie = self.conn.get_atom_name(atom).ok()?;
-                        let reply = cookie.reply_unchecked().ok()?;
-                        std::str::from_utf8(&reply?.name)
-                            .ok()
-                            .map(|name| (atom, name.to_string()))
-                    })
-                    .find_map(|(atom, name)| if name == x { Some(atom) } else { None })
-                else {
-                    return Err(SelectionError::UnableToDetermineAtom);
-                };
-
-                atom
+                    .ok_or(SelectionError::UnableToDetermineAtom)?
+                    .atom
             }
         };
 
@@ -2090,13 +2121,26 @@ where
                 _ => return Ok(()),
             };
 
-            selection.owner = n.owner;
-            if selection.owner == selection.window {
+            if n.owner == selection.window {
+                selection.owner = n.owner;
                 selection.timestamp = n.timestamp;
+                selection.query = None;
+                selection.claims = selection.claims.saturating_sub(1);
+                if selection.claims == 0 && selection.mime_types.is_empty() {
+                    // Withdrawn before this notification arrived
+                    conn.set_selection_owner(x11rb::NONE, selection.atom, selection.timestamp)?;
+                    conn.flush()?;
+                }
+                return Ok(());
+            }
+            if selection.claims > 0 {
+                // An older owner than our own claim
                 return Ok(());
             }
 
-            if n.owner == x11rb::NONE && selection.owner != selection.window {
+            selection.owner = n.owner;
+            selection.query = None;
+            if n.owner == x11rb::NONE {
                 // A real X clients selection went away, not our proxy
                 let selection = selection.type_;
                 drop(_guard);
@@ -2112,6 +2156,7 @@ where
                 xwm.atoms._WL_SELECTION,
                 n.timestamp,
             )?;
+            selection.query = Some(n.timestamp);
         }
         Event::SelectionNotify(n) => {
             let selection = match n.selection {
@@ -2122,6 +2167,17 @@ where
 
             match n.target {
                 x if x == xwm.atoms.TARGETS => {
+                    // An answer repeats its request's time. A late one, of an owner that
+                    // was replaced or left since, says nothing about the selection now.
+                    if selection
+                        .query
+                        .is_none_or(|time| n.time != time && n.time != x11rb::CURRENT_TIME)
+                    {
+                        debug!(selection = ?selection.type_, "Ignoring a former owner's TARGETS");
+                        return Ok(());
+                    }
+                    selection.query = None;
+
                     if let Some(prop) = conn
                         .get_property(
                             true,
@@ -2135,7 +2191,7 @@ where
                     {
                         if prop.type_ == AtomEnum::ATOM.into() {
                             if let Some(values) = prop.value32() {
-                                let mime_types = values
+                                let mut mime_types = values
                                     .filter_map(|val| {
                                         match val {
                                             val if val == xwm.atoms.UTF8_STRING => {
@@ -2157,16 +2213,7 @@ where
                                                     Err(err) => return Some(Err(err)),
                                                 };
                                                 if let Some(reply) = reply {
-                                                    if let Ok(name) = std::str::from_utf8(&reply.name) {
-                                                        if name.contains('/') {
-                                                            // hopefully a mime-type
-                                                            Some(Ok(String::from(name)))
-                                                        } else {
-                                                            None
-                                                        }
-                                                    } else {
-                                                        None
-                                                    }
+                                                    String::from_utf8(reply.name).ok().map(Ok)
                                                 } else {
                                                     None
                                                 }
@@ -2177,6 +2224,7 @@ where
 
                                 let selection = selection.type_;
                                 drop(_guard);
+                                mime_types.retain(|name| state.is_selection_mime_type(xwm_id, name));
                                 state.new_selection(xwm_id, selection, mime_types);
                             }
                         }
@@ -2205,12 +2253,13 @@ where
                         )?
                         .reply_unchecked()?
                     {
-                        let type_ = prop.type_;
-                        transfer.read_selection_prop(prop);
-                        if type_ == xwm.atoms.INCR {
+                        if prop.type_ == xwm.atoms.INCR {
+                            // The property holds a size, not data
                             transfer.incr = true;
                             return Ok(());
-                        } else if let Some(token) = transfer.token.as_ref() {
+                        }
+                        transfer.read_selection_prop(prop);
+                        if let Some(token) = transfer.token.as_ref() {
                             let _ = loop_handle.enable(token);
                         } else if let Some(pos) =
                             selection.incoming.iter().position(|t| t.window == n.requestor)
@@ -2458,9 +2507,11 @@ where
                         .find(|t| t.window == n.window)
                         .unwrap();
                     if transfer.incr {
+                        // Deleting the property asks for the next chunk, which
+                        // `write_selection_callback` does once this one is written.
                         if let Some(prop) = conn
                             .get_property(
-                                true,
+                                false,
                                 transfer.window,
                                 xwm.atoms._WL_SELECTION,
                                 AtomEnum::ANY,
@@ -3032,6 +3083,7 @@ fn write_selection_callback(
         Ok(true) => {
             if transfer.incr {
                 conn.delete_property(transfer.window, atoms._WL_SELECTION)?;
+                conn.flush()?;
                 Ok(IncomingAction::WaitForProperty)
             } else {
                 debug!(?transfer, "Non-Incr Transfer complete!");

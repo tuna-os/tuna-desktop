@@ -126,6 +126,7 @@ mod focus_selection;
 pub mod fprintd;
 pub mod frame_timing;
 pub mod gdm_reauth;
+pub mod gpu_reset;
 mod grid_trace;
 pub mod icc;
 pub mod idle_monitor;
@@ -237,6 +238,8 @@ pub mod x11_frames;
 mod x11_icons;
 #[cfg(feature = "xwayland")]
 pub mod x11_interop;
+#[cfg(feature = "xwayland")]
+pub(crate) mod x11_selection;
 pub mod xdg_session;
 pub mod xwayland;
 #[cfg(feature = "xwayland")]
@@ -405,6 +408,9 @@ pub struct State {
     /// `reconcile` drain (xwayland feature only).
     #[cfg(feature = "xwayland")]
     pub(crate) x11_events: Vec<crate::xwayland::X11ManagerEvent>,
+    /// The selections shared with X11 clients (xwayland feature only).
+    #[cfg(feature = "xwayland")]
+    pub(crate) x11_selections: x11_selection::X11Selections,
     /// XWayland shell global backing X11 surface association
     /// (xwayland feature only; kept alive for the global).
     #[cfg(feature = "xwayland")]
@@ -1063,8 +1069,9 @@ impl OutputHandler for State {}
 /// focus (see [`State::sync_selection_focus`]). Compositor-provided
 /// clipboard selections are a RemoteDesktop session's (SetSelection)
 /// and the clipboard manager's retained copy of a gone client's
-/// selection; [`clipboard_manager::CompositorSelection`] tells them
-/// apart. Drag-and-drop pointer grabs are not served yet.
+/// selection, and either selection may be an X11 client's
+/// (`x11_selection`); [`clipboard_manager::CompositorSelection`] tells
+/// them apart. Drag-and-drop pointer grabs are not served yet.
 impl SelectionHandler for State {
     type SelectionUserData = clipboard_manager::CompositorSelection;
 
@@ -1074,6 +1081,11 @@ impl SelectionHandler for State {
         source: Option<smithay::wayland::selection::SelectionSource>,
         _seat: Seat<Self>,
     ) {
+        // A cleared clipboard reaches X11 from `retain_clipboard`.
+        #[cfg(feature = "xwayland")]
+        if source.is_some() || ty == smithay::wayland::selection::SelectionTarget::Primary {
+            self.offer_selection_to_x11(ty, source.as_ref().map(|source| source.mime_types()));
+        }
         if ty == smithay::wayland::selection::SelectionTarget::Clipboard {
             // A cleared clipboard reaches the remote sessions from
             // `retain_clipboard`, which may take it over first.
@@ -1104,6 +1116,11 @@ impl SelectionHandler for State {
         _seat: Seat<Self>,
         user_data: &clipboard_manager::CompositorSelection,
     ) {
+        #[cfg(feature = "xwayland")]
+        if *user_data == clipboard_manager::CompositorSelection::X11 {
+            self.read_x11_selection(ty, mime_type, fd);
+            return;
+        }
         if ty != smithay::wayland::selection::SelectionTarget::Clipboard {
             return;
         }
@@ -1117,6 +1134,8 @@ impl SelectionHandler for State {
             clipboard_manager::CompositorSelection::History(id) => {
                 self.serve_clipboard_history(id, &mime_type, fd);
             }
+            // Read above; never set without the xwayland feature.
+            clipboard_manager::CompositorSelection::X11 => {}
         }
     }
 }
@@ -1617,6 +1636,8 @@ impl State {
             xwm: None,
             #[cfg(feature = "xwayland")]
             x11_events: Vec::new(),
+            #[cfg(feature = "xwayland")]
+            x11_selections: Default::default(),
             #[cfg(feature = "xwayland")]
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<State>(
                 dh,

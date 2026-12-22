@@ -12,6 +12,13 @@ session-user GTK fixtures it launches from this same file:
   --window bystander NONCE   another client, maximized, counting presses
   --window night-light NONCE a solid-color window for installed Night Light
                              framebuffer sampling
+  --window modal-parent NONCE
+                             a solid-color window for V-MODAL-DIM; on SIGUSR1
+                             it opens, or closes again, its own small modal
+                             GTK dialog
+  --window hung NONCE        a small window for V-CLOSE-DIALOG; gates-hang
+                             holds its process with SIGSTOP, so it stops
+                             answering the compositor's pings
   --window placed NONCE CONNECTOR
                              fullscreen on the output with that connector
   --window launched NONCE    the app the shell's own app grid launches (a
@@ -35,8 +42,8 @@ session-user GTK fixtures it launches from this same file:
 
 Every action prints one JSON object; a failure prints {"gates_error": ...}.
 The probe never synthesizes input: the lane sends real keys and pointer
-events through QEMU (the only other trigger is the client's own minimize
-request above).
+events through QEMU (the only other triggers are the clients' own minimize
+request and modal dialog above and the signals that hang and retire the hung fixture).
 Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
@@ -61,7 +68,7 @@ SELF = "/usr/libexec/tuna-vm-desktop-gates"
 TRAY_STUB = "/usr/libexec/tuna-tray-item-stub"
 # The nested proof's StatusNotifierItem stub (scripts/lib/tuna-tray-item-stub.py).
 TRAY_TITLE, TRAY_TIP, TRAY_ROW = "Tuna Desktop Tray Probe", "Tray probe tip", "Open Probe"
-ROLES = ("main", "bystander", "placed", "launched", "night-light")
+ROLES = ("main", "bystander", "placed", "launched", "night-light", "modal-parent", "hung")
 NONCE = re.compile(r"[0-9a-f]{16,32}")
 # Mutter's work-area keys, the overview's drawn state and the workspace
 # switch records the shell gates (scripts/lib/vm_shell_gates.py) read.
@@ -138,6 +145,10 @@ def publisher(path, state):
 
 
 def window_fixture(role, key, connector=None):
+    if role == "hung":
+        # Off the accessibility bus: the probe reads the shell's tree while this
+        # process is stopped, and must not wait on it.
+        os.environ["GTK_A11Y"] = "none"
     import gi
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
@@ -150,7 +161,7 @@ def window_fixture(role, key, connector=None):
              "maximized": False, "fullscreen": False, "tiled": False, "surface": [0, 0],
              "presses": 0, "releases": 0, "keys": 0, "nav_keys": 0,
              "popover_shows": 0, "popover_hides": 0, "popover_visible": False, "minimize_requests": 0,
-             "bounds": {}, "connector": connector, "connectors": [], "errors": []}
+             "dialog_open": False, "bounds": {}, "connector": connector, "connectors": [], "errors": []}
     publish = publisher(state_path(role, key), state)
 
     def bounds_of(widget, window):
@@ -223,8 +234,17 @@ def window_fixture(role, key, connector=None):
             swatch.set_draw_func(lambda _area, context, *_: (context.set_source_rgb(204 / 255, 102 / 255, 51 / 255),
                                                              context.paint()))
             window.set_child(swatch)
-        else:
+        elif role == "modal-parent":
             window.set_default_size(640, 420)
+            # MODAL_PARENT_COLOR in scripts/lib/vm_wm_gates.py.
+            swatch = Gtk.DrawingArea(content_width=640, content_height=420)
+            swatch.set_draw_func(lambda _area, context, *_: (context.set_source_rgb(200 / 255, 160 / 255, 120 / 255),
+                                                             context.paint()))
+            window.set_child(swatch)
+        else:
+            # The close dialog covers the window's frame and its title carries
+            # the long nonce app ID, so the hung window has room for its card.
+            window.set_default_size(720 if role == "hung" else 640, 420)
             window.set_child(Gtk.Label(label=f"Tuna VM gates {role}"))
         clicks = Gtk.GestureClick()
         clicks.set_button(0)
@@ -293,11 +313,25 @@ def window_fixture(role, key, connector=None):
                 publish()
             return GLib.SOURCE_CONTINUE
         GLib.timeout_add(50, tick)
-        if role == "main":
+        if role in ("main", "modal-parent"):
             def minimize_request(*_):
                 state["minimize_requests"] += 1
                 publish()
                 window.minimize()
+                return GLib.SOURCE_CONTINUE
+
+            def toggle_dialog(*_):
+                dialog = widgets.pop("dialog", None)
+                if dialog is not None:
+                    dialog.destroy()
+                else:
+                    # GTK asks for xdg-dialog's set_modal on a modal transient.
+                    dialog = widgets["dialog"] = Gtk.Window(
+                        application=app, title="Tuna VM gates dialog", transient_for=window, modal=True,
+                        default_width=240, default_height=120)
+                    dialog.present()
+                state["dialog_open"] = "dialog" in widgets
+                publish()
                 return GLib.SOURCE_CONTINUE
             # PyGObject 3.50+ moved it to GLibUnix and deprecates the old name.
             try:
@@ -306,7 +340,8 @@ def window_fixture(role, key, connector=None):
                 signal_add = getattr(GLibUnix, "signal_add", None) or GLib.unix_signal_add
             except (ValueError, ImportError):
                 signal_add = GLib.unix_signal_add
-            signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, minimize_request)
+            signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1,
+                       minimize_request if role == "main" else toggle_dialog)
         if role == "bystander":
             window.maximize()
         window.present()
@@ -760,6 +795,82 @@ def start(role, key, connector=None):
             return None
         return {"fixture": value, "window": windows[0], "scene": current}
     return wait_for(ready, 30, f"{role} fixture did not map with its bounds")
+
+
+def process_state(pid):
+    """The process's /proc state letter, or None once it is gone."""
+    try:
+        stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    return stat.rpartition(b")")[2].split()[0].decode()
+
+
+def hung_processes(key):
+    """The hung fixture and the runuser that launched it, by their exact last
+    arguments."""
+    rows = []
+    for proc in pathlib.Path("/proc").iterdir():
+        try:
+            if proc.name.isdigit() and (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")[-3:] == [
+                    b"--window", b"hung", key.encode()]:
+                rows.append(int(proc.name))
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return sorted(rows)
+
+
+def retire_hung(key):
+    """End the hung fixture, stopped or not. SIGTERM stays pending on a stopped
+    process, so continue it too. runuser stops itself while its child is
+    stopped (util-linux su-common.c) and would leave a force-quit fixture
+    unreaped, so continue that as well."""
+    value = fixtures(key).get("hung")
+    if value is None:
+        return []
+    pid = value["pid"]
+    if value["alive"]:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+    def ended():
+        # Repeated: runuser may stop itself just after one SIGCONT.
+        found = hung_processes(key)
+        for process in found:
+            try:
+                os.kill(process, signal.SIGCONT)
+            except ProcessLookupError:
+                pass
+        return not found and process_state(pid) != "Z"
+    wait_for(ended, 10, "hung fixture did not exit")
+    state_path("hung", key).unlink(missing_ok=True)
+    return [pid] if value["alive"] else []
+
+
+def hang(key, action):
+    """V-CLOSE-DIALOG: hold this nonce's own hung fixture with SIGSTOP, report
+    its process's state letter ("gone" once it ended), or retire it."""
+    if action == "retire":
+        return {"stopped": retire_hung(key)}
+    if action not in ("stop", "status"):
+        raise ValueError("unknown hang action")
+    value = fixtures(key).get("hung")
+    if value is None:
+        raise RuntimeError("the hung fixture was never started")
+    pid = value["pid"]
+    if action == "stop":
+        if not value["alive"]:
+            raise RuntimeError("the hung fixture is not running")
+        os.kill(pid, signal.SIGSTOP)
+        wait_for(lambda: process_state(pid) == "T", 5, "the hung fixture did not stop")
+    state = process_state(pid)
+    # A zombie has no command line left to match; any other process under this
+    # pid that is not the fixture means that the fixture is gone.
+    if state != "Z" and not fixture_alive(value, key):
+        state = None
+    return {"pid": pid, "state": state or "gone"}
 
 
 def in_flight(current, effect, target):
@@ -2145,7 +2256,9 @@ def stop(key):
     and the app-grid entries; confirm absence."""
     stopped = []
     for role, value in fixtures(key).items():
-        if value["alive"]:
+        if role == "hung":
+            stopped += retire_hung(key)
+        elif value["alive"]:
             stopped += terminate([value["pid"]], f"{role} fixture")
         state_path(role, key).unlink(missing_ok=True)
     tray_stopped = tray("stop", key)["stopped"]
@@ -2205,6 +2318,8 @@ def main():
         result = {"fixtures": fixtures(nonce(args[0])), "scene": scene()}
     elif action == "gates-watch":
         result = watch(nonce(args[0]), args[1], int(args[2]), float(args[3]), *args[4:5])
+    elif action == "gates-hang":
+        result = hang(nonce(args[0]), args[1])
     elif action == "gates-settings":
         result = settings(*args)
     elif action == "gates-motion":

@@ -52,7 +52,7 @@ bridge yet.
 | Super+Up / Super+Down | Maximize / restore the focused window |
 | Super+Left / Super+Right | Tile the focused window left / right half |
 | Alt+F4 | Ask the focused window to close |
-| Super+Shift+T | Flip floating / strip session mode (saved in `org.tuna.shell.strip enabled`, like Quick Settings › Scrolling) |
+| Super+Shift+T | Switch the session to scroll mode, or from it back to the previous layout (saved in `org.tuna.shell.wm layout-mode`, like Quick Settings › Scrolling) |
 | Super+R / Super+Shift+R | Step the focused column through width presets (strip mode) |
 | Super+Left / Super+Right | Strip mode: focus the column left / right (plus Shift: move the column) |
 | Super+Up / Super+Down | Strip mode, in a shared column: focus the window above / below (plus Shift: move it); a lone window keeps the gnome meaning above |
@@ -64,7 +64,7 @@ bridge yet.
 | Super+wheel | Strip mode, mouse wheel only: right/left (or Shift+down/up) focuses the next/previous column, down/up the next/previous workspace (niri's default wheel binds); plain scrolling always reaches the window under the pointer |
 | Three-finger swipe | Strip mode, outside the overview: sideways moves the strip with momentum, snapping to a column edge and focusing the furthest whole column; up/down switches workspace. Four fingers, and every swipe outside strip mode, keep GNOME's gestures (`org.tuna.shell.strip touchpad-swipe`). `strip-swipe-fingers` moves the strip with four fingers instead, or never |
 | Super+left-drag | Move a window; in strip mode drop it at the nearest column gap, or into a column at the nearest window edge. The modifier follows `mouse-button-modifier` |
-| Super+middle-drag | Resize from the edges of the window third under the pointer; its middle third is a plain click. Strip mode: the column width, or the window's height inside a shared column. Right instead of middle with `resize-with-right-button` |
+| Super+middle-drag | Resize from the edges of the window third under the pointer; its middle third is a plain click. Strip mode: the column width, or the window's height inside a shared column; a double click toggles the column's full width (side) or resets the height (top or bottom). Right instead of middle with `resize-with-right-button` |
 | Super+right-click | GNOME's window menu, in both modes. Middle instead of right with `resize-with-right-button` |
 
 ## GTK shell: top bar, menus, overview

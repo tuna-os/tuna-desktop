@@ -1,7 +1,7 @@
 """Installed window-manager gates on the marlin-vm lifecycle boot.
 
-The installed-image proof of the parts of two `pass (nested)` rows that the
-desktop gates (scripts/lib/vm_desktop_gates.py) leave nested-only:
+The installed-image proof of the parts of ledger rows that the desktop gates
+(scripts/lib/vm_desktop_gates.py) leave nested-only:
 
   V-WINDOW-MENU      P-WM-05  GNOME 51's window menu on a header-bar right
                               click (G-WINDOW-MENU): its rows in GNOME's order,
@@ -29,6 +29,12 @@ desktop gates (scripts/lib/vm_desktop_gates.py) leave nested-only:
                               shrinking it moves the window on a removed one
                               to the new last, dynamic-workspaces on again
                               is read live; the user's own values return
+  V-MODAL-DIM        P-AN-06  the image's attach-modal-dialogs key reaches the
+                              compositor live: a GTK modal dialog dims its
+                              parent's pixels to 88/127, key off restores them
+                              with the dialog still open, key on dims them
+                              again, closing it restores them; the user's own
+                              value returns
   V-X11-CLEANUP      P-SY-04  recorded at the lifecycle's Log Out (V-LOGOUT):
                               the X socket and display lock the session owned
                               while it ran are gone once it ended
@@ -37,8 +43,8 @@ desktop gates (scripts/lib/vm_desktop_gates.py) leave nested-only:
 The guest probe packaging/marlin/vm-lane/tuna-vm-wm-gates (wm-* actions
 through tuna-vm-lifecycle) runs a plain Xlib window as the session user and
 reads the X server's focus and window properties, the compositor's state
-snapshot and the shell's AT-SPI tree; the GTK window is the desktop gates'
-main fixture. Every pointer move, click and key is a QMP input event on the
+snapshot and the shell's AT-SPI tree; the GTK windows are the desktop gates'
+fixtures. Every pointer move, click and key is a QMP input event on the
 VM's own tablet and keyboard; the guest never synthesizes input.
 """
 import json
@@ -48,7 +54,8 @@ import time
 from vm_desktop_gates import GateError, Gates, inside, work_area
 from vm_strip_acceptance import exposed_point
 
-GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART", "V-WORKSPACES-FIXED")
+GATES = ("V-WINDOW-MENU", "V-X11-INPUT-FOCUS", "V-X11-ICONIC", "V-X11-RESTART", "V-WORKSPACES-FIXED",
+         "V-MODAL-DIM")
 CLEANUP_GATE = "V-X11-CLEANUP"
 MENU_NAMESPACE = "tuna-window-menu"
 # The menu's own AT-SPI toplevel (crates/shell-gtk/src/window_menu.rs), as
@@ -60,6 +67,11 @@ MENU_FRAME = "Window Menu"
 # workspace (the Move to Workspace rows depend on the workspace layout).
 MENU_ORDER = ("Take Screenshot", "Hide", "Maximize", "Move", "Resize", "Always on Top",
               "Always on Visible Workspace", "Close")
+# The modal-parent fixture's body, and what GNOME 51 multiplies it by behind an
+# attached modal dialog (DIM_MULTIPLIER, crates/compositor/src/modal_dim.rs).
+MODAL_PARENT_COLOR = (200, 160, 120)
+DIM = 88 / 127
+PIXEL_TOLERANCE = 3
 X_FOCUS_NAMES = {0: "None", 1: "PointerRoot"}
 
 
@@ -198,6 +210,32 @@ def drawn(scene, ident):
     buffer, then [360, 236, 560, 360])."""
     window = window_of(scene, ident)
     return window if window is not None and window.get("buffer_rect") else None
+
+
+def parent_dim(scene, ident):
+    """The compositor's modal-dim entry for window `ident`, None without one."""
+    rows = [p for p in (scene.get("modal_dim") or {}).get("parents") or [] if p.get("parent") == ident]
+    return rows[0] if len(rows) == 1 else None
+
+
+def dimmed(scene, ident):
+    """The dim is enabled, names `ident` as a dimmed parent, and has settled."""
+    dim = scene.get("modal_dim") or {}
+    return (dim.get("enabled") is True and dim.get("running") is False
+            and (parent_dim(scene, ident) or {}).get("dimmed") is True)
+
+
+def pixel(image, point):
+    width, height, pixels = image
+    x, y = point
+    if not (0 <= x < width and 0 <= y < height):
+        raise GateError(f"sample point {point} is outside the {width}x{height} frame")
+    start = (y * width + x) * 3
+    return tuple(pixels[start:start + 3])
+
+
+def near(actual, expected):
+    return all(abs(a - e) <= PIXEL_TOLERANCE for a, e in zip(actual, expected, strict=True))
 
 
 def cleanup_problems(during, after):
@@ -408,6 +446,77 @@ class WmGates(Gates):
                 "window to the 4th; num-workspaces 2 moves it to the new last; dynamic-workspaces on is applied "
                 "live; the user's own values are restored (wm-gates/workspaces-fixed.json)")
 
+    # ---- V-MODAL-DIM ----------------------------------------------------
+    def wait_pixel(self, label, point, expected):
+        """The pixel at `point` once a frame shows `expected`: the snapshot
+        can name a state one frame before the output shows it."""
+        seen = []
+
+        def observe():
+            seen.append(pixel(self.frame(f"modal-dim-{label}"), point))
+            return seen[-1]
+        try:
+            return self.wait_on(observe, lambda actual: near(actual, expected), 10, label)
+        except GateError:
+            if not seen:
+                raise
+            raise GateError(f"{label}: the parent's pixel at {list(point)} is {seen[-1]}, "
+                            f"not {tuple(round(c) for c in expected)}") from None
+
+    def modal_dim(self):
+        """attach-modal-dialogs on the installed session, set as the session
+        user with a real GTK modal dialog open. The 500/250 ms fades are
+        MP-DIALOG-DIM's and MD-DIM's, on the frozen clock."""
+        original = self.guest("wm-attach-modal", "get")["attach-modal-dialogs"]
+        evidence = {"original": original, "pixels": {}, "modal_dim": {}}
+
+        def step(name, predicate, expected, message):
+            value = self.wait(lambda v: predicate(v["scene"]), 10, message)
+            evidence["modal_dim"][name] = value["scene"]["modal_dim"]
+            evidence["pixels"][name] = self.wait_pixel(name, evidence["point"], expected)
+            return value["scene"]
+        try:
+            self.guest("wm-attach-modal", "set", "true")
+            ident = self.guest("gates-start", "modal-parent", self.key)["window"]["id"]
+            value = self.wait(lambda v: v["scene"]["focused"] == ident and drawn(v["scene"], ident) is not None, 10,
+                              "the parent window never took focus with its first buffer drawn")
+            before = {w["id"] for w in value["scene"]["windows"]}
+            rect = evidence["rect"] = drawn(value["scene"], ident)["rect"]
+            # The body's bottom left, clear of its rounded corner, of the
+            # centred dialog and, once moved away, of the pointer.
+            point = evidence["point"] = (rect[0] + 24, rect[1] + rect[3] - 24)
+            self.move(*exposed_point(work_area(value["scene"]), [rect]))
+            step("before", lambda s: (s.get("modal_dim") or {}).get("enabled") is True and parent_dim(s, ident) is None,
+                 MODAL_PARENT_COLOR, "attach-modal-dialogs on never reached the compositor")
+            plain = evidence["pixels"]["before"]
+            dark = [c * DIM for c in plain]
+            if self.guest("wm-modal", self.key)["dialog_open"] is not True:
+                raise GateError("the fixture did not open its dialog")
+            opened = step("dialog", lambda s: dimmed(s, ident), dark, "the modal dialog did not dim its parent")
+            dialogs = [w["rect"] for w in opened["windows"] if w["id"] not in before]
+            evidence["dialogs"] = dialogs
+            # 64 px around it for its shadow.
+            if len(dialogs) != 1 or inside(point, [dialogs[0][0] - 64, dialogs[0][1] - 64,
+                                                   dialogs[0][2] + 128, dialogs[0][3] + 128]):
+                raise GateError(f"the sample point {point} is not clear of one dialog: {dialogs}")
+            self.guest("wm-attach-modal", "set", "false")
+            step("key-off", lambda s: (s.get("modal_dim") or {}).get("enabled") is False, plain,
+                 "attach-modal-dialogs off was not applied live")
+            self.guest("wm-attach-modal", "set", "true")
+            step("key-on", lambda s: dimmed(s, ident), dark, "attach-modal-dialogs on again did not dim the parent")
+            if self.guest("wm-modal", self.key)["dialog_open"] is not False:
+                raise GateError("the fixture did not close its dialog")
+            step("closed", lambda s: parent_dim(s, ident) is None and s["modal_dim"]["running"] is False, plain,
+                 "closing the dialog left its parent dimmed")
+        finally:
+            self.save("modal-dim.json", evidence)
+            self.guest("wm-attach-modal", "set", original)
+        pixels = evidence["pixels"]
+        return (f"with attach-modal-dialogs on, a GTK modal dialog dims its parent's pixel from {pixels['before']} to "
+                f"{pixels['dialog']} (88/127); the key off restores {pixels['key-off']} with the dialog open, on again "
+                f"dims it to {pixels['key-on']}, and closing the dialog restores {pixels['closed']}; the user's own "
+                f"value {original} is restored (wm-gates/modal-dim.json)")
+
     # ---- V-X11-INPUT-FOCUS ----------------------------------------------
     def x11_focus(self):
         started = self.guest("wm-x11-start", "first", self.key)
@@ -517,7 +626,7 @@ def fixed_workspace_problems(scene, ident, count):
 
 
 def run(qmp, agent, out, record, read_ppm):
-    """All five gates; each records pass or fail on its own. The X11 gates
+    """All six gates; each records pass or fail on its own. The X11 gates
     share one client, so a failed start fails all three. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
     window baseline changed."""
@@ -529,6 +638,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-X11-ICONIC", gates.x11_iconic)
         gates.gate("V-X11-RESTART", gates.x11_restart)
         gates.gate("V-WORKSPACES-FIXED", gates.workspaces_fixed)
+        gates.gate("V-MODAL-DIM", gates.modal_dim)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
     finally:

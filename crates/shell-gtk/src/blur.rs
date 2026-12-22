@@ -20,8 +20,8 @@
 //!
 //! Blur my Shell's popup, appfolder and overview components are built in
 //! too: the shell's menus, date menu, notification banners, OSDs, Alt+Tab
-//! switcher, dialogs, IBus candidates and on-screen keyboard (`popups`),
-//! the app folder dialog (`app-folder`)
+//! switcher, dialogs and the dimmed screen behind them, IBus candidates
+//! and on-screen keyboard (`popups`), the app folder dialog (`app-folder`)
 //! and the overview's backdrop, the wallpaper blurred (`overview`, drawn
 //! by the compositor from `SetOverviewBlur`). Blur my Shell's own
 //! switches and pipelines apply as well (blur_my_shell.rs).
@@ -413,6 +413,14 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
         "window.tuna-folder-dialog .app-folder-dialog",
         FOLDER_TINT.over_brightness(look.app_folder),
     );
+    if popups.dialog_backdrops {
+        // The full-screen windows of the shell's modal dialogs. No colour:
+        // their vignette (style.css) dims the blurred screen as it did the
+        // sharp one. The close dialog only shades its own window.
+        css.push_str(&format!(
+            "window.tuna-end-session, window.tuna-audio-device-selection {{ {blur} }}\n"
+        ));
+    }
     css
 }
 
@@ -449,6 +457,8 @@ pub struct Popups {
     pub osds: bool,
     pub switchers: bool,
     pub dialogs: bool,
+    /// The dimmed screen behind the dialogs (`blur-behind-dialogs`).
+    pub dialog_backdrops: bool,
     pub candidates: bool,
     pub keyboard: bool,
 }
@@ -461,6 +471,7 @@ impl Popups {
         osds: true,
         switchers: true,
         dialogs: true,
+        dialog_backdrops: true,
         candidates: true,
         keyboard: true,
     };
@@ -471,6 +482,7 @@ impl Popups {
         osds: false,
         switchers: false,
         dialogs: false,
+        dialog_backdrops: false,
         candidates: false,
         keyboard: false,
     };
@@ -483,6 +495,7 @@ impl Popups {
             osds: on && self.osds,
             switchers: on && self.switchers,
             dialogs: on && self.dialogs,
+            dialog_backdrops: on && self.dialog_backdrops,
             candidates: on && self.candidates,
             keyboard: on && self.keyboard,
         }
@@ -610,6 +623,8 @@ impl Prefs {
                 osds: self.popups.osds && switch(popup, "blur-osds"),
                 switchers: self.popups.switchers && switch(popup, "blur-switchers"),
                 dialogs: self.popups.dialogs && switch(popup, "blur-dialogs"),
+                dialog_backdrops: self.popups.dialog_backdrops
+                    && switch(popup, "blur-behind-dialogs"),
                 candidates: self.popups.candidates && switch(popup, "blur-candidates"),
                 keyboard: self.popups.keyboard && switch(popup, "blur-keyboard"),
             }
@@ -1474,6 +1489,65 @@ mod tests {
         }
     }
 
+    /// `blur-behind-dialogs` blurs the screen behind a modal dialog,
+    /// `blur-dialogs` its card: each works with the other off.
+    #[test]
+    fn the_dialog_backdrop_follows_its_own_switch_and_adds_no_colour() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let popup = fixture.settings(POPUP_SCHEMA);
+        let bms = BlurMyShell {
+            popup: Some(popup.clone()),
+            ..BlurMyShell::default()
+        };
+        let css = |prefs: Prefs, now: Conditions| {
+            css_for(
+                &blurred(prefs.with_blur_my_shell(&bms), now),
+                Look::default(),
+            )
+        };
+        // No colour: style.css's vignette alone dims the blurred screen.
+        let backdrop = "window.tuna-end-session, window.tuna-audio-device-selection { backdrop-filter: blur(24px); }\n";
+        let card = ".tuna-close-dialog .modal-dialog {";
+        let on = css(ON, SUPPORTED);
+        assert!(on.contains(backdrop) && on.contains(card), "{on}");
+        popup.set_boolean("blur-behind-dialogs", false).unwrap();
+        assert_eq!(
+            css(ON, SUPPORTED),
+            on.replace(backdrop, ""),
+            "the switch removes the backdrop's rule alone"
+        );
+        popup.set_boolean("blur-behind-dialogs", true).unwrap();
+        assert_eq!(css(ON, SUPPORTED), on);
+        popup.set_boolean("blur-dialogs", false).unwrap();
+        let no_card = css(ON, SUPPORTED);
+        assert!(no_card.contains(backdrop) && !no_card.contains(card));
+        popup.set_boolean("blur-dialogs", true).unwrap();
+        let disabled = Prefs {
+            enabled: false,
+            ..ON
+        };
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..SUPPORTED
+        };
+        assert!(!css(disabled, SUPPORTED).contains(backdrop));
+        assert!(!css(ON, high_contrast).contains(backdrop));
+        popup.set_boolean("blur", false).unwrap();
+        assert!(!css(ON, SUPPORTED).contains(backdrop));
+
+        // The card's tint keeps white text readable even undimmed.
+        for step in 0..=20 {
+            let brightness = f64::from(step) / 20.0;
+            let ratio = contrast(
+                WHITE,
+                tinted(MENU_TINT.over_brightness(brightness), [brightness; 3]),
+            );
+            assert!(ratio >= 4.5, "brightness {brightness}: {ratio}");
+        }
+    }
+
     #[test]
     fn the_rules_blur_the_popups_blur_my_shell_blurs() {
         let none = css_for(
@@ -1499,7 +1573,7 @@ mod tests {
         ] {
             assert!(all.contains(selector), "{selector}");
         }
-        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 12);
+        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 13);
         let no_candidates = css_for(
             &Blurred {
                 popups: Popups {

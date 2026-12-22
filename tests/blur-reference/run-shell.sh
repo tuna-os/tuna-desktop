@@ -17,6 +17,8 @@
 #   banner-off    the banner still showing, blur-notifications false
 #   parts         the bar blurred with its red panel pipeline
 #   parts-menu    the date menu blurred with its distinct green popup pipeline
+#   dialog        the run dialog open, the dimmed screen behind it blurred
+#   dialog-off    the dialog still open, blur-behind-dialogs false
 #   osk           the on-screen keyboard showing
 #   osk-off       the keyboard still showing, blur-keyboard false
 #   osk-disabled  the keyboard still showing, the whole blur disabled live
@@ -206,6 +208,23 @@ wait_for "$POPUPS | length == 0" "part styles: date menu closed"
 for schema in blur-my-shell.panel blur-my-shell.popup blur-my-shell; do
     gsettings reset-recursively "org.tuna.shell.$schema"
 done
+# A modal dialog, the run dialog (Alt+F2): its full-screen layer commits a
+# region covering all of it, the dimmed screen behind the card.
+DIALOG='.layers[] | select(.namespace == "tuna-run-dialog")'
+COVERED='(([.blur_region[]? | .[2] * .[3]] | add // 0) >= .rect[2] * .rect[3])'
+wait_for ".windows | length == 0" "dialog: no window open"
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers alt+F2
+wait_for "[$DIALOG | select($COVERED)] | length == 1" "dialog: Alt+F2 opens the run dialog, its region covers its layer"
+capture dialog
+# The card keeps its own region: blur-dialogs is still on.
+gsettings set org.tuna.shell.blur-my-shell.popup blur-behind-dialogs false
+wait_for "[$DIALOG | $COVERED] == [false]" "dialog-off: the switch removes the backdrop's region, the dialog stays"
+capture dialog-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-behind-dialogs
+xdotool windowfocus --sync "$wid"
+xdotool key --clearmodifiers Escape
+wait_for "[$DIALOG] | length == 0" "dialog: Escape closes the run dialog"
 # The on-screen keyboard: as in GNOME, the setting only lets it open; a
 # tap into a focused text field asks for it. GTK 4.24 asks only for touch
 # (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so

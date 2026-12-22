@@ -22,9 +22,10 @@ on:
   merge_group:
 
 concurrency:
-  # A dispatched run is a requested measurement: it gets its own group, so a
-  # later push to main cannot replace it while it is pending.
-  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
+  # Scheduled and dispatched runs are full measurements: each gets its own
+  # group. GitHub keeps one pending run per group, so in main's group a
+  # pending full run was replaced by the next push to main (#2140).
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && format('-{0}', github.run_id) || '' }}
   # Supersede stale PR runs, but let every main run finish: main merges land
   # minutes apart, and cancelling meant no main run ever completed, which
   # also starved performance-baseline.yml (it needs a successful main run).
@@ -396,6 +397,9 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      # The agent-driven session's targets, geometry and MCP server; the
+      # desktop-proofs job drives a live one.
+      - run: python3 scripts/tests/test_tuna_agent.py
       # The locked wayland-protocols XML stager's integrity checks (#1744).
       - run: python3 scripts/tests/test_protocol_xml_stage.py
       # The dual-GPU second-compositor explicit-sync VM proof contracts (#1015).
@@ -417,6 +421,8 @@ jobs:
       - run: python3 scripts/lib/try-tuna-desktop-tests.py
       - run: python3 scripts/lib/ci-runner-guard-tests.py
       - run: python3 scripts/lib/ci-artifact-compression-tests.py
+      # The read-only before/after measurement of those uploads (#2103).
+      - run: python3 scripts/tests/test_ci_evidence_measure.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       # The one automatic rerun of ci and its quarantine list (#2112).
       - run: python3 scripts/tests/test_ci_rerun.py
@@ -1054,7 +1060,8 @@ jobs:
       - run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity --assertions drm-smoke-artifacts/assertions.txt
       # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
       # D-WORKSPACE-SLIDE-MULTI, D-SWIPE-MULTI, D-SWIPE-RTL, D-SCALE-MIXED,
-      # D-SCREENSHOT-KEYS-MULTI, D-LID-DOCKED, D-A11Y-DWELL-OUTPUT:
+      # D-SCREENSHOT-KEYS-MULTI, D-MAGNIFIER-MULTI, D-LID-DOCKED,
+      # D-A11Y-DWELL-OUTPUT:
       # two connectors of a vkms configfs device; the lines join drm-smoke's
       # assertions.txt, the parity ledger's input.
       - run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt
@@ -1417,6 +1424,25 @@ jobs:
         run: |
           shellcheck scripts/tuna-scroll-proof scripts/tuna-nested
           scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"
+      # A coding agent's tools against a live session (P-EX-AGENT): the
+      # tuna-agent driver clicks by role and name, and tuna-mcp changes the
+      # running shell.
+      - name: Coding-agent tools in a live session
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk -p tuna-shell-host \
+            -p tuna-wallpaper-svg -p tuna-x11-frames -p tuna-mcp
+          /usr/bin/python3 scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/agent-proof"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: agent-proof
+          path: ${{ runner.temp }}/agent-proof/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Verify live scroll layout settings
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -1426,10 +1452,21 @@ jobs:
           if cargo test --locked -p tuna-compositor --test windows strip_layout_settings_apply_live_to_gap_presets_and_centering -- --exact > "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_fraction_applies_to_columns_opened_afterwards -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
-            && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
+            && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_applies_live_on_the_next_entry -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_compares_the_scroll_with_the_work_area_width -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_measures_the_centering_modes_target -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_view_scrolling_under_a_still_pointer_never_focuses -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_pointer_rest_respects_the_scroll_limit -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_sticky_focus_release_respects_the_scroll_limit_and_the_pointer -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_hover_on_a_modal_parent_is_limited_like_its_dialog -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             exit 1
@@ -1454,8 +1491,9 @@ jobs:
           path: ${{ runner.temp }}/corner-tiling/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Mosaic (experiment) per output (#2036): the nested session has one
-      # output, so real Wayland clients on synthetic outputs prove it.
-      - name: Verify per-output Mosaic layouts
+      # output, so real Wayland clients on synthetic outputs prove it. So
+      # does the least recently used window shrinking first (#2037).
+      - name: Verify per-output and recency-ranked Mosaic layouts
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
@@ -1465,11 +1503,13 @@ jobs:
             mosaic_lays_out_each_output_separately \
             mosaic_new_workspace_policy_applies_per_output \
             mosaic_output_layouts_survive_hotplug \
-            mosaic_overflow_survives_hotplug > "$RUNNER_TEMP/mosaic-outputs/test.log" 2>&1 \
-            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/mosaic-outputs/test.log"; then
+            mosaic_overflow_survives_hotplug \
+            mosaic_shrinks_the_least_recently_used_window_first > "$RUNNER_TEMP/mosaic-outputs/test.log" 2>&1 \
+            && grep -q '^test result: ok. 5 passed' "$RUNNER_TEMP/mosaic-outputs/test.log"; then
             cat "$RUNNER_TEMP/mosaic-outputs/test.log"
             printf '%s\n' 'G-MOSAIC-OUTPUTS pass Mosaic lays out each output in its own work area with its own order and overflow' > "$RUNNER_TEMP/mosaic-outputs/assertions.txt"
             printf '%s\n' 'G-MOSAIC-HOTPLUG pass Mosaic layouts survive outputs being unplugged, plugged back and made primary' >> "$RUNNER_TEMP/mosaic-outputs/assertions.txt"
+            printf '%s\n' 'G-MOSAIC-LRU pass Mosaic shrinks the least recently used window first, and focus alone resizes nothing' >> "$RUNNER_TEMP/mosaic-outputs/assertions.txt"
           else
             cat "$RUNNER_TEMP/mosaic-outputs/test.log"
             exit 1
@@ -3904,12 +3944,13 @@ jobs:
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
           --meta "capture_commit=$(git rev-parse HEAD)"
-      # V-XWAYLAND / V-PICKER / V-INTROSPECT / V-MULTI-OUTPUT on their own
-      # two-head boot of the same disk: Xwayland's on-demand start for a real
-      # X11 GTK client, Nautilus file chooser parenting from real X11 and
-      # Wayland GTK callers, Introspect ScreenSize and the top bar across
-      # virtio-gpu hotplug/rotation/unplug with a window on the unplugged
-      # output, Flatpak sandbox identity through xdg-desktop-portal-gnome, and
+      # V-XWAYLAND / V-X11-* / V-PICKER / V-INTROSPECT / V-MULTI-OUTPUT on
+      # their own two-head boot of the same disk: Xwayland's on-demand start
+      # for a real X11 GTK client, an X11 app's resize, dialog, clipboard and
+      # capture, Nautilus file chooser parenting from real X11 and Wayland GTK
+      # callers, Introspect ScreenSize and the top bar across virtio-gpu
+      # hotplug/rotation/unplug with a window on the unplugged output, Flatpak
+      # sandbox identity through xdg-desktop-portal-gnome, and
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: matrix.profile == 'lifecycle'
@@ -3985,6 +4026,77 @@ jobs:
           path: explicit-sync-failure/
           if-no-files-found: warn
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  sound-feedback-report:
+    name: sound-feedback-report (report-only)
+    needs: [select-lanes, marlin-vm]
+    if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
+    runs-on: *runner-light
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # marlin-vm can fail before it uploads its artifact; the report step
+      # then says that the result file is missing.
+      - uses: actions/download-artifact@v8.0.2
+        continue-on-error: true
+        with:
+          name: marlin-vm
+          path: report-artifact
+      # This step never fails: the release tooling (tuna-beta-plan,
+      # vm_release.py, native_product.py) needs the entire ci run to be
+      # successful, so a red report would block releases. The verdict is an
+      # annotation and a step summary line instead.
+      - name: Report gate result
+        env:
+          REPORT: sound-feedback
+          GATE: V-SOUND-FEEDBACK
+        run: |
+          mkdir -p report-artifact
+          result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
+          # The detailed evidence is only printed; it never decides the verdict.
+          evidence_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT.json" -print -quit)
+          if [ -n "$evidence_file" ]; then
+            echo "$GATE evidence ($REPORT.json):"
+            cat "$evidence_file" || true
+            echo
+          fi
+          if [ -n "$result_file" ]; then
+            cat "$result_file" || true
+            echo
+          else
+            echo "No $REPORT-result.json; downloaded files:"
+            find report-artifact -type f -print
+          fi
+          python3 - "$result_file" <<'PY'
+          import json
+          import os
+          import sys
+
+          path = sys.argv[1]
+          passed = False
+          if not path:
+              detail = "result file missing"
+          else:
+              try:
+                  with open(path, encoding="utf-8") as result_file:
+                      result = json.load(result_file)
+                  if not isinstance(result, dict):
+                      raise ValueError("result must be a JSON object")
+                  passed = result.get("passed") is True
+                  detail = str(result.get("detail", ""))
+              except (OSError, ValueError, RecursionError) as error:
+                  detail = f"could not read result: {error}"
+          # One printable line, so the detail cannot start a workflow command.
+          detail = " ".join(detail.encode("utf-8", "replace").decode("utf-8").split())
+          status = "PASS" if passed else "FAIL"
+          verdict = f"{os.environ['GATE']} (report-only): {status} {detail}"
+          print(verdict)
+          level = "notice" if passed else "warning"
+          print(f"::{level}::" + verdict.replace("%", "%25"))
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(verdict + "\n")
+          PY
 
   # Native Core applications (#397, docs/vm-lifecycle.md). One boot cannot
   # drive all 28 applications inside a 60-minute job, so the consumer is one
@@ -4284,6 +4396,10 @@ jobs:
         with:
           name: scroll-client-dnd
           path: ledger-in/scroll-client-dnd
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: agent-proof
+          path: ledger-in/agent-proof
       - name: Require the successful GTK job's proof artifact
         env:
           GTK_PROOF_ARTIFACT_ID: ${{ needs.gtk-shell.outputs.proof_artifact_id }}
@@ -4361,6 +4477,7 @@ jobs:
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
+            --assertions ledger-in/agent-proof/assertions.txt \
             --assertions ledger-in/gtk-shell/assertions.txt \
             --assertions ledger-in/gtk-shell/a11y/assertions.txt \
             --assertions ledger-in/gtk-shell/scale/assertions.txt \

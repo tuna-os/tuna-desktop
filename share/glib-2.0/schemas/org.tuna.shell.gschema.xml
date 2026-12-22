@@ -56,6 +56,11 @@
     <value nick="ring" value="1"/>
     <value nick="none" value="2"/>
   </enum>
+  <enum id="org.tuna.shell.LayoutMode">
+    <value nick="windowed" value="0"/>
+    <value nick="mosaic" value="1"/>
+    <value nick="scrolling" value="2"/>
+  </enum>
   <enum id="org.tuna.shell.MosaicOverflow">
     <value nick="transient" value="0"/>
     <value nick="new-workspace" value="1"/>
@@ -107,6 +112,31 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
+    <key name="layout-mode" enum="org.tuna.shell.LayoutMode">
+      <default>'windowed'</default>
+      <summary>Window layout</summary>
+      <description>
+        "windowed" floats windows, as GNOME Shell 51 does. "mosaic"
+        (experimental) arranges the windows of the active workspace
+        automatically, without overlap, at the size each window asks for,
+        after GNOME Design's Mosaic mockups; org.tuna.shell.mosaic
+        overflow says what happens to a window that does not fit.
+        "scrolling" arranges every window as a column of one horizontally
+        scrolling strip, as niri and PaperWM do; org.tuna.shell.strip has
+        its options. Super+Shift+T and the Quick Settings "Scrolling"
+        toggle switch between "scrolling" and the layout before it, and
+        change this key, so the choice is kept across logins.
+      </description>
+    </key>
+    <key name="previous-layout-mode" enum="org.tuna.shell.LayoutMode">
+      <default>'windowed'</default>
+      <summary>Layout to return to from scrolling</summary>
+      <description>
+        The layout in use before "scrolling", which Super+Shift+T and the
+        Quick Settings "Scrolling" toggle go back to. The compositor
+        writes it; set layout-mode instead.
+      </description>
+    </key>
     <key name="corner-tiling" type="b">
       <default>false</default>
       <summary>Allow quarter tiling at screen corners</summary>
@@ -117,17 +147,6 @@
     </key>
   </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
-    <key name="enabled" type="b">
-      <default>false</default>
-      <summary>Scrolling window layout</summary>
-      <description>
-        Arrange every window as a column of one horizontally scrolling
-        strip, as niri and PaperWM do, instead of floating. Off by
-        default: GNOME Shell 51 floats windows. Super+Shift+T and the
-        Quick Settings "Scrolling" toggle change this key, so the choice
-        is kept across logins.
-      </description>
-    </key>
     <key name="focus-indicator" enum="org.tuna.shell.FocusIndicator">
       <default>'paperwm'</default>
       <summary>How the focused column is marked</summary>
@@ -174,6 +193,19 @@
         Columns already open keep their widths when this changes.
       </description>
     </key>
+    <key name="focus-follows-mouse-max-scroll" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.0</default>
+      <summary>Farthest hovering may scroll the scrolling layout</summary>
+      <description>
+        With org.gnome.desktop.wm.preferences focus-mode "sloppy" or
+        "mouse", hovering a window of the scrolling layout focuses it only
+        if showing its column moves the view by at most this fraction of
+        the work area's width. 0 focuses only windows that need no scroll;
+        1 is effectively no limit. Clicks and keys are never limited, and
+        focus-mode "click" ignores this key.
+      </description>
+    </key>
     <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
       <default>'right'</default>
       <summary>Where the scrolling layout opens new windows</summary>
@@ -211,19 +243,22 @@
       </description>
     </key>
   </schema>
-  <schema id="org.tuna.shell.mosaic" path="/org/tuna/shell/mosaic/">
+  <!-- The keys org.tuna.shell.wm layout-mode replaced, at their old
+       paths. The compositor migrates a value set here when it starts, then
+       resets it; nothing else reads them. -->
+  <schema id="org.tuna.shell.strip.deprecated" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
-      <summary>Mosaic window layout (experimental)</summary>
-      <description>
-        Arrange the windows of the active workspace automatically, without
-        overlap, at the size each window asks for, after GNOME Design's
-        Mosaic mockups. The overflow key says what happens to a window that
-        does not fit. An experiment, off by default: GNOME Shell 51 floats
-        windows. Scrolling (org.tuna.shell.strip enabled) takes precedence
-        while it is on.
-      </description>
+      <summary>Deprecated: use org.tuna.shell.wm layout-mode</summary>
     </key>
+  </schema>
+  <schema id="org.tuna.shell.mosaic.deprecated" path="/org/tuna/shell/mosaic/">
+    <key name="enabled" type="b">
+      <default>false</default>
+      <summary>Deprecated: use org.tuna.shell.wm layout-mode</summary>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.mosaic" path="/org/tuna/shell/mosaic/">
     <key name="overflow" enum="org.tuna.shell.MosaicOverflow">
       <default>'transient'</default>
       <summary>What Mosaic does with a window that does not fit</summary>
@@ -287,10 +322,12 @@
         While blur is enabled, blur behind the shell's other pop-ups, as
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
-        the Alt+Tab switcher, the shell's dialogs, IBus candidates and
-        the on-screen keyboard. Each follows Blur my Shell's own switch
-        for it (blur-menus, blur-calendar, blur-notifications, blur-osds,
-        blur-switchers, blur-dialogs, blur-candidates, blur-keyboard).
+        the Alt+Tab switcher, the shell's dialogs and the dimmed screen
+        behind them, IBus candidates and the on-screen keyboard. Each
+        follows Blur my Shell's own switch for it (blur-menus,
+        blur-calendar, blur-notifications, blur-osds, blur-switchers,
+        blur-dialogs, blur-behind-dialogs, blur-candidates,
+        blur-keyboard).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -516,6 +553,10 @@
     <key name="blur-dialogs" type="b">
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
+    </key>
+    <key name="blur-behind-dialogs" type="b">
+      <default>true</default>
+      <summary>Blur the dimmed screen behind the shell's modal dialogs</summary>
     </key>
     <key name="blur-candidates" type="b">
       <default>true</default>

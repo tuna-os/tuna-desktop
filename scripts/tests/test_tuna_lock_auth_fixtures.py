@@ -5,9 +5,10 @@ Drives scripts/lib/tuna-fprintd-mock.py on a private dbus-daemon with
 real D-Bus clients, scripts/lib/tuna-pam-otp.c compiled and stacked
 behind pam_matrix under pam_wrapper, and scripts/lib/tuna-pam-fprint.c
 (the pam_fprintd stand-in, #1162 F5) against the mock, through libpam's
-own pam_authenticate and pam_acct_mgmt. These prove the fixtures the
-nested proof (scripts/tuna-lock-auth-proof) relies on; they make no
-product claim.
+own pam_authenticate and pam_acct_mgmt; and scripts/lib/tuna-seat-mock.py
+(logind's seat and AccountsService, #1454) as the shell reads it. These
+prove the fixtures the nested proof (scripts/tuna-lock-auth-proof) relies
+on; they make no product claim.
 
 Run with the distro Python (python3-gi, ctypes over the system libpam):
     /usr/bin/python3 scripts/tests/test_tuna_lock_auth_fixtures.py
@@ -30,6 +31,7 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MOCK = ROOT / "scripts/lib/tuna-fprintd-mock.py"
+SEAT_MOCK = ROOT / "scripts/lib/tuna-seat-mock.py"
 OTP_SOURCE = ROOT / "scripts/lib/tuna-pam-otp.c"
 SMARTCARD_SOURCE = ROOT / "scripts/lib/tuna-pam-smartcard.c"
 SMARTCARD_MOCK = ROOT / "scripts/lib/tuna-smartcard-mock.py"
@@ -387,6 +389,79 @@ class OtpPamModule(unittest.TestCase):
         self.assertNotEqual(self.authenticate("tuna-lock", self.password)["auth"], 0)
         outcome = self.authenticate("tuna-otp-nocode", "anything")
         self.assertEqual((outcome["auth"], outcome["messages"]), (3, []))  # PAM_SERVICE_ERR
+
+
+class SeatMock(MockBus):
+    """tuna-seat-mock.py as the shell reads it; needs no PAM."""
+
+    def setUp(self):
+        super().setUp()
+        self.seat_log = self.tmp / "seat.jsonl"
+        self.seat = subprocess.Popen(
+            [sys.executable, str(SEAT_MOCK), "--address", self.address, "--log", str(self.seat_log)],
+            stdout=subprocess.PIPE, text=True)
+        self.assertEqual(self.seat.stdout.readline().strip(), "tuna-seat-mock: ready")
+
+    def tearDown(self):
+        self.seat.terminate()
+        self.seat.wait(timeout=5)
+        self.seat.stdout.close()
+        super().tearDown()
+
+    def ask(self, conn, name, path, iface, member, args):
+        return conn.call_sync(name, path, iface, member, args, None,
+                              Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+    def manager(self, conn, member, args):
+        return self.ask(conn, "org.freedesktop.login1", "/org/freedesktop/login1",
+                        "org.freedesktop.login1.Manager", member, args)
+
+    def get(self, conn, path, iface, name, bus="org.freedesktop.login1"):
+        return self.ask(conn, bus, path, "org.freedesktop.DBus.Properties", "Get",
+                        GLib.Variant("(ss)", (iface, name)))[0]
+
+    def test_a_seat_that_can_switch_to_gdms_login_session(self):
+        conn = self.client()
+        user, = self.manager(conn, "GetUser", GLib.Variant("(u)", (os.getuid(),)))
+        (ident, path), = self.get(conn, user, "org.freedesktop.login1.User", "Sessions")
+        self.assertEqual(ident, "c1")
+        iface = "org.freedesktop.login1.Session"
+        self.assertEqual(self.manager(conn, "GetSessionByPID", GLib.Variant("(u)", (1,))), (path,))
+        self.assertEqual([self.get(conn, path, iface, name) for name in ("Type", "State", "Class")],
+                         ["wayland", "active", "user"])
+        self.assertFalse(self.get(conn, path, iface, "Service").startswith("gdm"))
+        seat, = self.manager(conn, "GetSeat", GLib.Variant("(s)", ("seat0",)))
+        self.assertEqual(self.get(conn, path, iface, "Seat"), ("seat0", seat))
+        self.assertTrue(self.get(conn, seat, "org.freedesktop.login1.Seat", "CanMultiSession"))
+        sessions = dict(self.get(conn, seat, "org.freedesktop.login1.Seat", "Sessions"))
+        self.assertEqual([self.get(conn, sessions["c5"], iface, name) for name in ("Class", "Service")],
+                         ["greeter", "gdm-launch-environment"])
+
+    def test_a_second_user_appears_with_the_property_change_the_shell_follows(self):
+        conn = self.client()
+        accounts, path = "org.freedesktop.Accounts", "/org/freedesktop/Accounts"
+        changes = []
+        conn.signal_subscribe(accounts, "org.freedesktop.DBus.Properties", "PropertiesChanged", path,
+                              None, Gio.DBusSignalFlags.NONE,
+                              lambda *signal: changes.append(signal[5].unpack()))
+        self.assertIs(self.get(conn, path, accounts, "HasMultipleUsers", bus=accounts), False)
+        self.ask(conn, accounts, path, f"{accounts}.Test", "SetHasMultipleUsers",
+                 GLib.Variant("(b)", (True,)))
+        self.assertIs(self.get(conn, path, accounts, "HasMultipleUsers", bus=accounts), True)
+        # The signal preceded both replies, so it is queued by now.
+        while GLib.MainContext.default().iteration(False):
+            pass
+        self.assertEqual(changes, [(accounts, {"HasMultipleUsers": True}, [])])
+
+    def test_activation_is_recorded_and_only_of_the_login_session(self):
+        conn = self.client()
+        self.manager(conn, "ActivateSessionOnSeat", GLib.Variant("(ss)", ("c5", "seat0")))
+        with self.assertRaises(GLib.Error):
+            self.manager(conn, "ActivateSessionOnSeat", GLib.Variant("(ss)", ("c9", "seat0")))
+        calls = [json.loads(line) for line in self.seat_log.read_text().splitlines()]
+        self.assertEqual([(c["member"], c["args"], c["outcome"]) for c in calls],
+                         [("ActivateSessionOnSeat", ["c5", "seat0"], "ok"),
+                          ("ActivateSessionOnSeat", ["c9", "seat0"], "refused")])
 
 
 @unittest.skipUnless(PAM_PRESENT or os.environ.get("TUNA_REQUIRE_PAM_WRAPPER"),

@@ -1809,6 +1809,28 @@ xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "taller" "Super+Shift+= did not grow the window by a tenth"
 xdotool key super+shift+minus
 sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shift+- did not shrink the window by a tenth"
+# niri's double click on a resize edge, with GNOME's Super+middle resize: in
+# P1's right third it toggles the full width, in its bottom third it resets
+# the height. $1, $2: jq expressions over P1's rectangle for the point.
+sizes_double_click() {
+    read -r sizes_x sizes_y <<EOF
+$(jq -r ".windows[] | select(.id == $sizes_p1) | .rect | \"\($1 | floor) \($2 | floor)\"" "$CSTATE")
+EOF
+    xdotool mousemove --window "$WID" "$sizes_x" "$sizes_y" keydown super click 2 click 2 keyup super
+}
+sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'
+sizes_are "\$a[2] == $((WIDTH - 32)) and \$b[2] == $((WIDTH - 32)) and \$a[3] == $sizes_even" "full width by double click" \
+    "a Super+middle double click on the right side did not give the column the full width"
+# Past the 400ms in which another press would still belong to this one.
+sleep 1
+sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'
+sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $sizes_even" "width back by double click" \
+    "a second Super+middle double click did not give the column its width back"
+xdotool key super+shift+equal
+sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
+sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
+sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
+    "a Super+middle double click on the bottom did not reset the window's height"
 # switch-preset-window-height: past the even half is 2/3 of the work area.
 xdotool key super+ctrl+shift+r
 sizes_are "\$a[3] == $(((HEIGHT - 32 - 16) * 2 / 3 - 16)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "height preset" "Super+Ctrl+Shift+R did not step to the next height preset"
@@ -1824,7 +1846,7 @@ cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes
 xdotool key super+c
 strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
 cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
-pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets and Super+Ctrl+R resets the height"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w
@@ -1968,29 +1990,29 @@ pass G-SCROLL "Super+Shift+T makes niri's strip: gaps, the view following focus,
 sleep 1
 
 # The scroll-mode setting (#1492, #1497): Super+Shift+T saved its last
-# flip in org.tuna.shell.strip enabled; the key moves the session live,
+# switch in org.tuna.shell.wm layout-mode; the key moves the session live,
 # and Quick Settings' "Scrolling" toggle shows it and sets it.
-strip_key() {
+layout_key() {
     end=$(($(date +%s) + 5))
-    until [ "$(gsettings get org.tuna.shell.strip enabled)" = "$1" ]; do
+    until [ "$(gsettings get org.tuna.shell.wm layout-mode)" = "'$1'" ]; do
         [ "$(date +%s)" -lt "$end" ] || return 1
         sleep 0.2
     done
 }
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.strip enabled)"
-tuna_gsettings_set org.tuna.shell.strip enabled true
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode: $(gsettings get org.tuna.shell.wm layout-mode)"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 cstate '.session_mode == "scroll"' "scroll from the key" ||
-    fail G-SCROLL-SETTING "setting org.tuna.shell.strip enabled did not enter scroll mode"
-tuna_gsettings_set org.tuna.shell.strip enabled false
+    fail G-SCROLL-SETTING "layout-mode scrolling did not enter scroll mode"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate '.session_mode == "gnome"' "floating from the key" ||
-    fail G-SCROLL-SETTING "clearing org.tuna.shell.strip enabled did not leave scroll mode"
+    fail G-SCROLL-SETTING "layout-mode windowed did not leave scroll mode"
 xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
 sleep 2
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scrolling.json" 20 --press "Scrolling" ||
     fail G-SCROLL-SETTING "could not press the Scrolling quick-settings toggle"
 cstate '.session_mode == "scroll"' "scroll from quick settings" ||
     fail G-SCROLL-SETTING "the Scrolling toggle did not enter scroll mode"
-strip_key true || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
+layout_key scrolling || fail G-SCROLL-SETTING "the Scrolling toggle did not set the key"
 sleep 1
 scrot "$ARTIFACTS/24o-scroll-quick-settings.png" >/dev/null
 xdotool key Escape
@@ -1998,8 +2020,8 @@ sleep 0.5
 xdotool key super+shift+t
 cstate '.session_mode == "gnome"' "floating after the toggle" ||
     fail G-SCROLL-SETTING "Super+Shift+T did not leave scroll mode after the toggle"
-strip_key false || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
-pass G-SCROLL-SETTING "org.tuna.shell.strip enabled moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
+layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the floating mode after the toggle"
+pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Scrolling toggle write it"
 sleep 1
 
 # GNOME's workspace switcher popup: a dark pill above the bottom edge

@@ -1,5 +1,5 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
-V-XWAYLAND, V-MULTI-OUTPUT, V-SWITCH-MONITOR, V-SCALE-MIXED).
+V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-SWITCH-MONITOR, V-SCALE-MIXED).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
@@ -22,6 +22,8 @@ import xml.etree.ElementTree as ET
 QCODES = {"/": "slash", "-": "minus", ".": "dot", "_": ("shift", "minus")}
 TOPLEVEL = (1280, 800)
 SECOND = (1024, 768)
+# How far V-X11-RESIZE drags the lower right corner.
+RESIZE = (80, 60)
 PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "cancel"), ("SaveFile", "accept"))
 # Every gate this boot records, in order.
 # The shell's switch-monitor popup: its layer-shell namespace
@@ -726,6 +728,159 @@ class Lane:
             self.save("xwayland.json", steps)
         return failures
 
+    # ---- V-X11-RESIZE, -DIALOG, -CLIPBOARD, -CAPTURE --------------------
+    def x11_app(self, role):
+        return self.app("app-x11-app-state", role, self.x11_key)
+
+    def x11_focus(self, role):
+        """Real Alt+Tab between the two apps; returns the focused app's state."""
+        def focused():
+            value = self.x11_app(role)
+            return value if value["window"] and value["scene"]["focused"] == value["window"]["id"] else None
+        value = focused()
+        if value is None:
+            self.qmp.keys("alt", "tab")
+            value = wait_for(focused, 10, f"Alt+Tab did not focus the {role} app")
+        return value
+
+    def x11_resize(self, steps):
+        """Super and a middle-button drag from the lower right third, as
+        Mutter's window.c resizes from the pressed third."""
+        before = steps["before"] = self.x11_focus("x11")
+        x, y, w, h = before["window"]["rect"]
+        start = (x + w - 30, y + h - 30)
+        self.super_drag(start, (start[0] + RESIZE[0], start[1] + RESIZE[1]), stage_extents(before["scene"]),
+                        button="middle")
+
+        def resized():
+            steps["after"] = value = self.x11_app("x11")
+            return value if value["window"] and not x11_resize_problems(before, value) else None
+        try:
+            value = wait_for(resized, 10, "not resized")
+        except AppError:
+            return x11_resize_problems(before, steps["after"])
+        # The X11 client painted the area it grew by.
+        x, y, w, h = value["window"]["rect"]
+        point = (x + w - 10, y + h - 10)
+
+        def painted():
+            steps["pixel"] = ppm_pixel(*read_ppm(self.head_frame(0, "x11-resize-head0.ppm")), *point)
+            return is_marker_rgb(steps["pixel"])
+        try:
+            wait_for(painted, 5, "not painted")
+        except AppError:
+            return [f"the resized window's new corner {point} is {steps['pixel']}, not the client's magenta"]
+        return []
+
+    def x11_dialog(self, steps):
+        try:
+            return self.x11_dialog_checks(steps)
+        finally:
+            # A failed check must not leave the dialog over the next gates.
+            if self.x11_app("x11")["client"]["dialog"] is not None:
+                self.qmp.keys("esc")
+
+    def x11_dialog_checks(self, steps):
+        parent = steps["parent"] = self.x11_focus("x11")
+        self.qmp.keys("d")
+
+        def opened():
+            steps["opened"] = value = self.x11_app("x11")
+            return value if not x11_dialog_problems(value) else None
+        try:
+            value = wait_for(opened, 10, "no dialog")
+        except AppError:
+            return x11_dialog_problems(steps["opened"])
+        self.frame("x11-dialog.png")
+        self.qmp.keys("x")
+        steps["typed"] = wait_for(
+            lambda: (lambda v: v if (v["client"]["dialog"] or {}).get("keys") == 1 else None)(self.x11_app("x11")),
+            10, "a real key never reached the X11 dialog")
+        problems = []
+        if steps["typed"]["client"]["keys"] != value["client"]["keys"]:
+            problems.append("the key typed at the dialog reached its parent")
+        self.qmp.keys("esc")
+        wait_for(lambda: (lambda v: v["client"]["dialog"] is None and v["window"]
+                          and v["scene"]["focused"] == parent["window"]["id"]
+                          and x11_dialog_window(v, value["client"]["dialog"]["xid"]) is None)(self.x11_app("x11")),
+                 10, "closing the X11 dialog did not return focus to its parent")
+        return problems
+
+    def x11_clipboard(self, steps):
+        """Real keys copy in one app and paste in the other, both ways."""
+        problems = []
+        for source, target in (("x11", "wayland"), ("wayland", "x11")):
+            copied = self.x11_focus(source)["client"]["copied"]
+            self.qmp.keys("c")
+            text = wait_for(lambda: (lambda c: c if c != copied else None)(self.x11_app(source)["client"]["copied"]),
+                            10, f"a real key never reached the {source} app")
+            pastes = len(self.x11_focus(target)["client"]["pasted"])
+            self.qmp.keys("v")
+            pasted = wait_for(lambda: self.x11_app(target)["client"]["pasted"][pastes:], 15,
+                              f"the {target} app's paste of the {source} app's copy never finished")
+            steps[f"{source}-to-{target}"] = {"copied": text, "pasted": pasted}
+            if pasted != [text]:
+                problems.append(f"the {target} app pasted {pasted}, not the {source} app's {text!r}")
+        return problems
+
+    def x11_capture(self, steps):
+        """Real Alt+Print (screenshot-window) saves the X11 window alone."""
+        size = self.x11_focus("x11")["window"]["rect"][2:]
+        before = set(self.app("app-screenshots-list")["names"])
+        # Print goes up well before Alt: with SysRq enabled the kernel holds
+        # Alt+Print back and replays it on Print's release while Alt is down.
+        self.key("alt", True)
+        try:
+            self.key("print", True)
+            self.key("print", False)
+            time.sleep(0.3)
+        finally:
+            self.key("alt", False)
+        names = wait_for(lambda: sorted(set(self.app("app-screenshots-list")["names"]) - before), 15,
+                         "Alt+Print saved no window screenshot")
+        time.sleep(1)  # the file is named before its last byte is written
+        steps["size"], steps["names"] = size, names
+        steps["picture"] = picture = self.app("app-screenshots-take", names[0])
+        problems = [f"Alt+Print saved {len(names)} pictures"] if len(names) != 1 else []
+        if picture["size"] != size:
+            problems.append(f"the picture is {picture['size']}, not the X11 window's {size}")
+        if not all(is_marker_rgb(pixel) for pixel in picture["pixels"]):
+            problems.append(f"the picture does not show the X11 window alone: {picture['pixels']}")
+        return problems
+
+    def run_x11_apps(self):
+        """The four gates on one X11 and one Wayland app; {gate: failures}."""
+        self.x11_key = secrets.token_hex(8)
+        gates = (("V-X11-RESIZE", self.x11_resize), ("V-X11-DIALOG", self.x11_dialog),
+                 ("V-X11-CLIPBOARD", self.x11_clipboard), ("V-X11-CAPTURE", self.x11_capture))
+        failures = {gate: [] for gate, _ in gates}
+        evidence, started = {}, []
+        try:
+            for role in ("wayland", "x11"):
+                started.append(role)
+                evidence[f"{role}_start"] = self.app("app-x11-app-start", role, self.x11_key, timeout=60)
+            if evidence["x11_start"]["window"].get("x11_window_id") is None:
+                raise AppError("the GDK_BACKEND=x11 app is no X11 window")
+        except (AppError, KeyError, TypeError) as error:
+            failures = {gate: [f"not reached: {error}"] for gate in failures}
+        else:
+            for gate, check in gates:
+                steps = evidence[gate] = {}
+                try:
+                    failures[gate].extend(check(steps))
+                except (AppError, KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+                    failures[gate].append(f"{type(error).__name__}: {error}")
+                    self.frame(f"{gate.lower()}-failure.png")
+        finally:
+            for role in started:
+                try:
+                    self.app("app-x11-app-stop", role, self.x11_key)
+                except AppError as error:
+                    # The next gates start from the desktop without them.
+                    failures["V-X11-CAPTURE"].append(f"{role} app stop: {error}")
+            self.save("x11-apps.json", evidence)
+        return failures
+
     # ---- V-INTROSPECT sandbox identity --------------------------------
     def run_sandbox(self):
         failures = []
@@ -884,14 +1039,14 @@ class Lane:
             self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": button}}])
             time.sleep(0.08)
 
-    def super_drag(self, start, end, stage, steps=12):
+    def super_drag(self, start, end, stage, steps=12, button="left"):
         held_key = False
         held_btn = False
         try:
             self.key("meta_l", True)
             held_key = True
             self.tablet_move(start[0], start[1], stage)
-            self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+            self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": button}}])
             held_btn = True
             time.sleep(0.08)
             for step in range(1, steps + 1):
@@ -901,7 +1056,7 @@ class Lane:
             time.sleep(0.25)
         finally:
             if held_btn:
-                self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+                self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": button}}])
                 time.sleep(0.08)
             if held_key:
                 self.key("meta_l", False)
@@ -1225,6 +1380,46 @@ def output_overlapping_most(rect, scene):
     return best if best_area > 0 else None
 
 
+def x11_resize_problems(before, after):
+    """The window grew by the drag from its far corner, and the X11 client
+    was allocated exactly that size."""
+    old, new = before["window"]["rect"], (after["window"] or {}).get("rect")
+    if new is None:
+        return ["the X11 window went away while it was resized"]
+    problems = []
+    grown = (new[2] - old[2], new[3] - old[3])
+    # The absolute pointer has 32768 steps an axis: a pixel of rounding.
+    if new[:2] != old[:2] or any(abs(got - want) > 1 for got, want in zip(grown, RESIZE)):
+        problems.append(f"a Super+middle drag by {list(RESIZE)} took the X11 window from {old} to {new}")
+    if after["client"]["size"] != new[2:]:
+        problems.append(f"the X11 client was allocated {after['client']['size']}, not {new[2:]}")
+    return problems
+
+
+def x11_dialog_window(value, xid):
+    return next((w for w in value["scene"]["windows"] or [] if w.get("x11_window_id") == xid), None)
+
+
+def x11_dialog_problems(value):
+    """The app's own X11 dialog is the focused transient child of its window,
+    stacked above it and centred on it."""
+    parent, opened = value["window"], value["client"]["dialog"]
+    dialog = x11_dialog_window(value, opened["xid"]) if opened else None
+    if parent is None or dialog is None:
+        return ["the X11 app's dialog never mapped as a window"]
+    problems = []
+    if dialog.get("parent_window_id") != parent["id"]:
+        problems.append(f"the dialog's parent is {dialog.get('parent_window_id')}, not the app's window {parent['id']}")
+    if value["scene"]["focused"] != dialog["id"]:
+        problems.append(f"window {value['scene']['focused']} has focus, not the dialog {dialog['id']}")
+    order = value["scene"]["stacking"] or []
+    if dialog["id"] not in order or parent["id"] not in order or order.index(dialog["id"]) < order.index(parent["id"]):
+        problems.append(f"the dialog {dialog['id']} is not above its parent {parent['id']}: {order}")
+    if abs(center(dialog["rect"])[0] - center(parent["rect"])[0]) > 2:
+        problems.append(f"the dialog {dialog['rect']} is not centred on its parent {parent['rect']}")
+    return problems
+
+
 def spans_outputs(rect, scene, first, second):
     rects = output_rects(scene)
     return (first in rects and second in rects
@@ -1305,7 +1500,18 @@ def is_marker_rgb(rgb):
     return rgb[0] > 200 and rgb[1] < 60 and rgb[2] > 200
 
 
-GATES = ("V-XWAYLAND", "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
+X11_APP_GATES = {
+    "V-X11-RESIZE": "a real Super+middle-button drag from its lower right corner grows an X11 app's window by the "
+                    "drag; the client is allocated that size and paints the new corner (app-integration/x11-apps.json)",
+    "V-X11-DIALOG": "an X11 app's own dialog maps as the focused transient child, above its window and centred on it, "
+                    "and takes a real key its parent does not; Escape closes it and focus returns "
+                    "(app-integration/x11-apps.json, x11-dialog.png)",
+    "V-X11-CLIPBOARD": "text copied with a real key in an X11 app pastes in a native Wayland app, and the other way "
+                       "round (app-integration/x11-apps.json)",
+    "V-X11-CAPTURE": "real Alt+Print saves the focused X11 window alone, at its size, its own pixels throughout "
+                     "(app-integration/x11-apps.json)",
+}
+GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-SWITCH-MONITOR", "V-SCALE-MIXED")
 
 
@@ -1349,6 +1555,8 @@ def run(qmp, connect, out, record, display_bus):
                "no Xwayland before the first X11 client; a GDK_BACKEND=x11 GTK app starts it on demand, the "
                "session publishes the reserved DISPLAY, and its X11 window maps, takes focus and receives a key "
                "and a click (app-integration/xwayland.json)")
+        for gate, problems in lane.run_x11_apps().items():
+            record(gate, not problems, "; ".join(problems)[:900] if problems else X11_APP_GATES[gate])
         failures = []
         for role in ("x11", "wayland"):
             try:

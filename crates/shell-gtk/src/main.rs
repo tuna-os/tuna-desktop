@@ -148,6 +148,7 @@ mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
 mod launcher_entry;
+mod layout_mode;
 mod live_apps;
 mod location;
 mod lock;
@@ -1510,6 +1511,15 @@ fn quick_settings_move(
     Some(order)
 }
 
+/// Show `text` on a Quick Settings editor button, but name it `name` for
+/// assistive technology. `set_label` makes GTK take the accessible name from
+/// the visible label, which wins over a `Label` property until it is reset.
+fn label_qs_button(button: &gtk::Button, text: &str, name: &str) {
+    button.set_label(text);
+    button.reset_relation(gtk::AccessibleRelation::LabelledBy);
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
 /// GNOME's quick-settings grid (`QuickSettingsLayout`): two 12em
 /// columns (176px at 11pt), 12px apart; hidden toggles leave no gap; an open toggle
 /// menu takes a full-width row under its toggle's row.
@@ -1581,8 +1591,8 @@ impl QsGrid {
             editor.append(&heading);
             heading
         });
-        let edit_button = gtk::Button::with_label("Edit");
-        edit_button.update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+        let edit_button = gtk::Button::new();
+        label_qs_button(&edit_button, "Edit", "Edit Quick Settings");
         edit_button.set_visible(
             settings
                 .as_ref()
@@ -1841,26 +1851,21 @@ impl QsGrid {
         }
         self.grid.set_visible(false);
         self.editor.set_visible(true);
-        self.edit_button.set_label("Done");
-        self.edit_button
-            .update_property(&[gtk::accessible::Property::Label(
-                "Finish editing Quick Settings",
-            )]);
+        label_qs_button(&self.edit_button, "Done", "Finish editing Quick Settings");
     }
 
     /// Show the grid again.
     fn close_editor(&self) {
         self.editor.set_visible(false);
         self.grid.set_visible(true);
-        self.edit_button.set_label("Edit");
-        self.edit_button
-            .update_property(&[gtk::accessible::Property::Label("Edit Quick Settings")]);
+        label_qs_button(&self.edit_button, "Edit", "Edit Quick Settings");
     }
 
     fn editor_row(self: &Rc<Self>, id: &str, title: &str) -> QsEditorRow {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let shown = gtk::CheckButton::with_label(title);
         shown.set_hexpand(true);
+        crate::ibus_property_menu::expose_toggle_action(&shown);
         row.append(&shown);
         {
             let (grid, id) = (Rc::downgrade(self), id.to_owned());
@@ -1880,8 +1885,8 @@ impl QsGrid {
             });
         }
         let move_button = |text: &str, label: String, direction: QsMove| {
-            let button = gtk::Button::with_label(text);
-            button.update_property(&[gtk::accessible::Property::Label(&label)]);
+            let button = gtk::Button::new();
+            label_qs_button(&button, text, &label);
             let (grid, id) = (Rc::downgrade(self), id.to_owned());
             button.connect_clicked(move |button| {
                 let Some(grid) = grid.upgrade() else { return };
@@ -2521,7 +2526,7 @@ fn quick_settings_popover(
     let dnd_tile = qs_tile("notifications-disabled-symbolic", "Do Not Disturb", None);
     let auto_rotate = qs_tile("rotation-allowed-symbolic", "Auto Rotate", None);
     // Tuna Desktop's scrolling layout (#1497): niri's strip of columns,
-    // `org.tuna.shell.strip enabled`, which the compositor follows live.
+    // `org.tuna.shell.wm layout-mode`, which the compositor follows live.
     let scrolling = qs_tile("view-dual-symbolic", "Scrolling", None);
     // GNOME 51's Keyboard toggle (status/backlight.js): its menu sets no
     // header and holds only the brightness slider or the level buttons.
@@ -2742,24 +2747,27 @@ fn quick_settings_popover(
     }
     // The Scrolling tile follows its key whoever changes it (Super+Shift+T
     // in the compositor, gsettings), like Dark Style.
-    match settings(STRIP_SCHEMA) {
-        Some(strip) => {
-            scrolling.button.set_active(strip.boolean("enabled"));
+    let layout = layout_mode::settings();
+    strip_position::wire(
+        &icons.strip_position,
+        settings(STRIP_SCHEMA).as_ref(),
+        layout.as_ref(),
+    );
+    match layout {
+        Some(layout) => {
+            scrolling.button.set_active(layout_mode::scrolling(&layout));
             {
                 let button = scrolling.button.clone();
-                strip.connect_changed(Some("enabled"), move |s, key| {
-                    button.set_active(s.boolean(key));
+                layout.connect_changed(Some(layout_mode::KEY), move |s, _| {
+                    button.set_active(layout_mode::scrolling(s));
                 });
             }
             scrolling.button.connect_toggled(move |t| {
-                if strip.boolean("enabled") != t.is_active() {
-                    let _ = strip.set_boolean("enabled", t.is_active());
-                }
+                layout_mode::set_scrolling(&layout, t.is_active());
             });
         }
         None => scrolling.present(false),
     }
-    strip_position::wire(&icons.strip_position, settings(STRIP_SCHEMA).as_ref());
     match settings(COLOR_SCHEMA) {
         Some(color) => {
             night
@@ -6697,6 +6705,26 @@ mod qs_grid_tests {
         window.destroy();
     }
 
+    /// Assistive technology operates a row's check box through its
+    /// exposed action, which hides the toggle and shows it again.
+    fn editor_check_boxes_toggle_through_their_accessible_action() {
+        let fixture = EditorFixture::new(&[("a", "A"), ("b", "B")]);
+        fixture.grid.open_editor();
+        let window = gtk::Window::builder().child(&fixture.grid.editor).build();
+        window.present();
+        let row = fixture.button("B", "Move up").parent().unwrap();
+        let check = row.first_child().and_downcast::<gtk::CheckButton>();
+        let check = check.unwrap();
+        for (shown, hidden) in [(false, "b"), (true, "")] {
+            check
+                .activate_action("property.toggle", None)
+                .expect("the check box exposes no toggle action");
+            assert_eq!(check.is_active(), shown);
+            assert_eq!(fixture.settings.strv("hidden").join(Some(",")), hidden);
+        }
+        window.destroy();
+    }
+
     /// Closing the panel leaves the editor: it opens on the toggles.
     fn closing_the_panel_leaves_the_editor() {
         let fixture = EditorFixture::new(&[("a", "A")]);
@@ -6732,6 +6760,7 @@ mod qs_grid_tests {
         editor_opens_with_every_menu_closed();
         a_toggle_leaving_the_grid_closes_its_menu();
         open_editor_follows_toggles_and_settings();
+        editor_check_boxes_toggle_through_their_accessible_action();
         closing_the_panel_leaves_the_editor();
         let panel = gtk::Popover::new();
         let grid = QsGrid::new(&panel, None);

@@ -21,7 +21,7 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, CenterFocusedColumn, FocusIndicator, ManagerInput, MosaicOverflow,
+    AxisStop, CenterFocusedColumn, FocusIndicator, LayoutMode, ManagerInput, MosaicOverflow,
     OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
     ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
     ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE, END_KEYCODE,
@@ -3297,6 +3297,232 @@ fn strip_layout_settings_apply_live_to_gap_presets_and_centering() {
     assert_eq!(overflow_centered.loc.x + overflow_centered.size.w / 2, 640);
 }
 
+/// Three 616px columns, left to right, in scroll mode with the first
+/// focused, the view at `offset` (its end is 632) and `focus` installed.
+fn hover_strip(offset: f64, focus: FocusPolicy) -> (ThreeFixture, [u64; 3]) {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let mut columns = [f.id_a, f.id_b, f.id_c];
+    columns.sort_by_key(|id| f.manager.geometry(*id).unwrap().loc.x);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
+    hover_view(&mut f, offset);
+    f.manager.set_focus_policy(focus);
+    (f, columns)
+}
+
+/// Put the strip view at `offset` without moving focus, and draw it there:
+/// the pointer hits what is drawn.
+fn hover_view(f: &mut ThreeFixture, offset: f64) {
+    let by = offset - f.manager.strip_offset();
+    f.manager.scroll_strip_view(&mut f.comp.state, by);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_offset(), offset);
+    assert_eq!(f.manager.strip_view(), offset);
+}
+
+fn hover(f: &mut ThreeFixture, x: f64, y: f64) {
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, y).into(), 1);
+}
+
+/// Focus and view, which a hover must change together or not at all.
+fn hover_state(f: &ThreeFixture) -> (Option<u64>, f64) {
+    (f.manager.model().focused(), f.manager.strip_offset())
+}
+
+// With the view at 100 the first column shows from -84 to 532, the second
+// (548 to 1164) is whole, and the third (from 1180) needs a scroll to 632:
+// 532 of the 1280px work area, 0.415625 of its width.
+const HOVER_WHOLE: (f64, f64) = (800.0, 400.0);
+const HOVER_CUT: (f64, f64) = (1230.0, 400.0);
+/// In the gap above the columns, on no window.
+const HOVER_GAP: (f64, f64) = (800.0, 40.0);
+
+#[test]
+fn strip_hover_never_focuses_in_click_mode() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Click));
+    f.manager.set_strip_hover_max_scroll(1.0);
+    for (x, y) in [HOVER_WHOLE, HOVER_CUT, HOVER_GAP] {
+        hover(&mut f, x, y);
+        assert_eq!(hover_state(&f), (Some(columns[0]), 100.0));
+    }
+}
+
+#[test]
+fn strip_hover_at_zero_focuses_only_whole_columns() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+    hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    // A click is never limited.
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+}
+
+#[test]
+fn strip_hover_limit_applies_live_on_the_next_entry() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 100.0));
+    f.manager.set_strip_hover_max_scroll(1.0);
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    assert_eq!(
+        hover_state(&f),
+        (Some(columns[0]), 100.0),
+        "changing the limit moves nothing by itself"
+    );
+    hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+}
+
+#[test]
+fn strip_hover_limit_compares_the_scroll_with_the_work_area_width() {
+    for (limit, focuses) in [
+        (0.415, false),
+        (0.416, true),
+        (f64::NAN, false),
+        (1.5, false),
+    ] {
+        let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+        f.manager.set_strip_hover_max_scroll(limit);
+        hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+        let expected = if focuses {
+            (Some(columns[2]), 632.0)
+        } else {
+            (Some(columns[0]), 100.0)
+        };
+        assert_eq!(hover_state(&f), expected, "limit {limit}");
+    }
+}
+
+#[test]
+fn strip_hover_limit_measures_the_centering_modes_target() {
+    // The second column is whole at 100, but centering it moves the view
+    // to 316: 216 of 1280, 0.16875.
+    for (limit, focuses) in [(0.0, false), (0.168, false), (0.169, true)] {
+        let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Sloppy));
+        f.manager.set_strip_preferences(
+            &mut f.comp.state,
+            16,
+            vec![0.5],
+            tuna_compositor::windows::CenterFocusedColumn::Always,
+        );
+        hover_view(&mut f, 100.0);
+        f.manager.set_strip_hover_max_scroll(limit);
+        hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+        let expected = if focuses {
+            (Some(columns[1]), 316.0)
+        } else {
+            (Some(columns[0]), 100.0)
+        };
+        assert_eq!(hover_state(&f), expected, "limit {limit}");
+    }
+}
+
+#[test]
+fn strip_view_scrolling_under_a_still_pointer_never_focuses() {
+    let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Sloppy));
+    f.manager.set_strip_hover_max_scroll(1.0);
+    hover(&mut f, 200.0, 400.0);
+    hover_view(&mut f, 632.0);
+    f.manager.repick_pointer_window(&mut f.comp.state);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 632.0));
+    // A re-delivered motion that goes nowhere is no hover either.
+    hover(&mut f, 200.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 632.0));
+    // The next real motion crosses into the column now beneath.
+    hover(&mut f, 201.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 632.0));
+}
+
+#[test]
+fn strip_pointer_rest_respects_the_scroll_limit() {
+    let (mut f, columns) = hover_strip(
+        100.0,
+        FocusPolicy {
+            mode: FocusMode::Sloppy,
+            ..FocusPolicy::default()
+        },
+    );
+    let rest = |f: &mut ThreeFixture| {
+        let due = f.manager.focus_deadline().expect("a rest check is queued");
+        f.manager.run_focus_timers(&mut f.comp.state, due);
+    };
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    rest(&mut f);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 100.0));
+    // The view moved the window from under the pointer before it rested.
+    hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+    hover_view(&mut f, 632.0);
+    rest(&mut f);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 632.0));
+    hover_view(&mut f, 100.0);
+    f.manager.set_strip_hover_max_scroll(0.416);
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 100.0), "not yet rested");
+    rest(&mut f);
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+}
+
+#[test]
+fn strip_sticky_focus_release_respects_the_scroll_limit_and_the_pointer() {
+    let (mut f, columns) = hover_strip(100.0, policy(FocusMode::Sloppy));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    hover(&mut f, HOVER_CUT.0, HOVER_CUT.1 + 60.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    // An activation scrolls another column under the still pointer: letting
+    // go of sticky focus must not go back to the column entered before.
+    f.manager.set_strip_hover_max_scroll(1.0);
+    hover(&mut f, 200.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[0]), 0.0));
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[2])));
+    assert_eq!(hover_state(&f), (Some(columns[2]), 632.0));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    hover(&mut f, 200.0, 460.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 632.0));
+}
+
+#[test]
+fn strip_mouse_mode_keeps_focus_over_gaps_and_swipes_hold_hover_focus() {
+    let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Mouse));
+    hover(&mut f, HOVER_WHOLE.0, HOVER_WHOLE.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
+    hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+    hover(&mut f, 200.0, 400.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 0.0));
+}
+
+#[test]
+fn strip_hover_on_a_modal_parent_is_limited_like_its_dialog() {
+    let (mut f, columns) = hover_strip(0.0, policy(FocusMode::Click));
+    let (dialog, _surface, _xdg, top) = map_strip_dialog(&mut f, "modal");
+    let qh = f.queue_a.handle();
+    let modal = f.client_a.dialogs.as_ref().unwrap();
+    modal.get_xdg_dialog(&top, &qh, ()).set_modal();
+    sync_three(&mut f);
+    assert!(f.manager.resize_window(dialog, 200, 200));
+    f.manager.reconcile(&mut f.comp.state);
+    // Alpha's column cut at the left edge by 100 px, or 0.078125.
+    assert_eq!(columns[0], f.id_a);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[1])));
+    hover_view(&mut f, 100.0);
+    f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+    assert_eq!(f.manager.window_at((20.0, 100.0).into()), Some(f.id_a));
+    hover(&mut f, 20.0, 100.0);
+    assert_eq!(hover_state(&f), (Some(columns[1]), 100.0));
+    f.manager.set_strip_hover_max_scroll(0.08);
+    hover(&mut f, HOVER_GAP.0, HOVER_GAP.1);
+    hover(&mut f, 20.0, 100.0);
+    assert_eq!(hover_state(&f), (Some(dialog), 0.0));
+}
+
 #[test]
 fn super_t_without_shift_does_not_toggle() {
     let mut f = layout_windows();
@@ -3348,6 +3574,8 @@ struct ThreeFixture {
     id_a: u64,
     id_b: u64,
     id_c: u64,
+    /// When `client_resize` last pressed.
+    press_time: u32,
 }
 
 fn three_windows() -> ThreeFixture {
@@ -3392,6 +3620,7 @@ fn three_windows() -> ThreeFixture {
         id_a,
         id_b,
         id_c,
+        press_time: 0,
     }
 }
 
@@ -4034,16 +4263,77 @@ fn super_shift_t_asks_for_the_mode_to_be_saved() {
     press(&mut f.manager, &mut f.comp, T_KEYCODE);
     release(&mut f.manager, &mut f.comp, T_KEYCODE);
     assert_eq!(f.manager.session_mode(), SessionMode::Scroll);
-    assert_eq!(f.manager.take_mode_writes(), vec![true]);
+    assert_eq!(f.manager.take_mode_writes(), vec![LayoutMode::Scrolling]);
     press(&mut f.manager, &mut f.comp, T_KEYCODE);
     release(&mut f.manager, &mut f.comp, T_KEYCODE);
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
-    assert_eq!(f.manager.take_mode_writes(), vec![false]);
+    assert_eq!(f.manager.take_mode_writes(), vec![LayoutMode::Windowed]);
     // Setting the mode directly (the key, read back) writes nothing.
     assert!(f.manager.set_scroll(&mut f.comp.state, true));
     assert!(f.manager.take_mode_writes().is_empty());
+}
+
+/// Super+Shift+T returns to the layout scrolling replaced (#2039).
+#[test]
+fn super_shift_t_returns_to_the_previous_layout() {
+    let mut f = three_windows();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    for previous in [LayoutMode::Mosaic, LayoutMode::Windowed] {
+        f.manager.set_layout_mode(&mut f.comp.state, previous);
+        assert_eq!(f.manager.layout_mode(), previous);
+        for expected in [LayoutMode::Scrolling, previous] {
+            press(&mut f.manager, &mut f.comp, T_KEYCODE);
+            release(&mut f.manager, &mut f.comp, T_KEYCODE);
+            f.manager.reconcile(&mut f.comp.state);
+            assert_eq!(f.manager.layout_mode(), expected);
+            assert_eq!(f.manager.previous_layout_mode(), previous);
+            assert_eq!(f.manager.take_mode_writes(), vec![expected]);
+            assert_eq!(
+                f.manager.mosaic_summary()["active"],
+                expected == LayoutMode::Mosaic
+            );
+        }
+    }
+    // Choosing a layout by the key leaves scrolling for that layout, not
+    // for the previous one.
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Mosaic);
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Scrolling);
+    f.manager
+        .set_layout_mode(&mut f.comp.state, LayoutMode::Windowed);
+    assert_eq!(f.manager.layout_mode(), LayoutMode::Windowed);
+    assert_eq!(f.manager.session_mode(), SessionMode::Gnome);
+    assert!(f.manager.take_mode_writes().is_empty());
+}
+
+/// The two `enabled` keys `layout-mode` replaced (#2039): scrolling wins
+/// when both were on, and Mosaic is then the layout to go back to.
+#[test]
+fn layout_mode_migrates_the_two_enabled_keys() {
+    use LayoutMode::{Mosaic, Scrolling, Windowed};
+    for (strip, mosaic, expected) in [
+        (None, None, None),
+        (Some(true), Some(true), Some((Scrolling, Mosaic))),
+        (Some(true), None, Some((Scrolling, Windowed))),
+        (Some(true), Some(false), Some((Scrolling, Windowed))),
+        (None, Some(true), Some((Mosaic, Mosaic))),
+        (Some(false), Some(true), Some((Mosaic, Mosaic))),
+        (Some(false), Some(false), Some((Windowed, Windowed))),
+    ] {
+        assert_eq!(
+            LayoutMode::migrate(strip, mosaic),
+            expected,
+            "strip {strip:?}, mosaic {mosaic:?}"
+        );
+    }
+    for mode in [Windowed, Mosaic, Scrolling] {
+        assert_eq!(LayoutMode::from_nick(mode.nick()), mode);
+    }
+    assert_eq!(LayoutMode::from_nick("bogus"), Windowed);
 }
 
 #[test]
@@ -7714,21 +8004,45 @@ fn client_of(f: &mut ThreeFixture, id: u64) -> &mut Client {
 }
 
 /// Press on `id`'s drawn window at `at` inside it, then ask its own client
-/// for an xdg resize from `edge` with that genuine press serial.
+/// for an xdg resize from `edge` with that genuine press serial. Each call
+/// presses a second after the last, too late for a double click.
 fn client_resize(
     f: &mut ThreeFixture,
     id: u64,
     at: (i32, i32),
     edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
 ) -> Point<f64, Logical> {
+    let time = f.press_time + 1000;
+    client_resize_at(f, id, at, edge, time)
+}
+
+/// [`client_resize`] with the press at `time`.
+fn client_resize_at(
+    f: &mut ThreeFixture,
+    id: u64,
+    at: (i32, i32),
+    edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
+    time: u32,
+) -> Point<f64, Logical> {
+    f.press_time = time;
     f.manager.set_motion_allowed(false);
     assert!(!f.manager.step_strip_view(0.0));
     let g = strip_drawn_geometry(&f.manager, id).unwrap();
     let pos: Point<f64, Logical> = (f64::from(g.loc.x + at.0), f64::from(g.loc.y + at.1)).into();
-    f.manager.pointer_motion(&mut f.comp.state, pos, 20);
+    f.manager.pointer_motion(&mut f.comp.state, pos, time);
     f.manager
-        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 21);
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, time);
     sync_three(f);
+    request_resize(f, id, edge);
+    pos
+}
+
+/// `id`'s client asks for a resize from `edge` with its last press serial.
+fn request_resize(
+    f: &mut ThreeFixture,
+    id: u64,
+    edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
+) {
     let client = client_of(f, id);
     let serial = client
         .pointer_press_serial
@@ -7740,7 +8054,6 @@ fn client_resize(
         .resize(client.seat.as_ref().unwrap(), serial, edge);
     sync_three(f);
     f.manager.reconcile(&mut f.comp.state);
-    pos
 }
 
 /// Ask `id`'s client for new xdg min/max sizes and let the strip see them.
@@ -8624,6 +8937,238 @@ fn strip_window_height_resize_inside_column_commits_and_cancels() {
     assert!(!f.manager.grab_active());
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 29);
+}
+
+/// A press at `time` whose client asks to resize from `edge`, and its
+/// release 20ms later. Whether the press started a resize.
+fn click_edge(
+    f: &mut ThreeFixture,
+    id: u64,
+    edge: wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge,
+    time: u32,
+) -> bool {
+    client_resize_at(f, id, (100, 100), edge, time);
+    let started = f.manager.grab_active();
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
+    assert!(!f.manager.grab_active(), "the release ends any resize");
+    started
+}
+
+type Rects3 = [smithay::utils::Rectangle<i32, Logical>; 3];
+
+/// A and B sharing a column after a drag took A's bottom edge down by
+/// 80px: the even split before it, then the uneven one.
+fn uneven_column() -> (ThreeFixture, Rects3, Rects3) {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let even = rects3(&f);
+    assert_eq!((even[0].size.h, even[1].size.h), (360, 360));
+    let id_a = f.id_a;
+    let pos = client_resize(&mut f, id_a, (100, 300), ResizeEdge::Bottom);
+    let time = f.press_time;
+    f.manager
+        .pointer_motion(&mut f.comp.state, (pos.x, pos.y + 80.0).into(), time + 10);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
+    let uneven = rects3(&f);
+    assert_eq!((uneven[0].size.h, uneven[1].size.h), (440, 280));
+    (f, even, uneven)
+}
+
+/// niri: a double click on a left or right resize edge toggles the
+/// column's full width.
+#[test]
+fn strip_double_click_on_a_side_edge_toggles_full_width() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = strip3();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    for (id, edge) in [(id_a, ResizeEdge::Right), (id_b, ResizeEdge::Left)] {
+        // The clock wraps between the presses of the second window.
+        let start: u32 = if id == id_a { 10_000 } else { u32::MAX - 100 };
+        assert_eq!(width_of(&f, id), 616);
+        assert!(click_edge(&mut f, id, edge, start));
+        assert_eq!(width_of(&f, id), 616);
+        let second = start.wrapping_add(400);
+        assert!(!click_edge(&mut f, id, edge, second), "no resize starts");
+        assert_eq!(width_of(&f, id), 1248);
+
+        // The third quick press is a first one again: it drags.
+        let pos = client_resize_at(&mut f, id, (100, 100), edge, second.wrapping_add(100));
+        assert!(f.manager.grab_active());
+        assert_eq!(width_of(&f, id), 1248);
+        f.manager
+            .pointer_motion(&mut f.comp.state, pos, second.wrapping_add(110));
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, second.wrapping_add(120));
+        // And a second double click gives the width back.
+        assert!(!click_edge(&mut f, id, edge, second.wrapping_add(200)));
+        assert_eq!(width_of(&f, id), 616);
+    }
+    // Both clients saw every press released.
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b] {
+        let pressed = client.pointer_buttons.iter().filter(|b| b.1).count();
+        assert_eq!((pressed, client.pointer_buttons.len()), (4, 8));
+    }
+}
+
+/// niri: a double click on a top or bottom resize edge resets the height,
+/// as Super+Ctrl+R; on a corner it toggles the full width too.
+#[test]
+fn strip_double_click_on_a_horizontal_edge_or_corner_resets_the_height() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    // A's top edge is the column's, which cannot be dragged.
+    for (edge, drags) in [(ResizeEdge::Bottom, true), (ResizeEdge::Top, false)] {
+        let (mut f, even, uneven) = uneven_column();
+        let id_a = f.id_a;
+        assert_eq!(click_edge(&mut f, id_a, edge, 10_000), drags);
+        assert_eq!(rects3(&f), uneven);
+        assert!(!click_edge(&mut f, id_a, edge, 10_200));
+        assert_eq!(rects3(&f), even);
+    }
+
+    let (mut f, even, _) = uneven_column();
+    let id_a = f.id_a;
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_000));
+    assert!(!click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_200));
+    let [a, b, _] = rects3(&f);
+    assert_eq!((a.size.w, b.size.w), (1248, 1248));
+    assert_eq!((a.size.h, b.size.h), (360, 360));
+
+    // Only the edge both presses share counts.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 20_000));
+    assert!(!click_edge(&mut f, id_a, ResizeEdge::Right, 20_200));
+    assert_eq!(rects3(&f), even);
+
+    // A lone window stays full height.
+    let id_c = f.id_c;
+    let c = f.manager.geometry(id_c).unwrap().size;
+    assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_000));
+    assert!(!click_edge(&mut f, id_c, ResizeEdge::Bottom, 30_200));
+    assert_eq!(f.manager.geometry(id_c).unwrap().size, c);
+}
+
+#[test]
+fn strip_presses_that_are_no_double_click_resize_normally() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let (mut f, _, uneven) = uneven_column();
+    let (id_a, id_b) = (f.id_a, f.id_b);
+    let sizes = |f: &ThreeFixture| rects3(f).map(|r| r.size);
+    let before = uneven.map(|r| r.size);
+    // Too late.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_000));
+    assert!(click_edge(&mut f, id_a, ResizeEdge::BottomRight, 10_401));
+    assert_eq!(sizes(&f), before);
+    // Another window.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Right, 20_000));
+    assert!(click_edge(&mut f, id_b, ResizeEdge::Right, 20_100));
+    assert_eq!(sizes(&f), before);
+    // No edge in common.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Right, 30_000));
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Bottom, 30_100));
+    assert_eq!(sizes(&f), before);
+
+    // One press asking twice is one click, and a double click's second
+    // request starts nothing either.
+    client_resize_at(&mut f, id_a, (100, 100), ResizeEdge::Top, 40_000);
+    request_resize(&mut f, id_a, ResizeEdge::Top);
+    assert_eq!(sizes(&f), before);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 40_020);
+    client_resize_at(&mut f, id_a, (100, 100), ResizeEdge::TopRight, 40_100);
+    assert_eq!(f.manager.geometry(id_a).unwrap().size.h, 360);
+    request_resize(&mut f, id_a, ResizeEdge::Right);
+    assert!(!f.manager.grab_active());
+    assert_eq!(width_of(&f, id_a), 616);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 40_120);
+
+    // The window menu's Resize (from the bottom right) is no click, even
+    // with a button held.
+    assert!(click_edge(&mut f, id_a, ResizeEdge::Right, 50_000));
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 50_100);
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id_a,
+        tuna_shell_control::WindowAction::Resize
+    ));
+    assert!(f.manager.grab_active());
+    assert_eq!(width_of(&f, id_a), 616);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 50_120);
+    assert!(!f.manager.grab_active());
+}
+
+#[test]
+fn gnome_mode_double_click_on_a_resize_edge_is_two_resizes() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    let mut f = three_windows();
+    let before = rects3(&f);
+    // C is on top. Its client asks from the same corner twice.
+    let g = before[2];
+    let pos: Point<f64, Logical> = (f64::from(g.loc.x + 100), f64::from(g.loc.y + 100)).into();
+    let id_c = f.id_c;
+    for time in [10_000, 10_100] {
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, true, time);
+        sync_three(&mut f);
+        request_resize(&mut f, id_c, ResizeEdge::BottomRight);
+        assert!(f.manager.grab_active());
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
+        assert!(!f.manager.grab_active());
+    }
+    assert_eq!(rects3(&f), before);
+}
+
+/// The same double click with GNOME's modifier resize, whose presses and
+/// releases never reach the client.
+#[test]
+fn strip_modifier_double_click_acts_on_the_pressed_edge() {
+    const BTN_MIDDLE: u32 = BTN_LEFT + 2;
+    let (mut f, even, _) = uneven_column();
+    sync_three(&mut f);
+    f.client_a.pointer_buttons.clear();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    // Whether a Super+middle click in the right or bottom third of A
+    // started a resize.
+    let click = |f: &mut ThreeFixture, right: bool, time: u32| {
+        assert!(!f.manager.step_strip_view(0.0));
+        let g = strip_drawn_geometry(&f.manager, f.id_a).unwrap();
+        let at = if right {
+            (g.loc.x + g.size.w - 40, g.loc.y + g.size.h / 2)
+        } else {
+            (g.loc.x + g.size.w / 2, g.loc.y + g.size.h - 30)
+        };
+        let pos: Point<f64, Logical> = (f64::from(at.0), f64::from(at.1)).into();
+        f.manager.pointer_motion(&mut f.comp.state, pos, time);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_MIDDLE, true, time);
+        let started = f.manager.grab_active();
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_MIDDLE, false, time + 20);
+        assert!(!f.manager.grab_active());
+        started
+    };
+    assert!(click(&mut f, true, 10_000));
+    assert!(!click(&mut f, true, 10_100));
+    assert_eq!(width_of(&f, f.id_a), 1248);
+    assert!(click(&mut f, true, 10_200), "a third press resizes");
+    assert!(!click(&mut f, true, 10_300));
+    assert_eq!(width_of(&f, f.id_a), 616);
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().size.h, 440);
+
+    assert!(click(&mut f, false, 20_000));
+    assert!(!click(&mut f, false, 20_100));
+    assert_eq!(rects3(&f), even);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    sync_three(&mut f);
+    assert!(f.client_a.pointer_buttons.is_empty(), "nothing leaked");
 }
 
 #[test]
@@ -11008,6 +11553,54 @@ fn mosaic_arranges_floating_windows_without_overlap() {
     assert_eq!(f.manager.mosaic_summary()["active"], false);
 }
 
+/// Mosaic (experiment, #2037): the least recently used window shrinks
+/// first. Focus alone resizes nothing; the next layout follows it. A
+/// dialog's use counts as its parent's.
+#[test]
+fn mosaic_shrinks_the_least_recently_used_window_first() {
+    let mut f = layout_windows();
+    let size = |f: &Fixture, id| {
+        let size = f.manager.geometry(id).unwrap().size;
+        (size.w, size.h)
+    };
+    assert!(f.manager.resize_window(f.id_a, 800, 600));
+    assert!(f.manager.resize_window(f.id_b, 800, 600));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
+    assert_eq!(size(&f, f.id_a), (800, 600), "{summary}");
+    assert_eq!(size(&f, f.id_b), (448, 312), "{summary}");
+
+    // Clicking the shrunk window does not resize it under the pointer.
+    let before = (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b)),
+        before
+    );
+
+    // The next layout, here for minimizing and restoring alpha, ranks the
+    // windows by their use since.
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(size(&f, f.id_b), (800, 600), "alone, it grows back");
+    // Focusing alpha restores it; a dialog of beta's is used after that.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let (dialog, _keep_alive) = open_beta_dialog(&mut f);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(size(&f, f.id_b), (800, 600));
+    assert_eq!(size(&f, f.id_a), (448, 312));
+}
+
 /// Mosaic (experiment, #1722): of two overflowing windows only one floats
 /// centred in front; the other is stashed along the bottom edge, and
 /// focusing it swaps them.
@@ -11099,12 +11692,9 @@ fn mosaic_holds_layout_while_a_window_covers_the_work_area() {
     assert_eq!(f.manager.mosaic_summary()["tiled"], tiled);
 }
 
-/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
-/// the parent, and a window moved to another output is arranged there.
-#[test]
-fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
-    use tuna_shell_control::{Direction, WindowAction};
-    let mut f = layout_windows();
+/// Map a dialog over beta: its window id, and the protocol objects that
+/// keep it open.
+fn open_beta_dialog(f: &mut Fixture) -> (u64, (WlSurface, XdgSurface, XdgToplevel)) {
     let qh = f.queue_b.handle();
     let surface = f
         .client_b
@@ -11126,7 +11716,6 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
     f.manager.reconcile(&mut f.comp.state);
     sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
-    let _keep_alive = (surface, dialog_xdg, dialog_top);
     let dialog = f
         .manager
         .model()
@@ -11134,6 +11723,16 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
         .find(|w| w.title == "dialog")
         .unwrap()
         .id;
+    (dialog, (surface, dialog_xdg, dialog_top))
+}
+
+/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
+/// the parent, and a window moved to another output is arranged there.
+#[test]
+fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    let (dialog, _keep_alive) = open_beta_dialog(&mut f);
     let parent_before = f.manager.geometry(f.id_b).unwrap().loc;
     let dialog_before = f.manager.geometry(dialog).unwrap().loc;
 
