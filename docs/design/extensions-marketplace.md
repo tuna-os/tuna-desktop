@@ -25,44 +25,62 @@ update, disable, remove and permission-review flows.
 - **Per-user install, no root,** in a store separate from hand-installed
   extensions.
 - **Nothing is granted by default or by an update.** The person approves
-  each capability and each sandbox exception. New ones need a new approval.
+  each capability, with the tray icons it may hide, and each sandbox
+  exception. New ones need a new approval.
 - **The sandbox is mandatory for marketplace extensions.** Today it is
-  opt-in and does not filter D-Bus, so
+  opt-in and leaves D-Bus, non-TCP traffic, signals and more unfiltered, so
   [several gaps](#containment-gaps-to-close-first) block the first release.
 
 ## Prerequisites
 
-No marketplace code starts until both have landed:
+No marketplace code starts until both have landed. One has:
 
-1. **The extension broker, spek 005.** API v1 is its first slice. Moving the
-   broker out of the shell
+1. **The extension broker, spek 005: outstanding.** API v1 is its first
+   slice. Moving the broker out of the shell
    ([ADR 0014](../adr/0014-extension-broker-process.md)) and the applet
    contract ([ADR 0012](../adr/0012-out-of-process-panel-applet-contract.md))
    still await an owner decision. Roadmap
    [decision gate 6](../roadmap.md#global-decision-gates) must also pass.
 2. **The Extensions & Tweaks panel,
-   [#1573](https://github.com/tuna-os/tuna-desktop/issues/1573).** The
-   marketplace is a page of that window, not a second app, and shares its
-   list of capabilities, faults and logs.
+   [#1573](https://github.com/tuna-os/tuna-desktop/issues/1573): met.** It
+   was completed on 2026-12-20. `tuna-extensions`
+   (`crates/shell-gtk/src/extensions_app.rs`) lists, configures and enables
+   extensions and revokes their capabilities. The marketplace is a page of
+   that window, not a second app, and shares its list of capabilities,
+   faults and logs.
 
-After that, implementation stays `tier/later`.
+Once spek 005 has landed too, implementation stays `tier/later`.
 
 ### Containment gaps to close first
 
 API v1 was designed for extensions the image ships or the user installs by
 hand. These facts about the current code are acceptable there and not for
-code offered to everyone:
+code offered to everyone. The rows marked † were confirmed on 2026-12-22 by
+running a probe under the current rules with an empty `[sandbox]` table
+(Landlock ABI 11):
 
 | Today | Why it blocks | Needed |
 |---|---|---|
 | A manifest without `[sandbox]` runs unconfined | It has the user's files and network | Marketplace extensions are always confined; a missing table means the default deny |
-| On a kernel without full Landlock support the extension still runs | The prompt would promise limits that are not enforced | Refuse to launch when a required rule cannot be applied |
-| Unix-socket connects, the session bus included, are not filtered | An extension could ask the user's systemd to start an unconfined process, which escapes the sandbox, or reach the keyring and other apps | A filtering bus proxy with an allowlist of names, and no other socket reachable |
+| On a kernel without full Landlock support the extension still runs | The prompt would promise limits that are not enforced | Refuse to launch when any containment listed in this table cannot be applied, not only the rules the code has today |
+| Only TCP is filtered. UDP †, which carries DNS and QUIC, is not, and neither is any other socket type | An extension with no network approval can still send data out | A private network namespace, with a mediated path that opens only approved ports, and a seccomp allow-list of socket families and types. Landlock's own UDP rules (ABI 10) cover UDP alone |
+| Unix-socket connects, the session bus and abstract sockets † included, are not filtered | An extension could ask the user's systemd to start an unconfined process, which escapes the sandbox, or reach the keyring and other apps | A filtering bus proxy with an allowlist of names, and no other socket reachable, by path or abstract name |
+| Signals, priorities and resource limits of the user's other processes are not protected † | An extension can kill, slow or starve the shell, the compositor or any app | A private PID namespace, so other processes cannot be named. Landlock's signal scope (ABI 6) covers signals alone |
+| File metadata is not protected: `chmod`, timestamps and extended attributes can be changed on files the extension cannot open † | It can expose private files to other accounts, or break them | A private mount namespace that holds only the permitted paths, with read-only ones mounted read-only. Landlock has no rule for this |
+| All of `/dev` and `/proc` is readable: terminals in `/dev/pts`, other apps' files in `/dev/shm`, and the command lines of other processes † | It can read what is typed in a terminal, and secrets in shared memory or arguments | A minimal private `/dev`, a `/proc` that shows only its own processes, and a private IPC namespace |
+| No system-call filter | Kernel keyrings, nested user namespaces and rarely used kernel interfaces stay reachable | A seccomp filter that denies them |
 | Settings are reachable through dconf | An extension could enable itself or change its own grants in `org.tuna.shell.extensions` | Private per-extension settings storage; no access to the shared database |
 | `revoked-capabilities` is a deny-list: whatever the manifest declares and the user has not revoked is granted | An update that adds a capability would get it silently | An allow-list of approved grants for marketplace extensions |
 | The resource scope is skipped, with a log line, when the user manager is unavailable | Memory, task and CPU limits would be missing | Refuse to launch without the scope |
+| The extension is moved into its scope after it has started | A child it forks first stays outside the limits, and outside what a revocation stops | Create the scope first and start the extension inside it |
+| `[settings]` may name any schema, the system's included | The Extensions window could offer a system setting under a misleading title | The schema must come from the package, with an id that starts with the extension's id |
 
-Closing them belongs to spek 005 follow-ups, each with its own issue and
+The table lists what is known today and is not a proof of completeness.
+The namespaces recommended above deny whole classes of access, so prefer
+them to adding one rule per finding. The independent review before release
+starts from this table and looks for what it misses.
+
+Closing the gaps belongs to spek 005 follow-ups, each with its own issue and
 security review.
 
 ## Goals and non-goals
@@ -97,8 +115,10 @@ With option A:
 
 - **Submission.** A publisher opens a pull request with a source
   repository, a pinned commit, a build recipe and the manifest. Reviewers
-  check the source, the need for each capability and sandbox exception,
-  the licence, and the name and icon for impersonation.
+  check the source, the need for each capability, tray rule and sandbox
+  exception, the licence, and the name and icon for impersonation. They
+  refuse a tray rule that matches more than the app it replaces, such as
+  one that names only a shared runtime like `python3` or `electron`.
 - **Build.** The catalogue's CI builds the package from the pinned commit.
   Publishers do not upload binaries, so the reviewed source is what ships.
   Builds run without signing keys and with network limited to pinned
@@ -108,8 +128,8 @@ With option A:
   never reassigned, even after its extension is removed. A change of
   publisher is shown to users as a permission change is.
 - **Index.** One file with, per extension: id, name, summary, publisher,
-  source URL, licence, declared capabilities and sandbox exceptions, API
-  version, architectures, release number, package hash and size, and
+  source URL, licence, declared capabilities, `[[supersedes-tray-item]]`
+  rules and sandbox exceptions, API version, architectures, release number, package hash and size, and
   status ([revocation](#revocation)). The version belongs here, not in the
   manifest, whose parser rejects unknown keys on older shells.
 - **Privacy.** The client downloads the whole index and searches locally.
@@ -164,12 +184,20 @@ In this order, stopping at the first failure and changing nothing:
 4. The archive: regular files and directories only. Links, device nodes,
    absolute paths, `..`, duplicate names, set-id bits, and file counts or
    unpacked sizes over the limit are refused.
-5. The manifest: it parses with the shell's own parser, and its id,
-   capabilities and sandbox exceptions equal the signed entry's. The
-   prompt therefore shows what will be enforced.
+5. The manifest: it parses with the shell's own parser, and its id, name,
+   API version, capabilities, `[[supersedes-tray-item]]` rules and sandbox
+   exceptions equal the signed entry's. The prompt therefore shows what
+   will be enforced.
+6. The files the manifest names: `exec` is a relative path, without `..`,
+   to an executable regular file inside the package. Today's parser accepts
+   any absolute path, even in a user manifest, so this is a new rule for
+   the *marketplace* origin. Without it a package could launch, and be
+   granted, a program that the hash check does not cover. The settings
+   schema and pictures must be inside the package too.
 
-The shell or broker checks the installed files against the signed hashes
-again before each launch. That detects corruption and partial writes. It
+Before each launch the shell or broker checks every installed file, `exec`
+included, against hashes recorded from the verified package, and repeats
+checks 5 and 6. That detects corruption and partial writes. It
 does not stop another process of the same user
 ([threat model](#untrusted-code-threat-model)).
 
@@ -182,7 +210,8 @@ is no "install anyway" for a failed check.
 A compressed tar archive with the manifest, the executable, icons,
 pictures, a settings schema and the licence text. It has no install
 scripts or hooks. Icon names must start with the extension's id, so one
-package cannot supply another's icon.
+package cannot supply another's icon. The settings schema's id must start
+with the extension's id for the same reason.
 
 ## Install location
 
@@ -218,15 +247,17 @@ With option A:
 Installing does not run anything. Before the first launch the Extensions
 window shows one prompt for that extension:
 
-> **Turn On "Syncthing Status"?**
+> **Turn On "Example Backup"?**
 > By Example Publisher (example.org) · reviewed · source code
 >
 > **It will be able to**
 > - Add a toggle to Quick Settings
 > - Send notifications
+> - Hide the tray icons it replaces: any icon from the program
+>   `example-backup`
 >
 > **It also asks for access to**
-> - Read files in `~/.config/syncthing`
+> - Read files in `~/Documents/Backups`
 > - Connect to network port 8384 on any computer
 >
 > Cancel · Turn On
@@ -236,6 +267,12 @@ Rules:
 - **One line per item,** in the words of `Capability::describe`
   (`crates/extension/src/capability.rs`), never the publisher's. A
   publisher's reason may appear below, marked as theirs.
+- **Tray icons are named.** The `supersede-tray-items` line lists every
+  `[[supersedes-tray-item]]` rule: the program, item id or title it
+  matches, and the names of the icons it would hide now. The rules are
+  part of the grant, not a detail of it. The fixed text alone, "Hide the
+  tray icons it replaces", does not tell a person that a VPN or security
+  tool's icon is among them.
 - **Each line has its own switch.** An extension already keeps running when
   a declared capability is refused. Turning off a sandbox exception may
   break it; the prompt says so.
@@ -243,11 +280,9 @@ Rules:
   are enforced.** Landlock filters TCP by port, not by host, so the prompt
   must not claim "only this computer" unless a stricter mechanism enforces
   it.
-- **Some exceptions are never offered.** The client refuses write access
-  to places that lead to running code (autostart, systemd units, shell
-  startup files, `~/.local/bin`) and any access to credentials (keyrings,
-  SSH and GPG keys, browser profiles). It refuses a parent of any of them
-  too, so the whole home directory is never available.
+- **Some exceptions are never offered.** What can be asked for is an
+  [allow-list](#what-an-exception-may-cover), checked by the client, the
+  catalogue and the broker.
 - **Cancel is the default,** and closing the window is Cancel. The prompt
   belongs to the Extensions window and opens only from a person's action,
   so an extension cannot raise it.
@@ -260,9 +295,57 @@ Rules:
 - **Accessible.** Every line and switch is keyboard-reachable, named, and
   read in order by a screen reader.
 
-The approval is stored as an exact list with the release it was given for.
+The approval is stored as an exact list with the release it was given for:
+capabilities, each tray rule with all its fields, and sandbox exceptions.
 The broker launches with the intersection of that list and the manifest,
-minus anything revoked. With no valid record it launches nothing.
+minus anything revoked. A tray rule counts only when it equals an approved
+one, because dropping a field makes a rule match more. With no valid record
+the broker launches nothing.
+
+If a shell update makes an existing capability allow more, such as a new
+`decorate-shell` anchor, approvals given before it do not cover the
+addition.
+
+### What an exception may cover
+
+A list of forbidden places is easy to leave incomplete, so the
+recommendation is an allow-list. Everything outside it is refused.
+
+| Access | May be requested |
+|---|---|
+| Write | A named folder inside Documents, Downloads, Music, Pictures or Videos. The extension's private directories need no request |
+| Read | The same, and a named file or folder elsewhere that reviewers have agreed holds no credentials |
+| Network | Named TCP ports |
+| D-Bus | Named services that cannot start programs, change permissions or return secrets |
+
+Paths are resolved again at each launch. A symbolic link inside the home
+directory, a parent of an allowed place, or a content folder that is
+configured to be the home directory itself is refused.
+
+These examples show what the allow-list must keep out. They are **not
+exhaustive**, and are test cases, not the rule:
+
+- **Writes that lead to unconfined code:**
+  - `$XDG_DATA_HOME/tuna/extensions/`: a manifest there without `[sandbox]`
+    runs unconfined, and replacing a running extension's executable
+    restarts it.
+  - `$XDG_RUNTIME_DIR/tuna-extension-dev/`, where `tuna-extensions dev`
+    registers programs. A bare executable is launched with no sandbox.
+  - The marketplace store and its records.
+  - `$XDG_DATA_HOME/dbus-1/services/`, `$XDG_DATA_HOME/applications/`, and
+    autostart entries and systemd units under `$XDG_CONFIG_HOME` and
+    `$XDG_DATA_HOME`.
+  - `~/.config/environment.d/`, shell startup files, `~/.local/bin`, and
+    the configuration of editors and other programs that can run commands.
+- **Reads of credentials:** keyrings, SSH and GPG keys, browser profiles,
+  and application settings that hold tokens.
+- **D-Bus names that escape the sandbox:** the systemd user manager, the
+  Flatpak session helper, the secret service, and Tuna's own control
+  interfaces.
+
+The allow-list covers writes to files a person may later run or open, such
+as a script in Documents. The prompt says that the extension can change
+the files in that folder.
 
 ## Updates and revocation
 
@@ -274,8 +357,10 @@ minus anything revoked. With no valid record it launches nothing.
 - **Recommended default:** install an update automatically when it asks for
   nothing new. The alternatives are to ask for every update, or to only
   notify. A setting offers manual updates in any case.
-- **An update that adds a capability or sandbox exception, widens one, or
-  changes publisher waits.** The installed release keeps running and the
+- **An update that adds or widens a capability or sandbox exception, adds
+  or changes a tray rule, or changes publisher waits.** An update that
+  keeps `supersede-tray-items` but hides one more icon is asking for
+  something new. The installed release keeps running and the
   row shows "Update needs approval" with only the differences.
 - An update passes every check above, is unpacked beside the old release,
   and becomes active when the install record changes. Only that extension
@@ -334,8 +419,8 @@ pictures, mirrors and the network.
 
 | Threat | Defence | What remains |
 |---|---|---|
-| A malicious extension reads files or sends data out | Mandatory sandbox, no network or home access by default, D-Bus allowlist, per-item consent | It can misuse what the user approved. File access plus network access means the data can leave; the prompt warns about that pair |
-| Sandbox escape through a service on the session bus | Bus proxy; no other reachable sockets | Bugs in allowed services and in the kernel |
+| A malicious extension reads files, terminals or shared memory, or sends data out | Mandatory sandbox with no home access and no socket of any type by default, private `/dev` and `/proc`, D-Bus allowlist, per-item consent. Today's sandbox does not provide all of this ([gaps](#containment-gaps-to-close-first)) | It can misuse what the user approved. File access plus network access means the data can leave; the prompt warns about that pair |
+| Sandbox escape through a service on the session bus | Bus proxy; no other reachable sockets; no write access to places that lead to running code | Bugs in allowed services and in the kernel |
 | A good extension turns bad (sold, or its publisher is compromised) | Every release is reviewed and built from source; new permissions and publisher changes need approval; revocation | Harm within existing grants until it is noticed |
 | Malicious dependency or build | Pinned dependencies, builds without keys, provenance | Malice in reviewed source that reviewers miss |
 | Tampered download, mirror or network | Signed hashes and sizes | None beyond denial of service |
@@ -345,6 +430,8 @@ pictures, mirrors and the network.
 | Impersonation by name, icon or notification | Proven id, review, publisher in the prompt, shell-owned prompt text, contributions named after their extension | Look-alikes that pass review |
 | Malicious archive or picture | Verified before unpacking, strict archive rules, parsing outside the shell without privileges | Parser bugs, inside an unprivileged process |
 | Crash, hang, flood or resource use | The broker's limits, restart budget, quarantine and safe mode; the resource scope | Brief load up to the limits |
+| It kills or starves other processes, or changes permissions on files it cannot open | Private PID and mount namespaces | Kernel bugs; damage inside folders approved for writing |
+| It hides another app's tray icon, such as a VPN or security tool's | Tray rules are reviewed, signed, named in the prompt and part of the approval | A program can give its icon a misleading id or title, so a rule may hide more than its author meant |
 | Consent fatigue | No prompt for what is always denied; updates show only differences; reviewers reject unneeded requests | People may still approve too much |
 | The extension widens its own rights | It cannot write the store, records, settings or manifest | Kernel or broker bugs |
 
@@ -371,23 +458,43 @@ requires:
    leave the installed state unchanged.
 3. An interruption at every step of an install or update leaves a working
    old or new release.
-4. A probe extension cannot read the home directory, open a network
-   connection, start an unconfined process over D-Bus, write its own
-   grants, or launch where a required sandbox rule is missing.
-5. No capability or exception is in effect without a matching approval,
-   including after an update that adds one.
+4. A probe extension with no approved exceptions, and any child it starts,
+   cannot:
+   - read the home directory, a terminal in `/dev/pts`, another app's file
+     in `/dev/shm`, or another process's command line;
+   - send or receive over TCP, UDP (DNS and QUIC included), raw or any
+     other non-TCP socket, or connect to a Unix socket that was not
+     granted, abstract ones included;
+   - signal another process, or change its priority or limits;
+   - change the mode, timestamps or extended attributes of a file outside
+     its private directories;
+   - start an unconfined process over D-Bus, write its own grants, or leave
+     its resource scope;
+   - launch where any required containment is missing.
+
+   Each denial is paired with a control run outside the sandbox that
+   succeeds, so a broken probe cannot pass.
+5. No capability, tray rule or exception is in effect without a matching
+   approval, including after an update that adds one or that changes only a
+   tray rule.
 6. A `revoked` status stops a running extension and its children within the
    bound, and it stays off after a new login.
 7. The prompt passes keyboard and screen-reader checks.
-8. The metadata, archive and index parsers have fuzz targets.
+8. A package is refused when its `exec` is absolute, contains `..`, or is
+   not an executable regular file inside it; when its tray rules differ
+   from the signed entry; or when its settings schema is not its own.
+9. Every example in
+   [what an exception may cover](#what-an-exception-may-cover), each parent
+   of one, and a symbolic link to one, is refused.
+10. The metadata, archive and index parsers have fuzz targets.
 
 Before a public release, an independent security review covers the client,
 the sandbox and the key ceremony.
 
 ## Delivery order
 
-Each step is its own issue, filed after the
-[prerequisites](#prerequisites) land:
+Each step is its own issue, filed after the outstanding
+[prerequisite](#prerequisites), spek 005, lands:
 
 1. Close the containment gaps and add the *marketplace* origin and grant
    allow-list.
@@ -412,5 +519,8 @@ a way to revoke is not a supported state.
 | Who reviews, and how fast a revocation is handled | Two reviewers per release; a published contact and response target |
 | Install location | A per-user store (A) |
 | Update default | Automatic when nothing new is requested |
+| Process containment | Private mount, PID, IPC and network namespaces plus seccomp, with Landlock kept as a second layer. Whether to use `bwrap`, as Flatpak does, or our own launcher is open |
+| How approved ports work from a private network namespace | A small proxy that opens only approved ports; it could also enforce the host, which Landlock cannot |
+| Which places an exception may cover | The allow-list above, not a list of forbidden places |
 | D-Bus filter | `xdg-dbus-proxy`, as Flatpak uses, before writing our own |
 | Settings storage for confined extensions | A private keyfile per extension; how the Extensions window edits it is open |

@@ -351,9 +351,21 @@ in-tree extensions, Power Status and Syncthing are confined
 - On an older kernel the extension still runs with whatever the ABI
   offers, and `supervisor::Launched::sandbox` reports "not sandboxed" or
   the missing part.
-- **Not filtered:** Unix-socket connects, including the session bus and a
-  daemon's local socket. An extension can still reach any service whose
-  socket it can open.
+- **Not filtered:**
+  - Unix-socket connects, including the session bus and a daemon's local
+    socket. An extension can still reach any service whose socket it can
+    open.
+  - UDP and every other non-TCP socket, so a confined extension can still
+    send data out.
+  - Signals to the user's other processes, and changes to their priority
+    and resource limits.
+  - `chmod`, timestamps and extended attributes, even on files the
+    extension cannot open.
+  - Reads under `/dev` and `/proc`, which include the user's terminals,
+    `/dev/shm` and other processes' command lines.
+
+  These gaps must close before extensions are offered to everyone
+  ([marketplace design](design/extensions-marketplace.md#containment-gaps-to-close-first)).
 
 - **cgroup scope:** after spawning, the shell moves the extension into a
   transient user scope `app-tuna-ext-<escaped id>-<pid>.scope` in

@@ -350,8 +350,8 @@ Design proposals, not yet decisions:
 - [design/extensions-marketplace.md](design/extensions-marketplace.md) —
   finding, installing and updating Tuna extensions from a signed
   catalogue: verification, permission prompts, revocation and the
-  untrusted-code threat model (#1574). Proposed; waits for spek 005 and
-  #1573.
+  untrusted-code threat model (#1574). Proposed; waits for spek 005
+  (its other prerequisite, #1573, is met).
 
 ## Releases
 
