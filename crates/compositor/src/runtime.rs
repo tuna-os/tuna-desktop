@@ -3888,7 +3888,7 @@ impl Runtime {
                     // popover's own surface, not the window's.
                     "popups": self.manager.surface_of(w.id).map(|s| {
                         let origin = crate::popup::surface_origin(&s, w.geometry.loc);
-                        crate::popup::placed_popups(&s, origin, true).iter().map(|p| {
+                        crate::popup::reported_popups(&s, origin, true).iter().map(|p| {
                             let size = crate::windows::buffer_size(&p.surface);
                             serde_json::json!({
                                 "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],
@@ -3975,7 +3975,7 @@ impl Runtime {
                         // Its mapped xdg popups (the date menu, menus,
                         // popovers), bottom to top, in the global space,
                         // each with its own committed blur region.
-                        "popups": crate::popup::placed_popups(surface, (*x, *y).into(), false)
+                        "popups": crate::popup::reported_popups(surface, (*x, *y).into(), false)
                             .iter()
                             .map(|p| serde_json::json!({
                                 "rect": [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h],

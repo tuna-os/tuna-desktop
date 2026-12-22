@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use smithay::input::keyboard::xkb;
 
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
-use smithay::utils::{Logical, Point};
+use smithay::utils::{Logical, Point, Rectangle};
 use tuna_compositor::motion_coalesce::MotionCoalescer;
 use tuna_compositor::windows::{ManagerInput, WindowManager};
 use tuna_compositor::TestCompositor;
@@ -674,6 +674,17 @@ fn popover_caret_reaches_the_bridge_globally(scale: f64) {
         ime.client.ime_rectangles.last().copied(),
         Some((origin.x + 5, origin.y + 6, 1, 15)),
         "the caret is the popover's origin plus its surface-local rectangle"
+    );
+    // The bridge's candidate popup is tracked there too but shows nothing:
+    // the state report lists only the popover.
+    let (toplevel, _) = manager.visible_windows().remove(0);
+    let root = toplevel.toplevel().unwrap().wl_surface().clone();
+    let placed = tuna_compositor::popup::placed_popups(&root, window, true);
+    assert!(placed.iter().any(|p| p.rect.is_empty()));
+    let reported = tuna_compositor::popup::reported_popups(&root, window, true);
+    assert_eq!(
+        reported.iter().map(|p| p.rect).collect::<Vec<_>>(),
+        [Rectangle::new(origin, (100, 50).into())]
     );
 }
 
