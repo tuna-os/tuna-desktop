@@ -811,26 +811,37 @@ fn group_has_no_live_members(group: u32, deadline: Instant) -> io::Result<bool> 
             }
             Err(error) => return Err(error),
         };
-        if bytes.len() > 4096 {
-            return Err(invalid());
-        }
-        // A process name can contain arbitrary bytes. Only the kernel's ASCII
-        // state/PPID/PGRP tail matters; unrelated names cannot poison retirement.
-        let end = bytes
-            .iter()
-            .rposition(|byte| *byte == b')')
-            .ok_or_else(invalid)?;
-        let tail = std::str::from_utf8(&bytes[end + 1..]).map_err(|_| invalid())?;
-        let fields: Vec<_> = tail.split_whitespace().take(3).collect();
-        if fields.len() != 3 {
-            return Err(invalid());
-        }
-        let pgrp: u32 = fields[2].parse().map_err(|_| invalid())?;
-        if pgrp == group && !matches!(fields[0], "Z" | "X") {
+        if stat_shows_live_member(&bytes, group)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+/// Whether one `/proc/<pid>/stat` body is a live member of process group
+/// `group`. A body that cannot be understood is an error, never "gone".
+fn stat_shows_live_member(bytes: &[u8], group: u32) -> io::Result<bool> {
+    if bytes.len() > 4096 {
+        return Err(invalid());
+    }
+    // A process name can contain arbitrary bytes. Only the kernel's ASCII
+    // state/PPID/PGRP tail matters; unrelated names cannot poison retirement.
+    let end = bytes
+        .iter()
+        .rposition(|byte| *byte == b')')
+        .ok_or_else(invalid)?;
+    let tail = std::str::from_utf8(&bytes[end + 1..]).map_err(|_| invalid())?;
+    let fields: Vec<_> = tail.split_whitespace().take(3).collect();
+    if fields.len() != 3 {
+        return Err(invalid());
+    }
+    // The kernel (fs/proc/array.c, do_task_stat) prints group -1 for a task
+    // that was released between the open and this read: like ESRCH from the
+    // read itself, it is gone. Any process on the system can be caught there.
+    if fields[2] == "-1" {
+        return Ok(false);
+    }
+    let pgrp: u32 = fields[2].parse().map_err(|_| invalid())?;
+    Ok(pgrp == group && !matches!(fields[0], "Z" | "X"))
 }
 pub(crate) fn valid_answers(styles: &[Style], answers: &[Answer]) -> bool {
     !styles.is_empty()
@@ -1147,6 +1158,29 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
+
+    #[test]
+    fn a_process_released_mid_read_neither_holds_nor_poisons_the_group() {
+        let live = |stat: &str| stat_shows_live_member(stat.as_bytes(), 42);
+        // Verbatim shape of a task released between open and read.
+        assert!(!live("77 (true) X 0 -1 -1 0 -1 4228108 0 0").unwrap());
+        assert!(live("42 (helper) S 7 42 42 0 -1").unwrap());
+        assert!(live("43 (a) Z 1 -1) R 42 42 42 0 -1").unwrap());
+        for gone in ["42 (helper) Z 7 42 42", "42 (helper) X 7 42 42"] {
+            assert!(!live(gone).unwrap());
+        }
+        assert!(!live("9 (other) S 7 9 9").unwrap());
+        // Anything else unreadable still refuses to certify retirement.
+        for odd in [
+            "",
+            "42 helper S 7 42",
+            "42 (helper) S 7",
+            "42 (h) S 7 -2",
+            "42 (h) S 7 x",
+        ] {
+            assert!(live(odd).is_err(), "{odd:?}");
+        }
+    }
 
     fn await_cancelable_poll(tid: libc::c_long) {
         let deadline = Instant::now() + Duration::from_secs(2);
