@@ -585,60 +585,54 @@ class Workflow(unittest.TestCase):
             self.assertFalse(passes('true', result), result)
         self.assertFalse(passes('true', 'success', core_apps_leg='failure'))
         self.assertFalse(passes('true', 'success', core_apps_image='cancelled'))
-        self.assertTrue(passes('true', 'success', captive_portal_report='failure'))
+        self.assertTrue(passes('true', 'success', sound_feedback_report='failure'))
 
-    def test_report_only_matrix_covers_every_report_only_gate(self):
-        job = self.jobs['captive-portal-report']
-        self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
-        self.assertIs(job['strategy']['fail-fast'], False)
-        self.assertEqual(job['strategy']['matrix'], {'include': [
-            {'report': 'captive-portal', 'gate': 'V-CAPTIVE-PORTAL'},
-            {'report': 'sound-feedback', 'gate': 'V-SOUND-FEEDBACK'}]})
-        self.assertEqual(tuple(entry['gate'] for entry in job['strategy']['matrix']['include']),
-                         vm_shell_gates.REPORT_ONLY_GATES)
+    def test_sound_feedback_report_covers_every_report_only_gate(self):
+        job = self.jobs['sound-feedback-report']
+        self.assertEqual(job['name'], 'sound-feedback-report (report-only)')
         step = self.step(job, 'Report gate result')
-        self.assertEqual(step['env'], {'REPORT': '${{ matrix.report }}', 'GATE': '${{ matrix.gate }}'})
+        self.assertEqual(step['env'], {'REPORT': 'sound-feedback', 'GATE': 'V-SOUND-FEEDBACK'})
+        self.assertEqual((step['env']['GATE'],), vm_shell_gates.REPORT_ONLY_GATES)
         self.assertNotIn('${{', step['run'])
 
-    def test_captive_portal_report_handles_pass_fail_and_invalid_results(self):
-        job = self.jobs['captive-portal-report']
+    def test_sound_feedback_report_handles_pass_fail_and_invalid_results(self):
+        job = self.jobs['sound-feedback-report']
         step = self.step(job, 'Report gate result')
         download = next(step['with'] for step in job['steps'] if 'download-artifact' in step.get('uses', ''))
         self.assertEqual(download['name'], 'marlin-vm')
+        report, gate = step['env']['REPORT'], step['env']['GATE']
 
-        for entry in job['strategy']['matrix']['include']:
-            report, gate = entry['report'], entry['gate']
-            with self.subTest(report=report), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                gates_dir = root / download['path'] / 'download/shell-gates'
-                gates_dir.mkdir(parents=True)
-                # Another gate's passing result must never stand in for this one's.
-                (gates_dir / 'other-result.json').write_text('{"passed": true}')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gates_dir = root / download['path'] / 'download/shell-gates'
+            gates_dir.mkdir(parents=True)
+            # Another gate's passing result must never stand in for this one's.
+            (gates_dir / 'other-result.json').write_text('{"passed": true}')
 
-                def run_report(content=None, evidence=None):
-                    for name, text in ((f'{report}-result.json', content), (f'{report}.json', evidence)):
-                        (gates_dir / name).unlink(missing_ok=True)
-                        if text is not None:
-                            (gates_dir / name).write_text(text)
-                    return subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
-                                          env={**os.environ, 'REPORT': report, 'GATE': gate},
-                                          capture_output=True, text=True, timeout=30)
+            def run_report(content=None, evidence=None):
+                for name, text in ((f'{report}-result.json', content), (f'{report}.json', evidence)):
+                    (gates_dir / name).unlink(missing_ok=True)
+                    if text is not None:
+                        (gates_dir / name).write_text(text)
+                return subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']], cwd=root,
+                                      env={**os.environ, **step['env']},
+                                      capture_output=True, text=True, timeout=30)
 
-                cases = (
-                    (json.dumps({'passed': True, 'detail': 'it worked'}), 0, 'PASS it worked'),
-                    (json.dumps({'passed': False, 'detail': 'it broke'}), 1, 'FAIL it broke'),
-                    ('{not json', 1, 'FAIL could not read result:'),
-                    (None, 1, 'FAIL result file missing'),
-                )
-                for content, status, verdict in cases:
-                    # Evidence is only printed: absent or malformed, the verdict stands.
-                    for evidence in (None, '{"peak": 4242}', '{broken evidence'):
-                        with self.subTest(content=content, evidence=evidence):
-                            ran = run_report(content, evidence)
-                            self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
-                            self.assertIn(f'{gate} (report-only): {verdict}', ran.stdout)
-                            if evidence is not None:
-                                self.assertIn(evidence, ran.stdout)
+            cases = (
+                (json.dumps({'passed': True, 'detail': 'it worked'}), 0, 'PASS it worked'),
+                (json.dumps({'passed': False, 'detail': 'it broke'}), 1, 'FAIL it broke'),
+                ('{not json', 1, 'FAIL could not read result:'),
+                (None, 1, 'FAIL result file missing'),
+            )
+            for content, status, verdict in cases:
+                # Evidence is only printed: absent or malformed, the verdict stands.
+                for evidence in (None, '{"peak": 4242}', '{broken evidence'):
+                    with self.subTest(content=content, evidence=evidence):
+                        ran = run_report(content, evidence)
+                        self.assertEqual(ran.returncode, status, ran.stdout + ran.stderr)
+                        self.assertIn(f'{gate} (report-only): {verdict}', ran.stdout)
+                        if evidence is not None:
+                            self.assertIn(evidence, ran.stdout)
 
 
 if __name__ == '__main__':

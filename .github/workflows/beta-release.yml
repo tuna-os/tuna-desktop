@@ -170,6 +170,7 @@ jobs:
         with:
           name: beta-release-deb
           path: dist/*.deb
+          compression-level: 0
           if-no-files-found: error
           retention-days: 30
 

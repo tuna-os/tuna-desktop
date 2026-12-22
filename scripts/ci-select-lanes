@@ -162,7 +162,11 @@ CODE_OWNED = [
     ("crates/compositor/src/color_manager/*", ["hotplug"]),
     ("crates/compositor/src/session_lock.rs", ["hotplug"]),
     ("crates/compositor/src/screencast.rs", ["hotplug"]),
-    ("crates/compositor/src/mutter.rs", ["hotplug"]),
+    # V-PORTAL52-SCREENCAST: a cast through xdg-desktop-portal-gnome 52,
+    # which only portal-security runs (#1636).
+    ("crates/compositor/src/mutter.rs", ["hotplug", "portal-security"]),
+    ("scripts/lib/tuna-portal-capture-client.py", ["portal-security"]),
+    ("scripts/lib/tuna-pipewire-dump.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -493,7 +497,8 @@ OWNED = [
     ("crates/compositor/src/color_manager/*", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
     ("crates/compositor/src/color_*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
-    ("crates/compositor/src/screencast.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
+    ("crates/compositor/src/screencast.rs",
+     ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug", "portal-security"]),
     ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
@@ -679,7 +684,7 @@ WORKFLOW_JOB_LANE = {
     "core-apps-image": "marlin-vm",
     "core-apps-leg": "marlin-vm",
     "native-core-apps": "marlin-vm",
-    "captive-portal-report": "marlin-vm",
+    "sound-feedback-report": "marlin-vm",
     # Runs when drm-smoke is selected (its `if`).
     "colour-native": "drm-smoke",
 }

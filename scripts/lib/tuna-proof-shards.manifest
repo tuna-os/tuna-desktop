@@ -548,6 +548,8 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-FPRINT-MAXTRIES
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-HYGIENE
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-MULTISTEP
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-NO-PRINTS
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD
+gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SMARTCARD-REMOVED
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-curtain/assertions.txt	LOCK-CURTAIN
 gtk-shell	lock-idle-frames/assertions.txt	LOCK-IDLE-FRAMES

@@ -1213,7 +1213,7 @@ impl ScreenCast {
 
     #[zbus(property)]
     fn version(&self) -> i32 {
-        4
+        5
     }
 }
 
@@ -1525,6 +1525,17 @@ impl Stream {
         Ok(())
     }
 
+    /// The stream's PipeWire node (API version 5, GNOME 52): `node-id` (u)
+    /// and `node-serial` (t), its `object.serial`, which unlike the id is
+    /// never reused.
+    #[zbus(signal, name = "PipeWireStreamAddedV2")]
+    async fn pipe_wire_stream_added_v2(
+        ctxt: &SignalEmitter<'_>,
+        properties: HashMap<&str, Variant<'_>>,
+    ) -> zbus::Result<()>;
+
+    /// Deprecated since API version 5, for clients that know no V2
+    /// (xdg-desktop-portal-gnome 51).
     #[zbus(signal)]
     pub async fn pipe_wire_stream_added(ctxt: &SignalEmitter<'_>, node_id: u32)
         -> zbus::Result<()>;
@@ -1539,7 +1550,7 @@ impl Stream {
 
 impl Stream {
     /// Hand the stream to the event loop once (mutter's
-    /// `meta_screen_cast_stream_start`). Its PipeWireStreamAdded goes to
+    /// `meta_screen_cast_stream_start`). Its PipeWireStreamAdded* go to
     /// the session's peer only, as mutter's `on_stream_ready` sends it.
     fn begin(&self, emitter: &SignalEmitter<'_>) -> fdo::Result<()> {
         let owner = zbus::names::BusName::try_from(self.owner.clone())
@@ -1625,11 +1636,20 @@ pub struct CastSignals {
 }
 
 impl CastSignals {
-    /// Announce the stream's PipeWire node.
-    pub fn stream_added(&self, node_id: u32) {
+    /// Announce the stream's PipeWire node, by V2 first: a client of both
+    /// signals then has the serial when the id arrives. (Mutter 52 sends
+    /// them the other way round; the clients of either listen to one.)
+    pub fn stream_added(&self, node_id: u32, node_serial: u64) {
         let stream = self.stream.clone();
-        self.queue
-            .emit(async move { Stream::pipe_wire_stream_added(&stream, node_id).await });
+        self.queue.emit(async move {
+            let properties = HashMap::from([
+                ("node-id", Variant::from(node_id)),
+                ("node-serial", Variant::from(node_serial)),
+            ]);
+            let v2 = Stream::pipe_wire_stream_added_v2(&stream, properties).await;
+            Stream::pipe_wire_stream_added(&stream, node_id).await?;
+            v2
+        });
     }
 
     /// Tell the session's client it ended; the signal goes out on the
@@ -3442,13 +3462,8 @@ mod tests {
         }
     }
 
-    /// Mutter's meta-stream-monitor.c `on_monitors_changed`: a monitor
-    /// stream survives a mode switch that keeps its logical rect, and
-    /// when its monitor is unplugged `meta_stream_stop` ends it and the
-    /// session sends `Closed` (once) over a real peer-to-peer link.
-    /// Window casts and area casts on the unplugged monitor stay.
-    #[test]
-    fn monitor_casts_stop_when_their_monitor_is_unplugged() {
+    /// A real D-Bus link without a bus: (service side, client side).
+    fn peer_to_peer() -> (zbus::Connection, zbus::Connection) {
         let (server_end, client_end) = std::os::unix::net::UnixStream::pair().unwrap();
         let server = std::thread::spawn(move || {
             zbus::block_on(
@@ -3465,7 +3480,71 @@ mod tests {
                 .build(),
         )
         .unwrap();
-        let server = server.join().unwrap();
+        (server.join().unwrap(), client)
+    }
+
+    /// mutter !5467 (GNOME 52, API version 5): a stream's node is announced
+    /// with its never-reused PipeWire serial, which is all
+    /// xdg-desktop-portal-gnome 52 listens for, and with the deprecated
+    /// id-only signal xdg-desktop-portal-gnome 51 listens for.
+    #[test]
+    fn a_stream_announces_its_node_serial_then_the_deprecated_node_id() {
+        use futures_lite::StreamExt as _;
+        let (server, client) = peer_to_peer();
+        let mut messages = zbus::MessageStream::from(&client);
+        CastSignals {
+            stream: SignalEmitter::new(&server, "/org/gnome/Mutter/ScreenCast/Stream/u9").unwrap(),
+            queue: crate::dbus_signals::SignalQueue::new("cast-test-signals"),
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+        // A serial past u32, which a truncating payload would lose.
+        .stream_added(99, 4_294_967_398);
+
+        let mut next = || zbus::block_on(messages.next()).unwrap().unwrap();
+        let v2 = next();
+        assert_eq!(
+            v2.header().member().unwrap().as_str(),
+            "PipeWireStreamAddedV2"
+        );
+        assert_eq!(v2.body().signature().to_string(), "a{sv}");
+        let properties: HashMap<String, OwnedVariant> = v2.body().deserialize().unwrap();
+        assert_eq!(properties.len(), 2, "{properties:?}");
+        assert_eq!(u32::try_from(&properties["node-id"]).unwrap(), 99);
+        assert_eq!(
+            u64::try_from(&properties["node-serial"]).unwrap(),
+            4_294_967_398
+        );
+        let v1 = next();
+        assert_eq!(
+            v1.header().member().unwrap().as_str(),
+            "PipeWireStreamAdded"
+        );
+        assert_eq!(v1.body().deserialize::<u32>().unwrap(), 99);
+
+        // The version by which clients know V2 comes.
+        let (to_loop, _from_dbus) = calloop::channel::channel();
+        let screencast = ScreenCast {
+            remote: Default::default(),
+            authority: Default::default(),
+            sessions: Default::default(),
+            outputs: Default::default(),
+            windows: Default::default(),
+            to_loop,
+            signals: crate::dbus_signals::SignalQueue::new("cast-test-signals"),
+            next_id: Default::default(),
+            scan: Default::default(),
+        };
+        assert_eq!(screencast.version(), 5);
+    }
+
+    /// Mutter's meta-stream-monitor.c `on_monitors_changed`: a monitor
+    /// stream survives a mode switch that keeps its logical rect, and
+    /// when its monitor is unplugged `meta_stream_stop` ends it and the
+    /// session sends `Closed` (once) over a real peer-to-peer link.
+    /// Window casts and area casts on the unplugged monitor stay.
+    #[test]
+    fn monitor_casts_stop_when_their_monitor_is_unplugged() {
+        let (server, client) = peer_to_peer();
         let mut messages = zbus::MessageStream::from(&client);
         let queue = crate::dbus_signals::SignalQueue::new("cast-test-signals");
         let signals = |stream: u64| CastSignals {
@@ -3549,7 +3628,7 @@ mod tests {
         assert_eq!(under_area.connector, "eDP-1");
         // Closing the session again (Stop, revocation) sends nothing.
         b_session.session_closed(1);
-        signals(9).stream_added(99);
+        signals(9).stream_added(99, 4_294_967_398);
 
         let mut seen: Vec<(String, String)> = Vec::new();
         while seen.last().map(|(member, _)| member.as_str()) != Some("PipeWireStreamAdded") {
@@ -3569,6 +3648,10 @@ mod tests {
                 (
                     "Closed".to_string(),
                     "/org/gnome/Mutter/ScreenCast/Session/u1".to_string()
+                ),
+                (
+                    "PipeWireStreamAddedV2".to_string(),
+                    "/org/gnome/Mutter/ScreenCast/Stream/u9".to_string()
                 ),
                 (
                     "PipeWireStreamAdded".to_string(),

@@ -413,6 +413,7 @@ jobs:
       - run: python3 scripts/lib/vm-boot-tests.py
       - run: python3 scripts/lib/try-tuna-desktop-tests.py
       - run: python3 scripts/lib/ci-runner-guard-tests.py
+      - run: python3 scripts/lib/ci-artifact-compression-tests.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
@@ -749,12 +750,14 @@ jobs:
         with:
           name: legacy-upgrade-mechanisms
           path: upgrade-artifacts/legacy-upgrade-results.tar.gz
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tuna-deb
           path: package-artifacts/
+          compression-level: 0
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # The installed proof's companion fixtures, built once beside the
       # package and installed by every journey shard.
@@ -1840,12 +1843,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
-      # Multi-step and fingerprint lock authentication (#366, P-LK-02): the
-      # nested session with a pam_wrapper password + OTP stack and a mock
-      # fprintd on a private system bus, driven through real X11 input.
+      # Multi-step, fingerprint and smart-card lock authentication (#366,
+      # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
+      # a mock fprintd on a private system bus and an emulated pam_sss and
+      # card (ADR 0008), driven through real X11 input.
       # Uploaded with gtk-shell-artifacts; the parity ledger reads its
       # assertions.txt.
-      - name: Prove multi-step and fingerprint lock authentication
+      - name: Prove multi-step, fingerprint and smart-card lock authentication
         if: matrix.shard == 2
         run: |
           shellcheck -x scripts/tuna-lock-auth-proof
@@ -2770,7 +2774,7 @@ jobs:
           name: tuna-arch
           path: ${{ runner.temp }}/portal-package
       - run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends podman zstd shellcheck
-      - run: shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh
+      - run: shellcheck scripts/tuna-portal-security tests/portal-reference/run.sh tests/portal-reference/settings-run.sh tests/portal-reference/global-shortcuts-run.sh tests/portal-reference/backgrounds-run.sh tests/portal-reference/slideshow-run.sh tests/portal-reference/svg-run.sh tests/portal-reference/gnome52-screencast-run.sh
       - run: python3 scripts/lib/tuna-portal-artifact-tests.py
       - run: python3 scripts/lib/tuna-gtk3-portal-evidence-tests.py
       - run: python3 scripts/lib/tuna-svg-resource-tests.py
@@ -3012,6 +3016,7 @@ jobs:
         with:
           name: tuna-arch
           path: arch-artifacts/
+          compression-level: 0
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Artifact zips drop file modes; the colour image admits the overlay's
       # executables as built (test -x), so carry the makepkg output as a tar.
@@ -3860,20 +3865,12 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
-  captive-portal-report:
-    name: ${{ matrix.report }}-report (report-only)
+  sound-feedback-report:
+    name: sound-feedback-report (report-only)
     needs: [select-lanes, marlin-vm]
     if: ${{ !cancelled() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.marlin-vm.result != 'skipped' }}
     runs-on: *runner-light
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - report: captive-portal
-            gate: V-CAPTIVE-PORTAL
-          - report: sound-feedback
-            gate: V-SOUND-FEEDBACK
     permissions:
       contents: read
     steps:
@@ -3884,8 +3881,8 @@ jobs:
           if-no-artifact-found: ignore
       - name: Report gate result
         env:
-          REPORT: ${{ matrix.report }}
-          GATE: ${{ matrix.gate }}
+          REPORT: sound-feedback
+          GATE: V-SOUND-FEEDBACK
         run: |
           mkdir -p report-artifact
           result_file=$(find report-artifact -type f -path "*/shell-gates/$REPORT-result.json" -print -quit)
@@ -4357,6 +4354,7 @@ jobs:
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
             --assertions ledger-in/portal-security/assertions.txt \
+            --assertions ledger-in/portal-security/gnome52-screencast/assertions.txt \
             --assertions ledger-in/blur-parity/assertions.txt \
             --assertions ledger-in/session-restore-gtk/assertions.txt \
             "${core[@]}"
@@ -4505,16 +4503,15 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    # The captive-portal-report job key covers both report-only gates,
-    # V-CAPTIVE-PORTAL and V-SOUND-FEEDBACK, so its result is ignored below.
-    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    # sound-feedback-report is report-only until V-SOUND-FEEDBACK is promoted.
+    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, sound-feedback-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(to_entries[] | select(.key != "sound-feedback-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset
