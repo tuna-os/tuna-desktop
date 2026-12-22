@@ -263,6 +263,50 @@ while [ ! -s "$HISTORY_FILE" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.5; do
 [ -s "$HISTORY_FILE" ] || fail G-WELLBEING-BEDTIME "real-clock history did not resume"
 pass G-WELLBEING-BEDTIME "controlled clock covers entering, warning, reaching and leaving bedtime, combined with a daily limit"
 
+# Parental session limits are exposed through the live wellbeing consumer,
+# without connecting this slice to authentication or logind Unlock.
+parental_deadline=$(( $(date +%s) + 120 ))
+parental_start_mark="$(log_mark)"
+printf '%s\n' "$parental_deadline" >"$TUNA_MALCONTENT_TIMER_STUB.tmp"
+mv "$TUNA_MALCONTENT_TIMER_STUB.tmp" "$TUNA_MALCONTENT_TIMER_STUB"
+wellbeing_clock "$((parental_deadline - 61))"
+log_wait "$parental_start_mark" "parental state Active unlock_allowed=true" 15 ||
+    fail G-WELLBEING-PARENTAL "the live shell did not consume the Malcontent estimate"
+if tail -c +"$((parental_start_mark + 1))" "$LOG" | grep -q "parental-limit notice .* Time is almost up"; then
+    fail G-WELLBEING-PARENTAL "the parental warning fired before crossing 60 seconds"
+fi
+
+parental_warning_mark="$(log_mark)"
+wellbeing_clock "$((parental_deadline - 59))"
+log_wait "$parental_warning_mark" "parental-limit notice .* urgency=high: Time is almost up" 15 ||
+    fail G-WELLBEING-PARENTAL "crossing the 60-second threshold did not post the warning"
+PARENTAL_NOTICE_ID="$(tail -c +"$((parental_warning_mark + 1))" "$LOG" |
+    sed -n 's/.*wellbeing: parental-limit notice \([0-9]*\) posted urgency=high: Time is almost up$/\1/p' | head -n1)"
+[ -n "$PARENTAL_NOTICE_ID" ] || fail G-WELLBEING-PARENTAL "the warning was not a high-urgency notice"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wellbeing-parental-warning.json" 20 ||
+    fail G-WELLBEING-PARENTAL "warning accessibility dump failed"
+showing "$ARTIFACTS/a11y-wellbeing-parental-warning.json" "Time is almost up" ||
+    fail G-WELLBEING-PARENTAL "the warning was not shown in the live shell"
+
+parental_reach_mark="$(log_mark)"
+wellbeing_clock "$parental_deadline"
+log_wait "$parental_reach_mark" "parental state ParentalLimitReached unlock_allowed=false" 15 ||
+    fail G-WELLBEING-PARENTAL "the live source did not enter its hard-locked state"
+log_wait "$parental_reach_mark" "parental-limit notice $PARENTAL_NOTICE_ID updated urgency=high: Session time limit reached" 15 ||
+    fail G-WELLBEING-PARENTAL "reaching the deadline did not update the warning notice"
+
+parental_extension=$((parental_deadline + 10000000))
+parental_extend_mark="$(log_mark)"
+printf '%s\n' "$parental_extension" >"$TUNA_MALCONTENT_TIMER_STUB.tmp"
+mv "$TUNA_MALCONTENT_TIMER_STUB.tmp" "$TUNA_MALCONTENT_TIMER_STUB"
+wellbeing_clock "$((parental_deadline + 1))"
+log_wait "$parental_extend_mark" "parental state Active unlock_allowed=true" 15 ||
+    fail G-WELLBEING-PARENTAL "the estimated-time extension did not clear the hard lock"
+log_wait "$parental_extend_mark" "parental notice $PARENTAL_NOTICE_ID removed" 15 ||
+    fail G-WELLBEING-PARENTAL "the extension did not remove the reached notice"
+wellbeing_clock_real
+pass G-WELLBEING-PARENTAL "the live shell warns across 60 seconds, reaches the parental hard-lock state, and clears it on a timer extension"
+
 # Break reminders with correct timing: a 10 s eyesight interval shows the
 # OSD countdown, then the due notice; an idle user takes the break (fade
 # request) and finishing it plays the complete sound.

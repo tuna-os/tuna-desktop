@@ -286,6 +286,11 @@ impl<T> Default for SizeChanges<T> {
 }
 
 impl<T> SizeChanges<T> {
+    pub fn clear(&mut self) {
+        self.requests.clear();
+        self.entries.clear();
+    }
+
     /// Whether a request or a running change still names window `id`.
     pub fn holds(&self, id: u64) -> bool {
         self.entries.contains_key(&id) || self.requests.iter().any(|r| r.id == id)

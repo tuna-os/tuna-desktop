@@ -22,7 +22,10 @@ use smithay::backend::renderer::{
     utils::with_renderer_surface_state,
     Renderer,
 };
-use tuna_compositor::{buffer_upload::upload_committed, TestCompositor};
+use tuna_compositor::{
+    buffer_upload::{invalidate_tree, restore_released, upload_committed},
+    TestCompositor,
+};
 use wayland_client::{
     protocol::{
         wl_buffer::{self, WlBuffer},
@@ -56,6 +59,7 @@ struct Client {
     xdg_base: Option<XdgWmBase>,
     shm: Option<WlShm>,
     configured: bool,
+    configures: u32,
     synced: bool,
     /// `wl_buffer.release` events per buffer, by the index it was created with.
     releases: Vec<u32>,
@@ -104,6 +108,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for Client {
         if let LayerEvent::Configure { serial, .. } = event {
             layer.ack_configure(serial);
             state.configured = true;
+            state.configures += 1;
         }
     }
 }
@@ -120,6 +125,7 @@ impl Dispatch<XdgSurface, ()> for Client {
         if let xdg_surface::Event::Configure { serial } = event {
             surface.ack_configure(serial);
             state.configured = true;
+            state.configures += 1;
         }
     }
 }
@@ -549,4 +555,189 @@ fn a_toplevel_and_its_subsurface_get_their_buffers_back_once_uploaded() {
         1,
         "the subsurface's old pool stayed open",
     );
+}
+
+/// Map a toplevel that commits `buffer`, and return its server surface.
+fn mapped_toplevel(
+    s: &mut Session,
+    surface: &WlSurface,
+    buffer: &ShmBuffer,
+) -> smithay::reexports::wayland_server::protocol::wl_surface::WlSurface {
+    let mut manager = s.comp.window_manager();
+    let xdg = s
+        .client
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(surface, &s.qh, ());
+    let _toplevel = xdg.get_toplevel(&s.qh, ());
+    surface.commit();
+    s.roundtrip();
+    manager.reconcile(&mut s.comp.state);
+    s.pump(|c| c.configured);
+    surface.attach(Some(&buffer.buffer), 0, 0);
+    surface.commit();
+    s.roundtrip();
+    s.comp.state.toplevels()[0].wl_surface().clone()
+}
+
+/// A GPU reset (#1639) loses the texture of a buffer that already went back
+/// to its client: it is read again, and the client is asked to draw.
+#[test]
+fn a_released_buffer_is_read_again_after_a_reset_and_its_client_asked_to_draw() {
+    let mut s = Session::new(false);
+    let surface = s.surface();
+    let buffer = s.buffer(64, 32);
+    let server = mapped_toplevel(&mut s, &surface, &buffer);
+
+    // Not uploaded, so not released: the buffer is still the compositor's.
+    let mut released = Vec::new();
+    invalidate_tree(&server, &mut released);
+    assert!(released.is_empty());
+
+    s.upload();
+    assert_eq!(s.releases(&buffer), 1);
+    let configures = s.client.configures;
+
+    invalidate_tree(&server, &mut released);
+    invalidate_tree(&server, &mut released);
+    assert_eq!(released, std::slice::from_ref(&server));
+    assert!(!has_texture(&server));
+
+    let blank = restore_released(&mut DummyRenderer, &s.comp.state, &released);
+    assert_eq!(blank, 0);
+    assert!(has_texture(&server));
+    s.roundtrip();
+    assert_eq!(s.client.configures, configures + 1);
+}
+
+/// The client destroyed the released buffer and freed its memory, as it may:
+/// a read would end in a protocol error against it. The surface is reported
+/// blank, and the client lives on and is asked to draw.
+#[test]
+fn a_released_and_destroyed_buffer_is_not_read_after_a_reset() {
+    let mut s = Session::new(false);
+    let surface = s.surface();
+    let buffer = s.buffer(64, 32);
+    let server = mapped_toplevel(&mut s, &surface, &buffer);
+    s.upload();
+    buffer.buffer.destroy();
+    buffer.pool.destroy();
+    s.roundtrip();
+    buffer.file.set_len(0).unwrap();
+    let configures = s.client.configures;
+
+    let mut released = Vec::new();
+    invalidate_tree(&server, &mut released);
+    let blank = restore_released(&mut DummyRenderer, &s.comp.state, &released);
+    assert_eq!(blank, 1);
+    // Nor by the draw path, which imports whatever has no texture.
+    let drawn = smithay::backend::renderer::utils::import_surface_tree(&mut DummyRenderer, &server);
+    assert!(drawn.is_ok());
+    assert!(!has_texture(&server));
+    s.roundtrip();
+    assert_eq!(s.client.configures, configures + 1);
+
+    let next = s.buffer(64, 32);
+    surface.attach(Some(&next.buffer), 0, 0);
+    surface.commit();
+    s.upload();
+    assert!(has_texture(&server));
+}
+
+/// The lock screen's and the shell's layer surfaces are asked to draw like
+/// windows are.
+#[test]
+fn a_layer_surface_is_asked_to_draw_after_a_reset() {
+    let mut s = Session::new(true);
+    let surface = s.surface();
+    let layer = s.client.layer_shell.as_ref().unwrap().get_layer_surface(
+        &surface,
+        None,
+        Layer::Top,
+        tuna_shell_control::OVERVIEW_NAMESPACE.into(),
+        &s.qh,
+        (),
+    );
+    layer.set_size(64, 32);
+    surface.commit();
+    s.pump(|c| c.configured);
+    let buffer = s.buffer(64, 32);
+    surface.attach(Some(&buffer.buffer), 0, 0);
+    surface.commit();
+    s.upload();
+    let server = s.comp.state.layer_surfaces()[0].wl_surface().clone();
+    let configures = s.client.configures;
+
+    let mut released = Vec::new();
+    invalidate_tree(&server, &mut released);
+    restore_released(&mut DummyRenderer, &s.comp.state, &released);
+    s.roundtrip();
+    assert_eq!(s.client.configures, configures + 1);
+}
+
+/// What the client was drawing when the reset came may be read. Its next
+/// commit replaces all of it, although it damages a corner only.
+#[test]
+fn a_torn_read_after_a_reset_lasts_until_the_next_commit() {
+    use smithay::backend::{
+        allocator::Fourcc,
+        egl::{native::EGLSurfacelessDisplay, EGLContext, EGLDisplay},
+        renderer::{
+            gles::{GlesRenderer, GlesTexture},
+            ExportMem,
+        },
+    };
+    use std::os::unix::fs::FileExt;
+    let renderer = || {
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.ok()?;
+        let context = EGLContext::new(&display).ok()?;
+        unsafe { GlesRenderer::new(context) }.ok()
+    };
+    let (Some(mut old), Some(mut new)) = (renderer(), renderer()) else {
+        eprintln!("skipped: no surfaceless EGL");
+        return;
+    };
+    let pixels = |renderer: &mut GlesRenderer, surface: &_| -> Vec<u8> {
+        let texture = with_renderer_surface_state(surface, |state| {
+            state.texture::<GlesTexture>(renderer.context_id()).cloned()
+        })
+        .flatten()
+        .expect("a texture");
+        let copy = renderer
+            .copy_texture(
+                &texture,
+                smithay::utils::Rectangle::from_size((4, 4).into()),
+                Fourcc::Abgr8888,
+            )
+            .unwrap();
+        renderer.map_texture(&copy).unwrap().to_vec()
+    };
+
+    let mut s = Session::new(false);
+    let surface = s.surface();
+    let buffer = s.buffer(4, 4);
+    buffer.file.write_all_at(&[0x11; 64], 0).unwrap();
+    let server = mapped_toplevel(&mut s, &surface, &buffer);
+    upload_committed(&mut old, &mut s.comp.state);
+    s.roundtrip();
+    assert_eq!(s.releases(&buffer), 1);
+    assert_eq!(pixels(&mut old, &server), [0x11; 64]);
+
+    // Half drawn when the reset comes.
+    buffer.file.write_all_at(&[0xee; 32], 0).unwrap();
+    let mut released = Vec::new();
+    invalidate_tree(&server, &mut released);
+    assert_eq!(restore_released(&mut new, &s.comp.state, &released), 0);
+    assert_eq!(pixels(&mut new, &server)[..32], [0xee; 32]);
+
+    // The client drops that frame for another one.
+    let next = s.buffer(4, 4);
+    next.file.write_all_at(&[0x11; 64], 0).unwrap();
+    surface.attach(Some(&next.buffer), 0, 0);
+    surface.damage_buffer(3, 3, 1, 1);
+    surface.commit();
+    s.roundtrip();
+    upload_committed(&mut new, &mut s.comp.state);
+    assert_eq!(pixels(&mut new, &server), [0x11; 64]);
 }
