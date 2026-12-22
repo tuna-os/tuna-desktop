@@ -210,7 +210,8 @@ class Selection(unittest.TestCase):
         # runs it against the installed package.
         self.assertEqual(pr("scripts/tuna-gtk-shell-proof"), ["journey", "gtk-shell"])
         # G-VISUAL-BELL, G-X11-BELL, G-XSETTINGS-SOUNDS, G-QS-VOLUME-FEEDBACK
-        # (#353) are sourced into it, with their pixel reader.
+        # (#353) and G-SOUND-ALERT-THEME (#1733) are sourced into it, with
+        # their pixel reader.
         for path in ("scripts/lib/tuna-sound-alerts-proof.sh", "scripts/lib/tuna-bell-pixels.py"):
             self.assertEqual(pr(path), ["journey", "gtk-shell"], path)
         # G-OSK-* live in the OSK proof the gtk-shell job runs.
