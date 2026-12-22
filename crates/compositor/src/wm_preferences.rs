@@ -47,6 +47,7 @@ const KEY_CENTER_FOCUSED_COLUMN: &str = "center-focused-column";
 const KEY_STRIP_GAPS: &str = "gaps";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
+const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
 /// Tuna Desktop's Mosaic experiment (`share/glib-2.0/schemas`); its
 /// `enabled` key shares the strip's name, so the watch filter covers it.
 pub(crate) const MOSAIC_SCHEMA: &str = "org.tuna.shell.mosaic";
@@ -121,6 +122,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) preset_column_widths: Option<Vec<f64>>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
+    /// `focus-follows-mouse-max-scroll`; `None` when the schema lacks it.
+    pub(crate) focus_follows_mouse_max_scroll: Option<f64>,
 }
 
 #[derive(Clone, Copy)]
@@ -556,6 +559,8 @@ struct GioReader {
     strip_presets: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
+    /// Whether `strip` has `focus-follows-mouse-max-scroll` (a double).
+    strip_hover_max_scroll: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `enabled`.
@@ -684,6 +689,10 @@ impl GioReader {
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
+        self.strip_hover_max_scroll = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, "d")])
+            });
         self.a11y = a11y
             .filter(|schema| schema_matches(schema, &[(KEY_HIGH_CONTRAST, "b")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -732,6 +741,7 @@ impl GioReader {
             strip_gaps: false,
             strip_presets: false,
             strip_default_width: false,
+            strip_hover_max_scroll: false,
             a11y: None,
             mosaic: None,
             mosaic_overflow: false,
@@ -772,6 +782,11 @@ impl NativeReader for GioReader {
                 strip
                     .set_double(KEY_DEFAULT_COLUMN_WIDTH, 0.0)
                     .expect("set the default-column-width fixture");
+            }
+            if self.strip_hover_max_scroll {
+                strip
+                    .set_double(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL, 0.25)
+                    .expect("set the focus-follows-mouse-max-scroll fixture");
             }
         } else {
             self.wm.set_string(KEY_FOCUS_MODE, "sloppy").unwrap();
@@ -899,6 +914,16 @@ impl NativeReader for GioReader {
                     Some(
                         strip
                             .value(KEY_DEFAULT_COLUMN_WIDTH)
+                            .get::<f64>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                focus_follows_mouse_max_scroll: if self.strip_hover_max_scroll {
+                    Some(
+                        strip
+                            .value(KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL)
                             .get::<f64>()
                             .ok_or_else(error)?,
                     )
@@ -1097,6 +1122,7 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='default-column-width' type='d'><range min='0.0' max='1.0'/><default>0.5</default></key>\
+        <key name='focus-follows-mouse-max-scroll' type='d'><range min='0.0' max='1.0'/><default>0.0</default></key>\
         </schema>";
 
     const MOSAIC_XML: &str = "<enum id='org.tuna.shell.MosaicOverflow'>\
@@ -1241,6 +1267,13 @@ mod tests {
                 .and_then(|strip| strip.default_column_width),
             Some(0.5)
         );
+        assert_eq!(
+            first
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.focus_follows_mouse_max_scroll),
+            Some(0.0)
+        );
         let fingers = |read: &RawWmPreferences| {
             let strip = read.strip.as_ref()?;
             strip.strip_swipe_fingers.clone()
@@ -1297,6 +1330,13 @@ mod tests {
                 .as_ref()
                 .and_then(|strip| strip.default_column_width),
             Some(0.0)
+        );
+        assert_eq!(
+            changed
+                .strip
+                .as_ref()
+                .and_then(|strip| strip.focus_follows_mouse_max_scroll),
+            Some(0.25)
         );
         assert_eq!(fingers(&changed).as_deref(), Some("four"));
         retire(&reader);

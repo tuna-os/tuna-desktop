@@ -887,6 +887,9 @@ pub struct WindowManager {
     strip_presets: Vec<f64>,
     /// Width of columns opened from now on; 0 lets the window choose.
     strip_default_width: f64,
+    /// Farthest pointer focus may scroll the view, as a fraction of the
+    /// work-area width.
+    strip_hover_max_scroll: f64,
     center_focused_column: CenterFocusedColumn,
     /// How the focused strip column is marked (`org.tuna.shell.strip
     /// focus-indicator`, #1497).
@@ -1302,6 +1305,7 @@ impl WindowManager {
             strip_gap: Self::STRIP_GAP,
             strip_presets: Self::STRIP_PRESETS.to_vec(),
             strip_default_width: Self::STRIP_DEFAULT_PROPORTION,
+            strip_hover_max_scroll: 0.0,
             center_focused_column: CenterFocusedColumn::default(),
             focus_indicator: FocusIndicator::default(),
             open_position: OpenWindowPosition::default(),
@@ -6004,7 +6008,12 @@ impl WindowManager {
             if let Some(id) = under {
                 self.check_alive(id);
             }
-            self.pointer_crossing(state, under);
+            // A press or a closed popup re-delivers motion where the pointer
+            // already is; in the strip only real motion crosses
+            // ([`Self::repick_pointer_window`]).
+            if self.mode != SessionMode::Scroll || travelled > 0.0 {
+                self.pointer_crossing(state, under);
+            }
         }
     }
 
@@ -6190,18 +6199,44 @@ impl WindowManager {
     }
 
     /// Whether pointer crossings may move keyboard focus now: sloppy or
-    /// mouse mode on the floating desktop, with no grab, overview, modal
-    /// shell surface or popup holding input. The scrollable strip keeps
-    /// click focus (Tuna's own layout; focus there scrolls the view).
+    /// mouse mode, with no grab, strip swipe, overview, modal shell surface
+    /// or popup holding input. In the scrollable strip, focus scrolls the
+    /// view, so [`Self::hover_scroll_allowed`] limits it further.
     fn pointer_focus_active(&self, state: &State) -> bool {
         self.focus_policy.mode.follows_pointer()
-            && self.mode == SessionMode::Gnome
             && self.grab.is_none()
+            && !self.strip_swiping()
             && !self.overview_open
             && self.overview_held.is_none()
             && self.exclusive_held.is_none()
             && !self.lock_input_active
             && !state.popup_grab_active()
+    }
+
+    /// Whether pointer focus may go to `id` in the strip: showing its
+    /// column scrolls the view by at most `focus-follows-mouse-max-scroll`.
+    /// A window with no column to show needs no scroll.
+    fn hover_scroll_allowed(&self, state: &State, id: u64) -> bool {
+        if self.mode != SessionMode::Scroll {
+            return true;
+        }
+        let limit = self.strip_hover_max_scroll * f64::from(Self::work_area(state).size.w);
+        self.strip_follow_offset(state, self.modal_target(id))
+            .is_none_or(|target| (target - self.strip_offset()).abs() <= limit)
+    }
+
+    /// Whether a crossing into `window` still holds when its delayed focus
+    /// is due. The strip can scroll under a still pointer without a
+    /// crossing, so there the scene is picked again; the floating desktop
+    /// repicks as it changes.
+    fn still_under_pointer(&self, state: &State, window: Option<u64>) -> bool {
+        if self.mode != SessionMode::Scroll {
+            return true;
+        }
+        let pos = self.pointer_pos;
+        let (_, crossing) = self.pointer_pick(state, pos);
+        // On a popup the pointer has not left the window beneath.
+        crossing.unwrap_or_else(|| self.window_at(pos)) == window
     }
 
     /// Integer pointer position, as Mutter's pointer-rest poll compares it.
@@ -6249,7 +6284,8 @@ impl WindowManager {
     }
 
     /// display.c focus_mouse_mode: focus without raising, queue auto-raise,
-    /// or in mouse mode unfocus over no window.
+    /// or in mouse mode unfocus over no window. The strip keeps focus over
+    /// its gaps, and refuses a window too far to scroll to.
     fn focus_mouse_mode(
         &mut self,
         state: &mut State,
@@ -6259,6 +6295,9 @@ impl WindowManager {
         let focused = self.model.focused();
         match self.focus_policy.focus_mouse_mode(target, focused) {
             crate::focus_policy::Enter::Focus { id, auto_raise } => {
+                if !self.hover_scroll_allowed(state, id) {
+                    return;
+                }
                 if focused != Some(self.modal_target(id)) {
                     self.apply_focus_raise(state, Some(id), false);
                 }
@@ -6266,8 +6305,10 @@ impl WindowManager {
                     self.auto_raise = Some((id, now + delay));
                 }
             }
-            crate::focus_policy::Enter::Unfocus => self.apply_focus_raise(state, None, false),
-            crate::focus_policy::Enter::Nothing => {}
+            crate::focus_policy::Enter::Unfocus if self.mode != SessionMode::Scroll => {
+                self.apply_focus_raise(state, None, false);
+            }
+            crate::focus_policy::Enter::Unfocus | crate::focus_policy::Enter::Nothing => {}
         }
     }
 
@@ -6284,7 +6325,7 @@ impl WindowManager {
         }
         self.sticky_focus = None;
         if let Some(under) = self.pointer_window {
-            if self.pointer_focus_active(state) {
+            if self.pointer_focus_active(state) && self.still_under_pointer(state, under) {
                 self.focus_mouse_mode(state, under, std::time::Instant::now());
             }
         }
@@ -6293,10 +6334,13 @@ impl WindowManager {
     /// Clutter's repick after the scene changed under a stationary
     /// pointer (a window mapped, closed, restacked or the workspace
     /// switched): the surface beneath gets pointer enter, and in sloppy
-    /// or mouse focus mode the window crossing moves keyboard focus.
+    /// or mouse focus mode the window crossing moves keyboard focus. Not in
+    /// the strip: focus scrolls the view, which would bring the next column
+    /// under the pointer and focus that too. The crossing is left
+    /// unrecorded, so the next real motion makes it.
     pub fn repick_pointer_window(&mut self, state: &mut State) {
         self.repick_pointer_surface(state);
-        if !self.pointer_focus_active(state) {
+        if self.mode == SessionMode::Scroll || !self.pointer_focus_active(state) {
             return;
         }
         let pos = self.pointer_pos;
@@ -6338,6 +6382,7 @@ impl WindowManager {
                 } else if rest
                     .window
                     .is_none_or(|id| self.pointer_window == Some(Some(id)))
+                    && self.still_under_pointer(state, rest.window)
                 {
                     self.focus_mouse_mode(state, rest.window, now);
                 }
@@ -8886,6 +8931,15 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return;
         }
+        if let Some(offset) = self.strip_follow_offset(state, id) {
+            self.set_strip_offset(offset);
+        }
+    }
+
+    /// The view offset that shows `id`'s column as the centering mode
+    /// wants, within the strip's ends; `None` when it has no column on the
+    /// active workspace.
+    fn strip_follow_offset(&self, state: &State, id: u64) -> Option<f64> {
         let focused = self.strip_anchor(id);
         let work = Self::work_area(state);
         let mut start = 0;
@@ -8898,7 +8952,7 @@ impl WindowManager {
             }
             start += w + self.strip_gap;
         }
-        let Some(width) = width else { return };
+        let width = width?;
         // Column `start` sits at gap + start - offset in the view.
         let offset = if self.should_center_strip_column(width, work.size.w) {
             self.center_strip_offset(start, width, work.size.w)
@@ -8913,7 +8967,7 @@ impl WindowManager {
             }
             offset
         };
-        self.set_strip_offset(offset.clamp(0.0, self.strip_max_offset(state)));
+        Some(offset.clamp(0.0, self.strip_max_offset(state)))
     }
 
     fn strip_offset_for_workspace(&self, workspace: u32) -> f64 {
@@ -9031,6 +9085,18 @@ impl WindowManager {
             width
         } else {
             Self::STRIP_DEFAULT_PROPORTION
+        };
+    }
+
+    /// Apply `org.tuna.shell.strip focus-follows-mouse-max-scroll`: how
+    /// far, as a fraction of the work-area width, sloppy and mouse focus
+    /// may scroll the view to show the hovered column. Takes effect from
+    /// the next hover; neither the view nor the focus moves now.
+    pub fn set_strip_hover_max_scroll(&mut self, limit: f64) {
+        self.strip_hover_max_scroll = if (0.0..=1.0).contains(&limit) {
+            limit
+        } else {
+            0.0
         };
     }
 
