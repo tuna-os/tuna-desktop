@@ -1,0 +1,190 @@
+diff --git a/src/backend/egl/context.rs b/src/backend/egl/context.rs
+index 8d5ec6c6f..30fe869d1 100644
+--- a/src/backend/egl/context.rs
++++ b/src/backend/egl/context.rs
+@@ -29,6 +29,7 @@ pub struct EGLContext {
+     pixel_format: Option<PixelFormat>,
+     user_data: Arc<UserDataMap>,
+     externally_managed: bool,
++    robust: bool,
+     pub(crate) span: tracing::Span,
+ }
+ 
+@@ -111,6 +112,7 @@ impl EGLContext {
+             pixel_format: Some(pixel_format),
+             user_data: Arc::new(UserDataMap::default()),
+             externally_managed: true,
++            robust: false,
+             span,
+         })
+     }
+@@ -120,6 +122,12 @@ impl EGLContext {
+         Self::new_internal(display, None, None, None)
+     }
+ 
++    /// Creates a configless context requesting reset notification when
++    /// `EGL_EXT_create_context_robustness` is available.
++    pub fn new_robust(display: &EGLDisplay) -> Result<EGLContext, Error> {
++        Self::new_internal_with_robustness(display, None, None, None, true)
++    }
++
+     /// Creates a new configless `EGLContext` with the specified priority from a given `EGLDisplay`
+     ///
+     /// Note: The priority is a hint that might be ignored by the underlying platform.
+@@ -200,6 +208,16 @@ impl EGLContext {
+         shared: Option<&EGLContext>,
+         config: Option<(GlAttributes, PixelFormatRequirements)>,
+         priority: Option<ContextPriority>,
++    ) -> Result<EGLContext, Error> {
++        Self::new_internal_with_robustness(display, shared, config, priority, false)
++    }
++
++    fn new_internal_with_robustness(
++        display: &EGLDisplay,
++        shared: Option<&EGLContext>,
++        config: Option<(GlAttributes, PixelFormatRequirements)>,
++        priority: Option<ContextPriority>,
++        request_robustness: bool,
+     ) -> Result<EGLContext, Error> {
+         let span = info_span!(parent: &display.span, "egl_context", ptr = tracing::field::Empty, shared = tracing::field::Empty);
+         let _guard = span.enter();
+@@ -238,6 +256,11 @@ impl EGLContext {
+         };
+ 
+         let mut context_attributes = Vec::with_capacity(12);
++        let robust = request_robustness
++            && display
++                .extensions()
++                .iter()
++                .any(|extension| extension == "EGL_EXT_create_context_robustness");
+ 
+         if let Some((attributes, _)) = config {
+             let version = attributes.version;
+@@ -271,6 +294,13 @@ impl EGLContext {
+             context_attributes.push(2);
+         }
+ 
++        if robust {
++            context_attributes.push(ffi::egl::CONTEXT_OPENGL_ROBUST_ACCESS_EXT as i32);
++            context_attributes.push(ffi::egl::TRUE as i32);
++            context_attributes.push(ffi::egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as i32);
++            context_attributes.push(ffi::egl::LOSE_CONTEXT_ON_RESET_EXT as i32);
++        }
++
+         let has_context_priority = display
+             .extensions()
+             .iter()
+@@ -348,10 +378,16 @@ impl EGLContext {
+                 Arc::new(UserDataMap::default())
+             },
+             externally_managed: false,
++            robust,
+             span,
+         })
+     }
+ 
++    /// Whether this context was created with reset notification enabled.
++    pub fn is_robust(&self) -> bool {
++        self.robust
++    }
++
+     /// Makes the OpenGL context the current context in the current thread with no surface bound.
+     ///
+     /// # Safety
+diff --git a/src/backend/renderer/utils/wayland.rs b/src/backend/renderer/utils/wayland.rs
+index 25724f0dd..a875401e4 100644
+--- a/src/backend/renderer/utils/wayland.rs
++++ b/src/backend/renderer/utils/wayland.rs
+@@ -27,7 +27,10 @@ use std::{
+ 
+ use super::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, SurfaceView};
+ use tracing::{error, instrument, warn};
+-use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
++use wayland_server::{
++    protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
++    Resource,
++};
+ 
+ /// Type stored in WlSurface states data_map
+ ///
+@@ -53,6 +56,29 @@ pub struct RendererSurfaceState {
+     pub(crate) opaque_regions: Vec<Rectangle<i32, Logical>>,
+ }
+ 
++impl RendererSurfaceState {
++    /// Drop renderer-owned textures and context bookkeeping while retaining
++    /// the committed Wayland buffer for import by a replacement renderer.
++    ///
++    /// Returns whether that buffer is a `wl_shm` buffer already sent back by
++    /// [`RendererSurfaceState::release_imported_shm_buffer`]. Its client may be
++    /// drawing into it, so importing it again is only a best effort until the
++    /// client's next commit.
++    pub fn clear_renderer_data(&mut self) -> bool {
++        self.renderer_seen.clear();
++        self.textures.clear();
++        self.buffer
++            .as_ref()
++            .is_some_and(|buffer| buffer.inner.released.load(Ordering::Relaxed))
++    }
++
++    /// Forget which commits the imported textures hold, without dropping them.
++    /// The next buffer attached is then uploaded whole, not only its damage.
++    pub fn forget_uploaded_damage(&mut self) {
++        self.renderer_seen.clear();
++    }
++}
++
+ /// SAFETY: Only thing unsafe here is the `Box<dyn Any>`, which are the textures.
+ /// Those are guarded by our Renderers handling thread-safety and the `ContextId`.
+ /// Theoretically a renderer could be thread-safe, but its texture type isn't, but that is **very** theoretical.
+@@ -575,6 +601,12 @@ where
+         let buffer_damage = data.damage_since(last_commit.copied());
+         if let Entry::Vacant(e) = data.textures.entry(context_id.clone()) {
+             if let Some(buffer) = data.buffer.as_ref() {
++                // Released early and then destroyed: the client may have freed
++                // the memory, and a failed read would be posted as its error.
++                if buffer.inner.released.load(Ordering::Relaxed) && !buffer.is_alive() {
++                    return Ok(());
++                }
++
+                 // There is no point in importing a single pixel buffer
+                 if matches!(
+                     crate::backend::renderer::buffer_type(buffer),
+diff --git a/src/backend/renderer/gles/mod.rs b/src/backend/renderer/gles/mod.rs
+index 94e62a881..5f4405adb 100644
+--- a/src/backend/renderer/gles/mod.rs
++++ b/src/backend/renderer/gles/mod.rs
+@@ -1965,5 +1965,33 @@ impl GlesRenderer {
+         Ok(func(&self.gl))
+     }
++
++    /// Query the active context's graphics reset status when robustness is
++    /// supported. The raw status is returned so callers can interpret the
++    /// GL version or extension-specific values they support.
++    pub fn graphics_reset_status(&mut self) -> Result<Option<u32>, GlesError> {
++        self.with_context(|_| {
++            [
++                b"glGetGraphicsResetStatus\0".as_slice(),
++                b"glGetGraphicsResetStatusKHR\0",
++                b"glGetGraphicsResetStatusEXT\0",
++            ]
++            .into_iter()
++            .find_map(|symbol| {
++                let symbol = std::ffi::CStr::from_bytes_with_nul(symbol).ok()?;
++                // SAFETY: with_context made this renderer's EGL context current,
++                // and symbol is a static, NUL-terminated GL entry-point name.
++                let address = unsafe { ffi_egl::GetProcAddress(symbol.as_ptr()) };
++                if address.is_null() {
++                    return None;
++                }
++                // SAFETY: all supported reset-status entry points have this
++                // no-argument GLenum signature.
++                let get_status: unsafe extern "system" fn() -> u32 = unsafe { mem::transmute(address) };
++                // SAFETY: the function pointer was resolved for this active GL context.
++                Some(unsafe { get_status() })
++            })
++        })
++    }
+ 
+     /// Build the mipmap chain of `texture` from its level 0 (`glGenerateMipmap`).
+     ///

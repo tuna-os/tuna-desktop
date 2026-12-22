@@ -313,6 +313,16 @@ impl State {
             .collect()
     }
 
+    /// Configure the lock surfaces in `roots` again, unchanged, so that the
+    /// lock client draws them again.
+    pub(crate) fn reconfigure_lock_surfaces(&self, roots: &[WlSurface]) {
+        for (surface, _) in &self.lock_protocol.surfaces {
+            if roots.contains(surface.wl_surface()) {
+                surface.send_configure();
+            }
+        }
+    }
+
     /// Whether any lock surface is up.
     pub fn has_lock_surfaces(&self) -> bool {
         self.lock_protocol
