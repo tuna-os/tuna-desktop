@@ -3140,6 +3140,13 @@ impl ControlHub {
         else {
             return false;
         };
+        // An older shell cannot decode the choice list: its conversation is
+        // cancelled like one whose shell went away.
+        if matches!(event, tuna_shell_control::AuthEvent::ChoiceQuery { .. })
+            && self.sessions[index].peer_minor < 88
+        {
+            return false;
+        }
         let sent = self.sessions[index].conn.write_frame(&Message::AuthEvent {
             request: origin.request,
             service,
