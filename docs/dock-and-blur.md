@@ -221,9 +221,9 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `panel blur`, `dash-to-dock blur`, `appfolder blur`, `overview blur` | Read at the extension's paths with Tuna's keys: a part is blurred when both are on (`crates/shell-gtk/src/blur_my_shell.rs`) |
 | `dash-to-dock style-dash-to-dock` | 0 (transparent): the dock keeps only the tint its running dots need for 3:1. Other styles keep the dash's tint |
 | `sigma`, `brightness` | Honoured, as `org.tuna.shell.blur-my-shell` at the extension's root path with its key names and types, for the shell's own surfaces (bar, dash and dock, quick settings and menus) and the windows of `applications`: the blur radius is twice `sigma` (at most 200), and the blurred backdrop is multiplied by `brightness`. Tuna's defaults differ: `sigma` 12 and `brightness` 1 are Mutter's own blur (Blur my Shell's are 30 and 0.6), as the shell's tints already darken it. Apps that ask for a region themselves keep Mutter's look |
-| `pipelines`, per-part `pipeline`, `pipeline-auto-mode`, `pipeline-light`, `pipeline-dark` | Read: with any pipelines set (Blur my Shell 2), the blur's radius and brightness come from the first blur effect (`dual_kawase_blur` or a gaussian) of the top bar's pipeline, the light or dark one by `color-scheme` as GNOME picks the shell style; the overview uses its own. A pipeline that is gone is `pipeline_default`. The root `sigma` and `brightness` are then not read, as the extension ignores them. Not yet: one pipeline per part (the bar's applies to every shell surface), and the effects other than blur (`color` and its blend modes, `noise`, `luminosity`, `refraction`, `wave`) |
+| `pipelines`, per-part `pipeline`, `pipeline-auto-mode`, `pipeline-light`, `pipeline-dark` | Read: with any pipelines set (Blur my Shell 2), each part's blur radius and brightness come from the first blur effect (`dual_kawase_blur` or a gaussian) of its own pipeline, the light or dark one by `color-scheme` as GNOME picks the shell style; the overview uses its own too. A pipeline that is gone is `pipeline_default`. The root `sigma` and `brightness` are then not read, as the extension ignores them. The panel, dash-to-dock, popup and appfolder parts draw with their own configured pipeline, and application windows with `pipeline_default` (`SetBlurPartStyle`, control 0.86): the compositor classes shell layer surfaces by namespace (`BlurPart::of_namespace`: the bar, the dash and dock, the app folder dialog, and every other surface and the bar's pop-ups as popups) and blurs the `applications` windows as their own part; the top bar's pipeline is also sent with `SetBlurStyle`, the fallback look of a part never sent. Not yet: a configurable `applications` pipeline (Tuna's schema has no `pipeline` key there), `refraction` and `wave` |
 | `overview blur`, `appfolder blur`, `lockscreen blur` | The lock screen is blurred as in GNOME 51 (its own sigma, not the pipeline's). The overview's backdrop is the wallpaper blurred with the overview pipeline's radius and brightness, fading in with the overview (`overview`, a cached CPU blur like the lock's); the app folder dialog is translucent and blurred (`app-folder`) |
-| Panel and dash tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast: Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
+| Panel, dash, pop-up and app folder tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast, by the brightness its own part is drawn at: the bar by the panel pipeline's, the dash and dock by dash-to-dock's, quick settings and every other pop-up by popup's, the app folder dialog by appfolder's (all by the root `brightness` without pipelines). A `color` effect that lightens the backdrop is not counted. Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
 | `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). `blur` is off by default, as in Blur my Shell, so `enable-all` alone blurs nothing; Tuna's `whitelist` default holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
 | `static-blur`, `power-saver` | Not yet: the blur is drawn live each frame, as Mutter's is |
 
@@ -243,8 +243,9 @@ Shell 2's pipelines win over the root sigma: radius 30 at brightness 0.6,
 the bar's own pipeline without auto mode) and G-BLUR-OVERVIEW (the
 overview backdrop's blur follows the overview pipeline, and Blur my
 Shell's switch or Tuna's `overview` key turns it off; frame
-`blur-apps-overview.png`). The shell sends the look with `SetBlurStyle`
-(control protocol 0.72) and the overview's with `SetOverviewBlur` (0.81).
+`blur-apps-overview.png`). The shell sends each part's look with
+`SetBlurPartStyle` (control protocol 0.86), the fallback look with
+`SetBlurStyle` (0.72) and the overview's with `SetOverviewBlur` (0.81).
 The pop-ups' rules, their tints at any brightness and the extension's
 switches are unit-tested, including
 `blur::tests::candidate_and_keyboard_rules_follow_switches_and_keep_wcag_contrast`
@@ -275,19 +276,22 @@ order: 0 Normal, 1 Multiply, 2 Screen, 3 Overlay, 4 Darken, 5 Lighten,
 Normal and is logged once; alpha 0 draws nothing. The defaults leave the
 render as it was (saturation 1.25, grain 0.015, no tint).
 
-The shell sends the top bar's pipeline's `color` (colour and `blend_mode`),
-`noise` and `luminosity` (`saturation_multiplicator`) effects with
-`SetBlurEffects` (control protocol 0.83), beside `SetBlurStyle`: the colour
-as RGBA thousandths, the blend mode below 32, noise 0 to 1000 and
-saturation 0 to 4000 thousandths; the compositor denies anything out of
-range. The message is sent on every connection; one with no effects (alpha
+The shell sends each part's `color` (colour and `blend_mode`), `noise` and
+`luminosity` (`saturation_multiplicator`) effects with its blur in
+`SetBlurPartStyle` (control protocol 0.86): one message each for the panel,
+dash-to-dock, popup, appfolder and applications, on every connection and
+again whenever a part's style changes. The colour is RGBA thousandths, the
+blend mode below 32, noise 0 to 1000 and saturation 0 to 4000 thousandths;
+the compositor denies anything out of range. A part with no effects (alpha
 0, noise 0, saturation 1000) leaves the composite at Mutter's look. In the
 compositor the saturation scales Mutter's 1.25, and a noise of 0 keeps
-Mutter's grain. They apply to every surface `SetBlurStyle` styles: the
-shell's own surfaces and the windows blurred behind. The stock
+Mutter's grain. So the shell's own surfaces and the windows blurred behind
+draw with their own part's effects. The top bar's are also sent with
+`SetBlurEffects` (0.83) beside `SetBlurStyle`; the compositor uses those two
+only for a part it was never sent a style for. The stock
 `pipeline_default_light` (white at 0.5, Overlay), `pipeline_classic_dark_background`
 (grey 0.4 at alpha 0.35, mode 17, drawn as Normal) and `pipeline_liquid_glass`
 (saturation 1.1, noise 0.1) are parsed in `blur_my_shell::tests`.
 
-Not yet: per-part styles, `refraction` and `wave`, and a G-BLUR-APPS gate
-that shows a tint behind the Blueshell probe window (#1945).
+Not yet: a configurable `applications` pipeline, `refraction` and `wave`,
+and a G-BLUR-APPS gate that shows a tint behind the Blueshell probe window (#1945).

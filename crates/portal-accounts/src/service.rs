@@ -77,11 +77,38 @@ impl<B: Backend> Accounts<B> {
     #[zbus(name = "SignIn")]
     async fn sign_in(
         &self,
+        authorization_url: String,
         hint: String,
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
         let caller = caller_of(conn, &header).await?;
-        self.portal.sign_in(&caller, &hint).await.map_err(to_fdo)
+        self.portal
+            .sign_in(&caller, &authorization_url, &hint)
+            .await
+            .map_err(to_fdo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::tests::Fake;
+    use zbus::object_server::Interface;
+
+    #[test]
+    fn sign_in_takes_a_url_and_a_hint_and_returns_nothing() {
+        let mut xml = String::new();
+        Accounts::new(Fake::default()).introspect_to_writer(&mut xml, 0);
+        let method = xml
+            .split("<method name=\"SignIn\">")
+            .nth(1)
+            .and_then(|m| m.split("</method>").next())
+            .unwrap();
+        let args: Vec<_> = method.matches("<arg ").collect();
+        assert_eq!(args.len(), 2, "{method}");
+        assert!(method.contains("name=\"authorization_url\" type=\"s\""));
+        assert!(method.contains("name=\"hint\" type=\"s\""));
+        assert!(!method.contains("direction=\"out\""), "{method}");
     }
 }

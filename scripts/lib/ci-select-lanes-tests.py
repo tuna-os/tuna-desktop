@@ -221,6 +221,10 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-osk-proof", "scripts/lib/tuna-osk-probe.py",
                      "scripts/lib/tuna-osk-proof.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
+        # M-* live in the magnifier proof the same job runs.
+        for path in ("scripts/tuna-magnifier-proof", "scripts/lib/tuna-magnifier-probe.py",
+                     "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
+            self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
         # runs it against the installed package.
@@ -644,6 +648,18 @@ class Selection(unittest.TestCase):
         lanes = pr("crates/shell-gtk/src/screenshot_selection.rs", run=3)
         self.assertIn("gtk-shell", lanes)
         self.assertEqual(set(m.rotation(3, 2)) - set(lanes), set())
+
+    def test_pointer_aids_run_the_two_output_leg(self):
+        # D-A11Y-DWELL-OUTPUT (scripts/tuna-drm-dual, drm-smoke) proves the
+        # pie timer and crosshair on a second output; gtk-shell the clicks.
+        for path in ("crates/compositor/src/pointer_aids.rs",
+                     "crates/compositor/src/runtime/aids.rs",
+                     "crates/shell-gtk/src/pointer_a11y.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run)
+                    self.assertIn("drm-smoke", lanes)
+                    self.assertIn("gtk-shell", lanes)
 
     def test_pull_requests_never_rotate_the_push_only_image_lane(self):
         self.assertNotIn("marlin-image", m.ROTATION)

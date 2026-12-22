@@ -19,6 +19,7 @@ gtk-shell	assertions.txt	A11Y-PANEL
 gtk-shell	assertions.txt	A11Y-QS
 gtk-shell	assertions.txt	G-A11Y-BOUNCE
 gtk-shell	assertions.txt	G-A11Y-DWELL
+gtk-shell	assertions.txt	G-A11Y-DWELL-CHOOSER
 gtk-shell	assertions.txt	G-A11Y-KEYMAP
 gtk-shell	assertions.txt	G-A11Y-MENU-CLOSE-STABLE
 gtk-shell	assertions.txt	G-A11Y-MENU-RESTART
@@ -555,7 +556,10 @@ gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-SETTINGS
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-WRITEBACK
 gtk-shell	magnifier-scroll/assertions.txt	G-MAGSCROLL-ZOOM
 gtk-shell	magnifier/assertions.txt	M-ATSPI-FOCUS
+gtk-shell	magnifier/assertions.txt	M-BRIGHTNESS
+gtk-shell	magnifier/assertions.txt	M-CARET
 gtk-shell	magnifier/assertions.txt	M-CLICK
+gtk-shell	magnifier/assertions.txt	M-CONTRAST
 gtk-shell	magnifier/assertions.txt	M-CROSSHAIRS
 gtk-shell	magnifier/assertions.txt	M-CURSOR
 gtk-shell	magnifier/assertions.txt	M-DISABLE
@@ -567,6 +571,7 @@ gtk-shell	magnifier/assertions.txt	M-LIVE
 gtk-shell	magnifier/assertions.txt	M-LOCK
 gtk-shell	magnifier/assertions.txt	M-NOPANIC
 gtk-shell	magnifier/assertions.txt	M-OFF
+gtk-shell	magnifier/assertions.txt	M-SATURATION
 gtk-shell	magnifier/assertions.txt	M-SETTINGS
 gtk-shell	magnifier/assertions.txt	M-TRACK
 gtk-shell	magnifier/assertions.txt	M-ZOOM
@@ -607,6 +612,7 @@ gtk-shell	osk/assertions.txt	G-OSK-SHOW
 gtk-shell	osk/assertions.txt	G-OSK-SLIDE
 gtk-shell	osk/assertions.txt	G-OSK-TYPE
 gtk-shell	osk/assertions.txt	G-OSK-WORD-DELETE
+gtk-shell	osk/assertions.txt	G-OSK-X11
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-FRACTIONAL
 gtk-shell	panel-dash/assertions.txt	G-DASH-FAVORITES-RUNNING-RTL
@@ -812,6 +818,7 @@ tuna-deb-installed-proof	controls/assertions.txt	A11Y-PANEL
 tuna-deb-installed-proof	controls/assertions.txt	A11Y-QS
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-BOUNCE
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-DWELL
+tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-DWELL-CHOOSER
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-KEYMAP
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-MOUSEKEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-A11Y-SECONDARY

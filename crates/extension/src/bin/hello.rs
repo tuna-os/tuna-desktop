@@ -94,6 +94,14 @@ fn main() -> io::Result<()> {
                 3
             });
         }
+        "StatHome" => {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            std::process::exit(if std::path::Path::new(&home).exists() {
+                0
+            } else {
+                3
+            });
+        }
         last if last.strip_prefix("Connect").is_some() => {
             let port: u16 = last
                 .strip_prefix("Connect")
