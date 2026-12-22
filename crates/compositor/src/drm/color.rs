@@ -93,22 +93,26 @@ impl CrtcColor {
     }
 
     /// Clear a ramp or matrix a previous session left behind: the white
-    /// point state starts from identity hardware.
-    pub fn reset(&mut self, drm: &DrmDevice) {
+    /// point state starts from identity hardware. Both properties
+    /// are tried; the first error is returned.
+    pub fn reset(&mut self, drm: &DrmDevice) -> Result<(), String> {
         if drm.is_atomic() {
-            if let Some(prop) = self.gamma_lut {
-                let _ = self.set_blob(drm, prop, None, true);
-            }
-            if let Some(prop) = self.ctm {
-                let _ = self.set_blob(drm, prop, None, false);
-            }
+            let gamma = self
+                .gamma_lut
+                .map_or(Ok(()), |prop| self.set_blob(drm, prop, None, true));
+            let ctm = self
+                .ctm
+                .map_or(Ok(()), |prop| self.set_blob(drm, prop, None, false));
+            gamma.and(ctm)
         } else if self.legacy_gamma_size > 1 {
             let lut = crate::color_manager::generate_gamma_lut(
                 None,
                 crate::color_manager::DEFAULT_TEMPERATURE_K,
                 self.legacy_gamma_size,
             );
-            let _ = self.set_legacy(drm, &lut);
+            self.set_legacy(drm, &lut)
+        } else {
+            Ok(())
         }
     }
 

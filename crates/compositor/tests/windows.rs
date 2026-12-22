@@ -7741,6 +7741,160 @@ fn tabbed_column_draws_only_its_active_tab_during_a_workspace_slide() {
     assert_eq!(drawn, vec![f.id_a]);
 }
 
+/// A tabbed column holding all three windows, A's tab shown.
+fn three_tabs() -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    // Super+I twice takes B and then C into A's column.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert!(!f.manager.step_strip_view(0.0));
+    f
+}
+
+/// The indicator as `(window, x, y, width, height, active)` rows.
+fn tab_rows(f: &ThreeFixture) -> Vec<(u64, i32, i32, i32, i32, bool)> {
+    f.manager
+        .tab_indicators()
+        .into_iter()
+        .map(|tab| {
+            let r = tab.rect;
+            (tab.id, r.loc.x, r.loc.y, r.size.w, r.size.h, tab.active)
+        })
+        .collect()
+}
+
+/// Click `button` in the middle of `id`'s tab segment.
+fn click_tab(f: &mut ThreeFixture, id: u64, button: u32) {
+    let rect = f
+        .manager
+        .tab_indicators()
+        .into_iter()
+        .find(|tab| tab.id == id)
+        .unwrap()
+        .rect;
+    let pos = Point::from((
+        f64::from(rect.loc.x) + f64::from(rect.size.w) / 2.0,
+        f64::from(rect.loc.y) + f64::from(rect.size.h) / 2.0,
+    ));
+    f.manager.pointer_motion(&mut f.comp.state, pos, 6000);
+    for (pressed, time) in [(true, 6001), (false, 6002)] {
+        f.manager.on_input(
+            &mut f.comp.state,
+            ManagerInput::Button {
+                button,
+                pressed,
+                time,
+            },
+        );
+    }
+}
+
+/// niri's tab indicator (`src/layout/tab_indicator.rs`): one 4px segment
+/// per member in the gap left of the column, 5px from it, sharing the shown
+/// window's height, with the active tab marked.
+#[test]
+fn tab_indicator_has_one_segment_per_member_beside_the_column() {
+    let mut f = three_tabs();
+    let [a, _, _] = rects3(&f);
+    assert_eq!((a.loc.x, a.loc.y, a.size.h), (16, 48, 736));
+    assert_eq!(
+        tab_rows(&f),
+        vec![
+            (f.id_a, 7, 48, 4, 242, true),
+            (f.id_b, 7, 294, 4, 243, false),
+            (f.id_c, 7, 541, 4, 243, false),
+        ]
+    );
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, ARROW_DOWN_KEYCODE]);
+    let active: Vec<bool> = tab_rows(&f).iter().map(|row| row.5).collect();
+    assert_eq!(active, vec![false, true, false]);
+}
+
+#[test]
+fn tab_indicator_shows_only_for_shared_tabbed_columns_in_scroll_mode() {
+    let mut f = three_tabs();
+    // GNOME mode draws none, and scroll mode brings it back.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(tab_rows(&f), vec![]);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(tab_rows(&f).len(), 3);
+    // A fullscreen tab covers the output: no gap, no indicator.
+    let chord = [SUPER_LEFT_KEYCODE, SHIFT_LEFT_KEYCODE, F_KEYCODE];
+    chord3(&mut f, &chord);
+    assert_eq!(tab_rows(&f), vec![]);
+    chord3(&mut f, &chord);
+    assert_eq!(tab_rows(&f).len(), 3);
+    // Untabbed: the same column stacks its windows.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert_eq!(tab_rows(&f), vec![]);
+    // Tabbed with a single member.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, O_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    assert!(f.manager.focused_column_tabbed());
+    assert_eq!(tab_rows(&f), vec![]);
+}
+
+/// The indicator follows the drawn column, not its target, while the view
+/// springs.
+#[test]
+fn tab_indicator_moves_with_the_strip_spring() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    // Widening A's column pushes C out of view; focusing C scrolls to it.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    assert!(!f.manager.step_strip_view(0.0));
+    f.manager.set_motion_allowed(true);
+    f.manager.focus(&mut f.comp.state, Some(f.id_c));
+    assert!(f.manager.step_strip_view(0.05));
+    let drawn = f.manager.render_geometry(f.id_a).unwrap();
+    assert_ne!(drawn.loc.x, f.manager.geometry(f.id_a).unwrap().loc.x);
+    assert_eq!(tab_rows(&f)[0].1, drawn.loc.x - 9);
+}
+
+/// A primary press on a segment shows that member's tab and stays with the
+/// compositor.
+#[test]
+fn clicking_a_tab_segment_shows_that_tab_and_reaches_no_client() {
+    let mut f = three_tabs();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![b, c]);
+    click_tab(&mut f, b, BTN_LEFT);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert_eq!(f.manager.tab_hidden_ids(), vec![a, c]);
+    let active: Vec<bool> = tab_rows(&f).iter().map(|row| row.5).collect();
+    assert_eq!(active, vec![false, true, false]);
+    // Another button does nothing to the tabs.
+    click_tab(&mut f, c, 0x112);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![a, c]);
+    click_tab(&mut f, a, BTN_LEFT);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![b, c]);
+    sync_three(&mut f);
+    for client in [&f.client_a, &f.client_b, &f.client_c] {
+        assert!(
+            !client
+                .pointer_buttons
+                .iter()
+                .any(|(button, _)| *button == BTN_LEFT),
+            "a tab click reached a client: {:?}",
+            client.pointer_buttons
+        );
+    }
+
+    // The overview draws no indicator, so nothing there takes the click.
+    f.manager.set_overview_open(true);
+    click_tab(&mut f, b, BTN_LEFT);
+    assert_eq!(f.manager.tab_hidden_ids(), vec![b, c]);
+}
+
 /// niri's Mod+F `maximize-column` and Mod+C `center-column` (GNOME 51
 /// binds neither): Super+F gives the focused column the full work-area
 /// width and gives its width back on repeat; Super+C centers it as far
@@ -9562,6 +9716,47 @@ mod invisible_border {
     }
 
     #[test]
+    fn a_tab_segment_wins_over_the_resize_border_around_it() {
+        let mut f = decorated(Input::Whole, Input::Whole);
+        f.manager.set_motion_allowed(false);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        f.manager.focus(&mut f.comp.state, Some(f.id_a));
+        for key in [I_KEYCODE, W_KEYCODE] {
+            press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+            press(&mut f.manager, &mut f.comp, key);
+            release(&mut f.manager, &mut f.comp, key);
+            release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        }
+        f.manager.step_strip_view(0.0);
+        let tab = f.manager.tab_indicators()[1];
+        assert_eq!((tab.id, tab.active), (f.id_b, false));
+        let (x, y) = (
+            f64::from(tab.rect.loc.x) + 2.0,
+            f64::from(tab.rect.loc.y) + 5.0,
+        );
+        // Without the segment this spot is a window's resize border.
+        assert!(at(&f, x, y).is_some());
+        f.manager
+            .pointer_motion(&mut f.comp.state, (x, y).into(), 6000);
+        for (pressed, time) in [(true, 6001), (false, 6002)] {
+            f.manager.on_input(
+                &mut f.comp.state,
+                ManagerInput::Button {
+                    button: BTN_LEFT,
+                    pressed,
+                    time,
+                },
+            );
+        }
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_a]);
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+        assert!(f.client_a.pointer_buttons.is_empty());
+        assert!(f.client_b.pointer_buttons.is_empty());
+    }
+
+    #[test]
     fn an_empty_input_region_takes_nothing_outside_the_rectangle() {
         let f = decorated(Input::Empty, Input::Handles);
         assert_eq!(at(&f, 99.5, 250.0), None);
@@ -10954,6 +11149,18 @@ fn scroll_dialog_floats_over_its_parent_and_takes_no_column() {
         f.manager.window_layout(dialog),
         Some(WindowLayout::Floating)
     );
+}
+
+/// Focus on a tab's dialog shows that tab: a modal dialog takes the focus
+/// its parent is asked for, so the parent itself is never focused.
+#[test]
+fn focusing_a_dialog_shows_its_parents_tab() {
+    let mut f = three_tabs();
+    f.manager.focus(&mut f.comp.state, Some(f.id_b));
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_a, f.id_c]);
+    let (dialog, ..) = map_strip_dialog(&mut f, "chooser");
+    f.manager.focus(&mut f.comp.state, Some(dialog));
+    assert_eq!(f.manager.tab_hidden_ids(), vec![f.id_b, f.id_c]);
 }
 
 #[test]

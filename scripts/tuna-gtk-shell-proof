@@ -423,6 +423,9 @@
 #                  physical px at the scaled hotspot
 #   G-A11Y-DWELL   hover click: a resting pointer clicks once with GNOME's
 #                  pie timer; gesture mode picks the click by direction
+#                  while the cursor is GNOME's crosshair
+#   G-A11Y-DWELL-CHOOSER real clicks open the top bar's click-type chooser
+#                  and pick Secondary Click for the next dwell alone
 #   G-A11Y-SECONDARY a held primary button makes a secondary click
 #   G-SETTINGS-IDLE GNOME's idle-delay and lock-enabled keys set the
 #                  compositor's idle lock live (#63)
@@ -843,8 +846,9 @@
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
-#                    focused window stays the shown tab, and it survives
-#                    Super+Shift+T (#1667)
+#                    focused window stays the shown tab, it survives
+#                    Super+Shift+T, and clicking a segment of the tab
+#                    indicator shows that tab (#1667)
 #   G-IME-SURROUNDING the engine sees the field's text around the
 #                    cursor (in characters) and its deletion reaches
 #                    the field

@@ -4,13 +4,13 @@
 Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
-off-overview, on, overview, near, on-again and off-again (run-shell.sh),
-plus datemenu, banner, banner-off, osk, osk-off and osk-disabled,
-shell-compositor.log (with the shell's WAYLAND_DEBUG=client requests)
-and shell-off.offset (its size when the key was set). The wallpaper is one-pixel black and white columns at scale
-1, so a bar pixel shows whether the blur covers it: unblurred, neighbours
-differ by the stripes' full step through the bar's tint; blurred, they
-average out.
+off-overview, on, overview, near, on-again, parts, parts-menu and off-again
+(run-shell.sh), plus datemenu, banner, banner-off, osk, osk-off and
+osk-disabled, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
+requests) and shell-off.offset (its size when the key was set). The
+wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
+shows whether the blur covers it: unblurred, neighbours differ by the
+stripes' full step through the bar's tint; blurred, they average out.
 
 Appends to OUT/assertions.txt and writes OUT/shell-report.json:
   G-SHELL-BLUR-OFF    with the key unset (GNOME 51's default) the shell
@@ -33,6 +33,8 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       and white text keeps 4.5:1 on it; Blur my
                       Shell's popup blur-notifications false removes the
                       region
+  G-SHELL-BLUR-PART-STYLES the panel and its date-menu popup render their
+                      distinct red and green Blur my Shell pipelines
   G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
                       behind its keyless margins are blurred, with white
                       text at 4.5:1; blur-keyboard false, and disabling the
@@ -47,7 +49,10 @@ from pathlib import Path
 
 from PIL import Image
 
-STEPS = ("off", "off-overview", "on", "overview", "near", "on-again", "off-again")
+STEPS = (
+    "off", "off-overview", "on", "overview", "near", "on-again", "parts",
+    "parts-menu", "off-again",
+)
 # A bar pixel this dark is GNOME's opaque black bar (no glyph near it).
 BLACK = 8
 # Mean step between neighbouring pixels: blurred stripes stay under it,
@@ -81,7 +86,8 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off", "osk", "osk-off", "osk-disabled")
+EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
+         "osk", "osk-off", "osk-disabled")
 
 
 def luminance(value):
@@ -125,6 +131,32 @@ def region_stats(image, rects, median=False):
         steps.sort()
         return steps[len(steps) // 2], greys[len(greys) // 2]
     return sum(steps) / len(steps), greys[len(greys) // 2]
+
+
+def median_rgb(image, rects, inset=4):
+    channels = [[], [], []]
+    for x, y, width, height in rects:
+        for row in range(y + inset, y + height - inset):
+            for col in range(x + inset, x + width - inset):
+                pixel = image.getpixel((col, row))
+                for channel in range(3):
+                    channels[channel].append(pixel[channel])
+    if not channels[0]:
+        return None
+    return tuple(sorted(channel)[len(channel) // 2] for channel in channels)
+
+
+def part_styles_ok(panel_rgb, popup_rgb):
+    """Whether the bar shows a red backdrop and the popup a green one,
+    through the shell's own tints (blur.rs): the bar's 72% black leaves
+    pure red at (71, 0, 0), the menu's 80% #36363a pure green at
+    (43, 94, 46). Untinted stripes give greys: about 36 and 69."""
+    if panel_rgb is None or popup_rgb is None:
+        return False
+    red, green, blue = panel_rgb
+    bar = red >= 50 and max(green, blue) <= 20
+    red, green, blue = popup_rgb
+    return bar and green >= 80 and max(red, blue) <= 60
 
 
 def keyboard_margins(rect):
@@ -305,6 +337,31 @@ def main():
             f"{round(banner_step or 0, 2)} against {round(plain_step or 0, 2)} in the "
             f"unblurred on-again capture), white text keeps {TEXT_CONTRAST}:1 (median grey "
             f"{banner_grey}) and the switch removes the region")
+    panel_style = panel_of(extra_meta["parts"])
+    panel_rgb = median_rgb(
+        Image.open(out / "shell-parts.png").convert("RGB"),
+        [[column, 4, 1, panel_style["rect"][3] - 8] for column in columns],
+        inset=0,
+    ) if panel_style and columns else None
+    part_popups = [popup for layer in extra_meta["parts-menu"]["layers"]
+                   for popup in layer.get("popups", []) if popup.get("blur_region")]
+    popup_rects = [
+        [popup["origin"][0] + x, popup["origin"][1] + y, width, height]
+        for popup in part_popups
+        for x, y, width, height in popup["blur_region"]
+    ]
+    popup_rgb = median_rgb(
+        Image.open(out / "shell-parts-menu.png").convert("RGB"), popup_rects
+    )
+    report["part_styles"] = {
+        "panel_median_rgb": panel_rgb,
+        "popup_median_rgb": popup_rgb,
+    }
+    parts_ok = len(columns) >= 200 and len(part_popups) == 1 \
+        and part_styles_ok(panel_rgb, popup_rgb)
+    verdict("G-SHELL-BLUR-PART-STYLES", parts_ok,
+            f"the panel's own pipeline renders red (median RGB {panel_rgb}) while its date-menu "
+            f"popup's distinct pipeline renders green (median RGB {popup_rgb})")
     osk_ok, report["osk"], osk_text = judge_osk(
         extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],

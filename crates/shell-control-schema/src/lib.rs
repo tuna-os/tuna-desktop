@@ -374,9 +374,11 @@ impl ProtocolVersion {
     /// `0.85` appends the opt-in `corner_tiling` preference to
     /// `WorkspacePolicy` (`org.tuna.shell.wm corner-tiling`).
     /// Positional postcard peers must ship together.
+    /// `0.86` appends `CommandKind::SetBlurPartStyle`: one blur style per
+    /// shell part (#1945). Positional postcard peers must ship together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 85,
+        minor: 86,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -792,6 +794,63 @@ pub enum CommandKind {
     /// bump the strip when `org.tuna.shell.workspaces edge-feedback` is
     /// on. Denied for `0`; only the sign is read.
     WorkspaceEdge { direction: i32 },
+    /// Since 0.86: the blur style of one shell part (Blur my Shell's
+    /// per-component pipeline, #1945). The compositor draws surfaces of
+    /// that part, and for [`BlurPart::Applications`] the windows blurred
+    /// behind as a whole, with it; a part never sent keeps the style of
+    /// `SetBlurStyle` and `SetBlurEffects`. `sigma` is at most 100,
+    /// `brightness_milli` at most 2000; out-of-range values are rejected,
+    /// see [`BlurPartStyle::is_valid`].
+    SetBlurPartStyle { style: BlurPartStyle },
+}
+
+/// Since 0.86: the shell parts that take a blur style of their own, as
+/// Blur my Shell's components do. The compositor classes layer surfaces by
+/// namespace: the bar is `Panel`, the dash and dock `DashToDock`, the app
+/// folder dialog `AppFolder`, every other shell surface and the pop-ups of
+/// the bar `Popup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BlurPart {
+    Panel,
+    DashToDock,
+    Popup,
+    AppFolder,
+    Applications,
+}
+
+impl BlurPart {
+    /// The part a shell layer surface of `namespace` belongs to.
+    pub fn of_namespace(namespace: &str) -> Self {
+        match namespace {
+            PANEL_NAMESPACE | GTK_PANEL_NAMESPACE => Self::Panel,
+            DOCK_NAMESPACE | DASH_NAMESPACE => Self::DashToDock,
+            FOLDER_DIALOG_NAMESPACE => Self::AppFolder,
+            _ => Self::Popup,
+        }
+    }
+}
+
+/// Since 0.86: see [`CommandKind::SetBlurPartStyle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurPartStyle {
+    pub part: BlurPart,
+    /// As `SetBlurStyle`'s sigma, at most 100.
+    pub sigma: u32,
+    /// As `SetBlurStyle`'s brightness, thousandths, at most 2000.
+    pub brightness_milli: u32,
+    pub effects: BlurEffects,
+}
+
+impl BlurPartStyle {
+    pub const MAX_SIGMA: u32 = 100;
+    pub const MAX_BRIGHTNESS_MILLI: u32 = 2000;
+
+    /// Whether every field is within its bound.
+    pub fn is_valid(&self) -> bool {
+        self.sigma <= Self::MAX_SIGMA
+            && self.brightness_milli <= Self::MAX_BRIGHTNESS_MILLI
+            && self.effects.is_valid()
+    }
 }
 
 /// Since 0.83: see [`CommandKind::SetBlurEffects`].
@@ -3744,11 +3803,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_85() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 85));
-        // A 0.84 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 84).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 86).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_86() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 86));
+        // A 0.85 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 85).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 87).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -6233,6 +6292,74 @@ mod blur_effects_wire_tests {
         ] {
             assert!(!bad.is_valid(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn set_blur_part_style_appends_roundtrips_and_is_bounded() {
+        let effects = BlurEffects::NEUTRAL;
+        let style = BlurPartStyle {
+            part: BlurPart::DashToDock,
+            sigma: 15,
+            brightness_milli: 600,
+            effects,
+        };
+        let kind = CommandKind::SetBlurPartStyle { style };
+        let mut buffer = [0_u8; 64];
+        let first =
+            postcard::to_slice(&CommandKind::SetBlurEffects { effects }, &mut buffer).unwrap()[0];
+        let mut buffer = [0_u8; 64];
+        assert_eq!(
+            postcard::to_slice(&kind, &mut buffer).unwrap()[0],
+            first + 2
+        );
+        let message = Message::Command { id: 4, kind };
+        assert_eq!(decode_frame(&encode_frame(&message)).unwrap(), message);
+
+        assert!(style.is_valid());
+        assert!(BlurPartStyle {
+            sigma: 100,
+            brightness_milli: 2000,
+            ..style
+        }
+        .is_valid());
+        for bad in [
+            BlurPartStyle {
+                sigma: 101,
+                ..style
+            },
+            BlurPartStyle {
+                brightness_milli: 2001,
+                ..style
+            },
+            BlurPartStyle {
+                effects: BlurEffects {
+                    blend_mode: 32,
+                    ..effects
+                },
+                ..style
+            },
+        ] {
+            assert!(!bad.is_valid(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn layer_namespaces_fall_into_the_blur_parts() {
+        assert_eq!(BlurPart::of_namespace(PANEL_NAMESPACE), BlurPart::Panel);
+        assert_eq!(BlurPart::of_namespace(GTK_PANEL_NAMESPACE), BlurPart::Panel);
+        assert_eq!(BlurPart::of_namespace(DOCK_NAMESPACE), BlurPart::DashToDock);
+        assert_eq!(BlurPart::of_namespace(DASH_NAMESPACE), BlurPart::DashToDock);
+        assert_eq!(
+            BlurPart::of_namespace(FOLDER_DIALOG_NAMESPACE),
+            BlurPart::AppFolder
+        );
+        assert_eq!(BlurPart::of_namespace(OSD_NAMESPACE), BlurPart::Popup);
+        assert_eq!(BlurPart::of_namespace(OSK_NAMESPACE), BlurPart::Popup);
+        assert_eq!(
+            BlurPart::of_namespace(IBUS_CANDIDATES_NAMESPACE),
+            BlurPart::Popup
+        );
+        assert_eq!(BlurPart::of_namespace("anything-else"), BlurPart::Popup);
     }
 }
 

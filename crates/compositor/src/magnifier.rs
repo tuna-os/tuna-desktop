@@ -1987,6 +1987,49 @@ mod tests {
         assert!((out[2] - 0.5).abs() < 1e-6);
     }
 
+    /// The colors `scripts/tuna-magnifier-proof` expects on the live
+    /// output (M-SATURATION, M-BRIGHTNESS, M-CONTRAST) for its probe's
+    /// green and orange.
+    #[test]
+    fn color_effects_give_the_live_proofs_colors() {
+        let base = MagnifierConfig::default();
+        let cases = [
+            (
+                MagnifierConfig {
+                    color_saturation: 0.25,
+                    ..base.clone()
+                },
+                [[98, 129, 115], [152, 119, 94]],
+            ),
+            (
+                MagnifierConfig {
+                    brightness: [0.5, -0.5, 0.25],
+                    ..base.clone()
+                },
+                [[147, 81, 143], [243, 49, 64]],
+            ),
+            (
+                MagnifierConfig {
+                    contrast: [-0.5, 0.25, 0.5],
+                    ..base
+                },
+                [[90, 179, 73], [170, 82, 0]],
+            ),
+        ];
+        for (config, expected) in cases {
+            let effects = ColorEffects::from_config(&config);
+            for (source, want) in [[38u8, 162, 105], [230, 97, 0]].into_iter().zip(expected) {
+                let out = effects.apply(source.map(|v| f32::from(v) / 255.0));
+                for c in 0..3 {
+                    assert!(
+                        (out[c] * 255.0 - want[c] as f32).abs() <= 1.0,
+                        "{source:?} became {out:?}, not {want:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn zoom_eases_to_caret_moves_and_factor_changes_when_animations_are_on() {
         let mut state = MagnifierState::new();
@@ -2144,6 +2187,7 @@ mod tests {
                 invert_lightness: true,
                 color_saturation: 0.5,
                 brightness: [0.1, -0.2, 0.0],
+                contrast: [-0.5, 0.0, 0.25],
                 ..MagnifierConfig::default()
             },
         ] {
