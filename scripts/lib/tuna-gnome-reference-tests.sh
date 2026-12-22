@@ -26,6 +26,14 @@ case "$1" in
                     printf 'GREF workspace motion done\n'
                     exit 0
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = close-dialog ]; then
+                    printf 'script %s\nGREF close dialog done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = close-dialog-missing ]; then
+                    printf 'GREF close dialog error: fake no dialog\n'
+                    exit 0
+                fi
                 if [[ "$TUNA_GREF_TEST_MODE" = orca-* ]]; then
                     for arg in "$@"; do
                         case "$arg" in
@@ -67,16 +75,18 @@ exit 2
 STUB
 chmod +x "$TMP/podman"
 
+# Usage: check_failure_log MODE EXPECTED_TAIL [CAPTURE_OPTION]
 check_failure_log() {
     mode="$1"
     expected_tail="$2"
+    option="${3:---workspace-motion}"
     out="$TMP/out-$mode"
     mkdir -p "$out"
     mkdir -p "$TMP/$mode"
 
     if TUNA_GREF_TEST_MODE="$mode" TUNA_GREF_TEST_DIR="$TMP/$mode" \
         PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
-            --workspace-motion --out "$out" >"$TMP/$mode.stdout" 2>"$TMP/$mode.stderr"; then
+            "$option" --out "$out" >"$TMP/$mode.stdout" 2>"$TMP/$mode.stderr"; then
         echo "expected $mode capture to fail" >&2
         exit 1
     fi
@@ -120,6 +130,54 @@ grep -Fq 'GREF workspace motion done' "$TMP/out-success/gnome-shell.1.log"
 grep -Fq '0 GNOME 51 frames' "$TMP/success.stdout"
 if grep -q '^::error ' "$TMP/success.stderr"; then
     echo 'a successful capture must not be annotated as an error' >&2
+    exit 1
+fi
+
+# --close-dialog runs its own script and needs its own marker.
+mkdir -p "$TMP/close-dialog"
+TUNA_GREF_TEST_MODE=close-dialog TUNA_GREF_TEST_DIR="$TMP/close-dialog" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --close-dialog --out "$TMP/out-close-dialog" >"$TMP/close-dialog.stdout" 2>"$TMP/close-dialog.stderr"
+grep -Fxq 'script GREF_SCRIPT=close-dialog.js' "$TMP/out-close-dialog/gnome-shell.log"
+grep -Fxq 'GREF close dialog done' "$TMP/out-close-dialog/gnome-shell.log"
+if grep -q '^::error ' "$TMP/close-dialog.stderr"; then
+    echo 'a successful close-dialog capture must not be annotated as an error' >&2
+    exit 1
+fi
+check_failure_log close-dialog-missing 'GREF close dialog error: fake no dialog' --close-dialog
+grep -Fq "capture incomplete (no 'GREF close dialog done')" "$TMP/close-dialog-missing.stderr"
+check_annotation close-dialog-missing 'close-dialog.js stage=unknown: GREF close dialog error: fake no dialog'
+
+# The pair's comparison crops to the hung window, and says when the sides differ.
+mkdir -p "$TMP/pair/gnome" "$TMP/pair/tuna"
+cat >"$TMP/fake-python" <<'STUB'
+#!/usr/bin/env bash
+shift 4
+printf 'compared %s\n' "$@"
+STUB
+chmod +x "$TMP/fake-python"
+compare_pair() {
+    printf '{"windows":[{"title":"Hung","rect":[320,206,640,420]}]}\n' >"$TMP/pair/gnome/24-close-dialog.state.json"
+    printf '{"windows":[{"app_id":"%s","rect":%s}]}\n' "$1" "$2" >"$TMP/pair/tuna/24-close-dialog.json"
+    rm -f "$TMP/pair/summary"
+    GITHUB_STEP_SUMMARY="$TMP/pair/summary" TUNA_COMPARE_PYTHON="$TMP/fake-python" \
+        "$ROOT/scripts/lib/tuna-close-dialog-compare" "$TMP/pair/gnome" "$TMP/pair/tuna" "$TMP/pair/out" \
+        >"$TMP/pair/stdout" 2>"$TMP/pair/stderr"
+}
+compare_pair tuna-test-hung '[320,206,640,420]'
+[ "$(grep '^compared ' "$TMP/pair/stdout")" = "$(printf 'compared 24-close-dialog\ncompared 24-close-dialog:320,206,640,420')" ]
+if grep -q DIFFER "$TMP/pair/stdout"; then
+    echo 'equal window rectangles reported as different' >&2
+    exit 1
+fi
+compare_pair tuna-test-hung '[320,200,640,420]'
+grep -Fq 'GNOME 51 320,206,640,420, Tuna Desktop 320,200,640,420' "$TMP/pair/stdout"
+for text in DIFFER 'compared 24-close-dialog:320,206,640,420' 'compared 24-close-dialog:320,200,640,420'; do
+    grep -Fq "$text" "$TMP/pair/stdout"
+    grep -Fq "$text" "$TMP/pair/summary"
+done
+if compare_pair other-app '[320,206,640,420]'; then
+    echo 'expected a pair without the hung window to fail' >&2
     exit 1
 fi
 

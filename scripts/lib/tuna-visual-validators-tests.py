@@ -48,6 +48,19 @@ class ValidatorsCase(unittest.TestCase):
                          if not VALIDATOR.search("\n".join(bodies[name])))
         self.assertEqual(missing, [], "states without a validator: %s" % missing)
 
+    def test_the_hung_client_state_runs_last_and_always_retires_it(self):
+        # P-WM-11: a stopped client must not outlive its state, nor sit
+        # behind the windows stage's other stills.
+        text = SCRIPT.read_text(encoding="utf-8")
+        stage = re.search(r"^states_windows\(\) \{\n(.*?)^\}", text, re.S | re.M).group(1)
+        states = re.findall(r"run_state (\S+) (st_[a-z0-9_]+)", stage)
+        self.assertEqual(states[-1], ("close-dialog", "st_windows_close_dialog"))
+        body = "\n".join(self.state_bodies()["st_windows_close_dialog"])
+        self.assertRegex(body, r"trap '[^']*kill -CONT[^']*kill -KILL[^']*' EXIT")
+        self.assertLess(body.index("trap '"), body.index("kill -STOP"))
+        ledger = re.search(r'^        windows\) echo "(P-[^"]*)"', text, re.M).group(1)
+        self.assertIn("P-WM-11", ledger.split())
+
     def test_helpers_exist(self):
         text = SCRIPT.read_text(encoding="utf-8")
         for helper in ("require_jq", "require_cstate", "require_frame_differs",

@@ -1961,6 +1961,45 @@ mod tests {
         assert_eq!(color(&blur, BlurPart::Popup), [0; 4]);
     }
 
+    /// The applications part's own keys, changed live, ask for a sync
+    /// whose `SetBlurPartStyle` for application windows is a new one.
+    #[test]
+    fn an_applications_pipeline_change_asks_for_a_sync_with_its_new_style() {
+        use tuna_shell_control::BlurPart;
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let root = fixture.settings(STYLE_SCHEMA);
+        let apps = fixture.settings(APPS_SCHEMA);
+        let pipelines = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'red': {'effects': <[<{'type': <'color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 1.0)>, 'blend_mode': <0>}>}>]>}}",
+        )
+        .unwrap();
+        root.set_value("pipelines", &pipelines).unwrap();
+        let blur = Rc::new(ShellBlur {
+            apps: Some(apps.clone()),
+            ..shell_blur(&root, BlurMyShell::default())
+        });
+        blur.follow();
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        let context = glib::MainContext::default();
+        apps.set_boolean("pipeline-auto-mode", false).unwrap();
+        dispatch_until(&context, || asked.get() == 1);
+        let before = blur.part_styles();
+        apps.set_string("pipeline", "red").unwrap();
+        dispatch_until(&context, || asked.get() == 2);
+        let after = blur.part_styles();
+        // The applications' style, and no other part's, is new.
+        let changed: Vec<_> = after.iter().filter(|s| !before.contains(s)).collect();
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert_eq!(changed[0].part, BlurPart::Applications);
+        assert_eq!(changed[0].effects.color_rgba_milli, [1000, 0, 0, 1000]);
+    }
+
     #[test]
     fn the_overview_blur_needs_only_the_keys_and_no_high_contrast() {
         assert!(overview_blurred(ON, false));

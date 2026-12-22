@@ -564,7 +564,10 @@ shell blur off), G-BLUR-APPS (blurred, under 16, once
 G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
 sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
-`sigma` 30 blurs with radius 60).
+`sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
+applications part a half-red pipeline of its own, live: red leads green by
+more than 60 behind the window, and by under 10 before it and with a
+pipeline that does not exist.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the
@@ -2001,7 +2004,10 @@ receipt records capture attempts. Window identity/geometry drift, malformed
 images and QMP failures remain terminal. A retry never qualifies pixels from
 the rejected frame or claims presentation latency.
 
-The distribution matrix leg then boots the same disk once more with
+The separate `marlin-vm-integration` matrix leg runs in parallel with those
+five boots. It builds the same ordinary fixture image from the run's own
+package, runs the [fresh-account journey](vm-lifecycle.md#record-free-fresh-accounts-tunaos4092)
+into `vm-lane-artifacts/fresh-accounts/`, then boots its disk once more with
 `scripts/tuna-vm-lane --app-integration` into
 `vm-lane-artifacts/app-integration/`. That boot gives virtio-vga a second,
 initially disconnected scanout (`max_outputs=2`) and exposes QEMU's D-Bus
@@ -2030,7 +2036,8 @@ click and key is QEMU input.
 | `V-SWITCH-MONITOR` | With the 1024x768 second head hotplugged, a real Super+P (QEMU key events, Super held) maps the shell's switch-monitor popup (layer namespace `tuna-monitor-switch` in the compositor's state); P pressed until Mirror is selected (switchMonitor.js `_initialSelection`: the hotplug layout is no switch choice, so it opens on Join Displays) and Super released leaves Mutter `GetCurrentState` with one primary logical monitor at 0,0 showing both heads at the largest mode both offer; Super+P again opens on Join Displays and its release leaves one logical monitor per head at its preferred mode, the primary first at 0,0 and the other beside it; neither choice awaits a Keep Changes confirmation. Evidence: `switch-monitor.json` and `switch-monitor-*.png` |
 | `V-SCALE-MIXED` | On the installed Marlin image with QEMU virtio-gpu hotplug (`scripts/lib/vm_app_integration.py`), exercises denied/unsupported `ApplyMonitorsConfig` scales (1.3, 2.0 on 1280x800, stale serial) and Revert Settings without writing `tuna/monitors.xml`; saves persistent 125% (single head) and mixed-DPI 150%+200% (two heads) to `tuna/monitors.xml` via `Keep Changes`; verifies `1280x720`+`960x540` logical geometry, `tuna-panel` at 150% (48 physical px tall in head-0 `screendump`), a GTK 4 Wayland client switching `wp_fractional_scale_v1` (1.5 -> 2.0 -> 1.5) when `Super+drag`ged across the 150%/200% boundary with matching logical pointer events and physical scanout pixels on both heads, a genuine X11 GTK 4 client painting and receiving clicks at 150%, and per-topology scale restoration across unplug/replug (`app-integration/scale-mixed.json`) |
 
-The artifact (`marlin-vm`) holds `serial.log`, `tuna-lines.log` (every
+The `marlin-vm-integration` artifact holds `fresh-accounts/` and
+`app-integration/`. The lifecycle artifact (`marlin-vm`) holds `serial.log`, `tuna-lines.log` (every
 `tuna-*` line), the boot frames, `V-OVERVIEW.png` (the login overview),
 `V-SESSION.png` (the desktop), and `manifest.json`.
 The manifest records the base image digest, the test image ID, the Tuna Desktop
@@ -2463,8 +2470,9 @@ covers the merge and the check.
 
 The `parity-ledger` job runs `scripts/tuna-ledger` against the test list
 from `check` and the `assertions.txt` files from the proofs, including all
-four marlin-vm legs it cites: `marlin-vm` (with `app-integration/`; its
-lifecycle carries the V-ORCA-* gates on the image's own Arch Orca 51),
+five marlin-vm legs it cites: `marlin-vm` (its lifecycle carries the
+V-ORCA-* gates on the image's own Arch Orca 51), `marlin-vm-integration`
+(`app-integration/assertions.txt`, the app-integration gates),
 `marlin-vm-autotz` (V-AUTOTZ), `native-colour` (the P-DS-03 native colour
 capture gates) and `native-explicit-sync` (V-SYNCOBJ on the second
 virtio-bound compositor). A pull request that runs `parity-ledger` adds no VM leg
@@ -2507,8 +2515,10 @@ captures.
 
 `scripts/tuna-parity-capture` captures Tuna Desktop in the states
 `scripts/tuna-gnome-reference` captures GNOME 51 in, for comparison with
-`scripts/lib/tuna-parity-compare.py`. CI does not run it. The workflow and
-the states are in [pixel parity with GNOME 51](gnome-parity.md).
+`scripts/lib/tuna-parity-compare.py`. CI does not run it on a pull request;
+the dispatched `gnome-reference-capture` workflow runs its
+`--close-dialog-only` pair. The workflow and the states are in
+[pixel parity with GNOME 51](gnome-parity.md).
 
 `scripts/tuna-gnome-reference --orca` records a real GNOME 51 Orca session on
 a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
