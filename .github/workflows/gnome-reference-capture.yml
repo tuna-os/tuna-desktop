@@ -3,7 +3,10 @@ name: gnome-reference-capture
 # Dispatch-only capture of GNOME 51 reference measurements that need podman
 # and KVM. overview-motion takes the paired frozen-clock overview open/close
 # capture for P-AN-07 (#1748) and uploads it as the gnome51-overview-motion
-# artifact (read-only token; no release is written).
+# artifact (read-only token; no release is written). close-dialog takes the
+# "not responding" dialog in GNOME 51 and in Tuna Desktop on one runner for
+# P-WM-11 (#1035), compares the frames and uploads both as the
+# gnome51-close-dialog artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +15,7 @@ on:
         type: choice
         options:
           - overview-motion
+          - close-dialog
         default: overview-motion
   # No `pull_request` or `schedule` trigger: the capture is not a check of
   # the pull request (scripts/ci-select-workflows).
@@ -26,12 +30,14 @@ concurrency:
 jobs:
   capture:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # close-dialog also builds the compositor and shell from a cold cache.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Enable KVM
+        if: inputs.mode == 'overview-motion'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -53,18 +59,81 @@ jobs:
           fi
           sudo rm -f /dev/shm/libpod_lock /dev/shm/libpod_rootless_lock_* || true
       - name: Capture the GNOME 51 overview open/close
+        if: inputs.mode == 'overview-motion'
         env:
           OUT: ${{ runner.temp }}/overview-motion
         run: |
           PODMAN='sudo -n podman' scripts/tuna-gnome-reference --overview-motion --out "$OUT"
           sudo chown -R "$(id -u):$(id -g)" "$OUT"
       - name: Validate the capture into the measured reference
+        if: inputs.mode == 'overview-motion'
         env:
           OUT: ${{ runner.temp }}/overview-motion
         run: scripts/tuna-overview-motion-reference --capture "$OUT" --out "$OUT/overview-motion-reference.json"
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: always() && inputs.mode == 'overview-motion'
         with:
           name: gnome51-overview-motion
           path: ${{ runner.temp }}/overview-motion/
+          retention-days: 90
+      # close-dialog: both sides of the pair, on this runner.
+      - name: Capture the GNOME 51 close dialog
+        if: inputs.mode == 'close-dialog'
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --close-dialog || status=$?
+          sudo chown -R "$(id -u):$(id -g)" target/gnome-reference
+          exit "$status"
+      - name: Use the Ubuntu archive for GTK dependencies
+        if: inputs.mode == 'close-dialog'
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [[ -f "$source" ]]; then
+              sudo sed -i 's|https\?://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$source"
+            fi
+          done
+      # visual-capture.yml's build and capture packages, without those only
+      # its other stages use.
+      - name: Install the build and capture dependencies
+        if: inputs.mode == 'close-dialog'
+        run: sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update && sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev meson ninja-build libwayland-dev wayland-protocols python3-pil xvfb xdotool scrot jq dbus libglib2.0-bin at-spi2-core python3-pyatspi fonts-cantarell
+      - name: Install gtk4-layer-shell
+        if: inputs.mode == 'close-dialog'
+        run: scripts/ci-install-gtk4-layer-shell
+      # The runner image's own rustup; no toolchain or cache action.
+      - name: Build the compositor and shell
+        if: inputs.mode == 'close-dialog'
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build -p tuna-compositor -p tuna-shell-gtk
+      - name: Capture the Tuna Desktop close dialog
+        if: inputs.mode == 'close-dialog'
+        env:
+          TUNA_PARITY_BIN_DIR: ${{ github.workspace }}/target/debug
+        run: |
+          set -o pipefail
+          mkdir -p target/tuna-parity
+          scripts/tuna-parity-capture --close-dialog-only 2>&1 | tee target/tuna-parity/capture.log
+      - name: Compare the pair
+        if: inputs.mode == 'close-dialog'
+        run: scripts/lib/tuna-close-dialog-compare target/gnome-reference target/tuna-parity target/parity-compare
+      - name: Collect the pair
+        if: always() && inputs.mode == 'close-dialog'
+        run: |
+          pair=target/gnome51-close-dialog
+          mkdir -p "$pair/gnome" "$pair/tuna" "$pair/compare"
+          for file in target/gnome-reference/{24-close-dialog.*,image.txt,failure-summary.txt,*.log}; do
+            if [ -f "$file" ]; then cp "$file" "$pair/gnome/"; fi
+          done
+          for file in target/tuna-parity/{24-close-dialog.*,compositor-state.json,*.log}; do
+            if [ -f "$file" ]; then cp "$file" "$pair/tuna/"; fi
+          done
+          for file in target/parity-compare/*; do
+            if [ -f "$file" ]; then cp "$file" "$pair/compare/"; fi
+          done
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'close-dialog'
+        with:
+          name: gnome51-close-dialog
+          path: target/gnome51-close-dialog/
           retention-days: 90

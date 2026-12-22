@@ -14,8 +14,11 @@ types the fixture password exactly as the published-flavor nightly does
 (`V-GREETER-LIST`, `V-GDM-FALLBACK`, `V-GDM-LOGIN`;
 `docs/marlin-tuna-nightly.md`), from the same `scripts/tuna-vm-lane` code.
 Logout must return to that GDM greeter. The ordinary lifecycle row
-retains five pristine boots, the default GPU, fresh-account journeys and all
-aggregate gates. These ordinary lifecycle fixtures do not change the shipped
+retains five pristine boots, the default GPU, the tour and all aggregate
+gates. The fresh-account journey and the app-integration boot run in parallel
+on the `marlin-vm-integration` leg, which builds the same ordinary fixture
+image fresh from the run's own package and is required whenever `marlin-vm`
+is selected. These ordinary lifecycle fixtures do not change the shipped
 preview image; the independent paired DEV profiles and the separate required
 DEV colour row below are separate members of the same existing VM producer.
 GDM's session worker opens a journal stream for `gdm-wayland-session`,
@@ -69,8 +72,9 @@ dependencies through the guarded installer, with `CORE_APPS=1` and the actual
 UID1000 account in `wheel` (the native automatic-timezone row needs it too);
 the installer requires that baseline, records that it changed no group, and
 adds no polkit rules.
-The two lifecycle/Orca rows retain that same account, five pristine boots,
-default GPU, feature tour, fresh-account journeys and aggregate gates.
+The lifecycle row retains that same account, five pristine boots, default
+GPU, feature tour and aggregate gates; the integration row retains the
+fresh-account journey and the app-integration boot.
 Normal preview installation still invokes the packaged GeoClue policy helper
 after package installation, before the fixtures are layered.
 
@@ -532,7 +536,8 @@ Private helper code or fixture receipts alone do not establish that result.
 
 `tuna-test` above has a session-less AccountsService record, so it proves
 GDM's `FallbackSession` path only. `scripts/tuna-vm-lane --fresh-accounts`
-is a separate boot of the same disk (QEMU `-snapshot`) that passes the
+is a separate boot (QEMU `-snapshot`), run by the `marlin-vm-integration` leg
+on its own disk of the ordinary fixture image, that passes the
 `tuna.vm.fresh-accounts` systemd credential (SMBIOS type 11). Only then does
 `tuna-vm-fresh-accounts.service` run `useradd -m` before GDM starts, as an
 installer would: `tunastd` (standard), `tunaadmin` (`wheel`), and the
@@ -1212,7 +1217,8 @@ The independent DEV profiles `--profile gnome-reference` and
 `--profile tuna-reference` use the existing `scripts/tuna-vm-lane.boot()`,
 raw-disk installer, QMP/QGA transport, native KVM requirement and unchanged
 1280×800 GPU topology. They do not replace the ordinary five-boot Tuna
-lifecycle row, its tour, fresh-account journey or any existing gate.
+lifecycle row, its tour, the integration row's fresh-account journey or any
+existing gate.
 Whenever lane selection includes `marlin-vm`, both paired DEV members and
 their artifact-context consumer are required by the normal aggregate gate.
 There is no dispatch-only, repository-variable or credential skip for them.
