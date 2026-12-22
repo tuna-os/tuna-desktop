@@ -10782,6 +10782,54 @@ fn mosaic_arranges_floating_windows_without_overlap() {
     assert_eq!(f.manager.mosaic_summary()["active"], false);
 }
 
+/// Mosaic (experiment, #2037): the least recently used window shrinks
+/// first. Focus alone resizes nothing; the next layout follows it. A
+/// dialog's use counts as its parent's.
+#[test]
+fn mosaic_shrinks_the_least_recently_used_window_first() {
+    let mut f = layout_windows();
+    let size = |f: &Fixture, id| {
+        let size = f.manager.geometry(id).unwrap().size;
+        (size.w, size.h)
+    };
+    assert!(f.manager.resize_window(f.id_a, 800, 600));
+    assert!(f.manager.resize_window(f.id_b, 800, 600));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
+    assert_eq!(size(&f, f.id_a), (800, 600), "{summary}");
+    assert_eq!(size(&f, f.id_b), (448, 312), "{summary}");
+
+    // Clicking the shrunk window does not resize it under the pointer.
+    let before = (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b)),
+        before
+    );
+
+    // The next layout, here for minimizing and restoring alpha, ranks the
+    // windows by their use since.
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(size(&f, f.id_b), (800, 600), "alone, it grows back");
+    // Focusing alpha restores it; a dialog of beta's is used after that.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let (dialog, _keep_alive) = open_beta_dialog(&mut f);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_a));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(size(&f, f.id_b), (800, 600));
+    assert_eq!(size(&f, f.id_a), (448, 312));
+}
+
 /// Mosaic (experiment, #1722): of two overflowing windows only one floats
 /// centred in front; the other is stashed along the bottom edge, and
 /// focusing it swaps them.
@@ -10873,12 +10921,9 @@ fn mosaic_holds_layout_while_a_window_covers_the_work_area() {
     assert_eq!(f.manager.mosaic_summary()["tiled"], tiled);
 }
 
-/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
-/// the parent, and a window moved to another output is arranged there.
-#[test]
-fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
-    use tuna_shell_control::{Direction, WindowAction};
-    let mut f = layout_windows();
+/// Map a dialog over beta: its window id, and the protocol objects that
+/// keep it open.
+fn open_beta_dialog(f: &mut Fixture) -> (u64, (WlSurface, XdgSurface, XdgToplevel)) {
     let qh = f.queue_b.handle();
     let surface = f
         .client_b
@@ -10900,7 +10945,6 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
     pump(&mut f.comp, &mut f.queue_b, &mut f.client_b, |c| c.synced);
     f.manager.reconcile(&mut f.comp.state);
     sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
-    let _keep_alive = (surface, dialog_xdg, dialog_top);
     let dialog = f
         .manager
         .model()
@@ -10908,6 +10952,16 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
         .find(|w| w.title == "dialog")
         .unwrap()
         .id;
+    (dialog, (surface, dialog_xdg, dialog_top))
+}
+
+/// Mosaic (experiment): a dialog stays over its parent when Mosaic moves
+/// the parent, and a window moved to another output is arranged there.
+#[test]
+fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    let (dialog, _keep_alive) = open_beta_dialog(&mut f);
     let parent_before = f.manager.geometry(f.id_b).unwrap().loc;
     let dialog_before = f.manager.geometry(dialog).unwrap().loc;
 
