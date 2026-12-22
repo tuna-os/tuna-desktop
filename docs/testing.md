@@ -31,7 +31,14 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). `select-lanes` and `check` always run.
+[Merge queue](#merge-queue)). `select-lanes` and `check` always run, except
+that the nightly (05:07 UTC) runs nothing when a push, nightly or dispatch
+already passed the full battery on the same commit: the `gate` job
+(tuna-os/ci's shared schedule gate) looks for a successful `ci` run, and
+`select-lanes` then requires one whose `parity-ledger` passed, since a merge
+group and a batched light push run only the fast battery. Such a skipped
+nightly also misses drift in the base images and the native Core consumer,
+which pushes do not run; dispatch `ci` to check those.
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
 (the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
 crates and the dependency audit). The required gate needs all three; elsewhere

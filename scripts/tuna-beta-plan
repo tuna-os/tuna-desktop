@@ -121,10 +121,17 @@ def green_ci(sha: str, repo: str) -> tuple[bool, str]:
     done = sorted(runs, key=lambda r: r["created_at"], reverse=True)
     if not done:
         return False, "no ci run"
-    latest = done[0]
-    if latest["conclusion"] != "success":
-        return False, f"ci run {latest['id']} is {latest['conclusion']}"
-    jobs = gh_json("api", f"repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100")["jobs"]
+    for latest in done:
+        if latest["conclusion"] != "success":
+            return False, f"ci run {latest['id']} is {latest['conclusion']}"
+        jobs = gh_json("api", f"repos/{repo}/actions/runs/{latest['id']}/jobs?per_page=100")["jobs"]
+        # A nightly skipped because an earlier run passed (ci.yml's gate job)
+        # tested nothing and has no artifacts: judge the earlier run.
+        if not (latest["event"] == "schedule"
+                and any(j["name"] == "check" and j["conclusion"] == "skipped" for j in jobs)):
+            break
+    else:
+        return False, "only skipped nightly ci runs"
     if not any(j["name"] == "ci-gate" and j["conclusion"] == "success" for j in jobs):
         return False, f"ci run {latest['id']} has no green ci-gate"
     return True, str(latest["id"])

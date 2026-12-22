@@ -7,10 +7,12 @@ on:
     # ready_for_review: draft pull requests run only select-lanes and check
     # (see "Select proof lanes"); marking one ready starts the proof lanes.
     types: [opened, synchronize, reopened, ready_for_review]
-  # Nightly full run, so drift in archlinux:latest, the Marlin base image
-  # and runner images surfaces even on days nothing merges.
+  # Nightly full run of a main commit whose full battery has not passed yet;
+  # the gate job skips any other (#2105, tuna-os/ci docs/schedule-policy.md).
+  # In its own hour, and in 02-08 UTC because beta-release.yml reads the
+  # result at 09:00.
   schedule:
-    - cron: "7 2 * * *"
+    - cron: "7 5 * * *"
   workflow_dispatch:
   # Merge queue: GitHub builds a temporary branch holding main plus the
   # queued pull requests ahead of an entry and requires this workflow's
@@ -45,6 +47,9 @@ env:
 jobs:
   select-lanes:
     timeout-minutes: 10
+    needs: gate
+    # A gate that failed does not skip the run; ci-gate reports it.
+    if: ${{ !cancelled() }}
     permissions:
       contents: read
       # Read recent push runs to batch the push battery (#2062).
@@ -71,6 +76,7 @@ jobs:
       vm_matrix: ${{ steps.lanes.outputs.vm_matrix }}
       core_apps: ${{ steps.lanes.outputs.core_apps }}
       workflows: ${{ steps.workflows.outputs.workflows }}
+      skip: ${{ steps.nightly.outputs.skip }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -79,6 +85,33 @@ jobs:
           # The exact head is checked out; lane selection diffs it against
           # the pull request's base below.
           fetch-depth: 0
+      # The gate counts any successful ci run of the commit, but a merge
+      # group's (the same commit main becomes) and a light push's ran only the
+      # fast battery. Skip the nightly only when a main battery passed in
+      # full: parity-ledger succeeds only after every lane it reads did. Any
+      # API failure runs the nightly.
+      - name: Skip a nightly whose commit already passed the full battery
+        id: nightly
+        env:
+          GATE_SKIP: ${{ needs.gate.outputs.skip }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SKIP=false
+          if [ "$GATE_SKIP" = true ]; then
+            PASSED=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
+              --jq '.workflow_runs[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch") | .id') || PASSED=""
+            for run in $PASSED; do
+              LEDGER=$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
+                --jq '.jobs[] | select(.name == "parity-ledger" and .conclusion == "success") | .id') || LEDGER=""
+              if [ -n "$LEDGER" ]; then
+                SKIP=true
+                echo "Nightly skipped: run $run passed the full battery on $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+                break
+              fi
+            done
+          fi
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
       # Which proof lanes this run executes (scripts/ci-select-lanes):
       # every lane on main, nightly and dispatch; the gtk-shell smoke alone
       # in a merge group; on a pull request only what the change can
@@ -88,6 +121,7 @@ jobs:
         id: lanes
         env:
           CI_ROUND_ROBIN_SIZE: ${{ vars.CI_ROUND_ROBIN_SIZE }}
+          NIGHTLY_SKIP: ${{ steps.nightly.outputs.skip }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           DRAFT: ${{ github.event.pull_request.draft }}
           # Set only for a pull request in a GitHub stack (docs/ci-runners.md).
@@ -162,7 +196,7 @@ jobs:
           # but merges land minutes apart (~12/day, ~352 job-min each).
           # If a full push battery already ran in the last 3 hours, this
           # push runs the fast battery (check + gtk-shell-smoke) and the
-          # next full battery covers the batch; nightly is unchanged.
+          # next full battery covers the batch; the nightly still runs if none passed.
           # A full run is recognised by its job count (>20; a light run
           # has a handful). Any API failure fails open to full.
           PUSH_BATTERY=full
@@ -176,7 +210,7 @@ jobs:
             done
             echo "push battery: $PUSH_BATTERY (full battery in last 3h: $([ "$PUSH_BATTERY" = light ] && echo yes || echo no))" | tee -a "$GITHUB_STEP_SUMMARY" >&2
           fi
-          if [ "$DRAFT" = true ]; then
+          if [ "$DRAFT" = true ] || [ "$NIGHTLY_SKIP" = true ]; then
             scripts/ci-select-lanes --draft >> "$GITHUB_OUTPUT"
           elif [ -n "$BASE_SHA" ]; then
             git fetch --no-tags --quiet origin "$BASE_SHA"
@@ -200,9 +234,21 @@ jobs:
             echo 'workflows=[]' >> "$GITHUB_OUTPUT"
           fi
 
+  # skip=true only on a schedule whose commit already has a successful ci run;
+  # every other event, and a failed query, gives false. It runs on every event:
+  # a skipped need would skip every lane below it.
+  gate:
+    permissions:
+      actions: read
+    uses: tuna-os/ci/.github/workflows/reusable-schedule-gate.yml@main # zizmor: ignore[unpinned-uses] the organisation's own gate, read-only token; follows its policy
+    with:
+      runner: *runner-light
+
   check:
     # Typically 10 min, slowest seen 16; a hung test must not hold a runner 6 h.
     timeout-minutes: 45
+    needs: select-lanes
+    if: ${{ !cancelled() && needs.select-lanes.outputs.skip != 'true' }}
     # Runner choice (docs/ci-runners.md): GitHub-hosted ubuntu-24.04 by
     # default, the OS of tuna-ci-24.04 (ubuntu-latest became 26.04, where
     # pinned 24.04 dependencies such as the GTK AT-SPI regression build
@@ -372,6 +418,8 @@ jobs:
     # The proof, CI and packaging scripts' own tests: a part of check that
     # builds none of the workspace, so it runs beside it (#2057).
     timeout-minutes: 30
+    needs: select-lanes
+    if: ${{ !cancelled() && needs.select-lanes.outputs.skip != 'true' }}
     runs-on: *runner-24
     permissions:
       contents: read
@@ -593,6 +641,8 @@ jobs:
     # Formatting, clippy, the vendored crates' tests and the dependency
     # audit: the other part of check that runs beside it (#2057).
     timeout-minutes: 30
+    needs: select-lanes
+    if: ${{ !cancelled() && needs.select-lanes.outputs.skip != 'true' }}
     runs-on: *runner-24
     permissions:
       contents: read
@@ -4481,19 +4531,20 @@ jobs:
     timeout-minutes: 10
     # One stable status for the run: lanes the selection skipped report
     # skipped, any failed or cancelled job fails the gate. The native Core
-    # join may be skipped only when its consumer was not selected. A
+    # join may be skipped only when its consumer was not selected, and check's
+    # jobs only on a nightly select-lanes skipped. A
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
     # captive-portal-report is report-only until V-CAPTIVE-PORTAL is promoted.
-    needs: [select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, portal-security, remote-security, niri-parity, blur-parity, session-restore-gtk, arch-package, nix-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, captive-portal-report, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$RESULTS"
-          jq -e '.["select-lanes"].result == "success" and .check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success" and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
+          jq -e '.["select-lanes"].result == "success" and (.["select-lanes"].outputs.skip == "true" or (.check.result == "success" and .["check-scripts"].result == "success" and .["check-lint"].result == "success")) and all(to_entries[] | select(.key != "captive-portal-report"); .value.result == "success" or .value.result == "skipped") and (.["select-lanes"].outputs.core_apps != "true" or .["native-core-apps"].result == "success")' <<<"$RESULTS" >/dev/null
 
   pr-gate:
     # The required "ci-gate" of a pull request or merge group (ruleset

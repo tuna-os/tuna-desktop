@@ -2,7 +2,7 @@ name: nested stress
 
 on:
   schedule:
-    - cron: '41 3 * * *'
+    - cron: '43 3 * * *'
   workflow_dispatch:
     inputs:
       churn_rounds:

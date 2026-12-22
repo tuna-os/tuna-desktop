@@ -16,7 +16,8 @@ schedule and workflow_dispatch run it whenever marlin-vm runs; a pull request
 also needs a change to its source, guest observers or image transport
 (CORE_APPS_SOURCES). push does not run it until its legs first pass
 (tuna-desktop#1881): they have never passed, and on push they kept main's
-ci-gate red. The nightly schedule keeps reporting them.
+ci-gate red. A nightly that runs (one whose commit's full battery has not
+passed: ci.yml's nightly step) and a dispatch still report them.
 
 push runs every lane but the merge queue's gtk-shell-smoke, whose gates
 its full gtk-shell job proves -- batched (#2062): ci.yml passes
@@ -906,7 +907,7 @@ def main():
                         help="a draft pull request: no proof lane until it is ready for review")
     args = parser.parse_args()
     if args.draft:
-        changed, lanes, reason = [], [], "draft pull request: check job only"
+        changed, lanes, reason = [], [], "draft pull request (check job only) or skipped nightly (nothing)"
     else:
         changed = changed_files(args.changed) if args.event == "pull_request" else []
         wf_lanes = None

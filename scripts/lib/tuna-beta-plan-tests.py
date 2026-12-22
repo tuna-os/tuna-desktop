@@ -5,6 +5,7 @@ import importlib.machinery
 import importlib.util
 import pathlib
 import unittest
+from unittest import mock
 
 PATH = pathlib.Path(__file__).resolve().parents[1] / "tuna-beta-plan"
 loader = importlib.machinery.SourceFileLoader("tuna_beta_plan", str(PATH))
@@ -49,6 +50,33 @@ class UserFacing(unittest.TestCase):
         self.assertTrue(plan.SKIP_TRAILER.search("fix: x\n\nRelease: skip\n"))
         self.assertTrue(plan.SKIP_TRAILER.search("fix: x\n\nrelease:skip"))
         self.assertFalse(plan.SKIP_TRAILER.search("fix: do not release: skip this"))
+
+
+class GreenCi(unittest.TestCase):
+    def green(self, *runs):
+        """runs, newest first: (id, event, conclusion, check's conclusion)."""
+        listed = [{"id": i, "event": event, "status": "completed", "conclusion": conclusion,
+                   "created_at": f"2026-12-22T{23 - n:02}:00:00Z"}
+                  for n, (i, event, conclusion, _) in enumerate(runs)]
+        jobs = {str(i): [{"name": "check", "conclusion": check}, {"name": "ci-gate", "conclusion": "success"}]
+                for i, _, _, check in runs}
+
+        def gh_json(_, path):
+            return {"workflow_runs": listed} if "/workflows/" in path else {"jobs": jobs[path.split("/")[5]]}
+        with mock.patch.object(plan, "gh_json", gh_json):
+            return plan.green_ci("a" * 40, "o/r")
+
+    def test_a_skipped_nightly_yields_to_the_run_it_relied_on(self):
+        # It proved nothing itself and holds no artifacts to review (#2105).
+        self.assertEqual(self.green((2, "schedule", "success", "skipped"), (1, "push", "success", "success")),
+                         (True, "1"))
+        self.assertFalse(self.green((2, "schedule", "success", "skipped"), (1, "push", "failure", "success"))[0])
+        self.assertFalse(self.green((2, "schedule", "success", "skipped"))[0])
+
+    def test_a_nightly_that_ran_still_counts(self):
+        self.assertEqual(self.green((2, "schedule", "success", "success"), (1, "push", "success", "success")),
+                         (True, "2"))
+        self.assertFalse(self.green((2, "schedule", "failure", "success"), (1, "push", "success", "success"))[0])
 
 
 if __name__ == "__main__":

@@ -64,6 +64,8 @@ class WorkflowSync(unittest.TestCase):
     def setUp(self):
         self.jobs = load("ci.yml")["jobs"]
         self.callers = {name: job for name, job in self.jobs.items() if "uses" in job}
+        # The schedule gate is tuna-os/ci's (ci-select-lanes-tests.py).
+        del self.callers["gate"]
 
     def test_every_selected_workflow_has_one_caller_and_back(self):
         self.assertEqual(set(self.callers), set(m.WORKFLOWS))
@@ -155,7 +157,9 @@ class WorkflowSync(unittest.TestCase):
             workflow = yaml.safe_load(path.read_text()) or {}
             uses = set()
             for job in (workflow.get("jobs") or {}).values():
-                refs = [job.get("uses")] + [step.get("uses") for step in job.get("steps") or []]
+                # gh actions-lock does not lock another repository's
+                # reusable workflow (jobs.<id>.uses).
+                refs = [step.get("uses") for step in job.get("steps") or []]
                 for ref in refs:
                     if not ref or ref.startswith(("./", "$/")):
                         continue
