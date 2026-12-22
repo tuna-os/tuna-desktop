@@ -4094,6 +4094,43 @@ fn strip_off_policy_lands_without_waiting_for_a_motion_timer() {
     assert!(!f.manager.strip_animating());
 }
 
+/// `org.tuna.shell.strip strip-swipe-fingers` (#2028): the sideways swipe
+/// it names moves the strip's view and no other one does.
+#[test]
+fn strip_swipe_fingers_choose_which_swipe_scrolls_the_strip() {
+    use tuna_compositor::touchpad_swipe::{
+        ScrollModeSwipe, Step, StripSwipeFingers, TouchpadSwipe,
+    };
+    for (nick, fingers, scrolls) in [
+        ("three", 3, true),
+        ("three", 4, false),
+        ("four", 3, false),
+        ("four", 4, true),
+        ("disabled", 3, false),
+        ("disabled", 4, false),
+    ] {
+        let mut f = three_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        let mut swipe = TouchpadSwipe::default();
+        assert!(swipe.begin(fingers));
+        let Some(Step::Update {
+            orientation, delta, ..
+        }) = swipe.update(-150.0, 0.0, true, false)
+        else {
+            panic!("the swipe did not commit to an axis");
+        };
+        let strip = StripSwipeFingers::from_nick(nick);
+        if ScrollModeSwipe::of(orientation, swipe.fingers(), strip) == ScrollModeSwipe::Strip {
+            assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 1000));
+            f.manager.strip_swipe_update(&mut f.comp.state, delta, 1010);
+        }
+        let view = if scrolls { 160.0 } else { 0.0 };
+        assert_eq!(f.manager.strip_view(), view, "{nick}, {fingers} fingers");
+    }
+}
+
 /// niri's three-finger horizontal swipe in scroll mode (#1648): the view
 /// follows the fingers (1200 units per work-area width) without moving
 /// focus, then settles on the nearest column edge with the fingers'
