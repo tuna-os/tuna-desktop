@@ -106,18 +106,16 @@ pub fn switch_user_visible(allowed: bool, facts: &SeatFacts, locked: bool) -> bo
 /// `_otherUserButton`): its accessible name; it shows [`LABEL`].
 pub const OTHER_USER_LABEL: &str = "Log in as another user";
 
-/// unlockDialog.js `_updateUserSwitchVisibility`, term by term.
-/// gnome-shell 51.0, js/ui/unlockDialog.js:1057-1063, verbatim:
+/// unlockDialog.js `_updateUserSwitchVisibility`, term by term. In
+/// gnome-shell 51.0 (js/ui/unlockDialog.js, SHA-256
+/// `72769ac9dc198f6e4c4671dbf50266cd5592369bf6ca0f6d7726faae72cad1b0`) the
+/// button is visible only while all five hold:
 ///
-/// ```js
-/// _updateUserSwitchVisibility() {
-///     this._otherUserButton.visible = this._userManager.can_switch() &&
-///         this._userManager.has_multiple_users &&
-///         this._screenSaverSettings.get_boolean('user-switch-enabled') &&
-///         !this._lockdownSettings.get_boolean('disable-user-switching') &&
-///         this._promptBox.visible;
-/// }
-/// ```
+/// - line 1058: the user manager's `can_switch()`;
+/// - line 1059: the user manager's `has_multiple_users`;
+/// - line 1060: `user-switch-enabled` is on;
+/// - line 1061: `disable-user-switching` is off;
+/// - line 1062: `_promptBox` is visible.
 ///
 /// <https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/unlockDialog.js#L1057-1063>
 ///
