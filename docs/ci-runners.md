@@ -87,7 +87,7 @@ run by itself, so labelling never cancels a run in progress.
 | --- | --- |
 | `tuna-ci-24.04` | check, desktop-proofs, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate and pr-gate (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
-| `tuna-ci-26.04` | journey, orca-speech, portal-security, remote-security, niri-parity, blur-parity |
+| `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
 | GitHub-hosted, always | arch-package, nix-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, and the automatic-timezone leg; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
 
 Why the always-hosted lanes stay hosted:
@@ -139,8 +139,8 @@ they do not apply that overlay or relax the original byte inventory.
 journey once failed self-hosted in "Qualify disposable Debian lifecycle"
 (`end of file on stdin at conffile prompt`); that came from #899 changing
 the tuna-lock conffile, which fails hosted runs too, not from the runners
-(#930 restores the bytes). The podman lanes (journey, portal-security,
-remote-security, niri-parity) use the pods' rootless podman.
+(#930 restores the bytes). The podman jobs (journey and
+package-proofs) use the pods' rootless podman.
 
 Other workflows (`stress`, `fuzz`, `baseline`, …) still use GitHub-hosted
 runners; the same aliases can move them.
@@ -885,6 +885,24 @@ the self-hosted runners: it talks to GitHub's cache service over HTTPS, and
 the cache keys (`ubuntu-24.04`, `ubuntu-26.04` from `/etc/os-release`) match
 the hosted runners', so both share entries. As before, only trusted `main`
 runs save Rust caches; pull requests restore.
+
+Jobs that build the same target set (the workspace's debug profile into
+`target/`) share one Rust cache per toolchain and distro through
+`shared-key: rust-stable-<distro>`. A job with another profile, toolchain,
+target directory or crate set names its own `shared-key` beside a comment
+giving the reason.
+
+Exactly one job (or matrix leg) saves each entry; the others set
+`save-if: "false"`. The key changes only with `Cargo.lock` and the toolchain,
+so with several savers the first to finish would fix its own subset of crates
+as everyone's entry. The saver is the job whose builds cover the others'
+dependencies: `check` on 24.04 and `drm-smoke` on 26.04, whose builds cover
+all of `hotplug`'s, `churn`'s and `visual-capture`'s and all but a few of
+`orca-speech`'s (its greeter build unifies features differently). Compare
+`cargo build -p ... --unit-graph -Z unstable-options` between jobs before
+moving it. `RustCaches` in `scripts/lib/ci-select-lanes-tests.py` checks the
+keys, the single saver, and that jobs sharing a key can restore each other's
+entry.
 
 A shared sccache volume or bucket was considered and not deployed. Jobs run
 as root in their pod, so any job that could write a shared compiler cache

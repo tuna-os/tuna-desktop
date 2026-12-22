@@ -1664,6 +1664,90 @@ strip_whole "Super+C column whole" || fail G-SCROLL-FULL-CENTER "Super+C left th
 cstate "((.focused_rect[0] + .focused_rect[2] / 2 - $((WIDTH / 2))) | fabs) <= 1 or .strip_offset == 0 or .focused_rect[0] + .focused_rect[2] == $((WIDTH - 16))" "Super+C centered" ||
     fail G-SCROLL-FULL-CENTER "Super+C did not center the column within the strip's ends"
 pass G-SCROLL-FULL-CENTER "Super+F toggles the focused column's full width and Super+C centers it, as niri's Mod+F and Mod+C"
+# niri's remaining width and height binds (#1666), on three columns of the
+# gate's own right of the focused one: P1 and P2 at the 1/3 preset, P3 at
+# the default half, too wide to be whole beside them. The height preset
+# leaves P2 235px, so their lists may shrink below the usual 150px: header,
+# title and list would need about 230px, too close for another font.
+sizes_third=$(((WIDTH - 16) / 3 - 16))
+sizes_even=$(((HEIGHT - 32 - 3 * 16) / 2))
+sizes_count="$(jq '.windows | length' "$CSTATE")"
+sizes_ids=""
+SIZES_PIDS=""
+for sizes_n in 1 2 3; do
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_LIST_HEIGHT=50 "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Sizes $sizes_n" '#613583' >"$ARTIFACTS/scroll-sizes-$sizes_n.log" 2>&1 &
+    SIZES_PIDS="$SIZES_PIDS $!"
+    cstate "(.windows | length) == $((sizes_count + sizes_n)) and .focused != $full_column and (.focused | IN(${sizes_ids:-null}) | not)" "sizes column $sizes_n" ||
+        fail G-SCROLL-SIZES "column $sizes_n of the gate did not map with focus"
+    sizes_ids="${sizes_ids:+$sizes_ids, }$(jq .focused "$CSTATE")"
+done
+sizes_p1="${sizes_ids%%,*}"
+sizes_p2="${sizes_ids#*, }"
+sizes_p2="${sizes_p2%%,*}"
+# $1, a jq condition over P1's and P2's rectangles as $a and $b, holds
+# once the view has settled.
+sizes_are() {
+    cstate "((.strip_view - .strip_offset) | fabs) < 0.1 and
+        ([.windows[] | select(.id == $sizes_p1) | .rect][0] as \$a |
+         [.windows[] | select(.id == $sizes_p2) | .rect][0] as \$b | $1)" "$2" 10 && return 0
+    fail G-SCROLL-SIZES "$3: $(jq -c '[.focused, .strip_offset, [.windows[] | [.id, .rect]]]' "$CSTATE")"
+}
+sizes_focus() {
+    xdotool key "super+$1"
+    cstate ".focused == $2" "sizes column focused" || fail G-SCROLL-SIZES "Super+$1 did not focus column $2"
+}
+sizes_focus Left "$sizes_p2"
+sizes_focus Left "$sizes_p1"
+xdotool key super+alt+r
+sizes_are "\$a[2] == $sizes_third" "P1 a third" "Super+Alt+R did not make P1 a third wide"
+sizes_focus Right "$sizes_p2"
+xdotool key super+alt+r
+sizes_are "\$b[2] == $sizes_third" "P2 a third" "Super+Alt+R did not make P2 a third wide"
+sizes_focus Left "$sizes_p1"
+sizes_are "\$a[0] == 16 and \$b[0] == $((sizes_third + 32))" "P1 at the left edge" "P1 and P2 are not at the left edge"
+# set-column-width by a tenth of the work area.
+xdotool key super+equal
+sizes_are "\$a[2] == $((sizes_third + WIDTH / 10))" "wider" "Super+= did not widen the column by a tenth"
+xdotool key super+minus
+sizes_are "\$a[2] == $sizes_third" "narrower" "Super+- did not narrow the column by a tenth"
+# expand-column-to-available-width, from a view drifted left by an eighth:
+# P1 takes what P2 leaves and goes back to the left edge, so P2 stays whole.
+xdotool key super+bracketleft
+sizes_are "\$a[0] == $((16 + WIDTH / 8)) and \$a[2] == $sizes_third" "drifted" "Super+[ did not drift the view"
+xdotool key super+ctrl+f
+sizes_are "\$a[0] == 16 and \$a[2] == $((WIDTH - 48 - sizes_third)) and \$b[0] + \$b[2] == $((WIDTH - 16)) and \$b[2] == $sizes_third" "expanded" \
+    "Super+Ctrl+F did not expand the column to the width its whole neighbor leaves"
+# center-visible-columns: P1 and P2, both a third again, move from the left
+# edge to equal margins. Super+R wraps to the first preset.
+xdotool key super+r
+sizes_are "\$a[0] == 16 and \$a[2] == $sizes_third" "P1 a third again" "Super+R did not wrap to the first preset"
+xdotool key super+ctrl+c
+sizes_are "((\$a[0] - $(((WIDTH - 2 * sizes_third - 16) / 2))) | fabs) <= 1 and \$b[0] == \$a[0] + $((sizes_third + 16))" "group centered" \
+    "Super+Ctrl+C did not center the two whole columns together"
+scrot "$ARTIFACTS/24k-scroll-centered-group.png" >/dev/null
+# Heights need a shared column: P1 takes P2 in, then sends it out again.
+xdotool key super+i
+sizes_are "\$a[0] == \$b[0] and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "shared column" "Super+I did not make an evenly shared column"
+xdotool key super+shift+equal
+sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "taller" "Super+Shift+= did not grow the window by a tenth"
+xdotool key super+shift+minus
+sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shift+- did not shrink the window by a tenth"
+# switch-preset-window-height: past the even half is 2/3 of the work area.
+xdotool key super+ctrl+shift+r
+sizes_are "\$a[3] == $(((HEIGHT - 32 - 16) * 2 / 3 - 16)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "height preset" "Super+Ctrl+Shift+R did not step to the next height preset"
+xdotool key super+ctrl+r
+sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset" "Super+Ctrl+R did not reset the window's height"
+xdotool key super+o
+sizes_are "\$b[0] == \$a[0] + \$a[2] + 16 and \$a[3] == $((HEIGHT - 64)) and \$b[3] == $((HEIGHT - 64))" "column split" "Super+O did not send P2 out again"
+# Close them and leave the strip as the gate found it.
+for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
+SIZES_PIDS=""
+cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes columns closed" ||
+    fail G-SCROLL-SIZES "closing the gate's columns did not return focus to column $full_column"
+xdotool key super+c
+strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
+cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets and Super+Ctrl+R resets the height"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w

@@ -46,7 +46,12 @@ which pushes do not run; dispatch `ci` to check those.
 crates and the dependency audit). The required gate needs all three; elsewhere
 in this file `check` means the three together.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
-the PR against its base, and picks the proof lanes the change can affect:
+the PR against its base, and picks the proof lanes the change can affect.
+The `portal-security`, `remote-security`, `niri-parity`, `blur-parity` and
+`session-restore-gtk` lanes run one after another in a single job,
+`package-proofs`: each selected lane is a step with its own time limit and
+artifact, and runs even when an earlier one failed. An edit to that job
+selects all five. The selection:
 
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
   `Cargo.lock`, `third-party/` (excluding `*.md`) or `scripts/tuna-nested`:
@@ -186,9 +191,9 @@ into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
 
 The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
 `scripts/tuna-gnome-reference --orca`. What it said at each step, with the
-package versions, is in its `record` job log and check summary; gate strings
-for the dash and the calendar are to be taken from there. The recording is a
-reference and qualifies nothing by itself.
+package versions, is in its `record` job log and check summary. The dash gate
+(`G-ORCA-SPEECH-DASH`) takes its string from there, and the calendar gate is
+to. The recording is a reference and qualifies nothing by itself.
 
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
@@ -2452,15 +2457,24 @@ the states are in [pixel parity with GNOME 51](gnome-parity.md).
 `scripts/tuna-gnome-reference --orca` records a real GNOME 51 Orca session on
 a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
 turned on through `screen-reader-enabled` and driven by
-`tests/gnome-reference/orca.js` through the dash, the app grid, the calendar
-and a held Ctrl+Alt+Tab. `target/gnome-reference-orca/spoken.log` holds what it
+`tests/gnome-reference/orca.js`. It first hides the overview GNOME opens at
+login, and returns to the desktop before each part: the dash (Super, a quick
+Ctrl+Alt+Tab onto its first item, Right twice), the app grid (opened and
+closed; no app tile is focused), the calendar and a held Ctrl+Alt+Tab, on the
+desktop and again with the overview open. In the calendar, Super+V focuses the
+message list's Clear button; five Tabs go to the today button, Previous month,
+the month, Next month and today's weekday heading, the first of seven headings
+that come before the days. Down then moves to the first day under that heading
+(`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
+The job log says whether the overview was open as each step started.
+`target/gnome-reference-orca/spoken.log` holds what it
 said, one `=== <step>` mark per step, and `image.txt` the package versions. The
 script prints both, keeps the speech as `spoken-report.txt`, and fails when a
 step is missing or Orca said nothing; it asserts no utterance. The
 `gnome-orca-reference` workflow runs it on demand and on pull requests that
-touch the recorder. The recording is the reference for future
-`G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
-`scripts/tuna-orca-speech-proof`.
+touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` in
+`scripts/tuna-orca-speech-proof` and for a future `G-ORCA-SPEECH-CALENDAR`
+gate there.
 
 ## Rounded background blur parity
 

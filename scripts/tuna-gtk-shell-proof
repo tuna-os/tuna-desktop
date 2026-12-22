@@ -845,6 +845,11 @@
 #                    open the overview (#1648)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
+#   G-SCROLL-SIZES   niri's other width and height binds (#1666): Super+-/=
+#                    and Super+Shift+-/= by a tenth, Super+Ctrl+F expands a
+#                    column, Super+Ctrl+C centers the whole columns,
+#                    Super+Ctrl+Shift+R and Super+Ctrl+R step and reset
+#                    the height
 #   G-SCROLL-TABS    Super+W tabs the focused column (niri Mod+W), its
 #                    focused window stays the shown tab, it survives
 #                    Super+Shift+T, and clicking a segment of the tab
@@ -1221,6 +1226,7 @@ PERMISSIONS_PID=""
 DATEMENU_STUB_PID=""
 INHIBITOR_PID=""
 SCROLL_PROBE_PID=""
+SIZES_PIDS=""
 SET_FONTS_PID=""
 HOT_CORNER_PID=""
 OCCLUSION_PIDS=""
@@ -1248,6 +1254,7 @@ cleanup() {
         for am_pid in $AM_PIDS; do kill "$am_pid" 2>/dev/null || true; done
     fi
     if [ -n "$SCROLL_PROBE_PID" ]; then kill "$SCROLL_PROBE_PID" 2>/dev/null || true; fi
+    for sizes_pid in $SIZES_PIDS; do kill "$sizes_pid" 2>/dev/null || true; done
     if [ -n "$SET_FONTS_PID" ]; then kill "$SET_FONTS_PID" 2>/dev/null || true; fi
     if [ -n "$HOT_CORNER_PID" ]; then kill "$HOT_CORNER_PID" 2>/dev/null || true; fi
     if [ -n "$A11Y_INPUT_PID" ]; then kill "$A11Y_INPUT_PID" 2>/dev/null || true; fi
@@ -1398,6 +1405,12 @@ fail() {
     echo "tuna-gtk-shell-proof: $1 FAIL: $2" >&2
     tail -30 "$LOG" >&2 || true
     exit 1
+}
+
+extension_broker_gate() {
+    cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --test broker -- --test-threads=1 ||
+        fail G-EXTENSION-BROKER "the standalone broker lifecycle or notification-link integration test failed"
+    pass G-EXTENSION-BROKER "the standalone broker restarts pre-Hello extensions and routes notifications and their actions"
 }
 
 showing() {
@@ -5485,6 +5498,11 @@ shard_leave() {
     exit 0
 }
 if shard_runs 1; then
+    # --grid-cancel-only also reaches part 1, with pre-admitted binaries and
+    # an empty HOME that has no Rust toolchain.
+    if [ "$INSTALLED_PACKAGE" = 0 ] && [ "$GRID_CANCEL_ONLY" = 0 ]; then
+        extension_broker_gate
+    fi
     # shellcheck source=scripts/lib/tuna-gtk-shell-proof-part-1.sh
     . "$ROOT/scripts/lib/tuna-gtk-shell-proof-part-1.sh"
 fi

@@ -108,8 +108,14 @@ class CoreNativeRouting(unittest.TestCase):
                     patch.object(lane, "gdm_login", return_value=False), \
                     patch.object(lane, "read_text", return_value=""), \
                     patch.object(lane.subprocess, "run", return_value=SimpleNamespace(stdout="QEMU test\n")), \
-                    patch("sys.stderr", io.StringIO()), self.assertRaisesRegex(SystemExit, "V-CORE-APPS-LEG"):
+                    patch("sys.stderr", io.StringIO()) as stderr, \
+                    self.assertRaisesRegex(SystemExit, "V-CORE-APPS-LEG") as stopped:
                 lane.main()
+            # The job log ends with each failure's reason, and the boot time is
+            # not presented as the time of the failure (#2140).
+            self.assertIn("V-CORE-APPS-LEG FAIL: native Core leg web: original native session never admitted",
+                          stderr.getvalue())
+            self.assertIn("(session not up; boot limit 900s)", str(stopped.exception))
             manifest = json.loads((Path(out) / "manifest.json").read_text())
             self.assertFalse(manifest["assertions"]["V-CORE-APPS-LEG"]["pass"])
             self.assertNotIn("V-CORE-APPS", manifest["assertions"])
@@ -155,6 +161,20 @@ class CoreNativeRouting(unittest.TestCase):
         self.assertEqual(receipt["core_apps_error"]["exception_type"], "KeyError")
         self.assertNotIn("private", stream.getvalue())
 
+
+
+class FailureReport(unittest.TestCase):
+    def test_every_failed_reason_is_one_bounded_line(self):
+        results = {"V-NOPANIC": (False, "panicked at\n  src/main.rs" + " x" * 5000),
+                   "V-PANEL": (True, "drawn"),
+                   "V-COLOUR": (False, "no frame")}
+        report = lane.failure_report(results)
+        self.assertEqual(report[0], "tuna-vm-lane: V-COLOUR FAIL: no frame")
+        self.assertTrue(report[1].startswith("tuna-vm-lane: V-NOPANIC FAIL: panicked at src/main.rs x"))
+        self.assertEqual(len(report), 2)
+        for line in report:
+            self.assertNotIn("\n", line)
+            self.assertLess(len(line), 2100)
 
 
 class StrictPublishedQualification(unittest.TestCase):
