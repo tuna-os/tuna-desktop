@@ -109,6 +109,8 @@ impl MosaicOverflow {
 pub(super) struct Mosaic {
     /// `layout-mode` is `mosaic`, or was before scroll mode.
     enabled: bool,
+    /// Just turned off: the next refresh gives windows their sizes back.
+    restore: bool,
     /// `org.tuna.shell.mosaic overflow`.
     policy: MosaicOverflow,
     /// Each output's layout, by output name. An unplugged output keeps
@@ -267,7 +269,8 @@ struct Applied {
 
 impl WindowManager {
     /// Turn Mosaic on or off. On, the next refresh arranges the active
-    /// workspace; off, every window stays where Mosaic put it, floating.
+    /// workspace; off, it gives every window its own size back where it is,
+    /// moved only as far as that size needs to fit the work area.
     pub fn set_mosaic(&mut self, enabled: bool) {
         if self.mosaic.enabled == enabled {
             return;
@@ -278,9 +281,7 @@ impl WindowManager {
             layout.last = None;
             layout.front = None;
         }
-        if !enabled {
-            self.mosaic_restore_sizes();
-        }
+        self.mosaic.restore = !enabled;
         eprintln!(
             "tuna-compositor: mosaic {}",
             if enabled { "enabled" } else { "disabled" }
@@ -646,23 +647,48 @@ impl WindowManager {
         self.configure(id, focused);
     }
 
-    /// Give every window Mosaic shrank its own size back.
-    fn mosaic_restore_sizes(&mut self) {
+    /// Give every window Mosaic shrank its own size back, and move those
+    /// that then leave their output's work area just enough to fit it
+    /// (#2246). One larger than the work area goes to its top left corner.
+    fn mosaic_restore_sizes(&mut self, state: &State) {
         let shrunk: Vec<(u64, (i32, i32))> = self
             .mosaic
             .requested
             .keys()
             .filter_map(|id| Some((*id, *self.mosaic.own.get(id)?)))
             .collect();
+        let mut moved = HashMap::new();
         for (id, own) in shrunk {
-            if self
+            let Some(shrunk) = self
                 .windows
                 .get(&id)
-                .is_some_and(|w| w.layout == WindowLayout::Floating)
-            {
-                self.mosaic_request_size(id, own);
+                .filter(|w| w.layout == WindowLayout::Floating)
+                .map(|w| w.geometry)
+            else {
+                continue;
+            };
+            // The output it is on now, before it grows over another one.
+            let work = self.window_work_area(state, id);
+            self.mosaic_request_size(id, own);
+            let (Some(work), Some(window)) = (work, self.windows.get_mut(&id)) else {
+                continue;
+            };
+            let size = window.geometry.size;
+            if size == shrunk.size || work.size.w <= 0 || work.size.h <= 0 {
+                continue;
+            }
+            let fit =
+                |at: i32, len: i32, start: i32, room: i32| at.min(start + room - len).max(start);
+            let old = shrunk.loc;
+            let x = fit(old.x, size.w, work.loc.x, work.size.w);
+            let y = fit(old.y, size.h, work.loc.y, work.size.h);
+            if (x, y) != (old.x, old.y) {
+                window.geometry.loc = (x, y).into();
+                moved.insert(id, (x - old.x, y - old.y));
             }
         }
+        self.mosaic_carry_transients(&moved);
+        self.pointer_scene_dirty.set(true);
     }
 
     /// Whether maximized or fullscreen window `id` covers the work area of
@@ -707,6 +733,9 @@ impl WindowManager {
     /// mapped, closed, was resized, (un)minimized or (un)maximized; the
     /// workspace or the work area changed). Runs once per refresh.
     pub(super) fn refresh_mosaic(&mut self, state: &mut State) {
+        if std::mem::take(&mut self.mosaic.restore) {
+            self.mosaic_restore_sizes(state);
+        }
         if !self.mosaic_active() {
             self.mosaic_forget_applied();
             for layout in self.mosaic.outputs.values_mut() {

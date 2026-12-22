@@ -11654,6 +11654,98 @@ fn mosaic_carries_dialogs_and_arranges_a_window_moved_to_another_output() {
         summary["outputs"]["secondary"]["tiled"],
         serde_json::json!([f.id_a])
     );
+
+    // Turned off, Mosaic moves beta to fit its own size, and the dialog
+    // goes along (#2246).
+    assert!(f.manager.resize_window(f.id_b, 1400, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    let parent_before = f.manager.geometry(f.id_b).unwrap().loc;
+    let dialog_before = f.manager.geometry(dialog).unwrap().loc;
+    f.manager.set_mosaic(false);
+    f.manager.reconcile(&mut f.comp.state);
+    let parent_after = f.manager.geometry(f.id_b).unwrap().loc;
+    let dialog_after = f.manager.geometry(dialog).unwrap().loc;
+    assert_ne!(parent_after, parent_before, "beta moved to fit");
+    assert_eq!(dialog_after - dialog_before, parent_after - parent_before);
+}
+
+/// Alpha 700x520 and beta 870x690 side by side in the 1280x768 work area,
+/// where only one fits at its own size (#2246). Mosaic shrinks the least
+/// recently used first: alpha, or beta when `alpha_in_use`.
+fn mosaic_shrunk(alpha_in_use: bool) -> Fixture {
+    let mut f = layout_windows();
+    assert!(f.id_a < f.id_b, "beta is the newer window");
+    assert!(f.manager.resize_window(f.id_a, 700, 520));
+    assert!(f.manager.resize_window(f.id_b, 870, 690));
+    let used = if alpha_in_use { f.id_a } else { f.id_b };
+    assert!(f.manager.focus(&mut f.comp.state, Some(used)));
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow"], serde_json::json!([]), "{summary}");
+    assert!(summary["shrink"].as_u64().unwrap() < 1000, "{summary}");
+    f
+}
+
+/// Mosaic (experiment, #2246): turned off, a window whose own size would
+/// cross the right and bottom edges from its Mosaic position moves just
+/// enough to fit the work area of its output.
+#[test]
+fn mosaic_off_moves_restored_windows_back_into_the_work_area() {
+    use tuna_shell_control::Direction;
+    let mut f = mosaic_shrunk(true);
+    let shrunk = f.manager.geometry(f.id_b).unwrap();
+    assert!(
+        shrunk.loc.x + 870 > 1280 && shrunk.loc.y + 690 > 800,
+        "{shrunk:?} would not cross both edges"
+    );
+    f.manager.set_mosaic(false);
+    f.manager.reconcile(&mut f.comp.state);
+    let beta = f.manager.geometry(f.id_b).unwrap();
+    assert_eq!((beta.size.w, beta.size.h), (870, 690));
+    assert_eq!((beta.loc.x, beta.loc.y), (1280 - 870, 800 - 690));
+
+    // On another output, that output's work area; a window larger than it
+    // keeps its top left corner in reach.
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.manager.set_mosaic(true);
+    let beta = f.id_b;
+    mosaic_move_to(&mut f, beta, Direction::Right);
+    assert!(f.manager.resize_window(beta, 1100, 900));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_ne!(f.manager.geometry(beta).unwrap().size.w, 1100);
+    f.manager.set_mosaic(false);
+    f.manager.reconcile(&mut f.comp.state);
+    let beta = f.manager.geometry(beta).unwrap();
+    assert_eq!((beta.size.w, beta.size.h), (1100, 900));
+    assert_eq!((beta.loc.x, beta.loc.y), (1280, 32));
+}
+
+/// Mosaic (experiment, #2246): turned off, a window the user moved
+/// meanwhile stays where it was put, not where it was before.
+#[test]
+fn mosaic_off_keeps_windows_where_the_user_moved_them() {
+    let mut f = mosaic_shrunk(false);
+    let from = f.manager.geometry(f.id_a).unwrap();
+    assert!(from.size.w < 700, "alpha was not shrunk: {from:?}");
+    let from = from.loc;
+    assert!(f.manager.move_window(f.id_a, 50 - from.x, 100 - from.y));
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.set_mosaic(false);
+    f.manager.reconcile(&mut f.comp.state);
+    let alpha = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!((alpha.loc.x, alpha.loc.y), (50, 100));
+    assert_eq!((alpha.size.w, alpha.size.h), (700, 520));
+
+    // An overflowing window Mosaic never resized stays even partly off
+    // screen, where the user put it.
+    let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    assert!(f.manager.move_window(f.id_b, 400, 300));
+    f.manager.reconcile(&mut f.comp.state);
+    let moved = f.manager.geometry(f.id_b);
+    f.manager.set_mosaic(false);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_b), moved);
 }
 
 /// Window `id` is centred in `work` (x, y, width, height), to the pixel.
