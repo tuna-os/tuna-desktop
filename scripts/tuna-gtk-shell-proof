@@ -1412,7 +1412,7 @@ fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker lifecycle or notification-link integration test failed"
-    pass G-EXTENSION-BROKER "the standalone broker restarts pre-Hello extensions and routes notifications and their actions"
+    pass G-EXTENSION-BROKER "the standalone broker withholds revoked capabilities, restarts pre-Hello extensions and routes notifications and their actions"
 }
 
 showing() {
