@@ -258,15 +258,21 @@ impl WindowManager {
 
     /// The user dropped window `id` with the pointer at `point`: over
     /// another tiled window's slot, it takes that slot in the order. The
-    /// next refresh applies it.
-    pub(super) fn mosaic_drop(&mut self, id: u64, point: Point<f64, Logical>) {
+    /// next refresh applies it. The layout was held during the drag, so
+    /// both must still take part in it, and be in sight.
+    pub(super) fn mosaic_drop(&mut self, state: &State, id: u64, point: Point<f64, Logical>) {
         if !self.mosaic_active() || self.overview_open {
             return;
         }
         let (Some(last), Some(applied)) = (&self.mosaic.last, &self.mosaic.applied) else {
             return;
         };
-        if applied.workspace != self.model.active_workspace() {
+        let workspace = self.model.active_workspace();
+        let outputs = state.output_slices();
+        let primary = Self::mosaic_primary(state);
+        if applied.workspace != workspace
+            || self.mosaic_covered(workspace, primary.as_deref(), &outputs)
+        {
             return;
         }
         let over = |slot: &Rect| {
@@ -277,6 +283,12 @@ impl WindowManager {
         let Some((target, _)) = last.tiled.iter().find(|(_, slot)| over(slot)) else {
             return;
         };
+        if ![id, *target]
+            .iter()
+            .all(|id| self.mosaic_member(*id, workspace, primary.as_deref(), &outputs))
+        {
+            return;
+        }
         let Some(arranged) = mosaic_layout::drop_order(applied.work, &applied.tiles, id, *target)
         else {
             return;
@@ -564,6 +576,15 @@ impl WindowManager {
             .any(|id| self.mosaic_covers(*id, workspace, primary, outputs))
     }
 
+    /// The primary output's name.
+    fn mosaic_primary(state: &State) -> Option<String> {
+        state
+            .outputs
+            .iter()
+            .find(|entry| entry.primary)
+            .map(|entry| entry.name.clone())
+    }
+
     /// The primary output's work area, in global coordinates.
     fn mosaic_work_area(state: &State) -> Rect {
         let primary = state
@@ -624,11 +645,7 @@ impl WindowManager {
         }
         let workspace = self.model.active_workspace();
         let outputs = state.output_slices();
-        let primary = state
-            .outputs
-            .iter()
-            .find(|entry| entry.primary)
-            .map(|entry| entry.name.clone());
+        let primary = Self::mosaic_primary(state);
         // A maximized or fullscreen window covers everything: hold the
         // layout, and apply it once when that window is restored.
         if self.mosaic_covered(workspace, primary.as_deref(), &outputs) {

@@ -10621,8 +10621,8 @@ fn mosaic_with_order_store(store: &std::path::Path) -> Fixture {
     f
 }
 
-/// Super+drag `id` from near its corner and drop it with the pointer at `to`.
-fn mosaic_drag(f: &mut Fixture, id: u64, to: Point<f64, Logical>) {
+/// Super+drag `id` from near its corner to `to`, and keep holding it.
+fn mosaic_hold(f: &mut Fixture, id: u64, to: Point<f64, Logical>) {
     let from = f.manager.geometry(id).unwrap().loc + Point::from((20, 20));
     f.manager
         .pointer_motion(&mut f.comp.state, from.to_f64(), 10);
@@ -10632,10 +10632,21 @@ fn mosaic_drag(f: &mut Fixture, id: u64, to: Point<f64, Logical>) {
     assert!(f.manager.grab_active());
     f.manager.pointer_motion(&mut f.comp.state, to, 12);
     f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Let go of the window [`mosaic_hold`] holds.
+fn mosaic_let_go(f: &mut Fixture) {
     f.manager
         .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
+    assert!(!f.manager.grab_active());
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     f.manager.reconcile(&mut f.comp.state);
+}
+
+/// Super+drag `id` from near its corner and drop it with the pointer at `to`.
+fn mosaic_drag(f: &mut Fixture, id: u64, to: Point<f64, Logical>) {
+    mosaic_hold(f, id, to);
+    mosaic_let_go(f);
 }
 
 fn mosaic_centre(f: &Fixture, id: u64) -> Point<f64, Logical> {
@@ -10688,6 +10699,139 @@ fn mosaic_drop_of_an_overflowing_window_keeps_the_order() {
     let summary = f.manager.mosaic_summary();
     assert_eq!(summary["tiled"], serde_json::json!([a]));
     assert_eq!(summary["overflow"], serde_json::json!([b]));
+}
+
+/// Alpha is still ahead of beta, and no order was saved.
+fn assert_mosaic_order_untouched(f: Fixture, store: &std::path::Path) {
+    let tiled = f.manager.mosaic_summary()["tiled"].clone();
+    assert_eq!(tiled, serde_json::json!([f.id_a, f.id_b]));
+    // Waits for a write under way.
+    drop(f);
+    assert!(!store.exists(), "an order was saved");
+}
+
+/// Mosaic (experiment, #2033): the release of a snapping (Shift) move is
+/// ignored, over a slot as at a screen edge.
+#[test]
+fn mosaic_snapping_move_over_a_slot_keeps_the_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_with_order_store(&store);
+    let (a, to) = (f.id_a, mosaic_centre(&f, f.id_b));
+    let home = f.manager.geometry(a).unwrap();
+    mosaic_hold(&mut f, a, to);
+    press(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    f.manager
+        .pointer_motion(&mut f.comp.state, to + Point::from((1.0, 0.0)), 12);
+    mosaic_let_go(&mut f);
+    release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
+    assert_eq!(f.manager.geometry(a).unwrap(), home);
+    assert_mosaic_order_untouched(f, &store);
+}
+
+/// Mosaic (experiment, #2033): `edge-tiling` is about screen edges, so
+/// drops on a slot reorder without it.
+#[test]
+fn mosaic_drop_on_a_slot_reorders_without_edge_tiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = mosaic_with_order_store(&dir.path().join("mosaic-order.json"));
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            edge_tiling: false,
+            ..Default::default()
+        },
+    );
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, b);
+    mosaic_drag(&mut f, a, to);
+    assert_eq!(
+        f.manager.mosaic_summary()["tiled"],
+        serde_json::json!([b, a])
+    );
+}
+
+/// Mosaic (experiment, #2033): a click that ends a keyboard move (Alt+F7)
+/// is not a drop on the slot under the pointer.
+#[test]
+fn mosaic_click_ending_a_keyboard_move_keeps_the_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_with_order_store(&store);
+    let (a, to) = (f.id_a, mosaic_centre(&f, f.id_b));
+    f.manager.pointer_motion(&mut f.comp.state, to, 10);
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, a, tuna_shell_control::WindowAction::Move));
+    assert!(f.manager.grab_active());
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 12);
+    assert!(!f.manager.grab_active());
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_order_untouched(f, &store);
+}
+
+/// Mosaic (experiment, #2033): a touch move lifted over a slot reorders,
+/// one the device cancels there does not.
+#[test]
+fn mosaic_touch_drop_reorders_and_a_cancelled_one_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let hold = |f: &mut Fixture| {
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        let from = f.manager.geometry(f.id_a).unwrap().loc + Point::from((20, 20));
+        let to = mosaic_centre(f, f.id_b);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, from.to_f64(), 10);
+        assert!(f.manager.grab_active());
+        f.manager.touch_motion(&mut f.comp.state, 0, to, 11);
+    };
+    let mut f = mosaic_with_order_store(&store);
+    hold(&mut f);
+    f.manager.cancel_touch(&mut f.comp.state);
+    assert!(!f.manager.grab_active());
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_order_untouched(f, &store);
+
+    let mut f = mosaic_with_order_store(&store);
+    hold(&mut f);
+    f.manager.touch_up(&mut f.comp.state, 0, 12);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(
+        f.manager.mosaic_summary()["tiled"],
+        serde_json::json!([f.id_b, f.id_a])
+    );
+}
+
+/// Mosaic (experiment, #2033): only a slot the user can see takes a drop,
+/// not one whose window went away during the drag, nor one under a window
+/// that covers the work area.
+#[test]
+fn mosaic_drop_on_a_slot_not_shown_keeps_the_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("mosaic-order.json");
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, b);
+    mosaic_hold(&mut f, a, to);
+    assert!(f.manager.minimize(&mut f.comp.state, b));
+    mosaic_let_go(&mut f);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_order_untouched(f, &store);
+
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, b);
+    mosaic_hold(&mut f, a, to);
+    assert!(f.manager.set_maximized(&mut f.comp.state, b, true));
+    mosaic_let_go(&mut f);
+    assert!(f.manager.set_maximized(&mut f.comp.state, b, false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_mosaic_order_untouched(f, &store);
 }
 
 /// Alpha 500x400 and beta a fixed 1000x700, which does not fit beside it

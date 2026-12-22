@@ -200,6 +200,19 @@ the gap (#2033). Dropped anywhere else, it goes back into its place. So it
 does when the new order would make a tiled window overflow. A drop on a
 screen edge still tiles or maximizes the window.
 
+Only letting go of a pointer or touch move over a slot in sight counts as a
+drop. These leave the order alone:
+
+- a snapping (Shift) move, whose release is ignored as it is at a screen
+  edge;
+- a click that ends a keyboard move (Alt+F7), and a touch the device cancels;
+- a slot whose window closed or was minimized during the drag, or that a
+  maximized or fullscreen window covers;
+- a launcher (`org.tuna.shell.launcher app-ids`), which is never tiled.
+
+`org.gnome.mutter edge-tiling` is about screen edges: with it off, drops on a
+slot still reorder.
+
 The order is kept by app id, one entry per window, in
 `$XDG_STATE_HOME/tuna/mosaic-order.json` (at most 64 entries). When a
 window of a remembered app opens, in this session or a later one, it takes
