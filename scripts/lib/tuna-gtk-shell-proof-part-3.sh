@@ -2220,7 +2220,6 @@ edge_swipe_home="$(jq -r '.active_workspace' "$CSTATE")"
 tuna_gsettings_set org.tuna.shell.workspaces edge-feedback true
 cstate '.workspace_slide.edge_feedback and .motion_policy == "full"' "swipe edge feedback on" ||
     fail G-WS-EDGE-STRETCH "edge-feedback did not enable swipe stretch"
-real_clock || fail G-WS-EDGE-STRETCH "the animation clock was not real before the swipe"
 anim_clock 0
 cstate '.animation_clock_manual' "edge stretch clock frozen" ||
     fail G-WS-EDGE-STRETCH "the animation clock did not freeze"

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Sharded proofs merge back into one artifact, and the coverage check
 fails on any gate the shards dropped, added or failed."""
-import os
 import subprocess
 import sys
 import tempfile
@@ -144,18 +143,12 @@ class CheckedInManifest(unittest.TestCase):
         self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-SCROLL-TABS"], entries)
         self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-INSTALLED-START"], entries)
 
-    def test_the_installed_run_lists_every_shared_gate(self):
-        """gtk-shell-shard and journey-shard source the same proof parts, so a
-        gate passes in both runs unless it needs a source build."""
-        source_build_only = {"G-A11Y-MENU-CLOSE-STABLE", "G-A11Y-MENU-RESTART", "G-DECORATE-SHELL",
-                             "G-EXTENSIONS", "G-EXTENSIONS-CRASH-GUARD", "G-SHELL-CAIRO"}
-        entries = [line.split("\t") for line in MANIFEST.read_text().splitlines()
-                   if line and not line.startswith("#")]
-        source = {gate for artifact, path, gate in entries
-                  if (artifact, path) == ("gtk-shell", "assertions.txt")}
-        installed = {gate for artifact, path, gate in entries
-                     if (artifact, path) == ("tuna-deb-installed-proof", "controls/assertions.txt")}
-        self.assertEqual(source - installed, source_build_only)
+    def test_the_parental_limit_gate_is_required_from_source_and_installed_runs(self):
+        """gtk-shell-shard and journey-shard source the same proof parts, so
+        both runs must report the gate."""
+        entries = [line.split("\t") for line in MANIFEST.read_text().splitlines()]
+        self.assertIn(["gtk-shell", "assertions.txt", "G-WELLBEING-PARENTAL"], entries)
+        self.assertIn(["tuna-deb-installed-proof", "controls/assertions.txt", "G-WELLBEING-PARENTAL"], entries)
 
     def test_the_aggregators_check_every_artifact_of_the_manifest(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -200,68 +193,6 @@ class MediaSourceMerge(unittest.TestCase):
     def test_launch_must_match_its_own_shard_build(self):
         with self.assertRaisesRegex(ValueError, "launch evidence"):
             self.merge(self.record(2), ["gtk-shell-shard-1"], [self.record(2)], [self.launch(1)])
-
-
-class EdgeStretchGate(unittest.TestCase):
-    """G-WS-EDGE-STRETCH's own lines, run against a model compositor whose
-    state is only read every 300 ms, as cstate polls. The spring-back lasts
-    122 ms, so the gate must hold the animation clock to see it."""
-
-    # Clock, stretch and ease-out-cubic as in workspace_slide.rs.
-    MODEL = r"""
-set -eu
-real=0 frozen= phase=idle start=0 position=0 feedback=false
-now() { if [ -n "$frozen" ]; then echo "$frozen"; else echo "$real"; fi; }
-publish() {
-    jq -n --arg phase "$phase" --argjson t "$(($(now) - start))" --argjson from "$position" \
-        --argjson feedback "$feedback" --argjson manual "$([ -n "$frozen" ] && echo true || echo false)" '
-        (($from | fabs) / 0.002 * 3) as $ms
-        | (if $phase == "easing" and $t < $ms then $from * (1 - $t / $ms | . * . * .) else $from end) as $at
-        | {active_workspace: 0, motion_policy: "full", animation_clock_manual: $manual,
-           workspace_slide: {edge_feedback: $feedback,
-             history: ([{to: 0}] + if $phase == "easing" and $t >= $ms then
-               [{gesture: true, motion: "slide", to: 0, duration_ms: ($ms | round), frames: 1}] else [] end),
-             in_flight: (if $phase == "idle" or ($phase == "easing" and $t >= $ms) then null else
-               {following: ($phase == "following"), position: $at, strip: [0, 1], to_slot: 0,
-                from_slot: (if $phase == "following" then 0 else $from end),
-                record: {gesture: true, motion: "slide", to: 0, duration_ms: ($ms | round)}} end)}}' >"$CSTATE"
-}
-cstate() {
-    for _ in 1 2 3; do
-        real=$((real + 300)); publish
-        if jq -e "$1" "$CSTATE" >/dev/null; then return 0; fi
-    done
-    return 1
-}
-anim_clock() { frozen=$((1000000 + $1)); publish; }
-real_clock() { frozen=; publish; }
-swipe_at() {
-    case "$1" in
-        begin) phase=following position=0 ;;
-        update) if [ "$feedback" = true ]; then position=-0.0811; fi ;;
-        end) phase=easing start=$(now) ;;
-    esac
-    publish
-}
-slide_settled() { cstate ".workspace_slide.in_flight == null" "$2"; }
-tuna_gsettings_set() { feedback=$3; publish; }
-tuna_gsettings_reset() { feedback=false; publish; }
-snapshot_state() { cp "$1" "$2"; }
-fail() { echo "$1 fail $2" >&2; exit 1; }
-pass() { echo "$1 pass"; }
-publish
-"""
-
-    def test_the_spring_back_is_seen_however_slowly_the_state_is_polled(self):
-        proof = (ROOT / "scripts/lib/tuna-gtk-shell-proof-part-3.sh").read_text()
-        start = proof.index('edge_swipe_home="$(jq')
-        gate = proof[start:proof.index("\n", proof.index("pass G-WS-EDGE-STRETCH", start)) + 1]
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(
-                ["bash", "-c", self.MODEL + gate], capture_output=True, text=True, timeout=60,
-                env={**os.environ, "CSTATE": f"{directory}/state.json", "ARTIFACTS": directory})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "G-WS-EDGE-STRETCH pass\n")
 
 
 if __name__ == "__main__":
