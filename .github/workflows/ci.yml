@@ -22,9 +22,10 @@ on:
   merge_group:
 
 concurrency:
-  # A dispatched run is a requested measurement: it gets its own group, so a
-  # later push to main cannot replace it while it is pending.
-  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
+  # A nightly or dispatched run is a full battery or a requested
+  # measurement: each gets its own group, so a later push to main, whose
+  # battery may be the light one, cannot replace it while it is pending.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && format('-{0}-{1}', github.event_name, github.run_id) || '' }}
   # Supersede stale PR runs, but let every main run finish: main merges land
   # minutes apart, and cancelling meant no main run ever completed, which
   # also starved performance-baseline.yml (it needs a successful main run).

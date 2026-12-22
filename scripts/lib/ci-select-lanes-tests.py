@@ -1442,6 +1442,22 @@ class WorkflowSync(unittest.TestCase):
                                  lane in m.NEEDS["parity-ledger"])
         self.assertNotIn("needs.package-proofs.result", ledger["if"])
 
+    def test_nightly_and_dispatched_runs_have_their_own_concurrency_group(self):
+        # #2144: GitHub keeps one pending run per group, so a push to main
+        # replaced a full battery still waiting in main's group.
+        concurrency = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["concurrency"]
+        group = concurrency["group"]
+        shared = "${{ github.workflow }}-${{ github.ref }}"
+        self.assertTrue(group.startswith(shared), group)
+        suffix = group.removeprefix(shared)
+        events = re.search(r"contains\(fromJSON\('(\[[^']*\])'\), github\.event_name\)", suffix)
+        self.assertIsNotNone(events, group)
+        self.assertEqual(json.loads(events[1]), ["schedule", "workflow_dispatch"])
+        # Every other event gets an empty suffix: the shared group.
+        self.assertEqual(suffix.replace(events[0], "OWN"),
+                         "${{ OWN && format('-{0}-{1}', github.event_name, github.run_id) || '' }}")
+        self.assertEqual(concurrency["cancel-in-progress"], "${{ github.ref != 'refs/heads/main' }}")
+
 
 class FastRequiredGate(unittest.TestCase):
     """A pull request merges on a ci-gate that waits only for select-lanes
