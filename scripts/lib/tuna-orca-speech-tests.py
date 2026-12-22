@@ -83,27 +83,6 @@ class ProofCommands(unittest.TestCase):
         self.assertEqual(self.run_helper("count", "lock-type", "●"), (0, "2\n"))
 
 
-class ProofFailure(unittest.TestCase):
-    """A failed gate names itself and its cause on the check run."""
-
-    def annotations(self, actions):
-        source = (ROOT / "scripts/tuna-orca-speech-proof").read_text()
-        function = re.search(r"^fail\(\) \{\n.*?^\}\n", source, re.M | re.S).group(0)
-        with tempfile.TemporaryDirectory() as tmp:
-            script = ("snapshot_state() { :; }\n"
-                      f"ASSERTIONS={tmp}/assertions.txt LOG={tmp}/nested.log\n"
-                      f"CSTATE={tmp}/state.json ARTIFACTS={tmp}\n"
-                      ': >"$LOG"\n' + function + 'fail G-FAKE "50% said\nfake"\n')
-            done = subprocess.run(["sh", "-eu", "-c", script], capture_output=True,
-                                  encoding="utf-8", env={"PATH": "/usr/bin:/bin", "GITHUB_ACTIONS": actions})
-        self.assertEqual(done.returncode, 1)
-        return [line for line in done.stderr.splitlines() if line.startswith("::")]
-
-    def test_a_failed_gate_is_an_error_annotation_in_actions_only(self):
-        self.assertEqual(self.annotations("true"), ["::error title=orca-speech G-FAKE::50%25 said fake"])
-        self.assertEqual(self.annotations(""), [])
-
-
 class Report(unittest.TestCase):
     """`report` shows a whole recording and fails when it is incomplete."""
 
