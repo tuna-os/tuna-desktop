@@ -556,7 +556,15 @@ class Workflow(unittest.TestCase):
         self.assertIn("needs.native-core-apps.result == (needs.select-lanes.outputs.core_apps == 'true' "
                       "&& 'success' || 'skipped')", job['if'])
         for producer in job['needs']:
-            self.assertIn('needs.' + producer + '.result', job['if'])
+            if producer != 'package-proofs':
+                self.assertIn('needs.' + producer + '.result', job['if'])
+        # package-proofs runs several lanes (#2144): the ledger waits on the
+        # verdict of each one it cites, not on the job, which niri-parity,
+        # a lane it does not cite, can fail.
+        self.assertIn('package-proofs', job['needs'])
+        self.assertEqual(set(re.findall(r"needs\.package-proofs\.([\w.-]+) == 'success'", job['if'])),
+                         {'outputs.portal-security', 'outputs.remote-security', 'outputs.blur-parity',
+                          'outputs.session-restore-gtk'})
         check = next(step['run'] for step in job['steps'] if 'tuna-ledger check' in step.get('run', ''))
         self.assertIn('core=(--assertions ledger-in/native-core-apps/assertions.txt)', check)
         self.assertNotIn('receipt', check)
