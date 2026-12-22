@@ -396,11 +396,28 @@ struct ScanoutTarget {
     prefer_ten_bit: bool,
 }
 
+/// Prefers a robust context. A driver can advertise robustness and still refuse
+/// the attributes; the session then starts without GPU reset detection.
+fn robust_or_plain_context<T, E: std::fmt::Display>(
+    robust: impl FnOnce() -> Result<T, E>,
+    plain: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    robust().or_else(|error| {
+        eprintln!(
+            "tuna-compositor: drm: robust EGL context refused ({error}); GPU reset detection is off"
+        );
+        plain()
+    })
+}
+
 /// Creates the EGL context (robust when available) and the GLES renderer.
 /// Returns the renderer and whether the context is robust.
 fn create_renderer(display: &EGLDisplay) -> Result<(GlesRenderer, bool), String> {
-    let context = EGLContext::new_robust(display)
-        .map_err(|error| format!("EGL context creation failed: {error}"))?;
+    let context = robust_or_plain_context(
+        || EGLContext::new_robust(display),
+        || EGLContext::new(display),
+    )
+    .map_err(|error| format!("EGL context creation failed: {error}"))?;
     let robust = context.is_robust();
     // SAFETY: the context is current on the compositor thread only, which
     // creates and uses the renderer.
@@ -2907,6 +2924,28 @@ mod wake_event_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_robust_context_skips_the_plain_attempt() {
+        let context = robust_or_plain_context(
+            || Ok::<_, String>("robust"),
+            || panic!("the plain context must not be tried"),
+        );
+        assert_eq!(context, Ok("robust"));
+    }
+
+    #[test]
+    fn a_refused_robust_context_falls_back_to_a_plain_one() {
+        let context = robust_or_plain_context(|| Err("bad attribute"), || Ok("plain"));
+        assert_eq!(context, Ok("plain"));
+    }
+
+    #[test]
+    fn the_plain_context_error_is_returned_when_both_fail() {
+        let context =
+            robust_or_plain_context(|| Err::<(), _>("bad attribute"), || Err("no memory"));
+        assert_eq!(context, Err("no memory"));
+    }
 
     #[test]
     fn function_keys_map_to_vts() {
