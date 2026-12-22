@@ -26,6 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::body_markup;
 use crate::notification_policy::{self, LockSource, PolicyStore, SourcePolicy};
 
 /// GNOME's `MAX_NOTIFICATIONS_IN_QUEUE`: how many banners may wait,
@@ -146,8 +147,12 @@ pub struct Notification {
     app: String,
     /// Summary line.
     title: String,
-    /// Body text.
+    /// Body as sent, cut to [`MAX_BODY_BYTES`].
     body: String,
+    /// The body is freedesktop `body-markup`. Only a `Notify` call sets
+    /// it: the shell's own notices (which quote window titles) and
+    /// `org.gtk.Notifications` bodies are plain text.
+    markup: bool,
     /// Source icon: the sender's `app_icon` (icon name, path or file
     /// URI), shown when no desktop entry names the app (GNOME's
     /// notificationDaemon.js). Empty for none.
@@ -198,9 +203,28 @@ impl Notification {
         &self.title
     }
 
-    /// Body text (the banner paints this; empty means no body line).
+    /// Body as sent, markup included. Views draw
+    /// [`body_pango`](Self::body_pango) or [`body_text`](Self::body_text).
     pub fn body(&self) -> &str {
         &self.body
+    }
+
+    /// The body as Pango markup, always valid (see [`body_markup`]).
+    pub fn body_pango(&self) -> String {
+        if self.markup {
+            body_markup::to_pango(&self.body)
+        } else {
+            body_markup::escape(&self.body)
+        }
+    }
+
+    /// The body as plain text (empty means no body line).
+    pub fn body_text(&self) -> String {
+        if self.markup {
+            body_markup::to_text(&self.body)
+        } else {
+            self.body.clone()
+        }
     }
 
     /// Sending application name.
@@ -426,6 +450,11 @@ fn decode_notification(item: &serde_json::Value) -> Option<Notification> {
             MAX_BODY_BYTES,
         )
         .to_owned(),
+        // Files from before body-markup hold plain bodies.
+        markup: item
+            .get("body_markup")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
         actions,
         urgency: Urgency::from_str(item.get("urgency").and_then(|v| v.as_str()).unwrap_or("")),
         expanded: item
@@ -538,6 +567,8 @@ pub struct Incoming {
     pub icon: String,
     pub title: String,
     pub body: String,
+    /// `body` is freedesktop `body-markup`, not plain text.
+    pub markup: bool,
     pub actions: Vec<NotificationAction>,
     pub urgency: Urgency,
     pub replaces_id: Option<u64>,
@@ -707,6 +738,7 @@ impl NotificationCenter {
                 "received": n.received,
                 "title": n.title,
                 "body": n.body,
+                "body_markup": n.markup,
                 "actions": n.actions.iter().map(|a| serde_json::json!({
                     "id": a.id,
                     "label": a.label,
@@ -856,6 +888,7 @@ impl NotificationCenter {
             icon: icon.to_owned(),
             title: title.to_owned(),
             body: body.to_owned(),
+            markup: false,
             actions,
             urgency: Urgency::Normal,
             replaces_id: None,
@@ -891,6 +924,7 @@ impl NotificationCenter {
         };
         entry.title = clip(title, MAX_TEXT_BYTES).to_owned();
         entry.body = clip(body, MAX_BODY_BYTES).to_owned();
+        entry.markup = false;
         // The list keys its redraw on in-place changes.
         self.replacements += 1;
         self.persist();
@@ -927,6 +961,7 @@ impl NotificationCenter {
                 entry.app = app.to_owned();
                 entry.title = title.to_owned();
                 entry.body = body.to_owned();
+                entry.markup = false;
                 entry.actions = actions;
                 entry.urgency = urgency;
                 entry.received = now_secs();
@@ -967,6 +1002,7 @@ impl NotificationCenter {
             app: app.to_owned(),
             title: title.to_owned(),
             body: body.to_owned(),
+            markup: false,
             actions,
             urgency,
             expanded: false,
@@ -1110,6 +1146,7 @@ impl NotificationCenter {
             &mut self.history
         };
         if let Some(entry) = store.iter_mut().find(|e| e.id == id) {
+            entry.markup = n.markup;
             entry.icon = n.icon;
             entry.desktop_entry = n.desktop_entry.trim_end_matches(".desktop").to_owned();
             entry.app_id = app_id.unwrap_or_default();
@@ -2410,5 +2447,65 @@ mod tests {
         assert_eq!(updated, own);
         assert_eq!(c.replacements(), 2);
         assert_eq!(c.history().len(), 2);
+    }
+
+    #[test]
+    fn only_a_senders_marked_up_body_is_read_as_markup() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(QUEUE_FILE);
+        let mut c = center();
+        c.set_queue_path(path.clone());
+        let body = "<b>Ada</b> &amp; co";
+        let sent = Incoming {
+            app: "Chat".to_owned(),
+            body: body.to_owned(),
+            markup: true,
+            ..Incoming::default()
+        };
+        let marked = c.deliver(sent.clone());
+        // A GTK notification's body, and a window title in the shell's own.
+        let plain = c.deliver(Incoming {
+            markup: false,
+            ..sent.clone()
+        });
+        let own = c.notify("Windows", "", body, vec![], Urgency::Normal, None);
+        let drawn = |c: &NotificationCenter, id: u64| {
+            let n = c.history().iter().find(|n| n.id == id).expect("filed");
+            (n.body_pango(), n.body_text())
+        };
+        let interpreted = ("<b>Ada</b> &amp; co".to_owned(), "Ada & co".to_owned());
+        let literal = (
+            "&lt;b&gt;Ada&lt;/b&gt; &amp;amp; co".to_owned(),
+            body.to_owned(),
+        );
+        // Kept across a restart.
+        for c in [&c, &NotificationCenter::load(&path)] {
+            assert_eq!(drawn(c, marked), interpreted);
+            assert_eq!(drawn(c, plain), literal);
+            assert_eq!(drawn(c, own), literal);
+        }
+        // An update brings its own kind of body.
+        c.deliver(Incoming {
+            replaces_id: Some(plain),
+            ..sent
+        });
+        assert_eq!(drawn(&c, plain), interpreted);
+        c.retext(plain, "", body);
+        assert_eq!(drawn(&c, plain), literal);
+    }
+
+    #[test]
+    fn an_oversized_marked_up_body_is_cut_then_sanitized() {
+        let mut c = center();
+        c.deliver(Incoming {
+            body: format!("<b>a</b><i>{}</i>", "b".repeat(MAX_BODY_BYTES)),
+            markup: true,
+            ..Incoming::default()
+        });
+        let n = &c.history()[0];
+        assert_eq!(n.body().len(), MAX_BODY_BYTES);
+        // The cut took `</i>`, so `<i>` is unbalanced.
+        assert!(n.body_pango().starts_with("<b>a</b>&lt;i&gt;bbb"));
+        assert_eq!(n.body_text().len(), MAX_BODY_BYTES - "<b></b>".len());
     }
 }

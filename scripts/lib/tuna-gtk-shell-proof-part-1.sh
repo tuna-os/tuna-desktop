@@ -2534,7 +2534,8 @@ case "$server_info" in
     *"'1.2')") ;;
     *) fail G-NOTIFY-SEND "GetServerInformation answered $server_info, not spec 1.2" ;;
 esac
-notify-send -a "Tuna Desktop Proof" "Proof notify-send" "Sent with libnotify" >>"$ARTIFACTS/notify.log" 2>&1 ||
+notify-send -a "Tuna Desktop Proof" "Proof notify-send" \
+    'Sent <b>with</b> <a href="https://example.org">libnotify</a> &amp; <blink><img src="x"/>' >>"$ARTIFACTS/notify.log" 2>&1 ||
     fail G-NOTIFY-SEND "notify-send failed: $(tail -1 "$ARTIFACTS/notify.log")"
 sleep 1
 scrot "$ARTIFACTS/13b-notify-send.png" >/dev/null
@@ -2543,6 +2544,20 @@ scrot "$ARTIFACTS/13b-notify-send.png" >/dev/null
 showing "$ARTIFACTS/a11y-notify-send.json" "Proof notify-send" ||
     fail G-NOTIFY-SEND "no banner for the notify-send notification"
 pass G-NOTIFY-SEND "notify-send (libnotify) gets server information and shows its banner"
+
+# Its body is freedesktop body-markup (#1982): the subset is drawn as
+# markup, <img> is stripped, and an unknown tag is literal text.
+capabilities="$(gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications \
+    --method org.freedesktop.Notifications.GetCapabilities 2>&1)" ||
+    fail G-NOTIFY-MARKUP "GetCapabilities failed: $capabilities"
+case "$capabilities" in
+    *"'body-markup'"*) ;;
+    *) fail G-NOTIFY-MARKUP "GetCapabilities answered $capabilities, without body-markup" ;;
+esac
+showing "$ARTIFACTS/a11y-notify-send.json" "Sent with libnotify & <blink>" ||
+    fail G-NOTIFY-MARKUP "the banner does not show the sanitized body"
+pass G-NOTIFY-MARKUP "body-markup is advertised; a banner draws its subset, strips <img> and shows an unknown tag as text"
 
 # GNOME 51 panel.js sets messageTray.bannerBlocked while the date menu
 # is open: the notification is only in the menu's list (#845). The open

@@ -277,7 +277,7 @@ pub fn lock_screen<'a>(
                 details: detailed.then(|| {
                     unseen
                         .iter()
-                        .map(|n| (n.summary().to_owned(), n.body().to_owned()))
+                        .map(|n| (n.summary().to_owned(), n.body_text()))
                         .collect()
                 }),
             })
@@ -677,7 +677,8 @@ mod tests {
         let incoming = |app: &str, title: &str, system: bool| Incoming {
             app: app.into(),
             title: title.into(),
-            body: format!("{title} body"),
+            body: format!("<b>{title}</b> body"),
+            markup: true,
             system_scope: system,
             ..Incoming::default()
         };
