@@ -3300,6 +3300,108 @@ fn strip_layout_settings_apply_live_to_gap_presets_and_centering() {
     assert_eq!(overflow_centered.loc.x + overflow_centered.size.w / 2, 640);
 }
 
+const STRUTS: tuna_compositor::windows::StripStruts = tuna_compositor::windows::StripStruts {
+    left: 40,
+    right: 24,
+    top: 10,
+    bottom: 30,
+};
+
+/// Where the strip's columns are laid out, left to right.
+fn strip_columns(f: &ThreeFixture) -> [(i32, i32, i32, i32); 3] {
+    let mut columns = rects3(f).map(|g| (g.loc.x, g.loc.y, g.size.w, g.size.h));
+    columns.sort();
+    columns
+}
+
+#[test]
+fn strip_struts_inset_the_strip_and_its_scroll_range_live() {
+    let (mut f, columns) = hover_strip(0.0, FocusPolicy::default());
+    let plain = [
+        (16, 48, 616, 736),
+        (648, 48, 616, 736),
+        (1280, 48, 616, 736),
+    ];
+    assert_eq!(strip_columns(&f), plain);
+    // Zero is the default and leaves the layout alone.
+    assert!(!f
+        .manager
+        .set_strip_struts(&mut f.comp.state, Default::default()));
+    assert_eq!(strip_columns(&f), plain);
+
+    // The strip's area is now 1216x728 at (40, 42), the gap still inside.
+    assert!(f.manager.set_strip_struts(&mut f.comp.state, STRUTS));
+    assert!(!f.manager.set_strip_struts(&mut f.comp.state, STRUTS));
+    assert_eq!(
+        strip_columns(&f),
+        [
+            (56, 58, 584, 696),
+            (656, 58, 584, 696),
+            (1256, 58, 584, 696)
+        ]
+    );
+    // The far end rests a gap and the right strut from the screen's edge.
+    f.manager.scroll_strip_view(&mut f.comp.state, 10_000.0);
+    assert_eq!(f.manager.strip_offset(), 600.0);
+    assert_eq!(strip_columns(&f)[2], (656, 58, 584, 696));
+    // Focus brings a column whole inside the struts, not to the edge.
+    hover_view(&mut f, 0.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[2])));
+    assert_eq!(f.manager.strip_offset(), 600.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(columns[0])));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    // A swipe is clamped to and settles on the same end.
+    assert!(f.manager.strip_swipe_begin(&mut f.comp.state, 0));
+    f.manager
+        .strip_swipe_update(&mut f.comp.state, 5_000.0, 100);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1_000);
+    assert_eq!(f.manager.strip_offset(), 600.0);
+    assert_eq!(f.manager.model().focused(), Some(columns[2]));
+
+    // Removing them puts the strip back.
+    assert!(f
+        .manager
+        .set_strip_struts(&mut f.comp.state, Default::default()));
+    hover_view(&mut f, 0.0);
+    assert_eq!(strip_columns(&f), plain);
+}
+
+#[test]
+fn strip_struts_leave_maximized_windows_the_whole_work_area() {
+    let mut f = three_windows();
+    f.manager.set_strip_struts(&mut f.comp.state, STRUTS);
+    let id = f.id_a;
+    assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    assert!(f.manager.set_maximized(&mut f.comp.state, id, true));
+    let g = f.manager.geometry(id).unwrap();
+    assert_eq!(
+        (g.loc.x, g.loc.y, g.size.w, g.size.h),
+        (0, 32, 1280, 768),
+        "struts belong to the strip"
+    );
+}
+
+#[test]
+fn strip_struts_bound_the_insert_hint_and_the_edge_scroll() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.manager.set_scroll(&mut f.comp.state, true);
+    assert!(f.manager.set_strip_struts(&mut f.comp.state, STRUTS));
+    let id_a = f.id_a;
+    start_strip_drag(&mut f, id_a);
+    let (_, y, _, h) = insert_hint_at(&mut f, (700, 400));
+    assert_eq!((y, h), (58, 696));
+    // As in niri, the band is the screen's edge, whatever the struts, and
+    // scrolling stops at the strip's own end.
+    insert_hint_at(&mut f, (1200, 400));
+    assert!(!f.manager.step_strip_view_with_pointer_dt(0.0, 0.05));
+    insert_hint_at(&mut f, (1279, 400));
+    for _ in 0..2_000 {
+        f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    }
+    assert_eq!(f.manager.strip_offset(), 600.0);
+}
+
 /// Three 616px columns, left to right, in scroll mode with the first
 /// focused, the view at `offset` (its end is 632) and `focus` installed.
 fn hover_strip(offset: f64, focus: FocusPolicy) -> (ThreeFixture, [u64; 3]) {
@@ -4176,6 +4278,41 @@ fn scroll_shift_arrow_moves_focused_slot() {
     release(&mut f.manager, &mut f.comp, ARROW_RIGHT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SHIFT_LEFT_KEYCODE);
     release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+
+    sync_three(&mut f);
+    assert_no_arrow_press(&f);
+}
+
+/// Super+Ctrl+Left/Right move the focused column with any number of
+/// monitors; Super+Shift+arrows are to focus monitors (#2005).
+#[test]
+fn super_ctrl_arrows_move_the_focused_column() {
+    fn move_right_and_back(f: &mut ThreeFixture) {
+        chord3(
+            f,
+            &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE],
+        );
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(column_xs(f), (0, 1264, 632));
+        chord3(
+            f,
+            &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, ARROW_LEFT_KEYCODE],
+        );
+        assert_eq!(f.manager.model().focused(), Some(f.id_b));
+        assert_eq!(column_xs(f), (0, 632, 1264));
+    }
+
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    sync_three(&mut f);
+    clear_three(&mut f);
+    assert_eq!(column_xs(&f), (0, 632, 1264));
+    move_right_and_back(&mut f);
+
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    move_right_and_back(&mut f);
 
     sync_three(&mut f);
     assert_no_arrow_press(&f);

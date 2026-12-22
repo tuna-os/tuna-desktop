@@ -139,7 +139,8 @@ jobs:
           STACK_BASE_SHA: ${{ github.event.pull_request.stack.base.sha }}
           # Where the proof lanes run (repository variable, docs/ci-runners.md):
           # unset or `pull_request` keeps them on every pull request push;
-          # `merge_group` runs them once per queued pull request instead.
+          # `merge_group` runs them once per queued pull request instead;
+          # `main` leaves them to the push battery on main and the nightly.
           PROOF_LANES_AT: ${{ vars.CI_PROOF_LANES_AT }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -176,6 +177,15 @@ jobs:
           # cancelled by the next push after ~95 runner-minutes); the queue
           # builds each pull request once. The push to main still runs every
           # lane.
+          # CI_PROOF_LANES_AT=main: the pull request and the merge group both
+          # run the fast battery. On 2026-12-22 a group ran about 30 jobs and
+          # over 200 runner-minutes, most of them for lanes no ruleset
+          # requires, and they held the runners that ci-gate waited for.
+          if [ "$PROOF_LANES_AT" = main ] && [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
+            echo "CI_PROOF_LANES_AT=main: the merge queue's battery here; proof lanes run on main" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            scripts/ci-select-lanes --event merge_group >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$PROOF_LANES_AT" = merge_group ]; then
             if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DRAFT" != true ]; then
               echo "CI_PROOF_LANES_AT=merge_group: the merge queue's battery here; proof lanes run in the merge group" | tee -a "$GITHUB_STEP_SUMMARY" >&2
@@ -191,9 +201,10 @@ jobs:
           # The selector also prints the marlin-vm legs (vm_matrix): a pull
           # request runs the primary lifecycle leg (whose assertions carry the
           # V-ORCA-* gates, on the image's own Arch Orca 51), the required
-          # native automatic-timezone leg, the required native DEV virgl
-          # colour leg and the required explicit-sync dual-GPU virgl leg (one
-          # boot, no tour each); the paired GNOME/Tuna
+          # integration leg (the fresh-account and app-integration boots), the
+          # required native automatic-timezone leg, the required native DEV virgl
+          # colour leg and the required explicit-sync dual-GPU virgl leg (the
+          # last three: one boot, no tour each); the paired GNOME/Tuna
           # references run on main, schedule and dispatch (each leg rebuilds
           # the image and boots a VM for ~30 hosted minutes). The native Core
           # consumer is not a member of this matrix: the selector emits
@@ -1413,6 +1424,7 @@ jobs:
         run: |
           bash scripts/lib/tuna-gnome-reference-tests.sh
           node --input-type=module --check < tests/gnome-reference/workspace-motion.js
+          node --input-type=module --check < tests/gnome-reference/close-dialog.js
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
@@ -1516,6 +1528,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows client_resize::strip_default_width_zero_lets_the_window_choose -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows scroll_view_offset_is_restored_per_workspace -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_insert_hint >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_limit_applies_live_on_the_next_entry -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1533,6 +1546,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-INSERT-HINT pass A strip move shows niri'\''s 300px insert hint, unless it is off' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-STRUTS pass Live struts inset the strip and its scroll range' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             exit 1
@@ -3153,6 +3167,12 @@ jobs:
           pacman -U --noconfirm "$pkg"
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
+          # The first call starts the Accounts portal from its packaged
+          # activation file (#1548).
+          portal=$(dbus-run-session -- gdbus introspect --session --dest org.tunaos.portal.Accounts --object-path /org/tunaos/portal/Accounts)
+          for method in GetIdentity ResolveCollaborators SignIn; do
+            case "$portal" in *"$method("*) ;; *) echo "Accounts portal lacks $method" >&2; exit 1 ;; esac
+          done
           # The login screen ships inactive: its unit and the drop-in an
           # image copies over GDM's, never a file at GDM's own path.
           test -f /usr/lib/systemd/user/tuna-greeter.service
@@ -3691,7 +3711,7 @@ jobs:
           cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
         id: native-base
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-native-base |
           sudo apt-get install -y --no-install-recommends skopeo
           mkdir -p vm-lane-artifacts/native-base
@@ -3733,10 +3753,12 @@ jobs:
       # The automatic-timezone, colour and explicit-sync fixture images are
       # never a retained product: their admission binds the extra installed
       # observers, so they are always built fresh from this run's package and
-      # checkout.
-      - name: Use this run's package for the fresh automatic-timezone, colour or explicit-sync image
+      # checkout. The integration leg boots the ordinary lifecycle fixture
+      # image, also built fresh: product selection and retention stay with
+      # the lifecycle leg.
+      - name: Use this run's package for the fresh integration, automatic-timezone, colour or explicit-sync image
         id: fresh-product
-        if: matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: |
           shopt -s nullglob
           packages=(arch-artifacts/tuna-desktop-[0-9]*.pkg.tar.zst)
@@ -3780,7 +3802,7 @@ jobs:
           sudo podman image inspect localhost/marlin-tuna-vm:ci --format '{{.Id}}' > /mnt/vm/image-id
       - name: Build the Marlin Tuna Desktop image and the VM test layer
         id: build-fixture
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
           MATRIX_PROFILE: ${{ matrix.profile }}
@@ -3813,7 +3835,7 @@ jobs:
           # FROM receives an immutable prior image ID, never a mutable tag.
       - name: Overlay the reference GDM 51 on the final fixture image
         id: gdm51-overlay
-        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: (matrix.profile == 'lifecycle' && steps.native-product.outputs.restored == 'false') || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         run: &vm-build-gdm51 |
           mkdir -p vm-lane-artifacts/gdm51
           cp gdm51-artifacts/manifest.json gdm51-artifacts/build-provenance.json vm-lane-artifacts/gdm51/
@@ -3834,7 +3856,7 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" vm-lane-artifacts/gdm51
       - name: Inspect the actual final native image without rebuilding it
         id: inspect-image
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
           MATRIX_PROFILE: ${{ matrix.profile }}
         run: &vm-inspect-image |
@@ -3855,9 +3877,10 @@ jobs:
           df -h / /mnt
       - name: Bind installed acceptance to the original package and immutable final image
         id: bind-image
-        if: matrix.profile == 'lifecycle' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
+        if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
         env:
-          IMAGE_FIXTURE: ${{ matrix.profile }}
+          # The integration leg boots the ordinary lifecycle fixture image.
+          IMAGE_FIXTURE: ${{ matrix.profile == 'integration' && 'lifecycle' || matrix.profile }}
           PRODUCT_PACKAGE: ${{ steps.native-product.outputs.package_path || steps.fresh-product.outputs.package_path }}
           PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit || steps.fresh-product.outputs.product_commit }}
           PRODUCT_ORIGIN: ${{ steps.native-product.outputs.product_origin_path }}
@@ -3997,13 +4020,16 @@ jobs:
       # tunaOS#4092: record-free standard/admin accounts (useradd at boot, no
       # AccountsService record, no Session preselection, no autologin) through
       # first GDM login, logout, login, reboot and login. Separate from the
-      # session-less tuna-test case above; -snapshot leaves the disk pristine.
+      # lifecycle leg's session-less tuna-test case; -snapshot leaves the disk
+      # pristine for the app-integration boot below. Both boots run on the
+      # integration leg, in parallel with the five lifecycle boots (#2057),
+      # and either failing fails the leg without hiding the other's result.
       - name: Fresh-account GDM journey (record-free standard and admin)
-        if: ${{ !cancelled() && matrix.profile == 'lifecycle' }}
+        if: ${{ !cancelled() && matrix.profile == 'integration' }}
         env:
           TUNA_VM_GDM_NATIVE_CANDIDATE: vm-lane-artifacts/gdm51/manifest.json
           TUNA_VM_GDM_NATIVE_SOURCE_SHA: 7b52bdf34be22bc60fef62b157be64b589b13f6a
-          PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit }}
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
         run: >-
           test -f /mnt/vm/disk.raw &&
           scripts/tuna-vm-lane --fresh-accounts --fresh-gdm-trace --disk /mnt/vm/disk.raw --out vm-lane-artifacts/fresh-accounts
@@ -4020,13 +4046,14 @@ jobs:
       # sandbox identity through xdg-desktop-portal-gnome, and
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
-        if: matrix.profile == 'lifecycle'
+        if: ${{ !cancelled() && matrix.profile == 'integration' }}
         # Picker (2 roles x 4 cases), Flatpak install (400 s cap) and the
         # hotplug/rotate/unplug waits fit well inside this bound.
         timeout-minutes: 30
         env:
-          PRODUCT_COMMIT: ${{ steps.native-product.outputs.product_commit }}
+          PRODUCT_COMMIT: ${{ steps.fresh-product.outputs.product_commit }}
         run: >-
+          test -f /mnt/vm/disk.raw &&
           scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out vm-lane-artifacts/app-integration --app-integration
           --meta "test_image_id=$(cat /mnt/vm/image-id)"
           --meta "commit=$PRODUCT_COMMIT"
@@ -4048,6 +4075,9 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 30 }}
       # Retention is not publication: only fully qualified trusted Main data is
       # uploaded, and readers also require success of the entire original run.
+      # Qualification includes the integration leg (fresh accounts and app
+      # integration), which this leg cannot see: readers enforce it by
+      # requiring that whole-run success.
       - name: Retain the qualified native product data
         id: native-product-data
         if: success() && matrix.profile == 'lifecycle' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'tuna-os/tuna-desktop'
@@ -4412,7 +4442,8 @@ jobs:
     # tests, and every cited cargo test / journey assertion must have
     # passed in this run. `needs: marlin-vm` waits for every leg of its
     # matrix, including the primary lifecycle leg whose assertions carry the
-    # V-ORCA-* gates the ledger cites.
+    # V-ORCA-* gates the ledger cites and the integration leg whose
+    # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
     needs: [select-lanes, check, journey, desktop-proofs, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
@@ -4491,6 +4522,10 @@ jobs:
         with:
           name: marlin-vm
           path: ledger-in/marlin-vm
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: marlin-vm-integration
+          path: ledger-in/marlin-vm-integration
       - uses: actions/download-artifact@v8.0.2
         with:
           name: colour-native
@@ -4602,7 +4637,7 @@ jobs:
             --assertions ledger-in/colour-native/hdr/unsupported-assertions.txt \
             --assertions ledger-in/colour-native/gnome/assertions.txt \
             --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
-            --assertions ledger-in/marlin-vm/app-integration/assertions.txt \
+            --assertions ledger-in/marlin-vm-integration/app-integration/assertions.txt \
             --assertions ledger-in/marlin-vm-autotz/assertions.txt \
             --assertions ledger-in/native-explicit-sync/assertions.txt \
             --assertions ledger-in/remote-security/assertions.txt \
