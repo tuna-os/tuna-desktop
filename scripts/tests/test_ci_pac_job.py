@@ -16,6 +16,8 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/ci-pac-job'
@@ -206,6 +208,34 @@ class RunsAJob(unittest.TestCase):
                 '- run: kill "$(cat pid)"\n'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn('failed at step', result.stdout)
+
+
+class TargetSlotCap(unittest.TestCase):
+    def slot_survives(self, gigabytes):
+        """Take a slot whose target directory measures `gigabytes` at the
+        default cap; whether what it held is still there."""
+        with tempfile.TemporaryDirectory() as tmp:
+            job = SimpleNamespace(cache=Path(tmp), slot_locks=[])
+            built = Path(tmp) / 'target/check/slot0/built'
+            built.parent.mkdir(parents=True)
+            built.touch()
+            env = {name: value for name, value in os.environ.items() if not name.startswith('CI_PAC_')}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(m, 'directory_bytes', return_value=gigabytes * 2**30):
+                slot = m.Job.take_slot(job, 'check')
+            for handle in job.slot_locks:
+                handle.close()
+            self.assertEqual(slot, built.parent)
+            return built.exists()
+
+    def test_a_slot_one_run_filled_is_kept(self):
+        """A run with full debuginfo writes 39-43 GB; a cap below that wipes
+        the slot every time, so every run builds cold (#2154)."""
+        self.assertTrue(self.slot_survives(40))
+        self.assertTrue(self.slot_survives(43))
+
+    def test_a_slot_past_the_cap_is_wiped(self):
+        self.assertFalse(self.slot_survives(65))
 
 
 class Reaper(unittest.TestCase):

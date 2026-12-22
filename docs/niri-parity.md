@@ -194,10 +194,11 @@ Alt+Tab and client maximize/fullscreen/edge-snap requests. The output-failover
 wire test checks that surviving columns resize for the new primary output
 without losing focus or workspace membership. Current differences remain
 explicit: fullscreen requests and Super+Shift+F cover the whole output and
-hide the panel, restoring the column's width on exit; maximize and edge
-tiling requests still keep the column's current width. There is one strip
-using the primary output area, rather than niri's independent layout on
-every output.
+hide the panel, restoring the column's width on exit; maximize requests make
+the column full width, as Super+F does, and unmaximize restores its width;
+edge tiling requests still keep the column's current width. There is one
+strip using the primary output area, rather than niri's independent layout
+on every output.
 
 ## Columns, drops and resizing
 
@@ -217,8 +218,9 @@ and its [default binds](https://github.com/YaLTeR/niri/blob/v26.04/resources/def
   ([gsettings-desktop-schemas 51.0 wm keybindings](https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas/-/blob/51.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in),
   mutter and gnome-shell 51.0 schemas); its `<Super>Up` / `<Super>Down`
   (maximize / unmaximize) and `<Super><Shift>Up` / `<Super><Shift>Down`
-  (move to monitor) are only replaced in strip mode, inside a shared column,
-  where forced strip membership already made them no-ops.
+  (move to monitor) are only replaced in strip mode, inside a shared column.
+  On a lone column Super+Up makes it full width and Super+Down restores its
+  width, without leaving the strip.
 - Heights follow `update_tile_sizes`: windows share the column's height by
   weight, a window whose minimum is not met takes it, and one resized window
   keeps a fixed height clamped to what the others' minimums leave. The first
@@ -281,7 +283,7 @@ Audited on 2026-12-09 against niri v26.04 (`resources/default-config.kdl`,
 | Focus and move | Mod+arrows, Mod+Ctrl+arrows move, Mod+Home/End | Super+arrows, Shift moves; Super+Home/End stay GNOME's workspace keys | by design |
 | Tabbed columns | Mod+W, Up/Down switch tabs | Super+W toggles; Super+Up/Down switch tabs; no drawn indicator, no `default-column-display` | [#1667](https://github.com/tuna-os/tuna-desktop/issues/1667) |
 | Floating | floating layer, Mod+V toggle, dialogs float | dialogs float with #1597; nothing else can | [#1493](https://github.com/tuna-os/tuna-desktop/issues/1493), [#1668](https://github.com/tuna-os/tuna-desktop/issues/1668) |
-| Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests keep its width | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
+| Fullscreen / maximize | fullscreen column, maximize to edges | fullscreen covers output and restores the column; maximize requests and Super+Up make a full-width column (gaps kept) and unmaximize restores its width; no gapless maximize to edges | [#1670](https://github.com/tuna-os/tuna-desktop/issues/1670) |
 | Workspaces | per-workspace view, per-output layout, vertical | one shared view offset, primary output only, GNOME's horizontal slide | [#1669](https://github.com/tuna-os/tuna-desktop/issues/1669) |
 | Interactive move | window leaves the layout, configurable 300px insert hint, right click or touch second-tap floats, touch Mod+drag scrolls, DnD edge scroll and hover activation | keeps its slot, 300px insert hint that can be turned off, edge scroll for its own move and client DnD; client DnD hover activates windows; touch Mod+drag does not scroll and floating toggle awaits #1668 | [#1672](https://github.com/tuna-os/tuna-desktop/issues/1672) |
 | Overview | zoomed-out workspaces | GNOME's overview | by design |

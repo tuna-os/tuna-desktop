@@ -97,6 +97,16 @@
       </description>
     </key>
   </schema>
+  <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
+    <key name="corner-tiling" type="b">
+      <default>false</default>
+      <summary>Allow quarter tiling at screen corners</summary>
+      <description>
+        Dragging a window to a work-area corner tiles it to that quarter.
+        Off by default to match GNOME Shell 51.
+      </description>
+    </key>
+  </schema>
   <schema id="org.tuna.shell.strip" path="/org/tuna/shell/strip/">
     <key name="enabled" type="b">
       <default>false</default>
