@@ -13205,9 +13205,7 @@ impl Runtime {
     }
 }
 
-// Not `all(test, ..)`: .ratchet.toml leaves `#[cfg(test)]` modules out of its counts.
-#[cfg(test)]
-#[cfg(feature = "drm")]
+#[cfg(all(test, feature = "drm"))]
 mod cursor_constraint_sync_tests {
     use super::pointer_motion_constrained;
     use crate::drm::cursor_thread::SharedPointer;
