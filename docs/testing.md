@@ -38,7 +38,10 @@ nightly or dispatch already passed the full battery on the same commit; only
 (tuna-os/ci's shared schedule gate) looks for a successful `ci` run, and
 `select-lanes` then requires one whose `parity-ledger` passed, since a merge
 group and a batched light push run only the fast battery. No other event is
-ever skipped, whatever the shared gate says. Such a skipped
+ever skipped, whatever the shared gate says, and a `gate` that fails skips
+nothing: each job below it names its own needs' results in `if:`, since the
+implicit `success()` would also require `gate`. A new job there must do the
+same (`scripts/lib/ci-select-lanes-tests.py` checks it). Such a skipped
 nightly also misses drift in the base images and the native Core consumer,
 which pushes do not run; dispatch `ci` to check those.
 `check` is three jobs side by side: `check` (the Rust tests), `check-scripts`

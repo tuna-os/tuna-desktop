@@ -245,8 +245,9 @@ jobs:
 
   # skip=true only on a schedule whose commit already has a successful ci run;
   # every other event, and a failed query, gives false (select-lanes' nightly
-  # step ignores it on any other event anyway). It runs on every event:
-  # a skipped need would skip every lane below it.
+  # step ignores it on any other event anyway). A gate that failed skips
+  # nothing: the implicit success() needs every ancestor to have succeeded,
+  # so each job below names a status function and its own needs' results.
   gate:
     permissions:
       actions: read
@@ -734,7 +735,7 @@ jobs:
     # it; the journey job merges their evidence. Runs beside check, as
     # every proof lane does.
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey') }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
@@ -876,7 +877,7 @@ jobs:
     # 50129748938). Shards 1-4 each install journey-package's .deb and run
     # one part of it (--shard N); shard 5 proves the installed greeter.
     needs: [select-lanes, journey-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.journey-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'journey') }}
     timeout-minutes: 45
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
@@ -1033,7 +1034,7 @@ jobs:
     # 6.19+), which the two-output leg (scripts/tuna-drm-dual) needs.
     runs-on: ubuntu-26.04
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke') }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1186,7 +1187,7 @@ jobs:
     # glibc/system-library baseline, not a migrating newer ubuntu-latest ABI.
     runs-on: ubuntu-24.04
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke') }}
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
@@ -1323,7 +1324,7 @@ jobs:
     # the same storm nightly at 30 rounds. See docs/testing.md.
     runs-on: ubuntu-26.04
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'hotplug')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'hotplug') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1393,7 +1394,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
     runs-on: *runner-24
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1597,7 +1598,7 @@ jobs:
       TUNA_CI_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     runs-on: *runner-24
     needs: [select-lanes, check]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.check.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs') }}
     permissions:
       actions: read
       contents: read
@@ -1695,7 +1696,7 @@ jobs:
     # Starts beside check, as every proof lane does; the authentication
     # admission that requires check's success runs in the gtk-shell job.
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell') }}
     # The longest shard took about 30 min; the single job's deadline was
     # 130 min (green runs took 96-99 min by 2026-12-17).
     timeout-minutes: 60
@@ -2738,7 +2739,7 @@ jobs:
     # Beside check, like journey: it builds its own binaries from the
     # group's head and reads nothing check produces.
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell-smoke')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'gtk-shell-smoke') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -2787,7 +2788,7 @@ jobs:
     # 24.04's Orca 46 predates GNOME's KeyboardMonitor.
     runs-on: *runner-26
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'orca-speech') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
@@ -2901,7 +2902,7 @@ jobs:
     # images, so the lanes' GNOME images never share the runner's disk.
     runs-on: *runner-26
     needs: [select-lanes, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && (contains(fromJSON(needs.select-lanes.outputs.lanes), 'portal-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'remote-security') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'niri-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') || contains(fromJSON(needs.select-lanes.outputs.lanes), 'session-restore-gtk')) }}
     timeout-minutes: 150
     outputs:
       portal-security: ${{ steps.portal-security.outcome }}
@@ -3062,7 +3063,7 @@ jobs:
     # package in a clean archlinux container (#69).
     runs-on: ubuntu-latest
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'arch-package')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'arch-package') }}
     timeout-minutes: 40
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
     env:
@@ -3165,7 +3166,7 @@ jobs:
     # Always hosted: installing Nix creates /nix and its build users.
     runs-on: ubuntu-24.04
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'nix-package')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'nix-package') }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
@@ -3217,7 +3218,7 @@ jobs:
     # BuildRequires; nothing is skipped or forced.
     runs-on: ubuntu-latest
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'fedora-package')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'fedora-package') }}
     timeout-minutes: 90
     container:
       image: quay.io/fedora/fedora:45 # zizmor: ignore[unpinned-images] lane tests the current Fedora 45 updates on purpose
@@ -3291,7 +3292,7 @@ jobs:
     runs-on: ubuntu-latest
     # Do not publish a package image before the workspace check succeeds.
     needs: [select-lanes, arch-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-image') && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -3338,7 +3339,7 @@ jobs:
   gdm51-native-package:
     # Private fixture only: one exact-source native build shared by both VM profiles.
     needs: [select-lanes]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -3569,7 +3570,7 @@ jobs:
       matrix: ${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}
     runs-on: ubuntu-26.04
     needs: [select-lanes, arch-package, gdm51-native-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -4057,7 +4058,7 @@ jobs:
     name: native-core-apps-image
     runs-on: ubuntu-26.04
     needs: [select-lanes, arch-package, gdm51-native-package]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true'
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.arch-package.result == 'success' && needs.gdm51-native-package.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
     timeout-minutes: 45
     outputs:
       image_id: ${{ steps.image.outputs.image_id }}
@@ -4149,7 +4150,7 @@ jobs:
         leg: [basic, data, media, system, web]
     runs-on: ubuntu-26.04
     needs: [select-lanes, core-apps-image]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true'
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.core-apps-image.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && needs.select-lanes.outputs.core_apps == 'true' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
@@ -4496,7 +4497,7 @@ jobs:
     # Artifact and shellcheck only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
     needs: [select-lanes, journey, desktop-proofs]
-    if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'docs-shots')
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'docs-shots') }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -4536,35 +4537,35 @@ jobs:
   # publishing) skip pull requests.
   actions-security:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
     permissions:
       contents: read
     uses: $/.github/workflows/actions-security.yml
 
   ratchet:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'ratchet') }}
     permissions:
       contents: read
     uses: $/.github/workflows/ratchet.yml
 
   coverage:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'coverage') }}
     permissions:
       contents: read
     uses: $/.github/workflows/measured-coverage.yml
 
   visual-capture:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'visual-capture') }}
     permissions:
       contents: read
     uses: $/.github/workflows/visual-capture.yml
 
   site:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'site') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'site') }}
     permissions:
       actions: read
       contents: read
@@ -4574,7 +4575,7 @@ jobs:
 
   vm-release:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'vm-release') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'vm-release') }}
     permissions:
       actions: read
       contents: write
@@ -4583,7 +4584,7 @@ jobs:
 
   perf-baseline:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'perf-baseline') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'perf-baseline') }}
     permissions:
       actions: read
       contents: read
@@ -4591,28 +4592,28 @@ jobs:
 
   stress:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'stress') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'stress') }}
     permissions:
       contents: read
     uses: $/.github/workflows/stress.yml
 
   fuzz:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'fuzz') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'fuzz') }}
     permissions:
       contents: read
     uses: $/.github/workflows/fuzz.yml
 
   bench:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'bench') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'bench') }}
     permissions:
       contents: read
     uses: $/.github/workflows/bench-vs-gnome.yml
 
   corral-tools:
     needs: select-lanes
-    if: ${{ github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'corral-tools') }}
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'corral-tools') }}
     permissions:
       contents: read
     uses: $/.github/workflows/corral-visual-tools.yml

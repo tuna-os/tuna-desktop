@@ -18,6 +18,11 @@ _loader = importlib.machinery.SourceFileLoader("ci_select_lanes", str(ROOT / "sc
 _spec = importlib.util.spec_from_loader(_loader.name, _loader)
 m = importlib.util.module_from_spec(_spec)
 _loader.exec_module(m)
+# GitHub's expression syntax and implicit success(), as ci-pac-job runs them.
+_loader = importlib.machinery.SourceFileLoader("ci_pac_job", str(ROOT / "scripts/ci-pac-job"))
+_spec = importlib.util.spec_from_loader(_loader.name, _loader)
+pac = importlib.util.module_from_spec(_spec)
+_loader.exec_module(pac)
 
 # Colour sources the selector owns outright (OWNED, no rotation).
 COLOUR_SOURCES = ("crates/compositor/src/color_manager", "crates/compositor/src/screencast.rs")
@@ -1405,7 +1410,9 @@ class WorkflowSync(unittest.TestCase):
         # (#2102): `needs: check`, in the job the contract admits.
         job = self.jobs["grid-cancel-comparison"]
         self.assertEqual(self.needs(job), ["select-lanes", "check"])
-        self.assertEqual(job["if"], self.jobs["desktop-proofs"]["if"])
+        self.assertEqual(job["if"].replace("needs.check.result == 'success' && ", ""),
+                         self.jobs["desktop-proofs"]["if"])
+        self.assertIn("needs.check.result == 'success'", job["if"])
         self.assertEqual(job["permissions"], {"actions": "read", "contents": "read"})
         runs = [str(step.get("run", "")) for step in job["steps"]]
         for command in ("scripts/gtk-atspi-root-proof --artifacts",
@@ -1441,7 +1448,9 @@ class WorkflowSync(unittest.TestCase):
 
         def selected(lane):
             return f"contains(fromJSON(needs.select-lanes.outputs.lanes), '{lane}')"
-        self.assertEqual(job["if"].split(" || "), [selected(lane) for lane in PACKAGE_LANES])
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.select-lanes.result == 'success' "
+                                    "&& needs.arch-package.result == 'success' && ("
+                                    + " || ".join(selected(lane) for lane in PACKAGE_LANES) + ") }}")
         steps = job["steps"]
         proofs = {step["id"]: step for step in steps if step.get("id") in PACKAGE_LANES}
         self.assertEqual(list(proofs), PACKAGE_LANES)
@@ -1575,7 +1584,7 @@ class ScheduleGate(unittest.TestCase):
         gate = self.jobs["gate"]
         self.assertEqual(gate["uses"], "tuna-os/ci/.github/workflows/reusable-schedule-gate.yml@main")
         self.assertEqual(gate["permissions"], {"actions": "read"})
-        # Never conditional: a skipped need would skip every lane below it.
+        # Never conditional: ci-gate holds its result on every event.
         self.assertNotIn("if", gate)
         self.assertEqual(gate["with"]["runner"], self.jobs["select-lanes"]["runs-on"])
         select = self.jobs["select-lanes"]
@@ -1587,6 +1596,75 @@ class ScheduleGate(unittest.TestCase):
             self.assertEqual(self.jobs[name]["needs"], "select-lanes", name)
             self.assertEqual(self.jobs[name]["if"],
                              "${{ !cancelled() && needs.select-lanes.outputs.skip != 'true' }}", name)
+
+    def started(self, event, **forced):
+        """The jobs GitHub starts when every lane and reusable workflow is
+        selected and each started job succeeds, but for the results FORCED.
+
+        A condition with no status function gets an implicit success(), which
+        needs every ancestor to have succeeded, not only the direct needs.
+        """
+        forced = {name.replace("_", "-"): result for name, result in forced.items()}
+        outputs = {"select-lanes": {"skip": "false", "core_apps": "true",
+                                    "lanes": json.dumps(m.LANES),
+                                    "workflows": json.dumps([n for n, j in self.jobs.items() if "uses" in j])},
+                   "package-proofs": dict.fromkeys(PACKAGE_LANES, "success")}
+        results, ancestors, started = {}, {}, set()
+
+        def settle(name):
+            if name in results:
+                return
+            job = self.jobs[name]
+            needs = job.get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            for need in needs:
+                settle(need)
+            ancestors[name] = set(needs).union(*(ancestors[need] for need in needs))
+            good = all(results[need] == "success" for need in ancestors[name])
+            contexts = {"github": {"event_name": event},
+                        "needs": {need: {"result": results[need], "outputs": outputs.get(need, {})}
+                                  for need in needs}}
+            runs = pac.condition(job.get("if"), pac.Evaluator(contexts, lambda: "success" if good else "failure"))
+            if runs:
+                started.add(name)
+            results[name] = forced.get(name, "success") if runs else "skipped"
+        for name in self.jobs:
+            settle(name)
+        return started
+
+    def test_a_failed_gate_leaves_every_selected_job_running(self):
+        # It fails open below select-lanes too: with only the implicit
+        # success(), a red gate skipped the proof lanes while the required
+        # pr-gate, which does not wait for them, let the pull request merge.
+        for event in FastRequiredGate.EVENTS:
+            expected = self.started(event)
+            self.assertLessEqual({"journey", "gtk-shell", "marlin-vm", "arch-package", "parity-ledger"}, expected)
+            self.assertEqual("ratchet" in expected, event == "pull_request")
+            for result in ("failure", "cancelled", "skipped"):
+                with self.subTest(event=event, gate=result):
+                    self.assertEqual(expected - self.started(event, gate=result), set())
+
+    def test_a_failed_need_still_skips_its_consumers(self):
+        # The explicit conditions replace success(): they must keep it for
+        # each job's own needs.
+        consumers = {
+            "check": {"grid-cancel-comparison", "parity-ledger"},
+            "arch-package": {"package-proofs", "marlin-image", "marlin-vm", "core-apps-image", "core-apps-leg"},
+            "gdm51-native-package": {"marlin-vm", "core-apps-image", "core-apps-leg"},
+            "core-apps-image": {"core-apps-leg"},
+            "journey-package": {"journey-shard"},
+            "journey": {"docs-shots", "parity-ledger"},
+            "desktop-proofs": {"docs-shots", "parity-ledger"},
+            # All but check's jobs, the two gates and the jobs that join
+            # others' results.
+            "select-lanes": set(self.jobs) - {
+                "gate", "select-lanes", "check", "check-scripts", "check-lint", "ci-gate", "pr-gate",
+                "journey", "gtk-shell", "native-core-apps", "native-reference-context"},
+        }
+        for need, skipped in consumers.items():
+            for event in ("pull_request", "push"):
+                with self.subTest(need=need, event=event):
+                    self.assertEqual(self.started(event, **{need: "failure"}) & skipped, set())
 
     def test_a_run_the_gate_does_not_skip_asks_nothing(self):
         # A nightly the gate lets run, and a gate that failed (no output).

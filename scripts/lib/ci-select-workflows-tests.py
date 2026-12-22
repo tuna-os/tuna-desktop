@@ -99,7 +99,10 @@ class WorkflowSync(unittest.TestCase):
                 self.assertTrue(job["uses"].startswith("$/.github/workflows/"), job["uses"])
                 self.assertEqual(
                     job["if"],
-                    "${{ github.event_name == 'pull_request' && "
+                    # Not the implicit success(), which a failed schedule
+                    # gate above select-lanes would fail (#2105).
+                    "${{ !cancelled() && needs.select-lanes.result == 'success' && "
+                    "github.event_name == 'pull_request' && "
                     f"contains(fromJSON(needs.select-lanes.outputs.workflows), '{name}') }}}}")
                 self.assertIn(name, self.jobs["ci-gate"]["needs"])
 

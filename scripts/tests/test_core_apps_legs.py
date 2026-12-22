@@ -586,8 +586,11 @@ class Workflow(unittest.TestCase):
         # skips the whole consumer by its lane gate.
         selected = ("contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm') && "
                     "needs.select-lanes.outputs.core_apps == 'true'")
-        self.assertEqual(self.jobs['core-apps-image']['if'], selected)
-        self.assertEqual(self.jobs['core-apps-leg']['if'], selected)
+        # Each names its needs' results: the implicit success() would also
+        # need the schedule gate above select-lanes (#2105).
+        for name in ('core-apps-image', 'core-apps-leg'):
+            passed = ''.join(f"needs.{need}.result == 'success' && " for need in self.jobs[name]['needs'])
+            self.assertEqual(self.jobs[name]['if'], '${{ !cancelled() && ' + passed + selected + ' }}')
         self.assertEqual(self.jobs['native-core-apps']['if'], '${{ always() && ' + selected + ' }}')
         self.assertEqual(self.jobs['select-lanes']['outputs']['core_apps'],
                          '${{ steps.lanes.outputs.core_apps }}')
