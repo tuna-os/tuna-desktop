@@ -413,6 +413,7 @@ jobs:
       - run: python3 scripts/lib/vm-boot-tests.py
       - run: python3 scripts/lib/try-tuna-desktop-tests.py
       - run: python3 scripts/lib/ci-runner-guard-tests.py
+      - run: python3 scripts/lib/ci-artifact-compression-tests.py
       - run: python3 scripts/tests/test_ci_closed_pr_cleanup.py
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
@@ -749,12 +750,14 @@ jobs:
         with:
           name: legacy-upgrade-mechanisms
           path: upgrade-artifacts/legacy-upgrade-results.tar.gz
+          compression-level: 0
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: tuna-deb
           path: package-artifacts/
+          compression-level: 0
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # The installed proof's companion fixtures, built once beside the
       # package and installed by every journey shard.
@@ -1840,12 +1843,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
-      # Multi-step and fingerprint lock authentication (#366, P-LK-02): the
-      # nested session with a pam_wrapper password + OTP stack and a mock
-      # fprintd on a private system bus, driven through real X11 input.
+      # Multi-step, fingerprint and smart-card lock authentication (#366,
+      # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
+      # a mock fprintd on a private system bus and an emulated pam_sss and
+      # card (ADR 0008), driven through real X11 input.
       # Uploaded with gtk-shell-artifacts; the parity ledger reads its
       # assertions.txt.
-      - name: Prove multi-step and fingerprint lock authentication
+      - name: Prove multi-step, fingerprint and smart-card lock authentication
         if: matrix.shard == 2
         run: |
           shellcheck -x scripts/tuna-lock-auth-proof
@@ -3012,6 +3016,7 @@ jobs:
         with:
           name: tuna-arch
           path: arch-artifacts/
+          compression-level: 0
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # Artifact zips drop file modes; the colour image admits the overlay's
       # executables as built (test -x), so carry the makepkg output as a tar.

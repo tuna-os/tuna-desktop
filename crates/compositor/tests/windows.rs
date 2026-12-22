@@ -21,13 +21,14 @@ use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
 use tuna_compositor::windows::{
-    AxisStop, CenterFocusedColumn, FocusIndicator, ManagerInput, OpenWindowPosition, Scroll,
-    ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager, ALT_LEFT_KEYCODE,
-    ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE, ARROW_UP_KEYCODE, COMMA_KEYCODE,
-    CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE, END_KEYCODE, EQUAL_KEYCODE, ESCAPE_KEYCODE,
-    F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE, LEFT_BRACE_KEYCODE,
-    MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE, RIGHT_BRACE_KEYCODE, R_KEYCODE,
-    SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
+    AxisStop, CenterFocusedColumn, FocusIndicator, ManagerInput, MosaicOverflow,
+    OpenWindowPosition, Scroll, ScrollSource, SessionMode, TileSide, WindowLayout, WindowManager,
+    ALT_LEFT_KEYCODE, ARROW_DOWN_KEYCODE, ARROW_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE,
+    ARROW_UP_KEYCODE, COMMA_KEYCODE, CTRL_LEFT_KEYCODE, C_KEYCODE, DOT_KEYCODE, END_KEYCODE,
+    EQUAL_KEYCODE, ESCAPE_KEYCODE, F4_KEYCODE, F_KEYCODE, GRAVE_KEYCODE, HOME_KEYCODE, I_KEYCODE,
+    LEFT_BRACE_KEYCODE, MINUS_KEYCODE, O_KEYCODE, PAGE_DOWN_KEYCODE, PAGE_UP_KEYCODE,
+    RIGHT_BRACE_KEYCODE, R_KEYCODE, SHIFT_LEFT_KEYCODE, SUPER_LEFT_KEYCODE, TAB_KEYCODE, T_KEYCODE,
+    W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
 use tuna_shell_control::SwitcherAction;
@@ -9893,6 +9894,46 @@ mod client_resize {
         (size.w, size.h)
     }
 
+    /// `new-workspace` (#2177): between unmaximizing and the client's
+    /// answer, the maximized buffer is not the window's own size.
+    #[test]
+    fn mosaic_ignores_the_maximized_buffer_of_a_restored_window() {
+        let mut f = layout_windows();
+        for (size, id) in [((500, 400), f.id_a), ((300, 200), f.id_b)] {
+            assert!(f.manager.resize_window(id, size.0, size.1));
+        }
+        let draw_a = |f: &mut Fixture, size| {
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+            draw(
+                &mut f.comp,
+                &f.conn_a,
+                &mut f.queue_a,
+                &mut f.client_a,
+                size,
+            );
+            mosaic_tick(f);
+        };
+        draw_a(&mut f, (500, 400));
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.set_mosaic(true);
+        f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+        mosaic_tick(&mut f);
+
+        assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+        draw_a(&mut f, (1280, 768));
+        mosaic_move_when_due(&mut f);
+        assert_eq!(workspace_of(&f, f.id_a), 1);
+
+        assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+        mosaic_tick(&mut f);
+        assert_eq!(size(&f, f.id_a), (500, 400), "not laid out at 1280x768");
+        draw_a(&mut f, (500, 400));
+        mosaic_move_when_due(&mut f);
+        assert_eq!(workspace_of(&f, f.id_a), 0);
+        assert_eq!(size(&f, f.id_a), (500, 400));
+        assert_eq!(size(&f, f.id_b), (300, 200));
+    }
+
     #[test]
     fn a_client_that_resizes_itself_gets_the_size_it_drew() {
         let mut f = two_windows();
@@ -10515,6 +10556,25 @@ fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
         "the dialog moved with its parent"
     );
 
+    // Under `new-workspace` the dialog goes along to its parent's own
+    // workspace and back, and keeps focus (#2177).
+    f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    assert!(f.manager.focus(&mut f.comp.state, Some(dialog)));
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, true));
+    for (maximized, workspace) in [(true, 1), (false, 0)] {
+        assert!(f
+            .manager
+            .set_maximized(&mut f.comp.state, f.id_b, maximized));
+        mosaic_tick(&mut f);
+        mosaic_move_when_due(&mut f);
+        assert_eq!(workspace_of(&f, f.id_a), 0);
+        assert_eq!(workspace_of(&f, f.id_b), workspace);
+        assert_eq!(workspace_of(&f, dialog), workspace);
+        assert_eq!(f.manager.model().active_workspace(), workspace);
+        assert_eq!(f.manager.model().focused(), Some(dialog));
+    }
+    f.manager.set_mosaic_overflow(MosaicOverflow::Transient);
+
     // Alpha moves to a second output: Mosaic arranges the primary's
     // windows only and leaves alpha where the move put it.
     f.comp.state.add_output("secondary", None, 1024, 768);
@@ -10541,6 +10601,225 @@ fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
         f.manager.mosaic_summary()["tiled"],
         serde_json::json!([f.id_b])
     );
+}
+
+/// Alpha 500x400 and beta a fixed 1000x700, which does not fit beside it
+/// (1280x768 work area), with Mosaic on under `policy`; beta has focus.
+fn mosaic_overflowing(policy: MosaicOverflow) -> Fixture {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    fix_beta_size(&mut f, (1000, 700));
+    assert!(f.id_a < f.id_b, "beta is the newer window");
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    f.manager.set_mosaic(true);
+    f.manager.set_mosaic_overflow(policy);
+    f.manager.reconcile(&mut f.comp.state);
+    f
+}
+
+/// Beta's client makes `size` its minimum and maximum, and takes it.
+fn fix_beta_size(f: &mut Fixture, size: (i32, i32)) {
+    let toplevel = f.client_b.toplevel.as_ref().unwrap();
+    toplevel.set_min_size(size.0, size.1);
+    toplevel.set_max_size(size.0, size.1);
+    f.client_b.surface.as_ref().unwrap().commit();
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    assert!(f.manager.resize_window(f.id_b, size.0, size.1));
+}
+
+fn workspace_of(f: &Fixture, id: u64) -> u32 {
+    f.manager.model().window(id).unwrap().workspace
+}
+
+/// One runtime tick's workspace work: reconcile, then compaction.
+fn mosaic_tick(f: &mut Fixture) {
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.reconcile_dynamic_workspaces(
+        false,
+        std::time::Duration::ZERO,
+        1280,
+        tuna_shell_control::motion::MotionPolicy::default(),
+    );
+}
+
+/// Make the pending Mosaic move: not a millisecond early, then on time.
+fn mosaic_move_when_due(f: &mut Fixture) {
+    let due = f.manager.mosaic_deadline().expect("a move is pending");
+    let left = due.saturating_duration_since(std::time::Instant::now());
+    assert!(left <= std::time::Duration::from_millis(200), "{left:?}");
+    let early = due - std::time::Duration::from_millis(1);
+    assert!(!f.manager.run_mosaic_timers(&mut f.comp.state, early));
+    assert!(f.manager.run_mosaic_timers(&mut f.comp.state, due));
+    mosaic_tick(f);
+}
+
+/// Mosaic's default `transient` overflow policy (#2177): a window that
+/// does not fit, and a maximized one, stay on their workspace.
+#[test]
+fn mosaic_transient_policy_keeps_overflow_on_its_workspace() {
+    assert_eq!(MosaicOverflow::default(), MosaicOverflow::Transient);
+    let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow_policy"], "transient");
+    assert_eq!(summary["overflow"], serde_json::json!([f.id_b]));
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 0));
+}
+
+/// `new-workspace` (#2177): the window that does not fit moves alone to a
+/// new workspace after 200 ms, with the view, and returns once it fits.
+#[test]
+fn mosaic_new_workspace_policy_moves_overflow_and_returns_it_when_it_fits() {
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 0));
+    mosaic_move_when_due(&mut f);
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 1));
+    assert_eq!(f.manager.model().active_workspace(), 1);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["overflow_policy"], "new-workspace");
+    assert_eq!(
+        summary["moved"],
+        serde_json::json!([{"id": f.id_b, "home": 0}])
+    );
+    // It still does not fit: nothing more happens.
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+
+    // Smaller, it fits beside alpha again.
+    fix_beta_size(&mut f, (300, 200));
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!(workspace_of(&f, f.id_b), 0);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_b));
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([f.id_a, f.id_b]));
+    assert_eq!(summary["moved"], serde_json::json!([]));
+    assert_eq!(f.manager.mosaic_deadline(), None);
+}
+
+/// `new-workspace`: a maximized or fullscreen window goes to its own
+/// workspace and comes back when restored; a change shorter than the
+/// debounce moves nothing, and neither does covering a workspace alone.
+#[test]
+fn mosaic_new_workspace_policy_moves_maximized_and_fullscreen_windows() {
+    let mut f = layout_windows();
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.set_mosaic(true);
+    f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    mosaic_tick(&mut f);
+    let start = (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b));
+
+    // Restored before the debounce ends.
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, true));
+    mosaic_tick(&mut f);
+    assert!(f.manager.mosaic_deadline().is_some());
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_a, false));
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+
+    let cover = |f: &mut Fixture, fullscreen: bool, on: bool| {
+        let state = &mut f.comp.state;
+        assert!(match fullscreen {
+            true => f.manager.set_fullscreen(state, f.id_a, on),
+            false => f.manager.set_maximized(state, f.id_a, on),
+        });
+        mosaic_tick(f);
+    };
+    for fullscreen in [false, true] {
+        cover(&mut f, fullscreen, true);
+        mosaic_move_when_due(&mut f);
+        assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (1, 0));
+        assert_eq!(f.manager.model().active_workspace(), 1);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+        // Alone there, it stays while it covers the screen.
+        mosaic_tick(&mut f);
+        assert_eq!(f.manager.mosaic_deadline(), None);
+
+        cover(&mut f, fullscreen, false);
+        mosaic_move_when_due(&mut f);
+        assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (0, 0));
+        assert_eq!(f.manager.model().active_workspace(), 0);
+        assert_eq!(f.manager.model().focused(), Some(f.id_a));
+        assert_eq!(
+            (f.manager.geometry(f.id_a), f.manager.geometry(f.id_b)),
+            start,
+            "both windows are back in their places"
+        );
+    }
+}
+
+/// `new-workspace`: the way home survives workspaces being renumbered,
+/// and a window coming back unfocused does not take the view or focus.
+#[test]
+fn mosaic_new_workspace_policy_follows_renumbering_and_keeps_focus() {
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
+    mosaic_move_when_due(&mut f);
+    // A third window on alpha's workspace goes to one prepended before
+    // it, so alpha's is now 1 and beta's 2.
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "gamma");
+    f.manager.reconcile(&mut f.comp.state);
+    let gamma = f.manager.model().focused().unwrap();
+    assert!(gamma != f.id_a && gamma != f.id_b);
+    assert!(f
+        .manager
+        .insert_workspace_and_move(&mut f.comp.state, gamma, 0));
+    assert_eq!((workspace_of(&f, f.id_a), workspace_of(&f, f.id_b)), (1, 2));
+    assert_eq!(
+        f.manager.mosaic_summary()["moved"],
+        serde_json::json!([{"id": f.id_b, "home": 1}])
+    );
+    fix_beta_size(&mut f, (300, 200));
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!(workspace_of(&f, f.id_b), workspace_of(&f, f.id_a));
+
+    // With the user back on alpha's workspace, beta returns behind alpha's
+    // focus.
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
+    mosaic_move_when_due(&mut f);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, 0));
+    fix_beta_size(&mut f, (300, 200));
+    mosaic_tick(&mut f);
+    mosaic_move_when_due(&mut f);
+    assert_eq!(workspace_of(&f, f.id_b), 0);
+    assert_eq!(f.manager.model().active_workspace(), 0);
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
+/// `new-workspace`: a fixed number of workspaces leaves nowhere to make a
+/// new one, so the window stays, as under `transient`; a window the user
+/// moves elsewhere, or a policy change, ends the way back.
+#[test]
+fn mosaic_new_workspace_policy_yields_to_fixed_workspaces_and_the_user() {
+    let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    f.manager.model_mut().set_fixed_workspace_count(Some(3));
+    f.manager.set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert_eq!(workspace_of(&f, f.id_b), 0);
+
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
+    mosaic_move_when_due(&mut f);
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_b, 2));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.mosaic_summary()["moved"], serde_json::json!([]));
+
+    let mut f = mosaic_overflowing(MosaicOverflow::NewWorkspace);
+    mosaic_move_when_due(&mut f);
+    f.manager.set_mosaic_overflow(MosaicOverflow::Transient);
+    fix_beta_size(&mut f, (300, 200));
+    mosaic_tick(&mut f);
+    assert_eq!(f.manager.mosaic_deadline(), None);
+    assert_eq!(workspace_of(&f, f.id_b), 1, "windows stay where they are");
 }
 
 /// Map a parented toplevel of alpha's client, as a file chooser does.
