@@ -15,6 +15,7 @@
 mod alive;
 mod attention;
 mod mosaic;
+pub(crate) mod mosaic_order;
 mod switcher;
 mod tablet_input;
 mod toplevel_drag;
@@ -5738,22 +5739,25 @@ impl WindowManager {
             self.note_preferred_output(state, id);
             // A snapping move never tiles, and its release is ignored.
             let snapped = std::mem::take(&mut self.move_snapping);
-            if !self.workspace_policy.edge_tiling || snapped || self.is_launcher(id) {
-                return;
-            }
-            match snap_target_for_outputs_with_corners(
-                point,
-                &state.output_slices(),
-                state.primary_size().w,
-                self.workspace_policy.corner_tiling,
-            ) {
+            let tiles = self.workspace_policy.edge_tiling && !snapped && !self.is_launcher(id);
+            let snap = tiles
+                .then(|| {
+                    snap_target_for_outputs_with_corners(
+                        point,
+                        &state.output_slices(),
+                        state.primary_size().w,
+                        self.workspace_policy.corner_tiling,
+                    )
+                })
+                .flatten();
+            match snap {
                 Some(Snap::Maximize) => {
                     self.set_maximized(state, id, true);
                 }
                 Some(Snap::Tile(side)) => {
                     self.set_tiled(state, id, side);
                 }
-                None => {}
+                None => self.mosaic_drop(id, point),
             }
         }
     }

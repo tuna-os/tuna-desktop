@@ -10603,6 +10603,93 @@ fn mosaic_carries_dialogs_and_leaves_other_outputs_alone() {
     );
 }
 
+/// Alpha 500x400 and beta 300x200, tiled in one row in open order, with
+/// their app ids set and the user's order kept in `store`.
+fn mosaic_with_order_store(store: &std::path::Path) -> Fixture {
+    let mut f = layout_windows();
+    f.client_a.toplevel.as_ref().unwrap().set_app_id("a".into());
+    f.client_b.toplevel.as_ref().unwrap().set_app_id("b".into());
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    sync_client(&mut f.comp, &f.conn_b, &mut f.queue_b, &mut f.client_b);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.resize_window(f.id_a, 500, 400));
+    assert!(f.manager.resize_window(f.id_b, 300, 200));
+    assert!(f.id_a < f.id_b, "beta is the newer window");
+    f.manager.set_mosaic_order_store(store.to_owned());
+    f.manager.set_mosaic(true);
+    f.manager.reconcile(&mut f.comp.state);
+    f
+}
+
+/// Super+drag `id` from near its corner and drop it with the pointer at `to`.
+fn mosaic_drag(f: &mut Fixture, id: u64, to: Point<f64, Logical>) {
+    let from = f.manager.geometry(id).unwrap().loc + Point::from((20, 20));
+    f.manager
+        .pointer_motion(&mut f.comp.state, from.to_f64(), 10);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
+    assert!(f.manager.grab_active());
+    f.manager.pointer_motion(&mut f.comp.state, to, 12);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+fn mosaic_centre(f: &Fixture, id: u64) -> Point<f64, Logical> {
+    let g = f.manager.geometry(id).unwrap();
+    (g.loc + Point::from((g.size.w / 2, g.size.h / 2))).to_f64()
+}
+
+/// Mosaic (experiment, #2033): a tiled window dropped with the pointer
+/// over another's slot takes that slot in the order; dropped anywhere else
+/// it goes back. The order outlives the compositor.
+#[test]
+fn mosaic_drop_on_a_slot_reorders_and_persists_across_relaunch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("tuna/mosaic-order.json");
+    let mut f = mosaic_with_order_store(&store);
+    let (a, b) = (f.id_a, f.id_b);
+    let tiled = |f: &Fixture| f.manager.mosaic_summary()["tiled"].clone();
+    let x = |f: &Fixture, id| f.manager.geometry(id).unwrap().loc.x;
+    assert_eq!(tiled(&f), serde_json::json!([a, b]));
+    assert_eq!((x(&f, a), x(&f, b)), (236, 744));
+
+    // Over no slot, and over its own: back in its place, nothing saved.
+    let own = mosaic_centre(&f, a);
+    for to in [(640.0, 700.0).into(), own] {
+        mosaic_drag(&mut f, a, to);
+        assert_eq!(tiled(&f), serde_json::json!([a, b]));
+        assert_eq!((x(&f, a), x(&f, b)), (236, 744));
+    }
+
+    let to = mosaic_centre(&f, b);
+    mosaic_drag(&mut f, a, to);
+    assert_eq!(tiled(&f), serde_json::json!([b, a]));
+    assert_eq!((x(&f, b), x(&f, a)), (236, 544));
+
+    // A new compositor, its windows opened alpha first as before.
+    drop(f);
+    let f = mosaic_with_order_store(&store);
+    assert_eq!(tiled(&f), serde_json::json!([f.id_b, f.id_a]));
+    assert_eq!((x(&f, f.id_b), x(&f, f.id_a)), (236, 544));
+}
+
+/// Mosaic (experiment, #2033): an overflowing window dragged over a slot
+/// stays where it is dropped; swapping it in is a later slice.
+#[test]
+fn mosaic_drop_of_an_overflowing_window_keeps_the_order() {
+    let mut f = mosaic_overflowing(MosaicOverflow::Transient);
+    let (a, b) = (f.id_a, f.id_b);
+    let to = mosaic_centre(&f, a) + Point::from((30.0, 0.0));
+    mosaic_drag(&mut f, b, to);
+    let summary = f.manager.mosaic_summary();
+    assert_eq!(summary["tiled"], serde_json::json!([a]));
+    assert_eq!(summary["overflow"], serde_json::json!([b]));
+}
+
 /// Alpha 500x400 and beta a fixed 1000x700, which does not fit beside it
 /// (1280x768 work area), with Mosaic on under `policy`; beta has focus.
 fn mosaic_overflowing(policy: MosaicOverflow) -> Fixture {

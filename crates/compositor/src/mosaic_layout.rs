@@ -15,8 +15,8 @@
 //! no stability heuristics, one total order of candidates so a layout is a
 //! function of its inputs alone.
 //!
-//! - The windows keep their given order (open order, later the user's
-//!   drags). Every way to cut that order into consecutive shelves is a
+//! - The windows keep their given order (open order, until the user's
+//!   drags change it: [`drop_order`]). Every way to cut that order into consecutive shelves is a
 //!   candidate, as rows (shelves stacked top to bottom) and as columns
 //!   (shelves side by side). Up to [`EXHAUSTIVE_LIMIT`] windows every cut
 //!   is tried; past it only even cuts into k shelves.
@@ -233,6 +233,34 @@ pub fn layout(work: Rect, tiles: &[Tile]) -> Layout {
             ..Layout::default()
         },
     }
+}
+
+/// The order `tiles` take once the user drops the tiled window `dragged`
+/// on the slot of the tiled window `target` (#2033): `dragged` takes
+/// `target`'s place, and those between move up to close the gap. Windows
+/// that overflow go last, so none gets in ahead of a tiled one. `None`
+/// when either is not tiled, when they are the same window, or when a
+/// tiled window would overflow in the new order.
+pub fn drop_order(work: Rect, tiles: &[Tile], dragged: u64, target: u64) -> Option<Vec<u64>> {
+    let now = layout(work, tiles);
+    let mut order: Vec<u64> = now.placed.iter().map(|(id, _)| *id).collect();
+    let from = order.iter().position(|id| *id == dragged)?;
+    let to = order.iter().position(|id| *id == target)?;
+    if from == to {
+        return None;
+    }
+    let id = order.remove(from);
+    order.insert(to, id);
+    order.extend(&now.overflow);
+    let moved: Vec<Tile> = order
+        .iter()
+        .filter_map(|id| tiles.iter().find(|t| t.id == *id).copied())
+        .collect();
+    let then = layout(work, &moved);
+    then.overflow
+        .iter()
+        .all(|id| now.overflow.contains(id))
+        .then_some(order)
 }
 
 /// Every permutation of `items`, pushed onto `out`.
@@ -879,6 +907,50 @@ mod tests {
         ];
         let out = checked(WORK, &tiles);
         assert!(out.overflow.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_drop_takes_the_targets_slot() {
+        let tiles: Vec<Tile> = (1..=4).map(|id| tile(id, 300, 200)).collect();
+        assert_eq!(drop_order(WORK, &tiles, 1, 3), Some(vec![2, 3, 1, 4]));
+        assert_eq!(drop_order(WORK, &tiles, 4, 2), Some(vec![1, 4, 2, 3]));
+        assert_eq!(drop_order(WORK, &tiles, 2, 2), None);
+        assert_eq!(drop_order(WORK, &tiles, 2, 9), None);
+        assert_eq!(drop_order(WORK, &tiles, 9, 2), None);
+    }
+
+    #[test]
+    fn a_drop_never_makes_a_tiled_window_overflow() {
+        // The second window overflows, and must not get in ahead of a
+        // tiled one because the user swapped the others.
+        let tiles = [tile(1, 600, 700), tile(2, 700, 700), tile(3, 500, 700)];
+        assert_eq!(checked(WORK, &tiles).overflow, vec![2]);
+        assert_eq!(drop_order(WORK, &tiles, 1, 3), Some(vec![3, 1, 2]));
+        // Neither end of a drop may be an overflowing window.
+        assert_eq!(drop_order(WORK, &tiles, 2, 1), None);
+        assert_eq!(drop_order(WORK, &tiles, 1, 2), None);
+
+        let mut rng = Lcg(2033);
+        for round in 0..200 {
+            let n = rng.next(2, 7);
+            let tiles: Vec<Tile> = (1..=n)
+                .map(|id| tile(id as u64, rng.next(120, 900), rng.next(90, 600)))
+                .collect();
+            let (from, to) = (rng.next(1, n) as u64, rng.next(1, n) as u64);
+            let Some(order) = drop_order(WORK, &tiles, from, to) else {
+                continue;
+            };
+            let moved: Vec<Tile> = order.iter().map(|id| tiles[*id as usize - 1]).collect();
+            let sorted = |mut ids: Vec<u64>| {
+                ids.sort_unstable();
+                ids
+            };
+            assert_eq!(
+                sorted(checked(WORK, &moved).overflow),
+                sorted(checked(WORK, &tiles).overflow),
+                "round {round}"
+            );
+        }
     }
 
     #[test]

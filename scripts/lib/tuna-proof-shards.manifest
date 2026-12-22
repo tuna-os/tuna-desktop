@@ -597,6 +597,7 @@ gtk-shell	mosaic/assertions.txt	G-MOSAIC-NEW-WORKSPACE
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-ORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-OVERFLOW
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-RELAYOUT
+gtk-shell	mosaic/assertions.txt	G-MOSAIC-REORDER
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SETTING
 gtk-shell	mosaic/assertions.txt	G-MOSAIC-SHRINK
 gtk-shell	motion-pairing-slow/assertions.txt	MP-SLOWDOWN

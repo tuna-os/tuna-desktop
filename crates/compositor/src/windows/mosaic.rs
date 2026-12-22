@@ -36,18 +36,22 @@
 //!   own, once that has held for [`MOVE_DEBOUNCE`], and returns when it is
 //!   restored and fits again.
 //! - While the user moves or resizes a window Mosaic waits; when the
-//!   grab ends it arranges again, so a dragged window drops back into
-//!   its place (drag to rearrange is a later slice).
+//!   grab ends it arranges again. A tiled window dropped with the pointer
+//!   over another's slot takes that slot in the order (#2033), which is
+//!   kept across relaunches ([`super::mosaic_order`]); dropped anywhere
+//!   else it goes back into its place.
 //! - Scroll mode wins: while the strip is on Mosaic does nothing.
 //! - One work area, the primary output's, as scroll mode's one strip.
 //!   Windows on the other outputs are left alone.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use smithay::utils::{IsAlive, Logical, Rectangle, Size};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
 
+use super::mosaic_order::SavedOrder;
 use super::{committed_size, SessionMode, WindowLayout, WindowManager};
 
 /// The smallest size Mosaic shrinks a window to, whatever smaller
@@ -101,8 +105,11 @@ pub(super) struct Mosaic {
     enabled: bool,
     /// `org.tuna.shell.mosaic overflow`.
     policy: MosaicOverflow,
-    /// Every window that has taken part, oldest first: the layout order.
+    /// Every window that has taken part, in layout order: oldest first,
+    /// until the user's drags change it.
     order: Vec<u64>,
+    /// The order the user's drags gave, by app, across relaunches.
+    saved: SavedOrder,
     /// The inputs of the arrangement last applied.
     applied: Option<Inputs>,
     /// What that arrangement was, for the state snapshot.
@@ -177,7 +184,8 @@ struct Inputs {
 #[derive(Debug, Clone)]
 struct Applied {
     work: Rect,
-    tiled: Vec<u64>,
+    /// The tiled windows and their slots, in layout order.
+    tiled: Vec<(u64, Rect)>,
     overflow: Vec<u64>,
     shrink: u32,
     /// The transient window in front, if any overflows.
@@ -219,6 +227,76 @@ impl WindowManager {
         self.mosaic.policy = policy;
         self.mosaic_forget_moves();
         eprintln!("tuna-compositor: mosaic overflow {}", policy.nick());
+    }
+
+    /// Keep the order the user's drags give at `path`, and follow the one
+    /// already there for windows that open from now on.
+    pub fn set_mosaic_order_store(&mut self, path: PathBuf) {
+        self.mosaic.saved = SavedOrder::attach(path);
+    }
+
+    /// Where the newcomer `id` joins the layout order: ahead of the first
+    /// `member` of the arrangement the user's order puts after it, else
+    /// last.
+    fn mosaic_place(&self, id: u64, member: impl Fn(u64) -> bool) -> usize {
+        let order = &self.mosaic.order;
+        let app = |id: u64| self.model.window(id).and_then(|w| w.app_id.as_deref());
+        // The nth window of an app has the app's nth place.
+        let rank = |id: u64, before: &[u64]| {
+            let own = app(id)?;
+            let nth = before.iter().filter(|o| app(**o) == Some(own)).count();
+            self.mosaic.saved.rank(own, nth)
+        };
+        rank(id, order)
+            .and_then(|own| {
+                (0..order.len()).find(|&at| {
+                    member(order[at]) && rank(order[at], &order[..at]).is_some_and(|r| r > own)
+                })
+            })
+            .unwrap_or(order.len())
+    }
+
+    /// The user dropped window `id` with the pointer at `point`: over
+    /// another tiled window's slot, it takes that slot in the order. The
+    /// next refresh applies it.
+    pub(super) fn mosaic_drop(&mut self, id: u64, point: Point<f64, Logical>) {
+        if !self.mosaic_active() || self.overview_open {
+            return;
+        }
+        let (Some(last), Some(applied)) = (&self.mosaic.last, &self.mosaic.applied) else {
+            return;
+        };
+        if applied.workspace != self.model.active_workspace() {
+            return;
+        }
+        let over = |slot: &Rect| {
+            let slot =
+                Rectangle::<i32, Logical>::new((slot.x, slot.y).into(), (slot.w, slot.h).into());
+            slot.to_f64().contains(point)
+        };
+        let Some((target, _)) = last.tiled.iter().find(|(_, slot)| over(slot)) else {
+            return;
+        };
+        let Some(arranged) = mosaic_layout::drop_order(applied.work, &applied.tiles, id, *target)
+        else {
+            return;
+        };
+        // They share out the places they had; other workspaces' windows
+        // keep theirs.
+        let mut next = arranged.iter().copied();
+        for place in &mut self.mosaic.order {
+            if arranged.contains(place) {
+                if let Some(id) = next.next() {
+                    *place = id;
+                }
+            }
+        }
+        let apps = arranged
+            .iter()
+            .filter_map(|id| self.model.window(*id)?.app_id.clone())
+            .collect();
+        self.mosaic.saved.remember(apps);
+        eprintln!("tuna-compositor: mosaic window {id} dropped on the slot of {target}");
     }
 
     fn mosaic_forget_moves(&mut self) {
@@ -263,7 +341,9 @@ impl WindowManager {
             "enabled": self.mosaic.enabled,
             "active": self.mosaic_active(),
             "work_area": last.map(|l| [l.work.x, l.work.y, l.work.w, l.work.h]),
-            "tiled": last.map(|l| l.tiled.clone()).unwrap_or_default(),
+            "tiled": last
+                .map(|l| l.tiled.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+                .unwrap_or_default(),
             "overflow_policy": self.mosaic.policy.nick(),
             "moved": self
                 .mosaic
@@ -573,7 +653,8 @@ impl WindowManager {
             .retain(|id, _| live.binary_search(id).is_ok());
         for id in &live {
             if !self.mosaic.order.contains(id) && member(self, *id) {
-                self.mosaic.order.push(*id);
+                let at = self.mosaic_place(*id, |other| member(self, other));
+                self.mosaic.order.insert(at, *id);
             }
         }
         let members: Vec<u64> = self
@@ -682,7 +763,7 @@ impl WindowManager {
         );
         self.mosaic.last = Some(Applied {
             work,
-            tiled: arranged.placed.iter().map(|(id, _)| *id).collect(),
+            tiled: arranged.placed,
             overflow: arranged.overflow,
             shrink: arranged.shrink,
             front,
