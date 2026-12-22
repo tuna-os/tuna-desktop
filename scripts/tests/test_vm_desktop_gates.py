@@ -1,6 +1,6 @@
 """Harness logic of the installed desktop gates (V-CURSOR, V-APP-POPOVER,
-V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-TRAY, V-A11Y-CLIENT, V-NIGHT-LIGHT,
-V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
+V-WINDOW-BUTTONS, V-MINIMIZE-ANIMATION, V-MOTION-POLICY, V-TRAY, V-A11Y-CLIENT,
+V-NIGHT-LIGHT, V-CLOSE-DIALOG, V-XWAYLAND, V-MULTI-OUTPUT).
 
 Synthetic compositor snapshots and fake guest transports only: no guest, GTK
 or framebuffer qualification; the marlin-vm lane proves the gates.
@@ -218,6 +218,221 @@ class Minimize(unittest.TestCase):
         # An earlier animated minimize of the window (before the baseline) is not this one.
         self.assertEqual(gates.instant_problems(self.instant(window_lifecycle={"history": [
             {"window": 7, "effect": "minimize", "outcome": "started-live", "at_ms": 900}]}), 7), [])
+
+
+class MotionPolicy(unittest.TestCase):
+    # The window's frame, and its larger shadowed buffer the animation draws.
+    RECT, BUFFER = [100, 100, 300, 200], [80, 80, 340, 240]
+    MOVED = [40.0, 40.0, 170.0, 120.0]
+
+    def watch(self, level, effect="minimize", rects=(), alphas=(0.8, 0.3), outcomes=("started-live", "completed"),
+              duration=320, minimized=True, **scene_extra):
+        samples = [{"window": 7, "rect": rect, "alpha": alpha, "duration_ms": duration}
+                   for rect, alpha in zip(rects, alphas)]
+        history = [{"window": 7, "effect": effect, "outcome": outcome, "at_ms": 2000 + i, "duration_ms": duration}
+                   for i, outcome in enumerate(outcomes)]
+        return {"baseline_at_ms": 1000, "samples": samples,
+                "scene": {**scene(windows=[{"id": 7, "rect": self.RECT, "buffer_rect": self.BUFFER}],
+                                  motion_policy=level, animation_slowdown=0.8, overview_open=False,
+                                  minimized=[7] if minimized else [], window_lifecycle={"history": history}),
+                          **scene_extra}}
+
+    def full(self, **change):
+        return self.watch("full", **{"rects": (self.BUFFER, self.MOVED), **change})
+
+    def reduced(self, **change):
+        return self.watch("fade-only", **{"rects": ([float(n) for n in self.BUFFER], self.BUFFER), **change})
+
+    def off(self, **change):
+        return self.watch("off", **{"outcomes": (), **change})
+
+    def refused(self, cases, check):
+        for name, (watch, words) in cases.items():
+            with self.subTest(name):
+                self.assertIn(words, "; ".join(check(watch)))
+
+    def test_full_motion_fades_and_moves_for_the_scaled_duration(self):
+        check = lambda watch: gates.motion_minimize_problems(watch, 7, "full", self.BUFFER)
+        self.assertEqual(check(self.full()), [])
+        self.refused({
+            "never moved": (self.full(rects=(self.BUFFER, self.BUFFER)), "never moved or scaled"),
+            "wrong scaled duration": (self.full(duration=400), "not 320 ms"),
+            "policy not applied": (self.full(motion_policy="fade-only"), "motion policy is 'fade-only', not 'full'"),
+        }, check)
+
+    def test_reduced_motion_fades_in_place(self):
+        check = lambda watch: gates.motion_minimize_problems(watch, 7, "fade-only", self.BUFFER)
+        self.assertEqual(check(self.reduced()), [])
+        self.refused({
+            "moves": (self.reduced(rects=(self.BUFFER, [60, 80, 340, 240])), "moved or scaled the window"),
+            "scales": (self.reduced(rects=(self.BUFFER, [80, 80, 170, 120])), "moved or scaled the window"),
+            "at the frame, not the buffer": (self.reduced(rects=(self.RECT, self.RECT)), "moved or scaled the window"),
+            "no fade": (self.reduced(alphas=(1.0, 1.0)), "no partially faded frame"),
+            "no frame": (self.reduced(rects=()), "0 in-flight"),
+            "wrong scaled duration": (self.reduced(duration=400), "not 320 ms"),
+            "policy not applied": (self.reduced(motion_policy="full"), "motion policy is 'full', not 'fade-only'"),
+        }, check)
+
+    def test_off_minimizes_at_once(self):
+        check = lambda watch: gates.motion_minimize_problems(watch, 7, "off", self.BUFFER)
+        self.assertEqual(check(self.off()), [])
+        self.refused({
+            "started": (self.off(outcomes=("started-live",)), "animation started with the overview closed"),
+            "drawn": (self.off(rects=(self.BUFFER,)), "1 minimize frame(s) drawn"),
+            "still running": (self.off(window_lifecycle={"minimizing": [{"window": 7}]}), "still running"),
+            "still shown": (self.off(minimized=False), "not minimized afterwards"),
+            "overview open": (self.off(overview_open=True), "the overview was not closed"),
+            "policy not applied": (self.off(motion_policy="full"), "motion policy is 'full', not 'off'"),
+        }, check)
+
+    def test_reduced_motion_restores_at_once(self):
+        def back(**change):
+            return self.watch("fade-only", **{"effect": "unminimize", "outcomes": ("instant",),
+                                              "minimized": False, **change})
+        check = lambda watch: gates.instant_restore_problems(watch, 7, self.RECT)
+        self.assertEqual(check(back()), [])
+        self.refused({
+            "started": (back(outcomes=("started",)), "restore animation started"),
+            "drawn": (back(rects=(self.BUFFER,)), "1 restoring frame(s) drawn"),
+            "still running": (back(window_lifecycle={"restoring": [{"window": 7}]}), "still running"),
+            "still minimized": (back(minimized=True), "still minimized"),
+            "elsewhere": (back(windows=[{"id": 7, "rect": [0, 0, 300, 200]}]), "not [100, 100, 300, 200]"),
+            "gone": (back(windows=[]), "not [100, 100, 300, 200]"),
+        }, check)
+        # A restore that ran before this one's baseline is not this one.
+        earlier = back(outcomes=("started",))
+        earlier["baseline_at_ms"] = 2000
+        self.assertEqual(check(earlier), [])
+
+
+class MotionPolicyGate(unittest.TestCase):
+    """The gate's own sequence on a scripted desktop that follows its input."""
+    ORIGINAL = {"enable-animations": "false", "reduced-motion": "reduce"}
+
+    def run_gate(self, out, broken=None):
+        """`broken` is a policy level whose setting the desktop ignores."""
+        shapes = MotionPolicy()
+        fixture = {"app_id": "org.tuna.VmGates.nk.main"}
+        desk = {"level": "off", "minimized": False}
+        settings, watches, records = [], [], {}
+
+        def value():
+            window = {"id": 7, "app_id": fixture["app_id"], "rect": shapes.RECT, "buffer_rect": shapes.BUFFER}
+            return {"fixtures": {"main": fixture},
+                    "scene": scene(windows=[window], focused=None if desk["minimized"] else 7, stacking=[7],
+                                   motion_policy=desk["level"], overview_open=False,
+                                   minimized=[7] if desk["minimized"] else [], window_lifecycle={})}
+
+        def on_keys(names):
+            desk["minimized"] = names == ("meta_l", "h")
+
+        def motion(action, *args):
+            if action == "get":
+                return dict(self.ORIGINAL)
+            settings.append(args)
+            level = {("true", "no-preference"): "full", ("true", "reduce"): "fade-only"}.get(args, "off")
+            if level != broken:
+                desk["level"] = level
+            return dict(zip(("enable-animations", "reduced-motion"), args))
+
+        def watched(effect, target, act, seconds=6, request=None):
+            act()
+            watches.append((effect, desk["level"], seconds))
+            if effect == "unminimize":
+                return shapes.watch(desk["level"], effect=effect, outcomes=("instant",), minimized=False)
+            return {"full": shapes.full, "fade-only": shapes.reduced, "off": shapes.off}[desk["level"]]()
+        g = gates.Gates(FakeQmp(on_keys), FakeAgent({"gates-state": lambda *_: value(), "gates-motion": motion}),
+                        out, lambda name, ok, detail: records.__setitem__(name, (ok, detail)), read_ppm=None)
+        g.watched = watched
+        clock = iter(range(0, 100000, 4))  # a wait that never succeeds ends at once
+        with mock.patch.object(gates.time, "monotonic", side_effect=lambda: next(clock)), \
+                mock.patch.object(gates.time, "sleep"):
+            g.gate("V-MOTION-POLICY", g.motion)
+        return records["V-MOTION-POLICY"], settings, watches, desk
+
+    def test_full_reduced_off_and_full_again_in_one_session(self):
+        with tempfile.TemporaryDirectory() as out:
+            (ok, detail), settings, watches, desk = self.run_gate(out)
+            self.assertTrue(ok, detail)
+            saved = {path.name for path in Path(out, "desktop-gates").glob("motion-*.json")}
+        self.assertEqual(settings, [("true", "no-preference"), ("true", "reduce"), ("false", "no-preference"),
+                                    ("true", "no-preference"), ("false", "reduce")])
+        self.assertEqual([w[:2] for w in watches],
+                         [("minimize", "full"), ("minimize", "fade-only"), ("unminimize", "fade-only"),
+                          ("minimize", "off"), ("minimize", "full")])
+        # Nothing animates in these two, so they only end at their timeout.
+        self.assertTrue(all(watches[i][2] <= 3 for i in (2, 3)))
+        self.assertEqual(saved, {"motion-full.json", "motion-reduced.json", "motion-reduced-restore.json",
+                                 "motion-off.json", "motion-full-again.json"})
+        self.assertFalse(desk["minimized"])
+
+    def test_a_failed_step_still_restores_both_settings_and_the_window(self):
+        for broken, message in (("full", "never reached 'full'"), ("fade-only", "never reached 'fade-only'")):
+            with self.subTest(broken), tempfile.TemporaryDirectory() as out:
+                (ok, detail), settings, _, desk = self.run_gate(out, broken=broken)
+                self.assertFalse(ok)
+                self.assertIn(message, detail)
+                self.assertEqual(settings[-1], ("false", "reduce"))
+                self.assertFalse(desk["minimized"])
+        # A check that fails with the window minimized.
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(gates, "motion_minimize_problems", return_value=["it moved"]):
+            (ok, detail), settings, _, desk = self.run_gate(out)
+            self.assertFalse(ok)
+            self.assertIn("it moved", detail)
+            self.assertEqual(settings[-1], ("false", "reduce"))
+            self.assertFalse(desk["minimized"])
+
+    def test_the_gate_runs_after_the_minimize_gate_and_the_guest_serves_it(self):
+        self.assertEqual(gates.GATES.index("V-MOTION-POLICY"), gates.GATES.index("V-MINIMIZE-ANIMATION") + 1)
+        order = []
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(gates.Gates, "gate", lambda self, name, *_: order.append(name)), \
+                mock.patch.object(gates.Gates, "buttons", lambda self: ([0, 0, 1, 1], [0, 0, 1, 1])), \
+                mock.patch.object(gates.Gates, "settle", lambda self: None), \
+                mock.patch.object(gates.Gates, "close", lambda self: order.append("close")):
+            agent = FakeAgent({"gates-settings": {"cursor-size": "24", "locate-pointer": "false"},
+                               "gates-stop": {"confirmed": True}})
+            gates.run(None, agent, out, lambda *a: None, read_ppm=None)
+        at = order.index("V-MINIMIZE-ANIMATION")
+        self.assertEqual(order[at:at + 3], ["V-MINIMIZE-ANIMATION", "V-MOTION-POLICY", "close"])
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('action == "gates-motion"', source)
+
+
+class GuestMotionSettings(unittest.TestCase):
+    """The guest helper against the text gsettings really prints."""
+    def run_helper(self, *args):
+        stored = {"enable-animations": "true", "reduced-motion": "'no-preference'"}
+        writes = []
+
+        def call_user(*command, timeout=15):
+            verb, schema, key = command[1:4]
+            self.assertEqual(schema, {"enable-animations": "org.gnome.desktop.interface",
+                                      "reduced-motion": "org.gnome.desktop.a11y.interface"}[key])
+            if verb == "get":
+                return stored[key]
+            writes.append((key, command[4]))
+            stored[key] = command[4] if key == "enable-animations" else f"'{command[4]}'"
+            return ""
+        scope = guest_scope("motion_settings")
+        scope["call_user"] = call_user
+        self.writes = writes
+        return scope["motion_settings"](*args)
+
+    def test_get_and_set_return_plain_values(self):
+        self.assertEqual(self.run_helper("get"), {"enable-animations": "true", "reduced-motion": "no-preference"})
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.run_helper("set", "false", "reduce"),
+                         {"enable-animations": "false", "reduced-motion": "reduce"})
+        self.assertEqual(self.writes, [("enable-animations", "false"), ("reduced-motion", "reduce")])
+
+    def test_bad_values_are_refused_before_any_write(self):
+        for args in (("set",), ("set", "true"), ("set", "1", "reduce"), ("set", "true", "'reduce'"),
+                     ("set", "true", "none"), ("get", "true", "reduce"), ("reset",)):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.run_helper(*args)
+            self.assertEqual(self.writes, [])
 
 
 class FakeQmp:
