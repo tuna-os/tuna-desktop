@@ -26,8 +26,10 @@ Gates (assertions.txt):
                      aside stays where it is dropped
   G-MOSAIC-RELAYOUT  closing the overflow window and one tiled window
                      re-arranges the rest, still valid
+  G-MOSAIC-REORDER   a tiled window dropped on another's slot takes that slot
+                     in the order, and again when it is relaunched
   G-MOSAIC-SHRINK    the evaluation's eight windows (one fixed-size): all
-                     tile, shrunk together toward their minimum (at least
+                     tile, shrunk toward their minimum (at least
                      360x240, never below the client's), the fixed one at
                      its own size, disjoint inside the work area (#1720)
   G-MOSAIC-GROW      closing five of them lets the other three grow back
@@ -345,6 +347,29 @@ try:
     screenshot("03-relayout")
     valid_arrangement(three, "three")
     results.append("G-MOSAIC-RELAYOUT pass closing 2 windows re-arranges 3, disjoint inside work area")
+
+    # Drag to rearrange (#2033): Alpha dropped with the pointer on
+    # Charlie's slot takes that slot, and takes it again when relaunched.
+    def order(d):
+        by_id = {w["id"]: w["app_id"].removeprefix("tuna-test-") for w in d["windows"]}
+        return [by_id[i] for i in d["mosaic"]["tiled"]]
+    assert order(three) == ["alpha", "charlie", "delta"], f"unexpected order {order(three)}"
+    charlie = next(w["id"] for w in three["windows"] if w["app_id"] == "tuna-test-charlie")
+    source, slot = rects(three)[alpha], rects(three)[charlie]
+    drag(alpha, source, slot[0] + slot[2] // 2 - (source[0] + source[2] // 2),
+         slot[1] + slot[3] // 2 - (source[1] + 20))
+    reordered = ["charlie", "alpha", "delta"]
+    dropped = wait(lambda d: d["interactive_move_window"] is None and settled(3)(d) and order(d) == reordered,
+                   "drag-reorder", timeout=10)
+    screenshot("03b-reordered")
+    valid_arrangement(dropped, "reordered")
+    stop(clients.pop("Alpha"))
+    wait(settled(2), "reorder-alpha-closed")
+    clients["Alpha"] = open_window("Alpha", sizes["Alpha"], colors[0])
+    again = wait(lambda d: settled(3)(d) and order(d) == reordered, "reorder-alpha-relaunched")
+    valid_arrangement(again, "relaunched")
+    results.append(f"G-MOSAIC-REORDER pass alpha dropped on charlie's slot: order {reordered}, "
+                   "kept when alpha is relaunched")
 
     # Shrink before overflowing (#1720): the nested evaluation's eight
     # windows, which at their own sizes tile 5 and overflow 3.

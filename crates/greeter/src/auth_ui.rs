@@ -1,9 +1,10 @@
 //! The prompt's steps other than the entry (gnome-shell 51
 //! `js/gdm/authPrompt.js`): the choice list (`authList.js`, a ChoiceList
-//! query or SSSD's certificates), the single button (`_authButton`, web
-//! login's "Log In") and the web login dialog (`webLogin.js`: message,
-//! QR code of the URL, the URL without its scheme, "Login code: ",
-//! Cancel and Done), plus the prompt's timed login indicator.
+//! query or SSSD's certificates; [`ChoiceList`], shared with the lock),
+//! the single button (`_authButton`, web login's "Log In") and the web
+//! login dialog (`webLogin.js`: message, QR code of the URL, the URL
+//! without its scheme, "Login code: ", Cancel and Done), plus the prompt's
+//! timed login indicator.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,6 +12,7 @@ use std::rc::Rc;
 use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
+use tuna_auth_prompt::choice_list::ChoiceList;
 use tuna_auth_prompt::{Ask, View};
 
 /// webLogin.js `QR_CODE_SIZE`.
@@ -70,9 +72,7 @@ fn qr_texture(text: &str) -> Option<gtk::gdk::Texture> {
 pub struct AuthUi {
     /// Everything below the entry row that replaces it.
     pub root: gtk::Box,
-    list_box: gtk::Box,
-    title: gtk::Label,
-    list: gtk::ListBox,
+    choices: Rc<ChoiceList>,
     button: gtk::Button,
     web: gtk::Box,
     web_title: gtk::Label,
@@ -87,22 +87,11 @@ pub struct AuthUi {
     /// the user list is disabled).
     pub timed: gtk::ProgressBar,
     shown: RefCell<Option<Ask>>,
-    keys: RefCell<Vec<String>>,
 }
 
 impl AuthUi {
     pub fn new() -> Rc<Self> {
-        let title = gtk::Label::new(None);
-        title.add_css_class("login-dialog-auth-list-title-label");
-        title.set_wrap(true);
-        let list = gtk::ListBox::new();
-        list.add_css_class("login-dialog-auth-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
-        let list_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        list_box.add_css_class("login-dialog-auth-list-view");
-        list_box.append(&title);
-        list_box.append(&list);
-        list_box.set_visible(false);
+        let choices = ChoiceList::new();
 
         let button = gtk::Button::new();
         button.add_css_class("login-button");
@@ -157,15 +146,13 @@ impl AuthUi {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
         root.add_css_class("login-dialog-input-well");
-        root.append(&list_box);
+        root.append(&choices.root);
         root.append(&button);
         root.append(&web);
         root.append(&timed);
         Rc::new(Self {
             root,
-            list_box,
-            title,
-            list,
+            choices,
             button,
             web,
             web_title,
@@ -178,31 +165,15 @@ impl AuthUi {
             spinner,
             timed,
             shown: RefCell::default(),
-            keys: RefCell::default(),
         })
     }
 
     /// `choose(answer)` for a list item, the button or Done;
     /// `cancel()` for web login's Cancel (authPrompt.js `_handleCancel`).
-    pub fn connect(
-        self: &Rc<Self>,
-        choose: impl Fn(String) + 'static,
-        cancel: impl Fn() + 'static,
-    ) {
+    pub fn connect(&self, choose: impl Fn(String) + 'static, cancel: impl Fn() + 'static) {
         let choose = Rc::new(choose);
-        let weak = Rc::downgrade(self);
         let pick = choose.clone();
-        self.list.connect_row_activated(move |_, row| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            let key = usize::try_from(row.index())
-                .ok()
-                .and_then(|i| ui.keys.borrow().get(i).cloned());
-            if let Some(key) = key {
-                pick(key);
-            }
-        });
+        self.choices.connect(move |key| pick(key));
         let press = choose.clone();
         self.button.connect_clicked(move |_| press(String::new()));
         self.done.connect_clicked(move |_| choose(String::new()));
@@ -216,7 +187,7 @@ impl AuthUi {
             self.show(view.ask.as_ref());
         }
         let ask = view.ask.as_ref();
-        self.list.set_sensitive(view.sensitive);
+        self.choices.render(view);
         self.button.set_sensitive(view.sensitive);
         self.done.set_sensitive(view.sensitive && !view.loading);
         self.web_title
@@ -228,10 +199,10 @@ impl AuthUi {
             // `updateSensitivity` gives the shown widget the focus (once it
             // is mapped); the dialog's default button is Done.
             let target: Option<gtk::Widget> = match ask {
-                Some(Ask::Choices { .. }) => self.list.row_at_index(0).map(|r| r.upcast()),
+                // The list focuses its own first row.
+                Some(Ask::Choices { .. }) | None => None,
                 Some(Ask::Button { .. }) => Some(self.button.clone().upcast()),
                 Some(Ask::WebLogin { .. }) => Some(self.done.clone().upcast()),
-                None => None,
             };
             if let Some(target) = target {
                 glib::idle_add_local_once(move || {
@@ -246,39 +217,11 @@ impl AuthUi {
 
     fn show(&self, ask: Option<&Ask>) {
         *self.shown.borrow_mut() = ask.cloned();
-        self.list_box
-            .set_visible(matches!(ask, Some(Ask::Choices { .. })));
         self.button
             .set_visible(matches!(ask, Some(Ask::Button { .. })));
         self.web
             .set_visible(matches!(ask, Some(Ask::WebLogin { .. })));
         match ask {
-            Some(Ask::Choices { prompt, choices }) => {
-                self.title.set_label(prompt);
-                while let Some(row) = self.list.row_at_index(0) {
-                    self.list.remove(&row);
-                }
-                for choice in choices {
-                    let item = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                    item.add_css_class("login-dialog-auth-list-item");
-                    let title = gtk::Label::new(Some(&choice.title));
-                    title.set_xalign(0.0);
-                    title.add_css_class("login-dialog-auth-list-label");
-                    item.append(&title);
-                    if let Some(subtitle) = &choice.subtitle {
-                        let label = gtk::Label::new(Some(subtitle));
-                        label.set_xalign(0.0);
-                        label.add_css_class("dim-label");
-                        item.append(&label);
-                    }
-                    let row = gtk::ListBoxRow::new();
-                    row.set_child(Some(&item));
-                    row.update_property(&[gtk::accessible::Property::Label(&choice.title)]);
-                    self.list.append(&row);
-                }
-                *self.keys.borrow_mut() = choices.iter().map(|c| c.key.clone()).collect();
-                self.list.set_visible(!choices.is_empty());
-            }
             Some(Ask::Button { label }) => self.button.set_label(label),
             Some(Ask::WebLogin { message, url, code }) => {
                 self.web_title.set_label(message);
@@ -299,7 +242,7 @@ impl AuthUi {
                 self.code.set_label(code.as_deref().unwrap_or_default());
                 self.code_box.set_visible(code.is_some());
             }
-            None => {}
+            Some(Ask::Choices { .. }) | None => {}
         }
     }
 }

@@ -1778,6 +1778,26 @@ xdotool key super+shift+equal
 sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "taller" "Super+Shift+= did not grow the window by a tenth"
 xdotool key super+shift+minus
 sizes_are "\$a[3] == $sizes_even and \$b[3] == $sizes_even" "shorter" "Super+Shift+- did not shrink the window by a tenth"
+# niri's double click on a resize edge, with GNOME's Super+middle resize: in
+# P1's right third it toggles the full width, in its bottom third it resets
+# the height. $1, $2: jq expressions over P1's rectangle for the point.
+sizes_double_click() {
+    read -r sizes_x sizes_y < <(jq -r ".windows[] | select(.id == $sizes_p1) | .rect | \"\($1 | floor) \($2 | floor)\"" "$CSTATE")
+    xdotool mousemove --window "$WID" "$sizes_x" "$sizes_y" keydown super click 2 click 2 keyup super
+}
+sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'
+sizes_are "\$a[2] == $((WIDTH - 32)) and \$b[2] == $((WIDTH - 32)) and \$a[3] == $sizes_even" "full width by double click" \
+    "a Super+middle double click on the right side did not give the column the full width"
+# Past the 400ms in which another press would still belong to this one.
+sleep 1
+sizes_double_click '.[0] + .[2] - 40' '.[1] + .[3] / 2'
+sizes_are "\$a[2] == $sizes_third and \$b[2] == $sizes_third and \$a[3] == $sizes_even" "width back by double click" \
+    "a second Super+middle double click did not give the column its width back"
+xdotool key super+shift+equal
+sizes_are "\$a[3] == $((sizes_even + (HEIGHT - 32) / 10))" "taller again" "Super+Shift+= did not grow the window before the double click"
+sizes_double_click '.[0] + .[2] / 2' '.[1] + .[3] - 30'
+sizes_are "\$a[2] == $sizes_third and \$a[3] == $sizes_even and \$b[3] == $sizes_even" "height reset by double click" \
+    "a Super+middle double click on the bottom did not reset the window's height"
 # switch-preset-window-height: past the even half is 2/3 of the work area.
 xdotool key super+ctrl+shift+r
 sizes_are "\$a[3] == $(((HEIGHT - 32 - 16) * 2 / 3 - 16)) and \$a[3] + \$b[3] == $((2 * sizes_even))" "height preset" "Super+Ctrl+Shift+R did not step to the next height preset"
@@ -1793,7 +1813,7 @@ cstate "(.windows | length) == $sizes_count and .focused == $full_column" "sizes
 xdotool key super+c
 strip_whole "focused column whole after the sizes gate" || fail G-SCROLL-SIZES "the focused column is not whole after the gate"
 cstate ".focused_rect[2] == $full_before" "width kept" || fail G-SCROLL-SIZES "the gate changed another column's width"
-pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets and Super+Ctrl+R resets the height"
+pass G-SCROLL-SIZES "niri's Super+-/= and Super+Shift+-/= step width and height by a tenth, Super+Ctrl+F expands a column to the width its whole neighbor leaves, Super+Ctrl+C centers the whole columns together, Super+Ctrl+Shift+R steps the height presets, Super+Ctrl+R resets the height, and a Super+middle double click toggles the full width on a side and resets the height on the bottom"
 # niri's Mod+W tabbed display (#1667): the focused window stays the shown
 # tab, and the display survives a Super+Shift+T round trip.
 xdotool key super+w
@@ -1820,8 +1840,12 @@ cstate '.focused as $f | (.tab_hidden | length) == 1 and (.tab_indicators | leng
 strip_whole "tabbed column whole" || fail G-SCROLL-TABS "the tabbed column is not whole"
 sleep 1
 tab_id="$(jq -r '.tab_hidden[0]' "$CSTATE")"
-read -r tab_x tab_y < <(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
-read -r shown_x shown_y < <(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+read -r tab_x tab_y <<EOF
+$(jq -r '.tab_indicators[] | select(.active | not) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+EOF
+read -r shown_x shown_y <<EOF
+$(jq -r '.tab_indicators[] | select(.active) | .rect | "\(.[0] + 2) \(.[1] + (.[3] / 2 | floor))"' "$CSTATE")
+EOF
 tabs_png="$ARTIFACTS/24l-scroll-tabs.png"
 scrot -o "$tabs_png" >/dev/null
 tab_contrast="$(px_delta "$tabs_png" "$tabs_png" "$shown_x" "$shown_y" "$tab_x" "$tab_y")"
@@ -1846,6 +1870,26 @@ cstate ".focused == $full_column" "focus back on its column after the tabs" ||
     fail G-SCROLL-TABS "focus did not return to column $full_column after the tab click"
 strip_whole "column whole after the tabs" || fail G-SCROLL-TABS "the strip was not restored after the tab click"
 pass G-SCROLL-TABS "Super+W toggles the focused column's tabbed display, its focused window stays the shown tab, the display survives Super+Shift+T, and clicking a segment of the drawn tab indicator shows that tab"
+# PaperWM's Super+Ctrl+B (#2030): the top bar goes and comes back, and no
+# window, view, focus or workspace changes with it.
+top_bar_layout() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-top-bar.json"
+    jq -c '[.active_workspace, .focused, .strip_offset, ([.windows[] | [.id, .rect]] | sort)]' "$ARTIFACTS/scroll-top-bar.json"
+}
+cstate '.layers | any(.namespace == "tuna-panel")' "top bar up before the toggle" ||
+    fail G-SCROLL-TOP-BAR "the top bar is not up in scroll mode"
+top_bar_before="$(top_bar_layout)"
+xdotool key super+ctrl+b
+cstate '.layers | any(.namespace == "tuna-panel") | not' "Super+Ctrl+B hides the top bar" ||
+    fail G-SCROLL-TOP-BAR "Super+Ctrl+B did not hide the top bar"
+[ "$(top_bar_layout)" = "$top_bar_before" ] ||
+    fail G-SCROLL-TOP-BAR "hiding the top bar moved the strip: $top_bar_before then $(top_bar_layout)"
+xdotool key super+ctrl+b
+cstate '.layers | any(.namespace == "tuna-panel")' "Super+Ctrl+B shows the top bar" ||
+    fail G-SCROLL-TOP-BAR "a second Super+Ctrl+B did not bring the top bar back"
+[ "$(top_bar_layout)" = "$top_bar_before" ] ||
+    fail G-SCROLL-TOP-BAR "showing the top bar moved the strip: $top_bar_before then $(top_bar_layout)"
+pass G-SCROLL-TOP-BAR "Super+Ctrl+B hides the top bar in scroll mode and shows it again, without moving the strip"
 xdotool key Super_L
 cstate '.overview_open and .session_mode == "scroll" and (.previews | length) > 0' "occupied scroll overview previews" || fail G-SCROLL-OVERVIEW "overview changed mode"
 sleep 1

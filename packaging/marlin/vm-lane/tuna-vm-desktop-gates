@@ -12,6 +12,10 @@ session-user GTK fixtures it launches from this same file:
   --window bystander NONCE   another client, maximized, counting presses
   --window night-light NONCE a solid-color window for installed Night Light
                              framebuffer sampling
+  --window modal-parent NONCE
+                             a solid-color window for V-MODAL-DIM; on SIGUSR1
+                             it opens, or closes again, its own small modal
+                             GTK dialog
   --window hung NONCE        a small window for V-CLOSE-DIALOG; gates-hang
                              holds its process with SIGSTOP, so it stops
                              answering the compositor's pings
@@ -38,8 +42,8 @@ session-user GTK fixtures it launches from this same file:
 
 Every action prints one JSON object; a failure prints {"gates_error": ...}.
 The probe never synthesizes input: the lane sends real keys and pointer
-events through QEMU (the only other triggers are the client's own minimize
-request above and the signals that hang and retire the hung fixture).
+events through QEMU (the only other triggers are the clients' own minimize
+request and modal dialog above and the signals that hang and retire the hung fixture).
 Fixture state files (mode 0600, the session's runtime
 directory) hold counts, GTK's own state and widget bounds, nothing else.
 """
@@ -64,7 +68,7 @@ SELF = "/usr/libexec/tuna-vm-desktop-gates"
 TRAY_STUB = "/usr/libexec/tuna-tray-item-stub"
 # The nested proof's StatusNotifierItem stub (scripts/lib/tuna-tray-item-stub.py).
 TRAY_TITLE, TRAY_TIP, TRAY_ROW = "Tuna Desktop Tray Probe", "Tray probe tip", "Open Probe"
-ROLES = ("main", "bystander", "placed", "launched", "night-light", "hung")
+ROLES = ("main", "bystander", "placed", "launched", "night-light", "modal-parent", "hung")
 NONCE = re.compile(r"[0-9a-f]{16,32}")
 # Mutter's work-area keys, the overview's drawn state and the workspace
 # switch records the shell gates (scripts/lib/vm_shell_gates.py) read.
@@ -157,7 +161,7 @@ def window_fixture(role, key, connector=None):
              "maximized": False, "fullscreen": False, "tiled": False, "surface": [0, 0],
              "presses": 0, "releases": 0, "keys": 0, "nav_keys": 0,
              "popover_shows": 0, "popover_hides": 0, "popover_visible": False, "minimize_requests": 0,
-             "bounds": {}, "connector": connector, "connectors": [], "errors": []}
+             "dialog_open": False, "bounds": {}, "connector": connector, "connectors": [], "errors": []}
     publish = publisher(state_path(role, key), state)
 
     def bounds_of(widget, window):
@@ -228,6 +232,13 @@ def window_fixture(role, key, connector=None):
             window.set_default_size(480, 360)
             swatch = Gtk.DrawingArea(content_width=480, content_height=360)
             swatch.set_draw_func(lambda _area, context, *_: (context.set_source_rgb(204 / 255, 102 / 255, 51 / 255),
+                                                             context.paint()))
+            window.set_child(swatch)
+        elif role == "modal-parent":
+            window.set_default_size(640, 420)
+            # MODAL_PARENT_COLOR in scripts/lib/vm_wm_gates.py.
+            swatch = Gtk.DrawingArea(content_width=640, content_height=420)
+            swatch.set_draw_func(lambda _area, context, *_: (context.set_source_rgb(200 / 255, 160 / 255, 120 / 255),
                                                              context.paint()))
             window.set_child(swatch)
         else:
@@ -302,11 +313,25 @@ def window_fixture(role, key, connector=None):
                 publish()
             return GLib.SOURCE_CONTINUE
         GLib.timeout_add(50, tick)
-        if role == "main":
+        if role in ("main", "modal-parent"):
             def minimize_request(*_):
                 state["minimize_requests"] += 1
                 publish()
                 window.minimize()
+                return GLib.SOURCE_CONTINUE
+
+            def toggle_dialog(*_):
+                dialog = widgets.pop("dialog", None)
+                if dialog is not None:
+                    dialog.destroy()
+                else:
+                    # GTK asks for xdg-dialog's set_modal on a modal transient.
+                    dialog = widgets["dialog"] = Gtk.Window(
+                        application=app, title="Tuna VM gates dialog", transient_for=window, modal=True,
+                        default_width=240, default_height=120)
+                    dialog.present()
+                state["dialog_open"] = "dialog" in widgets
+                publish()
                 return GLib.SOURCE_CONTINUE
             # PyGObject 3.50+ moved it to GLibUnix and deprecates the old name.
             try:
@@ -315,7 +340,8 @@ def window_fixture(role, key, connector=None):
                 signal_add = getattr(GLibUnix, "signal_add", None) or GLib.unix_signal_add
             except (ValueError, ImportError):
                 signal_add = GLib.unix_signal_add
-            signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, minimize_request)
+            signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1,
+                       minimize_request if role == "main" else toggle_dialog)
         if role == "bystander":
             window.maximize()
         window.present()

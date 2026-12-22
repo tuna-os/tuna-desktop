@@ -375,7 +375,7 @@ class SimulatedWorld:
                             nodes.append({"name": row, "toplevel": "Top Bar", "role": "button", "focused": False})
                     if self.has_multiple_users and not self.disable_user_switching and not self.dconf_locked:
                         nodes.append({"name": "Switch User…", "toplevel": "Top Bar", "role": "button", "focused": False})
-            if self.locked and self.curtain_up and not self.disable_user_switching:
+            if self.locked and self.curtain_up and self.has_multiple_users and not self.disable_user_switching:
                 nodes.append({"name": "Log in as another user", "toplevel": "Lock Screen", "role": "button", "focused": False})
             if self.screenshot_open:
                 nodes.append({"name": "Capture", "toplevel": "Screenshot", "role": "button", "focused": True})

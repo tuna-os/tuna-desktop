@@ -1965,6 +1965,34 @@ impl GlesRenderer {
         Ok(func(&self.gl))
     }
 
+    /// Query the active context's graphics reset status when robustness is
+    /// supported. The raw status is returned so callers can interpret the
+    /// GL version or extension-specific values they support.
+    pub fn graphics_reset_status(&mut self) -> Result<Option<u32>, GlesError> {
+        self.with_context(|_| {
+            [
+                b"glGetGraphicsResetStatus\0".as_slice(),
+                b"glGetGraphicsResetStatusKHR\0",
+                b"glGetGraphicsResetStatusEXT\0",
+            ]
+            .into_iter()
+            .find_map(|symbol| {
+                let symbol = std::ffi::CStr::from_bytes_with_nul(symbol).ok()?;
+                // SAFETY: with_context made this renderer's EGL context current,
+                // and symbol is a static, NUL-terminated GL entry-point name.
+                let address = unsafe { ffi_egl::GetProcAddress(symbol.as_ptr()) };
+                if address.is_null() {
+                    return None;
+                }
+                // SAFETY: all supported reset-status entry points have this
+                // no-argument GLenum signature.
+                let get_status: unsafe extern "system" fn() -> u32 = unsafe { mem::transmute(address) };
+                // SAFETY: the function pointer was resolved for this active GL context.
+                Some(unsafe { get_status() })
+            })
+        })
+    }
+
     /// Build the mipmap chain of `texture` from its level 0 (`glGenerateMipmap`).
     ///
     /// From then on, [`GlesFrame::render_texture_from_to`] draws a minified texture from the
