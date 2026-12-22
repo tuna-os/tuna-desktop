@@ -20,7 +20,8 @@
 //!
 //! Blur my Shell's popup, appfolder and overview components are built in
 //! too: the shell's menus, date menu, notification banners, OSDs, Alt+Tab
-//! switcher and dialogs (`popups`), the app folder dialog (`app-folder`)
+//! switcher, dialogs, IBus candidates and on-screen keyboard (`popups`),
+//! the app folder dialog (`app-folder`)
 //! and the overview's backdrop, the wallpaper blurred (`overview`, drawn
 //! by the compositor from `SetOverviewBlur`). Blur my Shell's own
 //! switches and pipelines apply as well (blur_my_shell.rs).
@@ -267,6 +268,16 @@ const OSD_TINT: Tint = Tint {
     rgb: [0x2e, 0x2e, 0x33],
     alpha: 0.8,
 };
+/// IBus candidates' #36363a.
+const CANDIDATE_TINT: Tint = Tint {
+    rgb: [0x36, 0x36, 0x3a],
+    alpha: 0.8,
+};
+/// The on-screen keyboard's #2e2e33.
+const KEYBOARD_TINT: Tint = Tint {
+    rgb: [0x2e, 0x2e, 0x33],
+    alpha: 0.8,
+};
 /// The app folder dialog's #38383b, at 80%.
 const FOLDER_TINT: Tint = Tint {
     rgb: [0x38, 0x38, 0x3b],
@@ -388,11 +399,30 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
         MENU_TINT.over_brightness(look.popup),
     );
     rule(
+        popups.candidates,
+        "window.tuna-ibus-candidates .candidate-popup-content",
+        CANDIDATE_TINT.over_brightness(look.popup),
+    );
+    rule(
+        popups.keyboard,
+        "window.tuna-osk #keyboard",
+        KEYBOARD_TINT.over_brightness(look.popup),
+    );
+    rule(
         blurred.app_folder,
         "window.tuna-folder-dialog .app-folder-dialog",
         FOLDER_TINT.over_brightness(look.app_folder),
     );
     css
+}
+
+/// The stylesheet to load now, or `None` before any part was blurred.
+/// Once one is `loaded` it is replaced even when nothing is blurred any
+/// more: the pop-ups' rules have no [`BLURRED`] class to lose, so they
+/// would stay translucent. What is left then only applies to
+/// [`BLURRED`] parts, and lets the bar fade to opaque.
+fn stylesheet(blurred: &Blurred, look: Look, loaded: bool) -> Option<String> {
+    (loaded || *blurred != Blurred::default()).then(|| css_for(blurred, look))
 }
 
 /// The bar's, the dash's and quick settings' rules at Mutter's look.
@@ -419,6 +449,8 @@ pub struct Popups {
     pub osds: bool,
     pub switchers: bool,
     pub dialogs: bool,
+    pub candidates: bool,
+    pub keyboard: bool,
 }
 
 impl Popups {
@@ -429,6 +461,8 @@ impl Popups {
         osds: true,
         switchers: true,
         dialogs: true,
+        candidates: true,
+        keyboard: true,
     };
     pub const NONE: Self = Self {
         menus: false,
@@ -437,6 +471,8 @@ impl Popups {
         osds: false,
         switchers: false,
         dialogs: false,
+        candidates: false,
+        keyboard: false,
     };
 
     fn and(self, on: bool) -> Self {
@@ -447,6 +483,8 @@ impl Popups {
             osds: on && self.osds,
             switchers: on && self.switchers,
             dialogs: on && self.dialogs,
+            candidates: on && self.candidates,
+            keyboard: on && self.keyboard,
         }
     }
 }
@@ -572,6 +610,8 @@ impl Prefs {
                 osds: self.popups.osds && switch(popup, "blur-osds"),
                 switchers: self.popups.switchers && switch(popup, "blur-switchers"),
                 dialogs: self.popups.dialogs && switch(popup, "blur-dialogs"),
+                candidates: self.popups.candidates && switch(popup, "blur-candidates"),
+                keyboard: self.popups.keyboard && switch(popup, "blur-keyboard"),
             }
             .and(popups),
             app_folder: self.app_folder && switch(bms.appfolder.as_ref(), "blur"),
@@ -988,8 +1028,7 @@ impl ShellBlur {
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
-        if blurred != Blurred::default() {
-            let rules = css_for(&blurred, self.look());
+        if let Some(rules) = stylesheet(&blurred, self.look(), self.style.get().is_some()) {
             let provider = self.style.get_or_init(|| {
                 let provider = gtk::CssProvider::new();
                 if let Some(display) = gtk::gdk::Display::default() {
@@ -1360,6 +1399,8 @@ mod tests {
             MENU_TINT,
             BANNER_TINT,
             OSD_TINT,
+            CANDIDATE_TINT,
+            KEYBOARD_TINT,
             FOLDER_TINT,
         ];
         for tint in text {
@@ -1391,6 +1432,49 @@ mod tests {
     }
 
     #[test]
+    fn candidate_and_keyboard_rules_follow_switches_and_keep_wcag_contrast() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let popup = fixture.settings(POPUP_SCHEMA);
+        let bms = BlurMyShell {
+            popup: Some(popup.clone()),
+            ..BlurMyShell::default()
+        };
+        let css = |bms: &BlurMyShell| {
+            css_for(
+                &blurred(ON.with_blur_my_shell(bms), SUPPORTED),
+                Look::default(),
+            )
+        };
+        let candidate_rule = "window.tuna-ibus-candidates .candidate-popup-content {";
+        let keyboard_rule = "window.tuna-osk #keyboard {";
+        assert!(css(&bms).contains(candidate_rule));
+        assert!(css(&bms).contains(keyboard_rule));
+        popup.set_boolean("blur-candidates", false).unwrap();
+        assert!(!css(&bms).contains(candidate_rule));
+        assert!(css(&bms).contains(keyboard_rule));
+        popup.set_boolean("blur-candidates", true).unwrap();
+        popup.set_boolean("blur-keyboard", false).unwrap();
+        assert!(css(&bms).contains(candidate_rule));
+        assert!(!css(&bms).contains(keyboard_rule));
+        popup.set_boolean("blur", false).unwrap();
+        assert!(!css(&bms).contains(candidate_rule));
+        assert!(!css(&bms).contains(keyboard_rule));
+
+        for tint in [CANDIDATE_TINT, KEYBOARD_TINT] {
+            for step in 0..=20 {
+                let brightness = f64::from(step) / 20.0;
+                let ratio = contrast(
+                    WHITE,
+                    tinted(tint.over_brightness(brightness), [brightness; 3]),
+                );
+                assert!(ratio >= 4.5, "{tint:?} at brightness {brightness}: {ratio}");
+            }
+        }
+    }
+
+    #[test]
     fn the_rules_blur_the_popups_blur_my_shell_blurs() {
         let none = css_for(
             &Blurred {
@@ -1410,10 +1494,36 @@ mod tests {
             ".tuna-switcher .switcher-list:not(.window-switcher) {",
             ".tuna-close-dialog .modal-dialog {",
             "window.tuna-folder-dialog .app-folder-dialog {",
+            "window.tuna-ibus-candidates .candidate-popup-content {",
+            "window.tuna-osk #keyboard {",
         ] {
             assert!(all.contains(selector), "{selector}");
         }
-        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 10);
+        assert_eq!(all.matches("backdrop-filter: blur(24px);").count(), 12);
+        let no_candidates = css_for(
+            &Blurred {
+                popups: Popups {
+                    candidates: false,
+                    ..Popups::ALL
+                },
+                ..ALL
+            },
+            Look::default(),
+        );
+        assert!(!no_candidates.contains("window.tuna-ibus-candidates .candidate-popup-content {"));
+        assert!(no_candidates.contains("window.tuna-osk #keyboard {"));
+        let no_keyboard = css_for(
+            &Blurred {
+                popups: Popups {
+                    keyboard: false,
+                    ..Popups::ALL
+                },
+                ..ALL
+            },
+            Look::default(),
+        );
+        assert!(no_keyboard.contains("window.tuna-ibus-candidates .candidate-popup-content {"));
+        assert!(!no_keyboard.contains("window.tuna-osk #keyboard {"));
         // Brightness 0.6 thins the bar's black.
         let dim = css_for(
             &ALL,
@@ -1425,6 +1535,41 @@ mod tests {
         );
         assert!(!dim.contains("rgba(0, 0, 0, 0.72)"));
         assert!(dim.contains("rgba(0, 0, 0, 0.534)"), "{dim}");
+    }
+
+    #[test]
+    fn turning_blur_off_live_replaces_the_popups_rules() {
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..SUPPORTED
+        };
+        let disabled = Prefs {
+            enabled: false,
+            ..ON
+        };
+        for off in [blurred(ON, high_contrast), blurred(disabled, SUPPORTED)] {
+            assert_eq!(
+                stylesheet(&off, Look::default(), false),
+                None,
+                "nothing is loaded before a part is blurred"
+            );
+            let css = stylesheet(&off, Look::default(), true)
+                .expect("the stylesheet of the blurred shell is replaced");
+            // Every rule left that blurs or tints needs the class the
+            // bar, the dash and quick settings lose.
+            for rule in css.split_inclusive('}') {
+                assert!(
+                    rule.contains(".tuna-blur") || !rule.contains("background-color:"),
+                    "{rule}"
+                );
+                assert!(
+                    rule.contains(".tuna-blur") || !rule.contains("backdrop-filter:"),
+                    "{rule}"
+                );
+            }
+            // The bar still fades to opaque.
+            assert!(css.contains("window.tuna-panel > box {\n  transition:"));
+        }
     }
 
     #[test]
@@ -1451,6 +1596,18 @@ mod tests {
         popup.set_boolean("blur-quick-settings", false).unwrap();
         let prefs = ON.with_blur_my_shell(&bms);
         assert!(!prefs.popups.osds && prefs.popups.menus && !prefs.quick_settings);
+        popup.set_boolean("blur-candidates", false).unwrap();
+        let prefs = ON.with_blur_my_shell(&bms);
+        assert!(!prefs.popups.candidates && prefs.popups.keyboard);
+        let css = css_for(&blurred(prefs, SUPPORTED), Look::default());
+        assert!(!css.contains("window.tuna-ibus-candidates .candidate-popup-content {"));
+        assert!(css.contains("window.tuna-osk #keyboard {"));
+        popup.set_boolean("blur-keyboard", false).unwrap();
+        let prefs = ON.with_blur_my_shell(&bms);
+        assert!(!prefs.popups.candidates && !prefs.popups.keyboard);
+        let css = css_for(&blurred(prefs, SUPPORTED), Look::default());
+        assert!(!css.contains("window.tuna-ibus-candidates .candidate-popup-content {"));
+        assert!(!css.contains("window.tuna-osk #keyboard {"));
         popup.set_boolean("blur", false).unwrap();
         let prefs = ON.with_blur_my_shell(&bms);
         assert_eq!(prefs.popups, Popups::NONE);
@@ -1602,6 +1759,14 @@ mod tests {
                     (
                         ".tuna-close-dialog .modal-dialog",
                         MENU_TINT.over_brightness(popup),
+                    ),
+                    (
+                        "window.tuna-ibus-candidates .candidate-popup-content",
+                        CANDIDATE_TINT.over_brightness(popup),
+                    ),
+                    (
+                        "window.tuna-osk #keyboard",
+                        KEYBOARD_TINT.over_brightness(popup),
                     ),
                     (
                         "window.tuna-folder-dialog .app-folder-dialog",

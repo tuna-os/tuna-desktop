@@ -6354,6 +6354,11 @@ mod blur_effects_wire_tests {
             BlurPart::AppFolder
         );
         assert_eq!(BlurPart::of_namespace(OSD_NAMESPACE), BlurPart::Popup);
+        assert_eq!(BlurPart::of_namespace(OSK_NAMESPACE), BlurPart::Popup);
+        assert_eq!(
+            BlurPart::of_namespace(IBUS_CANDIDATES_NAMESPACE),
+            BlurPart::Popup
+        );
         assert_eq!(BlurPart::of_namespace("anything-else"), BlurPart::Popup);
     }
 }

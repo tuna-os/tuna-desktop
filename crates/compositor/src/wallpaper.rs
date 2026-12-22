@@ -4076,10 +4076,17 @@ mod tests {
             .save(&frame)
             .unwrap();
         let xml = dir.path().join("timeline.xml");
+        // Without a start time the slides count from the Unix epoch: end the
+        // first one half an hour from now, whatever the time of day.
+        let first = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 1800;
         std::fs::write(
             &xml,
             format!(
-                "<background><static><duration>3600</duration><file>{0}</file></static>\
+                "<background><static><duration>{first}</duration><file>{0}</file></static>\
                  <static><duration>3600</duration><file>{0}</file></static></background>",
                 frame.display()
             ),
@@ -4129,7 +4136,7 @@ mod tests {
         );
         // Such a picture changes with the clock, which no event reports,
         // so the loop keeps drawing it; a still picture does not.
-        // Two still hours: the next look is the end of the slide, not a
+        // Still slides: the next look is the end of the slide, not a
         // tick every half second.
         let deadline = wallpaper.clock_deadline().expect("slideshow deadline");
         let left = deadline.saturating_duration_since(std::time::Instant::now());

@@ -14,9 +14,19 @@
       packages = forAll (pkgs:
         let
           buildInputs = with pkgs; [
-            libseat libinput udev libgbm libdrm libxkbcommon pipewire fontconfig
-            gtk4 libadwaita libgweather glib pam libx11 libxfixes libxi
-            libxkbcommon librsvg gdk-pixbuf libsecret libcanberra
+            seatd libinput udev libgbm libdrm libxkbcommon pipewire fontconfig
+            gtk4 gtk4-layer-shell libadwaita libgweather glib pam libx11
+            libxfixes libxi librsvg gdk-pixbuf libsecret libcanberra
+            # Run-time data the GApps wrapper puts on XDG_DATA_DIRS: GNOME's
+            # settings schemas, icons and cursors, and the image loaders.
+            gsettings-desktop-schemas adwaita-icon-theme libglycin glycin-loaders
+          ];
+          # Opened by name at run time, so nothing links them and the store
+          # has no default search path that would find them.
+          dlopened = with pkgs; [
+            libglvnd wayland libxkbcommon libx11 libxcb libxcursor libxi
+            libxrandr libxfixes libxext libxrender pam librsvg cairo glib
+            libwacom libglycin
           ];
           nativeBuildInputs = with pkgs; [
             pkg-config rustPlatform.bindgenHook wrapGAppsHook4 glib
@@ -36,6 +46,19 @@
             # The workspace suite needs a seat, GPU and session buses.
             doCheck = false;
             TUNA_VERSION = "v${semver}";
+            postInstall = ''
+              install -Dm0644 -t $out/share/glib-2.0/schemas \
+                share/glib-2.0/schemas/org.tuna.shell.gschema.xml
+              glib-compile-schemas $out/share/glib-2.0/schemas
+            '';
+            # After fixup, which drops run paths no linked library needs.
+            postFixup = ''
+              find $out/bin -type f -print0 | while IFS= read -r -d "" bin; do
+                if isELF "$bin"; then
+                  patchelf --add-rpath ${pkgs.lib.makeLibraryPath dlopened} "$bin"
+                fi
+              done
+            '';
             meta = {
               description = "GNOME-style Wayland desktop session in Rust (v1 beta)";
               homepage = "https://github.com/tuna-os/tuna-desktop";
@@ -51,19 +74,29 @@
           # The compositor takes the first free wayland-N (wayland-1 inside
           # a wayland-0 desktop), as nested Mutter does; --socket overrides.
           nested = pkgs.writeShellScriptBin "tuna-nested" ''
+            # The package's wrapper prefixes XDG_DATA_DIRS; unset, it means
+            # these, and the session must still list the host's apps.
+            export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+            # Only NixOS has /run/opengl-driver. Elsewhere the host's GL
+            # drivers cannot load beside Nix's libc, so use Mesa from Nix.
+            if [ ! -e /run/opengl-driver ] && [ -z "''${__EGL_VENDOR_LIBRARY_FILENAMES:-}" ]; then
+              export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
+              export LIBGL_DRIVERS_PATH=${pkgs.mesa}/lib/dri
+              export GBM_BACKENDS_PATH=${pkgs.mesa}/lib/gbm
+            fi
             exec ${tuna-desktop}/bin/tuna-compositor \
               --shell-bin ${tuna-desktop}/bin/tuna-shell-gtk "$@"
           '';
         });
 
       apps = forAll (pkgs: {
-        default = { type = "app"; program = "${self.packages.${pkgs.system}.nested}/bin/tuna-nested"; };
-        nested = { type = "app"; program = "${self.packages.${pkgs.system}.nested}/bin/tuna-nested"; };
+        default = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.nested}/bin/tuna-nested"; };
+        nested = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.nested}/bin/tuna-nested"; };
       });
 
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.system}.tuna-desktop ];
+          inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.tuna-desktop ];
           packages = with pkgs; [ cargo rustc rustfmt clippy rust-analyzer just python3 ];
           LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
         };

@@ -155,6 +155,16 @@
         listed. The default is one third, one half, and two thirds.
       </description>
     </key>
+    <key name="default-column-width" type="d">
+      <range min="0.0" max="1.0"/>
+      <default>0.5</default>
+      <summary>Width of new columns as a fraction of the work area</summary>
+      <description>
+        The width a column opens with in the scrolling layout. 0 lets the
+        window choose its own initial width, at most the work area's.
+        Columns already open keep their widths when this changes.
+      </description>
+    </key>
     <key name="open-window-position" enum="org.tuna.shell.OpenWindowPosition">
       <default>'right'</default>
       <summary>Where the scrolling layout opens new windows</summary>
@@ -245,9 +255,10 @@
         While blur is enabled, blur behind the shell's other pop-ups, as
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
-        the Alt+Tab switcher and the shell's dialogs. Each follows Blur my
-        Shell's own switch for it (blur-menus, blur-calendar,
-        blur-notifications, blur-osds, blur-switchers, blur-dialogs).
+        the Alt+Tab switcher, the shell's dialogs, IBus candidates and
+        the on-screen keyboard. Each follows Blur my Shell's own switch
+        for it (blur-menus, blur-calendar, blur-notifications, blur-osds,
+        blur-switchers, blur-dialogs, blur-candidates, blur-keyboard).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -433,6 +444,14 @@
     <key name="blur-dialogs" type="b">
       <default>true</default>
       <summary>Blur behind the shell's dialogs</summary>
+    </key>
+    <key name="blur-candidates" type="b">
+      <default>true</default>
+      <summary>Blur behind IBus candidate pop-ups</summary>
+    </key>
+    <key name="blur-keyboard" type="b">
+      <default>true</default>
+      <summary>Blur behind the on-screen keyboard</summary>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.appfolder" path="/org/gnome/shell/extensions/blur-my-shell/appfolder/">

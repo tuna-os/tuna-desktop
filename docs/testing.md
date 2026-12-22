@@ -31,7 +31,11 @@ threshold are unchanged. Boundary tests are not graphical qualification.
 
 Every push to `main`, the nightly schedule and `workflow_dispatch` run
 every proof lane but the merge queue's `gtk-shell-smoke` (see
-[Merge queue](#merge-queue)). Both `select-lanes` and `check` always run.
+[Merge queue](#merge-queue)). `select-lanes` and `check` always run.
+`check` is three jobs side by side: `check` (the Rust tests), `check-scripts`
+(the scripts' own tests) and `check-lint` (formatting, clippy, the vendored
+crates and the dependency audit). The required gate needs all three; elsewhere
+in this file `check` means the three together.
 The lightweight `select-lanes` job runs `scripts/ci-select-lanes`, diffs
 the PR against its base, and picks the proof lanes the change can affect:
 
@@ -158,7 +162,7 @@ workflow triggers on `pull_request`.
 The `orca-speech` CI job builds Ubuntu Orca with Tuna's package-owned password
 feedback correction before running the unchanged `scripts/tuna-orca-speech-proof`.
 It uses the canonical `tuna-os/tunaos-packages` factory at immutable commit
-`01d74f3c354fe8219ccf21acd4122273b6984588`, in a fresh `RUNNER_TEMP` checkout
+`9883240df2616f88cfc27974087a829b5eb79a43`, in a fresh `RUNNER_TEMP` checkout
 with full history for the recipe's `SOURCE_DATE_EPOCH`. Native APT installs the
 built `orca_50.3-0ubuntu0.1+tuna1_all.deb`; there is no published-package fallback.
 The existing `orca-speech` artifact retains `native-orca-factory.log` and
@@ -170,12 +174,19 @@ The same job runs `scripts/tuna-greeter-proof --orca-only` (G-GREETER-ORCA,
 [greeter.md](greeter.md)) on that Orca with the same speech-dispatcher capture,
 into `orca-speech-artifacts/greeter`; the gtk-shell job's Orca 46 cannot run it.
 
+The separate `gnome-orca-reference` workflow records GNOME 51's own Orca with
+`scripts/tuna-gnome-reference --orca`. What it said at each step, with the
+package versions, is in its `record` job log and check summary; gate strings
+for the dash and the calendar are to be taken from there. The recording is a
+reference and qualifies nothing by itself.
+
 This factory revision includes the executable-mode fix from
 [`tunaos-packages#960`](https://github.com/tuna-os/tunaos-packages/pull/960).
 The workflow executes the runner directly through `env`; the factory tracks
 that entry point as `100755` and tests direct execution with Bats.
-The previous pin, `c0998b94bd7b4fbc67360c239e439de6debf539b`, tracked it as
-`100644`, so native builds stopped with exit 126 before any speech proof.
+A pin before that fix stopped native builds with exit 126. The pin must also
+include [`tunaos-packages#1379`](https://github.com/tuna-os/tunaos-packages/pull/1379):
+older factories read package indices from `repo.tunaos.org`, which is gone.
 
 ## Dependency caches
 
@@ -1099,6 +1110,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 | `gtk-shell` | `scripts/tuna-scale-proof --artifacts gtk-shell-artifacts/scale` | as above | The same session at 150 percent scale; writes `assertions.txt` |
 | `gtk-shell` | `scripts/tuna-slow-portal-proof --artifacts gtk-shell-artifacts/slow-portal` | as above | On a dbus-daemon bus whose portal activation hangs, the shell owns `org.gnome.Shell` within 15 s (40 s on GTK before 4.17, whose GtkApplication always waits on the inhibit portal) and makes no GDK portal call; writes `assertions.txt` |
 | `gtk-shell-smoke` | `TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts gtk-shell-smoke-artifacts` | as for `gtk-shell` | The merge queue's battery: bar, app windows, overview, lock and unlock through PAM; writes `assertions.txt` |
+| `nix-package` | `TUNA_PROOF_BIN_DIR="$PWD/nix-proof-bin" TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --smoke-only --artifacts nix-package-artifacts`, after `nix build .#nested` (see the job for `nix-proof-bin`) | as for `gtk-shell`, plus Nix with flakes | The `gtk-shell-smoke` gates on the session `nix run .#nested` starts; writes `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts` | `seatd jq ffmpeg kmod python3-evdev python3-gi gir1.2-gtk-4.0 gsettings-desktop-schemas acl`; run `scripts/ci-install-vkms` after `apt-get update` to ensure vkms for the running kernel | Hardware backend on the vkms virtual KMS device; needs `sudo` for `modprobe`, seatd, uinput and the card's seat ACL (`setfacl`, which a logind seat session would grant; the DRM lease device opens its own non-master fd) |
 | `drm-smoke` | `scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt` | as above, after `scripts/tuna-drm-smoke` (its vkms card and debug build) | Idle wakeup budget (#1542): a DRM session with `tuna-shell-gtk` left alone for 90 s, then every thread's voluntary context switches over 60 s; `tuna-compositor` and `tuna-shell-gtk` must each stay under 1 wakeup/s. `threads.txt` names the thread that broke it; appends D-IDLE-WAKEUPS to drm-smoke's `assertions.txt` |
 | `drm-smoke` | `scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt` | as above; Linux 6.19 or newer for vkms configfs (the job pins `ubuntu-26.04`) | Two connectors of a vkms configfs device: mirroring, disabling and kept layouts, workspaces on the primary only, the workspace slide per monitor, mixed fractional/integer scale, the screenshot UI's per-monitor screen selectors; appends to drm-smoke's `assertions.txt` |
@@ -2405,9 +2417,12 @@ a host with podman: Orca (Fedora 45's, installed beside GNOME Shell 51) is
 turned on through `screen-reader-enabled` and driven by
 `tests/gnome-reference/orca.js` through the dash, the app grid, the calendar
 and a held Ctrl+Alt+Tab. `target/gnome-reference-orca/spoken.log` holds what it
-said, one `=== <step>` mark per step, and `image.txt` the package versions. It
-asserts nothing and CI does not run it yet; its `spoken.log` is the reference
-for future `G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
+said, one `=== <step>` mark per step, and `image.txt` the package versions. The
+script prints both, keeps the speech as `spoken-report.txt`, and fails when a
+step is missing or Orca said nothing; it asserts no utterance. The
+`gnome-orca-reference` workflow runs it on demand and on pull requests that
+touch the recorder. The recording is the reference for future
+`G-ORCA-SPEECH-DASH` and `G-ORCA-SPEECH-CALENDAR` gates in
 `scripts/tuna-orca-speech-proof`.
 
 ## Rounded background blur parity
@@ -2455,14 +2470,20 @@ Each gate has `-125` and `-15` variants for the fractional scales.
 
 The same lane runs `scripts/tuna-background-effect-proof` against real
 candidate compositor output pixels at scale 1, checking the effect before
-commit, while its object lives and after destruction. This capture is
-report-only for now and does not fail blur-parity; #1743 tracks making it
-blocking. Run the complete gate locally with
-`scripts/tuna-blur-parity --candidate cand --out blur-artifacts` (requires
-podman); the captures and `result.json` are in
-`blur-artifacts/background-effect/`, and `background-effect-status.txt` in
-the blur-parity artifact holds the outcome. A passing capture publishes
-`G-BACKGROUND-EFFECT-LIFETIME` in `assertions.txt`.
+commit, while its object lives and after destruction. The baseline capture
+repeats, for up to about 15 seconds, until the window-open animation has
+settled: the window is found unscaled and two consecutive captures hold the
+same pixels inside it. The harness first parks the pointer in the
+bottom-right corner: its sprite starts over the window, and the top-left hot
+corner would open the overview, which scales the window. The capture is
+blocking: one that fails, is unsupported or lacks a lifetime assertion fails
+blur-parity. Run the complete gate locally with `scripts/tuna-blur-parity
+--candidate cand --out blur-artifacts` (requires podman); the captures and
+`result.json` are in `blur-artifacts/background-effect/`, and
+`background-effect-status.txt` in the blur-parity artifact holds the outcome
+(`exit_code`) and its `reason`, which a failed run also prints as its last
+line. `assertions.txt` records `G-BACKGROUND-EFFECT-LIFETIME` as pass or
+fail.
 
 The same lane then proves Tuna's opt-in shell blur
 (`org.tuna.shell.blur`, [settings map](settings-map.md#tuna-desktop-shell-settings)):
@@ -2472,7 +2493,8 @@ its own GTK shell (the frost runs above start none, `no-shell.sh`) at
 columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
-overview, near, on-again, parts, parts-menu and off-again):
+overview, near, on-again, parts, parts-menu, osk, osk-off, osk-disabled
+and off-again):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
   surface commits a blur region with the overview open or closed, the
@@ -2489,6 +2511,14 @@ overview, near, on-again, parts, parts-menu and off-again):
 - G-SHELL-BLUR-MENU: the date menu popup (a bar layer popup in the snapshot) commits a blur region over smoothed stripes and keeps 4.5:1 for white text.
 - G-SHELL-BLUR-BANNER: a notification makes the banners layer commit a blur region (stripes smoothed against the unblurred capture, 4.5:1); `popup blur-notifications false` removes it.
 - G-SHELL-BLUR-PART-STYLES: the panel's red pipeline and its date-menu popup's distinct green pipeline render as different colours through the shell's own tints (72% black, 80% `#36363a`), set live on an idle session; `scripts/lib/tuna-shell-blur-tests.py` holds the gate's colours to `blur.rs`.
+- G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
+  entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a
+  mouse click) opens `tuna-osk`, whose layer commits a blur region; the stripes
+  behind its keyless side margins are blurred (mean step under 16; the tint
+  alone leaves 51) with 4.5:1 for white text. `popup blur-keyboard false`,
+  and then disabling the whole blur live, each remove the region and leave
+  the keyboard showing, opaque. Its judge is
+  unit-tested by `scripts/lib/tuna-shell-blur-tests.py`.
 
 Run it all locally on a build with `mkdir -p
 cand/usr/bin cand/usr/share/glib-2.0/schemas && cp
